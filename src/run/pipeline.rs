@@ -475,6 +475,50 @@ enum Step {
     Rest,
 }
 
+fn evaluate_stage_turn(
+    pipeline: &mut PipelineRun,
+    ended_id: &str,
+    reply_text: &str,
+    is_read_only: bool,
+    denied: Option<&crate::run::log::DeniedPermission>,
+) -> StageOutcome {
+    let current = pipeline.current_stage;
+    if reply_text.trim().is_empty() && (denied.is_some() || is_read_only) {
+        let message = match denied {
+            Some(denied) => format!(
+                "agent ended without replying after {} — click Retry to run again",
+                denied.describe(is_read_only)
+            ),
+            None => "agent ended its turn without replying — click Retry to run again".to_owned(),
+        };
+        pipeline.stages[current].error = Some(message);
+        return StageOutcome::Failed;
+    }
+    if is_read_only
+        && pipeline.stages[current].kind == StageKind::ReviewJudge
+        && let Some(denied) = denied
+        && lane::parse_pr_verdicts(reply_text).is_empty()
+    {
+        // A read-only Synthesis Judge that emitted a short preamble before calling a blocked tool
+        // and then aborted without verdicts must fail instead of silently completing the PR review.
+        pipeline.stages[current].error = Some(format!(
+            "agent ended without finishing the review after {} — click Retry to run again",
+            denied.describe(true)
+        ));
+        return StageOutcome::Failed;
+    }
+    let outcome = apply_stage_output(pipeline, current, ended_id, reply_text);
+    if outcome == StageOutcome::Failed
+        && let Some(denied) = denied
+    {
+        pipeline.stages[current].error = Some(format!(
+            "agent ended without a valid response after {} — click Retry to run again",
+            denied.describe(is_read_only)
+        ));
+    }
+    outcome
+}
+
 fn apply_stage_output(
     pipeline: &mut PipelineRun,
     current: usize,
@@ -2294,7 +2338,7 @@ impl Runner {
         if !lock(&self.pipelines).contains_key(thread_id) {
             return;
         }
-        let (ended_id, reply_text, failure, is_follow_up, is_read_only) = {
+        let (ended_id, reply_text, failure, is_follow_up, is_read_only, denied) = {
             let state = ended.state();
             (
                 state.header.id.clone(),
@@ -2302,6 +2346,9 @@ impl Runner {
                 state.failure(),
                 state.header.follow_up.is_some(),
                 state.header.read_only,
+                state
+                    .last_denied_permission()
+                    .filter(|d| d.after_last_message),
             )
         };
 
@@ -2338,7 +2385,13 @@ impl Runner {
                 return;
             }
             let outcome = if ended_well {
-                apply_stage_output(pipeline, current, &ended_id, &reply_text)
+                evaluate_stage_turn(
+                    pipeline,
+                    &ended_id,
+                    &reply_text,
+                    is_read_only,
+                    denied.as_ref(),
+                )
             } else {
                 // The run's own account when it has one: a read-only stage whose edits were
                 // put back says so, and which files.

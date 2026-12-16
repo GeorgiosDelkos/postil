@@ -641,8 +641,9 @@ pub(crate) fn prompt(repo: &Repo, ids: &[String], memory: TeamMemory) -> Result<
 /// What an ask asks for, in place of the change notes' introduction and report: an answer,
 /// and no change. Kept by a fresh agent's follow-up of an ask too (`run.rs`).
 pub(crate) const ASK_RULES: &str = "Answer from the files in this repository as they are. Do \
-     not edit, create or delete any file, do not run a command that changes one, and do not \
-     commit.\n";
+     not edit, create or delete any file, do not commit, and do not run shell or terminal \
+     commands (shell execution is disabled in read-only mode; use only file-read and search \
+     tools).\n";
 
 /// The notes `ids` that are still there, as Markdown for a pull request's description: each
 /// note's id, its place and its text, with no snippet of the code it is on. A snippet can hold

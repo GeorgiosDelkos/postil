@@ -1347,7 +1347,19 @@ fn draft_of(state: &RunState) -> Option<DraftView> {
             Some(DraftView::Ready { summary, body })
         }
         Ok(_) => failed("the agent's draft has a blank summary or body".to_owned()),
-        Err(problem) => failed(format!("the agent's reply holds no draft: {problem}")),
+        Err(problem) => {
+            if let Some(denied) = state
+                .last_denied_permission()
+                .filter(|d| d.after_last_message)
+            {
+                failed(format!(
+                    "the agent ended without drafting a memory after {}",
+                    denied.describe(true)
+                ))
+            } else {
+                failed(format!("the agent's reply holds no draft: {problem}"))
+            }
+        }
     }
 }
 
@@ -1557,6 +1569,99 @@ impl RunState {
             Entry::Thought { .. } => Some("Thinking…".to_owned()),
             _ => None,
         })
+    }
+
+    /// Latest permission request answered with a `Reject*` option, together with whether any
+    /// non-whitespace agent message was emitted after that rejection. Used to explain why an
+    /// agent ended its turn without completing its structured output (e.g. `agy acp` aborting a
+    /// read-only turn after a shell command was blocked).
+    pub(super) fn last_denied_permission(&self) -> Option<DeniedPermission> {
+        let last_msg_idx = self.entries.iter().rposition(|entry| match entry {
+            Entry::Message { text, .. } => !text.trim().is_empty(),
+            _ => false,
+        });
+        self.entries
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(ans_idx, entry)| {
+                let Entry::Answer {
+                    request,
+                    option: Some(chosen),
+                } = entry
+                else {
+                    return None;
+                };
+                let (tool_call, perm_title) = self.entries.iter().rev().find_map(|perm| {
+                    let Entry::Permission {
+                        request: perm_req,
+                        tool_call,
+                        title,
+                        options,
+                    } = perm
+                    else {
+                        return None;
+                    };
+                    let rejected = perm_req == request
+                        && options.iter().any(|opt| {
+                            opt.id == *chosen
+                                && matches!(
+                                    opt.kind,
+                                    PermissionKind::RejectOnce | PermissionKind::RejectAlways
+                                )
+                        });
+                    rejected.then_some((tool_call.as_str(), title.as_deref()))
+                })?;
+                let raw = perm_title
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        // Prefer the latest non-empty `command` across ToolUpdate and Tool, then
+                        // fall back to the latest non-empty `title` across both.
+                        self.entries
+                            .iter()
+                            .rev()
+                            .find_map(|entry| match entry {
+                                Entry::ToolUpdate {
+                                    id,
+                                    command: Some(cmd),
+                                    ..
+                                }
+                                | Entry::Tool {
+                                    id,
+                                    command: Some(cmd),
+                                    ..
+                                } if id == tool_call => {
+                                    let trimmed = cmd.trim();
+                                    (!trimmed.is_empty()).then_some(trimmed)
+                                }
+                                _ => None,
+                            })
+                            .or_else(|| {
+                                self.entries.iter().rev().find_map(|entry| match entry {
+                                    Entry::ToolUpdate {
+                                        id,
+                                        title: Some(title),
+                                        ..
+                                    } if id == tool_call => {
+                                        let trimmed = title.trim();
+                                        (!trimmed.is_empty()).then_some(trimmed)
+                                    }
+                                    Entry::Tool { id, title, .. } if id == tool_call => {
+                                        let trimmed = title.trim();
+                                        (!trimmed.is_empty()).then_some(trimmed)
+                                    }
+                                    _ => None,
+                                })
+                            })
+                    });
+                let label = raw.and_then(sanitize_denied_label);
+                let after_last_message = last_msg_idx.is_none_or(|msg_idx| ans_idx > msg_idx);
+                Some(DeniedPermission {
+                    label,
+                    after_last_message,
+                })
+            })
     }
 
     /// Whether this run is a completed writable follow-up turn (not read-only, not a review,
@@ -1810,6 +1915,44 @@ impl RunState {
         }
         Status::Running
     }
+}
+
+/// Details of the latest rejected permission request in a run log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DeniedPermission {
+    /// Bounded, single-line, secret-redacted title/command of the blocked tool call (`None` if
+    /// unnamed or redacted).
+    pub(super) label: Option<String>,
+    /// True when no non-whitespace agent message was emitted after this rejection.
+    pub(super) after_last_message: bool,
+}
+
+impl DeniedPermission {
+    /// Formats a human-readable phrase describing the blocked or rejected tool call without
+    /// stuttering when the tool had no displayable label.
+    pub(super) fn describe(&self, read_only: bool) -> String {
+        match (&self.label, read_only) {
+            (Some(tool), true) => format!("read-only mode blocked tool call `{tool}`"),
+            (None, true) => "read-only mode blocked a tool call".to_owned(),
+            (Some(tool), false) => format!("tool call `{tool}` was rejected"),
+            (None, false) => "a tool call was rejected".to_owned(),
+        }
+    }
+}
+
+/// Sanitizes a denied tool title/command for error messages: collapses to one line, strips
+/// sensitive credential-bearing commands, and bounds length to 120 characters.
+pub(crate) fn sanitize_denied_label(raw: &str) -> Option<String> {
+    let single = crate::review::one_line(raw);
+    if single.is_empty() || contains_sensitive_token(&single) {
+        return None;
+    }
+    Some(if single.chars().count() > 120 {
+        let cut: String = single.chars().take(119).collect();
+        format!("{cut}…")
+    } else {
+        single
+    })
 }
 
 /// Summary inputs extracted from a run log for prefilling a pull-request description.

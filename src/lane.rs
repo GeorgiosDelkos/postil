@@ -540,15 +540,23 @@ pub(crate) struct PlanInputs<'a> {
     pub(crate) conflict_base_oid: Option<&'a str>,
 }
 
+/// Shared shell-execution constraint appended to every read-only pipeline stage prompt.
+/// Agents such as `agy acp` abort their entire turn when a shell-command permission request is
+/// auto-denied by Postil's read-only guard, so read-only prompts must forbid shell execution
+/// up front.
+const READ_ONLY_NO_SHELL_RULE: &str = "Do NOT run shell or terminal commands (`git`, `ls`, \
+     `find`, `grep`, `bash`, etc. are disabled in read-only mode and will be automatically \
+     rejected): use only your built-in file-read and search tools.";
+
 /// Builds the Stage 1 (`Plan`) prompt, read-only.
 pub(crate) fn plan_prompt(
     task: &TaskContext,
     memories: &MemoryBlock,
     inputs: &PlanInputs<'_>,
 ) -> String {
-    let mut text = String::from(
+    let mut text = format!(
         "You are the Lead Architect planning an implementation for this repository. Do not edit \
-         or create any files: you may only read and search.\n\n",
+         or create any files. {READ_ONLY_NO_SHELL_RULE}\n\n"
     );
     write_task_header(&mut text, task);
     if !memories.is_empty() {
@@ -651,9 +659,9 @@ pub(crate) fn plan_judge_prompt(
     memories: &MemoryBlock,
     inputs: &PlanJudgeInputs<'_>,
 ) -> String {
-    let mut text = String::from(
+    let mut text = format!(
         "You are an independent Principal Engineer judging another architect's implementation plan \
-         for this repository. Do not edit or create any files: you may only read and search.\n\n",
+         for this repository. Do not edit or create any files. {READ_ONLY_NO_SHELL_RULE}\n\n"
     );
     write_task_header(&mut text, task);
     if !memories.is_empty() {
@@ -830,11 +838,12 @@ fn write_conflict_plan_guidance(text: &mut String, conflict_base_oid: Option<&st
     writeln!(
         text,
         "Merge conflict context: this writable PR run must resolve merge conflicts against the \
-         pre-fetched base branch commit `{base_oid}` (inspect differences with `git diff \
-         HEAD...{base_oid}` or `git merge-tree --write-tree HEAD {base_oid}`). The implementation \
-         plan MUST merge `{base_oid}` into the PR branch via `git merge {base_oid}` and NEVER \
-         prescribe `git rebase` or `git fetch` (remote credentials are sandboxed and Postil \
-         requires fast-forward descendants of the PR head).\n",
+         pre-fetched base branch commit `{base_oid}`. Use the pull request diff and your built-in \
+         file-read and search tools to plan the resolution (do NOT run git or shell commands in \
+         this read-only stage). The implementation plan for the writable Implement stage MUST \
+         merge `{base_oid}` into the PR branch via `git merge {base_oid}` and NEVER prescribe \
+         `git rebase` or `git fetch` (remote credentials are sandboxed and Postil requires \
+         fast-forward descendants of the PR head).\n",
     )
     .expect("writing to String cannot fail");
 }
@@ -885,9 +894,9 @@ fn write_implement_inputs(text: &mut String, inputs: &ImplementInputs<'_>) {
 
 /// Builds the read-only Context/Architecture Audit prompt for Hard Lane PR review.
 pub(crate) fn pr_context_prompt(task: &TaskContext, memories: &MemoryBlock) -> String {
-    let mut text = String::from(
+    let mut text = format!(
         "You are performing Stage 1 (Context & Architecture Audit) for a GitHub Pull Request. \
-         Do not edit any files: you may only read and search.\n\n",
+         Do not edit any files. {READ_ONLY_NO_SHELL_RULE}\n\n"
     );
     write_task_header(&mut text, task);
     if !memories.is_empty() {
@@ -911,10 +920,10 @@ pub(crate) fn pr_review_prompt(
     memories: &MemoryBlock,
     context_plan: Option<&PlanDocument>,
 ) -> String {
-    let mut text = String::from(
-        "You are reviewing a GitHub Pull Request in this repository. Do not change any files: \
-         you may only read and search. Never merge, approve, or post directly to GitHub — leave \
-         the pull request open for the engineer.\n\n",
+    let mut text = format!(
+        "You are reviewing a GitHub Pull Request in this repository. Do not change any files. \
+         {READ_ONLY_NO_SHELL_RULE} Never merge, approve, or post directly to GitHub — leave the \
+         pull request open for the engineer.\n\n"
     );
     write_task_header(&mut text, task);
     if !memories.is_empty() {
@@ -963,11 +972,11 @@ pub(crate) fn pr_synthesis_prompt(
     memories: &MemoryBlock,
     findings: &[Finding],
 ) -> String {
-    let mut text = String::from(
+    let mut text = format!(
         "You are the Synthesis Judge for a GitHub Pull Request review. Earlier independent \
-         reviewers proposed the findings below. Do not edit any files: you may only read and \
-         search. Never merge, approve, or post directly to GitHub — leave the pull request open \
-         for the engineer.\n\n",
+         reviewers proposed the findings below. Do not edit any files. {READ_ONLY_NO_SHELL_RULE} \
+         Never merge, approve, or post directly to GitHub — leave the pull request open for the \
+         engineer.\n\n"
     );
     write_task_header(&mut text, task);
     if !memories.is_empty() {

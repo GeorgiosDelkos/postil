@@ -2624,3 +2624,201 @@ fn is_pr_thread_stays_true_for_persisted_untrusted_threads_and_other_window_pr_p
         "PR pipeline on disk from another window must keep thread sandboxed"
     );
 }
+
+#[test]
+fn empty_read_only_stage_reply_after_denied_tool_reports_blocked_command() {
+    let dir = TempDir::new("pipeline-denied-tool-empty-reply");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+
+    // Case 1: Primary Reviewer ends with an empty reply after read-only mode blocks `git status`.
+    let mut pr = sample(
+        "R1",
+        WorkKind::PullRequest,
+        PipelineStatus::Running,
+        &[StageKind::ReviewPropose, StageKind::ReviewJudge],
+    );
+    pr.stages[0].run_id = Some("R1".to_owned());
+    insert(&runner, pr);
+
+    let r1_log = concat!(
+        "{\"version\":10,\"id\":\"R1\",\"agent\":\"Antigravity\",\"notes\":[],\"prompt\":\"review\",\"startedAt\":1,\"readOnly\":true}\n",
+        "{\"kind\":\"tool\",\"id\":\"c1\",\"title\":\"git status && git log\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[]}\n",
+        "{\"kind\":\"permission\",\"request\":0,\"toolCall\":\"c1\",\"title\":\"git status && git log\",\"options\":[{\"id\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"id\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}\n",
+        "{\"kind\":\"answer\",\"request\":0,\"option\":\"deny\"}\n",
+        "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+    );
+    fs::write(runs_dir.join("R1.jsonl"), r1_log).unwrap();
+    let ended = runner.run_by_id("R1").unwrap();
+    runner.advance_pipeline("R1", &ended, true);
+
+    let failed = runner.pipeline("R1").unwrap();
+    assert_eq!(failed.status, PipelineStatus::Failed);
+    let err = failed.stages[0].error.as_deref().unwrap_or_default();
+    assert!(
+        err.contains("read-only mode blocked tool call `git status && git log`"),
+        "expected blocked-tool diagnostic instead of generic json error: {err}"
+    );
+
+    // Case 2: Read-only ReviewJudge ending with an empty reply and no denied tool still fails.
+    let mut judge_only = sample(
+        "R2",
+        WorkKind::PullRequest,
+        PipelineStatus::Running,
+        &[StageKind::ReviewJudge],
+    );
+    judge_only.stages[0].run_id = Some("R2".to_owned());
+    insert(&runner, judge_only);
+
+    let r2_log = concat!(
+        "{\"version\":10,\"id\":\"R2\",\"agent\":\"Antigravity\",\"notes\":[],\"prompt\":\"judge\",\"startedAt\":2,\"readOnly\":true}\n",
+        "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+    );
+    fs::write(runs_dir.join("R2.jsonl"), r2_log).unwrap();
+    let ended2 = runner.run_by_id("R2").unwrap();
+    runner.advance_pipeline("R2", &ended2, true);
+
+    let failed2 = runner.pipeline("R2").unwrap();
+    assert_eq!(failed2.status, PipelineStatus::Failed);
+    let err2 = failed2.stages[0].error.as_deref().unwrap_or_default();
+    assert!(
+        err2.contains("ended its turn without replying"),
+        "empty read-only judge reply must fail clearly: {err2}"
+    );
+}
+
+#[test]
+fn denied_tool_diagnostics_cover_preamble_tool_update_redaction_and_writable_stages() {
+    let dir = TempDir::new("pipeline-denied-tool-edges");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    let write_log =
+        |id: &str, body: &str| fs::write(runs_dir.join(format!("{id}.jsonl")), body).unwrap();
+
+    // Case 1: Read-only ReviewJudge emits a short preamble before calling a blocked shell command
+    // reported via `ToolUpdate` (with blank `Permission.title`), then aborts without verdicts.
+    let mut judge = sample(
+        "R1",
+        WorkKind::PullRequest,
+        PipelineStatus::Running,
+        &[StageKind::ReviewJudge],
+    );
+    judge.stages[0].run_id = Some("R1".to_owned());
+    insert(&runner, judge);
+    write_log(
+        "R1",
+        concat!(
+            "{\"version\":10,\"id\":\"R1\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"judge\",\"startedAt\":1,\"readOnly\":true}\n",
+            "{\"kind\":\"message\",\"text\":\"Let me inspect git history first.\"}\n",
+            "{\"kind\":\"tool\",\"id\":\"c1\",\"title\":\"Terminal\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[]}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"c1\",\"command\":\"git log -n 5\"}\n",
+            "{\"kind\":\"permission\",\"request\":0,\"toolCall\":\"c1\",\"title\":null,\"options\":[{\"id\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"id\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_always\"}]}\n",
+            "{\"kind\":\"answer\",\"request\":0,\"option\":\"deny\"}\n",
+            "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+        ),
+    );
+    runner.advance_pipeline("R1", &runner.run_by_id("R1").unwrap(), true);
+    let failed_judge = runner.pipeline("R1").unwrap();
+    assert_eq!(failed_judge.status, PipelineStatus::Failed);
+    let err = failed_judge.stages[0].error.as_deref().unwrap_or_default();
+    assert!(
+        err.contains("read-only mode blocked tool call `git log -n 5`"),
+        "expected ToolUpdate command fallback on aborted preamble judge: {err}"
+    );
+
+    // Case 2: Sensitive command in denied permission is redacted without stuttering `tool call`.
+    let mut secret_pr = sample(
+        "R2",
+        WorkKind::PullRequest,
+        PipelineStatus::Running,
+        &[StageKind::ReviewPropose],
+    );
+    secret_pr.stages[0].run_id = Some("R2".to_owned());
+    insert(&runner, secret_pr);
+    write_log(
+        "R2",
+        concat!(
+            "{\"version\":10,\"id\":\"R2\",\"agent\":\"Antigravity\",\"notes\":[],\"prompt\":\"review\",\"startedAt\":2,\"readOnly\":true}\n",
+            "{\"kind\":\"message\",\"text\":\"Checking tests...\"}\n",
+            "{\"kind\":\"permission\",\"request\":0,\"toolCall\":\"c2\",\"title\":\"GITHUB_TOKEN=ghp_secret999 cargo test\",\"options\":[{\"id\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}\n",
+            "{\"kind\":\"answer\",\"request\":0,\"option\":\"deny\"}\n",
+            "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+        ),
+    );
+    runner.advance_pipeline("R2", &runner.run_by_id("R2").unwrap(), true);
+    let failed_secret = runner.pipeline("R2").unwrap();
+    let err2 = failed_secret.stages[0].error.as_deref().unwrap_or_default();
+    assert!(
+        err2.contains("read-only mode blocked a tool call"),
+        "redacted tool should use clean unnamed wording: {err2}"
+    );
+    assert!(!err2.contains("ghp_secret999"), "secret leaked: {err2}");
+}
+
+#[test]
+fn denied_tool_diagnostics_use_neutral_wording_on_writable_stages_and_ignore_non_rejections() {
+    let dir = TempDir::new("pipeline-denied-tool-writable");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    let write_log =
+        |id: &str, body: &str| fs::write(runs_dir.join(format!("{id}.jsonl")), body).unwrap();
+
+    // Writable Implement stage with rejected tool and empty reply uses neutral wording;
+    // allowed/withdrawn answers are ignored and empty Implement without denial still completes.
+    let mut writable = sample(
+        "R3",
+        WorkKind::Issue,
+        PipelineStatus::Running,
+        &[StageKind::Implement],
+    );
+    writable.stages[0].run_id = Some("R3".to_owned());
+    insert(&runner, writable);
+    write_log(
+        "R3",
+        concat!(
+            "{\"version\":10,\"id\":\"R3\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"impl\",\"startedAt\":3}\n",
+            "{\"kind\":\"permission\",\"request\":0,\"toolCall\":\"c3\",\"title\":\"gh pr merge 1\",\"options\":[{\"id\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}\n",
+            "{\"kind\":\"answer\",\"request\":0,\"option\":\"deny\"}\n",
+            "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+        ),
+    );
+    runner.advance_pipeline("R3", &runner.run_by_id("R3").unwrap(), true);
+    let failed_writable = runner.pipeline("R3").unwrap();
+    assert_eq!(failed_writable.status, PipelineStatus::Failed);
+    let err3 = failed_writable.stages[0]
+        .error
+        .as_deref()
+        .unwrap_or_default();
+    assert!(
+        err3.contains("tool call `gh pr merge 1` was rejected"),
+        "writable rejection should not blame read-only mode: {err3}"
+    );
+
+    let mut clean_writable = sample(
+        "R4",
+        WorkKind::Issue,
+        PipelineStatus::Running,
+        &[StageKind::Implement],
+    );
+    clean_writable.stages[0].run_id = Some("R4".to_owned());
+    insert(&runner, clean_writable);
+    write_log(
+        "R4",
+        concat!(
+            "{\"version\":10,\"id\":\"R4\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"impl\",\"startedAt\":4}\n",
+            "{\"kind\":\"permission\",\"request\":0,\"toolCall\":\"c4\",\"title\":\"cargo test\",\"options\":[{\"id\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}\n",
+            "{\"kind\":\"answer\",\"request\":0,\"option\":\"allow\"}\n",
+            "{\"kind\":\"permission\",\"request\":1,\"toolCall\":\"c5\",\"title\":\"withdrawn\",\"options\":[{\"id\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}\n",
+            "{\"kind\":\"answer\",\"request\":1,\"option\":null}\n",
+            "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+        ),
+    );
+    runner.advance_pipeline("R4", &runner.run_by_id("R4").unwrap(), true);
+    assert_eq!(
+        runner.pipeline("R4").unwrap().status,
+        PipelineStatus::Completed
+    );
+}
