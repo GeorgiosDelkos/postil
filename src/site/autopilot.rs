@@ -442,8 +442,10 @@ impl Site {
             && let Some(pr) = self.open_pr_for_issue(&item.repo_path, item.number)
         {
             return Some(format!(
-                "Skipped: issue #{} already has {pr} open",
-                item.number
+                "Skipped: issue #{} already has {} {}",
+                item.number,
+                pr.label,
+                pr.verb()
             ));
         }
         None

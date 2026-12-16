@@ -3695,14 +3695,8 @@ button.hub-chip:hover {
 /* PR Readiness Signal Strip (Review, Status, Tests, E2E) */
 .hub-pr-signals {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 10px;
-}
-
-@media (max-width: 900px) {
-  .hub-pr-signals {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 .hub-pr-signal {
@@ -3870,6 +3864,7 @@ button.hub-chip:hover {
   background: var(--removed);
 }
 
+.hub-ci-bar-seg.seg-action,
 .hub-ci-bar-seg.seg-running {
   background: var(--attention);
 }
@@ -3900,6 +3895,7 @@ button.hub-chip:hover {
   border-color: var(--removed-border);
 }
 
+.hub-ci-row.bucket-action,
 .hub-ci-row.bucket-running {
   border-color: var(--attention-border);
 }
@@ -3928,6 +3924,7 @@ button.hub-chip:hover {
   color: var(--removed);
 }
 
+.hub-ci-glyph.bucket-action,
 .hub-ci-glyph.bucket-running {
   background: var(--note-wash);
   color: var(--attention);

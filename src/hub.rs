@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use events::{EventStore, HubEvent, HubEventKind};
 pub(crate) use pipelines::{
     HubPipelineSummary, PipelineBrief, attach_pipelines_with_repos, index_best_pipeline_briefs,
+    local_open_pr_for_issue,
 };
 use triage::re_score_item;
 pub(crate) use triage::{decision_label_match, evaluate_issue, evaluate_pr};
@@ -1384,24 +1385,63 @@ impl HubManager {
     /// Returns all currently cached open issues across selected monitored repositories, stamped
     /// with any open pull request in the same repository that already closes the issue.
     pub(crate) fn open_issues_for_eval(&self) -> Vec<HubItem> {
-        let inner = lock(&self.inner);
+        let per_repo: Vec<Vec<HubItem>> = {
+            let inner = lock(&self.inner);
+            inner
+                .repos
+                .iter()
+                .filter(|repo| repo.selected)
+                .filter_map(|repo| inner.by_path.get(&repo.path))
+                .filter(|state| state.items.iter().any(|i| i.kind == WorkKind::Issue))
+                .map(|state| state.items.clone())
+                .collect()
+        };
         let mut out = Vec::new();
-        for repo in &inner.repos {
-            if !repo.selected {
-                continue;
-            }
-            if let Some(state) = inner.by_path.get(&repo.path) {
-                let linked = linked_prs_by_issue(&state.items);
-                for item in &state.items {
-                    if item.kind == WorkKind::Issue {
-                        let mut issue = item.clone();
-                        issue.linked_pr = linked.get(&issue.number).cloned();
-                        out.push(issue);
-                    }
-                }
-            }
+        for mut repo_items in per_repo {
+            stamp_linked_prs(&mut repo_items);
+            out.extend(repo_items.into_iter().filter(|i| i.kind == WorkKind::Issue));
         }
         out
+    }
+
+    /// Cheap check (no repo opening or pipeline disk I/O) for whether any selected repository
+    /// currently holds an open issue without a linked open pull request.
+    pub(crate) fn has_open_issue_without_linked_pr(&self) -> bool {
+        let per_repo: Vec<Vec<HubItem>> = {
+            let inner = lock(&self.inner);
+            inner
+                .repos
+                .iter()
+                .filter(|repo| repo.selected)
+                .filter_map(|repo| inner.by_path.get(&repo.path))
+                .filter(|state| state.items.iter().any(|i| i.kind == WorkKind::Issue))
+                .map(|state| state.items.clone())
+                .collect()
+        };
+        per_repo.into_iter().any(|repo_items| {
+            let linked = linked_prs_by_issue(&repo_items);
+            repo_items
+                .iter()
+                .any(|item| item.kind == WorkKind::Issue && !linked.contains_key(&item.number))
+        })
+    }
+
+    /// Returns the best open pull request cached in `repo_path` that closes `issue_number`,
+    /// regardless of whether the issue itself is present in the Hub cache.
+    pub(crate) fn linked_pr_for_issue(
+        &self,
+        repo_path: &str,
+        issue_number: u64,
+    ) -> Option<HubLinkedPr> {
+        let prs: Vec<HubItem> = self.read_state(repo_path, |state| {
+            state
+                .items
+                .iter()
+                .filter(|item| item.kind == WorkKind::PullRequest)
+                .cloned()
+                .collect()
+        })?;
+        linked_pr_for_issue_in_prs(&prs, issue_number)
     }
 
     /// Re-evaluates a single item with fresh `hippius-mem` recall and architecture map matching.
@@ -1438,12 +1478,12 @@ impl HubManager {
         updated.memories_checked = memories_checked;
 
         let writing = lock(&self.cache_writes);
-        let (to_save, linked_pr) = {
+        let (to_save, prs_for_link) = {
             let mut inner = lock(&self.inner);
             inner
                 .by_path
                 .get_mut(&key_used)
-                .map_or((None, None), |state| {
+                .map_or((None, Vec::new()), |state| {
                     if let Some(slot) = state
                         .items
                         .iter_mut()
@@ -1465,17 +1505,26 @@ impl HubManager {
                         }
                         *slot = updated.clone();
                     }
-                    let linked_pr = (kind == WorkKind::Issue)
-                        .then(|| linked_prs_by_issue(&state.items).remove(&number))
-                        .flatten();
-                    (state.cache_snapshot(), linked_pr)
+                    let prs = if kind == WorkKind::Issue {
+                        state
+                            .items
+                            .iter()
+                            .filter(|i| i.kind == WorkKind::PullRequest)
+                            .cloned()
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    (state.cache_snapshot(), prs)
                 })
         };
-        updated.linked_pr = linked_pr;
         if let Some((ts, items_snapshot, etag)) = to_save {
             save_repo_cache(&repo, ts, &items_snapshot, etag);
         }
         drop(writing);
+        if kind == WorkKind::Issue {
+            updated.linked_pr = linked_pr_for_issue_in_prs(&prs_for_link, number);
+        }
         (self.notify)();
         Ok(updated)
     }
@@ -1689,14 +1738,25 @@ impl HubManager {
         kind: WorkKind,
         number: u64,
     ) -> Option<HubItem> {
-        self.read_state(repo_path, |state| {
+        let (mut item, prs) = self.read_state(repo_path, |state| {
             let found = |item: &&HubItem| item.kind == kind && item.number == number;
-            let mut item = state.items.iter().find(found)?.clone();
-            if item.kind == WorkKind::Issue {
-                item.linked_pr = linked_prs_by_issue(&state.items).remove(&item.number);
-            }
-            Some(item)
-        })?
+            let item = state.items.iter().find(found)?.clone();
+            let prs = if item.kind == WorkKind::Issue {
+                state
+                    .items
+                    .iter()
+                    .filter(|i| i.kind == WorkKind::PullRequest)
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Some((item, prs))
+        })??;
+        if item.kind == WorkKind::Issue {
+            item.linked_pr = linked_pr_for_issue_in_prs(&prs, item.number);
+        }
+        Some(item)
     }
 
     /// Whether `item` is missing from `repo_path`'s snapshot only because a full list left it
@@ -1742,9 +1802,7 @@ impl HubManager {
                         open_issues: count(WorkKind::Issue),
                         open_prs: count(WorkKind::PullRequest),
                         items: if entry.selected {
-                            let mut repo_items = all.to_vec();
-                            stamp_linked_prs(&mut repo_items);
-                            repo_items
+                            all.to_vec()
                         } else {
                             Vec::new()
                         },
@@ -1796,6 +1854,8 @@ impl HubManager {
                 error,
             });
 
+            let mut repo_items = repo_items;
+            stamp_linked_prs(&mut repo_items);
             items.extend(repo_items);
         }
 
@@ -2291,9 +2351,9 @@ fn stamp_linked_prs(items: &mut [HubItem]) {
 fn linked_prs_by_issue(items: &[HubItem]) -> HashMap<u64, HubLinkedPr> {
     let mut by_issue: HashMap<u64, HubLinkedPr> = HashMap::new();
     for pr in items.iter().filter(|i| i.kind == WorkKind::PullRequest) {
-        let slug = pr_repo_slug(&pr.url);
-        let mut issues = closing_issue_numbers(&pr.body, slug);
-        for num in closing_issue_numbers(&pr.title, slug) {
+        let repo = pr_repo_identity(&pr.url);
+        let mut issues = closing_issue_numbers(&pr.body, repo);
+        for num in closing_issue_numbers(&pr.title, repo) {
             if !issues.contains(&num) {
                 issues.push(num);
             }
@@ -2315,39 +2375,114 @@ fn linked_prs_by_issue(items: &[HubItem]) -> HashMap<u64, HubLinkedPr> {
     by_issue
 }
 
-/// Extracts `owner/repo` from a GitHub pull request URL (`https://<host>/<owner>/<repo>/pull/<n>`).
-fn pr_repo_slug(url: &str) -> Option<&str> {
+/// Returns the best open pull request in `prs` that closes `issue_number`.
+fn linked_pr_for_issue_in_prs(prs: &[HubItem], issue_number: u64) -> Option<HubLinkedPr> {
+    let mut best: Option<HubLinkedPr> = None;
+    for pr in prs.iter().filter(|i| i.kind == WorkKind::PullRequest) {
+        let repo = pr_repo_identity(&pr.url);
+        let closes = closing_issue_numbers(&pr.body, repo).contains(&issue_number)
+            || closing_issue_numbers(&pr.title, repo).contains(&issue_number);
+        if !closes {
+            continue;
+        }
+        let replace = best
+            .as_ref()
+            .is_none_or(|cur| (!pr.is_draft, pr.number) > (!cur.is_draft, cur.number));
+        if replace {
+            best = Some(HubLinkedPr {
+                number: pr.number,
+                url: pr.url.clone(),
+                is_draft: pr.is_draft,
+            });
+        }
+    }
+    best
+}
+
+/// Extracts `(host, owner/repo)` from a GitHub pull request URL
+/// (`https://<host>/<owner>/<repo>/pull/<n>`).
+fn pr_repo_identity(url: &str) -> Option<(&str, &str)> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
-    let (_, path) = rest.split_once('/')?;
+    let (host, path) = rest.split_once('/')?;
+    if host.is_empty() || host.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
     let (slug, _) = path.split_once("/pull/")?;
+    if slug.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
     let mut parts = slug.split('/');
     let owner = parts.next().filter(|s| !s.is_empty())?;
     let repo = parts.next().filter(|s| !s.is_empty())?;
-    (parts.next().is_none() && !owner.is_empty() && !repo.is_empty()).then_some(slug)
+    (parts.next().is_none() && !owner.is_empty() && !repo.is_empty()).then_some((host, slug))
+}
+
+fn parse_opening_fence(trimmed: &str) -> Option<(u8, usize)> {
+    let first = *trimmed.as_bytes().first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let len = trimmed.bytes().take_while(|&b| b == first).count();
+    if len < 3 {
+        return None;
+    }
+    // CommonMark forbids backticks in a backtick fence's info string, so inline code like
+    // ```` ```Closes #42``` ```` does not open a fenced block.
+    if first == b'`' && trimmed[len..].contains('`') {
+        return None;
+    }
+    Some((first, len))
+}
+
+fn is_closing_fence(trimmed: &str, (fence_char, min_len): (u8, usize)) -> bool {
+    let len = trimmed.bytes().take_while(|&b| b == fence_char).count();
+    len >= min_len && trimmed[len..].trim().is_empty()
 }
 
 /// Extracts unique issue numbers closed by GitHub closing keywords (`close`, `closes`, `closed`,
 /// `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) in `text`, ignoring fenced code
-/// blocks and cross-repository references that do not match `repo_slug`.
-pub(crate) fn closing_issue_numbers(text: &str, repo_slug: Option<&str>) -> Vec<u64> {
+/// blocks, inline code spans, and cross-repository references that do not match `repo`
+/// (`(host, owner/repo)`).
+pub(crate) fn closing_issue_numbers(text: &str, repo: Option<(&str, &str)>) -> Vec<u64> {
     let mut out = Vec::new();
-    let mut in_fence = false;
+    let mut active_fence: Option<(u8, usize)> = None;
     for line in text.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
+        if let Some(fence) = active_fence {
+            if is_closing_fence(trimmed, fence) {
+                active_fence = None;
+            }
             continue;
         }
-        if !in_fence {
-            collect_line_closing_issues(line, repo_slug, &mut out);
+        if let Some(fence) = parse_opening_fence(trimmed) {
+            active_fence = Some(fence);
+            continue;
         }
+        collect_line_closing_issues(line, repo, &mut out);
     }
     out
 }
 
-fn collect_line_closing_issues(line: &str, repo_slug: Option<&str>, out: &mut Vec<u64>) {
+fn skip_inline_code_span(bytes: &[u8], start: usize) -> usize {
+    let ticks = bytes[start..].iter().take_while(|&&b| b == b'`').count();
+    let mut j = start + ticks;
+    while j < bytes.len() {
+        if bytes[j] == b'`' {
+            let run = bytes[j..].iter().take_while(|&&b| b == b'`').count();
+            if run == ticks {
+                return j + run;
+            }
+            j += run;
+        } else {
+            j += 1;
+        }
+    }
+    start + ticks
+}
+
+fn collect_line_closing_issues(line: &str, repo: Option<(&str, &str)>, out: &mut Vec<u64>) {
     // Longest-first so e.g. `closes` matches before `close`.
     const KEYWORDS: &[&str] = &[
         "resolves", "resolved", "resolve", "closes", "closed", "close", "fixes", "fixed", "fix",
@@ -2355,6 +2490,10 @@ fn collect_line_closing_issues(line: &str, repo_slug: Option<&str>, out: &mut Ve
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        if bytes[i] == b'`' {
+            i = skip_inline_code_span(bytes, i);
+            continue;
+        }
         let at_word_start =
             i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
         if !at_word_start || !bytes[i].is_ascii_alphabetic() {
@@ -2385,7 +2524,7 @@ fn collect_line_closing_issues(line: &str, repo_slug: Option<&str>, out: &mut Ve
             continue;
         }
         let target = &sep[ws_len..];
-        if let Some((num, consumed)) = parse_closing_issue_ref(target, repo_slug) {
+        if let Some((num, consumed)) = parse_closing_issue_ref(target, repo) {
             if !out.contains(&num) {
                 out.push(num);
             }
@@ -2396,23 +2535,29 @@ fn collect_line_closing_issues(line: &str, repo_slug: Option<&str>, out: &mut Ve
     }
 }
 
-fn parse_closing_issue_ref(target: &str, repo_slug: Option<&str>) -> Option<(u64, usize)> {
+fn parse_closing_issue_ref(target: &str, repo: Option<(&str, &str)>) -> Option<(u64, usize)> {
     if let Some(after_hash) = target.strip_prefix('#') {
         let (num, digits_len) = parse_issue_digits(after_hash, false)?;
         return Some((num, 1 + digits_len));
     }
     if target.starts_with("https://") || target.starts_with("http://") {
+        let (expected_host, expected_slug) = repo?;
         let scheme_len = if target.starts_with("https://") { 8 } else { 7 };
         let after_scheme = &target[scheme_len..];
         let host_end = after_scheme.find('/')?;
+        let host = &after_scheme[..host_end];
+        if host.is_empty()
+            || host.bytes().any(|b| b.is_ascii_whitespace())
+            || !host.eq_ignore_ascii_case(expected_host)
+        {
+            return None;
+        }
         let path = &after_scheme[host_end + 1..];
         let issues_pos = path.find("/issues/")?;
         let slug = &path[..issues_pos];
-        if slug.split('/').count() != 2 {
-            return None;
-        }
-        if let Some(expected) = repo_slug
-            && !slug.eq_ignore_ascii_case(expected)
+        if slug.bytes().any(|b| b.is_ascii_whitespace())
+            || slug.split('/').count() != 2
+            || !slug.eq_ignore_ascii_case(expected_slug)
         {
             return None;
         }
@@ -2422,15 +2567,14 @@ fn parse_closing_issue_ref(target: &str, repo_slug: Option<&str>) -> Option<(u64
         return Some((num, consumed));
     }
     // Same-repo shorthand `<owner>/<repo>#<n>`.
+    let (_, expected_slug) = repo?;
     let hash_pos = target.find('#')?;
     let slug = &target[..hash_pos];
     if slug.is_empty()
         || slug.bytes().any(|b| b.is_ascii_whitespace())
         || slug.split('/').count() != 2
+        || !slug.eq_ignore_ascii_case(expected_slug)
     {
-        return None;
-    }
-    if !repo_slug.is_some_and(|expected| slug.eq_ignore_ascii_case(expected)) {
         return None;
     }
     let (num, digits_len) = parse_issue_digits(&target[hash_pos + 1..], false)?;

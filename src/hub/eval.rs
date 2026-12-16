@@ -1770,13 +1770,25 @@ rl.on('line', (line) => {{
             "Fixed https://github.com/owner/repo/issues/105.\n",
             "Closes other/repo#55\n",
             "Fixes https://github.com/other/repo/issues/56\n",
+            "Fixes https://evil.example/owner/repo/issues/58\n",
+            "Fixes https://github.com bad/owner/repo/issues/59\n",
             "Fixes https://github.com/owner/repo/issues/57#issuecomment-123\n",
+            "Inline `Closes #61` and ``Fixes #62`` are ignored\n",
+            "```Closes #63``` stays inline and ignored, while Closes #64 still counts\n",
             "Bugfix #12, prefix #13, unclosed #14, related to #15, fixes #16a\n",
-            "```\nCloses #88\n```\n",
+            "```\nCloses #88\n~~~\nCloses #89\n```\n",
         );
         assert_eq!(
-            closing_issue_numbers(body, Some("owner/repo")),
-            vec![42, 7, 99, 105]
+            closing_issue_numbers(body, Some(("github.com", "owner/repo"))),
+            vec![42, 7, 99, 105, 64]
+        );
+        // Without a known repo identity, full issue URLs and owner/repo#N shorthands are ignored.
+        assert_eq!(
+            closing_issue_numbers(
+                "Closes #3, Fixes https://github.com/owner/repo/issues/4, Closes owner/repo#5",
+                None
+            ),
+            vec![3]
         );
     }
 

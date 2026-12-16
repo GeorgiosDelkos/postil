@@ -2,7 +2,7 @@
 // summaries, PR readiness signals, and hippius-mem backend labels), tested directly with
 // `node --test`.
 
-import { checkState, checkTone, isFailingCheck, prNumberOf } from "./runs-overview.js";
+import { checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
 
 export const PRIORITY_META = {
   P0: { id: "P0", label: "P0 · Critical", tone: "attention" },
@@ -418,30 +418,48 @@ export function issueHasReadyPr(item) {
 }
 
 const E2E_CHECK_RE =
-  /\b(e2e|end[-_\s]?to[-_\s]?end|playwright|cypress|selenium|browser[-_\s]?tests?)\b/i;
+  /(?:^|[^a-z0-9])(e2e|end[-_\s]?to[-_\s]?end|playwright|cypress|selenium|browser[-_\s]?tests?)(?=$|[^a-z0-9])/i;
 const TEST_CHECK_RE =
-  /\b(tests?|unit|specs?|pytest|jest|vitest|mocha|cargo[-_\s]?test|rspec|junit|mutants?)\b/i;
+  /(?:^|[^a-z0-9])(tests?|unit|specs?|pytest|jest|vitest|mocha|cargo[-_\s]?test|rspec|junit|mutants?)(?=$|[^a-z0-9])/i;
 const LINT_CHECK_RE =
-  /\b(lint|clippy|fmt|format|typecheck|oxlint|eslint|prettier|shellcheck|actionlint|zizmor|check)\b/i;
+  /(?:^|[^a-z0-9])(lint|clippy|fmt|format|typecheck|oxlint|eslint|prettier|shellcheck|actionlint|zizmor|check)(?=$|[^a-z0-9])/i;
 
-// Classifies a CI check by its workflow and job name into "e2e", "test", "lint", or null.
+// Classifies a CI check by its job name first (so e.g. a lint job inside a "Test & Lint" workflow
+// stays "lint"), falling back to its workflow name when the job name does not match a category.
 export function classifyCheck(check) {
-  const text = `${check?.workflowName ?? ""} ${check?.name ?? ""}`;
-  if (E2E_CHECK_RE.test(text)) return "e2e";
-  if (TEST_CHECK_RE.test(text)) return "test";
-  if (LINT_CHECK_RE.test(text)) return "lint";
+  const job = check?.name ?? "";
+  if (E2E_CHECK_RE.test(job)) return "e2e";
+  if (LINT_CHECK_RE.test(job)) return "lint";
+  if (TEST_CHECK_RE.test(job)) return "test";
+  const workflow = check?.workflowName ?? "";
+  if (E2E_CHECK_RE.test(workflow)) return "e2e";
+  if (TEST_CHECK_RE.test(workflow)) return "test";
+  if (LINT_CHECK_RE.test(workflow)) return "lint";
   return null;
 }
 
-// Buckets a CI check into "failed", "running", "passed", or "skipped" for sorting and counts.
+const RUNNING_CHECK_STATES = new Set([
+  "PENDING",
+  "IN_PROGRESS",
+  "QUEUED",
+  "WAITING",
+  "REQUESTED",
+  "EXPECTED",
+]);
+
+// Buckets a CI check into "failed", "action", "running", "passed", or "skipped" for sorting and
+// counts. Completed checks without a conclusion (e.g. STALE or null conclusion) fall into
+// "skipped" rather than appearing perpetually running, while ACTION_REQUIRED stays surfaced.
 export function checkBucket(check) {
   if (isFailingCheck(check)) return "failed";
-  if (checkTone(check) === "working") return "running";
-  if (checkState(check) === "SUCCESS") return "passed";
+  const state = checkState(check);
+  if (state === "ACTION_REQUIRED") return "action";
+  if (RUNNING_CHECK_STATES.has(state)) return "running";
+  if (state === "SUCCESS") return "passed";
   return "skipped";
 }
 
-const BUCKET_RANK = { failed: 0, running: 1, passed: 2, skipped: 3 };
+const BUCKET_RANK = { failed: 0, action: 1, running: 2, passed: 3, skipped: 4 };
 
 function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) {
   if (group.length === 0) {
@@ -461,6 +479,14 @@ function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) 
       label: active.length === 1 ? "Failed" : `${failed.length}/${active.length} failed`,
       detail: failed[0].name,
       tone: "failed",
+    };
+  }
+  const action = active.filter((c) => checkBucket(c) === "action");
+  if (action.length > 0) {
+    return {
+      label: "Action required",
+      detail: action[0].name,
+      tone: "attention",
     };
   }
   const running = active.filter((c) => checkBucket(c) === "running");
@@ -490,7 +516,7 @@ function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) 
 // test execution, and E2E test coverage) plus counts and failure-first sorted CI checks.
 export function summarizePrReadiness(item) {
   const checks = item?.checks ?? [];
-  const counts = { failed: 0, running: 0, passed: 0, skipped: 0, total: checks.length };
+  const counts = { failed: 0, action: 0, running: 0, passed: 0, skipped: 0, total: checks.length };
   for (const check of checks) {
     counts[checkBucket(check)] += 1;
   }
@@ -522,6 +548,7 @@ export function summarizePrReadiness(item) {
   // 2. Failures & mergeability
   const hasConflicts = item?.mergeable === "CONFLICTING";
   const firstFailed = sortedChecks.find((c) => checkBucket(c) === "failed");
+  const firstAction = sortedChecks.find((c) => checkBucket(c) === "action");
   let failures;
   if (counts.failed > 0 && hasConflicts) {
     failures = {
@@ -541,6 +568,13 @@ export function summarizePrReadiness(item) {
       label: "Conflicts",
       detail: "Merge conflicts with base branch",
       tone: "failed",
+    };
+  } else if (counts.action > 0) {
+    failures = {
+      label: counts.action === 1 ? "Action required" : `${counts.action} need action`,
+      detail:
+        counts.action === 1 ? firstAction.name : `${firstAction.name} +${counts.action - 1} more`,
+      tone: "attention",
     };
   } else if (counts.running > 0) {
     failures = {

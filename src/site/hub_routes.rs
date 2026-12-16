@@ -178,20 +178,32 @@ impl Site {
         });
     }
 
-    /// Returns a human label (e.g. `"PR #42"`) if issue `(repo_path, number)` already has an open
-    /// or merged pull request — either linked from open PRs in the same repository or attached to
-    /// its local Postil pipeline.
-    pub(super) fn open_pr_for_issue(&self, repo_path: &str, number: u64) -> Option<String> {
-        let mut item = self.hub.find_item(repo_path, WorkKind::Issue, number)?;
-        if let Some(pr) = &item.linked_pr {
-            return Some(format!("PR #{}", pr.number));
+    /// Returns the PR label and state (`open` vs `merged`) if issue `(repo_path, number)` already
+    /// has an open or merged pull request — checking Hub's open PRs and local pipelines/threads
+    /// independently so unsynced repos, past-the-end issues, and shadowed older pipelines are all
+    /// caught.
+    pub(super) fn open_pr_for_issue(&self, repo_path: &str, number: u64) -> Option<IssuePrBlock> {
+        if let Some(pr) = self.hub.linked_pr_for_issue(repo_path, number) {
+            return Some(IssuePrBlock {
+                label: format!("PR #{}", pr.number),
+                merged: false,
+            });
         }
-        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
-        let pr = item
-            .pipeline
-            .as_ref()
-            .and_then(|pipe| pipe.pull_request.as_ref())
-            .filter(|pr| pr.state != crate::thread::PullState::Closed)?;
+        let repo = self
+            .repo()
+            .ok()
+            .filter(|open| open.root() == Path::new(repo_path))
+            .or_else(|| self.hub.cached_repo(repo_path))
+            .or_else(|| Repo::open(Path::new(repo_path)).ok().map(Arc::new))?;
+        let live_ids: Vec<String> = self.live_runner_at(repo.root()).map_or_default(|runner| {
+            runner.with_pipelines(|list| {
+                list.iter()
+                    .filter(|p| p.kind == WorkKind::Issue && p.number == number)
+                    .map(|p| p.id.clone())
+                    .collect()
+            })
+        });
+        let pr = crate::hub::local_open_pr_for_issue(&repo, number, &live_ids)?;
         let label = pr
             .url
             .rsplit("/pull/")
@@ -199,7 +211,10 @@ impl Site {
             .and_then(|tail| tail.split(['?', '#', '/']).next())
             .and_then(|digits| digits.parse::<u64>().ok())
             .map_or_else(|| "a pull request".to_owned(), |n| format!("PR #{n}"));
-        Some(label)
+        Some(IssuePrBlock {
+            label,
+            merged: pr.state == crate::thread::PullState::Merged,
+        })
     }
 
     fn hub_view(&self) -> crate::hub::HubView {
@@ -486,9 +501,11 @@ impl Site {
             && let Some(pr) = self.open_pr_for_issue(&repo_root, request.number)
         {
             return Err(Error::BadRequest(format!(
-                "issue #{} already has {pr} open; review or update that PR instead of starting \
+                "issue #{} already has {} {}; review or update that PR instead of starting \
                  a new implementation",
-                request.number
+                request.number,
+                pr.label,
+                pr.verb()
             )));
         }
         self.fill_start_request(&mut request, &repo_root, use_memory);
@@ -792,8 +809,34 @@ impl Site {
     /// again from the stage it ended at, and answers the pipeline.
     fn retry_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: RetryPipelineBody = parse_body(body, Error::BadRequest)?;
-        let pipeline = self.runner()?.retry_pipeline(&request.pipeline)?;
+        let (repo, runner) = self.repo_and_runner()?;
+        if let Some(existing) = runner.pipeline(&request.pipeline)
+            && existing.kind == WorkKind::Issue
+            && let Some(pr) =
+                self.open_pr_for_issue(&repo.root().to_string_lossy(), existing.number)
+        {
+            return Err(Error::BadRequest(format!(
+                "issue #{} already has {} {}; review or update that PR instead of retrying \
+                 implementation",
+                existing.number,
+                pr.label,
+                pr.verb()
+            )));
+        }
+        let pipeline = runner.retry_pipeline(&request.pipeline)?;
         Ok(to_json(&pipeline))
+    }
+}
+
+/// Summary of an existing open or merged PR blocking new planning/implementation on an issue.
+pub(super) struct IssuePrBlock {
+    pub(super) label: String,
+    pub(super) merged: bool,
+}
+
+impl IssuePrBlock {
+    pub(super) const fn verb(&self) -> &'static str {
+        if self.merged { "merged" } else { "open" }
     }
 }
 

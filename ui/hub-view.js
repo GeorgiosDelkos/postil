@@ -1865,6 +1865,15 @@ export function hubView({
               el("span", "hub-ci-pill tone-failed", `${readiness.counts.failed} failed`),
             );
           }
+          if (readiness.counts.action > 0) {
+            pills.append(
+              el(
+                "span",
+                "hub-ci-pill tone-attention",
+                `${readiness.counts.action} action required`,
+              ),
+            );
+          }
           if (readiness.counts.running > 0) {
             pills.append(
               el("span", "hub-ci-pill tone-attention", `${readiness.counts.running} running`),
@@ -1914,6 +1923,7 @@ export function hubView({
           const total = readiness.counts.total;
           const segs = [
             ["failed", readiness.counts.failed],
+            ["action", readiness.counts.action],
             ["running", readiness.counts.running],
             ["passed", readiness.counts.passed],
             ["skipped", readiness.counts.skipped],
@@ -1928,7 +1938,7 @@ export function hubView({
 
           const rows = el("div", "hub-ci-rows");
           const catLabels = { e2e: "E2E", test: "Tests", lint: "Lint" };
-          const bucketGlyph = { failed: "✕", running: "●", passed: "✓", skipped: "–" };
+          const bucketGlyph = { failed: "✕", action: "!", running: "●", passed: "✓", skipped: "–" };
           for (const chk of readiness.sortedChecks) {
             const bucket = checkBucket(chk);
             const cat = classifyCheck(chk);
@@ -1968,12 +1978,16 @@ export function hubView({
       const lastText = el("div", "hub-last-run-info");
       const pr = pipe.pullRequest;
       const prNum = prNumberOf(pr?.url);
+      const linkedOpenPr = item.kind === "issue" && !pr ? (item.linkedPr ?? null) : null;
       let summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)}`;
       if (pipe.status === "needsDecision") {
         summaryText = `${laneLabel(pipe.lane)} Lane · Needs your decision`;
       } else if (pr) {
         const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";
         summaryText = `${laneLabel(pipe.lane)} Lane · ${prNum ? `PR #${prNum}` : "PR"} (${pr.state}${draftSuffix})`;
+      } else if (linkedOpenPr) {
+        const suffix = linkedOpenPr.isDraft ? "open · draft" : "open";
+        summaryText = `${laneLabel(pipe.lane)} Lane · PR #${linkedOpenPr.number} (${suffix})`;
       } else if (
         pipe.status === "completed" &&
         item.kind === "issue" &&
@@ -1986,9 +2000,11 @@ export function hubView({
           : `${laneLabel(pipe.lane)} Lane · Completed — Ready to Submit Review`;
       }
       lastText.append(el("span", "hub-last-run-id", pipe.id), el("span", "", summaryText));
-      if (webUrl(pr?.url)) {
-        const prLink = el("a", "md-link", `${prNum ? `PR #${prNum}` : "PR"} ↗`);
-        prLink.href = webUrl(pr.url);
+      const calloutPrUrl = pr?.url ?? linkedOpenPr?.url ?? null;
+      const calloutPrNum = pr ? prNum : (linkedOpenPr?.number ?? null);
+      if (webUrl(calloutPrUrl)) {
+        const prLink = el("a", "md-link", `${calloutPrNum ? `PR #${calloutPrNum}` : "PR"} ↗`);
+        prLink.href = webUrl(calloutPrUrl);
         prLink.rel = "noopener noreferrer";
         lastText.append(prLink);
       }
@@ -1996,7 +2012,7 @@ export function hubView({
       const readyForAction =
         needsDecisionCallout ||
         (pipe.status === "completed" &&
-          ((item.kind === "issue" && !pr && pipe.threadState === "open") ||
+          ((item.kind === "issue" && !pr && !linkedOpenPr && pipe.threadState === "open") ||
             (item.kind === "pullRequest" && !pipe.writablePr && !pipe.prReviewSubmitted)));
       const viewBtn = el(
         "button",
@@ -2044,7 +2060,7 @@ export function hubView({
         const openPrBtn = el("button", "button hub-icon-btn hub-eval-refresh");
         openPrBtn.type = "button";
         openPrBtn.append(el("span", "", `Open PR #${pr.number}`), uiIcon("arrowRight"));
-        openPrBtn.addEventListener("click", () => selectItem(linkedItem));
+        openPrBtn.addEventListener("click", () => revealItem(linkedItem));
         prCard.append(openPrBtn);
       }
       readingInner.append(prCard);
@@ -2305,12 +2321,13 @@ export function hubView({
         ),
       );
       const prBanner = el("div", "hub-open-pr-card");
+      const prVerb = issuePr.state === "merged" ? "merged" : "open";
       prBanner.append(
-        el("div", "hub-open-pr-title", `${prLabel} is already open for this issue`),
+        el("div", "hub-open-pr-title", `${prLabel} is already ${prVerb} for this issue`),
         el(
           "p",
           "hub-insp-hint",
-          "Planning, re-evaluation, and new implementations are disabled while a pull request exists. Review or update the PR directly.",
+          "Auto-evaluation, planning, and new implementations are paused while a pull request exists. Review or update the PR directly.",
         ),
       );
       prSec.append(prHead, prBanner);
@@ -2535,7 +2552,7 @@ export function hubView({
         const openPrBtn = el("button", "button primary hub-icon-btn hub-foot-primary");
         openPrBtn.type = "button";
         openPrBtn.append(el("span", "", `Open ${prLabel}`), uiIcon("arrowRight"));
-        openPrBtn.addEventListener("click", () => selectItem(linkedPrHubItem));
+        openPrBtn.addEventListener("click", () => revealItem(linkedPrHubItem));
         inspFoot.append(openPrBtn);
       } else if (webUrl(issuePr.url)) {
         const ghPrLink = el("a", "button primary hub-icon-btn hub-foot-primary");
@@ -2581,6 +2598,18 @@ export function hubView({
     workbench.append(wbBody, inspFoot);
     grid.append(readingCol, workbench);
     dom.inspBody.replaceChildren(grid);
+  }
+
+  // Selects `target` while clearing any active Hub filter or collapsed repo group that would
+  // otherwise hide it from the visible list (so `activeItem()` never snaps back to another item).
+  function revealItem(target) {
+    ui.kind = "all";
+    ui.priority = "all";
+    ui.query = "";
+    if (ui.dom?.searchInput) ui.dom.searchInput.value = "";
+    if (ui.dom?.prioSelect) ui.dom.prioSelect.value = "all";
+    ui.collapsedRepos.delete(target.repoPath);
+    selectItem(target);
   }
 
   return {
@@ -2653,12 +2682,7 @@ export function hubView({
       );
       if (found) {
         ui.pendingSelectIssue = null;
-        ui.kind = "all";
-        ui.priority = "all";
-        ui.query = "";
-        if (ui.dom?.searchInput) ui.dom.searchInput.value = "";
-        ui.collapsedRepos.delete(repoPath);
-        selectItem(found);
+        revealItem(found);
       } else {
         // Hub data may be stale (e.g. a newly published issue): remember target for next reload.
         ui.pendingSelectIssue = { repoPath, number };

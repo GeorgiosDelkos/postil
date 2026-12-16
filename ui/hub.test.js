@@ -482,3 +482,40 @@ test("summarizePrReadiness reports review, failures, tests, e2e, and failure-fir
   assert.equal(unreviewed.tests.label, "Not run");
   assert.equal(unreviewed.e2e.label, "No E2E");
 });
+
+test("classifyCheck handles snake_case job names and prefers job name over workflow name", async () => {
+  const { classifyCheck, checkBucket, summarizePrReadiness } = await import("./hub.js");
+  assert.equal(classifyCheck({ name: "page_e2e", workflowName: "CI" }), "e2e");
+  assert.equal(classifyCheck({ name: "unit_tests", workflowName: "CI" }), "test");
+  assert.equal(classifyCheck({ name: "clippy", workflowName: "Test & Lint" }), "lint");
+  assert.equal(classifyCheck({ name: "build", workflowName: "Playwright" }), "e2e");
+
+  assert.equal(
+    checkBucket({ name: "deploy gate", status: "COMPLETED", conclusion: "ACTION_REQUIRED" }),
+    "action",
+  );
+  assert.equal(
+    checkBucket({ name: "stale check", status: "COMPLETED", conclusion: "STALE" }),
+    "skipped",
+  );
+  assert.equal(
+    checkBucket({ name: "done null", status: "COMPLETED", conclusion: null }),
+    "skipped",
+  );
+
+  const actionPr = summarizePrReadiness({
+    kind: "pullRequest",
+    number: 159,
+    checks: [
+      { name: "unit_tests", workflowName: "CI", status: "COMPLETED", conclusion: "SUCCESS" },
+      { name: "approval", workflowName: "CI", status: "COMPLETED", conclusion: "ACTION_REQUIRED" },
+      { name: "old", workflowName: "CI", status: "COMPLETED", conclusion: "STALE" },
+    ],
+  });
+  assert.equal(actionPr.failures.label, "Action required");
+  assert.equal(actionPr.failures.tone, "attention");
+  assert.equal(actionPr.counts.action, 1);
+  assert.equal(actionPr.counts.running, 0);
+  assert.equal(actionPr.counts.skipped, 1);
+  assert.equal(actionPr.sortedChecks[0].name, "approval");
+});
