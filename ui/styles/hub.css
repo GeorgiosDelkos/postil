@@ -1544,7 +1544,8 @@ button.hub-chip:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 3px 6px;
   min-width: 0;
 }
 
@@ -4032,6 +4033,11 @@ button.hub-chip:hover {
   height: 18px;
 }
 
+.hub-issue-disclosure:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .hub-issue-parent-row > .hub-tree-item {
   flex: 1 1 auto;
   min-width: 0;
@@ -4054,8 +4060,8 @@ button.hub-chip:hover {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  margin: 0 0 3px 16px;
-  padding-left: 12px;
+  margin: 0 0 3px 12px;
+  padding-left: 10px;
   min-width: 0;
 }
 
@@ -4067,24 +4073,26 @@ button.hub-chip:hover {
 .hub-tree-pr-branch::before {
   content: "";
   position: absolute;
-  left: -10px;
+  left: -8px;
   top: -4px;
-  width: 9px;
+  width: 7px;
   height: 20px;
   border-left: 1.5px solid var(--border-strong);
   border-bottom: 1.5px solid var(--border-strong);
   border-bottom-left-radius: 6px;
+  z-index: 1;
   pointer-events: none;
 }
 
 .hub-tree-pr-branch:not(:last-child)::after {
   content: "";
   position: absolute;
-  left: -10px;
-  top: 14px;
+  left: -8px;
+  top: -4px;
   bottom: -5px;
   width: 1.5px;
   background: var(--border-strong);
+  z-index: 0;
   pointer-events: none;
 }
 
@@ -4097,6 +4105,14 @@ button.hub-chip:hover {
   gap: 3px;
   background: var(--surface);
   border-color: var(--border);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card.is-working {
+  border-color: var(--accent-border);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card.is-gate {
+  border-color: var(--attention-border);
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card:hover {

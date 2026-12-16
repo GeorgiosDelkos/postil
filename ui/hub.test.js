@@ -627,23 +627,41 @@ test("buildRepoHubTree nests open PRs under their linked issue, sorts by group p
     [101],
   );
 
-  // A PR closing two open issues attaches once under the higher-priority issue (no duplicates).
+  // Filtering to P2 on `all` excludes non-matching P0 PR #101 so it never leaks or hoists #10.
+  const p2Tree = buildRepoHubTree(items, { kind: "all", priority: "P2" });
+  assert.deepEqual(
+    p2Tree.map((e) => [e.item.number, e.children.map((c) => c.number)]),
+    [
+      [10, [103]],
+      [11, []],
+    ],
+  );
+
+  // A PR closing two open issues attaches once under the higher-priority issue when unfiltered,
+  // and prefers the matching issue when a search filter matches only the lower-priority one.
   const multi = [
     {
       repoPath: repo,
       repoName: "postil",
       kind: "issue",
       number: 20,
-      title: "High",
+      title: "Auth",
       priority: "P1",
     },
-    { repoPath: repo, repoName: "postil", kind: "issue", number: 21, title: "Low", priority: "P3" },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "issue",
+      number: 21,
+      title: "Login",
+      priority: "P3",
+    },
     {
       repoPath: repo,
       repoName: "postil",
       kind: "pullRequest",
       number: 200,
-      title: "Closes #20 and #21",
+      title: "Fix Login and Auth",
       priority: "P2",
       linkedIssues: [21, 20],
     },
@@ -654,6 +672,41 @@ test("buildRepoHubTree nests open PRs under their linked issue, sorts by group p
     [
       [20, [200]],
       [21, []],
+    ],
+  );
+  const loginTree = buildRepoHubTree(multi, { kind: "all", query: "Login" });
+  assert.deepEqual(
+    loginTree.map((e) => [e.item.number, e.matchedSelf, e.children.map((c) => c.number)]),
+    [[21, true, [200]]],
+  );
+
+  // A dimmed P0 context parent must not hoist its matching P3 PR above a matching P2 issue.
+  const rankItems = [
+    { repoPath: repo, repoName: "postil", kind: "issue", number: 30, title: "Big", priority: "P0" },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "issue",
+      number: 31,
+      title: "SearchMatch",
+      priority: "P2",
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "pullRequest",
+      number: 300,
+      title: "SearchMatch child",
+      priority: "P3",
+      linkedIssues: [30],
+    },
+  ];
+  const rankTree = buildRepoHubTree(rankItems, { kind: "all", query: "SearchMatch" });
+  assert.deepEqual(
+    rankTree.map((e) => [e.item.number, e.matchedSelf, e.children.map((c) => c.number)]),
+    [
+      [31, true, []],
+      [30, false, [300]],
     ],
   );
 });

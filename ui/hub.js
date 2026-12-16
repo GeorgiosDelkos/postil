@@ -674,6 +674,12 @@ export function buildRepoHubTree(
     }
   }
 
+  const hasFilter = priority !== "all" || query.trim() !== "";
+  const matchedKeys = hasFilter
+    ? new Set(filterHubItems(items, { kind: "all", priority, query }).map(itemKey))
+    : null;
+  const matches = (item) => (matchedKeys ? matchedKeys.has(itemKey(item)) : true);
+
   const childrenByIssueNum = new Map();
   const attachedPrKeys = new Set();
   for (const item of items) {
@@ -686,23 +692,23 @@ export function buildRepoHubTree(
       if (issueByNum.has(num) && !candidates.includes(num)) candidates.push(num);
     }
     if (candidates.length === 0) continue;
-    // Attach multi-issue PRs once under their highest-priority matching open issue.
-    candidates.sort(
-      (a, b) =>
-        orderIndex.get(itemKey(issueByNum.get(a))) - orderIndex.get(itemKey(issueByNum.get(b))),
-    );
+    // Attach multi-issue PRs once under their highest-priority matching open issue (preferring
+    // an issue that matches the active filter over one that does not).
+    candidates.sort((a, b) => {
+      const issueA = issueByNum.get(a);
+      const issueB = issueByNum.get(b);
+      if (hasFilter) {
+        const matchDiff = Number(matches(issueB)) - Number(matches(issueA));
+        if (matchDiff !== 0) return matchDiff;
+      }
+      return orderIndex.get(itemKey(issueA)) - orderIndex.get(itemKey(issueB));
+    });
     const parentNum = candidates[0];
     const children = childrenByIssueNum.get(parentNum) ?? [];
     children.push(item);
     childrenByIssueNum.set(parentNum, children);
     attachedPrKeys.add(itemKey(item));
   }
-
-  const hasFilter = priority !== "all" || query.trim() !== "";
-  const matchedKeys = hasFilter
-    ? new Set(filterHubItems(items, { kind: "all", priority, query }).map(itemKey))
-    : null;
-  const matches = (item) => (matchedKeys ? matchedKeys.has(itemKey(item)) : true);
 
   const entries = [];
   for (const item of items) {
@@ -712,24 +718,19 @@ export function buildRepoHubTree(
       continue;
     }
     const allChildren = childrenByIssueNum.get(item.number) ?? [];
+    const visibleChildren = hasFilter ? allChildren.filter(matches) : allChildren;
     const selfMatches = matches(item);
     if (selfMatches) {
-      const matchingChildren = hasFilter ? allChildren.filter(matches) : allChildren;
-      entries.push({
-        item,
-        children: hasFilter && matchingChildren.length > 0 ? matchingChildren : allChildren,
-        matchedSelf: true,
-      });
-    } else if (hasFilter) {
-      const matchingChildren = allChildren.filter(matches);
-      if (matchingChildren.length > 0) {
-        entries.push({ item, children: matchingChildren, matchedSelf: false });
-      }
+      entries.push({ item, children: visibleChildren, matchedSelf: true });
+    } else if (visibleChildren.length > 0) {
+      entries.push({ item, children: visibleChildren, matchedSelf: false });
     }
   }
 
   const groupRank = (entry) => {
-    let best = orderIndex.get(itemKey(entry.item)) ?? Number.MAX_SAFE_INTEGER;
+    let best = entry.matchedSelf
+      ? (orderIndex.get(itemKey(entry.item)) ?? Number.MAX_SAFE_INTEGER)
+      : Number.MAX_SAFE_INTEGER;
     for (const child of entry.children) {
       best = Math.min(best, orderIndex.get(itemKey(child)) ?? Number.MAX_SAFE_INTEGER);
     }

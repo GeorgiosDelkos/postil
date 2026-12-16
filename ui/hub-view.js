@@ -561,14 +561,23 @@ export function hubView({
     return items.find((item) => itemKey(item) === ui.selectedKey) ?? fallback ?? items[0];
   }
 
-  function expandParentIssuesForPr(prItem) {
-    if (!prItem || prItem.kind !== "pullRequest") return;
-    const linked = new Set(prItem.linkedIssues ?? []);
+  function linkedOpenIssuesForPr(prItem) {
+    if (!prItem || prItem.kind !== "pullRequest") return [];
+    const closingNums = new Set(prItem.linkedIssues ?? []);
+    const out = [];
     for (const each of ui.data?.items ?? []) {
       if (each.kind !== "issue" || each.repoPath !== prItem.repoPath) continue;
-      if (linked.has(each.number) || issueLinkedPrNumbers(each).includes(prItem.number)) {
-        ui.collapsedIssues.delete(itemKey(each));
+      const closes = closingNums.has(each.number);
+      if (closes || issueLinkedPrNumbers(each).includes(prItem.number)) {
+        out.push({ issue: each, closes });
       }
+    }
+    return out;
+  }
+
+  function expandParentIssuesForPr(prItem) {
+    for (const { issue } of linkedOpenIssuesForPr(prItem)) {
+      ui.collapsedIssues.delete(itemKey(issue));
     }
   }
 
@@ -1067,6 +1076,7 @@ export function hubView({
     if (selected) {
       const key = itemKey(selected);
       if (ui.selectedKey !== key) {
+        expandParentIssuesForPr(selected);
         choose(selected, settingsView);
         void autoEvaluateIfStale(selected);
       } else {
@@ -1125,6 +1135,14 @@ export function hubView({
       selected?.kind === "issue"
         ? (findPlanForIssue?.(selected.repoPath, selected.number)?.id ?? null)
         : null;
+    const linkedPrIssuesKey =
+      selected?.kind === "pullRequest"
+        ? linkedOpenIssuesForPr(selected).map(({ issue, closes }) => [
+            issue.number,
+            issue.title,
+            closes,
+          ])
+        : null;
     const hasActiveFilters = Boolean(ui.query.trim()) || ui.priority !== "all" || ui.kind !== "all";
     const hasRepos = (ui.data?.repos?.length ?? 0) > 0;
     const inspDigest = JSON.stringify([
@@ -1142,6 +1160,7 @@ export function hubView({
       ui.launching,
       ui.modelsSeq,
       linkedPlanId,
+      linkedPrIssuesKey,
       settingsView?.settings?.enabledAgents ?? [],
     ]).concat("\n", selected ? itemDigest(selected) : "");
 
@@ -1463,12 +1482,7 @@ export function hubView({
 
     const buildTreeItemButton = (
       item,
-      {
-        isChildPr = false,
-        hideLinkedPrBadge = false,
-        collapsedPrCount = 0,
-        isContext = false,
-      } = {},
+      { isChildPr = false, hideLinkedPrBadge = false, collapsedPrs = [], isContext = false } = {},
     ) => {
       const key = itemKey(item);
       const isSelected = selected && itemKey(selected) === key;
@@ -1523,13 +1537,9 @@ export function hubView({
         const decBadge = el("span", "hub-tree-live tone-attention");
         decBadge.append(el("span", "inbox-dot tone-attention"), el("span", "", "Decision"));
         rightBadges.append(decBadge);
-      } else if (collapsedPrCount > 0) {
+      } else if (collapsedPrs.length > 0) {
         const badgeText =
-          collapsedPrCount > 1
-            ? `${collapsedPrCount} PRs`
-            : treeIssuePr?.number
-              ? `PR #${treeIssuePr.number}`
-              : "1 PR";
+          collapsedPrs.length > 1 ? `${collapsedPrs.length} PRs` : `PR #${collapsedPrs[0].number}`;
         rightBadges.append(el("span", "hub-tree-prio tone-done", badgeText));
       } else if (treeIssuePr && !hideLinkedPrBadge) {
         rightBadges.append(
@@ -1589,7 +1599,7 @@ export function hubView({
       for (const repo of repos) {
         const repoTree = treesByRepo.get(repo.path) ?? [];
         const repoVisibleCount = repoTree.reduce(
-          (sum, entry) => sum + 1 + entry.children.length,
+          (sum, entry) => sum + (entry.matchedSelf ? 1 : 0) + entry.children.length,
           0,
         );
         const expanded = repo.selected && !ui.collapsedRepos.has(repo.path);
@@ -1709,7 +1719,7 @@ export function hubView({
                 continue;
               }
               const issueKey = itemKey(entry.item);
-              const isCollapsed = ui.collapsedIssues.has(issueKey);
+              const isCollapsed = entry.matchedSelf && ui.collapsedIssues.has(issueKey);
               const hasSelectedChild = Boolean(
                 selected && entry.children.some((c) => itemKey(c) === itemKey(selected)),
               );
@@ -1724,7 +1734,8 @@ export function hubView({
                 "▸",
               );
               issueToggle.type = "button";
-              issueToggle.tabIndex = -1;
+              issueToggle.disabled = !entry.matchedSelf;
+              issueToggle.dataset.focusKey = `hub-issue-toggle:${issueKey}`;
               issueToggle.setAttribute(
                 "aria-label",
                 isCollapsed
@@ -1734,6 +1745,7 @@ export function hubView({
               issueToggle.setAttribute("aria-expanded", String(!isCollapsed));
               issueToggle.addEventListener("click", (event) => {
                 event.stopPropagation();
+                if (!entry.matchedSelf) return;
                 if (ui.collapsedIssues.has(issueKey)) ui.collapsedIssues.delete(issueKey);
                 else ui.collapsedIssues.add(issueKey);
                 render();
@@ -1742,7 +1754,7 @@ export function hubView({
                 issueToggle,
                 buildTreeItemButton(entry.item, {
                   hideLinkedPrBadge: !isCollapsed,
-                  collapsedPrCount: isCollapsed ? entry.children.length : 0,
+                  collapsedPrs: isCollapsed ? entry.children : [],
                   isContext: !entry.matchedSelf,
                 }),
               );
@@ -1907,20 +1919,13 @@ export function hubView({
           `+${item.additions} −${item.deletions} · ${item.changedFiles}f`,
         ),
       );
-      const linkedIssueNums = new Set(item.linkedIssues ?? []);
-      const linkedOpenIssues = (ui.data?.items ?? []).filter(
-        (each) =>
-          each.kind === "issue" &&
-          each.repoPath === item.repoPath &&
-          (linkedIssueNums.has(each.number) || issueLinkedPrNumbers(each).includes(item.number)),
-      );
-      for (const linkedIssue of linkedOpenIssues) {
+      for (const { issue: linkedIssue, closes } of linkedOpenIssuesForPr(item)) {
         const issueChip = el("button", "hub-linked-issue-btn");
         issueChip.type = "button";
         issueChip.title = `Jump to Issue #${linkedIssue.number}: ${linkedIssue.title}`;
         issueChip.append(
           uiIcon("issue", "hub-meta-icon"),
-          el("span", "", `Closes #${linkedIssue.number}`),
+          el("span", "", `${closes ? "Closes" : "Issue"} #${linkedIssue.number}`),
         );
         issueChip.addEventListener("click", () => revealItem(linkedIssue));
         badges.append(issueChip);
