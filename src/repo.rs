@@ -1520,6 +1520,95 @@ impl Repo {
         })
     }
 
+    /// Fetches `refs/heads/<base_branch>` from `remote` into a PR-scoped ref
+    /// (`refs/postil/pr/<number>-base`) without writing `FETCH_HEAD` or touching any local
+    /// branch, and returns the resolved commit OID. Uses `search_path` so credential helpers on
+    /// the user's `PATH` work when Postil is launched from the Dock.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `base_branch` is not a valid branch name, or the git error
+    /// when the fetch fails or the ref does not resolve to a commit.
+    pub(crate) fn fetch_pr_base(
+        &self,
+        remote: &str,
+        number: u64,
+        base_branch: &str,
+        search_path: &OsStr,
+    ) -> Result<String> {
+        let trimmed = base_branch.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('-')
+            || git(
+                &self.root,
+                &["check-ref-format", &format!("refs/heads/{trimmed}")],
+            )
+            .is_err()
+        {
+            return Err(Error::BadRequest(format!(
+                "invalid PR base branch name {base_branch:?}"
+            )));
+        }
+        let local_ref = format!("refs/postil/pr/{number}-base");
+        let refspec = format!("+refs/heads/{trimmed}:{local_ref}");
+        let args = [
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--quiet",
+            remote,
+            refspec.as_str(),
+        ]
+        .map(OsStr::new);
+        let mut command = git_command(&self.root, Search::Here);
+        command
+            .args(args)
+            .env("PATH", search_path)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        drop(output_of(command, &args, None)?);
+        self.ref_commit(&local_ref)?.ok_or_else(|| Error::Git {
+            command: format!("git fetch {remote} {refspec}"),
+            stderr: format!("{local_ref} did not resolve to a commit"),
+        })
+    }
+
+    /// Whether a merge is currently in progress in this worktree (`MERGE_HEAD` exists).
+    ///
+    /// # Errors
+    ///
+    /// The git error if `git rev-parse` fails unexpectedly.
+    pub(crate) fn has_merge_head(&self) -> Result<bool> {
+        Ok(self.ref_commit("MERGE_HEAD")?.is_some())
+    }
+
+    /// Sorted unique repository-relative paths currently marked unmerged (conflicted) in the
+    /// index.
+    ///
+    /// # Errors
+    ///
+    /// The git error if `git ls-files --unmerged` fails.
+    pub(crate) fn unmerged_paths(&self) -> Result<Vec<String>> {
+        let listed = git(&self.root, &["ls-files", "--unmerged", "-z"])?;
+        let mut paths = Vec::new();
+        for entry in listed.split_terminator('\0') {
+            if let Some((_, path)) = entry.split_once('\t')
+                && paths.last().map(String::as_str) != Some(path)
+            {
+                paths.push(path.to_owned());
+            }
+        }
+        Ok(paths)
+    }
+
+    /// The commit a local branch `branch` (`refs/heads/<branch>`) resolves to, if it exists.
+    pub(crate) fn local_branch_commit(&self, branch: &str) -> Result<Option<String>> {
+        let trimmed = branch.trim();
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            return Ok(None);
+        }
+        self.ref_commit(&format!("refs/heads/{trimmed}"))
+    }
+
     /// The commit the full ref name `name` (or `HEAD`) resolves to, or `None` when it names
     /// nothing.
     fn ref_commit(&self, name: &str) -> Result<Option<String>> {
@@ -1806,6 +1895,16 @@ impl Repo {
     ///
     /// The git errors, such as a missing `user.name`, or a working tree with no commit.
     pub(crate) fn commit_all(&self, message: &str) -> Result<String> {
+        // Never stage over unmerged conflict entries: `git add --all` would mark conflict
+        // markers as resolved and commit `<<<<<<<` into the thread's branch.
+        let unmerged = self.unmerged_paths()?;
+        if !unmerged.is_empty() {
+            return Err(Error::Git {
+                command: "commit".to_owned(),
+                stderr: format!("unresolved merge conflicts in {}", unmerged.join(", ")),
+            });
+        }
+        let merging = self.has_merge_head()?;
         // No hooks: writing the index runs `post-index-change`. `--sparse` (git 2.34): in a
         // worktree with a sparse checkout, which it takes from the engineer's, a file the agent
         // writes outside the patterns is refused without it ("outside of your sparse-checkout
@@ -1817,6 +1916,8 @@ impl Repo {
         // What was staged, not what `git status` lists: a submodule or a repository inside
         // the worktree with changes of its own is listed, but `git add` stages nothing for it,
         // and a commit of nothing fails. `diff --cached --quiet` exits 1 when there is any.
+        // When `MERGE_HEAD` is present (e.g. conflicts all resolved in favor of `HEAD`), git
+        // still needs a merge commit even if the staged tree matches `HEAD`.
         let staged = git(
             &self.root,
             &[
@@ -1829,7 +1930,7 @@ impl Repo {
             ],
         )
         .is_err();
-        if staged {
+        if staged || merging {
             git(
                 &self.root,
                 &[

@@ -531,14 +531,20 @@ fn write_extra_instructions(text: &mut String, extra_instructions: Option<&str>)
     }
 }
 
-/// Builds the Stage 1 (`Plan`) prompt, read-only; `ci_context` is the CI failure a writable PR
-/// run is to fix, and `extra_instructions` carries launch-time engineer guidance.
+/// Optional context inputs passed into [`plan_prompt`].
+#[derive(Debug, Default)]
+pub(crate) struct PlanInputs<'a> {
+    pub(crate) revision_feedback: Option<&'a str>,
+    pub(crate) ci_context: Option<&'a str>,
+    pub(crate) extra_instructions: Option<&'a str>,
+    pub(crate) conflict_base_oid: Option<&'a str>,
+}
+
+/// Builds the Stage 1 (`Plan`) prompt, read-only.
 pub(crate) fn plan_prompt(
     task: &TaskContext,
     memories: &MemoryBlock,
-    revision_feedback: Option<&str>,
-    ci_context: Option<&str>,
-    extra_instructions: Option<&str>,
+    inputs: &PlanInputs<'_>,
 ) -> String {
     let mut text = String::from(
         "You are the Lead Architect planning an implementation for this repository. Do not edit \
@@ -548,9 +554,10 @@ pub(crate) fn plan_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
-    write_ci_context(&mut text, ci_context);
-    write_extra_instructions(&mut text, extra_instructions);
-    if let Some(feedback) = revision_feedback {
+    write_ci_context(&mut text, inputs.ci_context);
+    write_conflict_plan_guidance(&mut text, inputs.conflict_base_oid);
+    write_extra_instructions(&mut text, inputs.extra_instructions);
+    if let Some(feedback) = inputs.revision_feedback {
         writeln!(
             text,
             "Revision feedback from the engineer on your previous plan:\n{}\n",
@@ -634,6 +641,7 @@ pub(crate) struct PlanJudgeInputs<'a> {
     pub(crate) plan_doc: Option<&'a PlanDocument>,
     pub(crate) ci_context: Option<&'a str>,
     pub(crate) extra_instructions: Option<&'a str>,
+    pub(crate) conflict_base_oid: Option<&'a str>,
 }
 
 /// Builds the Stage 2 (`PlanJudge`) prompt for Hard Lane (read-only second Frontier model).
@@ -651,6 +659,7 @@ pub(crate) fn plan_judge_prompt(
         text.push_str(memories.as_str());
     }
     write_ci_context(&mut text, inputs.ci_context);
+    write_conflict_plan_guidance(&mut text, inputs.conflict_base_oid);
     write_extra_instructions(&mut text, inputs.extra_instructions);
     text.push_str("Proposed implementation plan:\n\n");
     if let Some(doc) = inputs.plan_doc {
@@ -684,6 +693,7 @@ pub(crate) fn plan_judge_prompt(
 /// Optional plan/gate inputs passed into [`issue_implement_prompt`].
 #[derive(Debug)]
 pub(crate) struct ImplementInputs<'a> {
+    pub(crate) lane: Lane,
     pub(crate) plan: Option<&'a PlanDocument>,
     pub(crate) accepted_proposals: &'a [PlanProposal],
     pub(crate) extra_instructions: Option<&'a str>,
@@ -691,6 +701,12 @@ pub(crate) struct ImplementInputs<'a> {
     /// it: the repository's text, never the engineer's (`PipelineRun::ci_context`).
     pub(crate) ci_context: Option<&'a str>,
     pub(crate) with_team_memory_hint: bool,
+    /// True when the engineer explicitly launched a writable PR run to resolve merge conflicts
+    /// with the PR's base branch.
+    pub(crate) resolve_conflicts: bool,
+    /// Pre-fetched commit OID of the PR's base branch when `resolve_conflicts` is true, so the
+    /// sandboxed implementer can run `git merge <oid>` without needing network credentials.
+    pub(crate) conflict_base_oid: Option<&'a str>,
 }
 
 /// Opening paragraph of [`issue_implement_prompt`].
@@ -717,26 +733,107 @@ pub(crate) fn issue_implement_prompt(
         text.push_str(memories.as_str());
     }
     write_implement_inputs(&mut text, inputs);
-    text.push_str(
-        "Only implement changes directly if the fix is trivial, unambiguous, and self-contained. \
-         If the issue or CI failure requires a product, UX, API, security, or architectural \
-         decision, is underspecified with multiple valid approaches, involves merge conflicts, or \
-         appears to be a flaky/external CI infrastructure error, do NOT edit or create any files: \
-         stop and end your reply with one JSON object in a code block fenced as json with the \
-         fields: needsDecision (true), reason (concise explanation of why human judgment is \
-         needed), questions (array of specific questions for the engineer), and options (array of \
-         viable options with brief tradeoffs).\n\n\
-         Otherwise, implement the solution cleanly. For any code change beyond pure docs, \
-         comments, or typos, write or update focused tests covering the change, and run the \
-         relevant checks and tests until they pass. Never weaken, skip, or delete existing \
-         assertions just to make tests or CI pass (if a failing test reveals a genuine behavior \
-         or spec conflict, stop and return needsDecision instead). Summarize what you did. Never \
-         merge any pull request or branch (do not run `gh pr merge`, `git merge`, or merge into a \
-         base/default branch): leave all pull requests and branches open for the engineer to \
-         review and merge.\n\n",
-    );
+    if inputs.lane == Lane::Easy {
+        text.push_str(
+            "Easy lane scope: keep this run fast and tightly scoped to the specific files, \
+             symbols, and failure cases described above. Do not audit unrelated files, tests, \
+             or modules across the repository, and do not refactor code outside the requested \
+             fix. After making the minimal clean change, run only targeted tests and checks for \
+             the files you touched, then summarize and finish.\n\n",
+        );
+    }
+    if inputs.resolve_conflicts {
+        if let Some(base_oid) = inputs.conflict_base_oid {
+            writeln!(
+                text,
+                "Merge conflict resolution: this pull request currently has merge conflicts with \
+                 its base branch. The latest base branch commit (`{base_oid}`) has already been \
+                 fetched into this repository: inspect it and merge it directly into the current \
+                 PR branch with `git merge {base_oid}` (do NOT run `git fetch`, as remote \
+                 credentials are sandboxed, and NEVER run `git rebase` — Postil pushes \
+                 fast-forward updates to the PR branch without force-pushing and requires new \
+                 commits to descend from the thread's starting commit). Resolve all conflict \
+                 markers cleanly while preserving the intent of both branches, commit the \
+                 completed merge (`git commit --no-edit`), fix any resulting build/test/CI \
+                 failures, and run the relevant checks and tests until they pass. If resolving a \
+                 conflict requires an ambiguous product, UX, API, security, or architectural \
+                 decision rather than a clear code merge, run `git merge --abort` and stop with \
+                 the `needsDecision` JSON block below.\n",
+            )
+            .expect("writing to String cannot fail");
+        } else {
+            text.push_str(
+                "Merge conflict resolution: this pull request currently has merge conflicts with \
+                 its base branch. Merge the latest base branch listed above into the current PR \
+                 branch (`git merge`). NEVER run `git rebase` (Postil pushes fast-forward updates \
+                 to the PR branch without force-pushing and requires new commits to descend from \
+                 the thread's starting commit). Resolve all conflict markers cleanly while \
+                 preserving the intent of both branches, commit the completed merge (`git commit \
+                 --no-edit`), fix any resulting build/test/CI failures, and run the relevant \
+                 checks and tests until they pass. If resolving a conflict requires an ambiguous \
+                 product, UX, API, security, or architectural decision rather than a clear code \
+                 merge, run `git merge --abort` and stop with the `needsDecision` JSON block \
+                 below.\n\n",
+            );
+        }
+        text.push_str(
+            "Only implement changes directly if the resolution and fix are clear and \
+             self-contained. If the task or CI failure requires a product, UX, API, security, or \
+             architectural decision, is underspecified with multiple valid approaches, or appears \
+             to be a flaky/external CI infrastructure error, do NOT leave partial edits: stop and \
+             end your reply with one JSON object in a code block fenced as json with the fields: \
+             needsDecision (true), reason (concise explanation of why human judgment is needed), \
+             questions (array of specific questions for the engineer), and options (array of \
+             viable options with brief tradeoffs).\n\n\
+             Otherwise, implement the solution cleanly. For any code change beyond pure docs, \
+             comments, or typos, write or update focused tests covering the change, and run the \
+             relevant checks and tests until they pass. Never weaken, skip, or delete existing \
+             assertions just to make tests or CI pass (if a failing test reveals a genuine \
+             behavior or spec conflict, stop and return needsDecision instead). Summarize what \
+             you did. Never merge this pull request or merge into the base/default branch (do not \
+             run `gh pr merge` or checkout/merge into the base/default branch): only merge the \
+             base branch into this PR branch to resolve conflicts, and leave all pull requests \
+             and branches open for the engineer to review and merge.\n\n",
+        );
+    } else {
+        text.push_str(
+            "Only implement changes directly if the fix is trivial, unambiguous, and \
+             self-contained. If the issue or CI failure requires a product, UX, API, security, or \
+             architectural decision, is underspecified with multiple valid approaches, involves \
+             merge conflicts, or appears to be a flaky/external CI infrastructure error, do NOT \
+             edit or create any files: stop and end your reply with one JSON object in a code \
+             block fenced as json with the fields: needsDecision (true), reason (concise \
+             explanation of why human judgment is needed), questions (array of specific questions \
+             for the engineer), and options (array of viable options with brief tradeoffs).\n\n\
+             Otherwise, implement the solution cleanly. For any code change beyond pure docs, \
+             comments, or typos, write or update focused tests covering the change, and run the \
+             relevant checks and tests until they pass. Never weaken, skip, or delete existing \
+             assertions just to make tests or CI pass (if a failing test reveals a genuine \
+             behavior or spec conflict, stop and return needsDecision instead). Summarize what \
+             you did. Never merge any pull request or branch (do not run `gh pr merge`, `git \
+             merge`, or merge into a base/default branch): leave all pull requests and branches \
+             open for the engineer to review and merge.\n\n",
+        );
+    }
     text.push_str(report::ASK);
     text
+}
+
+/// Guidance for read-only Hard Lane planning/judging stages when resolving PR merge conflicts.
+fn write_conflict_plan_guidance(text: &mut String, conflict_base_oid: Option<&str>) {
+    let Some(base_oid) = conflict_base_oid else {
+        return;
+    };
+    writeln!(
+        text,
+        "Merge conflict context: this writable PR run must resolve merge conflicts against the \
+         pre-fetched base branch commit `{base_oid}` (inspect differences with `git diff \
+         HEAD...{base_oid}` or `git merge-tree --write-tree HEAD {base_oid}`). The implementation \
+         plan MUST merge `{base_oid}` into the PR branch via `git merge {base_oid}` and NEVER \
+         prescribe `git rebase` or `git fetch` (remote credentials are sandboxed and Postil \
+         requires fast-forward descendants of the PR head).\n",
+    )
+    .expect("writing to String cannot fail");
 }
 
 /// The work an issue pipeline's reviewers check the implementation against: the issue, the

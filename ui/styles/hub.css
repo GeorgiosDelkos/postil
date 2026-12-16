@@ -381,15 +381,6 @@ body.plan-mode > .divider {
   color: var(--text-strong);
 }
 
-.hub-draft-pill {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--note-wash);
-  color: var(--note);
-  font-size: var(--fs-xs);
-  font-weight: 500;
-}
-
 .hub-diff-stat {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -762,12 +753,13 @@ body.plan-mode > .divider {
   gap: 6px;
   padding: 2px 0 0;
   border-bottom: 0;
+  container-type: inline-size;
 }
 
 /* Clean borderless underline filter tabs (All · Issues 2 · PRs 0). */
 .hub-side-controls .hub-kind-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   gap: 0;
   padding: 0;
@@ -779,10 +771,13 @@ body.plan-mode > .divider {
 
 .hub-side-controls .hub-kind-tab {
   justify-content: center;
+  min-width: 0;
   height: 26px;
   padding: 0 4px;
   margin-bottom: -1px;
   gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
   font-size: var(--fs-xs);
   font-weight: 500;
   color: var(--text-muted);
@@ -794,6 +789,12 @@ body.plan-mode > .divider {
   transition:
     color 140ms ease,
     border-bottom-color 140ms ease;
+}
+
+@container (max-width: 215px) {
+  .hub-side-controls .hub-kind-tab-icon {
+    display: none;
+  }
 }
 
 .hub-side-controls .hub-kind-tab:hover {
@@ -1564,6 +1565,7 @@ button.hub-chip:hover {
 
 .hub-tree-item.hub-card.kind-pr-draft {
   background: var(--surface);
+  border-color: var(--border-strong);
   border-style: dashed;
 }
 
@@ -1829,6 +1831,10 @@ button.hub-chip:hover {
   border-radius: var(--radius-control);
   border: 1px solid var(--border);
   font-weight: 600;
+}
+
+.hub-kind-pill .hub-meta-icon {
+  color: inherit;
 }
 
 .hub-kind-pill.kind-issue {
@@ -4261,15 +4267,8 @@ button.hub-chip:hover {
 
 .hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft {
   background: var(--surface);
+  border-color: var(--border-strong);
   border-style: dashed;
-}
-
-.hub-tree-item.hub-tree-pr-child.hub-card.is-working {
-  border-color: var(--accent-border);
-}
-
-.hub-tree-item.hub-tree-pr-child.hub-card.is-gate {
-  border-color: var(--attention-border);
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card:hover {
@@ -4288,6 +4287,16 @@ button.hub-chip:hover {
 
 .hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft.selected {
   border-color: var(--border-strong);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card.is-working,
+.hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft.is-working {
+  border-color: var(--accent-border);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card.is-gate,
+.hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft.is-gate {
+  border-color: var(--attention-border);
 }
 
 .hub-tree-item.hub-tree-pr-child .hub-tree-item-title {

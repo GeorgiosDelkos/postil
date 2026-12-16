@@ -775,6 +775,12 @@ pub(crate) fn check(repo: &Repo, home: &Path, thread: &Thread) -> Result<String>
         };
     }
     let tree = open(repo, home, thread)?;
+    if tree.has_merge_head()? {
+        return Err(Error::ThreadChanged {
+            path: thread.path.clone(),
+            found: "an unfinished merge (MERGE_HEAD)".to_owned(),
+        });
+    }
     let changed = tree.changed()?;
     if !changed.is_empty() {
         return Err(Error::ThreadChanged {

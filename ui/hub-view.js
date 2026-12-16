@@ -30,6 +30,7 @@ import {
   flattenRepoHubTree,
   formatAge,
   initialLaneState,
+  isConflictingPr,
   issueHasOpenPr,
   issueHasReadyPr,
   issueLinkedPrNumbers,
@@ -38,6 +39,7 @@ import {
   laneLabel,
   laneSummary,
   openPrInfo,
+  prQuickFixAction,
   reEvaluatedLaneState,
   resetCustomLane,
   selectLaneOption,
@@ -750,13 +752,19 @@ export function hubView({
    * Starts `lane` on `item`. A writable PR run is told its failing CI by the server, as the Hub
    * read it, apart from `extraInstructions`, which are the engineer's.
    */
-  async function startSelected(item, lane, extraInstructions = null, { writablePr = null } = {}) {
+  async function startSelected(
+    item,
+    lane,
+    extraInstructions = null,
+    { writablePr = null, resolveConflicts = null } = {},
+  ) {
     if (ui.launching) return;
     ui.launching = true;
     render();
     try {
       const stages = activeStages();
       const isWritablePr = writablePr ?? (item.kind === "pullRequest" && ui.prMode === "fix");
+      const shouldResolveConflicts = isWritablePr && (resolveConflicts ?? isConflictingPr(item));
       const payload = {
         repoPath: item.repoPath,
         lane,
@@ -772,6 +780,7 @@ export function hubView({
         humanGate: hasPlanJudge(lane, stages, ui.baseLane) ? ui.humanGate : false,
         memories: item.memories ?? [],
         writablePr: isWritablePr,
+        resolveConflicts: shouldResolveConflicts,
         isDraft: item.kind === "pullRequest" ? Boolean(item.isDraft) : null,
       };
       if (extraInstructions) {
@@ -1593,7 +1602,7 @@ export function hubView({
         rightBadges.append(evalBadge);
       } else if (item.kind === "pullRequest" && (item.checks ?? []).some(isFailingCheck)) {
         rightBadges.append(el("span", "hub-tree-prio tone-failed", "CI"));
-      } else if (item.kind === "pullRequest" && item.mergeable === "CONFLICTING") {
+      } else if (item.kind === "pullRequest" && isConflictingPr(item)) {
         rightBadges.append(el("span", "hub-tree-prio tone-failed", "Conflicts"));
       } else if (item.kind === "pullRequest" && item.reviewDecision === "APPROVED") {
         rightBadges.append(el("span", "hub-tree-prio tone-done", "Approved"));
@@ -1933,9 +1942,8 @@ export function hubView({
       el("span", "hub-repo-pill", item.repoName),
     );
     if (item.kind === "pullRequest") {
-      if (item.isDraft) badges.append(el("span", "hub-draft-pill", "Draft"));
       if (item.isFork) badges.append(el("span", "hub-label-chip", "Fork"));
-      if (item.mergeable === "CONFLICTING") {
+      if (isConflictingPr(item)) {
         badges.append(el("span", "hub-prio-badge tone-failed", "Conflicts"));
       }
       if (item.reviewDecision === "APPROVED") {
@@ -2035,7 +2043,9 @@ export function hubView({
       signalSec.append(signalGrid);
       readingInner.append(signalSec);
 
-      if (readiness.counts.total > 0 || item.isDraft) {
+      const hasConflicts = isConflictingPr(item);
+      const fixAction = !activePipe ? prQuickFixAction(item) : null;
+      if (readiness.counts.total > 0 || item.isDraft || hasConflicts) {
         const ciSec = el("section", "hub-doc-section");
         const ciHead = el("div", "hub-roster-head");
         const ciHeadLeft = el("div", "hub-ci-head-left");
@@ -2046,8 +2056,11 @@ export function hubView({
             readiness.counts.total > 0 ? "CI Checks" : "Pull Request Readiness",
           ),
         );
-        if (readiness.counts.total > 0) {
+        if (readiness.counts.total > 0 || hasConflicts) {
           const pills = el("div", "hub-ci-summary-pills");
+          if (hasConflicts) {
+            pills.append(el("span", "hub-ci-pill tone-failed", "Merge conflicts"));
+          }
           if (readiness.counts.failed > 0) {
             pills.append(
               el("span", "hub-ci-pill tone-failed", `${readiness.counts.failed} failed`),
@@ -2079,22 +2092,19 @@ export function hubView({
         }
         ciHead.append(ciHeadLeft);
 
-        const failingChecks = readiness.sortedChecks.filter(isFailingCheck);
         const quickBar = el("div", "runs-thread-actions");
-        if (failingChecks.length > 0 && !activePipe && !item.isFork) {
+        if (fixAction) {
           const ciLane = lane === "custom" ? "easy" : lane;
-          const fixCiBtn = el("button", "button", `Fix Failing CI (${laneLabel(ciLane)})`);
-          fixCiBtn.type = "button";
-          fixCiBtn.disabled = ui.launching;
-          fixCiBtn.addEventListener("click", () => {
-            void startSelected(
-              item,
-              ciLane,
-              `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
-              { writablePr: true },
-            );
+          const fixBtn = el("button", "button", `${fixAction.labelBase} (${laneLabel(ciLane)})`);
+          fixBtn.type = "button";
+          fixBtn.disabled = ui.launching;
+          fixBtn.addEventListener("click", () => {
+            void startSelected(item, ciLane, fixAction.extraInstructions, {
+              writablePr: true,
+              resolveConflicts: fixAction.resolveConflicts,
+            });
           });
-          quickBar.append(fixCiBtn);
+          quickBar.append(fixBtn);
         }
         if (item.isDraft) {
           const readyBtn = el("button", "button", "Mark Ready for Review");

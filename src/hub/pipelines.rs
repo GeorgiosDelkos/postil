@@ -540,6 +540,8 @@ mod tests {
             decision: None,
             pr_review_submitted: None,
             writable_pr: false,
+            resolve_conflicts: false,
+            conflict_base_oid: None,
             owner_pid: Some(std::process::id()),
             created_at,
             seen: None,

@@ -85,8 +85,11 @@ fn preferred_skills(agent: &str, task: SkillTask, access: SkillAccess) -> &'stat
             SkillTask::Review => &["code-review"],
         },
         "Antigravity" => match task {
-            SkillTask::IssuePlan | SkillTask::IssueImplement | SkillTask::Implement => &["plan"],
-            SkillTask::PrReview | SkillTask::Review => &[],
+            SkillTask::IssuePlan => &["plan"],
+            SkillTask::IssueImplement
+            | SkillTask::Implement
+            | SkillTask::PrReview
+            | SkillTask::Review => &[],
         },
         "Grok" => match task {
             SkillTask::IssuePlan => &["design"],
@@ -523,7 +526,16 @@ mod tests {
                 SkillAccess::ReadWrite,
                 None
             ),
-            vec!["plan"]
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            resolve_skills(
+                "Antigravity",
+                SkillTask::Implement,
+                SkillAccess::ReadWrite,
+                None
+            ),
+            Vec::<String>::new()
         );
         assert_eq!(
             resolve_skills(
@@ -604,6 +616,26 @@ mod tests {
                 Some(&agy_custom)
             ),
             vec!["pr-review"]
+        );
+        // Antigravity implementation does not pick `/plan` even when advertised, but still
+        // discovers workspace implementation skills when available:
+        assert_eq!(
+            resolve_skills(
+                "Antigravity",
+                SkillTask::IssueImplement,
+                SkillAccess::ReadWrite,
+                Some(&[cmd("plan")])
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            resolve_skills(
+                "Antigravity",
+                SkillTask::IssueImplement,
+                SkillAccess::ReadWrite,
+                Some(&[cmd("plan"), cmd("implement")])
+            ),
+            vec!["implement"]
         );
 
         // Namespaced plugin skill matches too:

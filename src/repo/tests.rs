@@ -1183,3 +1183,96 @@ fn worktree_record_refuses_tampered_commondir_pointing_outside_common_dir() {
     let err = repo.worktree_record(&wt).unwrap_err();
     assert!(matches!(err, Error::NotAWorktree { .. }), "{err:?}");
 }
+
+#[test]
+fn commit_all_refuses_unmerged_conflicts_and_finishes_all_ours_merge_head() {
+    let dir = TempDir::new("repo-commit-all-merge-safety");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    git(root, &["config", "user.name", "Postil Test"]).unwrap();
+    git(
+        root,
+        &["config", "user.email", "postil-test@example.invalid"],
+    )
+    .unwrap();
+    fs::write(root.join("shared.txt"), "base\n").unwrap();
+    let repo = Repo::open(root).unwrap();
+    let base = repo.commit_all("base").unwrap();
+
+    git(root, &["checkout", "--quiet", "-b", "feature"]).unwrap();
+    fs::write(root.join("shared.txt"), "ours\n").unwrap();
+    let ours = repo.commit_all("ours").unwrap();
+
+    git(root, &["checkout", "--quiet", "-b", "upstream", &base]).unwrap();
+    fs::write(root.join("shared.txt"), "theirs\n").unwrap();
+    let theirs = repo.commit_all("theirs").unwrap();
+
+    git(root, &["checkout", "--quiet", "feature"]).unwrap();
+    // Start a conflicting merge: git exits non-zero and leaves MERGE_HEAD + unmerged entries.
+    assert!(git(root, &["merge", &theirs]).is_err());
+    assert!(repo.has_merge_head().unwrap());
+    assert_eq!(repo.unmerged_paths().unwrap(), vec!["shared.txt"]);
+
+    // `commit_all` MUST refuse rather than staging and committing `<<<<<<<` conflict markers.
+    let err = repo.commit_all("snapshot").unwrap_err();
+    assert!(
+        err.to_string().contains("unresolved merge conflicts"),
+        "{err}"
+    );
+    assert_eq!(repo.head().unwrap().as_deref(), Some(ours.as_str()));
+
+    // Resolving completely in favor of `ours` leaves zero diff vs `HEAD` while `MERGE_HEAD`
+    // remains on disk; `commit_all` must still finish the 2-parent merge commit.
+    fs::write(root.join("shared.txt"), "ours\n").unwrap();
+    git(root, &["add", "shared.txt"]).unwrap();
+    assert_eq!(repo.unmerged_paths().unwrap(), Vec::<String>::new());
+    assert!(repo.has_merge_head().unwrap());
+
+    let merged = repo.commit_all("resolved merge").unwrap();
+    assert_ne!(merged, ours);
+    assert!(!repo.has_merge_head().unwrap());
+    assert!(repo.is_ancestor(&ours, &merged).unwrap());
+    assert!(repo.is_ancestor(&theirs, &merged).unwrap());
+}
+
+#[test]
+fn fetch_pr_base_fetches_remote_branch_into_scoped_ref_and_rejects_bad_names() {
+    let dir = TempDir::new("repo-fetch-pr-base");
+    let remote_dir = dir.path().join("remote.git");
+    let work_dir = dir.path().join("work");
+    git(
+        dir.path(),
+        &["init", "--bare", "--quiet", remote_dir.to_str().unwrap()],
+    )
+    .unwrap();
+    fs::create_dir_all(&work_dir).unwrap();
+    git(&work_dir, &["init", "--quiet", "-b", "main"]).unwrap();
+    git(&work_dir, &["config", "user.name", "Postil Test"]).unwrap();
+    git(
+        &work_dir,
+        &["config", "user.email", "postil-test@example.invalid"],
+    )
+    .unwrap();
+    fs::write(work_dir.join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(&work_dir).unwrap();
+    let main_oid = repo.commit_all("init").unwrap();
+    git(
+        &work_dir,
+        &["remote", "add", "origin", remote_dir.to_str().unwrap()],
+    )
+    .unwrap();
+    git(&work_dir, &["push", "--quiet", "origin", "main"]).unwrap();
+
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let fetched = repo.fetch_pr_base("origin", 162, "main", &path).unwrap();
+    assert_eq!(fetched, main_oid);
+
+    assert!(matches!(
+        repo.fetch_pr_base("origin", 162, "--evil", &path),
+        Err(Error::BadRequest(_))
+    ));
+    assert!(matches!(
+        repo.fetch_pr_base("origin", 162, " ", &path),
+        Err(Error::BadRequest(_))
+    ));
+}
