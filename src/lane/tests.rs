@@ -881,7 +881,9 @@ fn resolve_conflicts_implement_prompt_merges_base_without_rebasing_or_merging_pr
         labels: Vec::new(),
         base_branch: Some("main".to_owned()),
         head_branch: Some("fix/icons".to_owned()),
-        diff: None,
+        diff: Some(std::sync::Arc::from(
+            "diff --git a/ui/dom.js b/ui/dom.js\n+icon\n",
+        )),
     };
     let conflict_inputs = ImplementInputs {
         lane: Lane::Easy,
@@ -894,6 +896,11 @@ fn resolve_conflicts_implement_prompt_merges_base_without_rebasing_or_merging_pr
         conflict_base_oid: Some("deadbeef1234"),
     };
     let prompt = issue_implement_prompt(&pr_task, &MemoryBlock::default(), &conflict_inputs);
+    assert!(prompt.contains("Pull request diff:"), "{prompt}");
+    assert!(
+        prompt.contains("diff --git a/ui/dom.js b/ui/dom.js"),
+        "{prompt}"
+    );
     assert!(prompt.contains("Merge conflict resolution:"), "{prompt}");
     assert!(prompt.contains("git merge deadbeef1234"), "{prompt}");
     assert!(prompt.contains("do NOT run `git fetch`"), "{prompt}");

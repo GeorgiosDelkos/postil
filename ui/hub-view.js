@@ -2196,6 +2196,13 @@ export function hubView({
         summaryText = pipe.prReviewSubmitted
           ? `${laneLabel(pipe.lane)} Lane · Review Submitted`
           : `${laneLabel(pipe.lane)} Lane · Completed — Ready to Submit Review`;
+      } else if (
+        pipe.status === "completed" &&
+        item.kind === "pullRequest" &&
+        pipe.writablePr &&
+        pipe.threadState === "open"
+      ) {
+        summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Review & Push`;
       }
       lastText.append(el("span", "hub-last-run-id", pipe.id), el("span", "", summaryText));
       const calloutPrUrl = pr?.url ?? linkedOpenPr?.url ?? null;
@@ -2207,8 +2214,14 @@ export function hubView({
         lastText.append(prLink);
       }
       const needsDecisionCallout = pipe.status === "needsDecision";
+      const readyWritablePr =
+        pipe.status === "completed" &&
+        item.kind === "pullRequest" &&
+        pipe.writablePr &&
+        pipe.threadState === "open";
       const readyForAction =
         needsDecisionCallout ||
+        readyWritablePr ||
         (pipe.status === "completed" &&
           ((item.kind === "issue" && !pr && !linkedOpenPr && pipe.threadState === "open") ||
             (item.kind === "pullRequest" && !pipe.writablePr && !pipe.prReviewSubmitted)));
@@ -2221,11 +2234,13 @@ export function hubView({
       viewBtn.type = "button";
       const btnLabel = needsDecisionCallout
         ? "Answer Decision"
-        : readyForAction && item.kind === "issue"
-          ? "Review & Open PR"
-          : readyForAction && item.kind === "pullRequest"
-            ? "Review & Submit"
-            : "Open Pipeline";
+        : readyWritablePr
+          ? "Review & Push"
+          : readyForAction && item.kind === "issue"
+            ? "Review & Open PR"
+            : readyForAction && item.kind === "pullRequest"
+              ? "Review & Submit"
+              : "Open Pipeline";
       viewBtn.append(el("span", "", btnLabel), uiIcon("arrowRight"));
       viewBtn.addEventListener("click", () => {
         goToPipeline(item.repoPath, pipe.id, null);

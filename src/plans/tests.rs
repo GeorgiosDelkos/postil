@@ -355,3 +355,48 @@ fn delete_blocked_during_publish_and_active_run_transitions_are_guarded() {
     assert_eq!(prev.as_deref(), Some(token.as_str()));
     assert!(stopped.active_run_id.is_none());
 }
+
+#[test]
+fn planning_judge_prompt_includes_linked_issue_team_memory_and_repo_files() {
+    let mgr = PlanManager::new(None);
+    let mut plan = mgr
+        .create(CreatePlanInput {
+            repo_path: "/tmp/demo".to_owned(),
+            repo_name: "demo".to_owned(),
+            title: "Orchestrator".to_owned(),
+            goal: "Single orchestrator".to_owned(),
+            labels: vec![],
+            source_issue: Some(LinkedIssue {
+                number: 42,
+                title: "Fix lock ordering".to_owned(),
+                url: "https://github.com/o/r/issues/42".to_owned(),
+                role: Some("source".to_owned()),
+            }),
+            agent: None,
+            model: None,
+        })
+        .unwrap();
+    plan.document = Some(crate::lane::PlanDocument {
+        summary: "Keep it simple".to_owned(),
+        approach: "Single coordinator".to_owned(),
+        steps: Vec::new(),
+        invariants: Vec::new(),
+        risks: Vec::new(),
+        tests: Vec::new(),
+    });
+    let mem = crate::memory::HubMemoryHit {
+        id: "mem_01TEST".to_owned(),
+        kind: Some("decision".to_owned()),
+        summary: "Never hold slot lock across disk I/O".to_owned(),
+    };
+    let judge_prompt = planning_judge_prompt(&plan, &[mem], &["src/run.rs".to_owned()]).unwrap();
+    assert!(
+        judge_prompt.contains("Linked GitHub Issue: #42 (Fix lock ordering)"),
+        "{judge_prompt}"
+    );
+    assert!(
+        judge_prompt.contains("Never hold slot lock across disk I/O"),
+        "{judge_prompt}"
+    );
+    assert!(judge_prompt.contains("- `src/run.rs`"), "{judge_prompt}");
+}

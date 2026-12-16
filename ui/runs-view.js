@@ -961,6 +961,7 @@ export function runsView({
       readOnly: record?.mode === "read",
     };
     const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? root;
+    const postFixReview = reviewOf(root.id, knownViews);
     const sig = JSON.stringify([
       "pipeline",
       pipeline.id,
@@ -977,6 +978,16 @@ export function runsView({
       liveRun ? threadKey([liveRun]) : null,
       latest?.id ?? null,
       followUpTurns.length ? threadKey(followUpTurns) : null,
+      reviewKey(postFixReview),
+      reviewers(),
+      reviewerChoices(),
+      ui.reviewPick.root === root.id
+        ? [
+            ui.reviewPick.open,
+            Boolean(ui.reviewPick.starting && ui.reviewPick.startingRoot === root.id),
+            [...ui.reviewPick.picked],
+          ]
+        : null,
       extrasSig(pipeline.id),
       ui.applyConflict.get(pipeline.id) ?? null,
       ui.threadOverflowOpen.has(pipeline.id),
@@ -1072,7 +1083,23 @@ export function runsView({
     sections.push(summary);
 
     if (record && record.mode !== "read" && pipeline.implementRunId) {
-      sections.push(renderThreadBar(root, latest, record, busy));
+      const choices = reviewerChoices();
+      const candidates = reviewCandidates(choices.reviewers, choices.enabled);
+      keepPick(ui.reviewPick, root.id, candidates, choices);
+      const reviewPickerOpts = { candidates, pick: ui.reviewPick, redraw: redrawDetail };
+      const hadReview =
+        Boolean(postFixReview) ||
+        (pipeline.stages ?? []).some(
+          (st) => st.kind === "reviewPropose" && st.status === "completed",
+        );
+      const reviewControl = reviewButton({
+        ...reviewPickerOpts,
+        reviewed: hadReview,
+        busy: Boolean(busy),
+        start: (slots) => runs.startReview(root.id, slots).finally(redrawDetail),
+      });
+      sections.push(renderThreadBar(root, latest, record, busy, { reviewControl }));
+      if (ui.reviewPick.open) sections.push(reviewPicker(reviewPickerOpts));
     }
 
     if (pipeline.stages?.length) {
@@ -2375,6 +2402,10 @@ export function runsView({
         const isDraft = pr.isDraft !== false;
         const primaryAction = ahead ? "push" : isDraft ? "ready" : "merge";
 
+        // Surface a one-click final review button directly on the PR bar whenever new local
+        // commits (e.g. from Fix PR, Fix CI, or Resolve Conflicts) are ready to review before push.
+        if (reviewControl && ahead) btns.append(reviewControl);
+
         const pushBtn = el(
           "button",
           primaryAction === "push" ? "button primary" : "button",
@@ -2464,7 +2495,7 @@ export function runsView({
         btns.append(moreBtn);
 
         if (overflowOpen) {
-          if (reviewControl) overflowItems.push(reviewControl);
+          if (reviewControl && !ahead) overflowItems.push(reviewControl);
           const applyLocalBtn = el("button", "button", "Apply Locally");
           applyLocalBtn.type = "button";
           applyLocalBtn.dataset.focusKey = `apply-local:${root.id}`;

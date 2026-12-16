@@ -554,6 +554,7 @@ pub(crate) fn plan_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
+    write_pr_diff(&mut text, task);
     write_ci_context(&mut text, inputs.ci_context);
     write_conflict_plan_guidance(&mut text, inputs.conflict_base_oid);
     write_extra_instructions(&mut text, inputs.extra_instructions);
@@ -658,6 +659,7 @@ pub(crate) fn plan_judge_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
+    write_pr_diff(&mut text, task);
     write_ci_context(&mut text, inputs.ci_context);
     write_conflict_plan_guidance(&mut text, inputs.conflict_base_oid);
     write_extra_instructions(&mut text, inputs.extra_instructions);
@@ -732,6 +734,7 @@ pub(crate) fn issue_implement_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
+    write_pr_diff(&mut text, task);
     write_implement_inputs(&mut text, inputs);
     if inputs.lane == Lane::Easy {
         text.push_str(

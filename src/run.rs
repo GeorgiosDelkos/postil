@@ -1295,8 +1295,31 @@ impl Runner {
                 "no reviewers are set: add them in Settings".to_owned(),
             ));
         }
-        let reviewed = self.run_by_id(of)?;
-        let (notes, work, files, snapshots) = {
+        let (notes, work, files, snapshots) = if let Some(pipeline) = self.pipeline_or_on_disk(of)
+            && let Some(impl_id) = pipeline.implement_run_id.as_deref()
+        {
+            // Issue and writable Fix PR pipelines may start on a read-only Plan stage (`of`),
+            // with code edits made in `impl_id` (and possibly later follow-ups). Review the
+            // pipeline's implementation context & current branch tip while attaching the review
+            // to the thread root `of`.
+            let work = self.work_for_issue_review(&pipeline, review::MemoryBlock::default());
+            let files = edited_files(&work.diffs);
+            let impl_run = self.run_by_id(impl_id)?;
+            let (before, impl_after) = {
+                let state = impl_run.state();
+                (
+                    state.snapshot(Point::Before).map(str::to_owned),
+                    state.snapshot(Point::After).map(str::to_owned),
+                )
+            };
+            let thread_tip = thread::find(&self.repo, of).ok().flatten().map(|t| t.tip);
+            let snapshots = ReviewSnapshots {
+                before,
+                after: thread_tip.or(impl_after),
+            };
+            (Vec::new(), work, files, snapshots)
+        } else {
+            let reviewed = self.run_by_id(of)?;
             let state = reviewed.state();
             if state.header.review.is_some() {
                 return Err(Error::BadRequest(format!("{of} is itself a review")));

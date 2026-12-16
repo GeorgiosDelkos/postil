@@ -2461,9 +2461,9 @@ impl Runner {
         revision_feedback: Option<&str>,
     ) -> String {
         let effective_kind = pipeline.stage_work();
-        // Only a review's prompts quote the pull request's diff: a writable run's, which
-        // implement as an issue's do, never read it from its file.
-        let diff = match effective_kind {
+        // Load the PR diff for all pull-request pipelines (both read-only PR reviews and
+        // writable Fix PR / CI / conflict runs) so agents see the full PR changes up front.
+        let diff = match pipeline.kind {
             WorkKind::PullRequest => self.pr_diff(pipeline),
             WorkKind::Issue => None,
         };
@@ -2546,7 +2546,11 @@ impl Runner {
         skills::apply_to_prompt(&with_standards, &stage.agent, skill_task, access, None)
     }
 
-    fn work_for_issue_review(&self, pipeline: &PipelineRun, memories: MemoryBlock) -> Work {
+    pub(super) fn work_for_issue_review(
+        &self,
+        pipeline: &PipelineRun,
+        memories: MemoryBlock,
+    ) -> Work {
         // The reviewers read the task, never the implementer's prompt: its instructions to
         // edit and to recall memory are not theirs, and its memory block would come twice.
         let accepted = pipeline.accepted_proposal_items();

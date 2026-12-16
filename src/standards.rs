@@ -244,69 +244,91 @@ pub(crate) fn fence_for(text: &str) -> String {
 const fn role_rules(role: Role) -> &'static [&'static str] {
     match role {
         Role::Plan => &[
-            "Data structures & design first: model the domain with types and data structures that \
-             make invalid states unrepresentable, clarify ownership and boundaries, and eliminate \
-             special cases. Prefer simple, cohesive designs over speculative abstractions.",
-            "Invariants & codebase fit: respect existing architecture, concurrency/lock ordering, \
-             error handling, and persistence/wire-format invariants. Solve root causes, not \
-             symptoms.",
-            "Test strategy: plan concrete tests covering core invariants, edge cases, error paths, \
-             and regressions — testing observable behavior rather than brittle internals.",
+            "First principles & simplest safe design: reason from first principles and choose the \
+             simplest, safest data structures and types that make invalid states unrepresentable, \
+             clarify ownership and boundaries, and eliminate special cases. Avoid speculative \
+             abstractions.",
+            "Invariants, regressions & security: respect existing architecture, callers, \
+             concurrency/lock ordering, error handling, persistence/wire-format compatibility, \
+             and security boundaries (input validation, auth/permissions, injection/path safety, \
+             secrets). Solve root causes, not symptoms.",
+            "Proving tests & E2E strategy: plan concrete tests covering core invariants, edge \
+             cases, error paths, and regressions — ensuring at least one test directly proves the \
+             change (and would fail without it), plus E2E coverage whenever UI or end-to-end \
+             flows change.",
         ],
         Role::PlanJudge => &[
-            "Design & data structure scrutiny: challenge weak types, leaky abstractions, \
-             unnecessary state, or tangled control flow. Propose simpler data structures or \
-             cleaner module boundaries when they reduce complexity.",
-            "Invariants & edge cases: verify lock/concurrency ordering, failure recovery, \
-             backwards compatibility, and hidden coupling against the actual code.",
-            "Test rigor: verify the planned tests actually prove the invariants and cover failure \
-             and boundary cases, not just the happy path.",
+            "First principles & simplicity scrutiny: challenge unnecessary complexity, weak \
+             types, leaky abstractions, or tangled control flow. Propose the simplest, safest \
+             design and data structures that solve the root cause.",
+            "Regressions, invariants & security: verify whether the plan could break existing \
+             behavior, lock/concurrency ordering, failure recovery, backwards compatibility, or \
+             security boundaries (trust boundaries, validation, injection, secrets) against the \
+             actual code.",
+            "Test rigor & E2E coverage: verify the planned tests actually prove the invariants \
+             and cover failure, boundary, and E2E scenarios where UI or end-to-end flows change, \
+             not just the happy path.",
         ],
         Role::Implement => &[
-            "Design & data structures: choose clean data structures and types that make invalid \
-             states unrepresentable and keep control flow simple. Keep functions and modules \
-             cohesive with clear boundaries; avoid speculative generality or band-aid patches.",
-            "Clean code: keep diffs minimal and focused, use clear names, handle errors \
-             explicitly, and never silence linters or weaken invariants to make a change pass.",
-            "Testing & verification: write thorough tests for behavior, invariants, edge cases, \
-             and error paths (including regression tests for bug fixes). Before finishing, run the \
+            "First principles & simplest safe fix: reason from first principles and choose the \
+             simplest, safest data structures and types that make invalid states unrepresentable. \
+             Keep functions cohesive with clear boundaries; avoid band-aid patches or speculative \
+             complexity.",
+            "Clean code, regressions & security: keep diffs minimal and focused, check that \
+             existing callers and invariants do not break, handle errors explicitly, verify \
+             security boundaries (input validation, permissions, injection/path safety, secrets), \
+             and never silence linters or weaken invariants.",
+            "Proving tests & E2E verification: ensure we have all needed tests — including at \
+             least one focused test that directly proves the change (and fails without it) and \
+             E2E coverage when UI or end-to-end flows change. Before finishing, run the \
              repository's relevant tests, linter, and formatter and verify they pass.",
         ],
         Role::ReviewPropose => &[
-            "Design & data structures: flag flawed data structures, weak typing, leaky \
-             abstractions, accidental complexity, or duplicated logic that should reuse or extend \
-             existing helpers cleanly.",
-            "Correctness & clean code: check edge cases, error handling, concurrency/state \
-             invariants, regressions, security, and out-of-scope changes.",
-            "Test quality: flag missing tests, happy-path-only coverage, brittle tests tied to \
-             implementation details, or assertions too weak to catch subtle bugs.",
+            "First principles & simplest safe design: ask whether this is the simplest, safest \
+             way to solve the root cause; flag flawed data structures, weak typing, leaky \
+             abstractions, accidental complexity, or duplicated logic.",
+            "Regressions & security: ask whether this breaks anything; check edge cases, error \
+             handling, concurrency/state invariants, backwards compatibility, out-of-scope edits, \
+             and security considerations (trust boundaries, input validation, auth/permissions, \
+             injection/path safety, secrets).",
+            "Test completeness & E2E proof: ask whether we have all the tests needed — flag \
+             missing proving tests (at least one test that validates the fix/behavior), missing \
+             E2E coverage for UI/end-to-end changes, happy-path-only checks, or weak/brittle \
+             assertions.",
         ],
         Role::ReviewJudge => &[
-            "Clean, root-cause fixes: apply accepted findings with clean data structures and \
-             minimal, idiomatic diffs — fix root causes rather than adding workarounds or \
+            "First-principles, root-cause fixes: apply accepted findings with the simplest, \
+             safest design and minimal, idiomatic diffs — fix root causes without breaking \
+             existing invariants or security boundaries, rather than adding workarounds or \
              suppressing warnings.",
-            "Verify after fixing: add or update tests for every behavior change you accept, and \
-             re-run the repository's relevant tests, linter, and formatter after your final edit \
-             to confirm everything passes.",
+            "Prove & verify after fixing: add or update focused tests (and E2E tests when UI or \
+             end-to-end behavior changes) so every accepted fix is directly proven, and re-run \
+             the repository's relevant tests, linter, and formatter after your final edit to \
+             confirm everything passes.",
         ],
         Role::PrContext => &[
-            "Architectural lens: focus on data-model changes, state and concurrency invariants, \
-             API/format boundaries, and where subtle bugs or missing tests are most likely to hide.",
+            "First-principles architectural & security lens: map data-model changes, state and \
+             concurrency invariants, potential regressions, security boundaries (validation, \
+             auth/permissions, injection, secrets), simpler alternatives, and where missing unit \
+             or E2E tests are most likely to hide.",
         ],
         Role::PrSynthesis => &[
-            "High-signal engineering judgment: prioritize real correctness, design/data-structure, \
-             invariant, security, and test-gap issues over stylistic nitpicks; verify every \
-             accepted finding against the actual code.",
+            "High-signal first-principles judgment: prioritize real correctness, regressions, \
+             simpler/safer design alternatives, invariant/concurrency flaws, security risks, and \
+             missing unit or E2E proving tests over stylistic nitpicks; verify every accepted \
+             finding against the actual code.",
         ],
         Role::FixCi => &[
-            "Root-cause fixes only: diagnose and fix the underlying cause of each CI failure. \
+            "First-principles root-cause fixes: diagnose and fix the simplest, safest underlying \
+             cause of each CI failure without breaking existing behavior or security invariants. \
              Never silence lints, skip or weaken tests, or relax checks just to turn CI green; \
-             keep changes minimal, clean, and verified locally.",
+             ensure proving unit/E2E tests pass locally.",
         ],
         Role::AddressComments => &[
-            "Engineering rigor: apply valid feedback cleanly (preferring proper data structures \
-             and root-cause fixes over quick patches), explain clearly if a suggestion would \
-             worsen design or break invariants, and run relevant tests and lints after editing.",
+            "First-principles rigor: apply valid feedback in the simplest, safest way (preferring \
+             clean data structures, root-cause fixes, and intact security/regression invariants), \
+             explain clearly if a suggestion would worsen design or break invariants, and ensure \
+             proving tests (and E2E where applicable) and lints pass after editing.",
         ],
     }
 }
@@ -650,6 +672,36 @@ mod tests {
             "{block}"
         );
         assert!(block.contains("root causes"), "{block}");
+    }
+
+    #[test]
+    fn every_role_enforces_first_principles_security_and_testing() {
+        for role in [
+            Role::Plan,
+            Role::PlanJudge,
+            Role::Implement,
+            Role::ReviewPropose,
+            Role::ReviewJudge,
+            Role::PrContext,
+            Role::PrSynthesis,
+            Role::FixCi,
+            Role::AddressComments,
+        ] {
+            let block = render(role, &RepoGuidance::default());
+            let lower = block.to_lowercase();
+            assert!(
+                lower.contains("first principles") || lower.contains("first-principles"),
+                "{role:?} missing first-principles guidance:\n{block}"
+            );
+            assert!(
+                lower.contains("security"),
+                "{role:?} missing security guidance:\n{block}"
+            );
+            assert!(
+                lower.contains("e2e"),
+                "{role:?} missing E2E testing guidance:\n{block}"
+            );
+        }
     }
 
     #[test]
