@@ -558,7 +558,8 @@ const welcome = welcomeScreen({
     hideViews({ persist: false });
     liveQuotas.closePopover();
   },
-  onChooseReader: ({ firstRecent }) => {
+  onChooseReader: async ({ firstRecent } = {}) => {
+    if (welcome.refuseWhileOpening()) return;
     if (state.projectOpen) {
       welcome.hide();
       hideViews({ persist: false });
@@ -567,14 +568,36 @@ const welcome = welcomeScreen({
     }
     const target = firstRecent ?? hub.preferredRepoPath();
     if (target) {
+      if (guardDraft("opening another project")) return;
+      welcome.dropQuestion();
       sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath: target, view: "code" }));
-      void welcome.requestProject("api/open", target);
+      const outcome = await welcome.requestProject("api/open", target);
+      if (outcome !== true && outcome !== "conflict") {
+        sessionStorage.removeItem(PENDING_VIEW_KEY);
+      }
     } else {
       welcome.chooseFolder();
     }
   },
-  onChooseHub: () => {
-    showHub();
+  onChooseHub: async ({ firstRecent } = {}) => {
+    if (welcome.refuseWhileOpening()) return;
+    if (state.projectOpen) {
+      showHub();
+      return;
+    }
+    const target = firstRecent ?? hub.preferredRepoPath();
+    if (target) {
+      if (guardDraft("opening another project")) return;
+      welcome.dropQuestion();
+      sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath: target, view: "hub" }));
+      const outcome = await welcome.requestProject("api/open", target);
+      if (outcome !== true && outcome !== "conflict") {
+        sessionStorage.removeItem(PENDING_VIEW_KEY);
+      }
+      if (outcome === false) showHub();
+    } else {
+      showHub();
+    }
   },
   loadQuote: async ({ fresh = false } = {}) => {
     const res = await fetch(fresh ? "api/welcome/quote?fresh=1" : "api/welcome/quote");
@@ -596,7 +619,7 @@ const welcome = welcomeScreen({
       } catch {
         // Not JSON: kept, and checked against the project as it opens.
       }
-      if (pending?.repoPath === path) sessionStorage.removeItem(key);
+      if (sameRepoPath(pending?.repoPath, path)) sessionStorage.removeItem(key);
     }
   },
 });
@@ -604,6 +627,14 @@ const welcome = welcomeScreen({
 const PENDING_LANE_KEY = "postil:pendingLane";
 const PENDING_PIPELINE_KEY = "postil:pendingPipeline";
 const PENDING_VIEW_KEY = "postil.hub.pendingView";
+
+// Compares repository paths tolerating macOS `/private` canonicalization differences (e.g. `/var`
+// vs `/private/var`) so pending Hub view/lane keys still match after `Repo::open`.
+function sameRepoPath(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return a.replace(/^\/private(?=\/)/, "") === b.replace(/^\/private(?=\/)/, "");
+}
 
 const pipelineGate = planGateView();
 
@@ -2057,8 +2088,11 @@ function showRepo(repo) {
     fileNamed = fileIndex(repo.files, repo.root);
     fileLinksChanged();
   }
+  const repoTitle = `${repo.root}\nSwitch project (⇧⌘O)`;
   $("repo-name").textContent = repo.name;
-  $("repo-name").title = `${repo.root}\nSwitch project (⇧⌘O)`;
+  $("repo-name").title = repoTitle;
+  const repoPill = document.querySelector(".repo-pill");
+  if (repoPill) repoPill.title = repoTitle;
   $("repo-branch").textContent = repo.branch || "detached HEAD";
   // Set once by the Rust process when the recent projects could not be updated. It does
   // not stop anything, so it is a line under the branch, not a dialog.
@@ -2537,7 +2571,6 @@ $("open-usage").addEventListener("click", () => {
   liveQuotas.closePopover();
   usage.open();
 });
-$("repo-name").addEventListener("click", () => liveQuotas.closePopover());
 
 async function start() {
   // The icons load beside the repository, not before it: the tree can draw without them.
@@ -2555,6 +2588,14 @@ async function start() {
   }
   const repo = await response.json();
   if (repo === null) {
+    // Keep the repository pill visible and clickable even before any project is open so it never
+    // vanishes on Triage/Plan and pops in abruptly when switching to Work.
+    const emptyTitle = "Open or switch project (⇧⌘O)";
+    $("repo-name").textContent = "Switch project…";
+    $("repo-name").title = emptyTitle;
+    const repoPill = document.querySelector(".repo-pill");
+    if (repoPill) repoPill.title = emptyTitle;
+    $("repo-branch").textContent = "";
     liveQuotas.start();
     hub.changed();
     plan.loadBackground();
@@ -2610,7 +2651,7 @@ async function start() {
     sessionStorage.removeItem(PENDING_VIEW_KEY);
     try {
       const pending = JSON.parse(pendingViewRaw);
-      if (pending?.repoPath === repo.root) pendingView = pending.view;
+      if (sameRepoPath(pending?.repoPath, repo.root)) pendingView = pending.view;
     } catch {
       // Not JSON: dropped, as the repository it was for is unknown.
     }
@@ -2619,6 +2660,8 @@ async function start() {
     if (pendingView === "map") {
       syncModeNav("reader");
       setMapOpen(true);
+    } else if (pendingView === "hub") {
+      showHub();
     } else if (pendingView === "runs" || pendingView === "reviews") {
       showRuns();
     } else {
@@ -2646,7 +2689,7 @@ async function start() {
     sessionStorage.removeItem(PENDING_LANE_KEY);
     try {
       const pending = JSON.parse(pendingRaw);
-      if (pending?.repoPath === repo.root && pending.lanePayload) {
+      if (sameRepoPath(pending?.repoPath, repo.root) && pending.lanePayload) {
         await startLaneInCurrentRepo(pending.lanePayload);
       } else if (pending?.lanePayload) {
         showToast("Opened a different repository than the pending Hub task; launch cancelled.");
@@ -2661,7 +2704,7 @@ async function start() {
     sessionStorage.removeItem(PENDING_PIPELINE_KEY);
     try {
       const pending = JSON.parse(pendingPipelineRaw);
-      if (pending?.repoPath === repo.root && pending.pipelineId) {
+      if (sameRepoPath(pending?.repoPath, repo.root) && pending.pipelineId) {
         await focusPipelineInCurrentRepo(pending.pipelineId, pending.runId ?? null);
       } else if (pending?.pipelineId) {
         showToast("Opened a different repository than the pending Hub run.");

@@ -3691,3 +3691,321 @@ button.hub-chip:hover {
   font-size: var(--fs-xs);
   font-weight: 600;
 }
+
+/* PR Readiness Signal Strip (Review, Status, Tests, E2E) */
+.hub-pr-signals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.hub-pr-signal {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.hub-pr-signal.tone-failed {
+  border-color: var(--removed-border);
+  background: var(--removed-wash);
+}
+
+.hub-pr-signal.tone-attention {
+  border-color: var(--attention-border);
+}
+
+.hub-pr-signal.tone-accent {
+  border-color: var(--accent-border);
+}
+
+.hub-pr-signal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.hub-pr-signal-label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.hub-pr-signal-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-control);
+  flex: none;
+  background: var(--text-muted);
+}
+
+.hub-pr-signal-dot.tone-done {
+  background: var(--added);
+}
+
+.hub-pr-signal-dot.tone-failed {
+  background: var(--removed);
+}
+
+.hub-pr-signal-dot.tone-attention {
+  background: var(--attention);
+}
+
+.hub-pr-signal-dot.tone-accent {
+  background: var(--accent);
+}
+
+.hub-pr-signal-value {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-pr-signal-value.tone-done {
+  color: var(--added);
+}
+
+.hub-pr-signal-value.tone-failed {
+  color: var(--removed);
+}
+
+.hub-pr-signal-value.tone-attention {
+  color: var(--attention);
+}
+
+.hub-pr-signal-value.tone-accent {
+  color: var(--accent);
+}
+
+.hub-pr-signal-detail {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Redesigned PR CI Checks Panel */
+.hub-ci-head-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hub-ci-summary-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.hub-ci-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-control);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  background: var(--surface);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.hub-ci-pill.tone-done {
+  background: var(--added-wash);
+  color: var(--added);
+}
+
+.hub-ci-pill.tone-failed {
+  background: var(--removed-wash);
+  color: var(--removed);
+  border-color: var(--removed-border);
+}
+
+.hub-ci-pill.tone-attention {
+  background: var(--note-wash);
+  color: var(--attention);
+  border-color: var(--attention-border);
+}
+
+.hub-ci-bar {
+  display: flex;
+  width: 100%;
+  height: 4px;
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  background: var(--surface);
+  gap: 2px;
+  margin-bottom: 6px;
+}
+
+.hub-ci-bar-seg {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-control);
+}
+
+.hub-ci-bar-seg.seg-passed {
+  background: var(--added);
+}
+
+.hub-ci-bar-seg.seg-failed {
+  background: var(--removed);
+}
+
+.hub-ci-bar-seg.seg-action,
+.hub-ci-bar-seg.seg-running {
+  background: var(--attention);
+}
+
+.hub-ci-bar-seg.seg-skipped {
+  background: var(--border-strong);
+}
+
+.hub-ci-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hub-ci-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  border: 1px solid transparent;
+  min-width: 0;
+}
+
+.hub-ci-row.bucket-failed {
+  background: var(--removed-wash);
+  border-color: var(--removed-border);
+}
+
+.hub-ci-row.bucket-action,
+.hub-ci-row.bucket-running {
+  border-color: var(--attention-border);
+}
+
+.hub-ci-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  border-radius: var(--radius-control);
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  background: var(--card);
+  color: var(--text-muted);
+}
+
+.hub-ci-glyph.bucket-passed {
+  background: var(--added-wash);
+  color: var(--added);
+}
+
+.hub-ci-glyph.bucket-failed {
+  background: var(--removed-wash);
+  color: var(--removed);
+}
+
+.hub-ci-glyph.bucket-action,
+.hub-ci-glyph.bucket-running {
+  background: var(--note-wash);
+  color: var(--attention);
+}
+
+.hub-ci-row-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hub-ci-row-name {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-ci-row.bucket-skipped .hub-ci-row-name {
+  color: var(--text-muted);
+}
+
+.hub-ci-row-wf {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-ci-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.hub-ci-cat {
+  padding: 1px 6px;
+  border-radius: var(--radius-control);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  background: var(--card);
+  color: var(--text-soft);
+  border: 1px solid var(--border);
+}
+
+.hub-ci-cat.cat-e2e {
+  background: var(--info-wash);
+  color: var(--info);
+  border-color: var(--info-border);
+}
+
+.hub-ci-cat.cat-test {
+  background: var(--selection);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.hub-ci-log-link {
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+/* Open-PR workbench lock card on issues */
+.hub-open-pr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.hub-open-pr-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-strong);
+}

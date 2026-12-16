@@ -292,6 +292,45 @@ fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
     by_id
 }
 
+/// Checks all local pipelines (live + persisted `pipelines.json`) and threads in `repo` for any
+/// non-closed PR (`Open` preferred over `Merged`) attached to issue `number`, even if a newer
+/// failed/discarded pipeline shadows it or the repository is not synced in Hub.
+pub(crate) fn local_open_pr_for_issue(
+    repo: &Repo,
+    number: u64,
+    live_pipeline_ids: &[String],
+) -> Option<HubPipelinePrSummary> {
+    let threads = cached_disk_threads(repo);
+    if threads.is_empty() {
+        return None;
+    }
+    let mut candidate_ids: Vec<String> = live_pipeline_ids.to_vec();
+    for pipe in pipeline::read_pipelines_summary(&repo.pipelines_file()) {
+        if pipe.kind == WorkKind::Issue
+            && pipe.number == number
+            && !candidate_ids.iter().any(|id| id == &pipe.id)
+        {
+            candidate_ids.push(pipe.id);
+        }
+    }
+    let mut best: Option<HubPipelinePrSummary> = None;
+    for id in candidate_ids {
+        let Some(pr) = threads.get(&id).and_then(|t| t.pull_request.as_ref()) else {
+            continue;
+        };
+        if pr.state == crate::thread::PullState::Closed {
+            continue;
+        }
+        if pr.state == crate::thread::PullState::Open {
+            return Some(pr.clone());
+        }
+        if best.is_none() {
+            best = Some(pr.clone());
+        }
+    }
+    best
+}
+
 /// Attaches the active (or most recent finished) lane pipeline summary to each Hub item.
 /// Uses live in-memory `open_pipelines` for `open_repo_root`, and reads persisted `pipelines.json`
 /// summaries (skipping externalized `.diff` files) for any other monitored repositories.

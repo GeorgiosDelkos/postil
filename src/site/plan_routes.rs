@@ -148,10 +148,34 @@ impl Site {
         }))
     }
 
+    fn refuse_if_source_issue_has_pr(
+        &self,
+        repo_path: &str,
+        source_issue: Option<&crate::plans::LinkedIssue>,
+        action: &str,
+    ) -> Result<()> {
+        if let Some(src) = source_issue
+            && let Some(pr) = self.open_pr_for_issue(repo_path, src.number)
+        {
+            return Err(Error::BadRequest(format!(
+                "issue #{} already has {} {}; review or update that PR instead of {action}",
+                src.number,
+                pr.label,
+                pr.verb()
+            )));
+        }
+        Ok(())
+    }
+
     fn create_plan(&self, body: &[u8]) -> Result<Vec<u8>> {
         let mut input: CreatePlanInput = parse_body(body, Error::BadRequest)?;
         let repo = Repo::open(Path::new(input.repo_path.trim()))?;
         input.repo_path = repo.root().to_string_lossy().into_owned();
+        self.refuse_if_source_issue_has_pr(
+            &input.repo_path,
+            input.source_issue.as_ref(),
+            "planning a new implementation",
+        )?;
         if input.repo_name.trim().is_empty() {
             input.repo_name = repo.root().file_name().map_or_else(
                 || input.repo_path.clone(),
@@ -315,6 +339,11 @@ impl Site {
             .plans
             .get(&req.id)
             .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        self.refuse_if_source_issue_has_pr(
+            &plan.repo_path,
+            plan.source_issue.as_ref(),
+            "running a planning turn",
+        )?;
         let settings = self.current_settings();
         let req_agent = req
             .agent
@@ -374,6 +403,11 @@ impl Site {
             .plans
             .get(&req.id)
             .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        self.refuse_if_source_issue_has_pr(
+            &plan.repo_path,
+            plan.source_issue.as_ref(),
+            "running Plan Judge",
+        )?;
         if plan.document.is_none() {
             return Err(Error::BadRequest(
                 "draft a plan document before requesting a Plan Judge critique".to_owned(),
@@ -392,6 +426,11 @@ impl Site {
             .plans
             .get(&req.id)
             .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        self.refuse_if_source_issue_has_pr(
+            &plan.repo_path,
+            plan.source_issue.as_ref(),
+            "running Plan Judge",
+        )?;
         if plan.document.is_none() {
             return Err(Error::BadRequest(
                 "draft a plan document before requesting a Plan Judge critique".to_owned(),
@@ -447,6 +486,11 @@ impl Site {
             && !req.create_new
             && !req.publish_sub_issues
         {
+            self.refuse_if_source_issue_has_pr(
+                &plan.repo_path,
+                Some(src),
+                "posting a plan comment",
+            )?;
             return self.publish_plan_comment(&plan, src);
         }
 

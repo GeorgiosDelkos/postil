@@ -2162,3 +2162,138 @@ fn hub_evaluate_respects_freshness_on_open_regardless_of_autopilot() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("No enabled and installed AI agent"), "{body}");
 }
+
+#[test]
+fn issue_with_open_pr_blocks_implement_plan_and_auto_evaluation() {
+    let repo = TempRepo::new("hub-open-pr-blocks");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[]);
+    let repo_path = repo.root.to_string_lossy().into_owned();
+
+    let issue = sample_auto_issue(&repo_path, 55, "Add widget");
+    let mut pr = sample_auto_issue(&repo_path, 91, "Add widget (#55)");
+    pr.kind = WorkKind::PullRequest;
+    pr.body = "Closes #55\n\nImplemented.".to_owned();
+    pr.url = "https://github.com/owner/repo/pull/91".to_owned();
+    site.hub.seed_snapshot(&repo_path, vec![issue, pr]);
+
+    // 1. Auto-evaluation (`force: false`) skips an issue that already has an open PR.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/hub/evaluate",
+        &serde_json::json!({
+            "repo": repo_path,
+            "kind": "issue",
+            "number": 55,
+            "force": false,
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let eval_reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(eval_reply["linkedPr"]["number"], 91);
+    assert!(eval_reply["aiEvaluating"].is_null());
+
+    // 2. Starting an Issue implementation lane is refused when an open PR exists.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/lane/start",
+        &serde_json::json!({
+            "lane": "easy",
+            "kind": "issue",
+            "number": 55,
+            "title": "Add widget",
+            "body": "",
+            "url": "https://github.com/owner/repo/issues/55",
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #91"), "{body}");
+
+    // 3. Creating a Planning Mode session from that source issue is also refused.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/plans",
+        &serde_json::json!({
+            "repoPath": repo_path,
+            "repoName": "repo",
+            "title": "Plan #55",
+            "sourceIssue": {
+                "number": 55,
+                "title": "Add widget",
+                "url": "https://github.com/owner/repo/issues/55"
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #91"), "{body}");
+}
+
+#[test]
+fn open_pr_blocks_uncached_issue_and_existing_plan_turns_and_judging() {
+    let repo = TempRepo::new("hub-open-pr-uncached-plan");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[]);
+    let repo_path = repo.root.to_string_lossy().into_owned();
+
+    // Create a plan on issue #57 before any PR exists.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/plans",
+        &serde_json::json!({
+            "repoPath": repo_path,
+            "repoName": "repo",
+            "title": "Plan #57",
+            "sourceIssue": {
+                "number": 57,
+                "title": "Uncached issue",
+                "url": "https://github.com/owner/repo/issues/57"
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let plan: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let plan_id = plan["id"].as_str().unwrap();
+
+    // Seed ONLY PR #93 closing #57 (issue #57 is NOT in the Hub cache, e.g. past 100-item cap).
+    let mut pr93 = sample_auto_issue(&repo_path, 93, "Fix uncached issue");
+    pr93.kind = WorkKind::PullRequest;
+    pr93.body = "Fixes #57".to_owned();
+    pr93.url = "https://github.com/owner/repo/pull/93".to_owned();
+    site.hub.seed_snapshot(&repo_path, vec![pr93]);
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/lane/start",
+        &serde_json::json!({
+            "lane": "easy",
+            "kind": "issue",
+            "number": 57,
+            "title": "Uncached issue",
+            "body": "",
+            "url": "https://github.com/owner/repo/issues/57",
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #93"), "{body}");
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/plans/turn",
+        &serde_json::json!({ "id": plan_id, "prompt": "Add more detail" }).to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #93"), "{body}");
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/plans/judge",
+        &serde_json::json!({ "id": plan_id }).to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #93"), "{body}");
+}
