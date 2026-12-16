@@ -135,8 +135,10 @@ const FORCE_AFTER: Duration = Duration::from_secs(3);
 const AVAILABLE_COMMANDS_GRACE: Duration = Duration::from_millis(150);
 
 /// Callback invoked after a pull request merges (inside Postil or confirmed via `gh pr view`)
-/// so Site can prune the Hub cache and retire linked planning sessions for the repo.
-pub(crate) type PrMergedCallback = Arc<dyn Fn(&Path, Option<u64>, &[u64]) + Send + Sync>;
+/// so Site can prune the Hub cache, retire linked planning sessions, and retire sibling
+/// pipelines for the repo. Arguments: `(repo_root, pr_number, issue_numbers, skip_id)`.
+pub(crate) type PrMergedCallback =
+    Arc<dyn Fn(&Path, Option<u64>, &[u64], Option<&str>) + Send + Sync>;
 
 /// Tells the page that something changed. In the app it wakes the event loop, which calls
 /// the page; tests count the calls.
@@ -404,10 +406,19 @@ impl Runner {
     }
 
     /// Notifies Site (if wired) that `pr_number` (and any `issue_numbers`) merged in this repo.
-    pub(super) fn notify_pr_merged(&self, pr_number: Option<u64>, issue_numbers: &[u64]) {
+    /// Returns `true` if a callback was registered and invoked.
+    pub(super) fn notify_pr_merged(
+        &self,
+        pr_number: Option<u64>,
+        issue_numbers: &[u64],
+        skip_id: Option<&str>,
+    ) -> bool {
         let cb = lock(&self.pr_merged_callback).clone();
         if let Some(cb) = cb {
-            cb(self.repo.root(), pr_number, issue_numbers);
+            cb(self.repo.root(), pr_number, issue_numbers, skip_id);
+            true
+        } else {
+            false
         }
     }
 

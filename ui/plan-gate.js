@@ -14,8 +14,8 @@ export function planGateView() {
   let again = false;
   const changeListeners = new Set();
 
-  function notifyChange() {
-    for (const listener of changeListeners) listener(pipelines);
+  function notifyChange(removed = []) {
+    for (const listener of changeListeners) listener(pipelines, { removed });
   }
 
   async function read() {
@@ -26,9 +26,12 @@ export function planGateView() {
       // sync reads them again.
       if (!response.ok || text === lastText) return;
       const list = JSON.parse(text);
+      const next = Array.isArray(list) ? list : [];
+      const nextIds = new Set(next.map((p) => p.id));
+      const removed = pipelines.filter((p) => !nextIds.has(p.id)).map((p) => p.id);
       lastText = text;
-      pipelines = Array.isArray(list) ? list : [];
-      notifyChange();
+      pipelines = next;
+      notifyChange(removed);
     } catch {
       // As a failed read.
     }

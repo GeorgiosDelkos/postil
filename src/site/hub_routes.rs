@@ -446,13 +446,18 @@ impl Site {
         )?;
         self.issue_eval
             .clear_item(&request.repo, WorkKind::Issue, request.number);
-        if let Some(runner) = self.live_runner_at(Path::new(&request.repo)) {
+        let repo_root = repo
+            .as_deref()
+            .map_or_else(|| Path::new(&request.repo), Repo::root);
+        if let Some(runner) = self.live_runner_at(repo_root) {
             runner.retire_for_closed_pr_or_issues(None, &[request.number]);
         }
-        if self
-            .plans
-            .retire_for_closed_issues(&request.repo, &[request.number])
-            > 0
+        let still_open = self.hub.open_issue_numbers(repo_root);
+        if self.plans.retire_for_closed_issues(
+            &request.repo,
+            &[request.number],
+            still_open.as_ref(),
+        ) > 0
         {
             (self.signals.hub)();
         }
@@ -716,11 +721,26 @@ impl Site {
     pub(super) fn live_runner_at(&self, root: &Path) -> Option<Arc<crate::run::Runner>> {
         let project = self.project.read().unwrap_or_else(PoisonError::into_inner);
         let bg = lock(&self.background_projects);
-        project
+        if let Some(p) = project.as_ref().filter(|p| p.repo.root() == root) {
+            return Some(Arc::clone(&p.runner));
+        }
+        if let Some(p) = bg.get(root) {
+            return Some(Arc::clone(&p.runner));
+        }
+        // Fallback for symlinked repository paths.
+        let canonical = root.canonicalize().ok()?;
+        if let Some(p) = project
             .as_ref()
-            .filter(|p| p.repo.root() == root)
-            .map(|p| Arc::clone(&p.runner))
-            .or_else(|| bg.get(root).map(|p| Arc::clone(&p.runner)))
+            .filter(|p| p.repo.root().canonicalize().ok().as_ref() == Some(&canonical))
+        {
+            return Some(Arc::clone(&p.runner));
+        }
+        bg.iter().find_map(|(k, p)| {
+            k.canonicalize()
+                .ok()
+                .filter(|c| c == &canonical)
+                .map(|_| Arc::clone(&p.runner))
+        })
     }
 
     fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {

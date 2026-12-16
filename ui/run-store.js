@@ -197,6 +197,12 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     for (const id of liveViews.keys()) {
       if (!valid.has(id)) liveViews.delete(id);
     }
+    for (const id of threads.keys()) {
+      if (!valid.has(id)) forgetThread(id);
+    }
+    for (const id of threadAsk.keys()) {
+      if (!valid.has(id)) threadAsk.delete(id);
+    }
     liveThreads = new Map((reply.live ?? []).map((live) => [live.id, live.thread]));
   }
 
@@ -310,7 +316,20 @@ export function runStore({ render, onChange, onLoaded, onError }) {
           rememberOther(previous.id, previous);
           asked.add(previous.id);
         }
-        if (listStale || previous?.id !== run?.id || previous?.status !== run?.status) {
+        let pullWorkPending = false;
+        for (const record of threads.values()) {
+          const work = record?.pullRequestWork;
+          if (work && work.kind !== "failed") {
+            pullWorkPending = true;
+            break;
+          }
+        }
+        if (
+          listStale ||
+          pullWorkPending ||
+          previous?.id !== run?.id ||
+          previous?.status !== run?.status
+        ) {
           await fetchIds();
         }
         const liveEnded = await followLive(previous);
@@ -583,6 +602,9 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     thread,
     endThread,
     openPullRequest,
+    markListStale() {
+      listStale = true;
+    },
     // Thread `id` changed by a request made elsewhere (a pull request's merge, push or
     // refresh): its record is read again when next drawn, and a read on its way is dropped.
     refreshThread(id) {

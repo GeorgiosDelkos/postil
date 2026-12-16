@@ -510,7 +510,10 @@ impl Site {
         let mut retired_plans = 0;
         for (repo_path, (prs, issues)) in by_repo {
             if !issues.is_empty() {
-                retired_plans += self.plans.retire_for_closed_issues(repo_path, &issues);
+                let still_open = self.hub.open_issue_numbers(Path::new(repo_path));
+                retired_plans +=
+                    self.plans
+                        .retire_for_closed_issues(repo_path, &issues, still_open.as_ref());
             }
             if let Some(runner) = self.live_runner_at(Path::new(repo_path)) {
                 for pr_num in &prs {
@@ -528,19 +531,29 @@ impl Site {
 
     /// Called after a pull request merges inside Postil (or is confirmed merged via `gh pr view`):
     /// immediately prunes the PR and linked closing issues from the Hub cache, retires linked
-    /// idle plans, and retires any sibling idle issue pipelines for discovered closing issues.
-    fn on_pr_merged(&self, repo_root: &Path, pr_number: Option<u64>, issue_numbers: &[u64]) {
+    /// idle plans, and retires any sibling idle issue pipelines for discovered closing issues
+    /// (honoring `skip_id` when `cleanup == false` or local cleanup failed).
+    fn on_pr_merged(
+        &self,
+        repo_root: &Path,
+        pr_number: Option<u64>,
+        issue_numbers: &[u64],
+        skip_id: Option<&str>,
+    ) {
         let all_closed_issues = self
             .hub
             .prune_merged_pr(repo_root, pr_number, issue_numbers);
+        if let Some(runner) = self.live_runner_at(repo_root) {
+            runner.retire_for_closed_pr_or_issues_except(pr_number, &all_closed_issues, skip_id);
+        }
         if !all_closed_issues.is_empty() {
-            if let Some(runner) = self.live_runner_at(repo_root) {
-                runner.retire_for_closed_pr_or_issues(pr_number, &all_closed_issues);
-            }
+            let still_open = self.hub.open_issue_numbers(repo_root);
             let repo_str = repo_root.to_string_lossy();
-            let retired_plans = self
-                .plans
-                .retire_for_closed_issues(&repo_str, &all_closed_issues);
+            let retired_plans = self.plans.retire_for_closed_issues(
+                &repo_str,
+                &all_closed_issues,
+                still_open.as_ref(),
+            );
             if retired_plans > 0 {
                 (self.signals.hub)();
             }
@@ -938,9 +951,9 @@ impl Site {
                     site.reclaim_space_from_other_repos(requesting_root);
                 }
             }));
-            runner.set_pr_merged_callback(Arc::new(move |repo_root, pr_num, issues| {
+            runner.set_pr_merged_callback(Arc::new(move |repo_root, pr_num, issues, skip_id| {
                 if let Some(site) = weak_site.upgrade() {
-                    site.on_pr_merged(repo_root, pr_num, issues);
+                    site.on_pr_merged(repo_root, pr_num, issues, skip_id);
                 }
             }));
         }
@@ -969,9 +982,12 @@ impl Site {
         let make_merge_cb = || {
             let weak_site = Arc::downgrade(self);
             Arc::new(
-                move |repo_root: &Path, pr_num: Option<u64>, issues: &[u64]| {
+                move |repo_root: &Path,
+                      pr_num: Option<u64>,
+                      issues: &[u64],
+                      skip_id: Option<&str>| {
                     if let Some(site) = weak_site.upgrade() {
-                        site.on_pr_merged(repo_root, pr_num, issues);
+                        site.on_pr_merged(repo_root, pr_num, issues, skip_id);
                     }
                 },
             ) as crate::run::PrMergedCallback

@@ -1001,4 +1001,46 @@ test("lifecycleSummary maps Issue and PR pipelines onto accurate engineering mil
   assert.equal(s6.steps[0].state, "done");
   assert.equal(s6.steps[1].state, "attention");
   assert.match(s6.headline, /Ready to submit PR review/i);
+
+  // 7. Closed PR kept locally never falls through to "Implementing issue" / busy.
+  const s7 = lifecycleSummary(readyIssue, {
+    thread: {
+      state: "open",
+      fork: "aaa",
+      tip: "ccc",
+      pullRequest: {
+        url: "https://github.com/o/r/pull/42",
+        state: "closed",
+        isDraft: false,
+        lastPushed: "bbb",
+      },
+    },
+  });
+  assert.equal(s7.tone, "attention");
+  assert.match(s7.headline, /PR #42 closed on GitHub/i);
+  assert.equal(s7.steps[4].state, "failed");
+
+  // 8. Live Final Review returned by `reviewOf` (stages, no `.live`) maps to Review & CI.
+  const s8 = lifecycleSummary(readyIssue, {
+    thread: {
+      state: "open",
+      fork: "aaa",
+      tip: "bbb",
+      pullRequest: {
+        url: "https://github.com/o/r/pull/42",
+        state: "open",
+        isDraft: false,
+        lastPushed: "bbb",
+      },
+    },
+    liveRun: { id: "R15", status: "running", entries: [] },
+    postFixReview: {
+      stages: [{ id: "R15", status: "running", entries: [] }],
+      reviewers: 2,
+      findings: [],
+    },
+  });
+  assert.equal(s8.steps[1].state, "done");
+  assert.equal(s8.steps[3].state, "active");
+  assert.match(s8.headline, /Running final review/i);
 });

@@ -2112,11 +2112,29 @@ impl Runner {
             {
                 continue;
             }
+            let thread = threads.get(&pipeline.id);
+            let ended_locally = thread.is_some_and(|t| {
+                matches!(
+                    t.state,
+                    crate::thread::State::Applied | crate::thread::State::Discarded
+                )
+            });
             let unposted_review = pipeline.kind == WorkKind::PullRequest
                 && !pipeline.writable_pr
                 && pipeline.status == PipelineStatus::Completed
                 && pipeline.pr_review_submitted.is_none();
-            if unposted_review || pipeline.status == PipelineStatus::NeedsDecision {
+            let needs_attention_status = pipeline.status == PipelineStatus::NeedsDecision
+                || (!ended_locally
+                    && matches!(
+                        pipeline.status,
+                        PipelineStatus::Failed | PipelineStatus::Stopped
+                    ));
+            let has_open_pr = thread.is_some_and(|t| {
+                t.pull_request
+                    .as_ref()
+                    .is_some_and(|pr| pr.state == crate::thread::PullState::Open)
+            });
+            if unposted_review || needs_attention_status || has_open_pr {
                 continue;
             }
             if threads

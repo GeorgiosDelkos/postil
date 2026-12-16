@@ -358,17 +358,24 @@ impl Runner {
                     }
                 })
             },
-            move || {
+            move |ok| {
+                if !ok {
+                    return;
+                }
                 let state = *lock(&observed);
-                if matches!(state, Some(PullState::Merged | PullState::Closed)) {
+                // Only auto-retire on confirmed merge: an unmerged closed PR stays visible until
+                // the engineer explicitly cleans it up (it may be reopened or hold branch history).
+                if state == Some(PullState::Merged) {
                     let linked_issues = after_runner.linked_issue_numbers_for(&after_id);
                     let pr_num = github::pr_number_from_url(&pull_url);
-                    let retired = after_runner.retire_if_safe(&after_id, false);
-                    if state == Some(PullState::Merged) {
+                    let _ = after_runner.retire_if_safe(&after_id, false);
+                    let handled = if pr_num.is_some() || !linked_issues.is_empty() {
+                        after_runner.notify_pr_merged(pr_num, &linked_issues, None)
+                    } else {
+                        false
+                    };
+                    if !handled {
                         after_runner.retire_for_closed_pr_or_issues(pr_num, &linked_issues);
-                        if retired || pr_num.is_some() {
-                            after_runner.notify_pr_merged(pr_num, &linked_issues);
-                        }
                     }
                 }
             },
@@ -568,6 +575,8 @@ impl Runner {
         let pull_url = pull.url.clone();
         let after_runner = Arc::clone(self);
         let after_id = id.to_owned();
+        let merged_on_github = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let merged_writer = Arc::clone(&merged_on_github);
         self.spawn_job_with_after(
             id,
             true,
@@ -581,6 +590,7 @@ impl Runner {
                     head: pull.last_pushed.as_deref(),
                 };
                 github::pr_merge(&program, runner.repo.root(), search_path, &merge)?;
+                merged_writer.store(true, std::sync::atomic::Ordering::Release);
                 thread::update(&runner.repo, &thread_id, |stored| {
                     if let Some(pr) = &mut stored.pull_request {
                         pr.state = PullState::Merged;
@@ -616,20 +626,28 @@ impl Runner {
                 }
                 Ok(())
             },
-            move || {
-                // PR is merged on GitHub: retire this work item, any sibling idle pipelines for
-                // the same PR/issue, and prune the Hub cache & linked plans immediately.
-                let linked_issues = after_runner.linked_issue_numbers_for(&after_id);
-                let pr_num = github::pr_number_from_url(&pull_url);
-                if cleanup {
-                    let _ = after_runner.retire_if_safe(&after_id, true);
+            move |ok| {
+                if !merged_on_github.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
                 }
-                let skip = (!cleanup).then_some(after_id.as_str());
-                after_runner.retire_for_closed_pr_or_issues_except(pr_num, &linked_issues, skip);
-                after_runner.notify_pr_merged(pr_num, &linked_issues);
+                after_runner.retire_after_merge(&after_id, &pull_url, cleanup && ok);
             },
         );
         Ok(())
+    }
+
+    /// Retires `id` (when `retire_self`) and notifies `Site` (or retires sibling pipelines
+    /// directly when no callback is registered) after a pull request merges on GitHub.
+    fn retire_after_merge(&self, id: &str, pull_url: &str, retire_self: bool) {
+        let linked_issues = self.linked_issue_numbers_for(id);
+        let pr_num = github::pr_number_from_url(pull_url);
+        if retire_self {
+            let _ = self.retire_if_safe(id, true);
+        }
+        let skip = (!retire_self).then_some(id);
+        if !self.notify_pr_merged(pr_num, &linked_issues, skip) {
+            self.retire_for_closed_pr_or_issues_except(pr_num, &linked_issues, skip);
+        }
     }
 
     /// Fetches failing CI check logs for thread `id`'s pull request and launches a follow-up turn
@@ -879,7 +897,7 @@ impl Runner {
     /// Refuses while pull request work is under way for thread `id` in this window: the work
     /// holds the thread's lock, which a turn or another action would wait out and then blame
     /// on another window.
-    fn refuse_during_pull_work(&self, id: &str) -> Result<()> {
+    pub(super) fn refuse_during_pull_work(&self, id: &str) -> Result<()> {
         if lock(&self.pull_work)
             .get(id)
             .is_some_and(PullWork::under_way)
@@ -929,18 +947,18 @@ impl Runner {
         records: bool,
         job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
     ) {
-        self.spawn_job_with_after(id, records, job, || {});
+        self.spawn_job_with_after(id, records, job, |_| {});
     }
 
-    /// Runs `job` on a background thread, finishes `PullWork`, and then invokes `after_ok`
-    /// once `self.pull_work` has been cleared (so post-merge lifecycle retirement sees the
-    /// thread as idle).
+    /// Runs `job` on a background thread, finishes `PullWork`, and then invokes `after(ok)` once
+    /// `self.pull_work` has been cleared (so post-merge lifecycle retirement sees the thread as
+    /// idle and can still prune Hub state even if local cleanup failed after GitHub merged).
     fn spawn_job_with_after(
         self: &Arc<Self>,
         id: &str,
         records: bool,
         job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
-        after_ok: impl FnOnce() + Send + 'static,
+        after: impl FnOnce(bool) + Send + 'static,
     ) {
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
@@ -953,9 +971,7 @@ impl Runner {
                 let done = job(&search_path);
                 let ok = done.is_ok();
                 runner.finish_pull_work(&thread_id, records, done);
-                if ok {
-                    after_ok();
-                }
+                after(ok);
             });
         if let Err(error) = spawned {
             let error = Error::GitHub {

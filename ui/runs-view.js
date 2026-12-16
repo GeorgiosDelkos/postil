@@ -121,6 +121,7 @@ export function runsView({
   openHub,
   openWorkspace,
   repoRoot,
+  hubPrOf,
   onError,
   onListChange = () => {},
 }) {
@@ -860,16 +861,39 @@ export function runsView({
     return rootView && isLive(rootView) ? rootView : null;
   }
 
+  function lifecycleHubContext(pipeline, record) {
+    const prUrl = record?.pullRequest?.url ?? "";
+    const urlMatch = /\/pull\/(\d+)/.exec(prUrl);
+    const prNum = urlMatch
+      ? Number(urlMatch[1])
+      : pipeline.kind === "pullRequest"
+        ? pipeline.number
+        : null;
+    const hubItem = prNum && hubPrOf ? hubPrOf(prNum) : null;
+    const loadedChecks = ui.prExtras.get(pipeline.id)?.checks ?? null;
+    if (!hubItem && !loadedChecks) return null;
+    return {
+      mergeable: hubItem?.mergeable ?? null,
+      reviewDecision: hubItem?.reviewDecision ?? null,
+      checksState: hubItem?.checksState ?? null,
+      checks: loadedChecks ?? hubItem?.checks ?? [],
+    };
+  }
+
   function renderReadOnlyPrDetail(pipeline) {
     const { detailHeader, detailBody } = ui.dom;
     hideFollowUpFooter();
     const activeTab = ui.prViewTab.get(pipeline.id) ?? "review";
     const liveRun = activeLiveRunForPipeline(pipeline);
     ui.activePermissionRunId = liveRun?.id ?? null;
+    const prRecord = runs.thread(pipeline.id);
+    const hubCtx = lifecycleHubContext(pipeline, prRecord);
     const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
       liveRun ? threadKey([liveRun]) : null,
+      prRecord,
+      hubCtx,
       busy,
     ]);
     if (sig === ui.detailDigest) return;
@@ -909,8 +933,9 @@ export function runsView({
     const failed = pipeline.stages?.find((stage) => stage.status === "failed");
     const auditSections = [];
     if (liveRun) appendAttentionCards(auditSections, liveRun);
-    const prRecord = runs.thread(pipeline.id);
-    const summary = lifecycleStepper(lifecycleSummary(pipeline, { thread: prRecord, liveRun }));
+    const summary = lifecycleStepper(
+      lifecycleSummary(pipeline, { thread: prRecord, liveRun, hubItem: hubCtx }),
+    );
     if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
     auditSections.push(summary);
     const stagesSec = el("section", "runs-detail-section");
@@ -966,6 +991,7 @@ export function runsView({
     };
     const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? root;
     const postFixReview = reviewOf(root.id, knownViews);
+    const hubCtx = lifecycleHubContext(pipeline, record);
     const sig = JSON.stringify([
       "pipeline",
       pipeline.id,
@@ -978,6 +1004,7 @@ export function runsView({
       pipeline.prReviewSubmitted,
       ui.gateBusy,
       record,
+      hubCtx,
       busyReason,
       liveRun ? threadKey([liveRun]) : null,
       latest?.id ?? null,
@@ -1083,7 +1110,7 @@ export function runsView({
     }
 
     const summary = lifecycleStepper(
-      lifecycleSummary(pipeline, { thread: record, liveRun, postFixReview }),
+      lifecycleSummary(pipeline, { thread: record, liveRun, postFixReview, hubItem: hubCtx }),
     );
     if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
     sections.push(summary);
@@ -2345,8 +2372,11 @@ export function runsView({
     return busyWhile(threadId, async () => {
       await runs.post(route, payload);
       sent?.();
+      if (route === "api/thread/pr/merge" || route === "api/thread/pr/state") {
+        runs.markListStale?.();
+      }
       runs.refreshThread(threadId);
-      await runs.sync();
+      await Promise.all([runs.sync(), pipelineGate.sync()]);
     });
   }
 
@@ -2628,7 +2658,20 @@ export function runsView({
             ? `PR ${stateLabel} on GitHub · unpushed local commits kept`
             : `PR ${stateLabel} on GitHub · local worktree kept`,
         );
-        btns.append(note, makeCleanupBtn(true));
+        btns.append(note);
+        if (ahead) {
+          const applyLocalBtn = el("button", "button", "Apply Locally");
+          applyLocalBtn.type = "button";
+          applyLocalBtn.dataset.focusKey = `apply-local:${root.id}`;
+          applyLocalBtn.disabled = actionsDisabled;
+          applyLocalBtn.title = "Write kept local commits into your working tree before cleanup";
+          applyLocalBtn.addEventListener(
+            "click",
+            () => void applyThreadWithConflictRecovery(root.id),
+          );
+          btns.append(applyLocalBtn);
+        }
+        btns.append(makeCleanupBtn(true));
       }
     }
 

@@ -5381,7 +5381,16 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
       },
     },
   };
+  let runsList = [
+    { id: "R80", agent: "Claude", title: "Lifecycle issue ready for PR", status: "ended" },
+    { id: "R81", agent: "Claude", title: "Lifecycle PR ready to merge", status: "ended" },
+  ];
   const mergePayloads = [];
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({
+      json: { runs: runsList.map((r) => r.id), index: runsList, live: [] },
+    }),
+  );
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: pipelines }));
   await page.route(/api\/thread\?id=R8[01]/, (route) => {
     const id = new URL(route.request().url()).searchParams.get("id");
@@ -5390,8 +5399,9 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   });
   await page.route("**/api/thread/pr/merge", (route) => {
     mergePayloads.push(JSON.parse(route.request().postData()));
-    // Simulate automatic lifecycle retirement on merge.
+    // Simulate automatic lifecycle retirement on merge (removing pipeline, run, and thread).
     pipelines = pipelines.filter((p) => p.id !== "R81");
+    runsList = runsList.filter((r) => r.id !== "R81");
     delete threads.R81;
     return route.fulfill({ json: { ok: true } });
   });
@@ -5401,13 +5411,14 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await openWorkView(page);
 
   // Sidebar groups use Needs you + Open PRs (no Done group for PR pipelines).
-  await page.locator("#inbox .inbox-group-head", { hasText: "Needs you" }).waitFor();
-  await page.locator("#inbox .inbox-group-head", { hasText: "Open PRs" }).waitFor();
-  assert.equal(await page.locator("#inbox .inbox-group-head", { hasText: /^Done/ }).count(), 0);
+  await page.locator("#inbox .inbox-group", { hasText: "Needs you" }).waitFor();
+  await page.locator("#inbox .inbox-group", { hasText: "Open PRs" }).waitFor();
+  assert.equal(await page.locator("#inbox .inbox-group", { hasText: /^Done/ }).count(), 0);
 
   // Issue pipeline without PR shows lifecycle stepper + Open PR (primary), without top-level Apply.
   await page.locator('#inbox .inbox-row[data-id="R80"]').click();
   const view = page.locator("#runs-view");
+  await view.locator(".lifecycle-card").waitFor();
   await view.locator(".lifecycle-stepper").waitFor();
   assert.equal(await view.locator(".lifecycle-step").count(), 5);
   await view.locator('button.primary[data-focus-key="pr:R80"]', { hasText: "Open PR" }).waitFor();
@@ -5418,7 +5429,7 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
     .locator('button[data-focus-key="apply-local:R80"]', { hasText: "Apply Locally" })
     .waitFor();
 
-  // Pushed open PR sits in Open PRs, merges with method "merge", and disappears once retired.
+  // Pushed open PR sits in Open PRs, merges with method "merge", and disappears with no ghost row.
   await page.locator('#inbox .inbox-row[data-id="R81"]').click();
   const mergeBtn = view.locator('button.primary[data-focus-key="merge:R81"]');
   await mergeBtn.waitFor();
@@ -5427,6 +5438,7 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await mergeBtn.click();
   await page.evaluate(() => window.postil.runChanged());
   await page.locator('#inbox .inbox-row[data-id="R81"]').waitFor({ state: "detached" });
+  assert.equal(await page.locator('#inbox .inbox-row[data-id="R81"]').count(), 0);
   assert.equal(mergePayloads.length, 1);
   assert.deepEqual(mergePayloads[0], { thread: "R81", method: "merge", cleanup: true });
 });

@@ -775,9 +775,20 @@ export function planView({
   }
 
   async function exportPlanToDocs(plan) {
-    if (ui.exporting.has(plan.id)) return;
+    if (
+      ui.exporting.has(plan.id) ||
+      ui.publishing.has(plan.id) ||
+      ui.launching.has(plan.id) ||
+      plan.activeRunId
+    ) {
+      return;
+    }
+    if (ui.editorMode === "edit" && ui.editDirty) {
+      onError?.("Save your plan edits before exporting to docs/plans/.");
+      return;
+    }
     ui.exporting.add(plan.id);
-    render();
+    renderMain();
     try {
       const reply = await fetchJson("api/plans/export", {
         method: "POST",
@@ -789,7 +800,7 @@ export function planView({
       onError?.(String(error?.message ?? error));
     } finally {
       ui.exporting.delete(plan.id);
-      render();
+      renderMain();
     }
   }
 
@@ -1836,6 +1847,7 @@ export function planView({
       ui.launchLane,
       ui.ghAvailable,
       ui.savingEdit.has(plan.id),
+      ui.exporting.has(plan.id),
       ui.publishing.has(plan.id),
       ui.launching.has(plan.id),
       ui.startingTurn.has(plan.id),

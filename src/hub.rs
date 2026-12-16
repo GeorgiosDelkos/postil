@@ -1791,6 +1791,51 @@ impl HubManager {
         })
     }
 
+    /// Resolves the `inner.by_path` key matching `repo_path` (exact match first, then canonical
+    /// fallback on both `repo_path` and stored keys so symlinked repo paths still match).
+    fn resolve_state_key(
+        by_path: &HashMap<String, RepoSyncState>,
+        repo_path: &Path,
+    ) -> Option<String> {
+        let key_str = repo_path.to_string_lossy();
+        if by_path.contains_key(key_str.as_ref()) {
+            return Some(key_str.into_owned());
+        }
+        let canonical = repo_path.canonicalize().ok()?;
+        let canonical_str = canonical.to_string_lossy();
+        if by_path.contains_key(canonical_str.as_ref()) {
+            return Some(canonical_str.into_owned());
+        }
+        by_path.keys().find_map(|k| {
+            Path::new(k)
+                .canonicalize()
+                .ok()
+                .filter(|c| c == &canonical)
+                .map(|_| k.clone())
+        })
+    }
+
+    /// Returns the set of currently cached open issue numbers for `repo_path`, if synced.
+    pub(crate) fn open_issue_numbers(
+        &self,
+        repo_path: &Path,
+    ) -> Option<std::collections::HashSet<u64>> {
+        let inner = lock(&self.inner);
+        let key = Self::resolve_state_key(&inner.by_path, repo_path)?;
+        let state = inner.by_path.get(&key)?;
+        if state.last_synced.is_none() && state.items.is_empty() {
+            return None;
+        }
+        Some(
+            state
+                .items
+                .iter()
+                .filter(|item| item.kind == WorkKind::Issue)
+                .map(|item| item.number)
+                .collect(),
+        )
+    }
+
     /// Immediately removes a merged pull request (and any linked closing issues) from the cached
     /// Hub list for `repo_path`, records them in `pending_closed` so an in-flight sync cannot
     /// resurrect them, saves the cache, and notifies listeners. Returns all closed issue numbers
@@ -1802,25 +1847,15 @@ impl HubManager {
         pr_number: Option<u64>,
         extra_issues: &[u64],
     ) -> Vec<u64> {
-        let key_str = repo_path.to_string_lossy().into_owned();
-        let canonical_str = repo_path
-            .canonicalize()
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned());
-        let repo = Repo::open(repo_path).ok();
+        if pr_number.is_none() && extra_issues.is_empty() {
+            return Vec::new();
+        }
         let mut closed_issues: Vec<u64> = extra_issues.to_vec();
         let writing = lock(&self.cache_writes);
+        let mut mutated = false;
         let to_save = {
             let mut inner = lock(&self.inner);
-            let matched_key = if inner.by_path.contains_key(&key_str) {
-                Some(key_str)
-            } else {
-                canonical_str
-                    .as_deref()
-                    .filter(|c| inner.by_path.contains_key(*c))
-                    .map(str::to_owned)
-            };
-            matched_key.and_then(|key| {
+            Self::resolve_state_key(&inner.by_path, repo_path).and_then(|key| {
                 let state = inner.by_path.get_mut(&key)?;
                 if let Some(pr_num) = pr_number {
                     for item in &state.items {
@@ -1859,6 +1894,7 @@ impl HubManager {
                     state
                         .pending_closed
                         .push((WorkKind::PullRequest, pr_num, now));
+                    mutated = true;
                 }
                 for &issue_num in &closed_issues {
                     state
@@ -1868,19 +1904,26 @@ impl HubManager {
                         .pending_closed
                         .retain(|&(k, n, _)| !(k == WorkKind::Issue && n == issue_num));
                     state.pending_closed.push((WorkKind::Issue, issue_num, now));
+                    mutated = true;
                 }
-                state.events_etag = None;
-                state.full_fetch_wanted = true;
+                if mutated {
+                    state.events_etag = None;
+                    state.full_fetch_wanted = true;
+                }
                 (state.items.len() != prev_len)
                     .then(|| state.cache_snapshot())
                     .flatten()
             })
         };
-        if let (Some(repo), Some((ts, items, etag))) = (&repo, to_save) {
-            save_repo_cache(repo, ts, &items, etag);
+        if let Some((ts, items, etag)) = to_save
+            && let Ok(repo) = Repo::open(repo_path)
+        {
+            save_repo_cache(&repo, ts, &items, etag);
         }
         drop(writing);
-        (self.notify)();
+        if mutated {
+            (self.notify)();
+        }
         closed_issues
     }
 

@@ -341,17 +341,23 @@ export function lifecycleStepper(
   const titleWrap = el("div", "lifecycle-head-main");
   titleWrap.append(el("span", "run-summary-text", headline));
   if (activity) {
-    titleWrap.append(el("span", "lifecycle-activity", activity));
+    const actEl = el("span", "lifecycle-activity", activity);
+    actEl.title = activity;
+    titleWrap.append(actEl);
   }
   head.append(titleWrap);
   if (meta) head.append(meta);
   box.append(head);
 
   if (steps.length > 0) {
-    const track = el("ol", "lifecycle-steps");
+    const track = el("ol", "lifecycle-steps lifecycle-stepper");
     track.setAttribute("aria-label", "Engineering lifecycle progress");
     for (const [idx, step] of steps.entries()) {
       const li = el("li", `lifecycle-step state-${step.state}`);
+      li.setAttribute(
+        "aria-label",
+        `${step.label}: ${step.detail ? `${step.state}, ${step.detail}` : step.state}`,
+      );
       if (step.state === "active" || step.state === "attention" || step.state === "failed") {
         li.setAttribute("aria-current", "step");
       }
@@ -360,14 +366,20 @@ export function lifecycleStepper(
         const prevDone = steps[idx - 1].state === "done";
         rail.append(el("span", `lifecycle-connector${prevDone ? " is-done" : ""}`));
       }
-      rail.append(el("span", `lifecycle-dot state-${step.state}`, STEP_GLYPHS[step.state] ?? "○"));
+      const dot = el("span", `lifecycle-dot state-${step.state}`, STEP_GLYPHS[step.state] ?? "○");
+      dot.setAttribute("aria-hidden", "true");
+      rail.append(dot);
       if (idx < steps.length - 1) {
         rail.append(el("span", `lifecycle-connector${step.state === "done" ? " is-done" : ""}`));
       }
       const labels = el("div", "lifecycle-step-labels");
-      labels.append(el("span", "lifecycle-step-name", step.label));
+      const nameEl = el("span", "lifecycle-step-name", step.label);
+      nameEl.title = step.label;
+      labels.append(nameEl);
       if (step.detail) {
-        labels.append(el("span", "lifecycle-step-detail", step.detail));
+        const detEl = el("span", "lifecycle-step-detail", step.detail);
+        detEl.title = step.detail;
+        labels.append(detEl);
       }
       li.append(rail, labels);
       track.append(li);

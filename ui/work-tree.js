@@ -374,11 +374,15 @@ function buildPipelineNode(
   const waitingRun = allPipeRuns.find((r) => r.needsAttention) ?? null;
   const liveFollowUp = followUps.find((r) => isLiveStatus(r.status)) ?? null;
 
+  const isWritablePr = pipeline.kind === "pullRequest" && Boolean(pipeline.writablePr);
   const thread = threadOf ? threadOf(pipeline.id) : null;
   const pr = thread?.pullRequest ?? null;
   const prOpen = pr?.state === "open";
+  const prDraft = pr ? pr.isDraft !== false : false;
   const prMergedOrClosed = pr?.state === "merged" || pr?.state === "closed";
   const threadActionable = thread?.state === "open" || thread?.state === "evicted";
+  const threadApplied = !pr && thread?.state === "applied";
+  const threadDiscarded = !pr && thread?.state === "discarded";
   const ahead = Boolean(prOpen && pr?.lastPushed && thread?.tip && pr.lastPushed !== thread.tip);
   const liveWork =
     isPipelineActive(pipeline) || Boolean(liveFollowUp) || Boolean(postFixReview?.live);
@@ -387,9 +391,15 @@ function buildPipelineNode(
     pipeline.status === "completed" &&
     !pr &&
     (thread ? threadActionable : true);
-  const failedOrStopped = pipeline.status === "failed" || pipeline.status === "stopped";
+  const failedOrStopped =
+    pipeline.status === "failed" ||
+    pipeline.status === "stopped" ||
+    postFixReview?.outcome?.tone === "failed";
   const pendingPrSubmit =
-    isReadOnlyPr && pipeline.status === "completed" && !pipeline.prReviewSubmitted;
+    isReadOnlyPr &&
+    pipeline.status === "completed" &&
+    !pipeline.prReviewSubmitted &&
+    !prMergedOrClosed;
   const externallyClosedWithLocalWork = prMergedOrClosed && threadActionable;
 
   const urgentAttention =
@@ -406,7 +416,14 @@ function buildPipelineNode(
         failedOrStopped ||
         externallyClosedWithLocalWork));
   const working = !needsYou && liveWork;
-  const isOpenPr = !needsYou && !working;
+  const isOpenPr =
+    !needsYou &&
+    !working &&
+    Boolean(
+      prOpen ||
+      (isReadOnlyPr && pipeline.prReviewSubmitted && !prMergedOrClosed) ||
+      (isWritablePr && !prMergedOrClosed && !threadApplied && !threadDiscarded),
+    );
 
   const children = [];
 
@@ -611,8 +628,13 @@ function buildPipelineNode(
   else if (externallyClosedWithLocalWork) sub = `${kindWord} · PR closed (local commits)`;
   else if (ahead) sub = `${kindWord} · Review & push`;
   else if (readyToOpenPr) sub = `${kindWord} · Open draft PR`;
-  else if (prOpen) sub = `${kindWord} · ${pr.isDraft ? "Draft PR" : "Open PR"}`;
-  else if (isReadOnlyPr && pipeline.prReviewSubmitted) sub = `${kindWord} · Reviewed · Open PR`;
+  else if (prOpen) sub = `${kindWord} · ${prDraft ? "Draft PR" : "Open PR"}`;
+  else if (isReadOnlyPr && pipeline.prReviewSubmitted && !prMergedOrClosed) {
+    sub = `${kindWord} · Reviewed · Open PR`;
+  } else if (threadApplied) sub = `${kindWord} · Applied locally`;
+  else if (threadDiscarded) sub = `${kindWord} · Discarded`;
+  else if (pr?.state === "merged") sub = `${kindWord} · PR merged`;
+  else if (pr?.state === "closed") sub = `${kindWord} · PR closed`;
   else sub = `${kindWord} · Open PR`;
 
   const tone = urgentAttention
@@ -734,9 +756,11 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
   const turns = [root, ...followUps];
   const latest = turns.at(-1) ?? root;
   const review = summarizePeerReview(root.id, reviewsByTarget, knownViews);
-  const thread = threadOf ? threadOf(root.id) : null;
+  // Skip eager `api/thread` fetches for read-only asks (they never hold worktrees or PRs).
+  const thread = !root.readOnly && threadOf ? threadOf(root.id) : null;
   const pr = thread?.pullRequest ?? null;
   const prOpen = pr?.state === "open";
+  const prDraft = pr ? pr.isDraft !== false : false;
   const ahead = Boolean(prOpen && pr?.lastPushed && thread?.tip && pr.lastPushed !== thread.tip);
   const unappliedLocalEdits = Boolean(
     !pr &&
@@ -750,10 +774,8 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
   const turnAttention = turns.some((t) => t.needsAttention);
   const turnLive = turns.some((t) => isLiveStatus(t.status));
   const liveWork = turnLive || Boolean(review?.live);
-  const needsYou =
-    turnAttention ||
-    Boolean(review?.needsAttention) ||
-    (!liveWork && (ahead || unappliedLocalEdits));
+  const urgentAttention = turnAttention || Boolean(review?.needsAttention);
+  const needsYou = urgentAttention || (!liveWork && (ahead || unappliedLocalEdits));
   const working = !needsYou && liveWork;
   const isOpenPr = !needsYou && !working && prOpen;
 
@@ -823,7 +845,7 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
       : unappliedLocalEdits
         ? "Ready to apply"
         : prOpen
-          ? pr.isDraft
+          ? prDraft
             ? "Draft PR"
             : "Open PR"
           : review && !turnLive && review.findingsCount > 0
@@ -832,6 +854,7 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
   const sub = `${root.agent} · ${statusText}`;
   const initial = Array.from(title)[0] ?? "R";
 
+  const isFailed = latest.status === "failed" || Boolean(latest.problem);
   return {
     key: rootKey,
     parentKey: null,
@@ -840,13 +863,15 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
     label: title,
     sub,
     badge: "",
-    tone: needsYou
+    tone: urgentAttention
       ? "attention"
       : working
         ? "live"
-        : latest.status === "failed" || Boolean(latest.problem)
+        : isFailed
           ? "failed"
-          : "done",
+          : needsYou
+            ? "attention"
+            : "done",
     icon: needsYou ? "needs" : working ? "working" : entryIconKind(latest),
     mark: initial,
     children,

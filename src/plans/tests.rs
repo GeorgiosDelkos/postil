@@ -465,63 +465,65 @@ fn export_plan_to_docs_writes_markdown_and_guards_symlinks() {
         symlink(outside.path(), escaped_repo.path().join("docs/plans")).unwrap();
         let dir_err = export_plan_to_docs(escaped_repo.path(), &plan).unwrap_err();
         assert!(matches!(dir_err, Error::BadRequest(_)), "{dir_err:?}");
+
+        // Symlinked docs/ directory outside repo must be refused BEFORE creating outside/plans.
+        let escaped_docs = crate::testing::TempDir::new("plan-export-escape-docs");
+        let outside_docs = crate::testing::TempDir::new("plan-export-outside-docs");
+        symlink(outside_docs.path(), escaped_docs.path().join("docs")).unwrap();
+        let docs_err = export_plan_to_docs(escaped_docs.path(), &plan).unwrap_err();
+        assert!(matches!(docs_err, Error::BadRequest(_)), "{docs_err:?}");
+        assert!(
+            !outside_docs.path().join("plans").exists(),
+            "must not create plans/ outside repo through symlinked docs/"
+        );
+
+        // Intra-repo symlink pointing docs/plans -> .git must also be refused.
+        let intra = crate::testing::TempDir::new("plan-export-intra");
+        std::fs::create_dir_all(intra.path().join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(intra.path().join("docs")).unwrap();
+        symlink(
+            intra.path().join(".git/hooks"),
+            intra.path().join("docs/plans"),
+        )
+        .unwrap();
+        let intra_err = export_plan_to_docs(intra.path(), &plan).unwrap_err();
+        assert!(matches!(intra_err, Error::BadRequest(_)), "{intra_err:?}");
     }
+
+    // Crafted plan.id with `../` when source_issue is None must stay sanitized inside docs/plans/.
+    let mut traversal = plan;
+    traversal.source_issue = None;
+    traversal.id = "../../outside".to_owned();
+    traversal.title = "../escape".to_owned();
+    let safe_rel = export_plan_to_docs(dir.path(), &traversal).unwrap();
+    assert!(safe_rel.starts_with("docs/plans/"), "{safe_rel}");
+    assert!(!safe_rel.contains(".."), "{safe_rel}");
 }
 
 #[test]
 fn retire_for_closed_issues_removes_idle_linked_plans_and_preserves_active_or_unrelated() {
     let mgr = PlanManager::new(None);
-    let idle_source = mgr
-        .create(CreatePlanInput {
+    let make_plan = |title: &str, issue: Option<u64>| {
+        mgr.create(CreatePlanInput {
             repo_path: "/tmp/repo-a".to_owned(),
             repo_name: "repo-a".to_owned(),
-            title: "Source linked".to_owned(),
+            title: title.to_owned(),
             goal: String::new(),
             labels: vec![],
-            source_issue: Some(LinkedIssue {
-                number: 42,
-                title: "Issue 42".to_owned(),
-                url: "https://github.com/o/r/issues/42".to_owned(),
+            source_issue: issue.map(|number| LinkedIssue {
+                number,
+                title: format!("Issue {number}"),
+                url: format!("https://github.com/o/r/issues/{number}"),
                 role: Some("source".to_owned()),
             }),
             agent: None,
             model: None,
         })
-        .unwrap();
-    let active_source = mgr
-        .create(CreatePlanInput {
-            repo_path: "/tmp/repo-a".to_owned(),
-            repo_name: "repo-a".to_owned(),
-            title: "Active linked".to_owned(),
-            goal: String::new(),
-            labels: vec![],
-            source_issue: Some(LinkedIssue {
-                number: 43,
-                title: "Issue 43".to_owned(),
-                url: "https://github.com/o/r/issues/43".to_owned(),
-                role: Some("source".to_owned()),
-            }),
-            agent: None,
-            model: None,
-        })
-        .unwrap();
-    let unrelated = mgr
-        .create(CreatePlanInput {
-            repo_path: "/tmp/repo-a".to_owned(),
-            repo_name: "repo-a".to_owned(),
-            title: "Unrelated".to_owned(),
-            goal: String::new(),
-            labels: vec![],
-            source_issue: Some(LinkedIssue {
-                number: 99,
-                title: "Issue 99".to_owned(),
-                url: "https://github.com/o/r/issues/99".to_owned(),
-                role: Some("source".to_owned()),
-            }),
-            agent: None,
-            model: None,
-        })
-        .unwrap();
+        .unwrap()
+    };
+    let idle_source = make_plan("Source linked", Some(42));
+    let active_source = make_plan("Active linked", Some(43));
+    let unrelated = make_plan("Unrelated", Some(99));
 
     // Mark active_source (#43) as running so retirement skips it while retiring idle #42.
     let token = mgr.next_launch_token();
@@ -535,7 +537,7 @@ fn retire_for_closed_issues_removes_idle_linked_plans_and_preserves_active_or_un
     })
     .unwrap();
 
-    let removed = mgr.retire_for_closed_issues("/tmp/repo-a", &[42, 43]);
+    let removed = mgr.retire_for_closed_issues("/tmp/repo-a", &[42, 43], None);
     assert_eq!(removed, 1);
     assert!(
         mgr.get(&idle_source.id).is_none(),
@@ -543,7 +545,41 @@ fn retire_for_closed_issues_removes_idle_linked_plans_and_preserves_active_or_un
     );
     assert!(
         mgr.get(&active_source.id).is_some(),
-        "active linked plan preserved"
+        "active plan preserved"
     );
     assert!(mgr.get(&unrelated.id).is_some(), "unrelated plan preserved");
+
+    // Multi-issue published plan retires only once the last remaining published issue closes.
+    let multi = make_plan("Multi issue plan", None);
+    mgr.record_published(
+        &multi.id,
+        vec![
+            LinkedIssue {
+                number: 101,
+                title: "Sub 1".to_owned(),
+                url: "https://github.com/o/r/issues/101".to_owned(),
+                role: Some("child".to_owned()),
+            },
+            LinkedIssue {
+                number: 102,
+                title: "Sub 2".to_owned(),
+                url: "https://github.com/o/r/issues/102".to_owned(),
+                role: Some("child".to_owned()),
+            },
+        ],
+        &[],
+    )
+    .unwrap();
+    let open_102: HashSet<u64> = HashSet::from([102]);
+    assert_eq!(
+        mgr.retire_for_closed_issues("/tmp/repo-a", &[101], Some(&open_102)),
+        0
+    );
+    assert!(mgr.get(&multi.id).is_some());
+    let open_none: HashSet<u64> = HashSet::new();
+    assert_eq!(
+        mgr.retire_for_closed_issues("/tmp/repo-a", &[102], Some(&open_none)),
+        1
+    );
+    assert!(mgr.get(&multi.id).is_none());
 }

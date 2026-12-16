@@ -592,7 +592,16 @@ impl PlanManager {
     /// Automatically retires idle planning sessions in `repo_path` linked to any closed/merged
     /// issue number in `issue_numbers` (either as `source_issue` or via `published_issues`).
     /// Never removes sessions with an active run or an in-flight publish.
-    pub(crate) fn retire_for_closed_issues(&self, repo_path: &str, issue_numbers: &[u64]) -> usize {
+    /// Retires idle planning sessions in `repo_path` linked to any closed issue in `issue_numbers`
+    /// (via `source_issue` or `published_issues`). When `still_open_issues` is provided, multi-
+    /// issue published plans retire as soon as at least one published issue is in `issue_numbers`
+    /// and none of their `published_issues` remain open. Active or publishing plans are preserved.
+    pub(crate) fn retire_for_closed_issues(
+        &self,
+        repo_path: &str,
+        issue_numbers: &[u64],
+        still_open_issues: Option<&HashSet<u64>>,
+    ) -> usize {
         if issue_numbers.is_empty() {
             return 0;
         }
@@ -601,15 +610,9 @@ impl PlanManager {
         let file_guard = self.lock_file_best_effort();
         let mut state = lock(&self.state);
         let mut removed_ids = Vec::new();
+        let mut canon_cache: HashMap<String, Option<PathBuf>> = HashMap::new();
         state.plans.retain(|plan| {
             if plan.active_run_id.is_some() || publishing.contains(&plan.id) {
-                return true;
-            }
-            let same_repo = plan.repo_path == repo_path
-                || target_canonical.as_ref().is_some_and(|canon| {
-                    Path::new(&plan.repo_path).canonicalize().ok().as_ref() == Some(canon)
-                });
-            if !same_repo {
                 return true;
             }
             let matches_source = plan
@@ -620,8 +623,27 @@ impl PlanManager {
                 && plan
                     .published_issues
                     .iter()
-                    .all(|iss| issue_numbers.contains(&iss.number));
-            if matches_source || matches_published {
+                    .any(|iss| issue_numbers.contains(&iss.number))
+                && match still_open_issues {
+                    Some(open) => plan.published_issues.iter().all(|iss| {
+                        issue_numbers.contains(&iss.number) || !open.contains(&iss.number)
+                    }),
+                    None => plan
+                        .published_issues
+                        .iter()
+                        .all(|iss| issue_numbers.contains(&iss.number)),
+                };
+            if !(matches_source || matches_published) {
+                return true;
+            }
+            let same_repo = plan.repo_path == repo_path
+                || target_canonical.as_ref().is_some_and(|canon| {
+                    let cached = canon_cache
+                        .entry(plan.repo_path.clone())
+                        .or_insert_with(|| Path::new(&plan.repo_path).canonicalize().ok());
+                    cached.as_ref() == Some(canon)
+                });
+            if same_repo {
                 removed_ids.push(plan.id.clone());
                 false
             } else {
@@ -1683,15 +1705,12 @@ pub(crate) fn format_sub_issue_body(
     out.trim_end().to_owned()
 }
 
-/// Builds a safe, ASCII-only filename slug for saving a plan under `docs/plans/`.
-fn plan_doc_filename(plan: &PlanSession) -> String {
-    let prefix = match &plan.source_issue {
-        Some(src) => format!("issue-{}", src.number),
-        None => plan.id.to_ascii_lowercase(),
-    };
+/// Sanitizes an ASCII filename segment into `[a-z0-9-]`, preventing any path separators or
+/// `..` traversal components.
+fn sanitize_slug(raw: &str, max_len: usize) -> String {
     let mut slug = String::new();
     let mut last_dash = false;
-    for ch in plan.title.chars() {
+    for ch in raw.chars() {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
             last_dash = false;
@@ -1699,11 +1718,26 @@ fn plan_doc_filename(plan: &PlanSession) -> String {
             slug.push('-');
             last_dash = true;
         }
-        if slug.len() >= 48 {
+        if slug.len() >= max_len {
             break;
         }
     }
-    let slug = slug.trim_matches('-');
+    slug.trim_matches('-').to_owned()
+}
+
+/// Builds a safe, ASCII-only filename slug for saving a plan under `docs/plans/`.
+fn plan_doc_filename(plan: &PlanSession) -> String {
+    let prefix = if let Some(src) = &plan.source_issue {
+        format!("issue-{}", src.number)
+    } else {
+        let clean = sanitize_slug(&plan.id, 32);
+        if clean.is_empty() {
+            "plan".to_owned()
+        } else {
+            clean
+        }
+    };
+    let slug = sanitize_slug(&plan.title, 48);
     if slug.is_empty() {
         format!("{prefix}.md")
     } else {
@@ -1711,13 +1745,45 @@ fn plan_doc_filename(plan: &PlanSession) -> String {
     }
 }
 
-/// Saves `plan` as Markdown into `<repo_root>/docs/plans/<slug>.md`, verifying the target stays
-/// strictly inside `repo_root` (no symlink traversal outside the repository). Returns the
+/// Ensures `dir` exists as a real (non-symlink) directory before creating or descending into it.
+fn ensure_real_dir(dir: &Path, label: &str) -> Result<()> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(Error::BadRequest(format!(
+                    "refusing to write plan through symlink {label}"
+                )));
+            }
+            if !meta.is_dir() {
+                return Err(Error::BadRequest(format!(
+                    "cannot save plan because {label} exists and is not a directory"
+                )));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(dir).map_err(|source| Error::WriteRecord {
+                record: Record::Plans,
+                path: dir.to_path_buf(),
+                source,
+            })
+        }
+        Err(source) => Err(Error::WriteRecord {
+            record: Record::Plans,
+            path: dir.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Saves `plan` as Markdown into `<repo_root>/docs/plans/<slug>.md`, verifying every path
+/// component stays strictly at `<canonical_root>/docs/plans/<filename>` (blocking both external
+/// and intra-repo symlink redirects, path traversal, and TOCTOU symlink writes). Returns the
 /// repository-relative path written (e.g. `docs/plans/issue-42-lifecycle.md`).
 ///
 /// # Errors
 ///
-/// [`Error::BadRequest`] when the plan has no document or `docs/plans` escapes `repo_root`;
+/// [`Error::BadRequest`] when the plan has no document or any path segment is a symlink;
 /// [`Error::WriteRecord`] on disk I/O errors.
 pub(crate) fn export_plan_to_docs(repo_root: &Path, plan: &PlanSession) -> Result<String> {
     if plan.document.is_none() {
@@ -1730,20 +1796,18 @@ pub(crate) fn export_plan_to_docs(repo_root: &Path, plan: &PlanSession) -> Resul
         path: repo_root.to_path_buf(),
         source,
     })?;
-    let plans_dir = canonical_root.join("docs").join("plans");
-    fs::create_dir_all(&plans_dir).map_err(|source| Error::WriteRecord {
-        record: Record::Plans,
-        path: plans_dir.clone(),
-        source,
-    })?;
+    let docs_dir = canonical_root.join("docs");
+    ensure_real_dir(&docs_dir, "docs")?;
+    let plans_dir = docs_dir.join("plans");
+    ensure_real_dir(&plans_dir, "docs/plans")?;
     let canonical_dir = fs::canonicalize(&plans_dir).map_err(|source| Error::WriteRecord {
         record: Record::Plans,
         path: plans_dir.clone(),
         source,
     })?;
-    if !canonical_dir.starts_with(&canonical_root) {
+    if canonical_dir != plans_dir {
         return Err(Error::BadRequest(
-            "refusing to write plan outside repository root (docs/plans is a symlink outside the repo)"
+            "refusing to write plan: docs/plans resolves outside its expected repository path"
                 .to_owned(),
         ));
     }
@@ -1760,7 +1824,11 @@ pub(crate) fn export_plan_to_docs(repo_root: &Path, plan: &PlanSession) -> Resul
     if let Some(src) = &plan.source_issue {
         push_line(
             &mut markdown,
-            format_args!("> Linked GitHub Issue: [#{}]({})\n", src.number, src.url),
+            format_args!(
+                "> Linked GitHub Issue: [#{}]({})\n",
+                src.number,
+                crate::review::one_line(&src.url)
+            ),
         );
     }
     let body = format_plan_as_issue_body(plan, &[]);
@@ -1768,11 +1836,40 @@ pub(crate) fn export_plan_to_docs(repo_root: &Path, plan: &PlanSession) -> Resul
     if !markdown.ends_with('\n') {
         markdown.push('\n');
     }
-    fs::write(&target, markdown).map_err(|source| Error::WriteRecord {
-        record: Record::Plans,
-        path: target,
-        source,
-    })?;
+    // Write atomically via a unique `create_new` sibling temp file + rename so an attacker cannot
+    // race a symlink at `target` to redirect writes outside `docs/plans/`.
+    let tmp_name = format!(
+        ".{filename}.postil-tmp-{}-{}",
+        std::process::id(),
+        now_secs()
+    );
+    let tmp_path = canonical_dir.join(tmp_name);
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write as _;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        f.write_all(markdown.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(source) = write_res {
+        drop(fs::remove_file(&tmp_path));
+        return Err(Error::WriteRecord {
+            record: Record::Plans,
+            path: tmp_path,
+            source,
+        });
+    }
+    if let Err(source) = fs::rename(&tmp_path, &target) {
+        drop(fs::remove_file(&tmp_path));
+        return Err(Error::WriteRecord {
+            record: Record::Plans,
+            path: target,
+            source,
+        });
+    }
     Ok(format!("docs/plans/{filename}"))
 }
 

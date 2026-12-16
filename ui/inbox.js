@@ -338,8 +338,8 @@ export function inboxView({
     if (clearDone && onClearDone && count > 0) {
       const clearBtn = el("button", "inbox-group-clear", "Clear");
       clearBtn.type = "button";
-      clearBtn.title = "Clear safe done work items and reclaim disk space";
-      clearBtn.setAttribute("aria-label", "Clear done work items");
+      clearBtn.title = "Clear finished local notes and asks and reclaim disk space";
+      clearBtn.setAttribute("aria-label", "Clear finished local notes and asks");
       clearBtn.dataset.focusKey = "inbox-clear-done";
       const resetClear = () => {
         clearBtn.classList.remove("armed");

@@ -504,6 +504,16 @@ impl Site {
             .get(&req.id)
             .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
         let repo = Repo::open(Path::new(&plan.repo_path))?;
+        let repo_root_str = repo.root().to_string_lossy();
+        let allowed = self.hub.is_monitored(&plan.repo_path)
+            || self.hub.is_monitored(&repo_root_str)
+            || self.live_runner_at(repo.root()).is_some();
+        if !allowed {
+            return Err(Error::BadRequest(format!(
+                "repository {} is not open or monitored in Hub",
+                plan.repo_path
+            )));
+        }
         let relative_path = export_plan_to_docs(repo.root(), &plan)?;
         Ok(to_json(&serde_json::json!({
             "path": relative_path,

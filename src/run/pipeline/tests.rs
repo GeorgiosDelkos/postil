@@ -2180,6 +2180,55 @@ fn retire_for_closed_pr_or_issues_retires_clean_items_and_guards_active_or_unpus
 }
 
 #[test]
+fn closing_issue_does_not_retire_pipeline_with_still_open_pr_and_clear_done_keeps_open_prs() {
+    let dir = TempDir::new("work-keep-open-pr");
+    let runner = runner(&dir);
+    let file = runner.repo.pipelines_file();
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+
+    let mut open_pr_pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    open_pr_pipe.number = 42;
+    let mut failed_pipe = sample(
+        "R2",
+        WorkKind::Issue,
+        PipelineStatus::Failed,
+        &[StageKind::Implement],
+    );
+    failed_pipe.number = 43;
+    {
+        let mut map = lock(&runner.pipelines);
+        map.insert("R1".to_owned(), open_pr_pipe);
+        map.insert("R2".to_owned(), failed_pipe);
+        save_pipelines(&file, &mut map);
+    }
+    let wt = dir.path().join("wt");
+    seed_pr_thread(&runner.repo, &wt, "R1", 90, true);
+    for id in ["R1", "R2"] {
+        let line = format!(
+            "{{\"version\":10,\"id\":\"{id}\",\"agent\":\"Fake\",\"notes\":[],\"prompt\":\"work\",\"startedAt\":1}}\n"
+        );
+        fs::write(runs_dir.join(format!("{id}.jsonl")), line).unwrap();
+    }
+
+    // Closing Issue #42 alone while PR #90 is still open must NOT retire R1.
+    assert_eq!(runner.retire_for_closed_pr_or_issues(None, &[42]), 0);
+    assert!(runner.pipeline("R1").is_some());
+    assert!(crate::thread::find(&runner.repo, "R1").unwrap().is_some());
+
+    // Bulk clear_done_work must preserve both the Open PR pipeline (R1) and Failed pipeline (R2).
+    let report = runner.clear_done_work().unwrap();
+    assert_eq!(report.removed_pipelines, 0);
+    assert!(runner.pipeline("R1").is_some());
+    assert!(runner.pipeline("R2").is_some());
+}
+
+#[test]
 fn implement_stage_decision_escalation_stops_pipeline_without_holding_active_slot() {
     let stages = [
         StageKind::Implement,
