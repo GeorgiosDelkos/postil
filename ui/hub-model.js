@@ -215,8 +215,11 @@ function standaloneThreadTitle(run) {
 
 // Whether a local pipeline not found in `hubView.items` is actively in flight or needs action
 // (and therefore should be synthesized rather than resurrecting historical finished pipelines).
-function shouldSynthesizeMissingPipeline(pipe, thread) {
+function shouldSynthesizeMissingPipeline(pipe, thread, pinnedPipelineIds = null) {
   if (!pipe) return false;
+  if (pinnedPipelineIds?.has(pipe.id)) return true;
+  const prState = thread?.pullRequest?.state ?? null;
+  if (prState === "merged" || prState === "closed") return false;
   if (isPipelineActive(pipe)) return true;
   if (
     pipe.status === "awaitingGate" ||
@@ -225,10 +228,17 @@ function shouldSynthesizeMissingPipeline(pipe, thread) {
   ) {
     return true;
   }
-  if (thread?.pullRequest?.state === "open") return true;
+  if (prState === "open") return true;
   if (pipe.status === "completed") {
-    if (pipe.kind === "pullRequest" && !pipe.writablePr && !pipe.prReviewSubmitted) return true;
-    if (thread?.state === "open" && thread?.pullRequest?.state !== "merged") return true;
+    if (
+      pipe.kind === "pullRequest" &&
+      !pipe.writablePr &&
+      !pipe.prReviewSubmitted &&
+      thread?.state !== "discarded"
+    ) {
+      return true;
+    }
+    if (thread?.state === "open" || thread?.state === "evicted") return true;
   }
   return false;
 }
@@ -242,11 +252,24 @@ export function buildUnifiedHubModel({
   plans = [],
   notes = [],
   activeRepoPath = null,
+  pinnedWorkKeys = null,
   filter = "all",
   priority = "all",
   query = "",
   nowMs = Date.now(),
 } = {}) {
+  const pinnedPipelineIds = new Set();
+  const pinnedThreadIds = new Set();
+  for (const key of pinnedWorkKeys ?? []) {
+    if (typeof key !== "string") continue;
+    if (key.startsWith("pipeline:")) {
+      const pid = key.split(":")[1];
+      if (pid) pinnedPipelineIds.add(pid);
+    } else if (key.startsWith("thread:")) {
+      const tid = key.split(":")[1];
+      if (tid) pinnedThreadIds.add(tid);
+    }
+  }
   const allRuns = runs ?? [];
   const fullRuns = allRuns.filter((r) => Array.isArray(r?.entries));
   const runById = new Map();
@@ -291,7 +314,7 @@ export function buildUnifiedHubModel({
     });
   }
   const hasSynthesizableLocal = (pipelines ?? []).some((pipe) =>
-    shouldSynthesizeMissingPipeline(pipe, threads?.[pipe.id] ?? null),
+    shouldSynthesizeMissingPipeline(pipe, threads?.[pipe.id] ?? null, pinnedPipelineIds),
   );
   if (activeRepoPath && !repoMap.has(activeRepoPath) && hasSynthesizableLocal) {
     repoMap.set(activeRepoPath, {
@@ -331,7 +354,7 @@ export function buildUnifiedHubModel({
       if (existingKeys.has(key)) continue;
       const pipe = pickBestPipeline(list);
       const thread = pipe ? (threads?.[pipe.id] ?? null) : null;
-      if (!shouldSynthesizeMissingPipeline(pipe, thread)) continue;
+      if (!shouldSynthesizeMissingPipeline(pipe, thread, pinnedPipelineIds)) continue;
       activeRepo.rawItems.push({
         repoPath: activeRepoPath,
         repoName: activeRepo.name,
@@ -554,10 +577,13 @@ export function buildUnifiedHubModel({
     const prState = thread?.pullRequest?.state ?? null;
     const isReadOnlyAsk = Boolean(root.readOnly || thread?.mode === "read");
 
-    // Retire completed read-only Asks (unless live/failed) and merged/applied/discarded threads.
+    // Retire completed read-only Asks (unless live/failed/pinned) and merged/applied/discarded
+    // threads (unless pinned for an active unsaved draft or explicit Work Tree open).
     const retired =
       !isAnyLive &&
+      !pinnedThreadIds.has(root.id) &&
       (prState === "merged" ||
+        prState === "closed" ||
         thread?.state === "applied" ||
         thread?.state === "discarded" ||
         (isReadOnlyAsk && latest.status !== "failed"));

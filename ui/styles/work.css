@@ -198,20 +198,7 @@
   word-break: break-word;
 }
 
-/* Unified Work Main View */
-body.runs-mode {
-  grid-template-columns: var(--sidebar-drawn-width, 248px) minmax(0, 1fr);
-}
-
-body.welcome-mode.runs-mode {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-body.runs-mode > .pane,
-body.runs-mode > .divider {
-  display: none;
-}
-
+/* Offscreen Work host container (embedded into Hub's stage workbench). */
 .runs-view {
   grid-column: 2 / -1;
   grid-row: 1;

@@ -580,7 +580,7 @@ textarea.field {
   padding-bottom: 1px;
 }
 
-.primary-nav > .activity-btn > .activity-badge-dot {
+.nav-pills.primary-nav:not(.mode-subnav) > .activity-btn > .activity-badge-dot {
   position: static;
 }
 
@@ -734,14 +734,13 @@ textarea.field {
   box-shadow: none;
 }
 
-/* The rail shows the file list in Code, the Hub sidebar (synced repositories and their
-   issues and PRs) in Hub, and the Work Tree in Work or when the file list is put away
+/* The rail shows the file list in Code, the Hub sidebar (synced repositories, issues, PRs,
+   draft plans, and local work) in Hub, and the Work Tree when the file list is put away
    (Cmd-B). */
 .inbox,
 .hub-sidebar,
-.plan-sidebar,
 body.files-collapsed .left-rail > .sidebar,
-body:is(.hub-mode, .plan-mode, .runs-mode) .left-rail > .sidebar {
+body.hub-mode .left-rail > .sidebar {
   display: none;
 }
 
@@ -749,17 +748,12 @@ body.hub-mode .hub-sidebar {
   display: flex;
 }
 
-body.plan-mode .plan-sidebar {
-  display: flex;
-}
-
-body.files-collapsed:not(.hub-mode):not(.plan-mode) .inbox,
-body.runs-mode .inbox {
+body.files-collapsed:not(.hub-mode) .inbox {
   display: flex;
 }
 
 body.files-collapsed .inbox-summary,
-body:is(.hub-mode, .plan-mode, .runs-mode) .inbox-summary {
+body.hub-mode .inbox-summary {
   display: none;
 }
 
@@ -1399,10 +1393,8 @@ body:is(.hub-mode, .plan-mode, .runs-mode) .inbox-summary {
   border-bottom-color: var(--accent);
 }
 
-/* Collapsible right-hand Review/Run/Memory sidebar in Reader mode (⌥⌘B). */
-body.tray-collapsed:not(.hub-mode):not(.plan-mode):not(.runs-mode):not(.welcome-mode):not(
-    .focus-mode
-  ) {
+/* Collapsible right-hand Review/Run/Memory sidebar in Code mode (⌥⌘B). */
+body.tray-collapsed:not(.hub-mode):not(.welcome-mode):not(.focus-mode) {
   grid-template-columns: var(--sidebar-drawn-width, 248px) minmax(0, 1fr);
 }
 

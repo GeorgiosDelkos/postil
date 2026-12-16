@@ -774,12 +774,14 @@
 
 @media (max-width: 1020px) {
   .plan-workspace-grid {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
   }
 
   .plan-doc-col,
   .plan-thread-rail {
+    flex: 0 0 auto;
     overflow: visible;
   }
 

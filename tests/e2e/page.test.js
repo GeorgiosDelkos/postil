@@ -4985,12 +4985,11 @@ test("a note edit in Hub outlives leaving Hub, and another note's Edit waits for
   const editor = view.locator(".reviews-note-editor textarea");
   await editor.fill("first note, reworded");
 
-  // Away to Code and back: the edit is as it was left.
+  // Away to Code and back: the edit is as it was left without extra clicks.
   await page.locator("#toggle-files").click();
   await page.locator("#code-pane").waitFor({ state: "visible" });
   await page.locator("#toggle-hub").click();
-  await page.locator('#hub-sidebar .hub-tree-item[data-unified-id="open-notes"]').click();
-  await view.getByText("first note").first().click();
+  await editor.waitFor({ state: "visible" });
   assert.equal(await editor.inputValue(), "first note, reworded");
 
   // Another note's Edit is refused while this one is changed, and shows it again.
@@ -5084,7 +5083,6 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
   assert.deepEqual(await page.evaluate(() => window.posted), []);
 
   await Promise.all(held.slice(1).map((route) => route.fulfill({ json: open })));
-  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Tidy the slot lock" }).click();
   await box.waitFor();
   assert.equal(await box.inputValue(), "Also rename the guard.");
 });

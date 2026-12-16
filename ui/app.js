@@ -606,6 +606,8 @@ const welcome = welcomeScreen({
     const { attentionCount, liveCount } = runsMain.badgeState();
     if (attentionCount > 0) return `${attentionCount} needing attention`;
     if (liveCount > 0) return `${liveCount} live`;
+    if (planActivity.attention) return "Plan needing attention";
+    if (planActivity.active) return "Planning live";
     if (hubOpenCount > 0) return `${hubOpenCount} open`;
     return "Issues, Plans & Work";
   },
@@ -655,8 +657,7 @@ async function focusPipelineInCurrentRepo(pipelineId, runId) {
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   drawViews();
   showHub();
-  hub.selectWorkKey(`pipeline:${pipelineId}`);
-  if (runId && runsMain.isEmbedded()) runsMain.selectRun(runId);
+  hub.selectWorkKey(`pipeline:${pipelineId}`, { runId: runId ?? null });
 }
 
 const hubBadgeEl = $("hub-badge-count");
@@ -720,35 +721,10 @@ const plan = planView({
   },
   ensureMonitoredRepos: () => hub.ensureLoaded(),
   getCurrentRepoRoot: () => (state.projectOpen ? (state.repo?.root ?? null) : null),
-  getPendingGates: () =>
-    state.projectOpen ? pipelineGate.pipelines().filter((p) => p.status === "awaitingGate") : [],
-  onGateDecision: async (action, pipelineId, body) => {
-    const route =
-      action === "approve"
-        ? "api/lane/gate/approve"
-        : action === "revise"
-          ? "api/lane/gate/revise"
-          : "api/lane/gate/discard";
-    await runs.post(route, { pipeline: pipelineId, ...body });
-    await Promise.all([runs.sync(), pipelineGate.sync()]);
-    drawViews();
-    if (action === "approve") {
-      showHub();
-      hub.selectWorkKey(`pipeline:${pipelineId}`);
-      showToast("Plan approved — implementation started.");
-    } else if (action === "revise") {
-      showToast("Sent revision feedback to the Planner.");
-    } else {
-      showToast("Plan Gate discarded.");
-    }
-  },
-  onOpenGateInWork: (pipelineId) => {
-    showHub();
-    hub.selectWorkKey(`pipeline:${pipelineId}`);
-  },
   onActiveChange: (active, attention = false) => {
     planActivity = { active: Boolean(active), attention: Boolean(attention) };
     if (typeof runsMain !== "undefined") updateHubActivityDot();
+    welcome.refreshHubSummary();
     if (typeof hub !== "undefined") hub.onLiveWorkChange();
   },
   onPlanCreated: (created) => {
@@ -791,9 +767,6 @@ const hub = hubView({
   requestThread: (id) => runs.thread(id),
   getRunsMain: () => runsMain,
   getPlanView: () => plan,
-  onOpenPlanSession: (planId) => {
-    hub.selectPlan(planId);
-  },
   onCreatePlan: () => {
     void plan.openCreateDialog();
   },
@@ -990,7 +963,6 @@ function drawViews() {
   runsMain.render({ notifyInbox: false });
   inbox?.render();
   updateHubActivityDot();
-  plan.syncGates();
   hub.onLiveWorkChange();
 }
 
@@ -1013,7 +985,7 @@ inbox = inboxView({
         },
   open(node) {
     showHub();
-    if (node?.key) hub.selectWorkKey(node.key);
+    if (node?.key) hub.selectWorkKey(node.key, { pin: true });
   },
   onDeleteItem: (id, label) => runsMain.deleteWorkItem(id, label),
   onClearDone: () => runsMain.clearDoneWork(),
@@ -1081,7 +1053,7 @@ function hideViews({ persist = true } = {}) {
   hideHub({ persist });
 }
 
-async function openWorkspaceFromHub({ openMap = false, targetView = null } = {}) {
+async function openWorkspaceFromHub({ openMap = false } = {}) {
   // Refused while a project opens, as the Hub's other requests are: the views it shows read
   // from a server that may have opened the next project by then.
   if (welcome.refuseWhileOpening()) return;
@@ -1100,7 +1072,7 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
   if (repoPath) {
     if (guardDraft("opening another project")) return;
     welcome.dropQuestion();
-    const pending = targetView ?? (openMap ? "map" : "code");
+    const pending = openMap ? "map" : "code";
     sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath, view: pending }));
     hideHub({ persist: false });
     const outcome = await welcome.requestProject("api/open", repoPath);
@@ -2124,7 +2096,7 @@ window.postil = {
   hubChanged: () => {
     hub.changed();
     plan.changed();
-    if (runsMain.isShown() || runsMain.isEmbedded()) runsMain.render();
+    if (runsMain.isEmbedded()) runsMain.render();
   },
   dictation: {
     start(options) {
@@ -2539,8 +2511,8 @@ async function start() {
   }
   const repo = await response.json();
   if (repo === null) {
-    // Keep the repository pill visible and clickable even before any project is open so it never
-    // vanishes on Triage/Plan and pops in abruptly when switching to Work.
+    // Keep the repository pill visible and clickable even before any project is open so it stays
+    // consistent across Hub and Code modes.
     const emptyTitle = "Open or switch project (⇧⌘O)";
     $("repo-name").textContent = "Switch project…";
     $("repo-name").title = emptyTitle;

@@ -1,6 +1,5 @@
-// Hub Planning Mode: left sidebar (#plan-sidebar) for repo-grouped planning sessions, center
-// editorial Plan Document (Preview / Edit, Judge Critique, optional Sub-Issues), and
-// collapsible right-hand Planner Thread & Handoff workbench.
+// Hub Planning Mode: embedded inside the Unified Hub workbench with the editorial Plan Document
+// (Preview / Edit, Judge Critique, optional Sub-Issues) and collapsible right-hand Planner Thread.
 
 import { attachDictation } from "./dictation.js";
 import { openCreatePlanModal } from "./plan-dialogs.js";
@@ -135,7 +134,7 @@ export function planView({
   const models = modelReports({
     onChange: () => {
       ui.modelsSeq += 1;
-      if (ui.shown) render();
+      if (isRendered()) render();
     },
     onError: () => {},
   });
@@ -147,6 +146,9 @@ export function planView({
 
   function currentPlan() {
     if (!ui.plans.length) return null;
+    if (ui.embeddedHost !== null) {
+      return ui.embeddedPlanId ? (ui.plans.find((p) => p.id === ui.embeddedPlanId) ?? null) : null;
+    }
     if (ui.selectedId) {
       const found = ui.plans.find((p) => p.id === ui.selectedId);
       if (found) return found;
@@ -225,7 +227,9 @@ export function planView({
         ui.plans = Array.isArray(data?.plans) ? data.plans : [];
         ui.ghAvailable = data?.ghAvailable !== false;
         ui.loaded = true;
-        if (ui.selectedId && !ui.plans.some((p) => p.id === ui.selectedId)) {
+        if (ui.embeddedHost !== null && ui.embeddedPlanId) {
+          ui.selectedId = ui.embeddedPlanId;
+        } else if (ui.selectedId && !ui.plans.some((p) => p.id === ui.selectedId)) {
           ui.selectedId = ui.plans[0]?.id ?? null;
         }
         syncActiveBadge();
@@ -335,7 +339,6 @@ export function planView({
     const mainPane = el("section", "pane hub-main plan-main");
 
     const topBar = el("header", "hub-head hub-top-bar");
-    topBar.dataset.drag = "";
     const topRow = el("div", "hub-head-row");
     const topLeft = el("div", "hub-top-left");
     const topCrumb = el("span", "hub-top-crumb");
@@ -376,7 +379,7 @@ export function planView({
     const threadToggleBtn = el("button", "icon-button pane-toggle-btn");
     threadToggleBtn.id = "plan-toggle-thread";
     threadToggleBtn.type = "button";
-    threadToggleBtn.title = "Toggle planner thread (⌥⌘B)";
+    threadToggleBtn.title = "Toggle planner thread";
     threadToggleBtn.append(uiIcon("panelRight"));
     threadToggleBtn.addEventListener("click", () => setThreadOpen(!ui.threadOpen));
 
@@ -1807,18 +1810,25 @@ export function planView({
       judgeBtn.hidden = true;
       const emptyStage = el("div", "hub-empty-stage");
       const card = el("div", "hub-empty-card");
-      card.append(
-        el("h2", "hub-empty-title", "Planning Mode"),
-        el(
-          "p",
-          "hub-empty-copy",
-          "Explore any repository read-only with an AI architect, iterate on a structured plan, optionally run a 2nd-model Plan Judge critique, and publish straight into GitHub issues and PR lanes.",
-        ),
-      );
-      const startBtn = el("button", "button primary", "Start a New Plan");
-      startBtn.type = "button";
-      startBtn.addEventListener("click", () => openCreateDialog());
-      card.append(startBtn);
+      if (ui.embeddedHost && ui.embeddedPlanId && (!ui.loaded || ui.refreshing)) {
+        card.append(
+          el("h2", "hub-empty-title", "Loading plan…"),
+          el("p", "hub-empty-copy", `Fetching ${ui.embeddedPlanId}.`),
+        );
+      } else {
+        card.append(
+          el("h2", "hub-empty-title", "Planning Mode"),
+          el(
+            "p",
+            "hub-empty-copy",
+            "Explore any repository read-only with an AI architect, iterate on a structured plan, optionally run a 2nd-model Plan Judge critique, and publish straight into GitHub issues and PR lanes.",
+          ),
+        );
+        const startBtn = el("button", "button primary", "Start a New Plan");
+        startBtn.type = "button";
+        startBtn.addEventListener("click", () => openCreateDialog());
+        card.append(startBtn);
+      }
       emptyStage.append(card);
       stage.replaceChildren(emptyStage);
       return;
@@ -1826,7 +1836,7 @@ export function planView({
 
     topCrumb.hidden = false;
     topCrumb.replaceChildren(
-      el("span", "hub-crumb-sep", "/"),
+      ...(ui.embeddedHost ? [] : [el("span", "hub-crumb-sep", "/")]),
       el("span", "hub-crumb-repo", plan.repoName),
       el("span", "hub-crumb-num", plan.id),
     );
@@ -1917,7 +1927,7 @@ export function planView({
       if (createDialogEl.open) return;
       const repos = (getMonitoredRepos?.() ?? []).filter((r) => r.exists !== false);
       if (!repos.length) {
-        onError?.("Add at least one monitored repository in Hub Issues before starting a plan.");
+        onError?.("Add at least one monitored repository in Hub before starting a plan.");
         return;
       }
       const currentRoot = getCurrentRepoRoot?.();

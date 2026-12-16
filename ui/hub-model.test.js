@@ -275,3 +275,58 @@ test("uses real Note wire shape, handles RunIndexEntry safely, prevents resurrec
   );
   assert.equal(model.byId.get("thread:R5").postFixReview?.live, true);
 });
+
+test("buildUnifiedHubModel never resurrects closed PRs and honours pinnedWorkKeys", () => {
+  const closedPipe = {
+    id: "R30",
+    kind: "issue",
+    number: 30,
+    lane: "middle",
+    status: "completed",
+    title: "Closed PR work",
+  };
+  const inFlightPipe = {
+    id: "R31",
+    kind: "issue",
+    number: 31,
+    lane: "middle",
+    status: "completed",
+    title: "Selected work during thread reload",
+  };
+  const endedAsk = {
+    id: "R32",
+    status: "ended",
+    readOnly: true,
+    prompt: "Explain lock order",
+    entries: [],
+  };
+
+  // Without pinning: closed PR, undefined-thread completed pipeline, and ended Ask stay out.
+  const base = buildUnifiedHubModel({
+    hubView: { repos: [{ path: "/repo", name: "repo", selected: true }], items: [] },
+    pipelines: [closedPipe, inFlightPipe],
+    runs: [endedAsk],
+    threads: {
+      R30: { id: "R30", state: "open", pullRequest: { state: "closed" } },
+    },
+    activeRepoPath: "/repo",
+  });
+  assert.equal(base.byId.get("issue:/repo::30"), undefined);
+  assert.equal(base.byId.get("issue:/repo::31"), undefined);
+  assert.equal(base.byId.get("thread:R32"), undefined);
+
+  // With pinning (e.g. active draft or in-flight thread reload): pinned keys stay mounted.
+  const pinned = buildUnifiedHubModel({
+    hubView: { repos: [{ path: "/repo", name: "repo", selected: true }], items: [] },
+    pipelines: [closedPipe, inFlightPipe],
+    runs: [endedAsk],
+    threads: {
+      R30: { id: "R30", state: "open", pullRequest: { state: "closed" } },
+    },
+    pinnedWorkKeys: new Set(["pipeline:R31", "thread:R32"]),
+    activeRepoPath: "/repo",
+  });
+  assert.equal(pinned.byId.get("issue:/repo::30"), undefined);
+  assert.ok(pinned.byId.get("issue:/repo::31"));
+  assert.ok(pinned.byId.get("thread:R32"));
+});
