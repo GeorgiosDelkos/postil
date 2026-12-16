@@ -330,25 +330,56 @@ impl Runner {
         }
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
-        self.spawn_job(id, !failed, move |search_path| {
-            let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-            let (state, is_draft) =
-                github::state(&program, runner.repo.root(), search_path, &pull.url)?;
-            thread::update(&runner.repo, &thread_id, |stored| {
-                // A merge or a ready recorded while `gh` was asked is newer than its answer:
-                // only a record still as this read found it takes it. A ready can start while
-                // this read runs, beside a failure (above).
-                if let Some(stored) = &mut stored.pull_request
-                    && stored.state == pull.state
-                    && stored.is_draft == pull.is_draft
-                {
-                    stored.state = state;
-                    if let Some(draft) = is_draft {
-                        stored.is_draft = Some(draft);
+        let pull_url = pull.url.clone();
+        let after_runner = Arc::clone(self);
+        let after_id = id.to_owned();
+        let observed = Arc::new(std::sync::Mutex::new(None::<PullState>));
+        let observed_writer = Arc::clone(&observed);
+        self.spawn_job_with_after(
+            id,
+            !failed,
+            move |search_path| {
+                let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+                let (state, is_draft) =
+                    github::state(&program, runner.repo.root(), search_path, &pull.url)?;
+                *lock(&observed_writer) = Some(state);
+                thread::update(&runner.repo, &thread_id, |stored| {
+                    // A merge or a ready recorded while `gh` was asked is newer than its answer:
+                    // only a record still as this read found it takes it. A ready can start while
+                    // this read runs, beside a failure (above).
+                    if let Some(stored) = &mut stored.pull_request
+                        && stored.state == pull.state
+                        && stored.is_draft == pull.is_draft
+                    {
+                        stored.state = state;
+                        if let Some(draft) = is_draft {
+                            stored.is_draft = Some(draft);
+                        }
+                    }
+                })
+            },
+            move |ok| {
+                if !ok {
+                    return;
+                }
+                let state = *lock(&observed);
+                // Only auto-retire on confirmed merge: an unmerged closed PR stays visible until
+                // the engineer explicitly cleans it up (it may be reopened or hold branch history).
+                if state == Some(PullState::Merged) {
+                    let linked_issues = after_runner.linked_issue_numbers_for(&after_id);
+                    let pr_num = github::pr_number_from_url(&pull_url);
+                    let _ = after_runner.retire_if_safe(&after_id, false);
+                    let handled = if pr_num.is_some() || !linked_issues.is_empty() {
+                        after_runner.notify_pr_merged(pr_num, &linked_issues, None)
+                    } else {
+                        false
+                    };
+                    if !handled {
+                        after_runner.retire_for_closed_pr_or_issues(pr_num, &linked_issues);
                     }
                 }
-            })
-        });
+            },
+        );
         Ok(())
     }
 
@@ -541,52 +572,82 @@ impl Runner {
         self.begin_pull_work(id, PullWork::Updating)?;
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
-        self.spawn_pull_work(id, move |search_path| {
-            let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-            // The head as Postil last pushed it: commits pushed by someone else since are
-            // not merged without the engineer seeing them.
-            let merge = github::PrMerge {
-                url: &pull.url,
-                method,
-                head: pull.last_pushed.as_deref(),
-            };
-            github::pr_merge(&program, runner.repo.root(), search_path, &merge)?;
-            thread::update(&runner.repo, &thread_id, |stored| {
-                if let Some(pr) = &mut stored.pull_request {
-                    pr.state = PullState::Merged;
-                    pr.is_draft = Some(false);
+        let pull_url = pull.url.clone();
+        let after_runner = Arc::clone(self);
+        let after_id = id.to_owned();
+        let merged_on_github = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let merged_writer = Arc::clone(&merged_on_github);
+        self.spawn_job_with_after(
+            id,
+            true,
+            move |search_path| {
+                let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+                // The head as Postil last pushed it: commits pushed by someone else since are
+                // not merged without the engineer seeing them.
+                let merge = github::PrMerge {
+                    url: &pull.url,
+                    method,
+                    head: pull.last_pushed.as_deref(),
+                };
+                github::pr_merge(&program, runner.repo.root(), search_path, &merge)?;
+                merged_writer.store(true, std::sync::atomic::Ordering::Release);
+                thread::update(&runner.repo, &thread_id, |stored| {
+                    if let Some(pr) = &mut stored.pull_request {
+                        pr.state = PullState::Merged;
+                        pr.is_draft = Some(false);
+                    }
+                })
+                .map_err(|error| {
+                    Error::BadRequest(format!(
+                        "merged {}, but it could not be recorded: {}",
+                        pull.url,
+                        error_chain(&error)
+                    ))
+                })?;
+                drop(held_lock);
+                if cleanup {
+                    if let Ok(Some(stored)) = thread::find(&runner.repo, &thread_id)
+                        && matches!(stored.state, State::Open | State::Evicted)
+                    {
+                        // Merged and recorded: what fails now is only the cleanup.
+                        runner
+                            .end_thread(&thread_id, crate::run::Ending::Discard)
+                            .map_err(|error| {
+                                Error::BadRequest(format!(
+                                    "merged {}, but the thread could not be cleaned up: {}",
+                                    pull.url,
+                                    error_chain(&error)
+                                ))
+                            })?;
+                    }
+                    if branch.starts_with("postil/") {
+                        drop(runner.repo.delete_branch_at(&branch, &tip));
+                    }
                 }
-            })
-            .map_err(|error| {
-                Error::BadRequest(format!(
-                    "merged {}, but it could not be recorded: {}",
-                    pull.url,
-                    error_chain(&error)
-                ))
-            })?;
-            drop(held_lock);
-            if cleanup {
-                if let Ok(Some(stored)) = thread::find(&runner.repo, &thread_id)
-                    && matches!(stored.state, State::Open | State::Evicted)
-                {
-                    // Merged and recorded: what fails now is only the cleanup.
-                    runner
-                        .end_thread(&thread_id, crate::run::Ending::Discard)
-                        .map_err(|error| {
-                            Error::BadRequest(format!(
-                                "merged {}, but the thread could not be cleaned up: {}",
-                                pull.url,
-                                error_chain(&error)
-                            ))
-                        })?;
+                Ok(())
+            },
+            move |ok| {
+                if !merged_on_github.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
                 }
-                if branch.starts_with("postil/") {
-                    drop(runner.repo.delete_branch_at(&branch, &tip));
-                }
-            }
-            Ok(())
-        });
+                after_runner.retire_after_merge(&after_id, &pull_url, cleanup && ok);
+            },
+        );
         Ok(())
+    }
+
+    /// Retires `id` (when `retire_self`) and notifies `Site` (or retires sibling pipelines
+    /// directly when no callback is registered) after a pull request merges on GitHub.
+    fn retire_after_merge(&self, id: &str, pull_url: &str, retire_self: bool) {
+        let linked_issues = self.linked_issue_numbers_for(id);
+        let pr_num = github::pr_number_from_url(pull_url);
+        if retire_self {
+            let _ = self.retire_if_safe(id, true);
+        }
+        let skip = (!retire_self).then_some(id);
+        if !self.notify_pr_merged(pr_num, &linked_issues, skip) {
+            self.retire_for_closed_pr_or_issues_except(pr_num, &linked_issues, skip);
+        }
     }
 
     /// Fetches failing CI check logs for thread `id`'s pull request and launches a follow-up turn
@@ -836,7 +897,7 @@ impl Runner {
     /// Refuses while pull request work is under way for thread `id` in this window: the work
     /// holds the thread's lock, which a turn or another action would wait out and then blame
     /// on another window.
-    fn refuse_during_pull_work(&self, id: &str) -> Result<()> {
+    pub(super) fn refuse_during_pull_work(&self, id: &str) -> Result<()> {
         if lock(&self.pull_work)
             .get(id)
             .is_some_and(PullWork::under_way)
@@ -871,6 +932,13 @@ impl Runner {
         self.spawn_job(id, true, job);
     }
 
+    /// Issue number associated with pipeline `id`, if `id` is an Issue pipeline.
+    fn linked_issue_numbers_for(&self, id: &str) -> Vec<u64> {
+        self.pipeline_or_on_disk(id)
+            .filter(|p| p.kind == crate::lane::WorkKind::Issue)
+            .map_or_default(|p| vec![p.number])
+    }
+
     /// As [`Runner::spawn_pull_work`]; with `records` false, the job's end leaves thread
     /// `id`'s [`PullWork`] as it is, and only tells the page.
     fn spawn_job(
@@ -878,6 +946,19 @@ impl Runner {
         id: &str,
         records: bool,
         job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
+    ) {
+        self.spawn_job_with_after(id, records, job, |_| {});
+    }
+
+    /// Runs `job` on a background thread, finishes `PullWork`, and then invokes `after(ok)` once
+    /// `self.pull_work` has been cleared (so post-merge lifecycle retirement sees the thread as
+    /// idle and can still prune Hub state even if local cleanup failed after GitHub merged).
+    fn spawn_job_with_after(
+        self: &Arc<Self>,
+        id: &str,
+        records: bool,
+        job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
+        after: impl FnOnce(bool) + Send + 'static,
     ) {
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
@@ -888,7 +969,9 @@ impl Runner {
                 // most and only once per app.
                 let search_path = runner.agents.wait();
                 let done = job(&search_path);
+                let ok = done.is_ok();
                 runner.finish_pull_work(&thread_id, records, done);
+                after(ok);
             });
         if let Err(error) = spawned {
             let error = Error::GitHub {

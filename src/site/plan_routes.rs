@@ -13,8 +13,8 @@ use crate::lane::{self, Lane, StageKind, WorkKind};
 use crate::memory::HubRecallRequest;
 use crate::plans::{
     BeginPlanRun, CreatePlanInput, FinishPlanRun, LinkedIssue, PlanLiveState, PlanSession,
-    PlanSubIssue, PlanTurnRole, UpdatePlanPatch, format_plan_as_issue_body, format_sub_issue_body,
-    planning_judge_prompt, planning_turn_prompt,
+    PlanSubIssue, PlanTurnRole, UpdatePlanPatch, export_plan_to_docs, format_plan_as_issue_body,
+    format_sub_issue_body, planning_judge_prompt, planning_turn_prompt,
 };
 use crate::repo::Repo;
 use crate::run::PlanRunRequest;
@@ -50,6 +50,12 @@ struct PlanJudgeRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanStopRequest {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PlanExportRequest {
     id: String,
 }
 
@@ -109,6 +115,9 @@ impl Site {
             }),
             "/api/plans/publish" => on(method, &Method::POST, "POST {\"id\": \"P1\"}", || {
                 self.publish_plan(body)
+            }),
+            "/api/plans/export" => on(method, &Method::POST, "POST {\"id\": \"P1\"}", || {
+                self.export_plan(body)
             }),
             _ => not_found(),
         }
@@ -486,6 +495,29 @@ impl Site {
         }
         (self.signals.hub)();
         Ok(to_json(&updated))
+    }
+
+    fn export_plan(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let req: PlanExportRequest = parse_body(body, Error::BadRequest)?;
+        let plan = self
+            .plans
+            .get(&req.id)
+            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        let repo = Repo::open(Path::new(&plan.repo_path))?;
+        let repo_root_str = repo.root().to_string_lossy();
+        let allowed = self.hub.is_monitored(&plan.repo_path)
+            || self.hub.is_monitored(&repo_root_str)
+            || self.live_runner_at(repo.root()).is_some();
+        if !allowed {
+            return Err(Error::BadRequest(format!(
+                "repository {} is not open or monitored in Hub",
+                plan.repo_path
+            )));
+        }
+        let relative_path = export_plan_to_docs(repo.root(), &plan)?;
+        Ok(to_json(&serde_json::json!({
+            "path": relative_path,
+        })))
     }
 
     fn publish_plan(&self, body: &[u8]) -> Result<Vec<u8>> {

@@ -2933,6 +2933,17 @@ export function hubView({
         void syncBadge();
       }
     },
+    findPrItem(repoPath, number) {
+      if (!repoPath || !number) return null;
+      const items = ui.data?.items ?? [];
+      return (
+        items.find(
+          (it) => it.kind === "pullRequest" && it.repoPath === repoPath && it.number === number,
+        ) ??
+        items.find((it) => it.kind === "pullRequest" && it.number === number) ??
+        null
+      );
+    },
     async addMonitoredRepo(path) {
       await mutateRepo({ action: "add", path });
     },

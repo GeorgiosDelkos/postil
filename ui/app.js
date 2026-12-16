@@ -950,6 +950,8 @@ const runsMain = runsView({
   openHub: () => showHub(),
   openWorkspace: () => hideRuns(),
   repoRoot: () => state.repo?.root ?? null,
+  hubPrOf: (prNumber) =>
+    state.repo?.root && prNumber ? hub.findPrItem(state.repo.root, prNumber) : null,
   onError: showToast,
   onListChange: () => inbox?.render(),
 });
@@ -980,7 +982,17 @@ inbox = inboxView({
   data: () =>
     state.projectOpen
       ? runsMain.inboxData()
-      : { tree: { openNotes: null, needsYou: [], working: [], done: [], doneCount: 0 } },
+      : {
+          tree: {
+            openNotes: null,
+            needsYou: [],
+            working: [],
+            openPrs: [],
+            openPrsCount: 0,
+            done: [],
+            doneCount: 0,
+          },
+        },
   open(node) {
     showRuns();
     runsMain.selectNode(node);
@@ -991,7 +1003,13 @@ inbox = inboxView({
 });
 
 runs.onRender(drawViews);
-pipelineGate.onChange(drawViews);
+pipelineGate.onChange((_list, { removed = [] } = {}) => {
+  if (removed.length > 0) {
+    runs.markListStale();
+    void runs.sync();
+  }
+  drawViews();
+});
 
 function syncModeNav(mode) {
   const isHub = mode === "hub";
@@ -2168,6 +2186,7 @@ window.postil = {
   hubChanged: () => {
     hub.changed();
     plan.changed();
+    if (state.mode === "runs") runsMain.render();
   },
   dictation: {
     start(options) {

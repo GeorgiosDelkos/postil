@@ -322,6 +322,81 @@ export function summaryBox({ tone, text, progress, segments, facts }, meta = nul
   return box;
 }
 
+const STEP_GLYPHS = {
+  done: "✓",
+  active: "●",
+  attention: "!",
+  failed: "✕",
+  upcoming: "○",
+};
+
+// Visual engineering lifecycle stepper showing the exact milestone (Triage -> Implement ->
+// Open PR -> Review & CI -> Merge), a concise headline, and live activity caption.
+export function lifecycleStepper(
+  { tone, headline, activity, facts = [], steps = [] },
+  meta = null,
+) {
+  const box = el("section", `run-summary lifecycle-card summary-${tone}`);
+  const head = el("div", "run-summary-head");
+  const titleWrap = el("div", "lifecycle-head-main");
+  titleWrap.append(el("span", "run-summary-text", headline));
+  if (activity) {
+    const actEl = el("span", "lifecycle-activity", activity);
+    actEl.title = activity;
+    titleWrap.append(actEl);
+  }
+  head.append(titleWrap);
+  if (meta) head.append(meta);
+  box.append(head);
+
+  if (steps.length > 0) {
+    const track = el("ol", "lifecycle-steps lifecycle-stepper");
+    track.setAttribute("aria-label", "Engineering lifecycle progress");
+    for (const [idx, step] of steps.entries()) {
+      const li = el("li", `lifecycle-step state-${step.state}`);
+      li.setAttribute(
+        "aria-label",
+        `${step.label}: ${step.detail ? `${step.state}, ${step.detail}` : step.state}`,
+      );
+      if (step.state === "active" || step.state === "attention" || step.state === "failed") {
+        li.setAttribute("aria-current", "step");
+      }
+      const rail = el("div", "lifecycle-step-rail");
+      if (idx > 0) {
+        const prevDone = steps[idx - 1].state === "done";
+        rail.append(el("span", `lifecycle-connector${prevDone ? " is-done" : ""}`));
+      }
+      const dot = el("span", `lifecycle-dot state-${step.state}`, STEP_GLYPHS[step.state] ?? "○");
+      dot.setAttribute("aria-hidden", "true");
+      rail.append(dot);
+      if (idx < steps.length - 1) {
+        rail.append(el("span", `lifecycle-connector${step.state === "done" ? " is-done" : ""}`));
+      }
+      const labels = el("div", "lifecycle-step-labels");
+      const nameEl = el("span", "lifecycle-step-name", step.label);
+      nameEl.title = step.label;
+      labels.append(nameEl);
+      if (step.detail) {
+        const detEl = el("span", "lifecycle-step-detail", step.detail);
+        detEl.title = step.detail;
+        labels.append(detEl);
+      }
+      li.append(rail, labels);
+      track.append(li);
+    }
+    box.append(track);
+  }
+
+  if (facts.length) {
+    const chips = el("div", "run-summary-facts");
+    for (const fact of facts) {
+      chips.append(el("span", `run-summary-fact tone-${fact.tone}`, fact.label));
+    }
+    box.append(chips);
+  }
+  return box;
+}
+
 // What an ask says when the working tree has changes since the last commit, from
 // `GET api/run/uncommitted` (src/site.rs, `UncommittedView`): the agent reads the last
 // commit, and when the asked file is among the changes, its lines there may differ

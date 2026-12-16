@@ -542,6 +542,10 @@ impl Runner {
     /// active or held by another window; [`Error::ThreadChanged`] when its worktree holds
     /// uncommitted edits; and disk errors.
     pub(crate) fn delete_work_item(&self, id: &str) -> Result<WorkCleanupReport> {
+        self.delete_work_item_inner(id, true)
+    }
+
+    fn delete_work_item_inner(&self, id: &str, allow_unpushed: bool) -> Result<WorkCleanupReport> {
         let id = id.trim();
         if id.is_empty() || run_number(id).is_none() {
             return Err(Error::BadRequest(format!("invalid work item id {id:?}")));
@@ -571,10 +575,12 @@ impl Runner {
         if self.thread_busy(id) {
             return Err(Error::TurnRunning);
         }
+        self.refuse_during_pull_work(id)?;
         let lock_guard = hold_thread_lock(&dir, id)?;
         if self.thread_busy(id) {
             return Err(Error::TurnRunning);
         }
+        self.refuse_during_pull_work(id)?;
 
         let existing_thread = thread::find(&self.repo, id)?;
         let log_exists = dir.join(format!("{id}.jsonl")).exists();
@@ -583,27 +589,25 @@ impl Runner {
         }
         // Check worktree cleanliness BEFORE mutating slots or pipelines.json so uncommitted edits
         // or active pipelines abort without evicting a kept agent session or leaving partial state.
-        if let Some(stored) = &existing_thread
-            && let Some(home) = self.home.as_deref()
-        {
-            thread::check_place(&self.repo, home, stored)?;
-            thread::check(&self.repo, home, stored)?;
+        // Run `thread::check` before `check_no_unpushed_commits` so manual commits past
+        // `stored.tip` are always detected and never silently retired.
+        if let Some(stored) = &existing_thread {
+            let actual_tip = if let Some(home) = self.home.as_deref() {
+                thread::check_place(&self.repo, home, stored)?;
+                thread::check(&self.repo, home, stored)?
+            } else {
+                stored.tip.clone()
+            };
+            if !allow_unpushed {
+                check_no_unpushed_commits(id, stored, &actual_tip)?;
+            }
         }
 
         // Validate pipeline deletability and check/evict the thread slot BEFORE removing the
         // pipeline from `pipelines.json` so a racing busy slot never returns `TurnRunning` after
         // already deleting pipeline metadata.
         self.check_pipeline_deletable(id)?;
-        let released = {
-            let mut slots = self.slots();
-            if slots.by_thread.get(id).is_some_and(Slot::busy) {
-                return Err(Error::TurnRunning);
-            }
-            slots
-                .by_thread
-                .remove(id)
-                .map_or(Held::None, |mut slot| slot.release())
-        };
+        let released = self.release_idle_slot(id)?;
         drop(released);
 
         let mut target_runs: HashSet<String> = HashSet::from([id.to_owned()]);
@@ -633,6 +637,7 @@ impl Runner {
         report.freed_bytes = report.freed_bytes.saturating_add(run_bytes);
         remove_thread_lock(&dir, id);
         drop(lock_guard);
+        lock(&self.pull_work).remove(id);
 
         self.evict_run_caches(&deleted_runs);
         if let Some(home) = self.home.as_deref() {
@@ -644,6 +649,107 @@ impl Runner {
             (self.notify)();
         }
         Ok(report)
+    }
+
+    /// Retires finished work item `id` (pipeline, thread, worktree, `postil/*` branch, and linked
+    /// logs) when its lifecycle is complete (e.g. PR merged or issue closed) and it is safe to
+    /// remove. Returns `true` if retired, or `false` when kept for safety (active turn, dirty
+    /// worktree, unpushed local commits when `!allow_unpushed`, or already gone).
+    pub(crate) fn retire_if_safe(&self, id: &str, allow_unpushed: bool) -> bool {
+        self.delete_work_item_inner(id, allow_unpushed).is_ok()
+    }
+
+    /// Removes and releases thread `id`'s slot when idle, or returns [`Error::TurnRunning`].
+    fn release_idle_slot(&self, id: &str) -> Result<Held> {
+        let mut slots = self.slots();
+        if slots.by_thread.get(id).is_some_and(Slot::busy) {
+            return Err(Error::TurnRunning);
+        }
+        Ok(slots
+            .by_thread
+            .remove(id)
+            .map_or(Held::None, |mut slot| slot.release()))
+    }
+
+    /// Retires every idle, clean pipeline or thread in this repository associated with
+    /// `pr_number` or any issue in `issue_numbers`. Never touches active runs, dirty worktrees,
+    /// or branches with unpushed local commits.
+    pub(crate) fn retire_for_closed_pr_or_issues(
+        &self,
+        pr_number: Option<u64>,
+        issue_numbers: &[u64],
+    ) -> usize {
+        self.retire_for_closed_pr_or_issues_except(pr_number, issue_numbers, None)
+    }
+
+    /// As [`Runner::retire_for_closed_pr_or_issues`], optionally skipping `skip_id` (used when
+    /// merging a pull request with `cleanup: false` so the merged thread itself stays recorded).
+    pub(crate) fn retire_for_closed_pr_or_issues_except(
+        &self,
+        pr_number: Option<u64>,
+        issue_numbers: &[u64],
+        skip_id: Option<&str>,
+    ) -> usize {
+        if pr_number.is_none() && issue_numbers.is_empty() {
+            return 0;
+        }
+        self.refresh_pipelines();
+        let thread_map: HashMap<String, Thread> = thread::all(&self.repo)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| (t.id.clone(), t))
+            .collect();
+        let mut ids: Vec<String> = Vec::new();
+        {
+            let map = lock(&self.pipelines);
+            for p in map.values() {
+                if p.status.is_active() || skip_id.is_some_and(|skip| skip == p.id) {
+                    continue;
+                }
+                let matches_pr = pr_number
+                    .is_some_and(|n| p.kind == crate::lane::WorkKind::PullRequest && p.number == n);
+                let matches_issue =
+                    p.kind == crate::lane::WorkKind::Issue && issue_numbers.contains(&p.number);
+                if !(matches_pr || matches_issue) {
+                    continue;
+                }
+                // Closing an issue while its PR is still open must NOT retire the open PR's
+                // worktree/branch unless the PR itself is also the closed/merged target.
+                if !matches_pr
+                    && let Some(t) = thread_map.get(&p.id)
+                    && let Some(pr) = &t.pull_request
+                    && pr.state == crate::thread::PullState::Open
+                    && pr_number != crate::github::pr_number_from_url(&pr.url)
+                {
+                    continue;
+                }
+                if !ids.contains(&p.id) {
+                    ids.push(p.id.clone());
+                }
+            }
+        }
+        if let Some(pr_num) = pr_number {
+            for t in thread_map.values() {
+                if skip_id.is_some_and(|skip| skip == t.id) {
+                    continue;
+                }
+                let matches_pr = t
+                    .pull_request
+                    .as_ref()
+                    .and_then(|pr| crate::github::pr_number_from_url(&pr.url))
+                    == Some(pr_num);
+                if matches_pr && !ids.contains(&t.id) {
+                    ids.push(t.id.clone());
+                }
+            }
+        }
+        let mut retired = 0;
+        for id in ids {
+            if self.retire_if_safe(&id, false) {
+                retired += 1;
+            }
+        }
+        retired
     }
 
     /// Sweeps all safe Done work items (finished pipelines, ended standalone threads, and
@@ -929,6 +1035,29 @@ impl Runner {
         *lock(&self.latest_on_disk) = None;
         *lock(&self.pipeline_runs_on_disk) = None;
     }
+}
+
+/// Refuses automatic retirement when `stored` is an open/evicted writable thread with commits
+/// (`actual_tip`) that have not been pushed to its pull request (or no pull request opened at
+/// all).
+fn check_no_unpushed_commits(id: &str, stored: &Thread, actual_tip: &str) -> Result<()> {
+    if !matches!(stored.state, State::Open | State::Evicted) || stored.mode == Mode::Read {
+        return Ok(());
+    }
+    let has_unpushed = match &stored.pull_request {
+        Some(pr) => pr
+            .last_pushed
+            .as_deref()
+            .is_none_or(|pushed| pushed != actual_tip),
+        // No PR ever opened on a writable branch with commits: never discard silently.
+        None => actual_tip != stored.fork,
+    };
+    if has_unpushed {
+        return Err(Error::BadRequest(format!(
+            "{id} has unpushed local commits"
+        )));
+    }
+    Ok(())
 }
 
 /// The direct parent run id of `header` (`follow_up`, `review`, or `remember`), if any.

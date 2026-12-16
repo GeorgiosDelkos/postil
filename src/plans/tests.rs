@@ -400,3 +400,186 @@ fn planning_judge_prompt_includes_linked_issue_team_memory_and_repo_files() {
     );
     assert!(judge_prompt.contains("- `src/run.rs`"), "{judge_prompt}");
 }
+
+#[test]
+fn export_plan_to_docs_writes_markdown_and_guards_symlinks() {
+    let mgr = PlanManager::new(None);
+    let mut plan = mgr
+        .create(CreatePlanInput {
+            repo_path: "/tmp/demo".to_owned(),
+            repo_name: "demo".to_owned(),
+            title: "Issue Lifecycle Stepper".to_owned(),
+            goal: "Clear milestones".to_owned(),
+            labels: vec![],
+            source_issue: Some(LinkedIssue {
+                number: 42,
+                title: "Lifecycle stepper".to_owned(),
+                url: "https://github.com/o/r/issues/42".to_owned(),
+                role: Some("source".to_owned()),
+            }),
+            agent: None,
+            model: None,
+        })
+        .unwrap();
+
+    let dir = crate::testing::TempDir::new("plan-export");
+    let err = export_plan_to_docs(dir.path(), &plan).unwrap_err();
+    assert!(matches!(err, Error::BadRequest(_)), "{err:?}");
+
+    plan.document = Some(crate::lane::PlanDocument {
+        summary: "Show milestone stepper and retire merged PRs.".to_owned(),
+        approach: "Derive 5 milestones from pipeline + thread state.".to_owned(),
+        steps: Vec::new(),
+        invariants: vec!["Never lose unpushed commits.".to_owned()],
+        risks: Vec::new(),
+        tests: vec!["Add unit and E2E tests.".to_owned()],
+    });
+
+    let rel = export_plan_to_docs(dir.path(), &plan).unwrap();
+    assert_eq!(rel, "docs/plans/issue-42-issue-lifecycle-stepper.md");
+    let written = std::fs::read_to_string(dir.path().join(&rel)).unwrap();
+    assert!(written.contains("# Issue Lifecycle Stepper"), "{written}");
+    assert!(
+        written.contains("Linked GitHub Issue: [#42](https://github.com/o/r/issues/42)"),
+        "{written}"
+    );
+    assert!(
+        written.contains("Show milestone stepper and retire merged PRs."),
+        "{written}"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = crate::testing::TempDir::new("plan-export-outside");
+        // Symlinked target file inside docs/plans must be refused.
+        let target = dir.path().join(&rel);
+        std::fs::remove_file(&target).unwrap();
+        symlink(outside.path().join("escape.md"), &target).unwrap();
+        let sym_err = export_plan_to_docs(dir.path(), &plan).unwrap_err();
+        assert!(matches!(sym_err, Error::BadRequest(_)), "{sym_err:?}");
+
+        // Symlinked docs/plans directory escaping repo root must be refused.
+        let escaped_repo = crate::testing::TempDir::new("plan-export-escape-dir");
+        std::fs::create_dir_all(escaped_repo.path().join("docs")).unwrap();
+        symlink(outside.path(), escaped_repo.path().join("docs/plans")).unwrap();
+        let dir_err = export_plan_to_docs(escaped_repo.path(), &plan).unwrap_err();
+        assert!(matches!(dir_err, Error::BadRequest(_)), "{dir_err:?}");
+
+        // Symlinked docs/ directory outside repo must be refused BEFORE creating outside/plans.
+        let escaped_docs = crate::testing::TempDir::new("plan-export-escape-docs");
+        let outside_docs = crate::testing::TempDir::new("plan-export-outside-docs");
+        symlink(outside_docs.path(), escaped_docs.path().join("docs")).unwrap();
+        let docs_err = export_plan_to_docs(escaped_docs.path(), &plan).unwrap_err();
+        assert!(matches!(docs_err, Error::BadRequest(_)), "{docs_err:?}");
+        assert!(
+            !outside_docs.path().join("plans").exists(),
+            "must not create plans/ outside repo through symlinked docs/"
+        );
+
+        // Intra-repo symlink pointing docs/plans -> .git must also be refused.
+        let intra = crate::testing::TempDir::new("plan-export-intra");
+        std::fs::create_dir_all(intra.path().join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(intra.path().join("docs")).unwrap();
+        symlink(
+            intra.path().join(".git/hooks"),
+            intra.path().join("docs/plans"),
+        )
+        .unwrap();
+        let intra_err = export_plan_to_docs(intra.path(), &plan).unwrap_err();
+        assert!(matches!(intra_err, Error::BadRequest(_)), "{intra_err:?}");
+    }
+
+    // Crafted plan.id with `../` when source_issue is None must stay sanitized inside docs/plans/.
+    let mut traversal = plan;
+    traversal.source_issue = None;
+    traversal.id = "../../outside".to_owned();
+    traversal.title = "../escape".to_owned();
+    let safe_rel = export_plan_to_docs(dir.path(), &traversal).unwrap();
+    assert!(safe_rel.starts_with("docs/plans/"), "{safe_rel}");
+    assert!(!safe_rel.contains(".."), "{safe_rel}");
+}
+
+#[test]
+fn retire_for_closed_issues_removes_idle_linked_plans_and_preserves_active_or_unrelated() {
+    let mgr = PlanManager::new(None);
+    let make_plan = |title: &str, issue: Option<u64>| {
+        mgr.create(CreatePlanInput {
+            repo_path: "/tmp/repo-a".to_owned(),
+            repo_name: "repo-a".to_owned(),
+            title: title.to_owned(),
+            goal: String::new(),
+            labels: vec![],
+            source_issue: issue.map(|number| LinkedIssue {
+                number,
+                title: format!("Issue {number}"),
+                url: format!("https://github.com/o/r/issues/{number}"),
+                role: Some("source".to_owned()),
+            }),
+            agent: None,
+            model: None,
+        })
+        .unwrap()
+    };
+    let idle_source = make_plan("Source linked", Some(42));
+    let active_source = make_plan("Active linked", Some(43));
+    let unrelated = make_plan("Unrelated", Some(99));
+
+    // Mark active_source (#43) as running so retirement skips it while retiring idle #42.
+    let token = mgr.next_launch_token();
+    mgr.begin_run(BeginPlanRun {
+        id: &active_source.id,
+        role: PlanTurnRole::Planner,
+        run_id: token,
+        prompt: "working",
+        agent: None,
+        model: None,
+    })
+    .unwrap();
+
+    let removed = mgr.retire_for_closed_issues("/tmp/repo-a", &[42, 43], None);
+    assert_eq!(removed, 1);
+    assert!(
+        mgr.get(&idle_source.id).is_none(),
+        "idle linked plan retired"
+    );
+    assert!(
+        mgr.get(&active_source.id).is_some(),
+        "active plan preserved"
+    );
+    assert!(mgr.get(&unrelated.id).is_some(), "unrelated plan preserved");
+
+    // Multi-issue published plan retires only once the last remaining published issue closes.
+    let multi = make_plan("Multi issue plan", None);
+    mgr.record_published(
+        &multi.id,
+        vec![
+            LinkedIssue {
+                number: 101,
+                title: "Sub 1".to_owned(),
+                url: "https://github.com/o/r/issues/101".to_owned(),
+                role: Some("child".to_owned()),
+            },
+            LinkedIssue {
+                number: 102,
+                title: "Sub 2".to_owned(),
+                url: "https://github.com/o/r/issues/102".to_owned(),
+                role: Some("child".to_owned()),
+            },
+        ],
+        &[],
+    )
+    .unwrap();
+    let open_102: HashSet<u64> = HashSet::from([102]);
+    assert_eq!(
+        mgr.retire_for_closed_issues("/tmp/repo-a", &[101], Some(&open_102)),
+        0
+    );
+    assert!(mgr.get(&multi.id).is_some());
+    let open_none: HashSet<u64> = HashSet::new();
+    assert_eq!(
+        mgr.retire_for_closed_issues("/tmp/repo-a", &[102], Some(&open_none)),
+        1
+    );
+    assert!(mgr.get(&multi.id).is_none());
+}

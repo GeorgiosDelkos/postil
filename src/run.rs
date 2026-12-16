@@ -134,6 +134,12 @@ const FORCE_AFTER: Duration = Duration::from_secs(3);
 /// immediately after (~10-30 ms).
 const AVAILABLE_COMMANDS_GRACE: Duration = Duration::from_millis(150);
 
+/// Callback invoked after a pull request merges (inside Postil or confirmed via `gh pr view`)
+/// so Site can prune the Hub cache, retire linked planning sessions, and retire sibling
+/// pipelines for the repo. Arguments: `(repo_root, pr_number, issue_numbers, skip_id)`.
+pub(crate) type PrMergedCallback =
+    Arc<dyn Fn(&Path, Option<u64>, &[u64], Option<&str>) + Send + Sync>;
+
 /// Tells the page that something changed. In the app it wakes the event loop, which calls
 /// the page; tests count the calls.
 pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -287,6 +293,9 @@ pub(crate) struct Runner {
     /// Optional Site-level callback asking sibling pooled repositories to evict idle worktrees
     /// when this repository's volume stays below `room::FLOOR` after exhausting its own.
     space_reclaimer: Mutex<Option<SpaceReclaimer>>,
+    /// Optional Site-level callback fired after a PR is merged so Hub cache and linked plans
+    /// are pruned immediately.
+    pr_merged_callback: Mutex<Option<PrMergedCallback>>,
     /// The pipelines file's run ids, each with its pipeline's, as read at the stamp kept with
     /// them ([`Runner::thread_of_pipeline_run`]): a run of no pipeline here is looked up in
     /// the file, and is asked about on every view of its thread.
@@ -367,6 +376,7 @@ impl Runner {
             pipelines: Mutex::new(pipelines),
             pipelines_stamp: Mutex::new(pipelines_stamp),
             space_reclaimer: Mutex::new(None),
+            pr_merged_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
@@ -387,6 +397,29 @@ impl Runner {
     /// while the shared volume is still below `room::FLOOR`.
     pub(crate) fn set_space_reclaimer(&self, reclaimer: Arc<dyn Fn(&Path) + Send + Sync>) {
         *lock(&self.space_reclaimer) = Some(reclaimer);
+    }
+
+    /// Wires a Site-level callback invoked after a PR merges so Site can prune the Hub cache
+    /// and retire linked planning sessions immediately.
+    pub(crate) fn set_pr_merged_callback(&self, cb: PrMergedCallback) {
+        *lock(&self.pr_merged_callback) = Some(cb);
+    }
+
+    /// Notifies Site (if wired) that `pr_number` (and any `issue_numbers`) merged in this repo.
+    /// Returns `true` if a callback was registered and invoked.
+    pub(super) fn notify_pr_merged(
+        &self,
+        pr_number: Option<u64>,
+        issue_numbers: &[u64],
+        skip_id: Option<&str>,
+    ) -> bool {
+        let cb = lock(&self.pr_merged_callback).clone();
+        if let Some(cb) = cb {
+            cb(self.repo.root(), pr_number, issue_numbers, skip_id);
+            true
+        } else {
+            false
+        }
     }
 
     /// The prompt the notes `ids` make, as the agent will receive it: its text and the files

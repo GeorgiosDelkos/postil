@@ -822,6 +822,19 @@ pub(crate) fn pr_head(
     })
 }
 
+/// Extracts the positive pull-request number from a GitHub `/pull/<n>` URL, if valid.
+pub(crate) fn pr_number_from_url(url: &str) -> Option<u64> {
+    let trimmed = url.trim();
+    url_host(trimmed)?;
+    let mut parts = trimmed.split('/').skip(3);
+    let (owner, name, pull, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if owner.is_empty() || name.is_empty() {
+        return None;
+    }
+    let number = number.split(['?', '#']).next()?.parse::<u64>().ok()?;
+    (pull == "pull" && number >= 1).then_some(number)
+}
+
 fn validate_pr_target(target: &str) -> Result<&str> {
     let trimmed = target.trim();
     let valid_num = trimmed.parse::<u64>().is_ok_and(|n| n >= 1);

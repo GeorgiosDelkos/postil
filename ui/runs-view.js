@@ -6,6 +6,7 @@
 import {
   filterPill,
   keepPick,
+  lifecycleStepper,
   permissionCard,
   reviewButton,
   reviewPicker,
@@ -54,8 +55,8 @@ import {
 } from "./runs-view-turns.js";
 import { reviewCandidates } from "./settings.js";
 import {
+  lifecycleSummary,
   noteStatus,
-  pipelineSummary,
   reportOf,
   reviewKey,
   reviewOf,
@@ -84,11 +85,11 @@ const STAGE_TO_STATUS_ICON = {
 const FILTERS = [
   { id: "all", label: "All" },
   { id: "attention", label: "Needs you" },
-  { id: "live", label: "Live" },
+  { id: "live", label: "Working" },
+  { id: "openPrs", label: "Open PRs" },
   { id: "pipelines", label: "Pipelines" },
   { id: "reviews", label: "Reviews" },
   { id: "failed", label: "Failed" },
-  { id: "completed", label: "Done" },
 ];
 
 export function runsView({
@@ -120,6 +121,7 @@ export function runsView({
   openHub,
   openWorkspace,
   repoRoot,
+  hubPrOf,
   onError,
   onListChange = () => {},
 }) {
@@ -363,6 +365,7 @@ export function runsView({
       liveRuns,
       notes,
       failure: runs.failure,
+      threadOf: (id) => runs.thread(id),
       filter,
       query,
       everything,
@@ -415,6 +418,7 @@ export function runsView({
     }
     if (tree.needsYou.length > 0) return tree.needsYou[0].key;
     if (tree.working.length > 0) return tree.working[0].key;
+    if (tree.openPrs?.length > 0) return tree.openPrs[0].key;
     if (tree.done.length > 0) return tree.done[0].key;
     if (tree.openNotes) return tree.openNotes.key;
     return null;
@@ -491,10 +495,10 @@ export function runsView({
       all: "",
       live: counts.live > 0 ? `${counts.live}/${MAX_LIVE}` : "",
       attention: count(counts.attention),
+      openPrs: count(counts.openPrs),
       pipelines: count(counts.pipelines),
       reviews: count(counts.reviews),
       failed: count(counts.failed),
-      completed: count(counts.completed),
     };
     for (const [id, btn] of ui.dom.filterButtons) {
       btn.querySelector(".runs-filter-count").textContent = labels[id] ?? "";
@@ -857,16 +861,39 @@ export function runsView({
     return rootView && isLive(rootView) ? rootView : null;
   }
 
+  function lifecycleHubContext(pipeline, record) {
+    const prUrl = record?.pullRequest?.url ?? "";
+    const urlMatch = /\/pull\/(\d+)/.exec(prUrl);
+    const prNum = urlMatch
+      ? Number(urlMatch[1])
+      : pipeline.kind === "pullRequest"
+        ? pipeline.number
+        : null;
+    const hubItem = prNum && hubPrOf ? hubPrOf(prNum) : null;
+    const loadedChecks = ui.prExtras.get(pipeline.id)?.checks ?? null;
+    if (!hubItem && !loadedChecks) return null;
+    return {
+      mergeable: hubItem?.mergeable ?? null,
+      reviewDecision: hubItem?.reviewDecision ?? null,
+      checksState: hubItem?.checksState ?? null,
+      checks: loadedChecks ?? hubItem?.checks ?? [],
+    };
+  }
+
   function renderReadOnlyPrDetail(pipeline) {
     const { detailHeader, detailBody } = ui.dom;
     hideFollowUpFooter();
     const activeTab = ui.prViewTab.get(pipeline.id) ?? "review";
     const liveRun = activeLiveRunForPipeline(pipeline);
     ui.activePermissionRunId = liveRun?.id ?? null;
+    const prRecord = runs.thread(pipeline.id);
+    const hubCtx = lifecycleHubContext(pipeline, prRecord);
     const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
       liveRun ? threadKey([liveRun]) : null,
+      prRecord,
+      hubCtx,
       busy,
     ]);
     if (sig === ui.detailDigest) return;
@@ -906,7 +933,9 @@ export function runsView({
     const failed = pipeline.stages?.find((stage) => stage.status === "failed");
     const auditSections = [];
     if (liveRun) appendAttentionCards(auditSections, liveRun);
-    const summary = summaryBox(pipelineSummary(pipeline));
+    const summary = lifecycleStepper(
+      lifecycleSummary(pipeline, { thread: prRecord, liveRun, hubItem: hubCtx }),
+    );
     if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
     auditSections.push(summary);
     const stagesSec = el("section", "runs-detail-section");
@@ -962,6 +991,7 @@ export function runsView({
     };
     const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? root;
     const postFixReview = reviewOf(root.id, knownViews);
+    const hubCtx = lifecycleHubContext(pipeline, record);
     const sig = JSON.stringify([
       "pipeline",
       pipeline.id,
@@ -974,6 +1004,7 @@ export function runsView({
       pipeline.prReviewSubmitted,
       ui.gateBusy,
       record,
+      hubCtx,
       busyReason,
       liveRun ? threadKey([liveRun]) : null,
       latest?.id ?? null,
@@ -1078,7 +1109,9 @@ export function runsView({
       sections.push(buildDecisionSection(pipeline.decision));
     }
 
-    const summary = summaryBox(pipelineSummary(pipeline));
+    const summary = lifecycleStepper(
+      lifecycleSummary(pipeline, { thread: record, liveRun, postFixReview, hubItem: hubCtx }),
+    );
     if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
     sections.push(summary);
 
@@ -1110,6 +1143,7 @@ export function runsView({
       sections.push(
         renderThreadBar({ ...root, readOnly: record.mode === "read" }, latest, record, busy, {
           reviewControl,
+          isIssuePipeline: pipeline.kind === "issue",
         }),
       );
       if (reviewPickerOpts && ui.reviewPick.open) sections.push(reviewPicker(reviewPickerOpts));
@@ -2338,8 +2372,11 @@ export function runsView({
     return busyWhile(threadId, async () => {
       await runs.post(route, payload);
       sent?.();
+      if (route === "api/thread/pr/merge" || route === "api/thread/pr/state") {
+        runs.markListStale?.();
+      }
       runs.refreshThread(threadId);
-      await runs.sync();
+      await Promise.all([runs.sync(), pipelineGate.sync()]);
     });
   }
 
@@ -2367,7 +2404,13 @@ export function runsView({
     });
   }
 
-  function renderThreadBar(root, latest, record, busy, { reviewControl = null } = {}) {
+  function renderThreadBar(
+    root,
+    latest,
+    record,
+    busy,
+    { reviewControl = null, isIssuePipeline = false } = {},
+  ) {
     const wrap = el("section", "runs-detail-section");
     const bar = el("div", "runs-thread-bar");
     const info = el("div", "runs-thread-info");
@@ -2422,25 +2465,65 @@ export function runsView({
       btns.append(makeCleanupBtn(true));
     } else if (actionableState && !isReadOnly) {
       if (!pr) {
-        // Local thread or Issue pipeline with no PR yet: clear 3-4 control outcome bar.
-        if (reviewControl) btns.append(reviewControl);
-        const applyBtn = el("button", "button primary", "Apply");
-        applyBtn.type = "button";
-        applyBtn.dataset.focusKey = `apply:${root.id}`;
-        applyBtn.disabled = actionsDisabled;
-        applyBtn.addEventListener("click", () => void applyThreadWithConflictRecovery(root.id));
-        btns.append(applyBtn);
+        if (isIssuePipeline) {
+          // GitHub Issue lifecycle: Review before opening PR, Open PR is primary; Apply Locally
+          // and Discard stay tucked inside More ▾ so Apply never competes with Review.
+          if (reviewControl) btns.append(reviewControl);
+          const prBtn = el("button", "button primary", "Open PR");
+          prBtn.type = "button";
+          prBtn.dataset.focusKey = `pr:${root.id}`;
+          prBtn.disabled = actionsDisabled;
+          prBtn.addEventListener(
+            "click",
+            () => void busyWhile(root.id, () => runs.openPullRequest(root.id)),
+          );
+          btns.append(prBtn);
 
-        const prBtn = el("button", "button", "Open PR");
-        prBtn.type = "button";
-        prBtn.dataset.focusKey = `pr:${root.id}`;
-        prBtn.disabled = actionsDisabled;
-        prBtn.addEventListener(
-          "click",
-          () => void busyWhile(root.id, () => runs.openPullRequest(root.id)),
-        );
-        btns.append(prBtn);
-        btns.append(makeCleanupBtn(false));
+          const overflowOpen = ui.threadOverflowOpen.has(root.id);
+          const moreBtn = el("button", "button runs-more-btn", overflowOpen ? "Less" : "More ▾");
+          moreBtn.type = "button";
+          moreBtn.dataset.focusKey = `more:${root.id}`;
+          moreBtn.setAttribute("aria-expanded", String(overflowOpen));
+          moreBtn.title = "Secondary worktree actions";
+          moreBtn.addEventListener("click", () => {
+            if (ui.threadOverflowOpen.has(root.id)) ui.threadOverflowOpen.delete(root.id);
+            else ui.threadOverflowOpen.add(root.id);
+            redrawDetail();
+          });
+          btns.append(moreBtn);
+          if (overflowOpen) {
+            const applyLocalBtn = el("button", "button", "Apply Locally");
+            applyLocalBtn.type = "button";
+            applyLocalBtn.dataset.focusKey = `apply-local:${root.id}`;
+            applyLocalBtn.disabled = actionsDisabled;
+            applyLocalBtn.title = "Write this branch's changes into your local working tree";
+            applyLocalBtn.addEventListener(
+              "click",
+              () => void applyThreadWithConflictRecovery(root.id),
+            );
+            overflowItems.push(applyLocalBtn, makeCleanupBtn(false));
+          }
+        } else {
+          // Standalone local Note thread: Apply directly to working tree, or optionally Open PR.
+          if (reviewControl) btns.append(reviewControl);
+          const applyBtn = el("button", "button primary", "Apply");
+          applyBtn.type = "button";
+          applyBtn.dataset.focusKey = `apply:${root.id}`;
+          applyBtn.disabled = actionsDisabled;
+          applyBtn.addEventListener("click", () => void applyThreadWithConflictRecovery(root.id));
+          btns.append(applyBtn);
+
+          const prBtn = el("button", "button", "Open PR");
+          prBtn.type = "button";
+          prBtn.dataset.focusKey = `pr:${root.id}`;
+          prBtn.disabled = actionsDisabled;
+          prBtn.addEventListener(
+            "click",
+            () => void busyWhile(root.id, () => runs.openPullRequest(root.id)),
+          );
+          btns.append(prBtn);
+          btns.append(makeCleanupBtn(false));
+        }
       } else if (pr.state === "open") {
         // GitHub PR workflow: exactly ONE primary CTA for shipping to GitHub; local-tree Apply
         // and secondary housekeeping stay tucked inside the overflow drawer.
@@ -2492,7 +2575,7 @@ export function runsView({
         mergeBtn.disabled = actionsDisabled;
         actOnSecondClick(mergeBtn, {
           arm: () => {
-            mergeBtn.textContent = "Confirm Squash Merge";
+            mergeBtn.textContent = "Confirm Merge";
           },
           disarm: () => {
             mergeBtn.textContent = "Merge";
@@ -2500,7 +2583,7 @@ export function runsView({
           act: () =>
             void runThreadPrAction(root.id, "api/thread/pr/merge", {
               thread: root.id,
-              method: "squash",
+              method: "merge",
               cleanup: true,
             }),
         });
@@ -2565,7 +2648,29 @@ export function runsView({
           overflowItems.push(makeCleanupBtn(false));
         }
       } else {
-        // Merged or closed PR: never show Apply / 3-Way Apply — only clean up the worktree.
+        // Merged or closed PR that was kept because local unpushed commits or edits remain.
+        const stateLabel = pr.state === "merged" ? "merged" : "closed";
+        const ahead = Boolean(pr.lastPushed && record.tip && pr.lastPushed !== record.tip);
+        const note = el(
+          "span",
+          "meta",
+          ahead
+            ? `PR ${stateLabel} on GitHub · unpushed local commits kept`
+            : `PR ${stateLabel} on GitHub · local worktree kept`,
+        );
+        btns.append(note);
+        if (ahead) {
+          const applyLocalBtn = el("button", "button", "Apply Locally");
+          applyLocalBtn.type = "button";
+          applyLocalBtn.dataset.focusKey = `apply-local:${root.id}`;
+          applyLocalBtn.disabled = actionsDisabled;
+          applyLocalBtn.title = "Write kept local commits into your working tree before cleanup";
+          applyLocalBtn.addEventListener(
+            "click",
+            () => void applyThreadWithConflictRecovery(root.id),
+          );
+          btns.append(applyLocalBtn);
+        }
         btns.append(makeCleanupBtn(true));
       }
     }

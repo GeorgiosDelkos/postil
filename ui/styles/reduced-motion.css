@@ -14,6 +14,7 @@
   .ui-icon.spinning,
   .map-run-dot,
   .run-progress-segment.summary-busy,
+  .lifecycle-dot.state-active,
   .status-dot.tone-busy,
   .status-icon.starting,
   .status-icon.working,
