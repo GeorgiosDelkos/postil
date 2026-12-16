@@ -108,6 +108,7 @@ export function runPanel({
     forget: store.forget,
     checkPullRequests: store.checkPullRequests,
     reload: store.reload,
+    markListStale: store.markListStale,
     run: store.run,
     liveRuns: store.liveRuns,
     // Whether the latest run, the one the header shows, is under way: Escape stops it.

@@ -179,6 +179,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       throw new Error(await response.text());
     }
     const reply = await response.json();
+    const prevIds = new Set(ids);
     ids = reply.runs;
     index = Array.isArray(reply.index) ? reply.index : [];
     const valid = new Set(ids);
@@ -198,10 +199,10 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       if (!valid.has(id)) liveViews.delete(id);
     }
     for (const id of threads.keys()) {
-      if (!valid.has(id)) forgetThread(id);
+      if (prevIds.has(id) && !valid.has(id)) forgetThread(id);
     }
     for (const id of threadAsk.keys()) {
-      if (!valid.has(id)) threadAsk.delete(id);
+      if (prevIds.has(id) && !valid.has(id)) threadAsk.delete(id);
     }
     liveThreads = new Map((reply.live ?? []).map((live) => [live.id, live.thread]));
   }
