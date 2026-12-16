@@ -42,35 +42,12 @@
             id="toggle-hub"
             aria-pressed="false"
             aria-controls="hub"
-            aria-label="Triage"
-            title="Triage: Issues &amp; PRs (⌘1)"
+            aria-label="Hub"
+            title="Hub: Issues, PRs, Plans &amp; Work (⌘1)"
           >
-            <span class="activity-label">Triage</span>
+            <span class="activity-label">Hub</span>
             <span class="activity-badge-count" id="hub-badge-count" hidden></span>
-          </button>
-          <button
-            type="button"
-            class="activity-btn activity-btn-plan"
-            id="toggle-plan"
-            aria-pressed="false"
-            aria-controls="plan-view"
-            aria-label="Plan"
-            title="Plan: Specs &amp; Plan Gates (⌘2)"
-          >
-            <span class="activity-label">Plan</span>
-            <span class="activity-badge-dot" id="plan-badge-dot" hidden></span>
-          </button>
-          <button
-            type="button"
-            class="activity-btn activity-btn-runs"
-            id="toggle-runs"
-            aria-pressed="false"
-            aria-controls="runs-view"
-            aria-label="Work"
-            title="Work: Pipelines, PR Reviews &amp; Runs (⌘3)"
-          >
-            <span class="activity-label">Work</span>
-            <span class="activity-badge-dot" id="runs-badge-dot" hidden></span>
+            <span class="activity-badge-dot" id="hub-badge-dot" hidden></span>
           </button>
           <button
             type="button"
@@ -79,7 +56,7 @@
             aria-pressed="true"
             aria-controls="sidebar"
             aria-label="Code"
-            title="Code Workspace (⌘4)"
+            title="Code Workspace (⌘2)"
           >
             <span class="activity-label">Code</span>
           </button>
@@ -129,13 +106,6 @@
         id="hub-sidebar"
         aria-label="Repositories and issues"
         tabindex="-1"
-      ></section>
-      <section
-        class="plan-sidebar"
-        id="plan-sidebar"
-        aria-label="Planning sessions"
-        tabindex="-1"
-        hidden
       ></section>
       <div class="sidebar-footer">
         <button
@@ -444,11 +414,13 @@
                     <path d="M8 2.5 9.2 6.8 13.5 8 9.2 9.2 8 13.5 6.8 9.2 2.5 8 6.8 6.8Z" />
                   </svg>
                 </span>
-                <span class="welcome-choice-chip" id="welcome-hub-chip">Issues &amp; Work</span>
+                <span class="welcome-choice-chip" id="welcome-hub-chip"
+                  >Issues, Plans &amp; Work</span
+                >
               </div>
               <div class="welcome-choice-title">Go to the Hub</div>
               <p class="welcome-choice-desc">
-                Triage issues, review pull requests, and take care of your agent work.
+                Track issues, pull requests, plans, and active agent work in one unified timeline.
               </p>
               <span class="welcome-choice-cta"
                 >Enter Hub Mode <span class="welcome-choice-arrow" aria-hidden="true">→</span></span

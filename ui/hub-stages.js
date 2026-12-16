@@ -39,24 +39,70 @@ function isEmbeddablePipeline(pipe, localPipelineIds = null) {
   return true;
 }
 
-// Resolves whether `(item, stage)` should host `runsView` inline inside the Right Action
-// Workbench, returning `{ key, prViewTab, canToggleNative, nativeLabel, embeddedLabel }` or null.
+// Resolves whether `(item, stage)` should host `runsView` or `planView` inline inside the Right
+// Action Workbench, returning `{ kind, key, prViewTab, canToggleNative, ... }` or null.
 export function resolveEmbeddedTarget(
   item,
   stage,
-  { reviewSubMode = "embedded", mergeSubMode = "checklist", localPipelineIds = null } = {},
+  {
+    planSubMode = "gate",
+    reviewSubMode = "embedded",
+    mergeSubMode = "checklist",
+    localPipelineIds = null,
+  } = {},
 ) {
   if (!item || !stage) return null;
 
+  if (item.kind === "plan" && item.plan?.id) {
+    return { kind: "plan", key: item.plan.id, prViewTab: null, canToggleNative: false };
+  }
+
   if (item.kind === "open-notes") {
-    return { key: "open-notes", prViewTab: null, canToggleNative: false };
+    return { kind: "runs", key: "open-notes", prViewTab: null, canToggleNative: false };
   }
 
   if (item.kind === "thread" && item.threadId) {
     if (stage.id === "peer_review" && item.postFixReview) {
-      return { key: `thread:${item.threadId}:review`, prViewTab: null, canToggleNative: false };
+      return {
+        kind: "runs",
+        key: `thread:${item.threadId}:review`,
+        prViewTab: null,
+        canToggleNative: false,
+      };
     }
-    return { key: `thread:${item.threadId}`, prViewTab: null, canToggleNative: false };
+    return {
+      kind: "runs",
+      key: `thread:${item.threadId}`,
+      prViewTab: null,
+      canToggleNative: false,
+    };
+  }
+
+  // Issues with an attached Planning Mode session can embed `planView` on their `plan` stage
+  // regardless of which repo is currently open in Code mode (Plan API is multi-repo). When both
+  // a Hard-Lane Plan Gate and an attached Draft Plan exist, `planSubMode` toggles between them.
+  if (item.kind === "issue" && stage.id === "plan") {
+    const activePipe =
+      item.isActiveRepo && isEmbeddablePipeline(item.pipeline, localPipelineIds)
+        ? item.pipeline
+        : null;
+    const hasPlanStage = Boolean(
+      activePipe &&
+      (activePipe.status === "awaitingGate" ||
+        (activePipe.stages ?? []).some((s) => s.kind === "plan" || s.kind === "planJudge")),
+    );
+    if (hasPlanStage && (!item.plan?.id || planSubMode !== "plan")) {
+      return {
+        kind: "runs",
+        key: `pipeline:${activePipe.id}`,
+        prViewTab: null,
+        canToggleNative: false,
+      };
+    }
+    if (item.plan?.id) {
+      return { kind: "plan", key: item.plan.id, prViewTab: null, canToggleNative: false };
+    }
+    return null;
   }
 
   if (!item.isActiveRepo) return null;
@@ -68,30 +114,32 @@ export function resolveEmbeddedTarget(
   const prRecord = effectiveStagePr(item, pipe);
 
   if (item.kind === "issue") {
-    if (stage.id === "plan" && pipe) {
-      const hasPlanStage =
-        pipe.status === "awaitingGate" ||
-        (pipe.stages ?? []).some((s) => s.kind === "plan" || s.kind === "planJudge");
-      if (hasPlanStage) {
-        return { key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
-      }
-      return null;
-    }
     if (stage.id === "implement" && pipe) {
-      return { key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
+      return { kind: "runs", key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
     }
     if (stage.id === "open_pr" && pipe && !item.linkedPrItem) {
-      return { key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
+      return { kind: "runs", key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
     }
     if (stage.id === "review_ci") {
       const targetPipe = prReviewPipe ?? (pipe && (prRecord || item.linkedPrItem) ? pipe : null);
       if (targetPipe && reviewSubMode !== "ci") {
         return {
+          kind: "runs",
           key: `pipeline:${targetPipe.id}`,
           prViewTab: targetPipe.writablePr || targetPipe === pipe ? null : "review",
           canToggleNative: Boolean(item.linkedPrItem),
           nativeLabel: "CI & Readiness",
           embeddedLabel: "Pipeline & Review",
+        };
+      }
+      if (!targetPipe && item.thread?.id && reviewSubMode !== "ci") {
+        return {
+          kind: "runs",
+          key: `thread:${item.thread.id}`,
+          prViewTab: null,
+          canToggleNative: Boolean(item.linkedPrItem),
+          nativeLabel: "CI & Readiness",
+          embeddedLabel: "Thread & PR",
         };
       }
       return null;
@@ -102,9 +150,15 @@ export function resolveEmbeddedTarget(
         : pipe && (prRecord || item.linkedPrItem)
           ? pipe
           : null;
-      if (mergePipe && mergeSubMode === "embedded") {
+      const mergeKey = mergePipe
+        ? `pipeline:${mergePipe.id}`
+        : item.thread?.id
+          ? `thread:${item.thread.id}`
+          : null;
+      if (mergeKey && mergeSubMode === "embedded") {
         return {
-          key: `pipeline:${mergePipe.id}`,
+          kind: "runs",
+          key: mergeKey,
           prViewTab: null,
           canToggleNative: true,
           nativeLabel: "Merge Checklist",
@@ -117,11 +171,12 @@ export function resolveEmbeddedTarget(
 
   if (item.kind === "pr") {
     if (stage.id === "fix" && pipe) {
-      return { key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
+      return { kind: "runs", key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
     }
     if (stage.id === "review_ci") {
       if (pipe && reviewSubMode !== "ci") {
         return {
+          kind: "runs",
           key: `pipeline:${pipe.id}`,
           prViewTab: pipe.writablePr ? null : "review",
           canToggleNative: Boolean(item.hubItem),
@@ -131,6 +186,7 @@ export function resolveEmbeddedTarget(
       }
       if (!pipe && item.thread?.id && reviewSubMode !== "ci") {
         return {
+          kind: "runs",
           key: `thread:${item.thread.id}`,
           prViewTab: null,
           canToggleNative: Boolean(item.hubItem),
@@ -148,6 +204,7 @@ export function resolveEmbeddedTarget(
           : null;
       if (mergeKey && mergeSubMode === "embedded") {
         return {
+          kind: "runs",
           key: mergeKey,
           prViewTab: null,
           canToggleNative: true,
@@ -162,6 +219,18 @@ export function resolveEmbeddedTarget(
   return null;
 }
 
+// Whether an Issue's `plan` stage has BOTH a Hard-Lane Plan Gate and an attached Draft Plan.
+export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) {
+  if (!item || item.kind !== "issue" || stage?.id !== "plan" || !item.plan?.id) return false;
+  if (!item.isActiveRepo) return false;
+  const activePipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
+  if (!activePipe) return false;
+  return (
+    activePipe.status === "awaitingGate" ||
+    (activePipe.stages ?? []).some((s) => s.kind === "plan" || s.kind === "planJudge")
+  );
+}
+
 // Whether an active-repo PR pipeline or thread exists that can be toggled into embedded view
 // from the `review_ci` or `merge` stage header.
 export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = null } = {}) {
@@ -174,7 +243,9 @@ export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = n
   if (stage.id === "review_ci") {
     if (item.kind === "issue") {
       const target = prReviewPipe ?? (pipe && (prRecord || item.linkedPrItem) ? pipe : null);
-      return target ? `pipeline:${target.id}` : null;
+      if (target) return `pipeline:${target.id}`;
+      if (item.thread?.id) return `thread:${item.thread.id}`;
+      return null;
     }
     if (item.kind === "pr") {
       if (pipe) return `pipeline:${pipe.id}`;
@@ -188,7 +259,9 @@ export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = n
         : pipe && (prRecord || item.linkedPrItem)
           ? pipe
           : null;
-      return target ? `pipeline:${target.id}` : null;
+      if (target) return `pipeline:${target.id}`;
+      if (item.thread?.id) return `thread:${item.thread.id}`;
+      return null;
     }
     if (item.kind === "pr") {
       if (pipe?.writablePr) return `pipeline:${pipe.id}`;

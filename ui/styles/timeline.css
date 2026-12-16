@@ -891,6 +891,51 @@
   background: transparent;
 }
 
+.hub-stage-wb-embedded > .plan-shell {
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+}
+
+.hub-stage-wb-embedded > .plan-shell .plan-main {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+.hub-stage-wb-embedded > .plan-shell .hub-title,
+.hub-stage-wb-embedded > .plan-shell .hub-crumb-sep:first-child {
+  display: none;
+}
+
+.hub-stage-wb-embedded > .plan-shell .plan-stage {
+  container-type: inline-size;
+}
+
+.hub-stage-wb-embedded > .plan-shell .plan-workspace-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 34%);
+}
+
+@container (max-width: 720px) {
+  .hub-stage-wb-embedded > .plan-shell .plan-workspace-grid {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .hub-stage-wb-embedded > .plan-shell .plan-doc-col,
+  .hub-stage-wb-embedded > .plan-shell .plan-thread-rail {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .hub-stage-wb-embedded > .plan-shell .plan-thread-rail {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+}
+
 .hub-timeline-chip.tone-done {
   border-color: var(--added);
   background: var(--added-wash);

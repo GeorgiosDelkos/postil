@@ -1208,7 +1208,7 @@ export function workSummary(tree) {
   return parts.join(" · ");
 }
 
-// Unified rail badge state for the Work button (`⌘3`).
+// Unified rail badge state for the Hub activity dot (`⌘1`).
 export function workBadgeState({
   pipelines = [],
   liveRuns = [],

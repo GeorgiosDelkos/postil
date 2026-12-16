@@ -88,18 +88,12 @@ body.hub-mode {
   grid-template-columns: var(--sidebar-drawn-width, 248px) minmax(0, 1fr);
 }
 
-body.plan-mode {
-  grid-template-columns: var(--sidebar-drawn-width, 248px) minmax(0, 1fr);
-}
-
-body.welcome-mode:is(.hub-mode, .plan-mode, .runs-mode) {
+body.welcome-mode.hub-mode {
   grid-template-columns: minmax(0, 1fr);
 }
 
 body.hub-mode > .pane,
-body.hub-mode > .divider,
-body.plan-mode > .pane,
-body.plan-mode > .divider {
+body.hub-mode > .divider {
   display: none;
 }
 

@@ -1,7 +1,7 @@
-// The unified Work view (⌘3): a full-canvas inline workspace driven by the left rail's
-// hierarchical Work Tree. Handles pipelines (Plan & Gate, Run/Audit, Review, PR Review &
-// Submit), note/ask threads (Turns, Follow-ups, Peer Reviews + reviewer stages), individual
-// stage/turn run logs inline, and Open Margin Notes without a second sidebar or forced modals.
+// The embedded Work workbench: renders inline inside the Unified Hub's right column. Handles
+// pipelines (Plan & Gate, Run/Audit, Review, PR Review & Submit), note/ask threads (Turns,
+// Follow-ups, Peer Reviews + reviewer stages), individual stage/turn run logs inline, and Open
+// Margin Notes without a second sidebar or forced modals.
 
 import {
   filterPill,
@@ -166,6 +166,7 @@ export function runsView({
     activePermissionRunId: null,
     findingSelection: new Map(),
     fixingFindings: new Set(),
+    embeddedSubKeyByRoot: new Map(),
     cleaning: false,
   };
 
@@ -432,9 +433,14 @@ export function runsView({
     if (ui.selectedKey && findTreeNode(tree, ui.selectedKey)) {
       return ui.selectedKey;
     }
-    // When embedded inside the Unified Hub's workbench for a specific item/stage, never jump to
-    // an unrelated pipeline or thread if the target key is absent.
-    if (ui.embeddedHost) return null;
+    // When embedded inside the Unified Hub's workbench for a specific item/stage, fall back to
+    // its mounted root key if a remembered sub-node disappeared, never to an unrelated item.
+    if (ui.embeddedHost) {
+      if (ui.embeddedRootKey && findTreeNode(tree, ui.embeddedRootKey)) {
+        return ui.embeddedRootKey;
+      }
+      return null;
+    }
     if (tree.needsYou.length > 0) return tree.needsYou[0].key;
     if (tree.working.length > 0) return tree.working[0].key;
     if (tree.openPrs?.length > 0) return tree.openPrs[0].key;
@@ -3075,6 +3081,8 @@ export function runsView({
     ensureShell();
     if (!ui.embeddedHost) {
       ui.savedStandaloneKey = ui.selectedKey;
+    } else if (ui.embeddedRootKey && ui.selectedKey) {
+      ui.embeddedSubKeyByRoot.set(ui.embeddedRootKey, ui.selectedKey);
     }
     const hostChanged = ui.embeddedHost !== hostEl || ui.dom.shell.parentElement !== hostEl;
     ui.embeddedHost = hostEl;
@@ -3095,7 +3103,9 @@ export function runsView({
       }
     }
     if (rootChanged || tabChanged) {
-      if (rootChanged) ui.selectedKey = selectionKey;
+      if (rootChanged) {
+        ui.selectedKey = ui.embeddedSubKeyByRoot.get(selectionKey) ?? selectionKey;
+      }
       ui.detailDigest = null;
     }
     render({ notifyInbox: false });
@@ -3103,6 +3113,9 @@ export function runsView({
 
   function unmountEmbedded() {
     if (!ui.embeddedHost) return;
+    if (ui.embeddedRootKey && ui.selectedKey) {
+      ui.embeddedSubKeyByRoot.set(ui.embeddedRootKey, ui.selectedKey);
+    }
     ui.embeddedHost = null;
     ui.embeddedRootKey = null;
     ui.embeddedPrViewTab = null;
@@ -3162,6 +3175,7 @@ export function runsView({
     deleteWorkItem,
     clearDoneWork,
     hasDraft: () => draftHolder() !== null,
+    draftHolderInfo: () => draftHolder(),
     revealDraft() {
       const holder = draftHolder();
       if (!holder) return;

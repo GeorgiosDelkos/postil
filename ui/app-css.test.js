@@ -133,10 +133,8 @@ test("the hub canvas is a single full-width pane beside the hub sidebar", () => 
 
 test("the rail keeps its column in every view and never drops the body's padding", () => {
   // The rail holds the views' buttons: a collapsed file list gives its place to the Work Tree,
-  // and Hub and Work sit beside it, so no view puts a pane against the window.
+  // and the Unified Hub sits beside it, so no view puts a pane against the window.
   assert.doesNotMatch(css, /\nbody\.files-collapsed[^{]*\{\n\s*padding/);
-  for (const mode of ["body.hub-mode", "body.plan-mode", "body.runs-mode"]) {
-    assert.match(rule(mode), /grid-template-columns: var\(--sidebar-drawn-width, 248px\)/);
-  }
+  assert.match(rule("body.hub-mode"), /grid-template-columns: var\(--sidebar-drawn-width, 248px\)/);
   assert.equal(fallback("--sidebar-drawn-width"), 248);
 });

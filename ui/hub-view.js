@@ -18,6 +18,7 @@ import {
   buildPrReadinessSections,
   buildStageFallbackCard,
   effectiveStagePr,
+  hasDualPlanModes,
   hasUnpushedStageCommits,
   resolveEmbeddedTarget,
 } from "./hub-stages.js";
@@ -171,6 +172,7 @@ export function hubView({
   getNotes = () => [],
   requestThread = null,
   getRunsMain = () => null,
+  getPlanView = () => null,
   onOpenPlanSession = null,
   onCreatePlan = null,
   onBadgeChange,
@@ -210,9 +212,15 @@ export function hubView({
     selectedKey: null,
     // Manual timeline stage override per unified item ID (`unifiedId -> stageId`).
     manualStageByItem: new Map(),
-    // Sub-view overrides for `review_ci` ("embedded"|"ci") and `merge` ("checklist"|"embedded").
+    // Sub-view overrides for `plan` ("gate"|"plan"), `review_ci` ("embedded"|"ci"), and `merge`.
+    planSubModeByItem: new Map(),
     reviewSubModeByItem: new Map(),
     mergeSubModeByItem: new Map(),
+    pendingSelectIssue: null,
+    pendingSelectPlan: null,
+    pendingSelectWork: null,
+    pinnedWorkKey: null,
+    selectedSynthesizedPipeId: null,
     chosenLane: null,
     baseLane: null,
     laneCustomized: false,
@@ -346,17 +354,7 @@ export function hubView({
       }
       const hub = JSON.parse(hubText);
       setHub(hub, hubText);
-      if (ui.pendingSelectIssue) {
-        const target = ui.pendingSelectIssue;
-        const found = (hub.items ?? []).find(
-          (it) =>
-            it.kind === "issue" && it.repoPath === target.repoPath && it.number === target.number,
-        );
-        if (found) {
-          ui.pendingSelectIssue = null;
-          revealItem(found);
-        }
-      }
+      flushPendingSelections();
       ui.recent = recent;
       // The text is kept only with the state it was parsed into: kept for a state a pause or
       // resume made older, the same text read again would pass for what is drawn.
@@ -605,15 +603,33 @@ export function hubView({
     return merged;
   }
 
+  function collectPinnedWorkKeys(threads) {
+    const pinned = new Set();
+    const runsMain = getRunsMain?.();
+    if (runsMain?.hasDraft?.()) {
+      const holder = runsMain.draftHolderInfo?.();
+      if (holder?.key) pinned.add(holder.key);
+    }
+    if (ui.pinnedWorkKey) pinned.add(ui.pinnedWorkKey);
+    // Keep the currently selected synthesized pipeline across transient `forgetThreads()`
+    // re-fetches so background thread reloads never unmount an active follow-up box mid-edit.
+    if (ui.selectedSynthesizedPipeId && threads?.[ui.selectedSynthesizedPipeId] === undefined) {
+      pinned.add(`pipeline:${ui.selectedSynthesizedPipeId}`);
+    }
+    return pinned;
+  }
+
   function buildModel(nowMs = Date.now()) {
+    const threads = getThreads?.() ?? {};
     return buildUnifiedHubModel({
       hubView: ui.data,
       activeRepoPath: getActiveRepoPath?.() ?? null,
       pipelines: getPipelines?.() ?? [],
-      threads: getThreads?.() ?? {},
+      threads,
       runs: gatherRunsForModel(),
       plans: getPlans?.() ?? [],
       notes: getNotes?.() ?? [],
+      pinnedWorkKeys: collectPinnedWorkKeys(threads),
       filter: ui.filter,
       priority: ui.priority,
       query: ui.query,
@@ -657,15 +673,26 @@ export function hubView({
 
   function pruneItemMaps(model) {
     if (!ui.data || !model?.byId) return;
-    for (const map of [ui.manualStageByItem, ui.reviewSubModeByItem, ui.mergeSubModeByItem]) {
+    for (const map of [
+      ui.manualStageByItem,
+      ui.planSubModeByItem,
+      ui.reviewSubModeByItem,
+      ui.mergeSubModeByItem,
+    ]) {
       for (const id of map.keys()) {
         if (!model.byId.has(id)) map.delete(id);
       }
     }
   }
 
-  function selectUnifiedItem(unified, { resetStage = true } = {}) {
+  function selectUnifiedItem(unified, { resetStage = true, fromUser = false } = {}) {
     if (!unified) return;
+    if (fromUser) {
+      ui.pendingSelectIssue = null;
+      ui.pendingSelectPlan = null;
+      ui.pendingSelectWork = null;
+      ui.pinnedWorkKey = null;
+    }
     const prevId = ui.selectedId;
     ui.selectedId = unified.id;
     if (resetStage && prevId !== unified.id) {
@@ -751,7 +778,15 @@ export function hubView({
    * cached evaluation is missing or past the freshness timer (independent of Autopilot).
    */
   async function autoEvaluateIfStale(item) {
-    if (!item || item.kind !== "issue" || item.aiEvaluating || issueHasReadyPr(item)) return;
+    if (
+      !item ||
+      item.kind !== "issue" ||
+      item.synthetic ||
+      item.aiEvaluating ||
+      issueHasReadyPr(item)
+    ) {
+      return;
+    }
     const key = itemKey(item);
     if (ui.autoEvaluating.has(key)) return;
     ui.autoEvaluating.add(key);
@@ -1021,15 +1056,21 @@ export function hubView({
     });
   }
 
-  function clearEmbeddedWork() {
+  function clearEmbeddedWork({ keepKind = null } = {}) {
     const runsMain = getRunsMain?.();
-    if (runsMain?.isEmbedded?.()) {
+    if (keepKind !== "runs" && runsMain?.isEmbedded?.()) {
       runsMain.unmountEmbedded();
     }
-    ui.embeddedSelectionKey = null;
-    if (ui.dom) {
-      ui.dom.wbEmbedded.hidden = true;
-      ui.dom.wbScroll.hidden = false;
+    const planMain = getPlanView?.();
+    if (keepKind !== "plan" && planMain?.isEmbedded?.()) {
+      planMain.unmountEmbedded();
+    }
+    if (!keepKind) {
+      ui.embeddedSelectionKey = null;
+      if (ui.dom) {
+        ui.dom.wbEmbedded.hidden = true;
+        ui.dom.wbScroll.hidden = false;
+      }
     }
   }
 
@@ -1355,10 +1396,13 @@ export function hubView({
     if (settingsView?.settings) {
       models.request(settingsView.settings);
     }
+    const localPipelineIds = getLocalPipelineIds();
+    if (requestThread) {
+      for (const pid of localPipelineIds) requestThread(pid);
+    }
     const nowMs = Date.now();
     const model = buildModel(nowMs);
     pruneItemMaps(model);
-    const localPipelineIds = getLocalPipelineIds();
     const selected = activeUnifiedItem(model);
     if (selected) {
       const prevId = ui.selectedId;
@@ -1366,6 +1410,8 @@ export function hubView({
         ui.selectedId = selected.id;
         ui.manualStageByItem.delete(selected.id);
       }
+      ui.selectedSynthesizedPipeId =
+        selected.hubItem?.synthetic && selected.pipeline?.id ? selected.pipeline.id : null;
       requestThreadsForItem(selected, localPipelineIds);
       if (selected.hubItem) {
         const key = itemKey(selected.hubItem);
@@ -1392,6 +1438,7 @@ export function hubView({
     } else {
       ui.selectedId = null;
       ui.selectedKey = null;
+      ui.selectedSynthesizedPipeId = null;
     }
 
     syncTimelineLayout();
@@ -1798,7 +1845,7 @@ export function hubView({
       rightBadges.append(el("span", `hub-tree-prio tone-${prioMeta.tone}`, item.priority));
       topLine.append(rightBadges);
       btn.append(topLine, el("div", "hub-tree-item-title", item.title));
-      btn.addEventListener("click", () => selectUnifiedItem(unified));
+      btn.addEventListener("click", () => selectUnifiedItem(unified, { fromUser: true }));
       return btn;
     };
 
@@ -1842,7 +1889,7 @@ export function hubView({
       if (micro) rightBadges.append(micro);
       topLine.append(rightBadges);
       btn.append(topLine, el("div", "hub-tree-item-title", unified.title));
-      btn.addEventListener("click", () => selectUnifiedItem(unified));
+      btn.addEventListener("click", () => selectUnifiedItem(unified, { fromUser: true }));
       return btn;
     };
 
@@ -1852,7 +1899,7 @@ export function hubView({
     const treeFrag = document.createDocumentFragment();
 
     if (showRepos) {
-      if (repos.length === 0) {
+      if (model.repos.length === 0) {
         treeFrag.append(
           el("div", "inbox-empty", "Add a repository below to sync its issues and pull requests."),
         );
@@ -1860,7 +1907,7 @@ export function hubView({
         const head = el("div", "hub-side-section-head");
         head.append(
           el("span", "hub-side-section-title", "Repositories"),
-          el("span", "hub-side-section-count", String(repos.length)),
+          el("span", "hub-side-section-count", String(model.repos.length)),
         );
         treeFrag.append(head);
         for (const repoModel of model.repos) {
@@ -2058,8 +2105,12 @@ export function hubView({
       }
     }
 
-    // Collapsible Draft Plans section
-    if (model.draftPlans.length > 0 || ui.filter === "plans") {
+    // Collapsible Draft Plans section (always shown on All/Plans so "+ New" is 1 click away)
+    if (
+      model.draftPlans.length > 0 ||
+      ui.filter === "plans" ||
+      (ui.filter === "all" && onCreatePlan)
+    ) {
       const planSec = el("div", "hub-side-section");
       const planHead = el("div", "hub-side-section-head");
       const toggleBtn = el("button", "hub-side-section-toggle");
@@ -2076,9 +2127,10 @@ export function hubView({
       });
       planHead.append(toggleBtn);
       if (onCreatePlan) {
-        const newPlanBtn = el("button", "hub-side-section-action", "+ New");
+        const newPlanBtn = el("button", "hub-side-section-action plan-new-btn", "+ New");
         newPlanBtn.type = "button";
         newPlanBtn.title = "Create a new architecture plan";
+        newPlanBtn.setAttribute("aria-label", "New Plan");
         newPlanBtn.addEventListener("click", () => onCreatePlan());
         planHead.append(newPlanBtn);
       }
@@ -2308,10 +2360,12 @@ export function hubView({
       if (nextScroll) nextScroll.scrollTop = sameTimelineItem ? prevTimelineScroll : 0;
     }
 
-    // 2. Right Column: Stage Action Workbench (Header + Embedded runsView OR Native Stage).
+    // 2. Right Column: Stage Action Workbench (Header + Embedded runsView/planView OR Native).
+    const planSubMode = ui.planSubModeByItem.get(selected.id) ?? "gate";
     const reviewSubMode = ui.reviewSubModeByItem.get(selected.id) ?? "embedded";
     const mergeSubMode = ui.mergeSubModeByItem.get(selected.id) ?? "checklist";
     const embeddedTarget = resolveEmbeddedTarget(selected, activeStage, {
+      planSubMode,
       reviewSubMode,
       mergeSubMode,
       localPipelineIds,
@@ -2319,6 +2373,7 @@ export function hubView({
     const availEmbedKey = availableEmbeddedKeyForStage(selected, activeStage, {
       localPipelineIds,
     });
+    const showPlanToggle = hasDualPlanModes(selected, activeStage, { localPipelineIds });
     const hasPrForSubToggle = Boolean(
       selected.kind === "pr" ? selected.hubItem : selected.linkedPrItem,
     );
@@ -2333,6 +2388,7 @@ export function hubView({
       timeline?.stages?.length ?? 0,
       activeStage?.title ?? "",
       activeStage?.headline ?? "",
+      showPlanToggle ? planSubMode : null,
       showReviewToggle ? reviewSubMode : null,
       showMergeToggle ? mergeSubMode : null,
       Boolean(embeddedTarget),
@@ -2343,6 +2399,8 @@ export function hubView({
         selected,
         stage: activeStage,
         totalStages: timeline?.stages?.length ?? 0,
+        showPlanToggle,
+        planSubMode,
         showReviewToggle,
         reviewSubMode,
         showMergeToggle,
@@ -2350,9 +2408,24 @@ export function hubView({
       });
     }
 
-    if (embeddedTarget) {
+    if (embeddedTarget?.kind === "plan") {
+      const planMain = getPlanView?.();
+      if (planMain?.mountEmbedded) {
+        clearEmbeddedWork({ keepKind: "plan" });
+        dom.wbScroll.hidden = true;
+        dom.wbFooter.hidden = true;
+        dom.wbEmbedded.hidden = false;
+        ui.embeddedSelectionKey = `plan:${embeddedTarget.key}`;
+        ui.wbDigest = null;
+        planMain.mountEmbedded(dom.wbEmbedded, embeddedTarget.key);
+        return;
+      }
+    }
+
+    if (embeddedTarget?.kind === "runs") {
       const runsMain = getRunsMain?.();
       if (runsMain?.mountEmbedded) {
+        clearEmbeddedWork({ keepKind: "runs" });
         dom.wbScroll.hidden = true;
         dom.wbFooter.hidden = true;
         dom.wbEmbedded.hidden = false;
@@ -2451,6 +2524,8 @@ export function hubView({
       selected,
       stage,
       totalStages,
+      showPlanToggle,
+      planSubMode,
       showReviewToggle,
       reviewSubMode,
       showMergeToggle,
@@ -2468,7 +2543,31 @@ export function hubView({
       }
     }
     const actions = el("div", "hub-stage-wb-actions");
-    if (showReviewToggle) {
+    if (showPlanToggle) {
+      const seg = el("div", "hub-stage-wb-subtoggle");
+      const gateBtn = el(
+        "button",
+        `hub-stage-wb-subbtn${planSubMode !== "plan" ? " active" : ""}`,
+        "Plan Gate",
+      );
+      gateBtn.type = "button";
+      gateBtn.addEventListener("click", () => {
+        ui.planSubModeByItem.set(selected.id, "gate");
+        render();
+      });
+      const planBtn = el(
+        "button",
+        `hub-stage-wb-subbtn${planSubMode === "plan" ? " active" : ""}`,
+        "Draft Plan",
+      );
+      planBtn.type = "button";
+      planBtn.addEventListener("click", () => {
+        ui.planSubModeByItem.set(selected.id, "plan");
+        render();
+      });
+      seg.append(gateBtn, planBtn);
+      actions.append(seg);
+    } else if (showReviewToggle) {
       const seg = el("div", "hub-stage-wb-subtoggle");
       const pipeBtn = el(
         "button",
@@ -3624,6 +3723,223 @@ export function hubView({
     selectItem(target);
   }
 
+  function resolveRunIdToWorkKey(rawKey) {
+    if (!rawKey?.startsWith("thread:")) return { key: rawKey, runId: null };
+    const parts = rawKey.split(":");
+    const id = parts[1];
+    if (!id) return { key: rawKey, runId: null };
+    const pipelines = getPipelines?.() ?? [];
+    for (const pipe of pipelines) {
+      if (!pipe?.id) continue;
+      if (pipe.id === id) return { key: `pipeline:${pipe.id}`, runId: null };
+      if ((pipe.stages ?? []).some((s) => s.runId === id)) {
+        return { key: `pipeline:${pipe.id}`, runId: id };
+      }
+    }
+    const allRuns = gatherRunsForModel();
+    const byId = new Map(allRuns.filter((r) => r?.id).map((r) => [r.id, r]));
+    let cur = byId.get(id);
+    const seen = new Set([id]);
+    let rootId = id;
+    while (cur) {
+      const parentId =
+        cur.followUpOf ??
+        cur.parent ??
+        cur.entries?.find((e) => e.kind === "prompt")?.followUpOf ??
+        null;
+      if (!parentId || seen.has(parentId)) break;
+      seen.add(parentId);
+      rootId = parentId;
+      cur = byId.get(parentId);
+    }
+    if (rootId !== id) {
+      for (const pipe of pipelines) {
+        if (!pipe?.id) continue;
+        if (pipe.id === rootId || (pipe.stages ?? []).some((s) => s.runId === rootId)) {
+          return { key: `pipeline:${pipe.id}`, runId: id };
+        }
+      }
+      return { key: `thread:${rootId}`, runId: id };
+    }
+    return { key: rawKey, runId: null };
+  }
+
+  function selectPlanInternal(planId, { fromPending = false } = {}) {
+    if (!planId) return false;
+    ui.filter = "all";
+    ui.priority = "all";
+    ui.query = "";
+    ui.plansSectionCollapsed = false;
+    if (ui.dom?.searchInput) ui.dom.searchInput.value = "";
+    if (ui.dom?.prioSelect) ui.dom.prioSelect.value = "all";
+    const model = buildModel();
+    // Prefer an attached GitHub Issue item if Hub data has already linked this plan.
+    for (const item of model.byId.values()) {
+      if (item.kind !== "plan" && item.plan?.id === planId) {
+        ui.pendingSelectPlan = null;
+        if (item.repoPath) ui.collapsedRepos.delete(item.repoPath);
+        ui.planSubModeByItem.set(item.id, "plan");
+        selectUnifiedItem(item, { resetStage: false });
+        selectStageForItem(item.id, "plan");
+        return true;
+      }
+    }
+    const draftId = unifiedItemId("plan", planId);
+    const draft = model.byId.get(draftId);
+    if (draft) {
+      // If `ui.data` hasn't loaded yet, keep pending so an issue-linked plan re-resolves on load.
+      ui.pendingSelectPlan = ui.data ? null : planId;
+      selectUnifiedItem(draft);
+      return true;
+    }
+    if (!fromPending) {
+      ui.pendingSelectPlan = planId;
+      ui.selectedId = draftId;
+      render();
+    }
+    return false;
+  }
+
+  function selectWorkKeyInternal(
+    key,
+    { prViewTab = null, runId = null, pin = false, fromPending = false } = {},
+  ) {
+    if (!key) return false;
+    const resolved = resolveRunIdToWorkKey(key);
+    const effectiveKey = resolved.key;
+    const effectiveRunId = runId ?? resolved.runId;
+    if (pin) ui.pinnedWorkKey = effectiveKey;
+
+    ui.filter = "all";
+    ui.priority = "all";
+    ui.query = "";
+    ui.localSectionCollapsed = false;
+    if (ui.dom?.searchInput) ui.dom.searchInput.value = "";
+    if (ui.dom?.prioSelect) ui.dom.prioSelect.value = "all";
+
+    // Ensure thread data is requested for local pipelines/threads so they synthesize cleanly.
+    if (
+      requestThread &&
+      (effectiveKey.startsWith("pipeline:") || effectiveKey.startsWith("thread:"))
+    ) {
+      const id = effectiveKey.split(":")[1];
+      if (id) requestThread(id);
+    }
+
+    const model = buildModel();
+    let targetItem = null;
+    let targetStageId = null;
+
+    if (effectiveKey === "open-notes" || effectiveKey.startsWith("note:")) {
+      targetItem = model.byId.get("open-notes") ?? null;
+      targetStageId = "notes";
+    } else if (effectiveKey.startsWith("pipeline:")) {
+      const parts = effectiveKey.split(":");
+      const pipeId = parts[1];
+      for (const item of model.byId.values()) {
+        if (item.pipeline?.id === pipeId) {
+          targetItem = item;
+          if (item.kind === "pr") {
+            targetStageId =
+              item.pipeline.writablePr && prViewTab !== "review" ? "fix" : "review_ci";
+          } else {
+            targetStageId = item.pipeline.status === "awaitingGate" ? "plan" : "implement";
+          }
+          break;
+        }
+        if (item.prReviewPipeline?.id === pipeId) {
+          targetItem = item;
+          targetStageId = "review_ci";
+          break;
+        }
+      }
+    } else if (effectiveKey.startsWith("thread:")) {
+      const parts = effectiveKey.split(":");
+      const threadId = parts[1];
+      targetItem = model.byId.get(unifiedItemId("thread", threadId)) ?? null;
+      if (targetItem) {
+        targetStageId = parts[2] === "review" ? "peer_review" : "run";
+      } else {
+        // Prefer the actual PR item over a parent Issue that inherited `primaryPr.thread`.
+        for (const item of model.byId.values()) {
+          if (item.kind === "pr" && item.thread?.id === threadId) {
+            targetItem = item;
+            targetStageId = "review_ci";
+            break;
+          }
+        }
+        if (!targetItem) {
+          for (const item of model.byId.values()) {
+            if (item.thread?.id === threadId) {
+              targetItem = item;
+              targetStageId = "review_ci";
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (targetItem) {
+      ui.pendingSelectWork = null;
+      if (targetItem.repoPath) ui.collapsedRepos.delete(targetItem.repoPath);
+      if (targetItem.hubItem) expandParentIssuesForPr(targetItem.hubItem);
+      if (targetStageId === "review_ci") ui.reviewSubModeByItem.set(targetItem.id, "embedded");
+      if (targetStageId === "plan" && effectiveKey.startsWith("pipeline:")) {
+        ui.planSubModeByItem.set(targetItem.id, "gate");
+      }
+      selectUnifiedItem(targetItem, { resetStage: false });
+      if (targetStageId) selectStageForItem(targetItem.id, targetStageId);
+      // Forward deep sub-node selection (`note:N1`, `pipeline:R10:stage:0`, or `runId`).
+      const runsMain = getRunsMain?.();
+      if (runsMain?.isEmbedded?.()) {
+        if (effectiveRunId) {
+          runsMain.selectRun(effectiveRunId);
+        } else if (prViewTab && effectiveKey.startsWith("pipeline:")) {
+          runsMain.selectPrReview(effectiveKey.split(":")[1]);
+        } else {
+          runsMain.selectKey(effectiveKey);
+        }
+      }
+      return true;
+    }
+
+    if (!fromPending) {
+      ui.pendingSelectWork = { key: effectiveKey, prViewTab, runId: effectiveRunId, pin };
+      render();
+    }
+    return false;
+  }
+
+  function flushPendingSelections() {
+    if (ui.pendingSelectIssue && ui.data) {
+      const target = ui.pendingSelectIssue;
+      const found = (ui.data.items ?? []).find(
+        (it) =>
+          it.kind === "issue" && it.repoPath === target.repoPath && it.number === target.number,
+      );
+      if (found) {
+        ui.pendingSelectIssue = null;
+        revealItem(found);
+        if (target.stageId) {
+          selectStageForItem(hubItemToUnifiedId(found), target.stageId);
+        }
+      }
+    }
+    if (ui.pendingSelectPlan) {
+      selectPlanInternal(ui.pendingSelectPlan, { fromPending: true });
+    }
+    if (ui.pendingSelectWork) {
+      const pending = ui.pendingSelectWork;
+      selectWorkKeyInternal(pending.key, {
+        prViewTab: pending.prViewTab,
+        runId: pending.runId,
+        pin: pending.pin,
+        fromPending: true,
+      });
+    }
+  }
+
   return {
     show() {
       ui.shown = true;
@@ -3662,6 +3978,9 @@ export function hubView({
     },
     isShown: () => ui.shown,
     onLiveWorkChange() {
+      if (ui.pendingSelectPlan || ui.pendingSelectWork) {
+        flushPendingSelections();
+      }
       scheduleLiveRefresh();
     },
     toggleWorkbench() {
@@ -3692,9 +4011,9 @@ export function hubView({
     async ensureLoaded() {
       if (!ui.data) await load({ background: true });
     },
-    selectIssue(repoPath, number) {
+    selectIssue(repoPath, number, stageId = null) {
       if (!ui.data) {
-        ui.pendingSelectIssue = { repoPath, number };
+        ui.pendingSelectIssue = { repoPath, number, stageId };
         return;
       }
       const items = ui.data.items ?? [];
@@ -3704,10 +4023,19 @@ export function hubView({
       if (found) {
         ui.pendingSelectIssue = null;
         revealItem(found);
+        if (stageId) {
+          selectStageForItem(hubItemToUnifiedId(found), stageId);
+        }
       } else {
         // Hub data may be stale (e.g. a newly published issue): remember target for next reload.
-        ui.pendingSelectIssue = { repoPath, number };
+        ui.pendingSelectIssue = { repoPath, number, stageId };
       }
+    },
+    selectPlan(planId) {
+      selectPlanInternal(planId);
+    },
+    selectWorkKey(key, opts) {
+      selectWorkKeyInternal(key, opts);
     },
     // The Hub changed on the server: shown, it is read again, which brings the badge's count
     // too; hidden, mark dirty for next show and update only the badge's count.

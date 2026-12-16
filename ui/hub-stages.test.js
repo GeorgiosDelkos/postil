@@ -3,14 +3,37 @@ import test from "node:test";
 
 import {
   availableEmbeddedKeyForStage,
+  hasDualPlanModes,
   hasUnpushedStageCommits,
   resolveEmbeddedTarget,
 } from "./hub-stages.js";
 
-test("resolveEmbeddedTarget routes local open-notes and thread stages into runsView", () => {
+test("resolveEmbeddedTarget routes local open-notes, plans, and thread stages cleanly", () => {
   const notesItem = { id: "open-notes", kind: "open-notes", isActiveRepo: true };
   assert.deepEqual(resolveEmbeddedTarget(notesItem, { id: "notes" }), {
+    kind: "runs",
     key: "open-notes",
+    prViewTab: null,
+    canToggleNative: false,
+  });
+
+  const planItem = { id: "plan:P1", kind: "plan", plan: { id: "P1" }, isActiveRepo: false };
+  assert.deepEqual(resolveEmbeddedTarget(planItem, { id: "draft" }), {
+    kind: "plan",
+    key: "P1",
+    prViewTab: null,
+    canToggleNative: false,
+  });
+
+  const issueWithPlan = {
+    id: "issue:/other::10",
+    kind: "issue",
+    isActiveRepo: false,
+    plan: { id: "P2" },
+  };
+  assert.deepEqual(resolveEmbeddedTarget(issueWithPlan, { id: "plan" }), {
+    kind: "plan",
+    key: "P2",
     prViewTab: null,
     canToggleNative: false,
   });
@@ -141,5 +164,57 @@ test("resolveEmbeddedTarget handles real active-repo PipelineRun (PR on thread) 
   assert.equal(
     resolveEmbeddedTarget(activeIssue, { id: "implement" }, { localPipelineIds: new Set() }),
     null,
+  );
+
+  // Dual plan modes: issue with both Hard-Lane Plan Gate and attached Draft Plan switches cleanly.
+  const dualPlanIssue = {
+    id: "issue:/repo::77",
+    kind: "issue",
+    isActiveRepo: true,
+    plan: { id: "P77" },
+    pipeline: { id: "R77", status: "awaitingGate", stages: [{ kind: "plan" }] },
+  };
+  const dualIds = new Set(["R77"]);
+  assert.equal(
+    hasDualPlanModes(dualPlanIssue, { id: "plan" }, { localPipelineIds: dualIds }),
+    true,
+  );
+  assert.equal(
+    resolveEmbeddedTarget(
+      dualPlanIssue,
+      { id: "plan" },
+      { planSubMode: "gate", localPipelineIds: dualIds },
+    )?.kind,
+    "runs",
+  );
+  assert.deepEqual(
+    resolveEmbeddedTarget(
+      dualPlanIssue,
+      { id: "plan" },
+      { planSubMode: "plan", localPipelineIds: dualIds },
+    ),
+    { kind: "plan", key: "P77", prViewTab: null, canToggleNative: false },
+  );
+
+  // Issue whose linked PR was opened by a standalone thread (no pipeline) still embeds thread.
+  const threadBackedIssue = {
+    id: "issue:/repo::88",
+    kind: "issue",
+    isActiveRepo: true,
+    linkedPrItem: { kind: "pullRequest", number: 89 },
+    thread: { id: "R88", state: "open" },
+  };
+  assert.equal(
+    resolveEmbeddedTarget(threadBackedIssue, { id: "review_ci" }, { localPipelineIds: new Set() })
+      ?.key,
+    "thread:R88",
+  );
+  assert.equal(
+    availableEmbeddedKeyForStage(
+      threadBackedIssue,
+      { id: "review_ci" },
+      { localPipelineIds: new Set() },
+    ),
+    "thread:R88",
   );
 });
