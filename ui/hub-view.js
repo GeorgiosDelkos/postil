@@ -91,13 +91,21 @@ function hasPlanJudge(lane, stages, baseLane = null) {
 // "gate" or "running": how an active pipeline `pipe` is toned.
 const activeTone = (pipe) => (pipe.status === "awaitingGate" ? "gate" : "running");
 
-// The pill that says what `item` is: its kind's icon and its number.
+// Visual identity for an Issue, open PR, or draft PR (icon glyph, CSS class, and label).
+function itemKindMeta(item) {
+  if (item.kind === "pullRequest") {
+    return item.isDraft
+      ? { icon: "prDraft", cls: "kind-pr kind-pr-draft", label: "Draft PR" }
+      : { icon: "pr", cls: "kind-pr", label: "PR" };
+  }
+  return { icon: "issue", cls: "kind-issue", label: "Issue" };
+}
+
+// The pill that says what `item` is: its kind's icon, label, and number.
 function kindPill(item) {
-  const pill = el("span", "hub-kind-pill");
-  pill.append(
-    uiIcon(item.kind === "pullRequest" ? "pr" : "issue", "hub-meta-icon"),
-    el("span", "", `#${item.number}`),
-  );
+  const meta = itemKindMeta(item);
+  const pill = el("span", `hub-kind-pill ${meta.cls}`);
+  pill.append(uiIcon(meta.icon, "hub-meta-icon"), el("span", "", `${meta.label} #${item.number}`));
   return pill;
 }
 
@@ -890,15 +898,20 @@ export function hubView({
     kindTabs.setAttribute("aria-label", "Work type");
     const kindButtons = new Map();
     const kindCounts = new Map();
-    for (const [value, label] of [
-      ["all", "All"],
-      ["issue", "Issues"],
-      ["pullRequest", "PRs"],
+    for (const [value, label, icon] of [
+      ["all", "All", null],
+      ["issue", "Issues", "issue"],
+      ["pullRequest", "PRs", "pr"],
     ]) {
       const btn = el("button", "hub-kind-tab");
       btn.type = "button";
       btn.setAttribute("role", "radio");
       btn.setAttribute("aria-checked", String(ui.kind === value));
+      if (icon) {
+        btn.append(
+          uiIcon(icon, `hub-kind-tab-icon ${value === "pullRequest" ? "kind-pr" : "kind-issue"}`),
+        );
+      }
       btn.append(el("span", "hub-kind-label", label));
       if (value !== "all") {
         const countEl = el("span", "hub-kind-count", "0");
@@ -1516,6 +1529,7 @@ export function hubView({
     ) => {
       const key = itemKey(item);
       const isSelected = selected && itemKey(selected) === key;
+      const meta = itemKindMeta(item);
       const prioMeta = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
       const pipe = item.pipeline ?? null;
       const activePipe = isPipelineActive(pipe);
@@ -1529,27 +1543,21 @@ export function hubView({
           : "";
       const btn = el(
         "button",
-        `inbox-sub-row hub-tree-item hub-card${isChildPr ? " hub-tree-pr-child" : ""}${isContext ? " hub-tree-context" : ""}${stateClass}${isSelected ? " selected" : ""}`,
+        `inbox-sub-row hub-tree-item hub-card ${meta.cls}${isChildPr ? " hub-tree-pr-child" : ""}${isContext ? " hub-tree-context" : ""}${stateClass}${isSelected ? " selected" : ""}`,
       );
       btn.type = "button";
       btn.dataset.key = key;
       btn.dataset.focusKey = `hub-item:${key}`;
-      btn.setAttribute(
-        "aria-label",
-        `${item.kind === "pullRequest" ? "PR" : "Issue"} #${item.number}: ${item.title}`,
-      );
+      btn.setAttribute("aria-label", `${meta.label} #${item.number}: ${item.title}`);
       if (isSelected) btn.setAttribute("aria-current", "true");
-      btn.title = `#${item.number} · ${item.title}`;
+      btn.title = `${meta.label} #${item.number} · ${item.title}`;
 
       const topLine = el("div", "hub-tree-item-top");
       const idGroup = el("span", "hub-tree-item-id");
-      idGroup.append(
-        uiIcon(
-          item.kind === "pullRequest" ? "pr" : "issue",
-          `hub-tree-kind-icon${item.kind === "pullRequest" ? " is-pr" : ""}`,
-        ),
-        el("span", "hub-tree-num", `#${item.number}`),
-      );
+      const kindBadge = el("span", `hub-tree-kind-badge ${meta.cls}`);
+      kindBadge.setAttribute("aria-hidden", "true");
+      kindBadge.append(uiIcon(meta.icon, `hub-tree-kind-icon ${meta.cls}`));
+      idGroup.append(kindBadge, el("span", `hub-tree-num ${meta.cls}`, `#${item.number}`));
       topLine.append(idGroup);
       const rightBadges = el("span", "hub-tree-right-badges");
       const treeIssuePr = !activePipe && issueHasOpenPr(item) ? openPrInfo(item) : null;
@@ -1793,7 +1801,11 @@ export function hubView({
                 const prList = el("div", "hub-issue-prs");
                 for (const childPr of entry.children) {
                   const childSelected = Boolean(selected && itemKey(selected) === itemKey(childPr));
-                  const prNode = el("div", `hub-tree-pr-branch${childSelected ? " selected" : ""}`);
+                  const childDraftClass = childPr.isDraft ? " is-draft" : "";
+                  const prNode = el(
+                    "div",
+                    `hub-tree-pr-branch${childDraftClass}${childSelected ? " selected" : ""}`,
+                  );
                   prNode.append(buildTreeItemButton(childPr, { isChildPr: true }));
                   prList.append(prNode);
                 }
