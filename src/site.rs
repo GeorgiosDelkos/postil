@@ -461,6 +461,9 @@ impl Site {
         if self.is_closing() {
             return;
         }
+        // Retire idle work items & linked plans for PRs/issues closed or merged on GitHub,
+        // regardless of whether Autopilot is enabled.
+        self.retire_closed_work(events);
         let settings = self.current_settings();
         crate::autopilot::notify_events(events, settings.autopilot().notifications);
         // Run Autopilot first so any CI log fetched synchronously is already cached before the
@@ -475,6 +478,72 @@ impl Site {
         // Trigger a background issue evaluation check regardless of Autopilot state.
         if self.tick_issue_evaluations() {
             self.hub.wake_scheduler();
+        }
+    }
+
+    /// Retires idle work items and linked planning sessions for PRs merged/closed or issues
+    /// closed externally on GitHub (reported by non-truncated Hub sync events).
+    fn retire_closed_work(&self, events: &[crate::hub::HubEvent]) {
+        use crate::hub::HubEventKind;
+        use std::collections::HashMap;
+
+        let mut by_repo: HashMap<&str, (Vec<u64>, Vec<u64>)> = HashMap::new();
+        for ev in events {
+            match ev.event_kind {
+                HubEventKind::PrClosedOrMerged => {
+                    by_repo
+                        .entry(ev.repo_path.as_str())
+                        .or_default()
+                        .0
+                        .push(ev.number);
+                }
+                HubEventKind::IssueClosed => {
+                    by_repo
+                        .entry(ev.repo_path.as_str())
+                        .or_default()
+                        .1
+                        .push(ev.number);
+                }
+                _ => {}
+            }
+        }
+        let mut retired_plans = 0;
+        for (repo_path, (prs, issues)) in by_repo {
+            if !issues.is_empty() {
+                retired_plans += self.plans.retire_for_closed_issues(repo_path, &issues);
+            }
+            if let Some(runner) = self.live_runner_at(Path::new(repo_path)) {
+                for pr_num in &prs {
+                    runner.retire_for_closed_pr_or_issues(Some(*pr_num), &[]);
+                }
+                if !issues.is_empty() {
+                    runner.retire_for_closed_pr_or_issues(None, &issues);
+                }
+            }
+        }
+        if retired_plans > 0 {
+            (self.signals.hub)();
+        }
+    }
+
+    /// Called after a pull request merges inside Postil (or is confirmed merged via `gh pr view`):
+    /// immediately prunes the PR and linked closing issues from the Hub cache, retires linked
+    /// idle plans, and retires any sibling idle issue pipelines for discovered closing issues.
+    fn on_pr_merged(&self, repo_root: &Path, pr_number: Option<u64>, issue_numbers: &[u64]) {
+        let all_closed_issues = self
+            .hub
+            .prune_merged_pr(repo_root, pr_number, issue_numbers);
+        if !all_closed_issues.is_empty() {
+            if let Some(runner) = self.live_runner_at(repo_root) {
+                runner.retire_for_closed_pr_or_issues(pr_number, &all_closed_issues);
+            }
+            let repo_str = repo_root.to_string_lossy();
+            let retired_plans = self
+                .plans
+                .retire_for_closed_issues(&repo_str, &all_closed_issues);
+            if retired_plans > 0 {
+                (self.signals.hub)();
+            }
         }
     }
 
@@ -863,9 +932,15 @@ impl Site {
             self.usage_file.clone(),
         );
         if let Some(weak_site) = self.self_weak.get().cloned() {
+            let weak_space = std::sync::Weak::clone(&weak_site);
             runner.set_space_reclaimer(Arc::new(move |requesting_root| {
-                if let Some(site) = weak_site.upgrade() {
+                if let Some(site) = weak_space.upgrade() {
                     site.reclaim_space_from_other_repos(requesting_root);
+                }
+            }));
+            runner.set_pr_merged_callback(Arc::new(move |repo_root, pr_num, issues| {
+                if let Some(site) = weak_site.upgrade() {
+                    site.on_pr_merged(repo_root, pr_num, issues);
                 }
             }));
         }
@@ -891,6 +966,16 @@ impl Site {
                 }
             }) as crate::run::SpaceReclaimer
         };
+        let make_merge_cb = || {
+            let weak_site = Arc::downgrade(self);
+            Arc::new(
+                move |repo_root: &Path, pr_num: Option<u64>, issues: &[u64]| {
+                    if let Some(site) = weak_site.upgrade() {
+                        site.on_pr_merged(repo_root, pr_num, issues);
+                    }
+                },
+            ) as crate::run::PrMergedCallback
+        };
         if let Some(project) = self
             .project
             .read()
@@ -898,9 +983,11 @@ impl Site {
             .as_ref()
         {
             project.runner.set_space_reclaimer(make_cb());
+            project.runner.set_pr_merged_callback(make_merge_cb());
         }
         for project in lock(&self.background_projects).values() {
             project.runner.set_space_reclaimer(make_cb());
+            project.runner.set_pr_merged_callback(make_merge_cb());
         }
     }
 

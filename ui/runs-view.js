@@ -6,6 +6,7 @@
 import {
   filterPill,
   keepPick,
+  lifecycleStepper,
   permissionCard,
   reviewButton,
   reviewPicker,
@@ -54,8 +55,8 @@ import {
 } from "./runs-view-turns.js";
 import { reviewCandidates } from "./settings.js";
 import {
+  lifecycleSummary,
   noteStatus,
-  pipelineSummary,
   reportOf,
   reviewKey,
   reviewOf,
@@ -84,11 +85,11 @@ const STAGE_TO_STATUS_ICON = {
 const FILTERS = [
   { id: "all", label: "All" },
   { id: "attention", label: "Needs you" },
-  { id: "live", label: "Live" },
+  { id: "live", label: "Working" },
+  { id: "openPrs", label: "Open PRs" },
   { id: "pipelines", label: "Pipelines" },
   { id: "reviews", label: "Reviews" },
   { id: "failed", label: "Failed" },
-  { id: "completed", label: "Done" },
 ];
 
 export function runsView({
@@ -363,6 +364,7 @@ export function runsView({
       liveRuns,
       notes,
       failure: runs.failure,
+      threadOf: (id) => runs.thread(id),
       filter,
       query,
       everything,
@@ -415,6 +417,7 @@ export function runsView({
     }
     if (tree.needsYou.length > 0) return tree.needsYou[0].key;
     if (tree.working.length > 0) return tree.working[0].key;
+    if (tree.openPrs?.length > 0) return tree.openPrs[0].key;
     if (tree.done.length > 0) return tree.done[0].key;
     if (tree.openNotes) return tree.openNotes.key;
     return null;
@@ -491,10 +494,10 @@ export function runsView({
       all: "",
       live: counts.live > 0 ? `${counts.live}/${MAX_LIVE}` : "",
       attention: count(counts.attention),
+      openPrs: count(counts.openPrs),
       pipelines: count(counts.pipelines),
       reviews: count(counts.reviews),
       failed: count(counts.failed),
-      completed: count(counts.completed),
     };
     for (const [id, btn] of ui.dom.filterButtons) {
       btn.querySelector(".runs-filter-count").textContent = labels[id] ?? "";
@@ -906,7 +909,8 @@ export function runsView({
     const failed = pipeline.stages?.find((stage) => stage.status === "failed");
     const auditSections = [];
     if (liveRun) appendAttentionCards(auditSections, liveRun);
-    const summary = summaryBox(pipelineSummary(pipeline));
+    const prRecord = runs.thread(pipeline.id);
+    const summary = lifecycleStepper(lifecycleSummary(pipeline, { thread: prRecord, liveRun }));
     if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
     auditSections.push(summary);
     const stagesSec = el("section", "runs-detail-section");
@@ -1078,7 +1082,9 @@ export function runsView({
       sections.push(buildDecisionSection(pipeline.decision));
     }
 
-    const summary = summaryBox(pipelineSummary(pipeline));
+    const summary = lifecycleStepper(
+      lifecycleSummary(pipeline, { thread: record, liveRun, postFixReview }),
+    );
     if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
     sections.push(summary);
 
@@ -1110,6 +1116,7 @@ export function runsView({
       sections.push(
         renderThreadBar({ ...root, readOnly: record.mode === "read" }, latest, record, busy, {
           reviewControl,
+          isIssuePipeline: pipeline.kind === "issue",
         }),
       );
       if (reviewPickerOpts && ui.reviewPick.open) sections.push(reviewPicker(reviewPickerOpts));
@@ -2367,7 +2374,13 @@ export function runsView({
     });
   }
 
-  function renderThreadBar(root, latest, record, busy, { reviewControl = null } = {}) {
+  function renderThreadBar(
+    root,
+    latest,
+    record,
+    busy,
+    { reviewControl = null, isIssuePipeline = false } = {},
+  ) {
     const wrap = el("section", "runs-detail-section");
     const bar = el("div", "runs-thread-bar");
     const info = el("div", "runs-thread-info");
@@ -2422,25 +2435,65 @@ export function runsView({
       btns.append(makeCleanupBtn(true));
     } else if (actionableState && !isReadOnly) {
       if (!pr) {
-        // Local thread or Issue pipeline with no PR yet: clear 3-4 control outcome bar.
-        if (reviewControl) btns.append(reviewControl);
-        const applyBtn = el("button", "button primary", "Apply");
-        applyBtn.type = "button";
-        applyBtn.dataset.focusKey = `apply:${root.id}`;
-        applyBtn.disabled = actionsDisabled;
-        applyBtn.addEventListener("click", () => void applyThreadWithConflictRecovery(root.id));
-        btns.append(applyBtn);
+        if (isIssuePipeline) {
+          // GitHub Issue lifecycle: Review before opening PR, Open PR is primary; Apply Locally
+          // and Discard stay tucked inside More ▾ so Apply never competes with Review.
+          if (reviewControl) btns.append(reviewControl);
+          const prBtn = el("button", "button primary", "Open PR");
+          prBtn.type = "button";
+          prBtn.dataset.focusKey = `pr:${root.id}`;
+          prBtn.disabled = actionsDisabled;
+          prBtn.addEventListener(
+            "click",
+            () => void busyWhile(root.id, () => runs.openPullRequest(root.id)),
+          );
+          btns.append(prBtn);
 
-        const prBtn = el("button", "button", "Open PR");
-        prBtn.type = "button";
-        prBtn.dataset.focusKey = `pr:${root.id}`;
-        prBtn.disabled = actionsDisabled;
-        prBtn.addEventListener(
-          "click",
-          () => void busyWhile(root.id, () => runs.openPullRequest(root.id)),
-        );
-        btns.append(prBtn);
-        btns.append(makeCleanupBtn(false));
+          const overflowOpen = ui.threadOverflowOpen.has(root.id);
+          const moreBtn = el("button", "button runs-more-btn", overflowOpen ? "Less" : "More ▾");
+          moreBtn.type = "button";
+          moreBtn.dataset.focusKey = `more:${root.id}`;
+          moreBtn.setAttribute("aria-expanded", String(overflowOpen));
+          moreBtn.title = "Secondary worktree actions";
+          moreBtn.addEventListener("click", () => {
+            if (ui.threadOverflowOpen.has(root.id)) ui.threadOverflowOpen.delete(root.id);
+            else ui.threadOverflowOpen.add(root.id);
+            redrawDetail();
+          });
+          btns.append(moreBtn);
+          if (overflowOpen) {
+            const applyLocalBtn = el("button", "button", "Apply Locally");
+            applyLocalBtn.type = "button";
+            applyLocalBtn.dataset.focusKey = `apply-local:${root.id}`;
+            applyLocalBtn.disabled = actionsDisabled;
+            applyLocalBtn.title = "Write this branch's changes into your local working tree";
+            applyLocalBtn.addEventListener(
+              "click",
+              () => void applyThreadWithConflictRecovery(root.id),
+            );
+            overflowItems.push(applyLocalBtn, makeCleanupBtn(false));
+          }
+        } else {
+          // Standalone local Note thread: Apply directly to working tree, or optionally Open PR.
+          if (reviewControl) btns.append(reviewControl);
+          const applyBtn = el("button", "button primary", "Apply");
+          applyBtn.type = "button";
+          applyBtn.dataset.focusKey = `apply:${root.id}`;
+          applyBtn.disabled = actionsDisabled;
+          applyBtn.addEventListener("click", () => void applyThreadWithConflictRecovery(root.id));
+          btns.append(applyBtn);
+
+          const prBtn = el("button", "button", "Open PR");
+          prBtn.type = "button";
+          prBtn.dataset.focusKey = `pr:${root.id}`;
+          prBtn.disabled = actionsDisabled;
+          prBtn.addEventListener(
+            "click",
+            () => void busyWhile(root.id, () => runs.openPullRequest(root.id)),
+          );
+          btns.append(prBtn);
+          btns.append(makeCleanupBtn(false));
+        }
       } else if (pr.state === "open") {
         // GitHub PR workflow: exactly ONE primary CTA for shipping to GitHub; local-tree Apply
         // and secondary housekeeping stay tucked inside the overflow drawer.
@@ -2492,7 +2545,7 @@ export function runsView({
         mergeBtn.disabled = actionsDisabled;
         actOnSecondClick(mergeBtn, {
           arm: () => {
-            mergeBtn.textContent = "Confirm Squash Merge";
+            mergeBtn.textContent = "Confirm Merge";
           },
           disarm: () => {
             mergeBtn.textContent = "Merge";
@@ -2500,7 +2553,7 @@ export function runsView({
           act: () =>
             void runThreadPrAction(root.id, "api/thread/pr/merge", {
               thread: root.id,
-              method: "squash",
+              method: "merge",
               cleanup: true,
             }),
         });
@@ -2565,8 +2618,17 @@ export function runsView({
           overflowItems.push(makeCleanupBtn(false));
         }
       } else {
-        // Merged or closed PR: never show Apply / 3-Way Apply — only clean up the worktree.
-        btns.append(makeCleanupBtn(true));
+        // Merged or closed PR that was kept because local unpushed commits or edits remain.
+        const stateLabel = pr.state === "merged" ? "merged" : "closed";
+        const ahead = Boolean(pr.lastPushed && record.tip && pr.lastPushed !== record.tip);
+        const note = el(
+          "span",
+          "meta",
+          ahead
+            ? `PR ${stateLabel} on GitHub · unpushed local commits kept`
+            : `PR ${stateLabel} on GitHub · local worktree kept`,
+        );
+        btns.append(note, makeCleanupBtn(true));
       }
     }
 

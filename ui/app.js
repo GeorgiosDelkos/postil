@@ -980,7 +980,17 @@ inbox = inboxView({
   data: () =>
     state.projectOpen
       ? runsMain.inboxData()
-      : { tree: { openNotes: null, needsYou: [], working: [], done: [], doneCount: 0 } },
+      : {
+          tree: {
+            openNotes: null,
+            needsYou: [],
+            working: [],
+            openPrs: [],
+            openPrsCount: 0,
+            done: [],
+            doneCount: 0,
+          },
+        },
   open(node) {
     showRuns();
     runsMain.selectNode(node);

@@ -110,6 +110,7 @@ export function planView({
     selectedProposals: new Map(),
     patchQueues: new Map(),
     savingEdit: new Set(),
+    exporting: new Set(),
     publishing: new Set(),
     launching: new Set(),
     startingTurn: new Set(),
@@ -770,6 +771,25 @@ export function planView({
       onNotice?.(`Deleted ${plan.id}.`);
     } catch (error) {
       onError?.(String(error?.message ?? error));
+    }
+  }
+
+  async function exportPlanToDocs(plan) {
+    if (ui.exporting.has(plan.id)) return;
+    ui.exporting.add(plan.id);
+    render();
+    try {
+      const reply = await fetchJson("api/plans/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: plan.id }),
+      });
+      onNotice?.(`Saved plan to ${reply.path}`);
+    } catch (error) {
+      onError?.(String(error?.message ?? error));
+    } finally {
+      ui.exporting.delete(plan.id);
+      render();
     }
   }
 
@@ -1462,9 +1482,10 @@ export function planView({
     const hasSplit = selectedSubs.length > 0 || needsParent;
     const splitCount = selectedSubs.length + (needsParent ? 1 : 0);
     const ready = isPlanReadyToPublish(plan);
+    const isExporting = ui.exporting.has(plan.id);
     const isPublishing = ui.publishing.has(plan.id);
     const isLaunching = ui.launching.has(plan.id);
-    const busy = isPublishing || isLaunching || Boolean(plan.activeRunId);
+    const busy = isExporting || isPublishing || isLaunching || Boolean(plan.activeRunId);
     const existingTarget = primaryPublishedIssue(plan);
     const notReadyHint =
       "Complete the plan (summary and approach or steps) before publishing or launching";
@@ -1521,7 +1542,21 @@ export function planView({
       }
     });
 
-    actions.append(publishBtn, launchBtn);
+    const saveDocBtn = el(
+      "button",
+      "button plan-handoff-btn",
+      isExporting ? "Saving…" : "Save to docs/plans/",
+    );
+    saveDocBtn.type = "button";
+    saveDocBtn.disabled = busy || !ready;
+    saveDocBtn.title = !ready
+      ? notReadyHint
+      : "Save this plan as Markdown in docs/plans/ inside the repository";
+    saveDocBtn.addEventListener("click", () => {
+      void exportPlanToDocs(plan);
+    });
+
+    actions.append(saveDocBtn, publishBtn, launchBtn);
     foot.append(laneRow, actions);
     return foot;
   }

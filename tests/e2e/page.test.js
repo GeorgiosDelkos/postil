@@ -5311,3 +5311,122 @@ test("Work view deletes a Done item and clears safe Done items from UI and disk"
   const after = await api("api/runs");
   assert.deepEqual(after.runs, []);
 });
+
+test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Open PRs group, and merges with merge commit", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let pipelines = [
+    {
+      id: "R80",
+      kind: "issue",
+      number: 80,
+      title: "Lifecycle issue ready for PR",
+      lane: "easy",
+      status: "completed",
+      implementRunId: "R80",
+      stages: [
+        {
+          index: 0,
+          kind: "implement",
+          label: "Implement",
+          agent: "Claude",
+          status: "completed",
+          runId: "R80",
+        },
+      ],
+      findings: [],
+    },
+    {
+      id: "R81",
+      kind: "issue",
+      number: 81,
+      title: "Lifecycle PR ready to merge",
+      lane: "easy",
+      status: "completed",
+      implementRunId: "R81",
+      stages: [
+        {
+          index: 0,
+          kind: "implement",
+          label: "Implement",
+          agent: "Claude",
+          status: "completed",
+          runId: "R81",
+        },
+      ],
+      findings: [],
+    },
+  ];
+  const threads = {
+    R80: {
+      id: "R80",
+      state: "open",
+      mode: "work",
+      branch: "postil/R80",
+      fork: "aaa",
+      tip: "bbb",
+      pullRequest: null,
+    },
+    R81: {
+      id: "R81",
+      state: "open",
+      mode: "work",
+      branch: "postil/R81",
+      fork: "aaa",
+      tip: "ccc",
+      pullRequest: {
+        url: "https://github.com/o/r/pull/81",
+        state: "open",
+        isDraft: false,
+        lastPushed: "ccc",
+      },
+    },
+  };
+  const mergePayloads = [];
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: pipelines }));
+  await page.route(/api\/thread\?id=R8[01]/, (route) => {
+    const id = new URL(route.request().url()).searchParams.get("id");
+    const rec = threads[id] ?? null;
+    return route.fulfill({ json: rec });
+  });
+  await page.route("**/api/thread/pr/merge", (route) => {
+    mergePayloads.push(JSON.parse(route.request().postData()));
+    // Simulate automatic lifecycle retirement on merge.
+    pipelines = pipelines.filter((p) => p.id !== "R81");
+    delete threads.R81;
+    return route.fulfill({ json: { ok: true } });
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+
+  // Sidebar groups use Needs you + Open PRs (no Done group for PR pipelines).
+  await page.locator("#inbox .inbox-group-head", { hasText: "Needs you" }).waitFor();
+  await page.locator("#inbox .inbox-group-head", { hasText: "Open PRs" }).waitFor();
+  assert.equal(await page.locator("#inbox .inbox-group-head", { hasText: /^Done/ }).count(), 0);
+
+  // Issue pipeline without PR shows lifecycle stepper + Open PR (primary), without top-level Apply.
+  await page.locator('#inbox .inbox-row[data-id="R80"]').click();
+  const view = page.locator("#runs-view");
+  await view.locator(".lifecycle-stepper").waitFor();
+  assert.equal(await view.locator(".lifecycle-step").count(), 5);
+  await view.locator('button.primary[data-focus-key="pr:R80"]', { hasText: "Open PR" }).waitFor();
+  assert.equal(await view.locator('button[data-focus-key="apply:R80"]').count(), 0);
+  // Apply Locally is tucked inside More ▾.
+  await view.locator('button[data-focus-key="more:R80"]').click();
+  await view
+    .locator('button[data-focus-key="apply-local:R80"]', { hasText: "Apply Locally" })
+    .waitFor();
+
+  // Pushed open PR sits in Open PRs, merges with method "merge", and disappears once retired.
+  await page.locator('#inbox .inbox-row[data-id="R81"]').click();
+  const mergeBtn = view.locator('button.primary[data-focus-key="merge:R81"]');
+  await mergeBtn.waitFor();
+  await mergeBtn.click();
+  assert.equal((await mergeBtn.textContent()).trim(), "Confirm Merge");
+  await mergeBtn.click();
+  await page.evaluate(() => window.postil.runChanged());
+  await page.locator('#inbox .inbox-row[data-id="R81"]').waitFor({ state: "detached" });
+  assert.equal(mergePayloads.length, 1);
+  assert.deepEqual(mergePayloads[0], { thread: "R81", method: "merge", cleanup: true });
+});

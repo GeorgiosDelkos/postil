@@ -10,6 +10,8 @@ import {
   reportNotice,
   withoutReport,
   groupNotes,
+  lifecycleSummary,
+  liveRunActivity,
   noteDialogKey,
   noteHistory,
   noteStatus,
@@ -853,4 +855,150 @@ test("stageReason and reviewOutcome explain stopped and failed reviews instead o
   };
   assert.equal(stageReason(cleanStage), null);
   assert.equal(reviewOutcome(reviewOf("R2", [cleanStage])).label, "Clean");
+});
+
+test("liveRunActivity extracts active tool title, step counts, reasoning, and startup text", () => {
+  assert.equal(liveRunActivity(null), "Starting agent…");
+  assert.equal(
+    liveRunActivity({
+      status: "running",
+      entries: [
+        { kind: "tool", id: "t1", tool: "execute", title: "cargo test", status: "in_progress" },
+      ],
+    }),
+    "cargo test",
+  );
+  assert.equal(
+    liveRunActivity({
+      status: "running",
+      entries: [
+        { kind: "tool", id: "t1", tool: "edit", title: "src/run.rs", status: "completed" },
+        { kind: "tool", id: "t2", tool: "execute", title: "cargo check", status: "completed" },
+      ],
+    }),
+    "2 steps · 1 edit · 1 command",
+  );
+  assert.equal(
+    liveRunActivity({
+      status: "running",
+      entries: [{ kind: "thought", text: "Checking lock ordering across runners" }],
+    }),
+    "Reasoning…",
+  );
+});
+
+test("lifecycleSummary maps Issue and PR pipelines onto accurate engineering milestones", () => {
+  // 1. Running Easy Lane implementation -> step 1 (Implement) active with live activity.
+  const runningIssue = {
+    id: "R10",
+    kind: "issue",
+    lane: "easy",
+    status: "running",
+    currentStage: 0,
+    stages: [
+      { index: 0, kind: "implement", label: "Implement", agent: "Claude", status: "running" },
+    ],
+  };
+  const s1 = lifecycleSummary(runningIssue, {
+    liveRun: {
+      status: "running",
+      entries: [
+        { kind: "tool", id: "t1", tool: "edit", title: "Edit src/run.rs", status: "in_progress" },
+      ],
+    },
+  });
+  assert.equal(s1.steps.length, 5);
+  assert.equal(s1.steps[0].state, "done");
+  assert.equal(s1.steps[1].state, "active");
+  assert.equal(s1.activity, "Edit src/run.rs");
+
+  // 2. Completed Issue with no PR yet -> step 2 (Open PR) attention, never marked Done.
+  const readyIssue = {
+    ...runningIssue,
+    status: "completed",
+    stages: [
+      { index: 0, kind: "implement", label: "Implement", agent: "Claude", status: "completed" },
+    ],
+  };
+  const s2 = lifecycleSummary(readyIssue, {
+    thread: { state: "open", fork: "aaa", tip: "bbb", pullRequest: null },
+  });
+  assert.equal(s2.steps[1].state, "done");
+  assert.equal(s2.steps[2].state, "attention");
+  assert.match(s2.headline, /draft PR/i);
+
+  // 3. Open draft PR with passing CI -> step 3 (Review & CI) attention (Mark Ready).
+  const s3 = lifecycleSummary(readyIssue, {
+    thread: {
+      state: "open",
+      fork: "aaa",
+      tip: "bbb",
+      pullRequest: {
+        url: "https://github.com/o/r/pull/42",
+        state: "open",
+        isDraft: true,
+        lastPushed: "bbb",
+      },
+    },
+    hubItem: { checksState: "passing", mergeable: "MERGEABLE" },
+  });
+  assert.equal(s3.steps[2].state, "done");
+  assert.equal(s3.steps[3].state, "attention");
+  assert.match(s3.headline, /Draft PR open/i);
+  assert.match(s3.activity, /Mark Ready/i);
+
+  // 4. Ready PR with green CI and no conflicts -> step 4 (Merge) attention / ready to merge.
+  const s4 = lifecycleSummary(readyIssue, {
+    thread: {
+      state: "open",
+      fork: "aaa",
+      tip: "bbb",
+      pullRequest: {
+        url: "https://github.com/o/r/pull/42",
+        state: "open",
+        isDraft: false,
+        lastPushed: "bbb",
+      },
+    },
+    hubItem: { checksState: "passing", mergeable: "MERGEABLE" },
+  });
+  assert.equal(s4.steps[3].state, "done");
+  assert.equal(s4.steps[4].state, "attention");
+  assert.match(s4.headline, /PR #42 ready to merge/i);
+
+  // 5. Open PR with failing CI -> step 3 (Review & CI) failed.
+  const s5 = lifecycleSummary(readyIssue, {
+    thread: {
+      state: "open",
+      fork: "aaa",
+      tip: "bbb",
+      pullRequest: {
+        url: "https://github.com/o/r/pull/42",
+        state: "open",
+        isDraft: false,
+        lastPushed: "bbb",
+      },
+    },
+    hubItem: { checksState: "failing", mergeable: "MERGEABLE" },
+  });
+  assert.equal(s5.steps[3].state, "failed");
+  assert.match(s5.headline, /CI checks failing/i);
+
+  // 6. Read-only PR Review -> 3 milestones (PR Open -> Review -> Merge).
+  const readOnlyPr = {
+    id: "R20",
+    kind: "pullRequest",
+    writablePr: false,
+    number: 88,
+    status: "completed",
+    prReviewSubmitted: null,
+    stages: [
+      { index: 0, kind: "reviewPropose", label: "Reviewer", agent: "Codex", status: "completed" },
+    ],
+  };
+  const s6 = lifecycleSummary(readOnlyPr);
+  assert.equal(s6.steps.length, 3);
+  assert.equal(s6.steps[0].state, "done");
+  assert.equal(s6.steps[1].state, "attention");
+  assert.match(s6.headline, /Ready to submit PR review/i);
 });

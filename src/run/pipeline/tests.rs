@@ -2054,6 +2054,131 @@ fn clear_done_work_sweeps_safe_done_items_and_orphans_while_preserving_active_an
     }
 }
 
+fn seed_pr_thread(repo: &Repo, wt_base: &Path, id: &str, pr_num: u64, pushed: bool) {
+    let fork = "1111111111111111111111111111111111111111";
+    let tip = "2222222222222222222222222222222222222222";
+    crate::thread::add(
+        repo,
+        &crate::thread::Thread {
+            id: id.to_owned(),
+            path: wt_base.join(id),
+            branch: format!("postil/{id}-test"),
+            fork: fork.to_owned(),
+            base: None,
+            tip: tip.to_owned(),
+            last_run: 1,
+            state: crate::thread::State::Open,
+            skipped: Vec::new(),
+            pull_request: Some(crate::thread::PullRequest {
+                url: format!("https://github.com/o/r/pull/{pr_num}"),
+                state: crate::thread::PullState::Open,
+                last_pushed: Some(if pushed { tip } else { fork }.to_owned()),
+                is_draft: Some(false),
+                target_ref: None,
+            }),
+            mode: crate::thread::Mode::Work,
+            untrusted: false,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn retire_for_closed_pr_or_issues_retires_clean_items_and_guards_active_or_unpushed() {
+    let dir = TempDir::new("work-auto-retire");
+    let runner = runner(&dir);
+    let file = runner.repo.pipelines_file();
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+
+    let make = |id, kind, num, status, stage| {
+        let mut p = sample(id, kind, status, &[stage]);
+        p.number = num;
+        p
+    };
+    let pipes = [
+        // R1: Completed Issue #42 with pushed PR #90 -> safe to retire.
+        make(
+            "R1",
+            WorkKind::Issue,
+            42,
+            PipelineStatus::Completed,
+            StageKind::Implement,
+        ),
+        // R2: Completed PR #90 review pipeline -> safe to retire.
+        make(
+            "R2",
+            WorkKind::PullRequest,
+            90,
+            PipelineStatus::Completed,
+            StageKind::ReviewPropose,
+        ),
+        // R3: Active (Running) Issue #42 -> MUST NOT retire.
+        make(
+            "R3",
+            WorkKind::Issue,
+            42,
+            PipelineStatus::Running,
+            StageKind::Implement,
+        ),
+        // R4: Completed Issue #42 with unpushed local commits -> MUST NOT retire.
+        make(
+            "R4",
+            WorkKind::Issue,
+            42,
+            PipelineStatus::Completed,
+            StageKind::Implement,
+        ),
+        // R5: Unrelated Issue #99 -> MUST NOT retire.
+        make(
+            "R5",
+            WorkKind::Issue,
+            99,
+            PipelineStatus::Completed,
+            StageKind::Implement,
+        ),
+    ];
+    {
+        let mut map = lock(&runner.pipelines);
+        for p in pipes {
+            map.insert(p.id.clone(), p);
+        }
+        save_pipelines(&file, &mut map);
+    }
+
+    let wt = dir.path().join("wt");
+    seed_pr_thread(&runner.repo, &wt, "R1", 90, true);
+    seed_pr_thread(&runner.repo, &wt, "R4", 90, false);
+    for id in ["R1", "R2", "R3", "R4", "R5"] {
+        let line = format!(
+            "{{\"version\":10,\"id\":\"{id}\",\"agent\":\"Fake\",\"notes\":[],\"prompt\":\"work\",\"startedAt\":1}}\n"
+        );
+        fs::write(runs_dir.join(format!("{id}.jsonl")), line).unwrap();
+    }
+
+    let retired = runner.retire_for_closed_pr_or_issues(Some(90), &[42]);
+    assert_eq!(retired, 2, "only clean R1 and R2 retired");
+    for gone in ["R1", "R2"] {
+        assert!(runner.pipeline(gone).is_none(), "{gone} pipeline retired");
+        assert!(
+            !runs_dir.join(format!("{gone}.jsonl")).exists(),
+            "{gone} log retired"
+        );
+        assert!(crate::thread::find(&runner.repo, gone).unwrap().is_none());
+    }
+    for kept in ["R3", "R4", "R5"] {
+        assert!(runner.pipeline(kept).is_some(), "{kept} pipeline kept");
+        assert!(
+            runs_dir.join(format!("{kept}.jsonl")).exists(),
+            "{kept} log kept"
+        );
+    }
+    assert!(
+        crate::thread::find(&runner.repo, "R4").unwrap().is_some(),
+        "R4 thread with unpushed commits must be preserved"
+    );
+}
+
 #[test]
 fn implement_stage_decision_escalation_stops_pipeline_without_holding_active_slot() {
     let stages = [

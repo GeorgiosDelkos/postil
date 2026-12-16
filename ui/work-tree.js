@@ -351,7 +351,14 @@ export function pipelineTailId(pipeline) {
 }
 
 // - Read-only PR: Audit Runs (stage list) · PR Review & Submit
-function buildPipelineNode(pipeline, runMap, childrenByParent, reviewsByTarget, knownViews) {
+function buildPipelineNode(
+  pipeline,
+  runMap,
+  childrenByParent,
+  reviewsByTarget,
+  knownViews,
+  threadOf,
+) {
   const rootKey = `pipeline:${pipeline.id}`;
   const stages = pipeline.stages ?? [];
   const isReadOnlyPr = pipeline.kind === "pullRequest" && !pipeline.writablePr;
@@ -367,17 +374,39 @@ function buildPipelineNode(pipeline, runMap, childrenByParent, reviewsByTarget, 
   const waitingRun = allPipeRuns.find((r) => r.needsAttention) ?? null;
   const liveFollowUp = followUps.find((r) => isLiveStatus(r.status)) ?? null;
 
+  const thread = threadOf ? threadOf(pipeline.id) : null;
+  const pr = thread?.pullRequest ?? null;
+  const prOpen = pr?.state === "open";
+  const prMergedOrClosed = pr?.state === "merged" || pr?.state === "closed";
+  const threadActionable = thread?.state === "open" || thread?.state === "evicted";
+  const ahead = Boolean(prOpen && pr?.lastPushed && thread?.tip && pr.lastPushed !== thread.tip);
+  const liveWork =
+    isPipelineActive(pipeline) || Boolean(liveFollowUp) || Boolean(postFixReview?.live);
+  const readyToOpenPr =
+    pipeline.kind === "issue" &&
+    pipeline.status === "completed" &&
+    !pr &&
+    (thread ? threadActionable : true);
+  const failedOrStopped = pipeline.status === "failed" || pipeline.status === "stopped";
   const pendingPrSubmit =
     isReadOnlyPr && pipeline.status === "completed" && !pipeline.prReviewSubmitted;
-  const needsYou =
+  const externallyClosedWithLocalWork = prMergedOrClosed && threadActionable;
+
+  const urgentAttention =
     pipeline.status === "awaitingGate" ||
-    (pipeline.status === "needsDecision" && !liveFollowUp) ||
     Boolean(waitingRun) ||
-    Boolean(postFixReview?.needsAttention) ||
-    pendingPrSubmit;
-  const working =
-    !needsYou &&
-    (isPipelineActive(pipeline) || Boolean(liveFollowUp) || Boolean(postFixReview?.live));
+    Boolean(postFixReview?.needsAttention);
+  const needsYou =
+    urgentAttention ||
+    (!liveWork &&
+      (pipeline.status === "needsDecision" ||
+        pendingPrSubmit ||
+        readyToOpenPr ||
+        ahead ||
+        failedOrStopped ||
+        externallyClosedWithLocalWork));
+  const working = !needsYou && liveWork;
+  const isOpenPr = !needsYou && !working;
 
   const children = [];
 
@@ -573,21 +602,28 @@ function buildPipelineNode(pipeline, runMap, childrenByParent, reviewsByTarget, 
 
   let sub;
   if (pipeline.status === "awaitingGate") sub = `${kindWord} · Plan Gate`;
-  else if (pipeline.status === "needsDecision" && !liveFollowUp) {
-    sub = `${kindWord} · Needs Decision`;
-  } else if (waitingRun || postFixReview?.needsAttention) sub = `${kindWord} · Needs you`;
-  else if (pendingPrSubmit) sub = `${kindWord} · Ready to submit`;
+  else if (waitingRun || postFixReview?.needsAttention) sub = `${kindWord} · Needs you`;
   else if (postFixReview?.live) sub = `${kindWord} · Reviewing…`;
   else if (working) sub = `${kindWord} · Working`;
-  else sub = `${kindWord} · ${pipelineStatusLabel(pipeline.status)}`;
+  else if (pipeline.status === "needsDecision") sub = `${kindWord} · Needs Decision`;
+  else if (failedOrStopped) sub = `${kindWord} · ${pipelineStatusLabel(pipeline.status)}`;
+  else if (pendingPrSubmit) sub = `${kindWord} · Ready to submit`;
+  else if (externallyClosedWithLocalWork) sub = `${kindWord} · PR closed (local commits)`;
+  else if (ahead) sub = `${kindWord} · Review & push`;
+  else if (readyToOpenPr) sub = `${kindWord} · Open draft PR`;
+  else if (prOpen) sub = `${kindWord} · ${pr.isDraft ? "Draft PR" : "Open PR"}`;
+  else if (isReadOnlyPr && pipeline.prReviewSubmitted) sub = `${kindWord} · Reviewed · Open PR`;
+  else sub = `${kindWord} · Open PR`;
 
-  const tone = needsYou
+  const tone = urgentAttention
     ? "attention"
     : working
       ? "live"
       : pipeline.status === "failed" || postFixReview?.outcome?.tone === "failed"
         ? "failed"
-        : "done";
+        : needsYou
+          ? "attention"
+          : "done";
   const hasReview =
     isReadOnlyPr ||
     Boolean(postFixReview) ||
@@ -611,6 +647,7 @@ function buildPipelineNode(pipeline, runMap, childrenByParent, reviewsByTarget, 
       pipeline,
       needsYou,
       working,
+      isOpenPr,
       hasReview,
       pendingPrSubmit,
     },
@@ -664,7 +701,7 @@ function buildPeerReviewSubNode(parentKey, threadId, review, label) {
 
 // Builds a root tree node for a standalone Note/Ask thread, attaching Run (with follow-ups)
 // and Peer Review (with reviewer stages) as sub-work whenever present.
-function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
+function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, threadOf) {
   const rootKey = `thread:${root.id}`;
   if (root.problem && !root.agent) {
     return {
@@ -697,11 +734,28 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
   const turns = [root, ...followUps];
   const latest = turns.at(-1) ?? root;
   const review = summarizePeerReview(root.id, reviewsByTarget, knownViews);
+  const thread = threadOf ? threadOf(root.id) : null;
+  const pr = thread?.pullRequest ?? null;
+  const prOpen = pr?.state === "open";
+  const ahead = Boolean(prOpen && pr?.lastPushed && thread?.tip && pr.lastPushed !== thread.tip);
+  const unappliedLocalEdits = Boolean(
+    !pr &&
+    thread &&
+    (thread.state === "open" || thread.state === "evicted") &&
+    thread.mode !== "read" &&
+    thread.tip &&
+    thread.tip !== thread.fork,
+  );
 
   const turnAttention = turns.some((t) => t.needsAttention);
   const turnLive = turns.some((t) => isLiveStatus(t.status));
-  const needsYou = turnAttention || Boolean(review?.needsAttention);
-  const working = !needsYou && (turnLive || Boolean(review?.live));
+  const liveWork = turnLive || Boolean(review?.live);
+  const needsYou =
+    turnAttention ||
+    Boolean(review?.needsAttention) ||
+    (!liveWork && (ahead || unappliedLocalEdits));
+  const working = !needsYou && liveWork;
+  const isOpenPr = !needsYou && !working && prOpen;
 
   const title = summaryTitle(root);
   const hasSubWork = turns.length > 1 || Boolean(review);
@@ -764,9 +818,17 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
 
   const statusText = review?.live
     ? "Reviewing…"
-    : review && !turnLive && review.findingsCount > 0
-      ? `${review.findingsCount === 1 ? "1 finding" : `${review.findingsCount} findings`}`
-      : entryStatusWord(latest);
+    : ahead
+      ? "Review & push"
+      : unappliedLocalEdits
+        ? "Ready to apply"
+        : prOpen
+          ? pr.isDraft
+            ? "Draft PR"
+            : "Open PR"
+          : review && !turnLive && review.findingsCount > 0
+            ? `${review.findingsCount === 1 ? "1 finding" : `${review.findingsCount} findings`}`
+            : entryStatusWord(latest);
   const sub = `${root.agent} · ${statusText}`;
   const initial = Array.from(title)[0] ?? "R";
 
@@ -785,7 +847,7 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
         : latest.status === "failed" || Boolean(latest.problem)
           ? "failed"
           : "done",
-    icon: entryIconKind(latest),
+    icon: needsYou ? "needs" : working ? "working" : entryIconKind(latest),
     mark: initial,
     children,
     defaultExpanded: needsYou || working,
@@ -797,6 +859,7 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
       review,
       needsYou,
       working,
+      isOpenPr,
       hasReview: Boolean(review),
     },
   };
@@ -808,6 +871,7 @@ function matchesFilterAndQuery(node, filter, needle) {
   if (filter === "attention" && !node.meta.needsYou) return false;
   if (filter === "reviews" && !node.meta.hasReview) return false;
   if (filter === "failed" && node.tone !== "failed") return false;
+  if (filter === "openPrs" && !node.meta.isOpenPr) return false;
   if (
     filter === "completed" &&
     (node.meta.working || node.meta.needsYou || node.tone === "failed")
@@ -852,6 +916,7 @@ export function buildWorkTree({
   liveRuns = [],
   notes = [],
   failure = () => null,
+  threadOf = null,
   filter = "all",
   query = "",
   everything = false,
@@ -881,7 +946,14 @@ export function buildWorkTree({
     pipelineOwnedIds.add(p.id);
     for (const st of p.stages ?? []) if (st.runId) pipelineOwnedIds.add(st.runId);
     for (const hid of p.historyRunIds ?? []) pipelineOwnedIds.add(hid);
-    const node = buildPipelineNode(p, runMap, childrenByParent, reviewsByTarget, knownViews);
+    const node = buildPipelineNode(
+      p,
+      runMap,
+      childrenByParent,
+      reviewsByTarget,
+      knownViews,
+      threadOf,
+    );
     return node;
   });
 
@@ -900,7 +972,7 @@ export function buildWorkTree({
     .sort((a, b) => runNumber(b.id) - runNumber(a.id));
 
   const threadNodes = rootRuns.map((root) =>
-    buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews),
+    buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, threadOf),
   );
 
   const allRoots = [...pipelineNodes, ...threadNodes];
@@ -910,6 +982,7 @@ export function buildWorkTree({
     live: allRoots.filter((n) => n.meta.working).length,
     attention: allRoots.filter((n) => n.meta.needsYou).length,
     pipelines: pipelineNodes.length,
+    openPrs: allRoots.filter((n) => n.meta.isOpenPr).length,
     reviews: allRoots.filter((n) => n.meta.hasReview).length,
     failed: allRoots.filter((n) => n.tone === "failed").length,
     completed: allRoots.filter((n) => !n.meta.working && !n.meta.needsYou && n.tone !== "failed")
@@ -921,28 +994,22 @@ export function buildWorkTree({
 
   const needsYou = [];
   const working = [];
+  const openPrs = [];
   const done = [];
   for (const node of filteredRoots) {
     if (node.meta.needsYou) needsYou.push(node);
     else if (node.meta.working) working.push(node);
+    else if (node.meta.isOpenPr) openPrs.push(node);
     else done.push(node);
   }
 
-  needsYou.sort(
-    (a, b) =>
-      runNumber(b.meta.pipelineId ?? b.meta.threadId) -
-      runNumber(a.meta.pipelineId ?? a.meta.threadId),
-  );
-  working.sort(
-    (a, b) =>
-      runNumber(b.meta.pipelineId ?? b.meta.threadId) -
-      runNumber(a.meta.pipelineId ?? a.meta.threadId),
-  );
-  done.sort(
-    (a, b) =>
-      runNumber(b.meta.pipelineId ?? b.meta.threadId) -
-      runNumber(a.meta.pipelineId ?? a.meta.threadId),
-  );
+  const byNewest = (a, b) =>
+    runNumber(b.meta.pipelineId ?? b.meta.threadId) -
+    runNumber(a.meta.pipelineId ?? a.meta.threadId);
+  needsYou.sort(byNewest);
+  working.sort(byNewest);
+  openPrs.sort(byNewest);
+  done.sort(byNewest);
 
   const shownDone = everything ? done : done.slice(0, DONE_SHOWN);
 
@@ -971,6 +1038,8 @@ export function buildWorkTree({
     openNotes,
     needsYou,
     working,
+    openPrs,
+    openPrsCount: openPrs.length,
     done: shownDone,
     doneCount: done.length,
     counts,
@@ -993,7 +1062,12 @@ export function findTreeNode(tree, key) {
     return null;
   };
   return search(
-    tree.allRoots ?? [...(tree.needsYou ?? []), ...(tree.working ?? []), ...(tree.done ?? [])],
+    tree.allRoots ?? [
+      ...(tree.needsYou ?? []),
+      ...(tree.working ?? []),
+      ...(tree.openPrs ?? []),
+      ...(tree.done ?? []),
+    ],
   );
 }
 
@@ -1049,6 +1123,7 @@ export function flattenVisibleTree(tree, expandedMap = new Map(), selectedKey = 
   if (tree.openNotes) visit(tree.openNotes);
   for (const node of tree.needsYou) visit(node);
   for (const node of tree.working) visit(node);
+  for (const node of tree.openPrs ?? []) visit(node);
   for (const node of tree.done) visit(node);
   return out;
 }

@@ -384,13 +384,16 @@ export function inboxView({
       }
     }
 
+    const openPrs = tree.openPrs ?? [];
     const digest = JSON.stringify([
       selectedKey,
       everything,
+      tree.openPrsCount ?? openPrs.length,
       tree.doneCount,
       tree.openNotes ? digestNode(tree.openNotes, expandedMap, forcedOpen) : null,
       tree.needsYou.map((n) => digestNode(n, expandedMap, forcedOpen)),
       tree.working.map((n) => digestNode(n, expandedMap, forcedOpen)),
+      openPrs.map((n) => digestNode(n, expandedMap, forcedOpen)),
       tree.done.map((n) => digestNode(n, expandedMap, forcedOpen)),
     ]);
     if (digest === lastDigest) return;
@@ -406,9 +409,16 @@ export function inboxView({
     if (tree.working.length) {
       nodes.push(...group("Working", tree.working, selectedKey, forcedOpen));
     }
+    if (openPrs.length) {
+      nodes.push(
+        ...group("Open PRs", openPrs, selectedKey, forcedOpen, null, openPrs.length, {
+          deletable: true,
+        }),
+      );
+    }
     if (tree.done.length) {
       nodes.push(
-        ...group("Done", tree.done, selectedKey, forcedOpen, null, tree.doneCount, {
+        ...group("Local Notes & Asks", tree.done, selectedKey, forcedOpen, null, tree.doneCount, {
           clearDone: true,
           deletable: true,
         }),

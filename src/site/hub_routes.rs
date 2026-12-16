@@ -446,6 +446,16 @@ impl Site {
         )?;
         self.issue_eval
             .clear_item(&request.repo, WorkKind::Issue, request.number);
+        if let Some(runner) = self.live_runner_at(Path::new(&request.repo)) {
+            runner.retire_for_closed_pr_or_issues(None, &[request.number]);
+        }
+        if self
+            .plans
+            .retire_for_closed_issues(&request.repo, &[request.number])
+            > 0
+        {
+            (self.signals.hub)();
+        }
         Ok(to_json(&HubCloseIssueReply {
             closed: true,
             comment_url: outcome.comment_url,

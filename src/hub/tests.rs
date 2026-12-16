@@ -730,7 +730,7 @@ fn prune_closed_strips_recently_closed_issues_until_fetch_omits_them_or_grace_ex
             &[],
         )
     };
-    let mut pending = vec![(42, 1_000), (43, 1_000)];
+    let mut pending = vec![(WorkKind::Issue, 42, 1_000), (WorkKind::Issue, 43, 1_000)];
     let mut stale_fetch = vec![make(42), make(44)];
     prune_closed(&mut pending, &mut stale_fetch, 1_010);
     // #42 was stripped from stale fetch and remains pending; #43 was already absent so cleared.
@@ -738,7 +738,7 @@ fn prune_closed_strips_recently_closed_issues_until_fetch_omits_them_or_grace_ex
         stale_fetch.iter().map(|i| i.number).collect::<Vec<_>>(),
         vec![44]
     );
-    assert_eq!(pending, vec![(42, 1_000)]);
+    assert_eq!(pending, vec![(WorkKind::Issue, 42, 1_000)]);
 
     // Once the grace window expires, #42 is no longer stripped (e.g. reopened on GitHub).
     let mut later_fetch = vec![make(42)];
@@ -747,5 +747,93 @@ fn prune_closed_strips_recently_closed_issues_until_fetch_omits_them_or_grace_ex
         later_fetch.iter().map(|i| i.number).collect::<Vec<_>>(),
         vec![42]
     );
-    assert_eq!(pending, Vec::<(u64, u64)>::new());
+    assert_eq!(pending, Vec::<(WorkKind, u64, u64)>::new());
+}
+
+#[test]
+fn prune_merged_pr_removes_pr_and_closing_issues_and_populates_pending_closed() {
+    let dir = crate::testing::TempDir::new("hub-prune-merged");
+    let repo_key = dir.path().to_string_lossy().into_owned();
+    let mgr = test_manager();
+    let issue_42 = evaluate_issue(
+        &repo_key,
+        "o/r",
+        sample_issue(42, "Fix bug", &[]),
+        Vec::new(),
+        &[],
+    );
+    let issue_99 = evaluate_issue(
+        &repo_key,
+        "o/r",
+        sample_issue(99, "Other issue", &[]),
+        Vec::new(),
+        &[],
+    );
+    let pr_90 = evaluate_pr(
+        &repo_key,
+        "o/r",
+        GhPr {
+            number: 90,
+            title: "Fix #42".to_owned(),
+            body: "Closes #42".to_owned(),
+            url: "https://github.com/o/r/pull/90".to_owned(),
+            labels: Vec::new(),
+            assignees: Vec::new(),
+            author: "alice".to_owned(),
+            head_ref: "postil/R1".to_owned(),
+            head_oid: "abc123".to_owned(),
+            base_ref: "main".to_owned(),
+            is_draft: false,
+            is_cross_repository: false,
+            mergeable: "MERGEABLE".to_owned(),
+            review_decision: String::new(),
+            checks_state: "passing".to_owned(),
+            checks: Vec::new(),
+            additions: 5,
+            deletions: 2,
+            changed_files: 1,
+            created_at: String::new(),
+            updated_at: String::new(),
+        },
+        Vec::new(),
+        &[],
+    );
+    {
+        let mut inner = lock(&mgr.inner);
+        inner.by_path.insert(
+            repo_key.clone(),
+            RepoSyncState {
+                items: vec![issue_42, issue_99, pr_90],
+                last_synced: Some(1_000),
+                ..RepoSyncState::default()
+            },
+        );
+    }
+
+    let closed_issues = mgr.prune_merged_pr(dir.path(), Some(90), &[]);
+    assert_eq!(closed_issues, vec![42]);
+
+    let inner = lock(&mgr.inner);
+    let state = inner.by_path.get(&repo_key).unwrap();
+    assert_eq!(
+        state
+            .items
+            .iter()
+            .map(|i| (i.kind, i.number))
+            .collect::<Vec<_>>(),
+        vec![(WorkKind::Issue, 99)],
+        "PR #90 and its closing issue #42 were pruned; #99 remains"
+    );
+    assert!(
+        state
+            .pending_closed
+            .iter()
+            .any(|&(k, n, _)| k == WorkKind::PullRequest && n == 90)
+    );
+    assert!(
+        state
+            .pending_closed
+            .iter()
+            .any(|&(k, n, _)| k == WorkKind::Issue && n == 42)
+    );
 }

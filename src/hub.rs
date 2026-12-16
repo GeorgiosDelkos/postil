@@ -456,14 +456,13 @@ const CREATED_GRACE_SECS: u64 = 5 * 60;
 /// GitHub's hard maximum length for an issue comment body (in Unicode scalar values).
 const MAX_GITHUB_COMMENT_CHARS: usize = 65_536;
 
-/// Strips from `items`, a full fetch, issues closed here less than [`CREATED_GRACE_SECS`] ago so
-/// an in-flight sync that ran before the close cannot resurrect them or raise a spurious
-/// `IssueOpened` event. Entries are dropped once a full fetch omits them or the grace expires.
-fn prune_closed(pending: &mut Vec<(u64, u64)>, items: &mut Vec<HubItem>, now: u64) {
-    pending.retain(|&(number, at)| {
-        let still_present = items
-            .iter()
-            .any(|i| i.kind == WorkKind::Issue && i.number == number);
+/// Strips from `items`, a full fetch, issues or PRs closed/merged here less than
+/// [`CREATED_GRACE_SECS`] ago so an in-flight sync that ran before the close/merge cannot
+/// resurrect them or raise a spurious opened event. Entries are dropped once a full fetch omits
+/// them or the grace expires.
+fn prune_closed(pending: &mut Vec<(WorkKind, u64, u64)>, items: &mut Vec<HubItem>, now: u64) {
+    pending.retain(|&(kind, number, at)| {
+        let still_present = items.iter().any(|i| i.kind == kind && i.number == number);
         if !still_present {
             return false;
         }
@@ -473,7 +472,7 @@ fn prune_closed(pending: &mut Vec<(u64, u64)>, items: &mut Vec<HubItem>, now: u6
         {
             return false;
         }
-        items.retain(|i| !(i.kind == WorkKind::Issue && i.number == number));
+        items.retain(|i| !(i.kind == kind && i.number == number));
         true
     });
 }
@@ -512,9 +511,9 @@ struct RepoSyncState {
     /// Issues created here, with when: merged into what a full fetch returns until it lists
     /// them itself, or [`CREATED_GRACE_SECS`] passes ([`merge_created`]).
     pending_created: Vec<(HubItem, u64)>,
-    /// Issue numbers closed here, with when: stripped from an in-flight full fetch until GitHub
-    /// omits them or [`CREATED_GRACE_SECS`] passes ([`prune_closed`]).
-    pending_closed: Vec<(u64, u64)>,
+    /// Issues or PRs closed/merged here, with when: stripped from an in-flight full fetch until
+    /// GitHub omits them or [`CREATED_GRACE_SECS`] passes ([`prune_closed`]).
+    pending_closed: Vec<(WorkKind, u64, u64)>,
     syncing: bool,
     generation: u64,
     last_synced: Option<u64>,
@@ -1766,8 +1765,12 @@ impl HubManager {
                 state
                     .pending_created
                     .retain(|(existing, _)| existing.number != number);
-                state.pending_closed.retain(|&(n, _)| n != number);
-                state.pending_closed.push((number, now_secs()));
+                state
+                    .pending_closed
+                    .retain(|&(k, n, _)| !(k == WorkKind::Issue && n == number));
+                state
+                    .pending_closed
+                    .push((WorkKind::Issue, number, now_secs()));
                 // Force the next background sync to perform a full refresh rather than trusting
                 // an ETag captured while this close was in flight.
                 state.events_etag = None;
@@ -1786,6 +1789,99 @@ impl HubManager {
             comment_url,
             comment_error,
         })
+    }
+
+    /// Immediately removes a merged pull request (and any linked closing issues) from the cached
+    /// Hub list for `repo_path`, records them in `pending_closed` so an in-flight sync cannot
+    /// resurrect them, saves the cache, and notifies listeners. Returns all closed issue numbers
+    /// discovered for that PR (union of `extra_issues`, the PR's closing/linked issues, and any
+    /// cached issue whose `linked_pr` pointed to `pr_number`).
+    pub(crate) fn prune_merged_pr(
+        &self,
+        repo_path: &Path,
+        pr_number: Option<u64>,
+        extra_issues: &[u64],
+    ) -> Vec<u64> {
+        let key_str = repo_path.to_string_lossy().into_owned();
+        let canonical_str = repo_path
+            .canonicalize()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+        let repo = Repo::open(repo_path).ok();
+        let mut closed_issues: Vec<u64> = extra_issues.to_vec();
+        let writing = lock(&self.cache_writes);
+        let to_save = {
+            let mut inner = lock(&self.inner);
+            let matched_key = if inner.by_path.contains_key(&key_str) {
+                Some(key_str)
+            } else {
+                canonical_str
+                    .as_deref()
+                    .filter(|c| inner.by_path.contains_key(*c))
+                    .map(str::to_owned)
+            };
+            matched_key.and_then(|key| {
+                let state = inner.by_path.get_mut(&key)?;
+                if let Some(pr_num) = pr_number {
+                    for item in &state.items {
+                        if item.kind == WorkKind::PullRequest && item.number == pr_num {
+                            for issue_num in item
+                                .linked_issues
+                                .iter()
+                                .copied()
+                                .chain(pr_closing_issues(item))
+                            {
+                                if !closed_issues.contains(&issue_num) {
+                                    closed_issues.push(issue_num);
+                                }
+                            }
+                        } else if item.kind == WorkKind::Issue
+                            && item.linked_pr.as_ref().is_some_and(|l| l.number == pr_num)
+                            && !closed_issues.contains(&item.number)
+                        {
+                            closed_issues.push(item.number);
+                        }
+                    }
+                }
+                let prev_len = state.items.len();
+                let now = now_secs();
+                state.items.retain(|item| {
+                    let drop_pr = pr_number
+                        .is_some_and(|n| item.kind == WorkKind::PullRequest && item.number == n);
+                    let drop_issue =
+                        item.kind == WorkKind::Issue && closed_issues.contains(&item.number);
+                    !(drop_pr || drop_issue)
+                });
+                if let Some(pr_num) = pr_number {
+                    state
+                        .pending_closed
+                        .retain(|&(k, n, _)| !(k == WorkKind::PullRequest && n == pr_num));
+                    state
+                        .pending_closed
+                        .push((WorkKind::PullRequest, pr_num, now));
+                }
+                for &issue_num in &closed_issues {
+                    state
+                        .pending_created
+                        .retain(|(existing, _)| existing.number != issue_num);
+                    state
+                        .pending_closed
+                        .retain(|&(k, n, _)| !(k == WorkKind::Issue && n == issue_num));
+                    state.pending_closed.push((WorkKind::Issue, issue_num, now));
+                }
+                state.events_etag = None;
+                state.full_fetch_wanted = true;
+                (state.items.len() != prev_len)
+                    .then(|| state.cache_snapshot())
+                    .flatten()
+            })
+        };
+        if let (Some(repo), Some((ts, items, etag))) = (&repo, to_save) {
+            save_repo_cache(repo, ts, &items, etag);
+        }
+        drop(writing);
+        (self.notify)();
+        closed_issues
     }
 
     /// Keeps `item`, an issue just made in `key`, with its repository's items under the locks
@@ -1828,7 +1924,9 @@ impl HubManager {
         state
             .pending_created
             .retain(|(existing, _)| existing.number != item.number);
-        state.pending_closed.retain(|&(n, _)| n != item.number);
+        state
+            .pending_closed
+            .retain(|&(k, n, _)| !(k == item.kind && n == item.number));
         state.pending_created.push((created, now_secs()));
         // A repository never synced is not made to look synced: its next sync stays due,
         // and no cache is written, which a restart would read as a whole snapshot of the
