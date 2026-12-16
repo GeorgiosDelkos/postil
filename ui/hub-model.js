@@ -5,8 +5,8 @@
 // Kept completely free of DOM globals so `node --test` tests every join and filter directly.
 
 import { buildRepoHubTree } from "./hub.js";
-import { isLive } from "./run.js";
-import { isPipelineActive } from "./runs-overview.js";
+import { isLive, waitsToSend } from "./run.js";
+import { isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { reviewOf } from "./status.js";
 import { buildItemTimeline } from "./timeline-model.js";
 
@@ -19,7 +19,7 @@ export const HUB_FILTERS = [
   { id: "local", label: "Local" },
 ];
 
-const MAX_CHAIN_STEPS = 64;
+const MAX_CHAIN_NODES = 256;
 
 // Canonical stable ID for every selectable item in the Unified Hub Left Bar.
 export function unifiedItemId(kind, ...parts) {
@@ -51,25 +51,42 @@ function runNumber(id) {
   return Number.isFinite(n) ? n : 0;
 }
 
-// Collects every run ID associated with `pipeline` (root, stages, implementRunId, history, and
-// any follow-up chain descending from those runs).
-function collectPipelineRunIds(pipeline, followUpsByOf) {
+// Normalizes `RunView` (`followUp.of`) and `RunIndexEntry` (`followUpOf`).
+function followUpParentOf(run) {
+  return run?.followUp?.of ?? run?.followUpOf ?? null;
+}
+
+// Normalizes `RunView` (`review.of`) and `RunIndexEntry` (`reviewOf`).
+function reviewTargetOf(run) {
+  return run?.review?.of ?? run?.reviewOf ?? null;
+}
+
+// BFS over branched follow-up chains (`childrenByParent: Map<id, Run[]>`) so sibling retries and
+// multi-stage follow-up branches are all captured cleanly.
+function collectPipelineRunIds(pipeline, childrenByParent) {
   const ids = new Set();
   if (!pipeline) return ids;
-  const seed = (id) => {
-    if (!id || ids.has(id)) return;
-    let cur = id;
-    for (let step = 0; step < MAX_CHAIN_STEPS && cur; step += 1) {
-      if (ids.has(cur)) break;
-      ids.add(cur);
-      const next = followUpsByOf.get(cur);
-      cur = next?.id ?? null;
+  const queue = [];
+  const enqueue = (id) => {
+    if (id && !ids.has(id)) {
+      ids.add(id);
+      queue.push(id);
     }
   };
-  seed(pipeline.id);
-  seed(pipeline.implementRunId);
-  for (const st of pipeline.stages ?? []) seed(st.runId);
-  for (const hist of pipeline.historyRunIds ?? []) seed(hist);
+  enqueue(pipeline.id);
+  enqueue(pipeline.implementRunId);
+  enqueue(pipeline.activeRunId);
+  for (const st of pipeline.stages ?? []) enqueue(st.runId);
+  for (const hist of pipeline.historyRunIds ?? []) enqueue(hist);
+
+  let steps = 0;
+  while (queue.length > 0 && steps < MAX_CHAIN_NODES) {
+    const cur = queue.shift();
+    steps += 1;
+    for (const child of childrenByParent.get(cur) ?? []) {
+      enqueue(child.id);
+    }
+  }
   return ids;
 }
 
@@ -85,11 +102,36 @@ function pickBestPipeline(list) {
   return [...list].sort((a, b) => rank(b) - rank(a) || (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
 }
 
-// Picks the newest live run (or newest overall run) among `runIds` in `runById`.
-function resolvePipelineRuns(pipeline, runById, followUpsByOf, allRuns) {
-  if (!pipeline)
+// Safely resolves the latest peer review for thread root `rootId` across both full `RunView`
+// entries (via `reviewOf`) and `RunIndexEntry` summaries (which omit `.entries`).
+function resolveThreadReview(rootId, fullRuns, allRuns) {
+  if (!rootId) return null;
+  const fullReview = reviewOf(rootId, fullRuns);
+  if (fullReview) return fullReview;
+  const indexStages = allRuns
+    .filter((r) => reviewTargetOf(r) === rootId)
+    .sort((a, b) => runNumber(a.id) - runNumber(b.id));
+  if (indexStages.length === 0) return null;
+  const live = indexStages.some((s) => isLive(s));
+  const stopped = indexStages.some(
+    (s) => (!isLive(s) && s.status !== "ended") || (s.endReason && s.endReason !== "end_turn"),
+  );
+  return {
+    stages: indexStages,
+    live,
+    stopped,
+    findings: [],
+    findingsCount: 0,
+  };
+}
+
+// Picks the newest live run (or newest overall run) among `pipeline`'s run IDs and resolves any
+// post-fix peer review attached to `pipeline.id` (Rust always sets `review.of` to thread root).
+function resolvePipelineRuns(pipeline, runById, childrenByParent, fullRuns, allRuns) {
+  if (!pipeline) {
     return { liveRun: null, latestRun: null, postFixReview: null, ownedIds: new Set() };
-  const ownedIds = collectPipelineRunIds(pipeline, followUpsByOf);
+  }
+  const ownedIds = collectPipelineRunIds(pipeline, childrenByParent);
   let liveRun = null;
   let latestRun = null;
   for (const id of ownedIds) {
@@ -98,9 +140,7 @@ function resolvePipelineRuns(pipeline, runById, followUpsByOf, allRuns) {
     if (!latestRun || runNumber(run.id) > runNumber(latestRun.id)) latestRun = run;
     if (isLive(run) && (!liveRun || runNumber(run.id) > runNumber(liveRun.id))) liveRun = run;
   }
-  const latestId = latestRun?.id ?? pipeline.implementRunId ?? pipeline.id;
-  const postFixReview = latestId ? reviewOf(latestId, allRuns) : null;
-  // If a post-fix review stage is live, surface that run as `liveRun` when no turn is live.
+  const postFixReview = resolveThreadReview(pipeline.id, fullRuns, allRuns);
   if (!liveRun && postFixReview?.stages?.length) {
     liveRun = postFixReview.stages.find((stage) => isLive(stage)) ?? null;
   }
@@ -111,12 +151,16 @@ function planMatchesOpenIssue(plan, openIssuesByRepoNum) {
   if (!plan?.repoPath) return null;
   const candidates = [];
   if (plan.sourceIssue?.number != null) candidates.push(plan.sourceIssue.number);
-  for (const pub of plan.publishedIssues ?? []) {
+  // Prefer parent/primary issue role over sub-issues (matching `primaryPublishedIssue`).
+  const published = [...(plan.publishedIssues ?? [])].sort((a, b) => {
+    const prio = (entry) => (entry?.role === "parent" || entry?.role === "issue" ? 0 : 1);
+    return prio(a) - prio(b);
+  });
+  for (const pub of published) {
     if (pub?.number != null && !candidates.includes(pub.number)) candidates.push(pub.number);
   }
   for (const num of candidates) {
-    const key = `${plan.repoPath}::${num}`;
-    const issue = openIssuesByRepoNum.get(key);
+    const issue = openIssuesByRepoNum.get(`${plan.repoPath}::${num}`);
     if (issue) return issue;
   }
   return null;
@@ -169,6 +213,21 @@ function standaloneThreadTitle(run) {
   return run.id;
 }
 
+// Whether a local pipeline not found in `hubView.items` is actively in flight or needs action
+// (and therefore should be synthesized rather than resurrecting historical finished pipelines).
+function shouldSynthesizeMissingPipeline(pipe, thread) {
+  if (!pipe) return false;
+  if (isPipelineActive(pipe)) return true;
+  if (
+    pipe.status === "awaitingGate" ||
+    pipe.status === "needsDecision" ||
+    pipe.status === "failed"
+  ) {
+    return true;
+  }
+  return thread?.pullRequest?.state === "open";
+}
+
 // Builds the unified Hub model for the 3-column layout (Left Bar, Middle Timeline, Workbench).
 export function buildUnifiedHubModel({
   hubView = null,
@@ -184,16 +243,17 @@ export function buildUnifiedHubModel({
   nowMs = Date.now(),
 } = {}) {
   const allRuns = runs ?? [];
+  const fullRuns = allRuns.filter((r) => Array.isArray(r?.entries));
   const runById = new Map();
-  const followUpsByOf = new Map();
+  const childrenByParent = new Map();
   for (const run of allRuns) {
     if (!run?.id) continue;
     runById.set(run.id, run);
-    if (run.followUp?.of) {
-      const prev = followUpsByOf.get(run.followUp.of);
-      if (!prev || runNumber(run.id) > runNumber(prev.id)) {
-        followUpsByOf.set(run.followUp.of, run);
-      }
+    const parent = followUpParentOf(run);
+    if (parent) {
+      const list = childrenByParent.get(parent) ?? [];
+      list.push(run);
+      childrenByParent.set(parent, list);
     }
   }
 
@@ -206,12 +266,13 @@ export function buildUnifiedHubModel({
     const list = pipelinesByKey.get(key) ?? [];
     list.push(pipe);
     pipelinesByKey.set(key, list);
-    for (const id of collectPipelineRunIds(pipe, followUpsByOf)) {
+    for (const id of collectPipelineRunIds(pipe, childrenByParent)) {
       pipelineOwnedRunIds.add(id);
     }
   }
 
-  // Collect monitored repos (plus `activeRepoPath` if local pipelines exist before Hub sync).
+  // Collect monitored repos (plus `activeRepoPath` if active/gated local pipelines exist before
+  // Hub sync completes).
   const repoMap = new Map();
   for (const repo of hubView?.repos ?? []) {
     repoMap.set(repo.path, {
@@ -224,7 +285,10 @@ export function buildUnifiedHubModel({
       rawItems: [],
     });
   }
-  if (activeRepoPath && !repoMap.has(activeRepoPath) && (pipelines?.length ?? 0) > 0) {
+  const hasSynthesizableLocal = (pipelines ?? []).some((pipe) =>
+    shouldSynthesizeMissingPipeline(pipe, threads?.[pipe.id] ?? null),
+  );
+  if (activeRepoPath && !repoMap.has(activeRepoPath) && hasSynthesizableLocal) {
     repoMap.set(activeRepoPath, {
       path: activeRepoPath,
       name: repoBaseName(activeRepoPath),
@@ -236,7 +300,6 @@ export function buildUnifiedHubModel({
     });
   }
 
-  const matchedPipelineIds = new Set();
   for (const item of hubView?.items ?? []) {
     if (!item?.repoPath) continue;
     if (!repoMap.has(item.repoPath)) {
@@ -250,31 +313,23 @@ export function buildUnifiedHubModel({
         rawItems: [],
       });
     }
-    repoMap.get(item.repoPath).rawItems.push(item);
+    const repo = repoMap.get(item.repoPath);
+    if (repo.selected) repo.rawItems.push(item);
   }
 
-  // Synthesize Hub items for active-repo local pipelines not yet present in `hubView.items`
-  // (offline, unsynced, or past GitHub list limit) unless already cleanly retired.
-  if (activeRepoPath && repoMap.has(activeRepoPath)) {
-    const existingKeys = new Set(
-      repoMap.get(activeRepoPath).rawItems.map((it) => `${it.kind}::${it.number}`),
-    );
+  // Synthesize Hub items ONLY for active/gated/failed/open-PR local pipelines in the selected
+  // active repo not yet present in `hubView.items` (never resurrecting historical finished runs).
+  const activeRepo = activeRepoPath ? repoMap.get(activeRepoPath) : null;
+  if (activeRepo?.selected) {
+    const existingKeys = new Set(activeRepo.rawItems.map((it) => `${it.kind}::${it.number}`));
     for (const [key, list] of pipelinesByKey.entries()) {
       if (existingKeys.has(key)) continue;
       const pipe = pickBestPipeline(list);
-      if (!pipe) continue;
-      const thread = threads?.[pipe.id] ?? null;
-      const prState = thread?.pullRequest?.state ?? null;
-      const isRetired =
-        prState === "merged" ||
-        (thread?.state === "discarded" &&
-          pipe.status !== "failed" &&
-          pipe.status !== "awaitingGate" &&
-          pipe.status !== "needsDecision");
-      if (isRetired) continue;
-      repoMap.get(activeRepoPath).rawItems.push({
+      const thread = pipe ? (threads?.[pipe.id] ?? null) : null;
+      if (!shouldSynthesizeMissingPipeline(pipe, thread)) continue;
+      activeRepo.rawItems.push({
         repoPath: activeRepoPath,
-        repoName: repoMap.get(activeRepoPath).name,
+        repoName: activeRepo.name,
         kind: pipe.kind,
         number: pipe.number,
         title: pipe.title || `${pipe.kind === "pullRequest" ? "PR" : "Issue"} #${pipe.number}`,
@@ -284,7 +339,7 @@ export function buildUnifiedHubModel({
         priority: "P2",
         priorityScore: 50,
         recommendedLane: pipe.lane ?? "middle",
-        isDraft: thread?.pullRequest?.isDraft !== false,
+        isDraft: thread?.pullRequest ? thread.pullRequest.isDraft !== false : false,
         checks: [],
         synthetic: true,
       });
@@ -293,13 +348,15 @@ export function buildUnifiedHubModel({
 
   // Build unified items per repo, preserving the Issue -> Linked PR tree.
   const openIssuesByRepoNum = new Map();
+  const openPrsByActiveNum = new Map();
   const allUnfilteredItems = [];
+  const topLevelItems = [];
   const byId = new Map();
   const builtRepos = [];
 
   for (const repo of repoMap.values()) {
     const isActiveRepo = repo.path === activeRepoPath;
-    const rawTree = buildRepoHubTree(repo.rawItems, { kind: "all" });
+    const rawTree = repo.selected ? buildRepoHubTree(repo.rawItems, { kind: "all" }) : [];
 
     const makeGithubItem = (hubItem, parentIssueId = null) => {
       const kind = hubItem.kind === "pullRequest" ? "pr" : "issue";
@@ -307,11 +364,10 @@ export function buildUnifiedHubModel({
         ? pipelinesByKey.get(`${hubItem.kind}::${hubItem.number}`)
         : null;
       const localPipeline = pickBestPipeline(localList);
-      if (localPipeline) matchedPipelineIds.add(localPipeline.id);
       const pipeline = localPipeline ?? hubItem.pipeline ?? null;
       const thread = isActiveRepo && pipeline?.id ? (threads?.[pipeline.id] ?? null) : null;
       const runInfo = isActiveRepo
-        ? resolvePipelineRuns(localPipeline, runById, followUpsByOf, allRuns)
+        ? resolvePipelineRuns(localPipeline, runById, childrenByParent, fullRuns, allRuns)
         : { liveRun: null, latestRun: null, postFixReview: null };
 
       const unified = {
@@ -336,6 +392,8 @@ export function buildUnifiedHubModel({
       };
       if (kind === "issue") {
         openIssuesByRepoNum.set(`${repo.path}::${hubItem.number}`, unified);
+      } else if (isActiveRepo) {
+        openPrsByActiveNum.set(hubItem.number, unified);
       }
       byId.set(unified.id, unified);
       allUnfilteredItems.push(unified);
@@ -344,15 +402,25 @@ export function buildUnifiedHubModel({
 
     const entries = rawTree.map((node) => {
       const parent = makeGithubItem(node.item, null);
+      topLevelItems.push(parent);
       const children = (node.children ?? []).map((childHub) => makeGithubItem(childHub, parent.id));
       if (parent.kind === "issue" && children.length > 0) {
-        // Attach the primary linked open PR (and its review pipeline) onto the parent issue so
-        // selecting the issue renders the full 6-stage Triage -> Merge timeline.
-        const primaryPr = children[0];
+        // Match the parent's own opened PR first when multiple PRs reference one issue.
+        const parentPrUrl =
+          parent.thread?.pullRequest?.url ?? parent.pipeline?.pullRequest?.url ?? null;
+        const parentPrNum = parentPrUrl ? Number(prNumberOf(parentPrUrl)) || null : null;
+        const primaryPr =
+          (parentPrNum != null ? children.find((c) => c.number === parentPrNum) : null) ??
+          children[0];
         parent.linkedPrItem = primaryPr.hubItem;
         parent.prReviewPipeline = primaryPr.pipeline;
         if (!parent.thread && primaryPr.thread) parent.thread = primaryPr.thread;
-        if (!parent.liveRun && primaryPr.liveRun) parent.liveRun = primaryPr.liveRun;
+        if (!parent.liveRun && primaryPr.liveRun) {
+          parent.liveRun = primaryPr.liveRun;
+          if (!parent.postFixReview && primaryPr.postFixReview) {
+            parent.postFixReview = primaryPr.postFixReview;
+          }
+        }
       }
       return { item: parent, children };
     });
@@ -403,12 +471,14 @@ export function buildUnifiedHubModel({
     };
     byId.set(unified.id, unified);
     allUnfilteredItems.push(unified);
+    topLevelItems.push(unified);
     draftPlans.push(unified);
   }
 
-  // Build Local Work: Open Margin Notes + active/unapplied standalone Note/Ask threads.
+  // Build Local Work: Open Margin Notes (real `waitsToSend` contract) + active/unapplied
+  // standalone Note/Ask threads.
   const localWork = [];
-  const openNotes = (notes ?? []).filter((n) => !n.sent && !n.resolved);
+  const openNotes = (notes ?? []).filter(waitsToSend);
   if (openNotes.length > 0) {
     const notesItem = {
       id: unifiedItemId("open-notes"),
@@ -434,6 +504,7 @@ export function buildUnifiedHubModel({
     };
     byId.set(notesItem.id, notesItem);
     allUnfilteredItems.push(notesItem);
+    topLevelItems.push(notesItem);
     localWork.push(notesItem);
   }
 
@@ -444,31 +515,63 @@ export function buildUnifiedHubModel({
         !r.analysis &&
         !r.remember &&
         !r.plan &&
-        !r.review &&
-        !r.followUp &&
+        !reviewTargetOf(r) &&
+        !followUpParentOf(r) &&
         !pipelineOwnedRunIds.has(r.id),
     )
     .sort((a, b) => runNumber(b.id) - runNumber(a.id));
 
   for (const root of standaloneRoots) {
+    // BFS all descendants so branched follow-ups are included cleanly.
+    const seen = new Set([root.id]);
+    const queue = [root];
     let latest = root;
     let liveRun = isLive(root) ? root : null;
-    for (let step = 0; step < MAX_CHAIN_STEPS; step += 1) {
-      const next = followUpsByOf.get(latest.id);
-      if (!next) break;
-      latest = next;
-      if (isLive(next)) liveRun = next;
+    let steps = 0;
+    while (queue.length > 0 && steps < MAX_CHAIN_NODES) {
+      const cur = queue.shift();
+      steps += 1;
+      for (const child of childrenByParent.get(cur.id) ?? []) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        queue.push(child);
+        if (runNumber(child.id) > runNumber(latest.id)) latest = child;
+        if (isLive(child) && (!liveRun || runNumber(child.id) > runNumber(liveRun.id))) {
+          liveRun = child;
+        }
+      }
     }
+
     const thread = threads?.[root.id] ?? null;
-    const postFixReview = reviewOf(latest.id, allRuns);
+    const postFixReview = resolveThreadReview(root.id, fullRuns, allRuns);
     const reviewLive = Boolean(postFixReview?.stages?.some((s) => isLive(s)));
     const isAnyLive = Boolean(liveRun) || reviewLive;
     const prState = thread?.pullRequest?.state ?? null;
-    // Skip cleanly retired standalone threads (merged PR, applied locally, or discarded) when idle.
+    const isReadOnlyAsk = Boolean(root.readOnly || thread?.mode === "read");
+
+    // Retire completed read-only Asks (unless live/failed) and merged/applied/discarded threads.
     const retired =
       !isAnyLive &&
-      (prState === "merged" || thread?.state === "applied" || thread?.state === "discarded");
+      (prState === "merged" ||
+        thread?.state === "applied" ||
+        thread?.state === "discarded" ||
+        (isReadOnlyAsk && latest.status !== "failed"));
     if (retired) continue;
+
+    // If this standalone thread opened a GitHub PR already listed in Hub, attach its thread/runs
+    // onto that PR item instead of duplicating it in Local Work.
+    const prNum = thread?.pullRequest?.url
+      ? Number(prNumberOf(thread.pullRequest.url)) || null
+      : null;
+    const matchingPr = prState === "open" && prNum != null ? openPrsByActiveNum.get(prNum) : null;
+    if (matchingPr) {
+      if (!matchingPr.thread) matchingPr.thread = thread;
+      if (!matchingPr.liveRun && (liveRun || reviewLive)) {
+        matchingPr.liveRun = liveRun ?? postFixReview.stages.find((s) => isLive(s)) ?? null;
+      }
+      if (!matchingPr.postFixReview && postFixReview) matchingPr.postFixReview = postFixReview;
+      continue;
+    }
 
     const unified = {
       id: unifiedItemId("thread", root.id),
@@ -493,23 +596,29 @@ export function buildUnifiedHubModel({
     };
     byId.set(unified.id, unified);
     allUnfilteredItems.push(unified);
+    topLevelItems.push(unified);
     localWork.push(unified);
   }
 
-  // Compute rich timeline for every item once all cross-links (PRs, Plans, Pipelines) are joined.
+  // Compute rich timeline for every item once all cross-links (PRs, Plans, Pipelines, Threads)
+  // are attached.
   for (const item of allUnfilteredItems) {
     item.timeline = buildItemTimeline(item, { nowMs });
   }
 
   // Compute unfiltered pill counts & unified top-nav badge state.
+  // Count `attention` and `active` across top-level items (nested child PRs already reflect on
+  // their parent Issue's timeline, preventing double-counting a single failing/live linked PR).
   const counts = { all: 0, attention: 0, active: 0, github: 0, plans: 0, local: 0 };
   for (const item of allUnfilteredItems) {
     counts.all += 1;
-    if (item.timeline?.needsAttention) counts.attention += 1;
-    if (item.timeline?.isActive) counts.active += 1;
     if (item.kind === "issue" || item.kind === "pr") counts.github += 1;
     if (item.kind === "plan" || item.plan) counts.plans += 1;
     if (item.kind === "thread" || item.kind === "open-notes") counts.local += 1;
+  }
+  for (const item of topLevelItems) {
+    if (item.timeline?.needsAttention) counts.attention += 1;
+    if (item.timeline?.isActive) counts.active += 1;
   }
 
   // Apply filter, priority, and search query.
@@ -550,7 +659,7 @@ export function buildUnifiedHubModel({
   for (const localItem of visibleLocalWork) flatItems.push(localItem);
 
   const badge = {
-    openCount: counts.all,
+    openCount: topLevelItems.length,
     attentionCount: counts.attention,
     activeCount: counts.active,
     tone: counts.attention > 0 ? "attention" : counts.active > 0 ? "live" : "idle",

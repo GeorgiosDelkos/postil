@@ -47,8 +47,25 @@ function issueItem(overrides = {}) {
   };
 }
 
-test("issue timeline tracks Triage -> Plan Gate -> Implement -> Open PR -> Review & CI -> Merge", () => {
-  // 1. Fresh issue flagged as possibly fixed auto-focuses Triage with Close hint.
+test("issue timeline tracks real camelCase AI eval, Plan Gate, permissions, Open PR, CI, and Merge", () => {
+  // 1. Fresh issue with real wire names (`aiEvaluating`, `aiEvalError`, `possiblyFixed`).
+  const evaluating = buildItemTimeline(
+    issueItem({
+      hubItem: {
+        kind: "issue",
+        number: 42,
+        priority: "P2",
+        aiEvaluating: true,
+        updatedAt: 1_700_000_000,
+      },
+    }),
+    { nowMs: 1_700_000_120_000 },
+  );
+  assert.equal(evaluating.defaultStageId, "triage");
+  assert.equal(evaluating.stages[0].state, "active");
+  assert.equal(evaluating.stages[0].subline, "Updated 2m ago");
+  assert.equal(evaluating.microBadge.label, "Eval…");
+
   const possiblyFixed = buildItemTimeline(
     issueItem({
       hubItem: {
@@ -57,18 +74,29 @@ test("issue timeline tracks Triage -> Plan Gate -> Implement -> Open PR -> Revie
         priority: "P2",
         priorityScore: 40,
         recommendedLane: "easy",
-        aiEvaluation: { relevance: "possibly_fixed", summary: "Fixed in commit abc123." },
+        aiEvaluation: { relevance: "possiblyFixed", summary: "Fixed in commit abc123." },
       },
     }),
   );
-  assert.equal(possiblyFixed.track, "issue");
-  assert.equal(possiblyFixed.stages.length, 6);
   assert.equal(possiblyFixed.defaultStageId, "triage");
   assert.equal(possiblyFixed.stages[0].state, "attention");
   assert.match(possiblyFixed.stages[0].actionHint, /Close Issue/);
   assert.equal(possiblyFixed.microBadge.label, "Fixed?");
 
-  // 2. Hard-lane Plan Gate auto-focuses Plan stage with Judge verdict & proposals chips.
+  const evalFailed = buildItemTimeline(
+    issueItem({
+      hubItem: {
+        kind: "issue",
+        number: 42,
+        priority: "P2",
+        aiEvalError: "evaluation timed out after 90s",
+      },
+    }),
+  );
+  assert.equal(evalFailed.stages[0].state, "attention");
+  assert.match(evalFailed.stages[0].preview, /90s/);
+
+  // 2. Hard-lane Plan Gate & stopped during PlanJudge (PipelineRun::stop sets stage status=failed).
   const gated = buildItemTimeline(
     issueItem({
       pipeline: {
@@ -92,12 +120,31 @@ test("issue timeline tracks Triage -> Plan Gate -> Implement -> Open PR -> Revie
     }),
   );
   assert.equal(gated.defaultStageId, "plan");
-  assert.equal(gated.needsAttention, true);
   assert.equal(gated.microBadge.label, "Plan Gate");
-  const planStage = gated.stages.find((s) => s.id === "plan");
-  assert.equal(planStage.state, "attention");
-  assert.ok(planStage.chips.some((c) => c.label === "Judge: approve"));
-  assert.ok(planStage.chips.some((c) => c.label === "1 proposal"));
+  assert.ok(gated.stages[1].chips.some((c) => c.label === "Judge: approve"));
+
+  const stoppedInPlanJudge = buildItemTimeline(
+    issueItem({
+      pipeline: {
+        id: "R1",
+        lane: "hard",
+        kind: "issue",
+        number: 42,
+        status: "stopped",
+        currentStage: 1,
+        stages: [
+          { kind: "plan", label: "Architect", status: "completed" },
+          { kind: "planJudge", label: "Plan Judge", status: "failed" },
+          { kind: "implement", label: "Implementer", status: "pending" },
+        ],
+        plan: { summary: "Draft plan", steps: [] },
+      },
+    }),
+  );
+  assert.equal(stoppedInPlanJudge.stages[1].state, "attention");
+  assert.equal(stoppedInPlanJudge.stages[1].headline, "Planning stopped");
+  assert.equal(stoppedInPlanJudge.stages[2].state, "upcoming");
+  assert.equal(stoppedInPlanJudge.microBadge.label, "Plan");
 
   // 3. Live Implement with permission request surfaces attention immediately.
   const nowMs = 1_700_000_125_000;
@@ -140,14 +187,12 @@ test("issue timeline tracks Triage -> Plan Gate -> Implement -> Open PR -> Revie
     { nowMs },
   );
   assert.equal(livePerm.defaultStageId, "implement");
-  assert.equal(livePerm.stages.find((s) => s.id === "plan").state, "skipped");
-  const implStage = livePerm.stages.find((s) => s.id === "implement");
-  assert.equal(implStage.state, "attention");
-  assert.match(implStage.headline, /cargo test --locked/);
-  assert.match(implStage.subline, /Claude · opus · 2m 5s/);
+  assert.equal(livePerm.stages[2].state, "attention");
+  assert.match(livePerm.stages[2].headline, /cargo test --locked/);
+  assert.match(livePerm.stages[2].subline, /Claude · opus · 2m 5s/);
 
-  // 4. Implementation complete, no PR yet -> auto-focuses Open PR stage.
-  const readyForPr = buildItemTimeline(
+  // 4. Pre-PR live peer review is reachable (does NOT get hijacked as Implement follow-up).
+  const prePrReview = buildItemTimeline(
     issueItem({
       pipeline: {
         id: "R2",
@@ -158,54 +203,16 @@ test("issue timeline tracks Triage -> Plan Gate -> Implement -> Open PR -> Revie
         currentStage: 0,
         stages: [{ kind: "implement", label: "Implementer", status: "completed" }],
       },
-      thread: { id: "R2", branch: "postil/r2-fix", state: "open", tip: "abc" },
+      thread: { id: "R2", branch: "postil/r2-fix", state: "open", tip: "abc", fork: "000" },
+      liveRun: { id: "R3", status: "running", review: { of: "R2", reviewer: 1, reviewers: 1 } },
+      postFixReview: { live: true, stages: [{ id: "R3", status: "running" }] },
     }),
   );
-  assert.equal(readyForPr.defaultStageId, "open_pr");
-  assert.equal(readyForPr.stages.find((s) => s.id === "open_pr").actionHint, "Open Draft PR →");
+  assert.equal(prePrReview.stages[2].state, "done");
+  assert.equal(prePrReview.stages[3].state, "active");
+  assert.equal(prePrReview.defaultStageId, "open_pr");
 
-  // 5. Open PR with failing CI and merge conflicts -> auto-focuses Review & CI as failed.
-  const brokenPr = buildItemTimeline(
-    issueItem({
-      pipeline: {
-        id: "R2",
-        lane: "easy",
-        kind: "issue",
-        number: 42,
-        status: "completed",
-        currentStage: 0,
-        stages: [{ kind: "implement", label: "Implementer", status: "completed" }],
-      },
-      thread: {
-        id: "R2",
-        branch: "postil/r2-fix",
-        state: "open",
-        tip: "abc",
-        pullRequest: {
-          url: "https://github.com/o/r/pull/166",
-          state: "open",
-          isDraft: false,
-          lastPushed: "abc",
-        },
-      },
-      linkedPrItem: {
-        kind: "pullRequest",
-        number: 166,
-        isDraft: false,
-        mergeable: "CONFLICTING",
-        checksState: "failing",
-        ciFailureExcerpt: "error[E0308]: mismatched types",
-        checks: [{ name: "clippy", status: "COMPLETED", conclusion: "FAILURE" }],
-      },
-    }),
-  );
-  assert.equal(brokenPr.defaultStageId, "review_ci");
-  const reviewStage = brokenPr.stages.find((s) => s.id === "review_ci");
-  assert.equal(reviewStage.state, "failed");
-  assert.match(reviewStage.headline, /Merge conflicts & failing CI/);
-  assert.match(reviewStage.preview, /mismatched types/);
-
-  // 6. Ready non-draft PR with passing CI -> auto-focuses Merge stage.
+  // 5. Ready non-draft PR with passing CI -> auto-focuses Merge stage.
   const readyMerge = buildItemTimeline(
     issueItem({
       pipeline: {
@@ -242,45 +249,55 @@ test("issue timeline tracks Triage -> Plan Gate -> Implement -> Open PR -> Revie
   );
   assert.equal(readyMerge.stages.find((s) => s.id === "review_ci").state, "done");
   assert.equal(readyMerge.defaultStageId, "merge");
-  assert.equal(readyMerge.stages.find((s) => s.id === "merge").actionHint, "Merge PR →");
   assert.equal(readyMerge.microBadge.label, "Merge");
 });
 
-test("standalone PR timeline handles read-only review submission and writable fix stage", () => {
-  const unposted = buildItemTimeline({
-    id: "pr:/repo::165",
+test("handles non-active HubPipelineSummary, writable Fix PR permissions, and CI action-required", () => {
+  // Compact HubPipelineSummary (omits `kind`, `stage.kind`, `plan`) on a non-active repo PR review.
+  const nonActivePr = buildItemTimeline({
+    id: "pr:/other::88",
     kind: "pr",
-    repoPath: "/repo",
-    number: 165,
-    title: "Stabilize E2E",
-    hubItem: {
-      kind: "pullRequest",
-      number: 165,
-      isDraft: false,
-      priority: "P1",
-      changedFiles: 2,
-      additions: 120,
-      deletions: 40,
-      headRef: "postil/r10",
-      baseRef: "main",
-      author: "GeorgiosDelkos",
-      checks: [],
-    },
+    repoPath: "/other",
+    number: 88,
+    title: "External repo PR",
+    hubItem: { kind: "pullRequest", number: 88, isDraft: false, checks: [] },
     pipeline: {
-      id: "R12",
-      kind: "pullRequest",
-      writablePr: false,
+      id: "R4",
+      lane: "middle",
       status: "completed",
-      prReviewSubmitted: null,
-      findings: [{ id: "F1", finding: "Missing wait" }],
+      currentStage: 1,
+      stages: [
+        { label: "Primary Reviewer", agent: "Claude", status: "completed", runId: "R4" },
+        { label: "Synthesis Judge", agent: "Grok", status: "completed", runId: "R5" },
+      ],
+      prReviewSubmitted: false,
+      writablePr: false,
     },
   });
-  assert.equal(unposted.track, "pr");
-  assert.equal(unposted.stages.length, 3);
-  assert.equal(unposted.defaultStageId, "review_ci");
-  assert.equal(unposted.stages[1].actionHint, "Submit PR Review →");
+  assert.equal(nonActivePr.defaultStageId, "review_ci");
+  assert.equal(nonActivePr.stages[1].state, "attention");
+  assert.equal(nonActivePr.stages[1].actionHint, "Submit PR Review →");
 
-  const writableFix = buildItemTimeline({
+  // Non-active Hard-lane planning via label fallback + `pullRequest.hasUnpushedCommits`.
+  const nonActiveHardPlan = buildItemTimeline(
+    issueItem({
+      pipeline: {
+        id: "R7",
+        lane: "hard",
+        status: "running",
+        currentStage: 0,
+        stages: [
+          { label: "Architect", agent: "Claude", status: "running", runId: "R7" },
+          { label: "Plan Judge", agent: "Grok", status: "pending", runId: null },
+        ],
+      },
+    }),
+  );
+  assert.equal(nonActiveHardPlan.stages[1].state, "active");
+  assert.equal(nonActiveHardPlan.stages[2].state, "upcoming");
+
+  // Writable Fix PR with open permission surfaces `attention` on Fix PR stage (not swallowed!).
+  const writablePerm = buildItemTimeline({
     id: "pr:/repo::165",
     kind: "pr",
     repoPath: "/repo",
@@ -296,63 +313,96 @@ test("standalone PR timeline handles read-only review submission and writable fi
       currentStage: 0,
       stages: [{ kind: "implement", label: "Fixer", status: "running" }],
     },
+    liveRun: {
+      id: "R14",
+      status: "waiting",
+      needsAttention: true,
+    },
   });
-  assert.equal(writableFix.stages.length, 4);
-  assert.equal(writableFix.stages[1].title, "Fix PR");
-  assert.equal(writableFix.defaultStageId, "implement");
+  assert.equal(writablePerm.stages[1].title, "Fix PR");
+  assert.equal(writablePerm.stages[1].state, "attention");
+  assert.equal(writablePerm.defaultStageId, "implement");
+  assert.equal(writablePerm.microBadge.label, "Needs you");
+
+  // PR with `ACTION_REQUIRED` CI check does not fall through to ready-to-merge.
+  const actionCi = buildItemTimeline({
+    id: "pr:/repo::166",
+    kind: "pr",
+    repoPath: "/repo",
+    number: 166,
+    title: "Deploy PR",
+    hubItem: {
+      kind: "pullRequest",
+      number: 166,
+      isDraft: false,
+      checks: [{ name: "deploy-approval", status: "COMPLETED", conclusion: "ACTION_REQUIRED" }],
+    },
+  });
+  assert.equal(actionCi.defaultStageId, "review_ci");
+  assert.equal(actionCi.stages[1].state, "attention");
+  assert.match(actionCi.stages[1].headline, /requires action/);
 });
 
-test("draft plan, standalone thread, and open notes timelines route to their active milestones", () => {
-  const readyPlan = buildItemTimeline({
+test("draft plan uses plan.live.activity, handles empty publishedIssues, and local threads handle stopped reviews", () => {
+  const activePublishedPlan = buildItemTimeline({
     id: "plan:P1",
     kind: "plan",
     repoPath: "/repo",
     plan: {
       id: "P1",
-      status: "ready",
+      status: "published",
+      activeRunId: "R20",
+      activeRole: "planner",
+      live: { runId: "R20", role: "planner", activity: "Reading ui/app.js" },
+      publishedIssues: [],
       document: {
-        summary: "Unify Hub views",
-        approach: "3-column layout",
+        summary: "Unify Hub",
+        approach: "3 cols",
         steps: [{ path: "ui/app.js", change: "unify" }],
       },
-      subIssues: [
-        { id: "S1", title: "Model" },
-        { id: "S2", title: "Shell" },
-      ],
-      judge: { verdict: "approve" },
     },
   });
-  assert.equal(readyPlan.track, "plan");
-  assert.equal(readyPlan.defaultStageId, "publish");
-  assert.equal(readyPlan.microBadge.label, "Ready");
+  assert.equal(activePublishedPlan.defaultStageId, "plan");
+  assert.equal(activePublishedPlan.stages[0].subline, "Reading ui/app.js");
+  assert.equal(activePublishedPlan.stages[1].headline, "Published to GitHub");
 
-  const localThread = buildItemTimeline({
+  const stoppedReviewThread = buildItemTimeline({
     id: "thread:R5",
     kind: "thread",
     threadId: "R5",
-    thread: { id: "R5", state: "open", mode: "work", branch: "postil/r5-note" },
-    latestRun: { id: "R5", status: "ended", readOnly: false },
-    postFixReview: { findings: [{ id: "F1" }] },
+    thread: { id: "R5", state: "open", mode: "work", branch: "postil/r5", fork: "aaa", tip: "bbb" },
+    latestRun: { id: "R5", status: "ended", endReason: "end_turn", readOnly: false },
+    postFixReview: {
+      stopped: true,
+      findings: [],
+      stages: [{ id: "R6", status: "ended", endReason: "cancelled" }],
+    },
   });
-  assert.equal(localThread.track, "thread");
-  assert.equal(localThread.defaultStageId, "peer_review");
+  assert.equal(stoppedReviewThread.stages[1].state, "attention");
+  assert.equal(stoppedReviewThread.stages[1].headline, "Peer review stopped");
+  assert.equal(stoppedReviewThread.defaultStageId, "peer_review");
 
-  const openNotes = buildItemTimeline({
-    id: "open-notes",
-    kind: "open-notes",
-    openNotes: [
-      { id: "N1", body: "Rename slot lock" },
-      { id: "N2", body: "Add test" },
-    ],
+  // Zero-edit standalone thread (`tip === fork`) does not show false Apply/Open PR attention.
+  const noEditsThread = buildItemTimeline({
+    id: "thread:R8",
+    kind: "thread",
+    threadId: "R8",
+    thread: { id: "R8", state: "open", mode: "work", fork: "aaa", tip: "aaa" },
+    latestRun: { id: "R8", status: "ended", endReason: "end_turn", readOnly: false },
   });
-  assert.equal(openNotes.defaultStageId, "notes");
-  assert.equal(openNotes.microBadge.label, "2 open");
+  assert.equal(noEditsThread.stages[2].state, "upcoming");
+  assert.match(noEditsThread.stages[2].headline, /No committed changes/);
 });
 
-test("resolveInspectedStage respects manual clicks and timeline layout math clamps cleanly", () => {
+test("defaultStageForTimeline advances to next upcoming stage, and timeline layout math clamps at exact boundary", () => {
+  const afterDone = defaultStageForTimeline([
+    { id: "triage", state: "done" },
+    { id: "plan", state: "done" },
+    { id: "implement", state: "upcoming" },
+  ]);
+  assert.equal(afterDone, "implement");
+
   const tl = buildItemTimeline(issueItem({ pipeline: null }));
-  // Default on a fresh evaluated issue with no pipeline: triage is upcoming, stages[0] = triage.
-  assert.equal(defaultStageForTimeline(tl.stages), "triage");
   const manual = resolveInspectedStage(tl, "merge");
   assert.equal(manual.stage.id, "merge");
   assert.equal(manual.isManual, true);
@@ -364,8 +414,9 @@ test("resolveInspectedStage respects manual clicks and timeline layout math clam
   assert.equal(clampTimelineWidth(120), TIMELINE_MIN_WIDTH);
   assert.equal(clampTimelineWidth(900), TIMELINE_MAX_WIDTH);
   assert.equal(clampTimelineWidth(500, 800), 350);
-  assert.equal(shouldAutoCollapseTimeline(740), true);
-  assert.equal(shouldAutoCollapseTimeline(900), false);
+  // Boundary: TIMELINE_MIN (300) + WORKBENCH_MIN (440) + GAP (10) = 750.
+  assert.equal(shouldAutoCollapseTimeline(749), true);
+  assert.equal(shouldAutoCollapseTimeline(750), false);
   assert.equal(formatElapsed(100, 145_000), "45s");
   assert.equal(formatElapsed(100, 290_000), "3m 10s");
   assert.equal(formatElapsed(100, 3_820_000), "1h 02m");

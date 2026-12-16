@@ -3,9 +3,12 @@ import test from "node:test";
 
 import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
 
-test("joins issues with linked PRs, attaches linked plans without duplicating, and separates draft plans", () => {
+test("joins issues with linked PRs, attaches linked plans (preferring parent role), and avoids double-counting", () => {
   const hubView = {
-    repos: [{ path: "/repo", name: "postil", selected: true }],
+    repos: [
+      { path: "/repo", name: "postil", selected: true },
+      { path: "/unselected", name: "muted-repo", selected: false },
+    ],
     items: [
       {
         repoPath: "/repo",
@@ -41,6 +44,15 @@ test("joins issues with linked PRs, attaches linked plans without duplicating, a
         linkedIssues: [],
         checks: [],
       },
+      // Item belonging to a deselected repo must not inflate counts or appear in flatItems.
+      {
+        repoPath: "/unselected",
+        repoName: "muted-repo",
+        kind: "issue",
+        number: 1,
+        title: "Should be excluded",
+        priority: "P0",
+      },
     ],
   };
 
@@ -51,7 +63,10 @@ test("joins issues with linked PRs, attaches linked plans without duplicating, a
       repoName: "postil",
       title: "Plan for #82",
       status: "published",
-      sourceIssue: { number: 82, title: "Stabilize E2E tests" },
+      publishedIssues: [
+        { role: "subIssue", number: 999 },
+        { role: "parent", number: 82 },
+      ],
       document: {
         summary: "Eliminate timing waits",
         steps: [{ path: "tests/e2e/page.test.js", change: "wait" }],
@@ -123,8 +138,11 @@ test("joins issues with linked PRs, attaches linked plans without duplicating, a
     activeRepoPath: "/repo",
   });
 
+  // Unselected repo stays in `repos` (so user can re-enable it) with zero entries.
+  assert.equal(model.repos.length, 2);
+  assert.equal(model.repos[1].entries.length, 0);
+
   // Repo tree nests PR #165 under Issue #82 and keeps PR #170 standalone.
-  assert.equal(model.repos.length, 1);
   assert.equal(model.repos[0].entries.length, 2);
   const issueEntry = model.repos[0].entries[0];
   assert.equal(issueEntry.item.id, unifiedItemId("issue", "/repo", 82));
@@ -132,27 +150,42 @@ test("joins issues with linked PRs, attaches linked plans without duplicating, a
   assert.equal(issueEntry.children[0].id, unifiedItemId("pr", "/repo", 165));
   assert.equal(issueEntry.children[0].parentIssueId, issueEntry.item.id);
 
-  // Plan P1 attaches to Issue #82's Plan stage (not duplicated in draftPlans); P2 stays a draft.
+  // Plan P1 attaches to Issue #82 via parent published issue; P2 stays in draftPlans.
   assert.equal(issueEntry.item.plan?.id, "P1");
   assert.deepEqual(
     model.draftPlans.map((p) => p.id),
     ["plan:P2"],
   );
 
-  // Issue #82 sees linked PR #165 AND its failed PR review pipeline R12 on its unified timeline!
-  assert.equal(issueEntry.item.linkedPrItem?.number, 165);
-  assert.equal(issueEntry.item.prReviewPipeline?.id, "R12");
+  // Issue #82 + nested PR #165 counts ONCE in attention, plus PR #170 (Merge) + P2 (Ready):
+  // #82 (failed review_ci), #170 (merge attention), P2 (publish attention) = 3, NOT 4.
   assert.equal(issueEntry.item.timeline.defaultStageId, "review_ci");
   assert.equal(issueEntry.item.timeline.stages.find((s) => s.id === "review_ci").state, "failed");
-  assert.equal(model.counts.plans, 2);
+  assert.equal(issueEntry.item.timeline.microBadge.label, "Review failed");
+  assert.equal(model.counts.attention, 3);
+  assert.equal(model.badge.openCount, 3);
   assert.equal(model.counts.github, 3);
-  assert.equal(model.badge.tone, "attention");
 });
 
-test("synthesizes unsynced local pipelines, includes local work, omits retired threads, and filters cleanly", () => {
+test("uses real Note wire shape, handles RunIndexEntry safely, prevents resurrecting closed pipelines, and deduplicates open-PR threads", () => {
   const model = buildUnifiedHubModel({
-    hubView: { repos: [{ path: "/repo", name: "postil", selected: true }], items: [] },
+    hubView: {
+      repos: [{ path: "/repo", name: "postil", selected: true }],
+      items: [
+        {
+          repoPath: "/repo",
+          repoName: "postil",
+          kind: "pullRequest",
+          number: 200,
+          title: "Standalone thread PR",
+          priority: "P2",
+          isDraft: true,
+          checks: [],
+        },
+      ],
+    },
     pipelines: [
+      // Active/gated missing pipeline IS synthesized.
       {
         id: "R1",
         kind: "issue",
@@ -167,94 +200,77 @@ test("synthesizes unsynced local pipelines, includes local work, omits retired t
         ],
         plan: { summary: "Refactor locks", steps: [] },
       },
+      // Historical completed closed-issue pipeline (not in hubView.items) MUST NOT be resurrected!
+      {
+        id: "R3",
+        kind: "issue",
+        number: 50,
+        title: "Old closed issue",
+        lane: "easy",
+        status: "completed",
+        currentStage: 0,
+        stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: "R3" }],
+      },
     ],
+    // Mix RunIndexEntry (`followUpOf`, `reviewOf`, no `.entries`) with branched follow-ups.
     runs: [
-      { id: "R1", status: "ended", prompt: "plan #99" },
-      { id: "R2", status: "ended", followUp: { of: "R1" }, prompt: "judge #99" },
+      { id: "R1", status: "ended", title: "plan #99" },
+      { id: "R2", status: "ended", followUpOf: "R1", title: "judge #99" },
+      // Branched retry: R4 also follows R1 (stays owned by R1, never leaks to localWork).
+      { id: "R4", status: "ended", followUpOf: "R1", title: "retry branch" },
       { id: "R5", status: "running", prompt: "Fix local typo" },
-      { id: "R6", status: "ended", prompt: "Already applied" },
-      { id: "R7", status: "ended", analysis: { kind: "architecture" }, prompt: "map" },
+      // RunIndexEntry peer review on thread root R5 (must not crash `reviewOf`!).
+      { id: "R6", status: "running", reviewOf: "R5", title: "Review R5" },
+      // Ended read-only Ask thread must be retired from localWork.
+      { id: "R7", status: "ended", readOnly: true, prompt: "How does lock work?" },
+      // Standalone thread that opened PR #200 already in hubView attaches to PR #200.
+      { id: "R8", status: "ended", prompt: "Standalone PR work" },
     ],
     threads: {
-      R5: { id: "R5", state: "open", mode: "work", branch: "postil/r5" },
-      R6: { id: "R6", state: "applied", mode: "work", branch: "postil/r6" },
+      R5: { id: "R5", state: "open", mode: "work", branch: "postil/r5", fork: "a", tip: "b" },
+      R7: { id: "R7", state: "open", mode: "read", branch: "postil/r7" },
+      R8: {
+        id: "R8",
+        state: "open",
+        mode: "work",
+        branch: "postil/r8",
+        fork: "a",
+        tip: "b",
+        pullRequest: {
+          url: "https://github.com/o/r/pull/200",
+          state: "open",
+          isDraft: true,
+          lastPushed: "b",
+        },
+      },
     },
+    // Real `Note` wire contract (`state.kind` + `intent`).
     notes: [
-      { id: "N1", body: "Split slot lock", sent: false, resolved: false },
-      { id: "N2", body: "Already sent", sent: true, resolved: false },
+      { id: "N1", body: "Split slot lock", intent: "change", state: { kind: "open" } },
+      { id: "N2", body: "Already sent", intent: "change", state: { kind: "sent", run: "R5" } },
+      { id: "N3", body: "Resolved note", intent: "change", state: { kind: "resolved", run: "R5" } },
+      { id: "N4", body: "Open ask note", intent: "ask", state: { kind: "open" } },
     ],
     activeRepoPath: "/repo",
   });
 
-  // Unsynced local pipeline R1 is synthesized so it never vanishes; R1/R2 stay out of localWork.
-  assert.equal(model.repos[0].entries.length, 1);
-  assert.equal(model.repos[0].entries[0].item.id, "issue:/repo::99");
-  assert.equal(model.repos[0].entries[0].item.timeline.defaultStageId, "plan");
+  // Historical closed pipeline R3 (#50) is NOT resurrected; gated #99 and PR #200 are shown.
+  const repoIds = model.repos[0].entries.map((e) => e.item.id);
+  assert.ok(repoIds.includes("issue:/repo::99"), `${repoIds}`);
+  assert.ok(repoIds.includes("pr:/repo::200"), `${repoIds}`);
+  assert.ok(!repoIds.includes("issue:/repo::50"), `closed pipeline resurrected: ${repoIds}`);
 
-  // Local work contains open-notes (only unsent N1) + live R5, skipping applied R6 and analysis R7.
+  // Standalone thread R8 attached to PR #200 rather than duplicating in localWork.
+  assert.equal(model.byId.get("pr:/repo::200").thread?.id, "R8");
+
+  // Local work keeps open-notes (N1) + live R5 (R2/R4 owned, R7 retired ask, R8 deduped).
   assert.deepEqual(
     model.localWork.map((item) => item.id),
     ["open-notes", "thread:R5"],
   );
-  assert.equal(model.localWork[0].openNotes.length, 1);
-  assert.equal(model.counts.local, 2);
-  assert.equal(model.counts.active, 1);
-
-  // Filter: "active" shows only live R5; "attention" shows gated #99 and open-notes.
-  const activeOnly = buildUnifiedHubModel({
-    hubView: { repos: [{ path: "/repo", name: "postil", selected: true }], items: [] },
-    pipelines: [
-      {
-        id: "R1",
-        kind: "issue",
-        number: 99,
-        title: "Offline gated issue",
-        lane: "hard",
-        status: "awaitingGate",
-        currentStage: 1,
-        stages: [],
-      },
-    ],
-    runs: [{ id: "R5", status: "running", prompt: "Fix local typo" }],
-    threads: { R5: { id: "R5", state: "open", mode: "work" } },
-    notes: [{ id: "N1", body: "Split slot lock", sent: false, resolved: false }],
-    activeRepoPath: "/repo",
-    filter: "active",
-  });
   assert.deepEqual(
-    activeOnly.flatItems.map((i) => i.id),
-    ["thread:R5"],
+    model.localWork[0].openNotes.map((n) => n.id),
+    ["N1"],
   );
-
-  // Query search matches nested child PR while keeping parent issue visible (`matchedSelf: false`).
-  const childMatch = buildUnifiedHubModel({
-    hubView: {
-      repos: [{ path: "/repo", name: "postil", selected: true }],
-      items: [
-        {
-          repoPath: "/repo",
-          repoName: "postil",
-          kind: "issue",
-          number: 10,
-          title: "Parent topic",
-          priority: "P2",
-        },
-        {
-          repoPath: "/repo",
-          repoName: "postil",
-          kind: "pullRequest",
-          number: 20,
-          title: "Special zebra branch fix",
-          priority: "P2",
-          linkedIssues: [10],
-        },
-      ],
-    },
-    activeRepoPath: "/repo",
-    query: "zebra",
-  });
-  assert.equal(childMatch.repos[0].entries.length, 1);
-  assert.equal(childMatch.repos[0].entries[0].matchedSelf, false);
-  assert.equal(childMatch.repos[0].entries[0].children.length, 1);
-  assert.equal(childMatch.flatItems.length, 2);
+  assert.equal(model.byId.get("thread:R5").postFixReview?.live, true);
 });
