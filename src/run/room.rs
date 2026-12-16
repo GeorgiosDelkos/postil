@@ -268,11 +268,20 @@ impl Runner {
     /// As [`thread::update`], nothing then freed, and as [`thread::free`], the thread then
     /// marked open again.
     fn evict(&self, home: &Path, thread: &Thread) -> Result<Option<Trashed>> {
-        let released = self
-            .slots()
-            .by_thread
-            .remove(&thread.id)
-            .map_or(Held::None, |mut slot| slot.release());
+        let released = {
+            let mut slots = self.slots();
+            if slots
+                .by_thread
+                .get(&thread.id)
+                .is_some_and(super::Slot::busy)
+            {
+                return Err(Error::TurnRunning);
+            }
+            slots
+                .by_thread
+                .remove(&thread.id)
+                .map_or(Held::None, |mut slot| slot.release())
+        };
         // Dropping the agent waits for its process, so after the slots' lock.
         drop(released);
         thread::update(&self.repo, &thread.id, |stored| {

@@ -153,6 +153,12 @@ pub(crate) struct QuotaReport {
     /// Minimum cooldown before an automatic cached re-probe, used to back off after HTTP 429.
     #[serde(skip)]
     pub(crate) retry_after: Option<Duration>,
+    /// True when `status == QuotaStatus::Unavailable` represents an unverified/failed quota
+    /// check (expired OAuth token, HTTP 403, or outdated CLI) rather than a confirmed
+    /// quota-free account (e.g. API key mode). Keeps Autopilot's quota gate fail-closed and
+    /// preserves any prior `last_ok` reading.
+    #[serde(skip)]
+    pub(crate) unverified_unavailable: bool,
 }
 
 impl QuotaReport {
@@ -165,6 +171,7 @@ impl QuotaReport {
             message: None,
             fetched_at: None,
             retry_after: None,
+            unverified_unavailable: false,
         }
     }
 
@@ -178,6 +185,7 @@ impl QuotaReport {
             message: None,
             fetched_at: Some(now_secs()),
             retry_after: None,
+            unverified_unavailable: false,
         }
     }
 
@@ -195,6 +203,7 @@ impl QuotaReport {
             message: None,
             fetched_at: ok.fetched_at,
             retry_after: None,
+            unverified_unavailable: false,
         }
     }
 
@@ -207,6 +216,17 @@ impl QuotaReport {
             message: Some(message.into()),
             fetched_at: Some(now_secs()),
             retry_after: None,
+            unverified_unavailable: false,
+        }
+    }
+
+    /// An `Unavailable` report shown to the UI when quota could not be verified (expired OAuth
+    /// session, HTTP 403, or outdated CLI) so Autopilot's quota gate stays fail-closed instead
+    /// of wiping `last_ok` and treating the account as unlimited.
+    pub(crate) fn unavailable_unverified(message: impl Into<String>) -> Self {
+        Self {
+            unverified_unavailable: true,
+            ..Self::unavailable(message)
         }
     }
 
@@ -219,6 +239,7 @@ impl QuotaReport {
             message: Some(message.into()),
             fetched_at: Some(now_secs()),
             retry_after: None,
+            unverified_unavailable: false,
         }
     }
 
@@ -405,7 +426,11 @@ impl QuotaPoller {
             }
             let fresh_unavailable = entry.is_some_and(|entry| {
                 entry.report.status == QuotaStatus::Unavailable
-                    && entry.updated.elapsed() <= GATE_MAX_AGE
+                    && !entry.report.unverified_unavailable
+                    && entry.report.fetched_at.is_some_and(|at| {
+                        at <= now.saturating_add(CLOCK_SKEW.as_secs())
+                            && now.saturating_sub(at) <= GATE_MAX_AGE.as_secs()
+                    })
             });
             if !fresh_unavailable && has_live_quota(name) && !stale.iter().any(|seen| seen == name)
             {
@@ -582,13 +607,16 @@ fn store(state: &Mutex<PollerState>, name: &str, probe: u64, report: QuotaReport
                         message: report.message,
                         fetched_at: ok.fetched_at,
                         retry_after: report.retry_after,
+                        unverified_unavailable: false,
                     };
                 } else {
                     entry.report = report;
                 }
             }
             QuotaStatus::Unavailable => {
-                entry.last_ok = None;
+                if !report.unverified_unavailable {
+                    entry.last_ok = None;
+                }
                 entry.report = report;
             }
             QuotaStatus::Loading => {
@@ -618,12 +646,55 @@ fn probe_agent(name: &str, search_path: &OsStr) -> QuotaReport {
 /// oversized-line handling runs cheaply.
 const MAX_PROBE_LINE_BYTES: usize = if cfg!(test) { 16 << 10 } else { 1 << 20 };
 
+/// Private `0o700` per-probe directory outside any project, removed on drop so unsandboxed
+/// quota probes never share a predictable temp directory with other local users.
+struct QuotaProbeDir(std::path::PathBuf);
+
+impl QuotaProbeDir {
+    fn create() -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let pid = std::process::id();
+        for _ in 0..16 {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("postil-quota-{pid}-{seq}"));
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700);
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "could not create a unique quota probe directory",
+        ))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for QuotaProbeDir {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
 fn probe_codex(search_path: &OsStr) -> QuotaReport {
     let Some(program) = agents::find_program("codex", search_path) else {
         return QuotaReport::unavailable("Codex CLI not found on PATH");
     };
+    let cwd = match QuotaProbeDir::create() {
+        Ok(dir) => dir,
+        Err(error) => return QuotaReport::error(format!("cannot make the probe folder: {error}")),
+    };
     let mut child = match Command::new(&program)
         .arg("app-server")
+        .current_dir(cwd.path())
         .env("PATH", search_path)
         .process_group(0)
         .stdin(Stdio::piped())
@@ -931,10 +1002,13 @@ fn parse_codex_credits(bucket: &Value) -> Option<CreditInfo> {
     if !has_credits && !unlimited {
         return None;
     }
-    let balance = credits.get("balance").and_then(|val| {
-        val.as_f64()
-            .or_else(|| val.as_str().and_then(|s| s.parse::<f64>().ok()))
-    });
+    let balance = credits
+        .get("balance")
+        .and_then(|val| {
+            val.as_f64()
+                .or_else(|| val.as_str().and_then(|s| s.parse::<f64>().ok()))
+        })
+        .filter(|v| v.is_finite());
     Some(CreditInfo {
         label: "Credits".to_owned(),
         used: None,
@@ -949,10 +1023,10 @@ fn probe_antigravity(search_path: &OsStr) -> QuotaReport {
     let Some(program) = agents::find_program("agy", search_path) else {
         return QuotaReport::unavailable("Antigravity CLI (`agy`) not found on PATH");
     };
-    let cwd = std::env::temp_dir().join("postil-quota");
-    if let Err(error) = fs::create_dir_all(&cwd) {
-        return QuotaReport::error(format!("cannot make the folder {}: {error}", cwd.display()));
-    }
+    let cwd = match QuotaProbeDir::create() {
+        Ok(dir) => dir,
+        Err(error) => return QuotaReport::error(format!("cannot make the probe folder: {error}")),
+    };
     let output = match run_timed(
         Command::new(&program)
             .args([
@@ -963,7 +1037,7 @@ fn probe_antigravity(search_path: &OsStr) -> QuotaReport {
                 "--print-timeout",
                 "12s",
             ])
-            .current_dir(&cwd)
+            .current_dir(cwd.path())
             .env("PATH", search_path),
         None,
         PROBE_TIMEOUT,
@@ -1168,19 +1242,19 @@ fn probe_grok(search_path: &OsStr) -> QuotaReport {
     let Some(program) = agents::find_program("grok", search_path) else {
         return QuotaReport::unavailable("Grok CLI not found on PATH");
     };
-    let cwd = std::env::temp_dir().join("postil-quota");
-    if let Err(error) = fs::create_dir_all(&cwd) {
-        return QuotaReport::error(format!("cannot make the folder {}: {error}", cwd.display()));
-    }
+    let cwd = match QuotaProbeDir::create() {
+        Ok(dir) => dir,
+        Err(error) => return QuotaReport::error(format!("cannot make the probe folder: {error}")),
+    };
     let has_api_key = std::env::var_os("XAI_API_KEY").is_some_and(|val| !val.is_empty());
 
     // Grok 2.x exposes a direct `grok usage --json` subcommand; prefer it before legacy stdio.
-    if let Some(report) = probe_grok_usage_cli(&program, &cwd, search_path, has_api_key) {
+    if let Some(report) = probe_grok_usage_cli(&program, cwd.path(), search_path, has_api_key) {
         return report;
     }
     // Never mutate the user's installed `grok` binary from a read-only quota probe: return the
     // report as-is so the user can choose to run `grok update` manually.
-    probe_grok_stdio(&program, &cwd, search_path, has_api_key)
+    probe_grok_stdio(&program, cwd.path(), search_path, has_api_key)
 }
 
 /// Probes Grok 2.x's `grok usage --json` subcommand. Returns `None` when the CLI does not
@@ -1436,7 +1510,9 @@ fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
     };
     if let Some(error) = billing_msg.get("error").filter(|v| !v.is_null()) {
         if error.get("code").and_then(Value::as_i64) == Some(METHOD_NOT_FOUND) {
-            return QuotaReport::unavailable("Update Grok CLI (`grok update`) to check live quota");
+            return QuotaReport::unavailable_unverified(
+                "Update Grok CLI (`grok update`) to check live quota",
+            );
         }
         // Grok's `message` can be a bare "Internal error" whose `data` says what went wrong.
         let message = ["data", "message"]

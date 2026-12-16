@@ -46,7 +46,7 @@ jobs:
         # `shell: bash` adds pipefail: a diff that fails must fail the job, not leave an empty
         # git.diff that tests nothing and passes.
         shell: bash
-        run: git diff "origin/$BASE_REF.." | tee git.diff
+        run: git diff "origin/$BASE_REF...HEAD" -- | tee "$RUNNER_TEMP/git.diff"
       # `cargo test` runs the page's logic tests in Node (tests/page_logic.rs): the version
       # the other test jobs pin, not the runner image's, which changes without notice.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # tag=v7.2.0
@@ -60,7 +60,7 @@ jobs:
           # Pinned, as cargo-deny is in deny.yml; the README names the same version.
           tool: cargo-mutants@27.1.0
       - name: cargo mutants
-        run: cargo mutants --no-shuffle -vV --in-diff git.diff --cargo-arg=--locked
+        run: cargo mutants --no-shuffle -vV --in-diff "$RUNNER_TEMP/git.diff" --cargo-arg=--locked
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # tag=v7.0.2

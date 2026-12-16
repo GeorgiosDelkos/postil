@@ -200,6 +200,11 @@ pub(super) fn probe_claude() -> QuotaReport {
     };
 
     if is_token_past_expiry(creds.expires_at_ms, now_secs()) {
+        if creds.refresh_token.is_some() {
+            return QuotaReport::error(
+                "Claude access token expired — run a Claude turn to refresh it",
+            );
+        }
         return RefreshOutcome::ReauthRequired.into_report();
     }
 
@@ -248,7 +253,7 @@ fn preserve_retry_after(mut report: QuotaReport, min_retry_after: Duration) -> Q
 
 fn claude_usage_status_error(status: u16) -> QuotaReport {
     match status {
-        403 => QuotaReport::unavailable(
+        403 => QuotaReport::unavailable_unverified(
             "Claude account cannot read usage (HTTP 403) — run `claude /login` in a terminal to re-authorize",
         ),
         429 => QuotaReport::rate_limited(
@@ -306,7 +311,7 @@ enum RefreshOutcome {
 impl RefreshOutcome {
     fn into_report(self) -> QuotaReport {
         match self {
-            Self::ReauthRequired => QuotaReport::unavailable(
+            Self::ReauthRequired => QuotaReport::unavailable_unverified(
                 "Claude session expired — run `claude /login` in a terminal, then click Refresh",
             ),
             Self::RateLimited {

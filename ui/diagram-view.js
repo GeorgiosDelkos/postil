@@ -406,7 +406,10 @@ export function diagramView({
   function showKind(kind) {
     leaveChange();
     view.kind = kind;
-    if (kind !== "flow") view.focusFlow = false;
+    if (kind !== "flow") {
+      view.focusFlow = false;
+      flowDictation.cancel();
+    }
     openDiagram(topOf(kind)[0]?.id ?? null);
   }
 
@@ -497,9 +500,30 @@ export function diagramView({
     return view.analysis.status === "none" || view.analysis.status === "ready";
   }
 
-  // The switcher, whose every kind can be chosen, with nothing of it yet too: a flow needs no
-  // Architecture, and an empty kind offers to make one. Then, with a diagram drawn, the node
-  // search and Update.
+  const reanalyzeButton = el("button", "button map-tool-btn", "Re-analyze");
+  reanalyzeButton.type = "button";
+  reanalyzeButton.title = "Regenerate the repository map from scratch";
+  reanalyzeButton.addEventListener("click", () => startRun("api/analysis", { kind: "analyze" }));
+
+  // Update changes the repository's map, which a change map is not. While the strip offers
+  // the Update of a checkout on another history, it is the one Update.
+  function syncMapRefreshTools(diagram, counts) {
+    const stale = counts.outdated > 0 || unmappedOf(diagram);
+    const showUpdate = !view.change && stale && !divergedShown();
+    const showReanalyze = !view.change && !showUpdate && !divergedShown();
+    if (showUpdate) {
+      updateButton.disabled = Boolean(liveRun());
+      if (!updateButton.isConnected) tools.append(updateButton);
+    } else {
+      updateButton.remove();
+    }
+    if (showReanalyze) {
+      reanalyzeButton.disabled = Boolean(liveRun());
+      if (!reanalyzeButton.isConnected) tools.append(reanalyzeButton);
+    } else {
+      reanalyzeButton.remove();
+    }
+  }
   function renderTools(diagram, counts) {
     tools.hidden = !view.change && !usable();
     if (tools.hidden) return;
@@ -515,6 +539,7 @@ export function diagramView({
       }
       searchInput.hidden = true;
       updateButton.remove();
+      reanalyzeButton.remove();
       return;
     }
     // Analyze deeper of a path no node covers adds an Architecture at the top: there may be
@@ -539,16 +564,7 @@ export function diagramView({
     searchInput.hidden = false;
     if (searchInput.value !== view.search) searchInput.value = view.search;
 
-    // Update changes the repository's map, which a change map is not. While the strip offers
-    // the Update of a checkout on another history, it is the one Update.
-    const stale = counts.outdated > 0 || unmappedOf(diagram);
-    const showUpdate = !view.change && stale && !divergedShown();
-    if (showUpdate) {
-      updateButton.disabled = Boolean(liveRun());
-      if (!updateButton.isConnected) tools.append(updateButton);
-    } else {
-      updateButton.remove();
-    }
+    syncMapRefreshTools(diagram, counts);
   }
 
   // A choice among the diagrams `tops` at the top of the shown kind, `top` selected.
@@ -571,7 +587,10 @@ export function diagramView({
   // and a row per flow, which opens it, with a Delete that takes two clicks, as a note's does.
   function renderFlows() {
     flows.hidden = !usable() || view.kind !== "flow";
-    if (flows.hidden) return;
+    if (flows.hidden) {
+      flowDictation.cancel();
+      return;
+    }
     flowFrom.hidden = !view.flowOf;
     flowFromLabel.textContent = view.flowOf ? `From ${view.flowOf.label}` : "";
     flowFromLabel.title = flowFromLabel.textContent;
@@ -613,6 +632,9 @@ export function diagramView({
 
   flowForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const typed = flowInput.value;
+    flowDictation.cancel();
+    flowInput.value = typed;
     view.flowProblem = checkFlowQuestion(flowInput.value);
     if (view.flowProblem) {
       renderFlows();
@@ -986,6 +1008,12 @@ export function diagramView({
   // well wrote the analysis, which is read again: also with the map closed since, for the code's
   // stripes and chips. Then HEAD is checked again: commits may have landed while it ran.
   function runChanged() {
+    // Adopt an already-live analysis run after a page reload only when no run is tracked yet,
+    // so its completion reloads the map and re-enables map action buttons.
+    if (!view.runId) {
+      const active = liveRun();
+      if (active) view.runId = active.id;
+    }
     const tracked = view.runId && runs.byId(view.runId);
     if (tracked && !isLive(tracked) && view.settled !== tracked.id) {
       view.settled = tracked.id;

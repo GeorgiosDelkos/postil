@@ -128,9 +128,9 @@ fn accept(listener: &TcpListener, requests: &mpsc::Sender<Asked>) {
     }
 }
 
-/// Answers requests until `POST /done`, then drops the sites, which stops their agents.
+/// Answers requests until `POST /done`, then drops any remaining sites, which stops their agents.
 fn serve(requests: mpsc::Receiver<Asked>) {
-    let mut sites = Vec::new();
+    let mut sites: Vec<Option<Bridged>> = Vec::new();
     for (request, stream) in requests {
         if request.uri().path() == "/done" {
             break;
@@ -139,7 +139,21 @@ fn serve(requests: mpsc::Receiver<Asked>) {
     }
 }
 
-fn answer(sites: &mut Vec<Bridged>, mut request: Request<Vec<u8>>, mut stream: TcpStream) {
+fn drop_site(sites: &mut [Option<Bridged>], path: &str, stream: &mut TcpStream) -> bool {
+    let Some(number) = path
+        .strip_prefix("/s")
+        .and_then(|rest| rest.trim_end_matches('/').parse::<usize>().ok())
+    else {
+        return false;
+    };
+    if let Some(slot) = sites.get_mut(number) {
+        drop(slot.take());
+    }
+    write_reply(stream, &reply(StatusCode::OK, "text/plain", &b""[..]));
+    true
+}
+
+fn answer(sites: &mut Vec<Option<Bridged>>, mut request: Request<Vec<u8>>, mut stream: TcpStream) {
     let path = request.uri().path();
     let start = match path {
         "/new" => {
@@ -202,7 +216,7 @@ fn answer(sites: &mut Vec<Bridged>, mut request: Request<Vec<u8>>, mut stream: T
     };
     if let Some(start) = start {
         let base = format!("/s{}/", sites.len());
-        sites.push(bridged(sites.len(), start));
+        sites.push(Some(bridged(sites.len(), start)));
         let body = serde_json::json!({ "base": base }).to_string();
         write_reply(
             &mut stream,
@@ -210,10 +224,15 @@ fn answer(sites: &mut Vec<Bridged>, mut request: Request<Vec<u8>>, mut stream: T
         );
         return;
     }
+    if *request.method() == Method::DELETE && drop_site(sites, path, &mut stream) {
+        return;
+    }
     let found = path
         .strip_prefix("/s")
         .and_then(|path| path.split_once('/'))
-        .and_then(|(number, rest)| Some((sites.get(number.parse::<usize>().ok()?)?, rest)));
+        .and_then(|(number, rest)| {
+            Some((sites.get(number.parse::<usize>().ok()?)?.as_ref()?, rest))
+        });
     let Some((bridged, rest)) = found else {
         let missing = reply(StatusCode::NOT_FOUND, "text/plain", &b"no such site"[..]);
         write_reply(&mut stream, &missing);
@@ -447,7 +466,9 @@ fn read_request(stream: &TcpStream) -> Option<Request<Vec<u8>>> {
     let mut length = 0;
     loop {
         let mut header = String::new();
-        reader.read_line(&mut header).ok()?;
+        if reader.read_line(&mut header).ok()? == 0 {
+            return None;
+        }
         let header = header.trim_end();
         if header.is_empty() {
             break;

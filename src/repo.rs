@@ -333,6 +333,56 @@ impl SnapshotStamps {
     }
 }
 
+/// Outcome of comparing tracked-ignored paths between the real and snapshot indexes.
+#[derive(Debug, Clone, Copy)]
+struct IgnoredCheck {
+    /// At least one differing tracked-ignored path currently exists on disk and requires
+    /// re-copying the real index.
+    must_copy: bool,
+    /// The two indexes differ on tracked-ignored paths (even if currently absent on disk), so
+    /// [`SnapshotStamps`] must not be cached across snapshots.
+    any_mismatch: bool,
+}
+
+/// Normalizes a path whose leaf (or tail) may no longer exist by canonicalizing its nearest
+/// existing ancestor and re-appending the remaining lexical components (collapsing `.` and `..`).
+fn normalize_missing_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    // Collapse `.` and `..` lexically first so relative `gitdir` paths (e.g. `../../wt/.git`)
+    // resolve against their parent before walking ancestors.
+    let mut normalized = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(comp);
+                }
+            }
+            other => normalized.push(other),
+        }
+    }
+    let mut tail = Vec::new();
+    let mut probe = normalized.as_path();
+    loop {
+        if let Ok(canon) = fs::canonicalize(probe) {
+            let mut out = canon;
+            for part in tail.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        let Some(name) = probe.file_name() else {
+            return normalized;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = probe.parent() else {
+            return normalized;
+        };
+        probe = parent;
+    }
+}
+
 /// A git working tree on disk.
 #[derive(Debug)]
 pub(crate) struct Repo {
@@ -816,19 +866,48 @@ impl Repo {
         let _writing = lock(&self.snapshotting);
         let index = self.snapshot_dir().join("index");
         let real_index = self.git_dir.join("index");
-        let stamps_unchanged = lock(&self.snapshot_stamps)
+        let prev_stamp_and_paths = lock(&self.snapshot_stamps)
             .as_ref()
-            .is_some_and(|cached| cached.matches(&real_index, &index));
-        if !index.exists() || (!stamps_unchanged && self.ignored_differ(&index)) {
+            .filter(|cached| cached.matches(&real_index, &index))
+            .map(|cached| (cached.snapshot_index, cached.paths()));
+        let stamps_unchanged = prev_stamp_and_paths.is_some();
+        let mut can_cache = true;
+        if !index.exists() {
             *lock(&self.snapshot_stamps) = None;
             self.copy_index(&index)?;
+        } else if !stamps_unchanged {
+            let check = self.ignored_differ(&index);
+            if check.must_copy {
+                *lock(&self.snapshot_stamps) = None;
+                self.copy_index(&index)?;
+            } else if check.any_mismatch {
+                // Keep checking next time in case a deleted tracked-ignored file is recreated.
+                can_cache = false;
+            }
         }
         // `--sparse`: a file written outside a sparse checkout's patterns is the run's work
         // too, which git otherwise refuses to add. No hook runs (`post-index-change`): this
         // index is Postil's, not the engineer's.
         let add = ["-c", "core.hooksPath=/dev/null", "add", "--all", "--sparse"];
-        let tree = run_git(&self.root, Some(&index), &add)
+        let mut tree = run_git(&self.root, Some(&index), &add)
             .and_then(|_| run_git(&self.root, Some(&index), &["write-tree"]));
+        // If `git add` changed the snapshot index while we skipped `ignored_differ`, check
+        // whether a new nested `.gitignore` appeared that makes an already-snapshotted path
+        // newly ignored; if so, rebuild once from the real index.
+        let mut fresh_ignore_paths: Option<Vec<PathBuf>> = None;
+        if tree.is_ok()
+            && let Some((prev_snapshot_stamp, prev_paths)) = &prev_stamp_and_paths
+            && FileStamp::at(&index).as_ref() != Some(prev_snapshot_stamp)
+        {
+            let now_paths = self.snapshot_ignore_paths();
+            if &now_paths != prev_paths && self.ignored_differ(&index).must_copy {
+                *lock(&self.snapshot_stamps) = None;
+                self.copy_index(&index)?;
+                tree = run_git(&self.root, Some(&index), &add)
+                    .and_then(|_| run_git(&self.root, Some(&index), &["write-tree"]));
+            }
+            fresh_ignore_paths = Some(now_paths);
+        }
         // An index git cannot use would fail every later snapshot too. One another window's
         // snapshot holds git's lock on is not that: copied again, every untracked file would be
         // hashed again in full.
@@ -840,26 +919,28 @@ impl Repo {
             *lock(&self.snapshot_stamps) = None;
             drop(fs::remove_file(&index));
         } else if tree.is_ok() {
-            let ignore_paths = if stamps_unchanged {
-                lock(&self.snapshot_stamps)
-                    .as_ref()
-                    .map_or_else(|| self.snapshot_ignore_paths(), SnapshotStamps::paths)
+            if can_cache {
+                let ignore_paths = fresh_ignore_paths.unwrap_or_else(|| {
+                    prev_stamp_and_paths
+                        .map_or_else(|| self.snapshot_ignore_paths(), |(_, paths)| paths)
+                });
+                *lock(&self.snapshot_stamps) =
+                    SnapshotStamps::capture(&real_index, &index, ignore_paths);
             } else {
-                self.snapshot_ignore_paths()
-            };
-            *lock(&self.snapshot_stamps) =
-                SnapshotStamps::capture(&real_index, &index, ignore_paths);
+                *lock(&self.snapshot_stamps) = None;
+            }
         }
         Ok(tree?.trim_end().to_owned())
     }
 
     /// Ignore-rule files whose changes could make an already-snapshotted path newly ignored:
-    /// root `.gitignore`, `.git/info/exclude`, and any tracked/untracked nested `.gitignore`
-    /// files in the repository.
+    /// root `.gitignore`, `<common_dir>/info/exclude`, and any tracked/untracked nested
+    /// `.gitignore` files in the repository.
     fn snapshot_ignore_paths(&self) -> Vec<PathBuf> {
+        let common = self.common_dir().unwrap_or(&self.git_dir);
         let mut paths = vec![
             self.root.join(".gitignore"),
-            self.git_dir.join("info").join("exclude"),
+            common.join("info").join("exclude"),
         ];
         if let Ok(out) = git(
             &self.root,
@@ -930,7 +1011,7 @@ impl Repo {
     /// --all` drops it from ours, while the real index keeps it until the deletion is staged,
     /// so counting it would copy the index again on every snapshot. An index git cannot read
     /// must start again too.
-    fn ignored_differ(&self, index: &Path) -> bool {
+    fn ignored_differ(&self, index: &Path) -> IgnoredCheck {
         let args = [
             "ls-files",
             "-z",
@@ -950,16 +1031,27 @@ impl Repo {
             (Some(ours), Some(real)) => {
                 // Fast path: raw outputs match (most commonly both empty), no HashSet needed.
                 if ours == real {
-                    return false;
+                    return IgnoredCheck {
+                        must_copy: false,
+                        any_mismatch: false,
+                    };
                 }
                 // During a merge conflict a path is listed once per stage.
                 let ours: HashSet<&str> = ours.split_terminator('\0').collect();
                 let real: HashSet<&str> = real.split_terminator('\0').collect();
-                ours.symmetric_difference(&real)
-                    .any(|path| self.root.join(path).symlink_metadata().is_ok())
+                let must_copy = ours
+                    .symmetric_difference(&real)
+                    .any(|path| self.root.join(path).symlink_metadata().is_ok());
+                IgnoredCheck {
+                    must_copy,
+                    any_mismatch: true,
+                }
             }
             // The real index unreadable: the copy then says why.
-            _ => true,
+            _ => IgnoredCheck {
+                must_copy: true,
+                any_mismatch: true,
+            },
         }
     }
 
@@ -1068,6 +1160,26 @@ impl Repo {
     /// is gone or checked out elsewhere, or `path` that exists and is not empty;
     /// [`Error::WriteWorktree`] when the lock file in the common git dir cannot be made.
     pub(crate) fn add_worktree(&self, path: &Path, checkout: Checkout<'_>) -> Result<()> {
+        self.add_worktree_inner(path, checkout, false)
+    }
+
+    /// Like [`Repo::add_worktree`], disabling LFS smudge filters for untrusted pull-request
+    /// checkouts so attacker `.gitattributes` / `.lfsconfig` cannot execute or fetch via global
+    /// git-lfs filters outside the sandbox.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repo::add_worktree`].
+    pub(crate) fn add_worktree_untrusted(&self, path: &Path, checkout: Checkout<'_>) -> Result<()> {
+        self.add_worktree_inner(path, checkout, true)
+    }
+
+    fn add_worktree_inner(
+        &self,
+        path: &Path,
+        checkout: Checkout<'_>,
+        untrusted: bool,
+    ) -> Result<()> {
         let lock_path = self.common_dir()?.join("postil").join("worktree-add.lock");
         let lock_error = |source| Error::WriteWorktree {
             path: lock_path.clone(),
@@ -1094,13 +1206,25 @@ impl Repo {
             OsStr::new("core.hooksPath=/dev/null"),
             OsStr::new("-c"),
             OsStr::new("worktree.useRelativePaths=false"),
+        ];
+        if untrusted {
+            args.extend([
+                OsStr::new("-c"),
+                OsStr::new("filter.lfs.smudge="),
+                OsStr::new("-c"),
+                OsStr::new("filter.lfs.process="),
+                OsStr::new("-c"),
+                OsStr::new("filter.lfs.required=false"),
+            ]);
+        }
+        args.extend([
             OsStr::new("worktree"),
             OsStr::new("add"),
             OsStr::new("--quiet"),
             OsStr::new("--lock"),
             OsStr::new("--reason"),
             OsStr::new("Postil's worktree of a thread: end the thread in Postil to remove it"),
-        ];
+        ]);
         match checkout {
             Checkout::New { branch, fork } => {
                 args.extend([
@@ -1154,11 +1278,20 @@ impl Repo {
                 if path.symlink_metadata().is_ok() {
                     return Err(not_ours());
                 }
-                // `gitdir` holds the worktree's `.git` path as `git worktree add` wrote it.
-                let wanted = path.join(".git");
+                // `gitdir` holds the worktree's `.git` path as `git worktree add` wrote it
+                // (possibly relative to `record` under `worktree.useRelativePaths=true`, or with
+                // a symlinked ancestor such as `/var` vs `/private/var`).
+                let wanted = normalize_missing_path(&path.join(".git"));
                 let named = |record: &PathBuf| {
-                    fs::read_to_string(record.join("gitdir"))
-                        .is_ok_and(|gitdir| Path::new(gitdir.trim_end_matches('\n')) == wanted)
+                    fs::read_to_string(record.join("gitdir")).is_ok_and(|gitdir| {
+                        let raw = Path::new(gitdir.trim_end_matches('\n'));
+                        let resolved = if raw.is_absolute() {
+                            raw.to_path_buf()
+                        } else {
+                            record.join(raw)
+                        };
+                        normalize_missing_path(&resolved) == wanted
+                    })
                 };
                 let Ok(entries) = fs::read_dir(&records) else {
                     return Ok(None);
@@ -1188,6 +1321,16 @@ impl Repo {
         let back = record.join(back.trim_end_matches('\n'));
         let ours = fs::canonicalize(path.join(".git")).map_err(|_| not_ours())?;
         if fs::canonicalize(back).ok() != Some(ours) {
+            return Err(not_ours());
+        }
+        // And the record's `commondir` resolves back to this repository's common git dir: a
+        // tampered `commondir` pointing inside the worktree would redirect git's config and
+        // hooks away from the real repository.
+        let common_rel = fs::read_to_string(record.join("commondir")).map_err(|_| not_ours())?;
+        let expected_common = fs::canonicalize(self.common_dir()?).map_err(|_| not_ours())?;
+        let record_common = fs::canonicalize(record.join(common_rel.trim_end_matches('\n')))
+            .map_err(|_| not_ours())?;
+        if record_common != expected_common {
             return Err(not_ours());
         }
         Ok(Some(record))
@@ -1674,7 +1817,18 @@ impl Repo {
         // What was staged, not what `git status` lists: a submodule or a repository inside
         // the worktree with changes of its own is listed, but `git add` stages nothing for it,
         // and a commit of nothing fails. `diff --cached --quiet` exits 1 when there is any.
-        let staged = git(&self.root, &["diff", "--cached", "--quiet"]).is_err();
+        let staged = git(
+            &self.root,
+            &[
+                "diff",
+                "--cached",
+                "--quiet",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=none",
+            ],
+        )
+        .is_err();
         if staged {
             git(
                 &self.root,
@@ -1788,6 +1942,8 @@ impl Repo {
             Error::Git { stderr, .. } => Error::ReadWorkingTree { stderr },
             error => error,
         })?;
+        let unmerged_before =
+            run_git(&self.root, Some(&index), &["ls-files", "--unmerged"]).unwrap_or_default();
         let args = [
             "-c",
             "core.hooksPath=/dev/null",
@@ -1799,7 +1955,20 @@ impl Repo {
         .map(OsStr::new);
         match run_git_with(&self.root, Search::Here, Some(&index), &args, Some(patch)) {
             Ok(_) => Ok(()),
-            Err(Error::Git { stderr, .. }) if stderr.contains("with conflicts") => Ok(()),
+            Err(error) if matches!(&error, Error::Git { stderr, .. } if stderr.contains("with conflicts")) =>
+            {
+                // Only treat a failed `git apply --3way` as applied-with-conflicts when git
+                // actually wrote new unmerged conflict entries into Postil's temp index. When a
+                // later file in a multi-file patch fails `check_patch_list`, git aborts before
+                // writing anything to disk even though stderr still mentions "with conflicts".
+                let unmerged_after = run_git(&self.root, Some(&index), &["ls-files", "--unmerged"])
+                    .unwrap_or_default();
+                if !unmerged_after.is_empty() && unmerged_after != unmerged_before {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            }
             Err(error) => Err(error),
         }
     }
@@ -2234,10 +2403,9 @@ impl Repo {
             });
         }
         let full = self.root.join(file);
-        // A link may lead into git's own files all the same (`x -> .git`, committed in a
-        // clone). Only a path whose real place differs from its name is looked into further.
+        // A link (or an unusual non-`.git` gitdir inside the working tree) may resolve into git's
+        // own files: always verify `is_git_files` once canonicalized.
         if let Ok(real) = fs::canonicalize(&full)
-            && real != full
             && self.is_git_files(&real)
         {
             return Err(Error::OutsideRepository {

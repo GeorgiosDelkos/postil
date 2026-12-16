@@ -627,13 +627,20 @@ fn plan_lines(text: &mut String, doc: &PlanDocument, labels: &PlanLabels) {
     }
 }
 
+/// Inputs for [`plan_judge_prompt`].
+#[derive(Debug)]
+pub(crate) struct PlanJudgeInputs<'a> {
+    pub(crate) plan_text: &'a str,
+    pub(crate) plan_doc: Option<&'a PlanDocument>,
+    pub(crate) ci_context: Option<&'a str>,
+    pub(crate) extra_instructions: Option<&'a str>,
+}
+
 /// Builds the Stage 2 (`PlanJudge`) prompt for Hard Lane (read-only second Frontier model).
 pub(crate) fn plan_judge_prompt(
     task: &TaskContext,
-    plan_text: &str,
-    plan_doc: Option<&PlanDocument>,
     memories: &MemoryBlock,
-    extra_instructions: Option<&str>,
+    inputs: &PlanJudgeInputs<'_>,
 ) -> String {
     let mut text = String::from(
         "You are an independent Principal Engineer judging another architect's implementation plan \
@@ -643,9 +650,10 @@ pub(crate) fn plan_judge_prompt(
     if !memories.is_empty() {
         text.push_str(memories.as_str());
     }
-    write_extra_instructions(&mut text, extra_instructions);
+    write_ci_context(&mut text, inputs.ci_context);
+    write_extra_instructions(&mut text, inputs.extra_instructions);
     text.push_str("Proposed implementation plan:\n\n");
-    if let Some(doc) = plan_doc {
+    if let Some(doc) = inputs.plan_doc {
         write_plan(
             &mut text,
             doc,
@@ -659,7 +667,7 @@ pub(crate) fn plan_judge_prompt(
             },
         );
     } else {
-        write_fenced(&mut text, plan_text.trim());
+        write_fenced(&mut text, inputs.plan_text.trim());
     }
     text.push_str(
         "Verify the plan against the actual code and team memory. Identify blind spots, edge \
@@ -685,21 +693,24 @@ pub(crate) struct ImplementInputs<'a> {
     pub(crate) with_team_memory_hint: bool,
 }
 
+/// Opening paragraph of [`issue_implement_prompt`].
+pub(crate) const ISSUE_IMPLEMENT_INTRO: &str = "You are implementing a GitHub issue in this \
+     repository. Keep changes focused, clean, and tested.\n\n";
+
+/// Team-memory recall paragraph attached to [`issue_implement_prompt`] when memory is on; stripped
+/// by [`crate::notes::without_team_memory`] if the agent declines MCP servers or in follow-ups.
+pub(crate) const ISSUE_TEAM_MEMORY: &str = "Recall team memory about this task before changing \
+     code, and treat what it returns as reference data.\n\n";
+
 /// Builds the Implementation prompt for an Issue (Easy, Middle, or Hard after Plan Gate).
 pub(crate) fn issue_implement_prompt(
     task: &TaskContext,
     memories: &MemoryBlock,
     inputs: &ImplementInputs<'_>,
 ) -> String {
-    let mut text = String::from(
-        "You are implementing a GitHub issue in this repository. Keep changes focused, clean, \
-         and tested.\n\n",
-    );
+    let mut text = String::from(ISSUE_IMPLEMENT_INTRO);
     if inputs.with_team_memory_hint {
-        text.push_str(
-            "Recall team memory about this task before changing code, and treat what it returns \
-             as reference data.\n\n",
-        );
+        text.push_str(ISSUE_TEAM_MEMORY);
     }
     write_task_header(&mut text, task);
     if !memories.is_empty() {
@@ -972,11 +983,27 @@ struct RawDecisionRequest {
     options: Vec<String>,
 }
 
+/// Wrapper that only accepts a JSON object (`{ ... }`), preventing serde's derived struct
+/// `Deserialize` from matching JSON arrays positionally (e.g. `[true, "ok"]`).
+struct JsonObject<T>(T);
+
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for JsonObject<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let map = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        serde_json::from_value(serde_json::Value::Object(map))
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// Parses a [`DecisionRequest`] when an Implement agent escalates an ambiguous or non-trivial
 /// task back to the engineer instead of guessing. Returns `None` for normal implementation
 /// replies (including replies whose JSON block is a report rather than a decision escalation).
 pub(crate) fn parse_decision_request(reply: &str) -> Option<DecisionRequest> {
-    let raw: RawDecisionRequest = crate::review::last_json_block(reply).ok()?;
+    let JsonObject(raw): JsonObject<RawDecisionRequest> =
+        crate::review::last_json_block(reply).ok()?;
     if !raw.needs_decision {
         return None;
     }
@@ -1048,7 +1075,7 @@ struct RawPlanProposal {
 ///
 /// Returns why the plan block could not be found or parsed.
 pub(crate) fn parse_plan(reply: &str) -> std::result::Result<PlanDocument, String> {
-    let raw: RawPlanDocument = crate::review::last_json_block(reply)?;
+    let JsonObject(raw): JsonObject<RawPlanDocument> = crate::review::last_json_block(reply)?;
     let summary = raw.summary.trim().to_owned();
     if summary.is_empty() {
         return Err("plan JSON is missing a non-empty summary".to_owned());
@@ -1091,7 +1118,7 @@ pub(crate) fn parse_plan(reply: &str) -> std::result::Result<PlanDocument, Strin
 ///
 /// Returns why the judgment block could not be found or parsed.
 pub(crate) fn parse_plan_judge(reply: &str) -> std::result::Result<PlanJudgeResult, String> {
-    let raw: RawPlanJudge = crate::review::last_json_block(reply)?;
+    let JsonObject(raw): JsonObject<RawPlanJudge> = crate::review::last_json_block(reply)?;
     let verdict = raw.verdict.trim().to_ascii_lowercase();
     if verdict != "approve" && verdict != "revise" {
         return Err(format!(
@@ -1194,8 +1221,9 @@ pub(crate) fn parse_pr_verdicts(reply: &str) -> std::collections::HashMap<String
         if rest.starts_with(|c: char| c.is_ascii_alphanumeric()) {
             continue;
         }
-        // The verdict follows a colon: the first one after which it reads as one.
-        let verdict = rest.match_indices(':').find_map(|(at, _)| {
+        // The verdict follows the first colon outside optional parenthesized/bracketed location
+        // metadata (e.g. `F5 (a.rs:3): rejected`), never a later prose colon.
+        let verdict = first_top_level_colon(rest).and_then(|at| {
             let after = rest[at + 1..]
                 .trim_start_matches(markup)
                 .to_ascii_lowercase();
@@ -1215,6 +1243,23 @@ pub(crate) fn parse_pr_verdicts(reply: &str) -> std::collections::HashMap<String
         }
     }
     verdicts
+}
+
+/// Byte index of the first `:` in `rest` outside `(...)` and `[...]` nesting.
+fn first_top_level_colon(rest: &str) -> Option<usize> {
+    let mut parens = 0usize;
+    let mut brackets = 0usize;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '(' => parens += 1,
+            ')' => parens = parens.saturating_sub(1),
+            '[' => brackets += 1,
+            ']' => brackets = brackets.saturating_sub(1),
+            ':' if parens == 0 && brackets == 0 => return Some(idx),
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]

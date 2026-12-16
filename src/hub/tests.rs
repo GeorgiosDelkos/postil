@@ -718,3 +718,34 @@ fn collect_recall_jobs_caps_cold_sync_to_highest_priority_items() {
     let nums: Vec<u64> = jobs.iter().map(|((_, n), _)| *n).collect();
     assert_eq!(nums, vec![1, 20, 19, 18, 17]);
 }
+
+#[test]
+fn prune_closed_strips_recently_closed_issues_until_fetch_omits_them_or_grace_expires() {
+    let make = |n| {
+        evaluate_issue(
+            "/tmp/r",
+            "postil",
+            sample_issue(n, "T", &[]),
+            Vec::new(),
+            &[],
+        )
+    };
+    let mut pending = vec![(42, 1_000), (43, 1_000)];
+    let mut stale_fetch = vec![make(42), make(44)];
+    prune_closed(&mut pending, &mut stale_fetch, 1_010);
+    // #42 was stripped from stale fetch and remains pending; #43 was already absent so cleared.
+    assert_eq!(
+        stale_fetch.iter().map(|i| i.number).collect::<Vec<_>>(),
+        vec![44]
+    );
+    assert_eq!(pending, vec![(42, 1_000)]);
+
+    // Once the grace window expires, #42 is no longer stripped (e.g. reopened on GitHub).
+    let mut later_fetch = vec![make(42)];
+    prune_closed(&mut pending, &mut later_fetch, 1_000 + CREATED_GRACE_SECS);
+    assert_eq!(
+        later_fetch.iter().map(|i| i.number).collect::<Vec<_>>(),
+        vec![42]
+    );
+    assert_eq!(pending, Vec::<(u64, u64)>::new());
+}

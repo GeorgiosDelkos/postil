@@ -376,30 +376,33 @@ export function changesView({
       draw();
       viewEl.focus();
     };
-    const orderControl = segmented(
-      "changes-order",
-      [
-        ["walkthrough", "Walkthrough"],
-        ["files", "Files"],
-      ],
-      order,
-      choose((value) => (order = value)),
-      { disabled: !hasSteps() },
-    );
-    if (shown.run === null) orderControl.title = "A walkthrough shows one run: this is a thread";
-    else if (!shown.run.report) orderControl.title = "The run has no report";
-    else if (!hasSteps()) orderControl.title = "The run's report names no steps";
-    const riskControl = segmented(
-      "changes-risk",
-      [
-        ["all", "All"],
-        ["eyes", "Eyes first"],
-      ],
-      eyesFirst ? "eyes" : "all",
-      choose((value) => (eyesFirst = value === "eyes")),
-      { disabled: order !== "walkthrough" },
-    );
-    if (order !== "walkthrough") riskControl.title = "Ratings order the walkthrough's steps";
+    const items = [];
+    // Only show Walkthrough / Eyes-first controls when the diff actually has walkthrough steps,
+    // instead of crowding the header with disabled ghost tabs.
+    if (hasSteps()) {
+      const orderControl = segmented(
+        "changes-order",
+        [
+          ["walkthrough", "Walkthrough"],
+          ["files", "Files"],
+        ],
+        order,
+        choose((value) => (order = value)),
+      );
+      items.push(orderControl);
+      if (order === "walkthrough") {
+        const riskControl = segmented(
+          "changes-risk",
+          [
+            ["all", "All"],
+            ["eyes", "Eyes first"],
+          ],
+          eyesFirst ? "eyes" : "all",
+          choose((value) => (eyesFirst = value === "eyes")),
+        );
+        items.push(riskControl);
+      }
+    }
     const modeControl = segmented(
       "changes-mode",
       [
@@ -409,9 +412,9 @@ export function changesView({
       diffMode,
       choose((value) => (diffMode = value)),
     );
-    const items = [orderControl, riskControl, modeControl];
-    if (backToRuns) {
-      const runsBtn = el("button", "button", "Back to Runs");
+    items.push(modeControl);
+    if (backToRuns && !shown.rawTitle) {
+      const runsBtn = el("button", "button", "Back to Work");
       runsBtn.type = "button";
       runsBtn.addEventListener("click", () => {
         if (close()) backToRuns();
@@ -571,11 +574,12 @@ export function changesView({
     const nodes = [];
     let rows = null;
     let file = null;
-    let used = 0;
+    let drawn = 0;
+    let accounted = 0;
     let total = 0;
     for (const entry of entries) {
       total += entry.hunk?.lines.length ?? 0;
-      if (used >= limit && entry.hunk) continue;
+      if (drawn >= limit && entry.hunk) continue;
       if (entry.file !== file) {
         file = entry.file;
         const box = el("div", "changes-file");
@@ -590,15 +594,18 @@ export function changesView({
         continue;
       }
       const risk = risks.get(entry.hunk) ?? null;
-      const drawn = hunkView(file, entry.hunk, {
+      const view = hunkView(file, entry.hunk, {
         risk,
         marks: marks.get(file),
-        limit: limit - used,
+        limit: limit - drawn,
       });
-      used += drawn.used;
-      rows.append(drawn.node);
+      drawn += view.drawn;
+      accounted += view.accounted;
+      rows.append(view.node);
     }
-    if (used < total) nodes.push(moreButton(total - used, more, { collapsed: used === 0 }));
+    if (accounted < total) {
+      nodes.push(moreButton(total - accounted, more, { collapsed: drawn === 0 }));
+    }
     return nodes;
   }
 
@@ -621,25 +628,27 @@ export function changesView({
     }
     if (viewedFiles.has(file.path)) return part;
     const rows = el("div", "changes-rows");
-    let used = 0;
+    let drawn = 0;
+    let accounted = 0;
     const total = file.hunks.reduce((sum, hunk) => sum + hunk.lines.length, 0);
     for (const hunk of file.hunks) {
-      if (used >= limit) break;
+      if (drawn >= limit) break;
       const risk = risks.get(hunk) ?? null;
-      const drawn = hunkView(file, hunk, { risk, marks: marks.get(file), limit: limit - used });
-      used += drawn.used;
-      rows.append(drawn.node);
+      const view = hunkView(file, hunk, { risk, marks: marks.get(file), limit: limit - drawn });
+      drawn += view.drawn;
+      accounted += view.accounted;
+      rows.append(view.node);
     }
     part.append(rows);
-    if (used < total) {
+    if (accounted < total) {
       part.append(
         moreButton(
-          total - used,
+          total - accounted,
           () => {
             grow(`file:${file.path}`);
             redraw(part, fileView(file, marks, risks, limit + LINES_SHOWN));
           },
-          { collapsed: used === 0 },
+          { collapsed: drawn === 0 },
         ),
       );
     }
@@ -735,7 +744,7 @@ export function changesView({
         redraw(block, hunkView(file, hunk, { risk, marks, limit: Infinity }).node);
       });
       block.append(fold);
-      return { node: block, used: hunk.lines.length };
+      return { node: block, drawn: 1, accounted: hunk.lines.length };
     }
     const head = el("div", "changes-hunk");
     head.append(el("span", "changes-hunk-header", hunk.header));
@@ -754,7 +763,7 @@ export function changesView({
         appendMarks(block, marks, line.new);
       }
     }
-    return { node: block, used };
+    return { node: block, drawn: used, accounted: used };
   }
 
   // Progressively syntax-colors visible diff lines using `POST api/highlight/batch` per file

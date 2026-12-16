@@ -64,6 +64,8 @@ const ROLES = [
   "--added",
   "--removed",
   "--note",
+  "--attention",
+  "--info",
   "--map",
   "--syntax-type",
   "--syntax-keyword",

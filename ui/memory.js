@@ -184,9 +184,14 @@ export function pollMemory(url, { method = "GET", body, onReply }) {
     }
     inFlight = false;
     if (stopped) return;
-    onReply(reply);
-    if (reply.state === "pending") schedule();
-    else detachVisibility();
+    const pending = reply?.state === "pending";
+    if (!pending) detachVisibility();
+    try {
+      onReply(reply);
+    } finally {
+      if (pending && !stopped) schedule();
+      else detachVisibility();
+    }
   }
   void ask();
   return () => {

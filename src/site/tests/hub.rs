@@ -18,7 +18,7 @@ fn wait_for_pipeline_status(
     pipeline_id: &str,
     target: &str,
 ) -> serde_json::Value {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let list = get_json(site, PIPELINES);
         if let Some(found) = list
@@ -225,7 +225,7 @@ fn hard_lane_stage_fails_when_plan_output_is_unparseable() {
     let started: serde_json::Value = serde_json::from_str(&body).unwrap();
     let pipeline_id = started["id"].as_str().unwrap().to_owned();
 
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + 3 * WAIT;
     let failed = loop {
         let list = get_json(&site, PIPELINES);
         if let Some(found) = list
@@ -418,31 +418,60 @@ fn a_retry_restarts_a_failed_pipeline_s_failed_stage() {
     let started: serde_json::Value = serde_json::from_str(&body).unwrap();
     let pipeline_id = started["id"].as_str().unwrap().to_owned();
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let list = get_json(&site, PIPELINES);
-        if list
-            .as_array()
-            .and_then(|arr| arr.iter().find(|p| p["id"] == pipeline_id))
-            .is_some_and(|p| p["status"] == "failed")
-        {
-            break;
+    let first_run_id = {
+        let deadline = Instant::now() + 3 * WAIT;
+        loop {
+            let list = get_json(&site, PIPELINES);
+            if let Some(found) = list
+                .as_array()
+                .and_then(|arr| arr.iter().find(|p| p["id"] == pipeline_id))
+                && found["status"] == "failed"
+            {
+                break found["stages"][0]["runId"].as_str().unwrap().to_owned();
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out waiting for pipeline to fail");
+            let _ = nudges
+                .recv_timeout(left.min(Duration::from_millis(200)))
+                .ok();
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "timed out waiting for pipeline to fail");
-        let _ = nudges
-            .recv_timeout(left.min(Duration::from_millis(200)))
-            .ok();
-    }
+    };
 
     let retry_body = serde_json::json!({ "pipeline": pipeline_id }).to_string();
     let (status, body) = post(&site, "postil://localhost/api/lane/retry", &retry_body);
     assert_eq!(status, StatusCode::OK, "{body}");
     let retried: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(
-        !retried["historyRunIds"].as_array().unwrap().is_empty(),
-        "old failed run id should be archived in historyRunIds"
+        retried["historyRunIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == &first_run_id),
+        "old failed run id should be archived in historyRunIds: {retried}"
     );
+    let second_run_id = retried["stages"][0]["runId"].as_str().unwrap().to_owned();
+    assert_ne!(
+        second_run_id, first_run_id,
+        "retry should allocate a new run id for stage 0"
+    );
+    // Wait for the retried stage 0 run to actually finish before dropping the site.
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let list = get_json(&site, PIPELINES);
+        if let Some(found) = list
+            .as_array()
+            .and_then(|arr| arr.iter().find(|p| p["id"] == pipeline_id))
+            && found["stages"][0]["runId"] == second_run_id
+            && found["status"] == "failed"
+        {
+            break;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for retried stage 0");
+        let _ = nudges
+            .recv_timeout(left.min(Duration::from_millis(200)))
+            .ok();
+    }
 }
 
 #[test]
@@ -597,11 +626,26 @@ fn hub_badge_and_events_mark_read_round_trip() {
     .unwrap();
 
     let site = repo.empty_site();
-    assert_eq!(
-        get_json(&site, "postil://localhost/api/hub/badge")["unreadEvents"],
-        2
-    );
+    let badge = get_json(&site, "postil://localhost/api/hub/badge");
+    assert_eq!(badge["unreadEvents"], 2);
+    assert_eq!(badge["openItems"], 0);
     assert_eq!(get_json(&site, HUB)["unreadEvents"], 2);
+
+    let repo_path = repo.root.to_string_lossy().into_owned();
+    let mut pr = sample_auto_issue(&repo_path, 9, "PR");
+    pr.kind = WorkKind::PullRequest;
+    site.hub.seed_snapshot(
+        &repo_path,
+        vec![
+            sample_auto_issue(&repo_path, 1, "Issue A"),
+            sample_auto_issue(&repo_path, 2, "Issue B"),
+            pr,
+        ],
+    );
+    assert_eq!(
+        get_json(&site, "postil://localhost/api/hub/badge")["openItems"],
+        3
+    );
 
     let (status, body) = post(
         &site,
@@ -1708,6 +1752,9 @@ fn hub_events_that_come_in_after_shutdown_fetch_nothing() {
     fs::remove_file(&calls).unwrap();
 
     site.shutdown();
+    // Use a distinct Actions run id so this check cannot collide with the first fetch's
+    // `CI_FETCHES` deduplication key even if the detached thread has not exited yet.
+    pr.checks[0].details_url = "https://github.com/org/bg-b/actions/runs/43".to_owned();
     failed.id = "ev-ci-2".to_owned();
     site.handle_hub_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
     std::thread::sleep(Duration::from_millis(500));
@@ -1864,6 +1911,7 @@ fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
         message: None,
         fetched_at: Some(now),
         retry_after: None,
+        unverified_unavailable: false,
     });
     drop(poller.query(&["Fake"], std::ffi::OsStr::new(""), QuotaFetch::Refresh));
     poller.join_probes();
@@ -2128,4 +2176,268 @@ fn hub_evaluate_respects_freshness_on_open_regardless_of_autopilot() {
     );
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("No enabled and installed AI agent"), "{body}");
+}
+
+#[test]
+fn issue_with_open_pr_blocks_implement_plan_and_auto_evaluation() {
+    let repo = TempRepo::new("hub-open-pr-blocks");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[]);
+    let repo_path = repo.root.to_string_lossy().into_owned();
+
+    let issue = sample_auto_issue(&repo_path, 55, "Add widget");
+    let mut pr = sample_auto_issue(&repo_path, 91, "Add widget (#55)");
+    pr.kind = WorkKind::PullRequest;
+    pr.body = "Closes #55\n\nImplemented.".to_owned();
+    pr.url = "https://github.com/owner/repo/pull/91".to_owned();
+    site.hub.seed_snapshot(&repo_path, vec![issue, pr]);
+
+    // 1. Auto-evaluation (`force: false`) skips an issue that already has an open PR.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/hub/evaluate",
+        &serde_json::json!({
+            "repo": repo_path,
+            "kind": "issue",
+            "number": 55,
+            "force": false,
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let eval_reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(eval_reply["linkedPr"]["number"], 91);
+    assert!(eval_reply["aiEvaluating"].is_null());
+
+    // 2. Starting an Issue implementation lane is refused when an open PR exists.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/lane/start",
+        &serde_json::json!({
+            "lane": "easy",
+            "kind": "issue",
+            "number": 55,
+            "title": "Add widget",
+            "body": "",
+            "url": "https://github.com/owner/repo/issues/55",
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #91"), "{body}");
+
+    // 3. Creating a Planning Mode session from that source issue is also refused.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/plans",
+        &serde_json::json!({
+            "repoPath": repo_path,
+            "repoName": "repo",
+            "title": "Plan #55",
+            "sourceIssue": {
+                "number": 55,
+                "title": "Add widget",
+                "url": "https://github.com/owner/repo/issues/55"
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #91"), "{body}");
+}
+
+#[test]
+fn open_pr_blocks_uncached_issue_and_existing_plan_turns_and_judging() {
+    let repo = TempRepo::new("hub-open-pr-uncached-plan");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[]);
+    let repo_path = repo.root.to_string_lossy().into_owned();
+
+    // Create a plan on issue #57 before any PR exists.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/plans",
+        &serde_json::json!({
+            "repoPath": repo_path,
+            "repoName": "repo",
+            "title": "Plan #57",
+            "sourceIssue": {
+                "number": 57,
+                "title": "Uncached issue",
+                "url": "https://github.com/owner/repo/issues/57"
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let plan: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let plan_id = plan["id"].as_str().unwrap();
+
+    // Seed ONLY PR #93 closing #57 (issue #57 is NOT in the Hub cache, e.g. past 100-item cap).
+    let mut pr93 = sample_auto_issue(&repo_path, 93, "Fix uncached issue");
+    pr93.kind = WorkKind::PullRequest;
+    pr93.body = "Fixes #57".to_owned();
+    pr93.url = "https://github.com/owner/repo/pull/93".to_owned();
+    site.hub.seed_snapshot(&repo_path, vec![pr93]);
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/lane/start",
+        &serde_json::json!({
+            "lane": "easy",
+            "kind": "issue",
+            "number": 57,
+            "title": "Uncached issue",
+            "body": "",
+            "url": "https://github.com/owner/repo/issues/57",
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #93"), "{body}");
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/plans/turn",
+        &serde_json::json!({ "id": plan_id, "prompt": "Add more detail" }).to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #93"), "{body}");
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/plans/judge",
+        &serde_json::json!({ "id": plan_id }).to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #93"), "{body}");
+}
+
+#[test]
+fn hub_close_issue_closes_on_github_posts_comment_and_prunes_cache() {
+    let repo = TempRepo::new("hub-close-issue");
+    repo.write("a.txt", "hello\n");
+    let gh = repo.home().join("test-gh");
+    fs::create_dir_all(&gh).unwrap();
+    fs::write(
+        gh.join("gh"),
+        "#!/bin/sh\n\
+         d=$(dirname \"$0\")\n\
+         echo \"$*\" >> \"$d/calls\"\n\
+         if [ \"$1 $2\" = \"issue comment\" ]; then\n\
+           cat > \"$d/comment.md\"\n\
+           if [ -f \"$d/fail-comment\" ]; then\n\
+             echo \"comment rate limited\" >&2\n\
+             exit 1\n\
+           fi\n\
+           echo \"https://github.com/owner/repo/issues/$3#issuecomment-999\"\n\
+         fi\n\
+         exit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", std::slice::from_ref(&gh));
+    let repo_path = repo.root.to_string_lossy().into_owned();
+    let close_url = "postil://localhost/api/hub/issues/close";
+
+    // Reject unmonitored repo and invalid issue number.
+    let (status, _) = post(
+        &site,
+        close_url,
+        &serde_json::json!({ "repo": repo_path, "number": 42 }).to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    site.hub.seed_snapshot(
+        &repo_path,
+        vec![
+            sample_auto_issue(&repo_path, 42, "Already fixed bug"),
+            sample_auto_issue(&repo_path, 43, "Obsolete request"),
+        ],
+    );
+
+    let (status, _) = post(
+        &site,
+        close_url,
+        &serde_json::json!({ "repo": repo_path, "number": 0 }).to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 1. Close #42 as completed with an explanatory comment.
+    let comment_text =
+        "Closing this issue as already fixed in commit abc123.\n\n- Fixed in src/hub.rs";
+    let (status, body) = post(
+        &site,
+        close_url,
+        &serde_json::json!({
+            "repo": repo_path, "number": 42, "reason": "completed", "comment": comment_text,
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(reply["closed"], true);
+    assert_eq!(
+        reply["commentUrl"],
+        "https://github.com/owner/repo/issues/42#issuecomment-999"
+    );
+    assert!(reply["commentError"].is_null());
+    let remaining: Vec<u64> = reply["hub"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["number"].as_u64())
+        .collect();
+    assert_eq!(remaining, vec![43]);
+    assert_eq!(
+        fs::read_to_string(gh.join("comment.md")).unwrap(),
+        comment_text
+    );
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(
+        calls.contains("issue close 42 --reason completed"),
+        "{calls}"
+    );
+    assert!(calls.contains("issue comment 42 --body-file -"), "{calls}");
+
+    // 2. If close succeeds and comment fails, issue is still pruned and commentError is reported.
+    fs::write(gh.join("fail-comment"), "").unwrap();
+    let (status, body) = post(
+        &site,
+        close_url,
+        &serde_json::json!({
+            "repo": repo_path, "number": 43, "reason": "not_planned", "comment": "Closing as obsolete.",
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply2: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(reply2["closed"], true);
+    assert!(
+        reply2["commentError"]
+            .as_str()
+            .is_some_and(|m| m.contains("comment rate limited")),
+        "{reply2}"
+    );
+    assert_eq!(reply2["hub"]["items"], serde_json::json!([]));
+}
+
+#[test]
+fn hub_close_issue_rejects_oversized_comment_before_calling_gh() {
+    let repo = TempRepo::new("hub-close-oversized");
+    repo.write("a.txt", "hello\n");
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[]);
+    let repo_path = repo.root.to_string_lossy().into_owned();
+    site.hub
+        .seed_snapshot(&repo_path, vec![sample_auto_issue(&repo_path, 42, "Bug")]);
+
+    let huge = "x".repeat(65_537);
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/hub/issues/close",
+        &serde_json::json!({ "repo": repo_path, "number": 42, "comment": huge }).to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("65536"), "{body}");
 }

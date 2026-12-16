@@ -194,6 +194,9 @@ export function runStore({ render, onChange, onLoaded, onError }) {
         unask(id);
       }
     }
+    for (const id of liveViews.keys()) {
+      if (!valid.has(id)) liveViews.delete(id);
+    }
     liveThreads = new Map((reply.live ?? []).map((live) => [live.id, live.thread]));
   }
 
@@ -201,7 +204,11 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   async function fetchLive(id, known) {
     const after = known?.total ?? 0;
     const response = await fetch(`api/run?id=${encodeURIComponent(id)}&after=${after}`);
-    if (!response.ok) throw new Error(await response.text());
+    if (!response.ok) {
+      const error = new Error(await response.text());
+      error.status = response.status;
+      throw error;
+    }
     const reply = await response.json();
     if (!known) return reply;
     const entries = appendEntries(known.entries, reply.entries);
@@ -217,14 +224,28 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     if (previous && previous.id !== run?.id && isLive(previous)) {
       liveViews.set(previous.id, previous);
     }
-    // Fetch all other live runs concurrently instead of sequentially.
+    // Fetch all other live runs concurrently; tolerate per-run 404s so a deleted run never
+    // poisons the whole batch into an infinite retry loop.
     const liveIds = [...new Set([...liveThreads.keys(), ...liveViews.keys()])].filter(
       (id) => id !== run?.id,
     );
-    const fetched = await Promise.all(
+    const settled = await Promise.allSettled(
       liveIds.map(async (id) => [id, await fetchLive(id, liveViews.get(id))]),
     );
-    for (const [id, view] of fetched) {
+    let firstError = null;
+    for (let i = 0; i < settled.length; i += 1) {
+      const outcome = settled[i];
+      if (outcome.status === "rejected") {
+        if (outcome.reason?.status === 404) {
+          liveViews.delete(liveIds[i]);
+          listStale = true;
+          ended = true;
+        } else if (!firstError) {
+          firstError = outcome.reason;
+        }
+        continue;
+      }
+      const [id, view] = outcome.value;
       if (isLive(view)) {
         liveViews.set(id, view);
         continue;
@@ -236,6 +257,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
       listStale = true;
       ended = true;
     }
+    if (firstError) throw firstError;
     for (const id of liveViews.keys()) {
       if (id === run?.id || !liveThreads.has(id)) liveViews.delete(id);
     }
@@ -271,7 +293,15 @@ export function runStore({ render, onChange, onLoaded, onError }) {
         const next = await fetchRun();
         // With no latest run there is nothing to read, unless a live run of another thread is
         // followed: an analysis is never the latest run (src/run.rs, `Runner::analyze`).
-        if (next === null && previous === null && !listStale && liveThreads.size === 0) continue;
+        if (
+          next === null &&
+          previous === null &&
+          !listStale &&
+          liveThreads.size === 0 &&
+          liveViews.size === 0
+        ) {
+          continue;
+        }
         run = next;
         // The run the latest replaced, once over, never changes: kept as it was read, with
         // what was folded from its entries, where the next draw of its thread would otherwise
@@ -374,6 +404,7 @@ export function runStore({ render, onChange, onLoaded, onError }) {
   // Drops every run read, after a note's delete may have deleted runs, and fetches again.
   function reload() {
     others.clear();
+    liveViews.clear();
     evicted.clear();
     asked.clear();
     runAsk.clear();

@@ -93,10 +93,10 @@ impl Site {
             },
             "/api/run/preview" => match *method {
                 Method::GET => match query_value(query, "notes") {
-                    Some(ids) => {
-                        let agent = query_value(query, "agent");
-                        json_or_error(self.preview_run(&ids, agent.as_deref()))
-                    }
+                    Some(ids) => match super::http::query_param(query, "agent") {
+                        Ok(agent) => json_or_error(self.preview_run(&ids, agent.as_deref())),
+                        Err(error) => json_or_error(Err(error)),
+                    },
                     None => bad_request("expected ?notes=N1,N2"),
                 },
                 _ => not_allowed("GET ?notes=N1,N2"),
@@ -212,7 +212,7 @@ impl Site {
     fn changes(&self, query: &str) -> Result<Vec<u8>> {
         let from = query_value(query, "from")
             .ok_or_else(|| Error::BadRequest("expected ?from=<run id>".to_owned()))?;
-        let to = query_value(query, "to").unwrap_or_else(|| from.clone());
+        let to = super::http::query_param(query, "to")?.unwrap_or_else(|| from.clone());
         Ok(to_json(&self.runner()?.changes(&from, &to)?))
     }
 
@@ -247,7 +247,9 @@ impl Site {
     /// engineer's changes since the last commit, which a new thread does not see, and whether
     /// the file is among them, as the send step's preview says for its notes.
     fn uncommitted(&self, query: &str) -> Result<Vec<u8>> {
-        let files: Vec<String> = query_value(query, "file").into_iter().collect();
+        let files: Vec<String> = super::http::query_param(query, "file")?
+            .into_iter()
+            .collect();
         // Answers no-project as the other run routes do, before reading the working tree.
         let repo = self.repo()?;
         Ok(to_json(&uncommitted_among(&repo, &files)))
@@ -370,7 +372,7 @@ impl Site {
 
 /// The `after` of `GET /api/run?after=N`: the number of entries the page has; 0 without it.
 fn after_of(query: &str) -> Result<usize> {
-    query_value(query, "after").map_or(Ok(0), |after| {
+    super::http::query_param(query, "after")?.map_or(Ok(0), |after| {
         after.parse().map_err(|_| {
             Error::BadRequest(format!("after={after:?}: expected a number of entries"))
         })

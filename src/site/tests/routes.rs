@@ -183,6 +183,16 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "POST {\"language\": \"rust\", \"text\": \"...\"}",
     ),
     (
+        "/api/highlight/batch",
+        &[Method::POST],
+        "POST {\"blocks\": [{\"language\": \"rust\", \"text\": \"...\"}]}",
+    ),
+    (
+        "/api/hub/issues/close",
+        &[Method::POST],
+        "POST {\"repo\": ..., \"number\": ..., \"comment\"?: ..., \"reason\"?: \"completed\"|\"not_planned\"}",
+    ),
+    (
         "/api/hub/events/read",
         &[Method::POST],
         "POST {\"id\": \"...\" | null}",
@@ -322,6 +332,7 @@ fn a_path_that_is_no_route_is_not_found_whatever_the_method() {
         "/api/plans/nothing",
         "/api/definitions/nothing",
         "/api/agents/nothing",
+        "/api/highlight/nothing",
     ] {
         for method in &METHODS {
             assert_eq!(

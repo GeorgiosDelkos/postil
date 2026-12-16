@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use events::{EventStore, HubEvent, HubEventKind};
 pub(crate) use pipelines::{
     HubPipelineSummary, PipelineBrief, attach_pipelines_with_repos, index_best_pipeline_briefs,
+    local_open_pr_for_issue,
 };
 use triage::re_score_item;
 pub(crate) use triage::{decision_label_match, evaluate_issue, evaluate_pr};
@@ -162,6 +163,12 @@ pub(crate) struct HubItem {
     /// Active or most recent lane pipeline working on this item (populated dynamically on view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline: Option<HubPipelineSummary>,
+    /// Open PR in the same repository whose title/body closes this issue (computed dynamically).
+    #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
+    pub(crate) linked_pr: Option<HubLinkedPr>,
+    /// Issue numbers in the same repository that this pull request closes (computed dynamically).
+    #[serde(skip_deserializing, default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) linked_issues: Vec<u64>,
     /// Latest read-only AI agent evaluation of this item against the live repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ai_evaluation: Option<IssueEvaluation>,
@@ -178,8 +185,22 @@ pub(crate) struct HubItem {
 }
 
 impl HubItem {
-    /// Applies a completed background AI evaluation onto this item's priority, score, and lane.
-    pub(crate) fn apply_ai_evaluation(&mut self, eval: IssueEvaluation) {
+    /// Applies a completed background AI evaluation onto this item's priority, score, and lane,
+    /// enforcing deterministic triage safety rails (decision labels, P0/P1 items, and large PRs
+    /// are never downgraded to Easy Lane).
+    pub(crate) fn apply_ai_evaluation(&mut self, mut eval: IssueEvaluation) {
+        eval.priority_score = eval.priority_score.min(100);
+        let needs_decision = decision_label_match(&self.labels).is_some();
+        let high_priority = matches!(eval.priority, Priority::P0 | Priority::P1);
+        let large_pr = self.kind == WorkKind::PullRequest
+            && (self.additions.saturating_add(self.deletions) > 300 || self.changed_files > 10);
+        if eval.recommended_lane == Lane::Easy && (needs_decision || high_priority || large_pr) {
+            eval.recommended_lane = if needs_decision || eval.priority == Priority::P0 {
+                Lane::Hard
+            } else {
+                Lane::Middle
+            };
+        }
         self.priority = eval.priority;
         self.priority_score = eval.priority_score;
         self.priority_reason.clone_from(&eval.priority_reason);
@@ -187,6 +208,22 @@ impl HubItem {
         self.lane_reason.clone_from(&eval.lane_reason);
         self.ai_evaluation = Some(eval);
     }
+}
+
+/// Result of closing a GitHub issue from the Hub (optionally posting an explanatory comment).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloseIssueOutcome {
+    pub(crate) comment_url: Option<String>,
+    pub(crate) comment_error: Option<String>,
+}
+
+/// Open GitHub pull request in the same repository that links and closes a Hub issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HubLinkedPr {
+    pub(crate) number: u64,
+    pub(crate) url: String,
+    pub(crate) is_draft: bool,
 }
 
 /// Relevance assessment produced by a background read-only AI issue evaluation.
@@ -325,6 +362,7 @@ fn check_events(
 
 enum EventsAndLists {
     Unchanged,
+    RateLimited,
     Fetched {
         etag: Option<String>,
         issues: Result<Vec<github::GhIssue>>,
@@ -363,9 +401,8 @@ fn fetch_events_and_lists(
     let check = || check_events(gh, repo, search_path, query.prev_by_key, query.prev_etag);
     if query.shortcut {
         let etag = match check() {
-            Some(github::EtagCheck::Unchanged | github::EtagCheck::RateLimited) => {
-                return EventsAndLists::Unchanged;
-            }
+            Some(github::EtagCheck::Unchanged) => return EventsAndLists::Unchanged,
+            Some(github::EtagCheck::RateLimited) => return EventsAndLists::RateLimited,
             Some(github::EtagCheck::Changed(etag)) => etag,
             None => None,
         };
@@ -416,6 +453,31 @@ const FULL_REFRESH_SECS: u64 = 15 * 60;
 /// creation. Past it, an issue a fetch leaves out is taken as gone (closed since, say).
 const CREATED_GRACE_SECS: u64 = 5 * 60;
 
+/// GitHub's hard maximum length for an issue comment body (in Unicode scalar values).
+const MAX_GITHUB_COMMENT_CHARS: usize = 65_536;
+
+/// Strips from `items`, a full fetch, issues closed here less than [`CREATED_GRACE_SECS`] ago so
+/// an in-flight sync that ran before the close cannot resurrect them or raise a spurious
+/// `IssueOpened` event. Entries are dropped once a full fetch omits them or the grace expires.
+fn prune_closed(pending: &mut Vec<(u64, u64)>, items: &mut Vec<HubItem>, now: u64) {
+    pending.retain(|&(number, at)| {
+        let still_present = items
+            .iter()
+            .any(|i| i.kind == WorkKind::Issue && i.number == number);
+        if !still_present {
+            return false;
+        }
+        if now
+            .checked_sub(at)
+            .is_none_or(|passed| passed >= CREATED_GRACE_SECS)
+        {
+            return false;
+        }
+        items.retain(|i| !(i.kind == WorkKind::Issue && i.number == number));
+        true
+    });
+}
+
 /// Merges into `items`, a full fetch, the issues created here that it leaves out, and keeps in
 /// `pending` those still owed a fetch of their own: not listed yet, and created less than
 /// [`CREATED_GRACE_SECS`] before `now`.
@@ -450,6 +512,9 @@ struct RepoSyncState {
     /// Issues created here, with when: merged into what a full fetch returns until it lists
     /// them itself, or [`CREATED_GRACE_SECS`] passes ([`merge_created`]).
     pending_created: Vec<(HubItem, u64)>,
+    /// Issue numbers closed here, with when: stripped from an in-flight full fetch until GitHub
+    /// omits them or [`CREATED_GRACE_SECS`] passes ([`prune_closed`]).
+    pending_closed: Vec<(u64, u64)>,
     syncing: bool,
     generation: u64,
     last_synced: Option<u64>,
@@ -648,6 +713,9 @@ pub(crate) struct HubManager {
     /// from the first time it was opened (only then does `git` run), and the write is of one
     /// snapshot.
     cache_writes: Arc<Mutex<()>>,
+    /// Serializes in-process `hub-events.json` snapshots and writes so a concurrent `remove_repo`
+    /// cannot be overwritten by an older snapshot taken before the removal.
+    events_writes: Arc<Mutex<()>>,
 }
 
 /// The most repositories that sync at once ([`HubManager::sync_slots`]).
@@ -764,6 +832,7 @@ impl HubManager {
             scheduler: Arc::new(SchedulerControl::default()),
             sync_slots: Arc::new(SyncSlots::default()),
             cache_writes: Arc::new(Mutex::new(())),
+            events_writes: Arc::new(Mutex::new(())),
         }
     }
 
@@ -898,8 +967,23 @@ impl HubManager {
         lock(&self.inner).events.unread_count()
     }
 
+    /// Returns the total open issues and pull requests across currently selected monitored repos
+    /// from the in-memory snapshot (no repo opens or filesystem I/O, keeping `/api/hub/badge`
+    /// fast).
+    pub(crate) fn open_item_count(&self) -> usize {
+        let inner = lock(&self.inner);
+        inner
+            .repos
+            .iter()
+            .filter(|entry| entry.selected)
+            .filter_map(|entry| inner.by_path.get(&entry.path))
+            .map(|state| state.items.len())
+            .sum()
+    }
+
     /// Marks one event (`Some(id)`) or all events (`None`) as read and persists the event store.
     pub(crate) fn mark_events_read(&self, id: Option<&str>) {
+        let writing_events = lock(&self.events_writes);
         let (changed, to_save) = {
             let mut inner = lock(&self.inner);
             let changed = inner.events.mark_read(id);
@@ -911,6 +995,7 @@ impl HubManager {
         {
             events::save_events_file(file, snapshot, &[]);
         }
+        drop(writing_events);
         if changed {
             (self.notify)();
         }
@@ -941,7 +1026,7 @@ impl HubManager {
     /// next full fetch. A later fetch says what GitHub holds, a draft again included.
     pub(crate) fn mark_ready(&self, repo_path: &str, target: &str) {
         let canonical = canonical_or_raw(repo_path);
-        let number = target.parse::<u64>().ok();
+        let number = pr_number_of_target(target);
         self.change_item(
             repo_path,
             |i| {
@@ -949,7 +1034,14 @@ impl HubManager {
                     && i.is_draft
                     && (i.url == target || Some(i.number) == number)
             },
-            |slot| slot.is_draft = false,
+            |slot| {
+                slot.is_draft = false;
+                if slot.ai_evaluation.is_none() {
+                    let memories = slot.memories.clone();
+                    let components = slot.affected_components.clone();
+                    *slot = triage::re_score_item(slot.clone(), memories, &components);
+                }
+            },
         );
         // A full fetch under way read the draft before GitHub took the change, and its items
         // replace these: the next sync reads GitHub again rather than trust the events feed,
@@ -1119,6 +1211,7 @@ impl HubManager {
     pub(crate) fn remove_repo(&self, path: &str) {
         let canonical = canonical_or_raw(path);
         let held = self.lock_file();
+        let writing_events = lock(&self.events_writes);
         let mut inner = lock(&self.inner);
         let mut added = self.reread(&mut inner);
         inner
@@ -1149,6 +1242,7 @@ impl HubManager {
         {
             events::save_events_file(file, snapshot, &removed);
         }
+        drop(writing_events);
         self.finish_reread(added);
     }
 
@@ -1251,7 +1345,20 @@ impl HubManager {
                     // the queue through each sync, and the workers would run one at a time.
                     let next = || lock(&worker_queue).pop_front();
                     while let Some((path, generation)) = next() {
-                        manager.run_sync(&path, generation, use_memory, force);
+                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            manager.run_sync(&path, generation, use_memory, force);
+                        }));
+                        if res.is_err() {
+                            let mut inner = lock(&manager.inner);
+                            if let Some(entry) = inner.by_path.get_mut(&path)
+                                && entry.generation == generation
+                            {
+                                entry.syncing = false;
+                                entry.failed("hub sync worker panicked".to_owned());
+                            }
+                            drop(inner);
+                            (manager.notify)();
+                        }
                     }
                 });
             if spawned.is_ok() {
@@ -1327,23 +1434,66 @@ impl HubManager {
         eval::AiEvalApply::Applied
     }
 
-    /// Returns all currently cached open issues across selected monitored repositories.
+    /// Returns all currently cached open issues across selected monitored repositories, stamped
+    /// with any open pull request in the same repository that already closes the issue.
     pub(crate) fn open_issues_for_eval(&self) -> Vec<HubItem> {
-        let inner = lock(&self.inner);
+        let per_repo: Vec<Vec<HubItem>> = {
+            let inner = lock(&self.inner);
+            inner
+                .repos
+                .iter()
+                .filter(|repo| repo.selected)
+                .filter_map(|repo| inner.by_path.get(&repo.path))
+                .filter(|state| state.items.iter().any(|i| i.kind == WorkKind::Issue))
+                .map(|state| state.items.clone())
+                .collect()
+        };
         let mut out = Vec::new();
-        for repo in &inner.repos {
-            if !repo.selected {
-                continue;
-            }
-            if let Some(state) = inner.by_path.get(&repo.path) {
-                for item in &state.items {
-                    if item.kind == WorkKind::Issue {
-                        out.push(item.clone());
-                    }
-                }
-            }
+        for mut repo_items in per_repo {
+            stamp_linked_prs(&mut repo_items);
+            out.extend(repo_items.into_iter().filter(|i| i.kind == WorkKind::Issue));
         }
         out
+    }
+
+    /// Cheap check (no repo opening or pipeline disk I/O) for whether any selected repository
+    /// currently holds an open issue without a linked open pull request.
+    pub(crate) fn has_open_issue_without_linked_pr(&self) -> bool {
+        let per_repo: Vec<Vec<HubItem>> = {
+            let inner = lock(&self.inner);
+            inner
+                .repos
+                .iter()
+                .filter(|repo| repo.selected)
+                .filter_map(|repo| inner.by_path.get(&repo.path))
+                .filter(|state| state.items.iter().any(|i| i.kind == WorkKind::Issue))
+                .map(|state| state.items.clone())
+                .collect()
+        };
+        per_repo.into_iter().any(|repo_items| {
+            let linked = linked_prs_by_issue(&repo_items);
+            repo_items
+                .iter()
+                .any(|item| item.kind == WorkKind::Issue && !linked.contains_key(&item.number))
+        })
+    }
+
+    /// Returns the best open pull request cached in `repo_path` that closes `issue_number`,
+    /// regardless of whether the issue itself is present in the Hub cache.
+    pub(crate) fn linked_pr_for_issue(
+        &self,
+        repo_path: &str,
+        issue_number: u64,
+    ) -> Option<HubLinkedPr> {
+        let prs: Vec<HubItem> = self.read_state(repo_path, |state| {
+            state
+                .items
+                .iter()
+                .filter(|item| item.kind == WorkKind::PullRequest)
+                .cloned()
+                .collect()
+        })?;
+        linked_pr_for_issue_in_prs(&prs, issue_number)
     }
 
     /// Re-evaluates a single item with fresh `hippius-mem` recall and architecture map matching.
@@ -1380,36 +1530,55 @@ impl HubManager {
         updated.memories_checked = memories_checked;
 
         let writing = lock(&self.cache_writes);
-        let to_save = {
+        let (to_save, prs_for_link) = {
             let mut inner = lock(&self.inner);
-            inner.by_path.get_mut(&key_used).map(|state| {
-                if let Some(slot) = state
-                    .items
-                    .iter_mut()
-                    .find(|i| i.kind == kind && i.number == number)
-                {
-                    // The item as it is now is scored with the memories found, not the copy
-                    // read before the recall: a sync may have landed meanwhile with a newer
-                    // revision, or a CI log been stored on it, which the copy would put back
-                    // without. At a newer revision (retitled, relabelled), the recall asked
-                    // after the old one: the item keeps its own memories and is asked again.
-                    if slot.revision == updated.revision {
-                        updated =
-                            re_score_item(slot.clone(), updated.memories.clone(), &components);
-                        updated.memories_checked = memories_checked;
-                    } else {
-                        updated = re_score_item(slot.clone(), slot.memories.clone(), &components);
-                        updated.memories_checked = false;
+            inner
+                .by_path
+                .get_mut(&key_used)
+                .map_or((None, Vec::new()), |state| {
+                    if let Some(slot) = state
+                        .items
+                        .iter_mut()
+                        .find(|i| i.kind == kind && i.number == number)
+                    {
+                        // The item as it is now is scored with the memories found, not the copy
+                        // read before the recall: a sync may have landed meanwhile with a newer
+                        // revision, or a CI log been stored on it, which the copy would put back
+                        // without. At a newer revision (retitled, relabelled), the recall asked
+                        // after the old one: the item keeps its own memories and is asked again.
+                        if slot.revision == updated.revision {
+                            updated =
+                                re_score_item(slot.clone(), updated.memories.clone(), &components);
+                            updated.memories_checked = memories_checked;
+                        } else {
+                            updated =
+                                re_score_item(slot.clone(), slot.memories.clone(), &components);
+                            updated.memories_checked = false;
+                        }
+                        *slot = updated.clone();
                     }
-                    *slot = updated.clone();
-                }
-                state.cache_snapshot()
-            })
+                    let prs = if kind == WorkKind::Issue {
+                        state
+                            .items
+                            .iter()
+                            .filter(|i| i.kind == WorkKind::PullRequest)
+                            .cloned()
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    (state.cache_snapshot(), prs)
+                })
         };
-        if let Some(Some((ts, items_snapshot, etag))) = to_save {
+        if let Some((ts, items_snapshot, etag)) = to_save {
             save_repo_cache(&repo, ts, &items_snapshot, etag);
         }
         drop(writing);
+        if kind == WorkKind::Issue {
+            updated.linked_pr = linked_pr_for_issue_in_prs(&prs_for_link, number);
+        } else {
+            updated.linked_issues = pr_closing_issues(&updated);
+        }
         (self.notify)();
         Ok(updated)
     }
@@ -1525,6 +1694,100 @@ impl HubManager {
         Ok(item)
     }
 
+    /// Closes GitHub issue `number` in a monitored repository via `gh issue close`, optionally
+    /// posts an explanatory comment via `gh issue comment`, and removes the closed issue from the
+    /// local Hub cache immediately.
+    ///
+    /// Closing runs before commenting so a permission/not-found failure never leaves a stray
+    /// "closing this issue" comment on an open issue. If closing succeeds and commenting fails,
+    /// the issue is still removed from the Hub cache and `comment_error` carries the reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::BadRequest`] for an invalid issue number or unmonitored repository, or
+    /// [`Error::GitHub`] when `gh` is unavailable or fails to close the issue.
+    pub(crate) fn close_issue(
+        &self,
+        repo_path: &str,
+        number: u64,
+        reason: github::IssueCloseReason,
+        comment: &str,
+    ) -> Result<CloseIssueOutcome> {
+        if number == 0 {
+            return Err(Error::BadRequest(
+                "issue number must be positive".to_owned(),
+            ));
+        }
+        let trimmed_comment = comment.trim_end();
+        if trimmed_comment.chars().count() > MAX_GITHUB_COMMENT_CHARS {
+            return Err(Error::BadRequest(format!(
+                "closing comment exceeds GitHub's {MAX_GITHUB_COMMENT_CHARS}-character limit"
+            )));
+        }
+        let canonical = canonical_or_raw(repo_path);
+        let key_used = {
+            let inner = lock(&self.inner);
+            inner
+                .repos
+                .iter()
+                .find(|r| r.path == canonical || r.path == repo_path)
+                .map(|r| r.path.clone())
+        }
+        .ok_or_else(|| Error::BadRequest(format!("repository is not in Hub: {repo_path}")))?;
+
+        let repo = self.open_repo(&key_used)?;
+        let search_path = self.agents.wait();
+        let Some(gh) = agents::find_program("gh", &search_path) else {
+            return Err(Error::GitHub {
+                command: "gh issue close".to_owned(),
+                message: "GitHub CLI (`gh`) is not installed on PATH".to_owned(),
+            });
+        };
+
+        github::close_issue(&gh, repo.root(), &search_path, number, reason)?;
+
+        let (comment_url, comment_error) = if trimmed_comment.trim().is_empty() {
+            (None, None)
+        } else {
+            match github::comment_issue(&gh, repo.root(), &search_path, number, trimmed_comment) {
+                Ok(url) => ((!url.is_empty()).then_some(url), None),
+                Err(err) => (None, Some(error_chain(&err))),
+            }
+        };
+
+        let writing = lock(&self.cache_writes);
+        let to_save = {
+            let mut inner = lock(&self.inner);
+            inner.by_path.get_mut(&key_used).and_then(|state| {
+                let prev_len = state.items.len();
+                state.items.retain(|existing| {
+                    !(existing.kind == WorkKind::Issue && existing.number == number)
+                });
+                state
+                    .pending_created
+                    .retain(|(existing, _)| existing.number != number);
+                state.pending_closed.retain(|&(n, _)| n != number);
+                state.pending_closed.push((number, now_secs()));
+                // Force the next background sync to perform a full refresh rather than trusting
+                // an ETag captured while this close was in flight.
+                state.events_etag = None;
+                state.full_fetch_wanted = true;
+                (state.items.len() != prev_len)
+                    .then(|| state.cache_snapshot())
+                    .flatten()
+            })
+        };
+        if let Some((ts, items, etag)) = to_save {
+            save_repo_cache(&repo, ts, &items, etag);
+        }
+        drop(writing);
+        (self.notify)();
+        Ok(CloseIssueOutcome {
+            comment_url,
+            comment_error,
+        })
+    }
+
     /// Keeps `item`, an issue just made in `key`, with its repository's items under the locks
     /// [`Self::create_issue`] holds, and selects the repository when it is not: only when
     /// `may_select` (the file's lock was asked for), else [`Kept::LockFirst`]. Returns where it
@@ -1565,6 +1828,7 @@ impl HubManager {
         state
             .pending_created
             .retain(|(existing, _)| existing.number != item.number);
+        state.pending_closed.retain(|&(n, _)| n != item.number);
         state.pending_created.push((created, now_secs()));
         // A repository never synced is not made to look synced: its next sync stays due,
         // and no cache is written, which a restart would read as a whole snapshot of the
@@ -1616,17 +1880,34 @@ impl HubManager {
         state.last_synced.get_or_insert_with(now_secs);
     }
 
-    /// Finds a cached Hub item by repo path, kind, and number.
+    /// Finds a cached Hub item by repo path, kind, and number (stamping `linked_pr` for issues).
     pub(crate) fn find_item(
         &self,
         repo_path: &str,
         kind: WorkKind,
         number: u64,
     ) -> Option<HubItem> {
-        self.read_state(repo_path, |state| {
+        let (mut item, prs) = self.read_state(repo_path, |state| {
             let found = |item: &&HubItem| item.kind == kind && item.number == number;
-            state.items.iter().find(found).cloned()
-        })?
+            let item = state.items.iter().find(found)?.clone();
+            let prs = if item.kind == WorkKind::Issue {
+                state
+                    .items
+                    .iter()
+                    .filter(|i| i.kind == WorkKind::PullRequest)
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Some((item, prs))
+        })??;
+        if item.kind == WorkKind::Issue {
+            item.linked_pr = linked_pr_for_issue_in_prs(&prs, item.number);
+        } else {
+            item.linked_issues = pr_closing_issues(&item);
+        }
+        Some(item)
     }
 
     /// Whether `item` is missing from `repo_path`'s snapshot only because a full list left it
@@ -1724,6 +2005,8 @@ impl HubManager {
                 error,
             });
 
+            let mut repo_items = repo_items;
+            stamp_linked_prs(&mut repo_items);
             items.extend(repo_items);
         }
 
@@ -1776,11 +2059,15 @@ impl HubManager {
         use_memory: bool,
         force: bool,
     ) -> Option<(Vec<HubEvent>, Vec<HubItem>)> {
-        let result = self.fetch_repo_items(path, use_memory, force);
+        let result = self.fetch_repo_items(path, generation, use_memory, force);
+        if matches!(result, Ok(SyncFetch::Stale)) {
+            return None;
+        }
         // Before the events are saved: a repository the other window removed meanwhile has its
         // events dropped first, not written back.
         self.follow_file();
         let writing = lock(&self.cache_writes);
+        let writing_events = lock(&self.events_writes);
         let (cache_to_write, emitted_events, items_snapshot, events_to_save) = {
             let mut inner = lock(&self.inner);
             // One no longer listed has its events dropped below, as the other window removed it.
@@ -1796,6 +2083,7 @@ impl HubManager {
             state.syncing = false;
             let taken = std::mem::take(&mut state.full_fetch_taken);
             match result {
+                Ok(SyncFetch::Stale) => return None,
                 Ok(SyncFetch::Unchanged) => {
                     // Issues created during this sync are in `items` already, and nothing
                     // replaces `items` here: they stay pending until a full fetch lists them.
@@ -1809,7 +2097,9 @@ impl HubManager {
                     (None, Vec::new(), Vec::new(), None)
                 }
                 Ok(SyncFetch::Updated { mut items, etag }) => {
-                    merge_created(&mut state.pending_created, &mut items, now_secs());
+                    let now = now_secs();
+                    merge_created(&mut state.pending_created, &mut items, now);
+                    prune_closed(&mut state.pending_closed, &mut items, now);
                     // What the items held as this sync lands, an excerpt stored while it
                     // fetched included: kept for a pull request at the same head.
                     carry_sync_state(&state.items, &mut items, use_memory);
@@ -1859,6 +2149,7 @@ impl HubManager {
         {
             events::save_events_file(file, snapshot, &[]);
         }
+        drop(writing_events);
         if let Some((ts, etag)) = cache_to_write
             && let Some(repo) = self.cached_repo(path)
         {
@@ -1871,6 +2162,7 @@ impl HubManager {
     fn fetch_repo_items(
         &self,
         path: &str,
+        generation: u64,
         use_memory: bool,
         force: bool,
     ) -> std::result::Result<SyncFetch, String> {
@@ -1882,20 +2174,22 @@ impl HubManager {
         };
         let (prev_by_key, prev_etag, shortcut) = {
             let mut inner = lock(&self.inner);
-            let wanted = inner.by_path.get_mut(path).is_some_and(|s| {
-                s.full_fetch_taken = std::mem::take(&mut s.full_fetch_wanted);
-                s.full_fetch_taken
-            });
-            let state = inner.by_path.get(path);
-            let prev_map = state.map_or_default(|s| {
-                s.items
-                    .iter()
-                    .map(|i| ((i.kind, i.number), i.clone()))
-                    .collect::<HashMap<(WorkKind, u64), HubItem>>()
-            });
-            let etag = state.and_then(|s| s.events_etag.clone());
-            let shortcut = !wanted
-                && state.is_some_and(|s| s.has_synced_once && s.etag_shortcut_allowed(now_secs()));
+            let Some(state) = inner.by_path.get_mut(path) else {
+                return Ok(SyncFetch::Stale);
+            };
+            if state.generation != generation {
+                return Ok(SyncFetch::Stale);
+            }
+            let wanted = std::mem::take(&mut state.full_fetch_wanted);
+            state.full_fetch_taken = wanted;
+            let prev_map = state
+                .items
+                .iter()
+                .map(|i| ((i.kind, i.number), i.clone()))
+                .collect::<HashMap<(WorkKind, u64), HubItem>>();
+            let etag = state.events_etag.clone();
+            let shortcut =
+                !wanted && state.has_synced_once && state.etag_shortcut_allowed(now_secs());
             (prev_map, etag, shortcut)
         };
 
@@ -1913,6 +2207,9 @@ impl HubManager {
             },
         ) {
             EventsAndLists::Unchanged => return Ok(SyncFetch::Unchanged),
+            EventsAndLists::RateLimited => {
+                return Err("GitHub API rate limit exceeded".to_owned());
+            }
             EventsAndLists::Fetched { etag, issues, prs } => (etag, issues, prs),
         };
         let issues = issues.map_err(|e| error_chain(&e))?;
@@ -2105,6 +2402,7 @@ impl HubManager {
         if let Some((snapshot, removed_repos)) = reread.events_to_save
             && let Some(events_file) = &self.events_file
         {
+            let _writing_events = lock(&self.events_writes);
             events::save_events_file(events_file, snapshot, &removed_repos);
         }
         self.hydrate(reread.added);
@@ -2184,6 +2482,307 @@ impl HubManager {
             inner.seen = held.and_then(|_| crate::repo::FileStamp::at(file));
         }
     }
+}
+
+/// Extracts unique issue numbers closed by a pull request's body or title in the same repository.
+fn pr_closing_issues(pr: &HubItem) -> Vec<u64> {
+    let repo = pr_repo_identity(&pr.url);
+    let mut issues = closing_issue_numbers(&pr.body, repo);
+    for num in closing_issue_numbers(&pr.title, repo) {
+        if !issues.contains(&num) {
+            issues.push(num);
+        }
+    }
+    issues
+}
+
+/// Stamps `linked_issues` on pull requests and `linked_pr` on every open issue in `items` that
+/// is closed by an open pull request in the same list.
+fn stamp_linked_prs(items: &mut [HubItem]) {
+    let mut by_issue: HashMap<u64, HubLinkedPr> = HashMap::new();
+    for item in items.iter_mut() {
+        if item.kind != WorkKind::PullRequest {
+            continue;
+        }
+        let issues = pr_closing_issues(item);
+        item.linked_issues.clone_from(&issues);
+        let candidate = HubLinkedPr {
+            number: item.number,
+            url: item.url.clone(),
+            is_draft: item.is_draft,
+        };
+        for issue_num in issues {
+            let replace = by_issue.get(&issue_num).is_none_or(|cur| {
+                (!candidate.is_draft, candidate.number) > (!cur.is_draft, cur.number)
+            });
+            if replace {
+                by_issue.insert(issue_num, candidate.clone());
+            }
+        }
+    }
+    if by_issue.is_empty() {
+        return;
+    }
+    for item in items.iter_mut() {
+        if item.kind == WorkKind::Issue {
+            item.linked_pr = by_issue.get(&item.number).cloned();
+        }
+    }
+}
+
+/// Maps open issue numbers in one repository's item list to the best open pull request that
+/// references them with a GitHub closing keyword (preferring ready-for-review over draft, then
+/// newest PR number).
+fn linked_prs_by_issue(items: &[HubItem]) -> HashMap<u64, HubLinkedPr> {
+    let mut by_issue: HashMap<u64, HubLinkedPr> = HashMap::new();
+    for pr in items.iter().filter(|i| i.kind == WorkKind::PullRequest) {
+        let issues = pr_closing_issues(pr);
+        let candidate = HubLinkedPr {
+            number: pr.number,
+            url: pr.url.clone(),
+            is_draft: pr.is_draft,
+        };
+        for issue_num in issues {
+            let replace = by_issue.get(&issue_num).is_none_or(|cur| {
+                (!candidate.is_draft, candidate.number) > (!cur.is_draft, cur.number)
+            });
+            if replace {
+                by_issue.insert(issue_num, candidate.clone());
+            }
+        }
+    }
+    by_issue
+}
+
+/// Returns the best open pull request in `prs` that closes `issue_number`.
+fn linked_pr_for_issue_in_prs(prs: &[HubItem], issue_number: u64) -> Option<HubLinkedPr> {
+    let mut best: Option<HubLinkedPr> = None;
+    for pr in prs.iter().filter(|i| i.kind == WorkKind::PullRequest) {
+        let repo = pr_repo_identity(&pr.url);
+        let closes = closing_issue_numbers(&pr.body, repo).contains(&issue_number)
+            || closing_issue_numbers(&pr.title, repo).contains(&issue_number);
+        if !closes {
+            continue;
+        }
+        let replace = best
+            .as_ref()
+            .is_none_or(|cur| (!pr.is_draft, pr.number) > (!cur.is_draft, cur.number));
+        if replace {
+            best = Some(HubLinkedPr {
+                number: pr.number,
+                url: pr.url.clone(),
+                is_draft: pr.is_draft,
+            });
+        }
+    }
+    best
+}
+
+/// Extracts `(host, owner/repo)` from a GitHub pull request URL
+/// (`https://<host>/<owner>/<repo>/pull/<n>`).
+fn pr_repo_identity(url: &str) -> Option<(&str, &str)> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let (host, path) = rest.split_once('/')?;
+    if host.is_empty() || host.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
+    let (slug, _) = path.split_once("/pull/")?;
+    if slug.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
+    let mut parts = slug.split('/');
+    let owner = parts.next().filter(|s| !s.is_empty())?;
+    let repo = parts.next().filter(|s| !s.is_empty())?;
+    (parts.next().is_none() && !owner.is_empty() && !repo.is_empty()).then_some((host, slug))
+}
+
+fn parse_opening_fence(trimmed: &str) -> Option<(u8, usize)> {
+    let first = *trimmed.as_bytes().first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let len = trimmed.bytes().take_while(|&b| b == first).count();
+    if len < 3 {
+        return None;
+    }
+    // CommonMark forbids backticks in a backtick fence's info string, so inline code like
+    // ```` ```Closes #42``` ```` does not open a fenced block.
+    if first == b'`' && trimmed[len..].contains('`') {
+        return None;
+    }
+    Some((first, len))
+}
+
+fn is_closing_fence(trimmed: &str, (fence_char, min_len): (u8, usize)) -> bool {
+    let len = trimmed.bytes().take_while(|&b| b == fence_char).count();
+    len >= min_len && trimmed[len..].trim().is_empty()
+}
+
+/// Extracts unique issue numbers closed by GitHub closing keywords (`close`, `closes`, `closed`,
+/// `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) in `text`, ignoring fenced code
+/// blocks, inline code spans, and cross-repository references that do not match `repo`
+/// (`(host, owner/repo)`).
+pub(crate) fn closing_issue_numbers(text: &str, repo: Option<(&str, &str)>) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut active_fence: Option<(u8, usize)> = None;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(fence) = active_fence {
+            if is_closing_fence(trimmed, fence) {
+                active_fence = None;
+            }
+            continue;
+        }
+        if let Some(fence) = parse_opening_fence(trimmed) {
+            active_fence = Some(fence);
+            continue;
+        }
+        collect_line_closing_issues(line, repo, &mut out);
+    }
+    out
+}
+
+fn skip_inline_code_span(bytes: &[u8], start: usize) -> usize {
+    let ticks = bytes[start..].iter().take_while(|&&b| b == b'`').count();
+    let mut j = start + ticks;
+    while j < bytes.len() {
+        if bytes[j] == b'`' {
+            let run = bytes[j..].iter().take_while(|&&b| b == b'`').count();
+            if run == ticks {
+                return j + run;
+            }
+            j += run;
+        } else {
+            j += 1;
+        }
+    }
+    start + ticks
+}
+
+fn collect_line_closing_issues(line: &str, repo: Option<(&str, &str)>, out: &mut Vec<u64>) {
+    // Longest-first so e.g. `closes` matches before `close`.
+    const KEYWORDS: &[&str] = &[
+        "resolves", "resolved", "resolve", "closes", "closed", "close", "fixes", "fixed", "fix",
+    ];
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            i = skip_inline_code_span(bytes, i);
+            continue;
+        }
+        let at_word_start =
+            i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if !at_word_start || !bytes[i].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let rest = &line[i..];
+        let matched = KEYWORDS.iter().find_map(|kw| {
+            let prefix = rest.get(..kw.len())?;
+            prefix.eq_ignore_ascii_case(kw).then_some(kw.len())
+        });
+        let Some(kw_len) = matched else {
+            i += 1;
+            continue;
+        };
+        let after_kw = &rest[kw_len..];
+        let mut sep = after_kw;
+        let had_colon = sep.starts_with(':');
+        if had_colon {
+            sep = &sep[1..];
+        }
+        let ws_len = sep
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        if !had_colon && ws_len == 0 {
+            i += kw_len;
+            continue;
+        }
+        let target = &sep[ws_len..];
+        if let Some((num, consumed)) = parse_closing_issue_ref(target, repo) {
+            if !out.contains(&num) {
+                out.push(num);
+            }
+            i += kw_len + usize::from(had_colon) + ws_len + consumed;
+        } else {
+            i += kw_len;
+        }
+    }
+}
+
+fn parse_closing_issue_ref(target: &str, repo: Option<(&str, &str)>) -> Option<(u64, usize)> {
+    if let Some(after_hash) = target.strip_prefix('#') {
+        let (num, digits_len) = parse_issue_digits(after_hash, false)?;
+        return Some((num, 1 + digits_len));
+    }
+    if target.starts_with("https://") || target.starts_with("http://") {
+        let (expected_host, expected_slug) = repo?;
+        let scheme_len = if target.starts_with("https://") { 8 } else { 7 };
+        let after_scheme = &target[scheme_len..];
+        let host_end = after_scheme.find('/')?;
+        let host = &after_scheme[..host_end];
+        if host.is_empty()
+            || host.bytes().any(|b| b.is_ascii_whitespace())
+            || !host.eq_ignore_ascii_case(expected_host)
+        {
+            return None;
+        }
+        let path = &after_scheme[host_end + 1..];
+        let issues_pos = path.find("/issues/")?;
+        let slug = &path[..issues_pos];
+        if slug.bytes().any(|b| b.is_ascii_whitespace())
+            || slug.split('/').count() != 2
+            || !slug.eq_ignore_ascii_case(expected_slug)
+        {
+            return None;
+        }
+        let after_issues = &path[issues_pos + "/issues/".len()..];
+        let (num, digits_len) = parse_issue_digits(after_issues, true)?;
+        let consumed = scheme_len + host_end + 1 + issues_pos + "/issues/".len() + digits_len;
+        return Some((num, consumed));
+    }
+    // Same-repo shorthand `<owner>/<repo>#<n>`.
+    let (_, expected_slug) = repo?;
+    let hash_pos = target.find('#')?;
+    let slug = &target[..hash_pos];
+    if slug.is_empty()
+        || slug.bytes().any(|b| b.is_ascii_whitespace())
+        || slug.split('/').count() != 2
+        || !slug.eq_ignore_ascii_case(expected_slug)
+    {
+        return None;
+    }
+    let (num, digits_len) = parse_issue_digits(&target[hash_pos + 1..], false)?;
+    Some((num, hash_pos + 1 + digits_len))
+}
+
+fn parse_issue_digits(s: &str, is_url: bool) -> Option<(u64, usize)> {
+    let digits_len = s.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_len == 0 {
+        return None;
+    }
+    if let Some(&next) = s.as_bytes().get(digits_len)
+        && (next.is_ascii_alphanumeric() || next == b'_' || (is_url && next == b'#'))
+    {
+        return None;
+    }
+    let num = s[..digits_len].parse::<u64>().ok().filter(|&n| n >= 1)?;
+    Some((num, digits_len))
+}
+
+/// Extracts a PR number from either a bare numeric string (`"42"`) or a GitHub PR URL
+/// (`"https://github.com/o/r/pull/42/files?..."`).
+fn pr_number_of_target(target: &str) -> Option<u64> {
+    if let Ok(n) = target.trim().parse::<u64>() {
+        return Some(n);
+    }
+    let after = target.split_once("/pull/")?.1;
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<u64>().ok()
 }
 
 mod cache;

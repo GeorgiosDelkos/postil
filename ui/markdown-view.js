@@ -119,11 +119,11 @@ export function labeledMarkdown(label, text, className = "") {
 
 // Fills `node` with one line an agent wrote, its inline Markdown drawn (`code`, bold, links)
 // and nothing else: a row or a caption stays the one line it is, and keeps its own style.
-export function fillInlineMarkdown(node, text) {
+export function fillInlineMarkdown(node, text, { files = true, links = true } = {}) {
   node.replaceChildren();
   const classes = node.className.split(" ").filter(Boolean);
   if (!classes.includes("md-inline")) node.className = [...classes, "md-inline"].join(" ");
-  appendInline(node, inline(text), true);
+  appendInline(node, inline(text), files, links);
   return node;
 }
 
@@ -177,7 +177,10 @@ function fileButton(file) {
   const button = el("button", "md-file");
   button.type = "button";
   button.title = file.line ? `Open ${file.path} at line ${file.line}` : `Open ${file.path}`;
-  button.addEventListener("click", () => fileLinks?.open(file.path, file.line));
+  button.addEventListener("click", (event) => {
+    event?.stopPropagation?.();
+    fileLinks?.open(file.path, file.line);
+  });
   return button;
 }
 
@@ -224,9 +227,23 @@ function inTurn(task) {
 
 // Pending blocks queued for the next batched `POST api/highlight/batch` round trip.
 const BATCH_MAX = 24;
+const BATCH_MAX_BYTES = 1_500_000;
 const BATCH_WAIT_MS = 16;
 let batchQueue = [];
 let batchTimer = null;
+
+function takeHighlightChunk() {
+  const chunk = [];
+  let bytes = 0;
+  while (batchQueue.length > 0 && chunk.length < BATCH_MAX) {
+    const next = batchQueue[0];
+    const nextBytes = new TextEncoder().encode(next.text).length;
+    if (chunk.length > 0 && bytes + nextBytes > BATCH_MAX_BYTES) break;
+    chunk.push(batchQueue.shift());
+    bytes += nextBytes;
+  }
+  return chunk;
+}
 
 function rememberColored(key, lines, size) {
   colored.set(key, { lines, size });
@@ -241,7 +258,7 @@ function rememberColored(key, lines, size) {
 function flushHighlightBatch() {
   batchTimer = null;
   while (batchQueue.length > 0) {
-    const chunk = batchQueue.splice(0, BATCH_MAX);
+    const chunk = takeHighlightChunk();
     void inTurn(async () => {
       try {
         if (chunk.length === 1) {
@@ -514,7 +531,7 @@ function appendBlocks(view, blocks, reuse) {
 // that names a file of the repository is a button that opens it; without, it is text: in
 // another repository's text, and inside a link's label, where the link is what a click
 // follows.
-function appendInline(node, parts, files) {
+function appendInline(node, parts, files, links = true) {
   for (const part of parts) {
     if (part.type === "text") {
       node.append(part.text);
@@ -532,28 +549,32 @@ function appendInline(node, parts, files) {
         node.append(code);
       }
     } else if (part.type === "link") {
-      const a = appendInline(el("a", "md-link"), part.parts, false);
-      a.href = part.href;
-      a.rel = "noopener noreferrer";
-      a.title = part.href;
-      node.append(a);
+      if (links) {
+        const a = appendInline(el("a", "md-link"), part.parts, false, false);
+        a.href = part.href;
+        a.rel = "noopener noreferrer";
+        a.title = part.href;
+        node.append(a);
+      } else {
+        node.append(appendInline(el("span", "md-ref"), part.parts, false, false));
+      }
     } else if (part.type === "ref") {
       // An address the window does not open (`http://`, `javascript:`, a path that is no
       // file here): its label. A file of the repository opens in the code pane.
       const file = files ? fileNamed(part.href) : null;
       if (file) {
-        node.append(appendInline(fileButton(file), part.parts, false));
+        node.append(appendInline(fileButton(file), part.parts, false, false));
       } else {
-        const ref = appendInline(el("span", "md-ref"), part.parts, false);
+        const ref = appendInline(el("span", "md-ref"), part.parts, false, false);
         if (part.href) ref.title = part.href;
         node.append(ref);
       }
     } else if (part.type === "span") {
-      appendInline(node, part.parts, files);
+      appendInline(node, part.parts, files, links);
     } else {
       // Safe inline formatting tags (`strong`, `em`, `del`, `u`, `ins`, `mark`, `sub`, `sup`,
       // `kbd`): their type is their HTML element name.
-      node.append(appendInline(el(part.type), part.parts, files));
+      node.append(appendInline(el(part.type), part.parts, files, links));
     }
   }
   return node;

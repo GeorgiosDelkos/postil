@@ -432,7 +432,11 @@ fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_w
     let (_site, _nudges) = run_site(&repo, "plain");
 
     // Freed once git's record of it is gone too, which follows the folder's move.
-    let listed = || git_out(&repo.root, &["worktree", "list"]).contains("/r1\n");
+    let listed = || {
+        git_out(&repo.root, &["worktree", "list", "--porcelain"])
+            .lines()
+            .any(|line| line.ends_with("/r1"))
+    };
     let deadline = Instant::now() + WAIT;
     while first.exists() || listed() {
         assert!(Instant::now() < deadline, "{first:?} was not freed");

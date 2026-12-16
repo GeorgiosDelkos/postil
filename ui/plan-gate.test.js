@@ -4,7 +4,11 @@ import test from "node:test";
 import { planGateView } from "./plan-gate.js";
 
 /** Answers each `fetch` with the next of `replies`: a list, or a status to fail with. */
-function serve(replies) {
+function serve(t, replies) {
+  const prev = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = prev;
+  });
   const asked = [];
   globalThis.fetch = async (route) => {
     asked.push(route);
@@ -17,8 +21,8 @@ function serve(replies) {
   return asked;
 }
 
-test("a failed pipelines read keeps the last list and tells no one", async () => {
-  const asked = serve([[{ id: "P1" }, { id: "P2" }], 500, [{ id: "P2" }]]);
+test("a failed pipelines read keeps the last list and tells no one", async (t) => {
+  const asked = serve(t, [[{ id: "P1" }, { id: "P2" }], 500, [{ id: "P2" }]]);
   const gate = planGateView();
   const seen = [];
   gate.onChange((list) => seen.push(list.map((p) => p.id)));
@@ -38,7 +42,11 @@ test("a failed pipelines read keeps the last list and tells no one", async () =>
   assert.deepEqual(asked, ["api/pipelines", "api/pipelines", "api/pipelines"]);
 });
 
-test("syncs asked during a read make one more read, and an unchanged list tells no one", async () => {
+test("syncs asked during a read make one more read, and an unchanged list tells no one", async (t) => {
+  const prevFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = prevFetch;
+  });
   let release;
   const first = new Promise((resolve) => {
     release = resolve;

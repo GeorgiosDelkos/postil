@@ -79,7 +79,9 @@ mod check;
 mod merge;
 mod prompt;
 
-pub(crate) use check::{Verdict, check_head, claim_check, is_checked_at, move_checked};
+pub(crate) use check::{
+    CheckedMove, Verdict, check_head, claim_check, is_checked_at, move_checked, revert_checked,
+};
 pub(crate) use merge::merge;
 pub(crate) use prompt::{
     AnalysisJob, AnalysisKind, AnalysisRun, AnalyzeRequest, Plan, Planned, UpdateRequest, plan,

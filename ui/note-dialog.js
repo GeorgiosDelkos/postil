@@ -85,6 +85,8 @@ export function noteDialog(
   // answer streaming in draws the body again many times a second, which would enable the
   // button mid-request and drop what it said.
   let making = null;
+  // In-flight Create Issue request keyed by note id, preserved across footer redraws.
+  let creatingIssue = null;
   // The answer's text drawn last, `{ run, node }`: moved into each new body, so a streamed part
   // draws only what it adds (`fillMarkdown`), and a diagram is neither laid out again nor
   // turned back from its source.
@@ -168,6 +170,7 @@ export function noteDialog(
       run?.id ?? null,
       isLive(run),
       threadLive(note),
+      creatingIssue === note.id,
     ]);
     if (foot?.key === footKey && foot.node.parentNode === dialogEl) {
       dialogEl.firstElementChild.replaceWith(header(note, run));
@@ -560,19 +563,27 @@ export function noteDialog(
   }
 
   function createIssueButton(note) {
-    const button = el("button", "button note-dialog-issue", "Create Issue");
+    const busyNow = creatingIssue === note.id;
+    const button = el("button", "button note-dialog-issue", busyNow ? "Creating…" : "Create Issue");
     button.type = "button";
+    button.disabled = busyNow;
     button.title = "Create a GitHub issue from this note";
     button.addEventListener("click", async () => {
+      if (creatingIssue === note.id) return;
       if (holdDraft("making an issue of it")) return;
+      creatingIssue = note.id;
       button.disabled = true;
       button.textContent = "Creating…";
       try {
         const created = await createIssue(note);
         if (created && dialogEl.open && shownId === note.id) dialogEl.close();
       } finally {
-        button.disabled = false;
-        button.textContent = "Create Issue";
+        if (creatingIssue === note.id) creatingIssue = null;
+        if (button.isConnected) {
+          button.disabled = false;
+          button.textContent = "Create Issue";
+        }
+        if (dialogEl.open && shownId === note.id) draw();
       }
     });
     return button;
@@ -630,14 +641,17 @@ export function noteDialog(
     if (!dialogEl.open || !shownId) return false;
     const found = find(shownId);
     const note = found?.note ?? found;
-    return Boolean(note && !isResolved(note));
+    const run = found?.run ?? null;
+    if (!note || isResolved(note)) return false;
+    if (isAsk(note) && isLive(run)) return false;
+    return true;
   }
 
   function resolveOpen() {
-    if (!dialogEl.open || !shownId) return false;
+    if (!canResolve()) return false;
+    if (holdDraft("resolving it")) return false;
     const found = find(shownId);
     const note = found?.note ?? found;
-    if (!note || isResolved(note)) return false;
     resolve(note);
     return true;
   }

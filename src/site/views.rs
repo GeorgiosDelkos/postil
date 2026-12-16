@@ -79,6 +79,10 @@ pub(super) struct RecentProject {
 #[serde(rename_all = "camelCase")]
 pub(super) struct SettingsView<'a> {
     pub(super) settings: &'a Settings,
+    /// True when `agentMemory` is unset (`TeamMemory::Auto`) on disk so the UI can preserve
+    /// `Auto` on unrelated saves while still displaying the resolved boolean switch state.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) agent_memory_auto: bool,
     /// Why the settings file is not in use; saving is refused while this is set.
     pub(super) problem: Option<String>,
     /// The file's revision, which a save names (`settings::save`).

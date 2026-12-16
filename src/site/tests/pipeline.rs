@@ -407,7 +407,7 @@ fn a_pr_review_reviews_the_head_fetched_with_its_diff_not_the_hub_s() {
     repo.write("a.txt", "a\n");
     repo.commit();
     let synced = git_out(&repo.root, &["rev-parse", "HEAD"]);
-    let remote = repo.root.with_extension("remote.git");
+    let remote = repo.home().join("remote.git");
     git_out(
         &repo.root,
         &["init", "--quiet", "--bare", remote.to_str().unwrap()],
@@ -438,7 +438,6 @@ fn a_pr_review_reviews_the_head_fetched_with_its_diff_not_the_hub_s() {
     let id = start(&site, &request);
     let done = wait_for_pipeline(&site, &nudges, &id, "completed");
     assert_eq!(done["headOid"], pushed.as_str(), "{done}");
-    drop(fs::remove_dir_all(&remote));
 }
 
 /// The default remote's PR #12 is not always the one `gh` reads the diff of (a fork's own PR
@@ -450,7 +449,7 @@ fn a_pr_review_takes_the_head_gh_gives_not_another_remote_s_pull_request() {
     repo.write("a.txt", "a\n");
     repo.commit();
     let gh_head = git_out(&repo.root, &["rev-parse", "HEAD"]);
-    let remote = repo.root.with_extension("remote.git");
+    let remote = repo.home().join("remote.git");
     git_out(
         &repo.root,
         &["init", "--quiet", "--bare", remote.to_str().unwrap()],
@@ -492,7 +491,6 @@ fn a_pr_review_takes_the_head_gh_gives_not_another_remote_s_pull_request() {
         body.contains("which the default remote did not give"),
         "{body}"
     );
-    drop(fs::remove_dir_all(&remote));
 }
 
 /// A CI failure read at an older head than the run starts from (pushed to since) is let go:
@@ -648,10 +646,31 @@ fn a_pr_review_reviews_the_pr_s_head_and_submits_through_gh() {
     // Posted, but the record of it not saved: said so with the rest of its outcome, as it
     // would be offered again after a restart and posted twice.
     fs::remove_file(gh.join("fail")).unwrap();
+    if !skip_as_root() {
+        check_unrecorded_review_on_readonly_dir(&repo, &site, &gh, &review);
+    }
+}
+
+fn check_unrecorded_review_on_readonly_dir(
+    repo: &TempRepo,
+    site: &Site,
+    gh: &Path,
+    review: &serde_json::Value,
+) {
+    struct ModeGuard<'a>(&'a Path);
+    impl Drop for ModeGuard<'_> {
+        fn drop(&mut self) {
+            drop(fs::set_permissions(
+                self.0,
+                fs::Permissions::from_mode(0o755),
+            ));
+        }
+    }
     let postil = repo.root.join(".git/postil");
     fs::set_permissions(&postil, fs::Permissions::from_mode(0o555)).unwrap();
-    let (status, body) = post(&site, SUBMIT_REVIEW, &review.to_string());
-    fs::set_permissions(&postil, fs::Permissions::from_mode(0o755)).unwrap();
+    let restore = ModeGuard(&postil);
+    let (status, body) = post(site, SUBMIT_REVIEW, &review.to_string());
+    drop(restore);
     assert_eq!(status, StatusCode::OK, "{body}");
     let outcome: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(

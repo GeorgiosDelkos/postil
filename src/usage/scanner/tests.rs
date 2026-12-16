@@ -18,20 +18,22 @@ fn test_session() -> ClaudeSession<'static> {
     }
 }
 
-/// A line past [`MAX_LINE_BYTES`] that is not an assistant's message object is passed over
-/// whole and the next is read; a field of another type than the string a line is read for
-/// counts as absent.
+/// An over-long user line with a non-object `message` still preserves its timestamp/cwd, an
+/// over-long non-JSON line is passed over whole, and a field of another type than the string a
+/// line is read for counts as absent.
 #[test]
 fn a_claude_transcript_skips_an_over_long_line_and_a_field_of_another_type() {
     let dir = TempDir::new("scanner-long-line");
     let path = dir.path().join("s.jsonl");
-    let long = format!(
+    let long_user = format!(
         r#"{{"type":"user","timestamp":"2026-11-26T08:00:00Z","message":"{}"}}"#,
         "x".repeat(MAX_LINE_BYTES)
     );
+    let long_garbage = format!(r#"["{}"]"#, "y".repeat(MAX_LINE_BYTES));
     let lines = [
         r#"{"type":"user","cwd":5,"timestamp":"2026-11-26T09:00:00Z"}"#,
-        &long,
+        &long_user,
+        &long_garbage,
         r#"{"type":"assistant","cwd":"/Users/me/repo","requestId":"r1","timestamp":"2026-11-26T10:00:00Z","message":{"model":"m","usage":{"input_tokens":3,"output_tokens":4}}}"#,
         r#"{"type":7,"timestamp":"2026-11-26T11:00:00Z"}"#,
         "[1, 2]",
@@ -48,10 +50,10 @@ fn a_claude_transcript_skips_an_over_long_line_and_a_field_of_another_type() {
         "the first cwd that is a string"
     );
     assert_eq!(record.tokens.total_tokens, Some(18));
-    // From 09:00 to 11:00: the over-long line's 08:00 is not read.
+    // From 08:00 (kept from the over-long user line) to 11:00; over-long garbage is skipped.
     assert_eq!(
         (record.started_at, record.ended_at),
-        (1_795_683_600, 1_795_690_800)
+        (1_795_680_000, 1_795_690_800)
     );
 }
 
@@ -625,4 +627,24 @@ fn claude_line_preserves_usage_with_malformed_content_and_skips_user_message() {
     ));
     assert_eq!(acc.requests.len(), 2);
     assert_eq!(acc.tool_calls, 1);
+}
+
+#[test]
+fn session_scanner_with_cache_round_trips_across_restart() {
+    let home = TempDir::new("scanner-cache-rt");
+    seed_claude_and_codex_fixtures(home.path());
+    let cache = home.path().join("usage-cache.json");
+
+    let first = SessionScanner::with_cache(Some(home.path().to_owned()), Some(cache.clone()));
+    let _ = first.query(QuotaFetch::Refresh);
+    first.join_scans();
+    let (runs1, _) = first.query(QuotaFetch::Cached);
+    assert!(!runs1.is_empty());
+    assert!(cache.exists(), "scan should persist usage-cache.json");
+
+    // Second scanner starts with warm cache before any scan runs.
+    let second = SessionScanner::with_cache(Some(home.path().to_owned()), Some(cache));
+    let (cached_runs, _) = second.query(QuotaFetch::Cached);
+    second.join_scans();
+    assert_eq!(cached_runs.len(), runs1.len());
 }

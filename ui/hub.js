@@ -1,5 +1,8 @@
 // Pure logic for the multi-repo Agentic Developer Hub (filtering, priority grouping, lane
-// summaries, and hippius-mem backend labels), tested directly with `node --test`.
+// summaries, PR readiness signals, and hippius-mem backend labels), tested directly with
+// `node --test`.
+
+import { checkState, isFailingCheck, prNumberOf } from "./runs-overview.js";
 
 export const PRIORITY_META = {
   P0: { id: "P0", label: "P0 · Critical", tone: "attention" },
@@ -259,4 +262,520 @@ export function stepHubPane(layout, delta, shellWidth, limits = HUB_PANE_LIMITS)
 // Resets the inspector to its default width (double-click on its divider).
 export function resetHubPane(layout, defaults = HUB_PANE_DEFAULTS) {
   return { ...layout, inspector: defaults.inspector };
+}
+
+// Pure Workbench lane selection state machine (`chosenLane`, `baseLane`, `laneCustomized`,
+// `baseLaneCustomized`, `customStages`, `prMode`), kept here so `node --test` tests every
+// transition directly.
+export function initialLaneState(recommendedLane) {
+  return {
+    chosenLane: recommendedLane,
+    baseLane: recommendedLane,
+    laneCustomized: false,
+    baseLaneCustomized: false,
+    customStages: null,
+    prMode: "review",
+  };
+}
+
+export function selectLaneOption(state, candidate, recommendedLane, previewStages = null) {
+  if (candidate === "custom") {
+    const customStages =
+      state.customStages ?? (previewStages ? previewStages.map((st) => ({ ...st })) : null);
+    const baseLane =
+      state.chosenLane !== "custom"
+        ? (state.chosenLane ?? recommendedLane)
+        : (state.baseLane ?? recommendedLane);
+    return {
+      ...state,
+      chosenLane: "custom",
+      baseLane,
+      laneCustomized: true,
+      customStages,
+    };
+  }
+  return {
+    ...state,
+    chosenLane: candidate,
+    baseLane: candidate,
+    laneCustomized: true,
+    baseLaneCustomized: true,
+    customStages: null,
+  };
+}
+
+export function editCustomStage(state, currentStages, index, patch, recommendedLane) {
+  const baseLane =
+    state.chosenLane !== "custom"
+      ? (state.chosenLane ?? recommendedLane ?? "middle")
+      : (state.baseLane ?? recommendedLane ?? "middle");
+  return {
+    ...state,
+    chosenLane: "custom",
+    baseLane,
+    laneCustomized: true,
+    customStages: applyStageOverride(currentStages, index, patch),
+  };
+}
+
+// Follows an updated backend `recommendedLane` (e.g. after background AI evaluation completes)
+// ONLY when the engineer has not manually picked a lane or customized stages.
+export function syncRecommendedLane(state, recommendedLane) {
+  if (state.laneCustomized || state.customStages !== null) return state;
+  if (state.chosenLane === recommendedLane && state.baseLane === recommendedLane) return state;
+  return {
+    ...state,
+    chosenLane: recommendedLane,
+    baseLane: recommendedLane,
+  };
+}
+
+// Adopts a refreshed recommendation after an explicit Re-evaluate click while keeping `prMode`.
+export function reEvaluatedLaneState(state, recommendedLane) {
+  return {
+    ...state,
+    chosenLane: recommendedLane,
+    baseLane: recommendedLane,
+    laneCustomized: false,
+    baseLaneCustomized: false,
+    customStages: null,
+  };
+}
+
+export function resetCustomLane(state, recommendedLane) {
+  const target = state.baseLane ?? recommendedLane;
+  const keepLocked = Boolean(state.baseLaneCustomized) || target !== recommendedLane;
+  return {
+    ...state,
+    chosenLane: target,
+    baseLane: target,
+    laneCustomized: keepLocked,
+    baseLaneCustomized: keepLocked,
+    customStages: null,
+  };
+}
+
+export function switchPrMode(state, nextMode, recommendedLane) {
+  if (state.prMode === nextMode) return state;
+  const exitingCustom = state.chosenLane === "custom";
+  const nextLane = exitingCustom ? (state.baseLane ?? recommendedLane) : state.chosenLane;
+  const nextBase = exitingCustom ? nextLane : (state.baseLane ?? recommendedLane);
+  const keepLocked = exitingCustom
+    ? Boolean(state.baseLaneCustomized) || nextLane !== recommendedLane
+    : Boolean(state.laneCustomized);
+  return {
+    ...state,
+    prMode: nextMode,
+    chosenLane: nextLane,
+    baseLane: nextBase,
+    customStages: null,
+    laneCustomized: keepLocked,
+    baseLaneCustomized: exitingCustom ? keepLocked : Boolean(state.baseLaneCustomized),
+  };
+}
+
+// Returns the open/merged PR info attached to an issue (either linked from open PRs in the same
+// repo or attached to its local Postil pipeline), or `null` when none exists.
+export function openPrInfo(item) {
+  if (!item || item.kind !== "issue") return null;
+  if (item.linkedPr) {
+    return {
+      number: item.linkedPr.number,
+      url: item.linkedPr.url,
+      state: "open",
+      isDraft: Boolean(item.linkedPr.isDraft),
+    };
+  }
+  const pr = item.pipeline?.pullRequest;
+  if (pr && pr.state !== "closed") {
+    const parsed = prNumberOf(pr.url);
+    return {
+      number: parsed ? Number(parsed) : null,
+      url: pr.url,
+      state: pr.state,
+      isDraft: Boolean(pr.isDraft),
+    };
+  }
+  return null;
+}
+
+// True when an open issue already has an open/merged PR — so Implement, Plan, and automatic
+// re-evaluation are all skipped for that issue.
+export function issueHasOpenPr(item) {
+  return openPrInfo(item) !== null;
+}
+
+// True when an open issue already has an open/merged PR (linked from open repo PRs or attached to
+// its pipeline), an active pipeline, or a completed pipeline ready to open a PR — so automatic
+// background/on-open re-evaluation is skipped.
+export function issueHasReadyPr(item) {
+  if (!item || item.kind !== "issue") return false;
+  if (issueHasOpenPr(item)) return true;
+  const pipe = item.pipeline;
+  if (!pipe) return false;
+  if (pipe.status === "running" || pipe.status === "awaitingGate") return true;
+  return pipe.status === "completed" && pipe.threadState === "open";
+}
+
+const E2E_CHECK_RE =
+  /(?:^|[^a-z0-9])(e2e|end[-_\s]?to[-_\s]?end|playwright|cypress|selenium|browser[-_\s]?tests?)(?=$|[^a-z0-9])/i;
+const TEST_CHECK_RE =
+  /(?:^|[^a-z0-9])(tests?|unit|specs?|pytest|jest|vitest|mocha|cargo[-_\s]?test|rspec|junit|mutants?)(?=$|[^a-z0-9])/i;
+const LINT_CHECK_RE =
+  /(?:^|[^a-z0-9])(lint|clippy|fmt|format|typecheck|oxlint|eslint|prettier|shellcheck|actionlint|zizmor|check)(?=$|[^a-z0-9])/i;
+
+// Classifies a CI check by its job name first (so e.g. a lint job inside a "Test & Lint" workflow
+// stays "lint"), falling back to its workflow name when the job name does not match a category.
+export function classifyCheck(check) {
+  const job = check?.name ?? "";
+  if (E2E_CHECK_RE.test(job)) return "e2e";
+  if (LINT_CHECK_RE.test(job)) return "lint";
+  if (TEST_CHECK_RE.test(job)) return "test";
+  const workflow = check?.workflowName ?? "";
+  if (E2E_CHECK_RE.test(workflow)) return "e2e";
+  if (TEST_CHECK_RE.test(workflow)) return "test";
+  if (LINT_CHECK_RE.test(workflow)) return "lint";
+  return null;
+}
+
+const RUNNING_CHECK_STATES = new Set([
+  "PENDING",
+  "IN_PROGRESS",
+  "QUEUED",
+  "WAITING",
+  "REQUESTED",
+  "EXPECTED",
+]);
+
+// Buckets a CI check into "failed", "action", "running", "passed", or "skipped" for sorting and
+// counts. Completed checks without a conclusion (e.g. STALE or null conclusion) fall into
+// "skipped" rather than appearing perpetually running, while ACTION_REQUIRED stays surfaced.
+export function checkBucket(check) {
+  if (isFailingCheck(check)) return "failed";
+  const state = checkState(check);
+  if (state === "ACTION_REQUIRED") return "action";
+  if (RUNNING_CHECK_STATES.has(state)) return "running";
+  if (state === "SUCCESS") return "passed";
+  return "skipped";
+}
+
+const BUCKET_RANK = { failed: 0, action: 1, running: 2, passed: 3, skipped: 4 };
+
+function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) {
+  if (group.length === 0) {
+    return { label: emptyLabel, detail: emptyDetail, tone: "muted" };
+  }
+  const active = group.filter((c) => checkBucket(c) !== "skipped");
+  if (active.length === 0) {
+    return {
+      label: "Skipped",
+      detail: group.length === 1 ? group[0].name : `${group.length} skipped`,
+      tone: "muted",
+    };
+  }
+  const failed = active.filter((c) => checkBucket(c) === "failed");
+  if (failed.length > 0) {
+    return {
+      label: active.length === 1 ? "Failed" : `${failed.length}/${active.length} failed`,
+      detail: failed[0].name,
+      tone: "failed",
+    };
+  }
+  const action = active.filter((c) => checkBucket(c) === "action");
+  if (action.length > 0) {
+    return {
+      label: "Action required",
+      detail: action[0].name,
+      tone: "attention",
+    };
+  }
+  const running = active.filter((c) => checkBucket(c) === "running");
+  if (running.length > 0) {
+    return {
+      label: "Running…",
+      detail: running[0].name,
+      tone: "attention",
+    };
+  }
+  const skippedCount = group.length - active.length;
+  const detail =
+    fallbackLabel ??
+    (active.length === 1 && skippedCount === 0
+      ? active[0].name
+      : skippedCount > 0
+        ? `${active.length} passed · ${skippedCount} skipped`
+        : `${active.length}/${active.length} passed`);
+  return {
+    label: active.length === 1 ? "Passed" : `Passed (${active.length})`,
+    detail,
+    tone: "done",
+  };
+}
+
+// Summarizes the four PR triage signals engineers check first (review state, failures/conflicts,
+// test execution, and E2E test coverage) plus counts and failure-first sorted CI checks.
+export function summarizePrReadiness(item) {
+  const checks = item?.checks ?? [];
+  const counts = { failed: 0, action: 0, running: 0, passed: 0, skipped: 0, total: checks.length };
+  for (const check of checks) {
+    counts[checkBucket(check)] += 1;
+  }
+  const sortedChecks = [...checks].sort(
+    (a, b) => BUCKET_RANK[checkBucket(a)] - BUCKET_RANK[checkBucket(b)],
+  );
+
+  // 1. Review status
+  const pipe = item?.pipeline ?? null;
+  let review;
+  if (item?.reviewDecision === "APPROVED") {
+    review = { label: "Approved", detail: "Approved on GitHub", tone: "done" };
+  } else if (item?.reviewDecision === "CHANGES_REQUESTED") {
+    review = { label: "Changes requested", detail: "Requested on GitHub", tone: "attention" };
+  } else if (pipe?.prReviewSubmitted) {
+    review = { label: "Reviewed", detail: "Submitted from Postil", tone: "done" };
+  } else if (pipe?.status === "completed" && !pipe.writablePr) {
+    review = { label: "Review ready", detail: `${pipe.id} ready to submit`, tone: "accent" };
+  } else if ((pipe?.status === "running" || pipe?.status === "awaitingGate") && !pipe.writablePr) {
+    review = { label: "Reviewing…", detail: `${pipe.id} in progress`, tone: "accent" };
+  } else {
+    review = {
+      label: "Not reviewed",
+      detail: item?.isDraft ? "Draft PR · awaiting review" : "No review yet",
+      tone: "attention",
+    };
+  }
+
+  // 2. Failures & mergeability
+  const hasConflicts = item?.mergeable === "CONFLICTING";
+  const firstFailed = sortedChecks.find((c) => checkBucket(c) === "failed");
+  const firstAction = sortedChecks.find((c) => checkBucket(c) === "action");
+  let failures;
+  if (counts.failed > 0 && hasConflicts) {
+    failures = {
+      label: `${counts.failed} failing`,
+      detail: `Merge conflicts · ${firstFailed?.name ?? ""}`,
+      tone: "failed",
+    };
+  } else if (counts.failed > 0) {
+    failures = {
+      label: `${counts.failed} failing`,
+      detail:
+        counts.failed === 1 ? firstFailed.name : `${firstFailed.name} +${counts.failed - 1} more`,
+      tone: "failed",
+    };
+  } else if (hasConflicts) {
+    failures = {
+      label: "Conflicts",
+      detail: "Merge conflicts with base branch",
+      tone: "failed",
+    };
+  } else if (counts.action > 0) {
+    failures = {
+      label: counts.action === 1 ? "Action required" : `${counts.action} need action`,
+      detail:
+        counts.action === 1 ? firstAction.name : `${firstAction.name} +${counts.action - 1} more`,
+      tone: "attention",
+    };
+  } else if (counts.running > 0) {
+    failures = {
+      label: `${counts.running} running`,
+      detail: counts.passed > 0 ? `${counts.passed} passed so far` : "Checks in progress",
+      tone: "attention",
+    };
+  } else if (counts.passed > 0) {
+    failures = {
+      label: "All clear",
+      detail:
+        counts.skipped > 0
+          ? `${counts.passed} passed · ${counts.skipped} skipped`
+          : `${counts.passed}/${counts.total} checks passing`,
+      tone: "done",
+    };
+  } else if (counts.total > 0) {
+    failures = { label: "No failures", detail: `${counts.skipped} skipped`, tone: "muted" };
+  } else {
+    failures = { label: "No checks", detail: "CI has not reported yet", tone: "muted" };
+  }
+
+  // 3. Tests & 4. E2E Tests
+  const e2eChecks = sortedChecks.filter((c) => classifyCheck(c) === "e2e");
+  const testChecks = sortedChecks.filter((c) => classifyCheck(c) === "test");
+  const tests =
+    testChecks.length > 0
+      ? summarizeCheckGroup(testChecks, {
+          emptyLabel: "Not run",
+          emptyDetail: "No test check in CI",
+        })
+      : e2eChecks.length > 0
+        ? summarizeCheckGroup(e2eChecks, {
+            emptyLabel: "Not run",
+            emptyDetail: "No test check in CI",
+            fallbackLabel: "Covered by E2E checks",
+          })
+        : { label: "Not run", detail: "No test check in CI", tone: "muted" };
+
+  const e2e = summarizeCheckGroup(e2eChecks, {
+    emptyLabel: "No E2E",
+    emptyDetail: "No E2E check in CI",
+  });
+
+  return { review, failures, tests, e2e, counts, sortedChecks };
+}
+
+// Collects all open/merged PR numbers known to be associated with `item` (both its GitHub
+// closing-keyword `linkedPr` and any non-closed PR on its local Postil pipeline).
+export function issueLinkedPrNumbers(item) {
+  if (!item || item.kind !== "issue") return [];
+  const nums = [];
+  if (item.linkedPr?.number != null) nums.push(item.linkedPr.number);
+  const pipePr = item.pipeline?.pullRequest;
+  if (pipePr && pipePr.state !== "closed") {
+    const parsed = prNumberOf(pipePr.url);
+    const num = parsed ? Number(parsed) : null;
+    if (num != null && !nums.includes(num)) nums.push(num);
+  }
+  return nums;
+}
+
+// Groups one repository's Hub items into a connected Issue -> Open PR tree on the `all` tab
+// (and flat filtered lists on the `issue` / `pullRequest` tabs).
+//
+// Each returned node has `{ item, children, matchedSelf }`:
+// - Open PRs that close (or were opened by a local pipeline for) an open issue in the same repo
+//   nest under their highest-priority matching open issue.
+// - Standalone PRs stay alongside issues in the same priority-sorted list.
+// - Issue groups sort by the highest priority (earliest index in `allRepoItems`) among the issue
+//   and its nested PRs so urgent PRs never sink beneath a lower-priority issue.
+export function buildRepoHubTree(
+  allRepoItems,
+  { kind = "all", priority = "all", query = "" } = {},
+) {
+  const items = allRepoItems ?? [];
+  if (kind !== "all") {
+    return filterHubItems(items, { kind, priority, query }).map((item) => ({
+      item,
+      children: [],
+      matchedSelf: true,
+    }));
+  }
+
+  const orderIndex = new Map();
+  const issueByNum = new Map();
+  const issuesByPrNum = new Map();
+  for (const [idx, item] of items.entries()) {
+    orderIndex.set(itemKey(item), idx);
+    if (item.kind === "issue") {
+      issueByNum.set(item.number, item);
+      for (const prNum of issueLinkedPrNumbers(item)) {
+        const list = issuesByPrNum.get(prNum) ?? [];
+        if (!list.includes(item.number)) list.push(item.number);
+        issuesByPrNum.set(prNum, list);
+      }
+    }
+  }
+
+  const hasFilter = priority !== "all" || query.trim() !== "";
+  const matchedKeys = hasFilter
+    ? new Set(filterHubItems(items, { kind: "all", priority, query }).map(itemKey))
+    : null;
+  const matches = (item) => (matchedKeys ? matchedKeys.has(itemKey(item)) : true);
+
+  const childrenByIssueNum = new Map();
+  const attachedPrKeys = new Set();
+  for (const item of items) {
+    if (item.kind !== "pullRequest") continue;
+    const candidates = [];
+    for (const num of item.linkedIssues ?? []) {
+      if (issueByNum.has(num) && !candidates.includes(num)) candidates.push(num);
+    }
+    for (const num of issuesByPrNum.get(item.number) ?? []) {
+      if (issueByNum.has(num) && !candidates.includes(num)) candidates.push(num);
+    }
+    if (candidates.length === 0) continue;
+    // Attach multi-issue PRs once under their highest-priority matching open issue (preferring
+    // an issue that matches the active filter over one that does not).
+    candidates.sort((a, b) => {
+      const issueA = issueByNum.get(a);
+      const issueB = issueByNum.get(b);
+      if (hasFilter) {
+        const matchDiff = Number(matches(issueB)) - Number(matches(issueA));
+        if (matchDiff !== 0) return matchDiff;
+      }
+      return orderIndex.get(itemKey(issueA)) - orderIndex.get(itemKey(issueB));
+    });
+    const parentNum = candidates[0];
+    const children = childrenByIssueNum.get(parentNum) ?? [];
+    children.push(item);
+    childrenByIssueNum.set(parentNum, children);
+    attachedPrKeys.add(itemKey(item));
+  }
+
+  const entries = [];
+  for (const item of items) {
+    if (item.kind === "pullRequest") {
+      if (attachedPrKeys.has(itemKey(item))) continue;
+      if (matches(item)) entries.push({ item, children: [], matchedSelf: true });
+      continue;
+    }
+    const allChildren = childrenByIssueNum.get(item.number) ?? [];
+    const visibleChildren = hasFilter ? allChildren.filter(matches) : allChildren;
+    const selfMatches = matches(item);
+    if (selfMatches) {
+      entries.push({ item, children: visibleChildren, matchedSelf: true });
+    } else if (visibleChildren.length > 0) {
+      entries.push({ item, children: visibleChildren, matchedSelf: false });
+    }
+  }
+
+  const groupRank = (entry) => {
+    let best = entry.matchedSelf
+      ? (orderIndex.get(itemKey(entry.item)) ?? Number.MAX_SAFE_INTEGER)
+      : Number.MAX_SAFE_INTEGER;
+    for (const child of entry.children) {
+      best = Math.min(best, orderIndex.get(itemKey(child)) ?? Number.MAX_SAFE_INTEGER);
+    }
+    return best;
+  };
+  entries.sort((a, b) => groupRank(a) - groupRank(b));
+  return entries;
+}
+
+// Flattens a repository's Issue -> PR tree into visual traversal order (parent then children).
+export function flattenRepoHubTree(entries) {
+  const flat = [];
+  for (const entry of entries ?? []) {
+    flat.push(entry.item);
+    for (const child of entry.children ?? []) {
+      flat.push(child);
+    }
+  }
+  return flat;
+}
+
+// Drafts a prefilled GitHub closing comment and default close reason (`completed` vs
+// `not_planned`) from an issue's AI evaluation so the engineer can review/edit before posting.
+export function draftCloseIssueComment(item) {
+  const ai = item?.aiEvaluation ?? null;
+  const isIrrelevant = ai?.relevance === "irrelevant";
+  const reason = isIrrelevant ? "not_planned" : "completed";
+  const parts = [
+    isIrrelevant
+      ? "Closing this issue as it no longer applies to the current codebase."
+      : "Closing this issue as it appears to have already been fixed in the current codebase.",
+  ];
+  const summary = ai?.summary?.trim();
+  if (summary) parts.push(summary);
+  const notes = (ai?.considerations ?? [])
+    .map((note) => (typeof note === "string" ? note.trim() : ""))
+    .filter(Boolean);
+  if (notes.length > 0) {
+    const heading = isIrrelevant ? "Details:" : "What addressed this:";
+    parts.push(`${heading}\n${notes.map((note) => `- ${note}`).join("\n")}`);
+  }
+  parts.push(
+    isIrrelevant
+      ? "Please reopen if this is still needed."
+      : "Please reopen if you are still seeing this issue.",
+  );
+  return { reason, comment: parts.join("\n\n") };
 }

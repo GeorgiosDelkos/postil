@@ -29,7 +29,7 @@ import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
 import { MAX_LIVE } from "./run-store.js";
 import { reviewCandidates } from "./settings.js";
-import { prNumberOf } from "./runs-overview.js";
+import { prNumberOf, pullWorkText } from "./runs-overview.js";
 import {
   CHECK_WORDS,
   elapsed,
@@ -106,11 +106,39 @@ export function runDialog({
   // picked for its next review: `{ root, open, picked }`, `picked` a Set of candidate keys.
   const tab = { root: null, key: "conversation" };
   const pick = { root: null, open: false, picked: new Set() };
+  // Tracks the Force-stop grace deadline for a cancelling run so the Stop button flips to
+  // "Force stop" on time without redrawing on every remaining millisecond.
+  let forceState = null;
+  function clearForceTimer() {
+    if (forceState?.timer != null) clearTimeout(forceState.timer);
+    forceState = null;
+  }
+  function syncForceState(live) {
+    if (!live || live.status !== "cancelling") {
+      clearForceTimer();
+      return false;
+    }
+    if (!forceState || forceState.id !== live.id) {
+      clearForceTimer();
+      const delayMs = Math.max(0, live.forceIn ?? 0);
+      const at = Date.now() + delayMs;
+      const entry = { id: live.id, at, timer: null };
+      if (delayMs > 0) {
+        entry.timer = setTimeout(() => {
+          entry.timer = null;
+          drawDetail();
+        }, delayMs);
+      }
+      forceState = entry;
+    }
+    return Date.now() < forceState.at;
+  }
   // The thread's Memory section: drawn again when its recall comes in. So are the memories the
   // review's findings name, once each summary is read.
   const memory = runMemory({ openMemory, onSettled: () => drawDetail() });
   const cited = findingMemories({ onSettled: () => drawDetail() });
   detailEl.addEventListener("close", () => {
+    clearForceTimer();
     memory.stop();
     cited.stop();
     detail = null;
@@ -134,9 +162,43 @@ export function runDialog({
     }
   });
 
+  function wantRelatedRuns(id) {
+    const index = store.index?.() ?? [];
+    if (!index.length) return;
+    const byId = new Map(index.map((entry) => [entry.id, entry]));
+    const parentOf = (entry) => entry?.followUpOf ?? entry?.followUp?.of ?? null;
+    // Walk up follow-up chain to find thread root.
+    let rootId = id;
+    const seen = new Set();
+    while (parentOf(byId.get(rootId)) && !seen.has(rootId)) {
+      seen.add(rootId);
+      rootId = parentOf(byId.get(rootId));
+    }
+    const related = new Set([id, rootId]);
+    // Walk forward through follow-ups and any review stages of the root.
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const entry of index) {
+        if (related.has(entry.id)) continue;
+        const parent = parentOf(entry);
+        if ((parent && related.has(parent)) || entry.review?.of === rootId) {
+          related.add(entry.id);
+          grew = true;
+        }
+      }
+    }
+    for (const rid of related) {
+      store.want(rid);
+      store.byId(rid);
+    }
+  }
+
   function openDetail(what) {
-    // Opened by the engineer: a run the cache let go is read again.
+    // Opened by the engineer: a run the cache let go is read again, along with its thread's
+    // follow-ups and review stages when older than MAX_OVERVIEW_RUNS.
     store.want(what.id);
+    if (what.kind === "run") wantRelatedRuns(what.id);
     detail = what;
     detailDrawn = null;
     drawDetail();
@@ -203,10 +265,13 @@ export function runDialog({
         reviewerChoices(),
         record ?? null,
         tab.key,
-        pick.root === root.id ? [pick.open, [...pick.picked]] : null,
+        pick.root === root.id
+          ? [pick.open, Boolean(pick.starting && pick.startingRoot === root.id), [...pick.picked]]
+          : null,
       ];
       const live = root.review ? (isLive(root) ? root : undefined) : liveOf(root.id);
-      const liveKey = `${live?.id}:${live?.status}`;
+      const waitingForce = syncForceState(live);
+      const liveKey = `${live?.id}:${live?.status}:${waitingForce}`;
       const memoryKey = memory.key((thread.at(-1) ?? root).id);
       const citedKey = cited.key(citedIds(review));
       stamp = [
@@ -381,9 +446,21 @@ export function runDialog({
     const live = view.review ? (isLive(view) ? view : undefined) : liveOf(view.id);
     if (live) {
       const stopping = live.status === "cancelling";
-      const button = el("button", "button stop", stopping ? "Force stop" : "Stop");
+      const waitingForce = syncForceState(live);
+      const waitSecs =
+        waitingForce && forceState
+          ? Math.max(1, Math.ceil((forceState.at - Date.now()) / 1000))
+          : 0;
+      const button = el(
+        "button",
+        "button stop",
+        waitingForce ? "Stopping…" : stopping ? "Force stop" : "Stop",
+      );
       button.type = "button";
-      button.title = `Stop ${live.id}`;
+      button.disabled = waitingForce;
+      button.title = waitingForce
+        ? `Waiting ${waitSecs}s before Force stop is available`
+        : `Stop ${live.id}`;
       button.addEventListener("click", () => store.stop(live.id));
       actions.push(button);
     }
@@ -502,9 +579,9 @@ export function runDialog({
   // remembered about it. Empty ones are left out.
   function contextParts(view, notes, latest) {
     const parts = [];
-    const { plan } = foldRun(view.entries);
+    const { plan } = foldRun(latest.entries);
     if (plan?.length) {
-      const progress = planProgress(view);
+      const progress = planProgress(latest);
       const rows = el("div", "run-plan-rows");
       for (const step of plan) {
         const row = el("div", `plan-step ${step.status}`);
@@ -632,9 +709,9 @@ export function runDialog({
       line.append("Discarded.");
       return line;
     }
-    // Opening its pull request holds the thread, as a run does: the server refuses an ending.
+    // Any in-progress pull request work holds the thread, as a run does.
     const work = record.pullRequestWork;
-    const busy = isLive(store.byId(latest.id) ?? latest) || work?.kind === "opening";
+    const busy = isLive(store.byId(latest.id) ?? latest) || Boolean(work && work.kind !== "failed");
     const pull = record.pullRequest;
     const apply = el("button", "button primary", "Apply");
     apply.type = "button";
@@ -662,7 +739,10 @@ export function runDialog({
     } else if (record.skipped?.length) {
       notes.push(`Not given to the worktree: ${record.skipped.join("; ")}`);
     }
-    if (work?.kind === "opening") notes.push("Pushing the branch and opening the pull request…");
+    if (work && work.kind !== "failed") {
+      const label = pullWorkText(work);
+      if (label) notes.push(label);
+    }
     if (work?.kind === "failed") notes.push(work.error);
     for (const note of notes) line.append(el("div", "muted", note));
     return line;
@@ -675,8 +755,15 @@ export function runDialog({
     const pull = record.pullRequest;
     if (pull) {
       const number = prNumberOf(pull.url);
-      const link = el("a", "button run-thread-link", number ? `PR #${number}` : "Pull request");
-      link.href = webUrl(pull.url);
+      const href = webUrl(pull.url);
+      const tag = href ? "a" : "span";
+      const link = el(tag, "button run-thread-link", number ? `PR #${number}` : "Pull request");
+      if (href) {
+        link.href = href;
+        link.rel = "noopener noreferrer";
+      } else {
+        link.setAttribute("aria-disabled", "true");
+      }
       link.title = `${pull.url} (${pull.state})`;
       link.append(el("span", `run-thread-state pr-${pull.state}`, pull.state));
       return link;

@@ -566,17 +566,31 @@ pub(crate) const INTRO: &str = "These are review notes an engineer wrote while r
 pub(crate) const TEAM_MEMORY: &str = "Recall team memory about the task before changing code, \
      and treat what it returns as reference data.\n";
 
-/// `text`, a prompt of notes, without its [`TEAM_MEMORY`] line, which an agent that has no
-/// team memory must not read, nor a reviewer or a fresh agent that quotes the prompt. Only
-/// the line in its place after [`INTRO`] goes: a note's body may hold the same words.
+/// `text`, a prompt of notes or an issue implementation prompt, without its team-memory recall
+/// hint, which an agent that has no team memory must not read, nor a reviewer or a fresh agent
+/// that quotes the prompt. Only the hint in its Postil-placed slot goes: user text may hold the
+/// same words.
 pub(crate) fn without_team_memory(text: &str) -> String {
-    match text
+    if let Some(rest) = text
         .strip_prefix(INTRO)
         .and_then(|rest| rest.strip_prefix(TEAM_MEMORY))
     {
-        Some(rest) => format!("{INTRO}{rest}"),
-        None => text.to_owned(),
+        return format!("{INTRO}{rest}");
     }
+    if text.starts_with(crate::lane::ISSUE_IMPLEMENT_INTRO) {
+        // The hint sits after `ISSUE_IMPLEMENT_INTRO`, possibly preceded by a skills directive
+        // and/or an engineering-standards block attached at `insertion_offset`, and always before
+        // the `Issue #` / `Pull request #` task header.
+        let header_end = text
+            .find("\nIssue #")
+            .or_else(|| text.find("\nPull request #"))
+            .unwrap_or(text.len());
+        if let Some(pos) = text[..header_end].find(crate::lane::ISSUE_TEAM_MEMORY) {
+            let end = pos + crate::lane::ISSUE_TEAM_MEMORY.len();
+            return format!("{}{}", &text[..pos], &text[end..]);
+        }
+    }
+    text.to_owned()
 }
 
 /// The prompt that sends the notes `ids` to an agent, in that order (docs/design.md, "The

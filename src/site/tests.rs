@@ -60,9 +60,12 @@ impl TempRepo {
         drop(fs::remove_dir_all(repo.home()));
         repo.git(&["init", "--quiet", "--initial-branch", "trunk"]);
         // Postil commits in a thread's worktree, which shares this config: a machine with no
-        // git identity (a CI runner) would fail those commits.
+        // git identity (a CI runner) would fail those commits, and global signing/hooks would
+        // leak host config into tests.
         repo.git(&["config", "user.name", "Postil Test"]);
         repo.git(&["config", "user.email", "postil-test@example.invalid"]);
+        repo.git(&["config", "commit.gpgsign", "false"]);
+        repo.git(&["config", "core.hooksPath", "/dev/null"]);
         repo
     }
 
@@ -82,6 +85,8 @@ impl TempRepo {
 
     fn git(&self, args: &[&str]) {
         let status = Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .arg("-C")
             .arg(&self.root)
             .args(args)

@@ -301,10 +301,19 @@ button.changes-fold:focus-visible {
 }
 
 .definition-card:hover,
-.definition-card:focus-visible {
+.definition-card:focus-visible,
+.definition-card.active {
   background: var(--hover);
   border-color: var(--accent);
   outline: none;
+}
+
+.mru-filter {
+  padding: 10px 10px 4px;
+}
+
+.mru-filter .field {
+  width: 100%;
 }
 
 .definition-kind {
@@ -1105,15 +1114,4 @@ mark.find-hit.current {
 
 .changes-hunk-block[aria-current="step"] > .changes-hunk {
   border-left: 3px solid var(--accent);
-}
-
-/* Narrow diff panes automatically stack Split diff rows into unified vertical order so code
-   never clips horizontally. */
-@container (max-width: 720px) {
-  .changes-split-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .changes-split-cell.empty {
-    display: none;
-  }
 }

@@ -253,16 +253,16 @@ const runs = runPanel({
     showMap();
     map.showChangeMap(from, to);
   },
+  activePermissionRunId: () => runsMain?.activePermissionRunId?.(),
 });
 
 // Shows file `path` in the code pane, at 1-based line `line` when given, else at its top.
 async function openAtLine(path, line) {
   showCode();
   if (line && line >= 1) {
-    await code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
-  } else {
-    await code.openFile(path);
+    return code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
   }
+  return code.openFile(path);
 }
 
 // The file of the open repository a path in an agent's text names, or null (ui/markdown.js,
@@ -315,7 +315,7 @@ const tray = notesTray({
   openNote: (id) => noteDetail.open(id),
   drawNoteDetail: () => noteDetail.draw(),
   deleteNote,
-  openSettings: () => settings.open(),
+  openSettings: (section) => settings.open(section),
   beforeSend,
   restoreHeader: () => code.restoreHeader(),
   onTab: (tab) => (tab === "memory" ? memory.show() : memory.hide()),
@@ -325,6 +325,7 @@ const tray = notesTray({
       return;
     }
     leaveFocus();
+    setTrayOpen(true);
     tray.showTab("run");
   },
 });
@@ -336,7 +337,7 @@ const memory = memoryTab({
   headerEl: $("memory-header"),
   currentFile: () => (state.file ? { path: state.file.path, node: map.selectedNodeLabel() } : null),
   openMemory: (id) => memoryDetail.open(id),
-  openSettings: () => settings.open(),
+  openSettings: () => settings.open("memory"),
 });
 
 // The Remember dialog: a team memory drafted from a note, edited and saved by the engineer.
@@ -417,7 +418,11 @@ const noteDetail = noteDialog($("note-dialog"), {
   resolve: (note) => changeNote("resolve", note),
   editNote,
   reopen: (note) => changeNote("reopen", note),
-  showRun: () => tray.showTab("run"),
+  showRun: () => {
+    leaveFocus();
+    setTrayOpen(true);
+    tray.showTab("run");
+  },
   answerQuestion: (id, request, content) => runs.answerQuestion(id, request, content),
   reviewOf: (id) => reviewOf(id, runs.knownViews()),
   reviewers: reviewerNames,
@@ -505,7 +510,7 @@ let filesOpen = true;
 let trayOpen = readStorage(READER_TRAY_STORAGE_KEY) !== "false";
 const savedHubSub = readStorage(HUB_SUBVIEW_STORAGE_KEY);
 let lastHubView = savedHubSub === "work" || savedHubSub === "plan" ? savedHubSub : "issues";
-let hubUnreadCount = 0;
+let hubOpenCount = 0;
 
 const layout = dividers({ onNarrow: drawMapMode });
 
@@ -553,7 +558,8 @@ const welcome = welcomeScreen({
     hideViews({ persist: false });
     liveQuotas.closePopover();
   },
-  onChooseReader: ({ firstRecent }) => {
+  onChooseReader: async ({ firstRecent } = {}) => {
+    if (welcome.refuseWhileOpening()) return;
     if (state.projectOpen) {
       welcome.hide();
       hideViews({ persist: false });
@@ -562,14 +568,36 @@ const welcome = welcomeScreen({
     }
     const target = firstRecent ?? hub.preferredRepoPath();
     if (target) {
+      if (guardDraft("opening another project")) return;
+      welcome.dropQuestion();
       sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath: target, view: "code" }));
-      void welcome.requestProject("api/open", target);
+      const outcome = await welcome.requestProject("api/open", target);
+      if (outcome !== true && outcome !== "conflict") {
+        sessionStorage.removeItem(PENDING_VIEW_KEY);
+      }
     } else {
       welcome.chooseFolder();
     }
   },
-  onChooseHub: () => {
-    showHub();
+  onChooseHub: async ({ firstRecent } = {}) => {
+    if (welcome.refuseWhileOpening()) return;
+    if (state.projectOpen) {
+      showHub();
+      return;
+    }
+    const target = firstRecent ?? hub.preferredRepoPath();
+    if (target) {
+      if (guardDraft("opening another project")) return;
+      welcome.dropQuestion();
+      sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath: target, view: "hub" }));
+      const outcome = await welcome.requestProject("api/open", target);
+      if (outcome !== true && outcome !== "conflict") {
+        sessionStorage.removeItem(PENDING_VIEW_KEY);
+      }
+      if (outcome === false) showHub();
+    } else {
+      showHub();
+    }
   },
   loadQuote: async ({ fresh = false } = {}) => {
     const res = await fetch(fresh ? "api/welcome/quote?fresh=1" : "api/welcome/quote");
@@ -577,9 +605,9 @@ const welcome = welcomeScreen({
   },
   hubSummary: () => {
     const { attentionCount, liveCount } = runsMain.badgeState();
-    const waiting = hubUnreadCount + attentionCount;
-    if (waiting > 0) return `${waiting} needing attention`;
+    if (attentionCount > 0) return `${attentionCount} needing attention`;
     if (liveCount > 0) return `${liveCount} live`;
+    if (hubOpenCount > 0) return `${hubOpenCount} open`;
     return "Issues & Work";
   },
   // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
@@ -591,7 +619,7 @@ const welcome = welcomeScreen({
       } catch {
         // Not JSON: kept, and checked against the project as it opens.
       }
-      if (pending?.repoPath === path) sessionStorage.removeItem(key);
+      if (sameRepoPath(pending?.repoPath, path)) sessionStorage.removeItem(key);
     }
   },
 });
@@ -599,7 +627,14 @@ const welcome = welcomeScreen({
 const PENDING_LANE_KEY = "postil:pendingLane";
 const PENDING_PIPELINE_KEY = "postil:pendingPipeline";
 const PENDING_VIEW_KEY = "postil.hub.pendingView";
-let hubPickPending = false;
+
+// Compares repository paths tolerating macOS `/private` canonicalization differences (e.g. `/var`
+// vs `/private/var`) so pending Hub view/lane keys still match after `Repo::open`.
+function sameRepoPath(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return a.replace(/^\/private(?=\/)/, "") === b.replace(/^\/private(?=\/)/, "");
+}
 
 const pipelineGate = planGateView();
 
@@ -628,37 +663,11 @@ async function focusPipelineInCurrentRepo(pipelineId, runId) {
 }
 
 const hubBadgeEl = $("hub-badge-count");
-const modeHubBadgeEl = $("mode-hub-badge");
-const modeHubDotEl = $("mode-hub-dot");
 const planBadgeDotEl = $("plan-badge-dot");
-let planActiveRun = false;
 
-function syncHubModeBadge() {
-  const { liveCount, attentionCount, openNotesCount } = runsMain.badgeState();
-  const hasWork = state.projectOpen && (liveCount > 0 || attentionCount > 0 || openNotesCount > 0);
-  if (modeHubBadgeEl) {
-    if (hubUnreadCount > 0) {
-      modeHubBadgeEl.hidden = false;
-      modeHubBadgeEl.textContent = hubUnreadCount > 99 ? "99+" : String(hubUnreadCount);
-    } else {
-      modeHubBadgeEl.hidden = true;
-      modeHubBadgeEl.textContent = "";
-    }
-  }
-  if (modeHubDotEl) {
-    const showDot = hubUnreadCount <= 0 && (hasWork || planActiveRun);
-    modeHubDotEl.hidden = !showDot;
-    modeHubDotEl.classList.toggle("attention", attentionCount > 0);
-    modeHubDotEl.classList.toggle(
-      "live",
-      attentionCount === 0 && (liveCount > 0 || openNotesCount > 0 || planActiveRun),
-    );
-  }
-}
-
-function updateHubBadge(unreadCount) {
-  const n = Number(unreadCount) || 0;
-  hubUnreadCount = n;
+function updateHubBadge(openCount) {
+  const n = Number(openCount) || 0;
+  hubOpenCount = n;
   if (hubBadgeEl) {
     if (n <= 0) {
       hubBadgeEl.hidden = true;
@@ -668,7 +677,7 @@ function updateHubBadge(unreadCount) {
       hubBadgeEl.textContent = n > 99 ? "99+" : String(n);
     }
   }
-  syncHubModeBadge();
+  welcome.refreshHubSummary();
 }
 
 async function launchLaneForRepo(payload) {
@@ -704,13 +713,39 @@ const plan = planView({
   },
   ensureMonitoredRepos: () => hub.ensureLoaded(),
   getCurrentRepoRoot: () => (state.projectOpen ? (state.repo?.root ?? null) : null),
-  onActiveChange: (active) => {
-    planActiveRun = Boolean(active);
-    if (planBadgeDotEl) {
-      planBadgeDotEl.hidden = !planActiveRun;
-      planBadgeDotEl.classList.toggle("live", planActiveRun);
+  getPendingGates: () =>
+    state.projectOpen ? pipelineGate.pipelines().filter((p) => p.status === "awaitingGate") : [],
+  onGateDecision: async (action, pipelineId, body) => {
+    const route =
+      action === "approve"
+        ? "api/lane/gate/approve"
+        : action === "revise"
+          ? "api/lane/gate/revise"
+          : "api/lane/gate/discard";
+    await runs.post(route, { pipeline: pipelineId, ...body });
+    await Promise.all([runs.sync(), pipelineGate.sync()]);
+    drawViews();
+    if (action === "approve") {
+      showRuns();
+      runsMain.selectPipeline(pipelineId);
+      showToast("Plan approved — implementation started.");
+    } else if (action === "revise") {
+      showToast("Sent revision feedback to the Planner.");
+    } else {
+      showToast("Plan Gate discarded.");
     }
-    syncHubModeBadge();
+  },
+  onOpenGateInWork: (pipelineId) => {
+    showRuns();
+    runsMain.selectPlanGate(pipelineId);
+  },
+  onActiveChange: (active, attention = false) => {
+    const activeNow = Boolean(active);
+    if (planBadgeDotEl) {
+      planBadgeDotEl.hidden = !activeNow;
+      planBadgeDotEl.classList.toggle("attention", Boolean(attention));
+      planBadgeDotEl.classList.toggle("live", activeNow && !attention);
+    }
   },
   onOpenHubIssue: (repoPath, number) => {
     hub.selectIssue(repoPath, number);
@@ -725,10 +760,10 @@ const hub = hubView({
   hubEl: $("hub"),
   sidebarEl: $("hub-sidebar"),
   issueDialogEl: $("hub-issue-dialog"),
-  onUnreadChange: updateHubBadge,
+  onBadgeChange: updateHubBadge,
   getSettingsView: () => settings.view(),
   setAutopilotEnabled: (enabled) => settings.setAutopilotEnabled(enabled),
-  openSettings: () => settings.open(),
+  openSettings: (section) => settings.open(section),
   onPlanIssue: (item) => {
     showPlan();
     void plan.openForIssue(item);
@@ -766,20 +801,11 @@ const hub = hubView({
     }
   },
   chooseFolderForHub: () => {
-    hubPickPending = true;
-    window.ipc?.postMessage("choose-folder");
+    window.ipc?.postMessage("choose-folder:hub");
   },
   launchLane: launchLaneForRepo,
+  onNotice: showToast,
   onError: showToast,
-});
-
-// Clear stale `hubPickPending` if the engineer cancelled the native folder picker and focus
-// returned to the window without `window.postil.openFolder` firing.
-window.addEventListener("focus", () => {
-  if (!hubPickPending) return;
-  setTimeout(() => {
-    hubPickPending = false;
-  }, 400);
 });
 
 // The rail's Work Tree (inbox.js), made once the Work view it reads from is.
@@ -825,11 +851,21 @@ async function saveNoteForFinding(finding) {
     }
     return { err: null, id: newestId(), place: `${finding.path}:${finding.line}` };
   }
-  const targetPath = finding.path || ".";
-  const targetKind = finding.path ? "file" : "folder";
-  const prefix = finding.path && finding.line ? `Line ${finding.line}: ` : "";
+  const targetPath = finding.path || state.file?.path || state.repo?.files?.[0] || null;
+  if (!targetPath) {
+    return {
+      err: "Open a repository with files before saving a whole-change finding as a note.",
+      id: null,
+    };
+  }
+  const targetKind = "file";
+  const prefix = finding.path
+    ? finding.line
+      ? `Line ${finding.line}: `
+      : ""
+    : "Whole-change finding: ";
   const err = await addPathNote(targetPath, targetKind, `${prefix}${noteBody}`);
-  return { err, id: err ? null : newestId(), place: targetPath };
+  return { err, id: err ? null : newestId(), place: finding.path || "whole change" };
 }
 
 async function createNoteFromFinding(finding) {
@@ -927,7 +963,6 @@ function updateRunsBadge() {
     dot.classList.toggle("attention", attentionCount > 0);
     dot.classList.toggle("live", attentionCount === 0 && (liveCount > 0 || openNotesCount > 0));
   }
-  syncHubModeBadge();
 }
 
 // Draws again the Work view, the rail's Work Tree, and its badge after runs, pipelines or
@@ -936,6 +971,7 @@ function drawViews() {
   runsMain.render({ notifyInbox: false });
   inbox?.render();
   updateRunsBadge();
+  plan.syncGates();
 }
 
 inbox = inboxView({
@@ -951,7 +987,7 @@ inbox = inboxView({
   },
   onDeleteItem: (id, label) => runsMain.deleteWorkItem(id, label),
   onClearDone: () => runsMain.clearDoneWork(),
-  showInbox: () => setFilesOpen(false),
+  showInbox: () => showRuns(),
 });
 
 runs.onRender(drawViews);
@@ -961,12 +997,6 @@ function syncModeNav(mode) {
   const isHub = mode === "hub";
   document.body.classList.toggle("mode-hub", isHub);
   document.body.classList.toggle("mode-reader", !isHub);
-  $("mode-hub")?.setAttribute("aria-pressed", String(isHub));
-  $("mode-reader")?.setAttribute("aria-pressed", String(!isHub));
-  const subHub = $("subnav-hub");
-  const subReader = $("subnav-reader");
-  if (subHub) subHub.hidden = !isHub;
-  if (subReader) subReader.hidden = isHub;
 }
 
 function saveMode(mode, subView = null) {
@@ -1014,7 +1044,6 @@ function showHub({ persist = true } = {}) {
 }
 
 function hideHub({ persist = true } = {}) {
-  hubPickPending = false;
   hub.hide();
   $("toggle-hub").setAttribute("aria-pressed", "false");
   pressWorkspace({ persist });
@@ -1023,7 +1052,6 @@ function hideHub({ persist = true } = {}) {
 function showPlan({ persist = true } = {}) {
   leaveFocus();
   welcome.hide();
-  hubPickPending = false;
   hub.hide();
   runsMain.hide();
   plan.show();
@@ -1046,7 +1074,6 @@ function showRuns({ persist = true } = {}) {
   }
   leaveFocus();
   welcome.hide();
-  hubPickPending = false;
   hub.hide();
   plan.hide();
   runsMain.show();
@@ -1108,23 +1135,6 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
     welcome.show();
   }
 }
-
-$("mode-hub")?.addEventListener("click", () => {
-  if (hub.isShown() || plan.isShown() || runsMain.isShown()) return;
-  if (lastHubView === "work" && state.projectOpen) showRuns();
-  else if (lastHubView === "plan") showPlan();
-  else showHub();
-});
-
-$("mode-reader")?.addEventListener("click", () => {
-  if (hub.isShown() || plan.isShown()) {
-    void openWorkspaceFromHub({ openMap: false });
-  } else if (runsMain.isShown()) {
-    hideRuns();
-  } else if (!state.projectOpen) {
-    welcome.show();
-  }
-});
 
 $("toggle-hub").addEventListener("click", () => {
   if (!hub.isShown()) showHub();
@@ -1324,8 +1334,9 @@ async function changeNote(action, note) {
 // open: as many runs as a repository may have are under way, or a draft note must be saved
 // first.
 function beforeSend() {
-  // The send step lives in the tray, which focus mode hides.
+  // The send step lives in the tray, which focus mode or a collapsed tray hides.
   leaveFocus();
+  setTrayOpen(true);
   if (runs.full()) {
     showToast("Three agents are already working: wait for one to end, or stop one.");
     return false;
@@ -1365,8 +1376,9 @@ function followRun(run, previous, { liveEnded } = {}) {
   // A run that needs the engineer comes to the front. One that starts does not: the send
   // step shows it (`sendNotes`), and a note sent alone from its card is followed on the card.
   if (run.status === "waiting" && previous?.status !== "waiting") {
-    // Focus mode hides the tray, where the request is: it gives way.
+    // Focus mode or a collapsed tray hides the request: both give way.
     leaveFocus();
+    setTrayOpen(true);
     tray.showTab("run");
   }
   // The agent edits files, and the notes are marked sent once it has the prompt: both are
@@ -1414,6 +1426,7 @@ const mru = createMruSwitcher({
   beforeOpen: () => {
     hideViews();
     welcome.hide();
+    showCode();
   },
 });
 
@@ -1433,10 +1446,9 @@ window.addEventListener("keydown", (event) => {
     showHub();
     return;
   }
-  if (event.metaKey && event.key === "2" && state.projectOpen) {
+  if (event.metaKey && event.key === "2") {
     event.preventDefault();
-    hideViews();
-    welcome.hide();
+    showPlan();
     return;
   }
   if (event.metaKey && event.key === "3" && !welcome.isShown()) {
@@ -1446,7 +1458,12 @@ window.addEventListener("keydown", (event) => {
   }
   if (event.metaKey && event.key === "4") {
     event.preventDefault();
-    showPlan();
+    if (state.projectOpen) {
+      hideViews();
+      welcome.hide();
+    } else {
+      void openWorkspaceFromHub({ openMap: false });
+    }
     return;
   }
   if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "f" && state.projectOpen) {
@@ -1479,21 +1496,15 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (hub.isShown()) {
-    // Escape in the filter box clears what is typed there, or lets go of the box
-    // (hub-view.js), as in Work.
-    const typing = event.target.matches("input, textarea");
-    if (event.key === "Escape" && !typing && state.projectOpen) hideHub();
+    if (event.key === "Escape" && hub.closePopovers()) {
+      event.preventDefault();
+    }
     return;
   }
-  if (plan.isShown()) {
-    const typing = event.target.matches("input, textarea");
-    if (event.key === "Escape" && !typing && state.projectOpen) hidePlan();
-    return;
-  }
+  if (plan.isShown()) return;
   if (runsMain.isShown()) {
-    const typing = event.target.matches("input, textarea");
+    const typing = event.target.matches("input, textarea, select, [contenteditable]");
     if (!typing && runs.keydown(event)) return;
-    if (event.key === "Escape" && !typing && state.projectOpen) hideRuns();
     return;
   }
 
@@ -1537,8 +1548,8 @@ window.addEventListener("keydown", (event) => {
     if (!typing && !state.send && !changes.isOpen()) code.stepHistory(event.key === "[" ? -1 : 1);
     return;
   }
-  // `a`, Shift-`a` and `r` answer a permission request while the run shows; focus mode hides it.
-  const runKeys = !typing && !state.composer && state.tab === "run" && !inFocus();
+  // `a`, Shift-`a` and `r` answer a permission request only while the Run tab is visible.
+  const runKeys = !typing && !state.composer && state.tab === "run" && !inFocus() && trayOpen;
   if (runKeys && runs.keydown(event)) return;
   if (event.key === "Escape") {
     if (code.closeFind() || changes.closeFind()) {
@@ -1737,13 +1748,13 @@ async function runVoiceCommand(transcript) {
   }
 }
 
-function finishVoiceCommandSession() {
+function finishVoiceCommandSession({ execute = true } = {}) {
   if (voiceUnsub) {
     voiceUnsub();
     voiceUnsub = null;
   }
   if (holdMode === "command") holdMode = null;
-  if (!voiceHandled && voiceTranscript.trim()) {
+  if (execute && !voiceHandled && voiceTranscript.trim()) {
     voiceHandled = true;
     void runVoiceCommand(voiceTranscript);
   }
@@ -1779,13 +1790,13 @@ function startVoiceCommandSession() {
         showToast("Listening…");
       } else if (event.state === "denied" || event.state === "restricted") {
         if (event.message) showToast(event.message);
-        finishVoiceCommandSession();
+        finishVoiceCommandSession({ execute: false });
       } else if (event.state === "idle") {
         finishVoiceCommandSession();
       }
     } else if (event.type === "error") {
       if (event.message) showToast(event.message);
-      finishVoiceCommandSession();
+      finishVoiceCommandSession({ execute: false });
     }
   });
   const context = getDictationContext();
@@ -2079,8 +2090,11 @@ function showRepo(repo) {
     fileNamed = fileIndex(repo.files, repo.root);
     fileLinksChanged();
   }
+  const repoTitle = `${repo.root}\nSwitch project (⇧⌘O)`;
   $("repo-name").textContent = repo.name;
-  $("repo-name").title = `${repo.root}\nSwitch project (⇧⌘O)`;
+  $("repo-name").title = repoTitle;
+  const repoPill = document.querySelector(".repo-pill");
+  if (repoPill) repoPill.title = repoTitle;
   $("repo-branch").textContent = repo.branch || "detached HEAD";
   // Set once by the Rust process when the recent projects could not be updated. It does
   // not stop anything, so it is a line under the branch, not a dialog.
@@ -2111,14 +2125,14 @@ window.postil = {
   openFolder: (path) => {
     menu.close();
     liveQuotas.closePopover();
-    if (hubPickPending) {
-      hubPickPending = false;
-      void hub.addMonitoredRepo(path);
-      return;
-    }
     if (welcome.refuseWhileOpening()) return;
     hideViews();
     welcome.requestProject("api/open", path);
+  },
+  addHubFolder: (path) => {
+    menu.close();
+    liveQuotas.closePopover();
+    void hub.addMonitoredRepo(path);
   },
   menu: (command) => {
     // A click in the menu bar reaches the page as no event at all, so nothing else closes
@@ -2126,7 +2140,6 @@ window.postil = {
     menu.close();
     liveQuotas.closePopover();
     if (command === "open-folder") {
-      hubPickPending = false;
       welcome.chooseFolder();
     } else if (command === "switch-project") {
       hideViews({ persist: false });
@@ -2530,7 +2543,6 @@ const wizard = wizardDialog($("wizard"), {
     renderRailMemory(view?.memory);
   },
   openFolder: () => {
-    hubPickPending = false;
     welcome.chooseFolder();
   },
   canOpenFolder: () => !state.projectOpen,
@@ -2541,7 +2553,7 @@ renderRailMemory();
 railMemEl?.addEventListener("click", () => {
   liveQuotas.closePopover();
   wizard.close();
-  settings.open();
+  settings.open("memory");
 });
 $("open-settings").addEventListener("click", () => {
   liveQuotas.closePopover();
@@ -2561,7 +2573,6 @@ $("open-usage").addEventListener("click", () => {
   liveQuotas.closePopover();
   usage.open();
 });
-$("repo-name").addEventListener("click", () => liveQuotas.closePopover());
 
 async function start() {
   // The icons load beside the repository, not before it: the tree can draw without them.
@@ -2579,6 +2590,14 @@ async function start() {
   }
   const repo = await response.json();
   if (repo === null) {
+    // Keep the repository pill visible and clickable even before any project is open so it never
+    // vanishes on Triage/Plan and pops in abruptly when switching to Work.
+    const emptyTitle = "Open or switch project (⇧⌘O)";
+    $("repo-name").textContent = "Switch project…";
+    $("repo-name").title = emptyTitle;
+    const repoPill = document.querySelector(".repo-pill");
+    if (repoPill) repoPill.title = emptyTitle;
+    $("repo-branch").textContent = "";
     liveQuotas.start();
     hub.changed();
     plan.loadBackground();
@@ -2634,7 +2653,7 @@ async function start() {
     sessionStorage.removeItem(PENDING_VIEW_KEY);
     try {
       const pending = JSON.parse(pendingViewRaw);
-      if (pending?.repoPath === repo.root) pendingView = pending.view;
+      if (sameRepoPath(pending?.repoPath, repo.root)) pendingView = pending.view;
     } catch {
       // Not JSON: dropped, as the repository it was for is unknown.
     }
@@ -2643,6 +2662,8 @@ async function start() {
     if (pendingView === "map") {
       syncModeNav("reader");
       setMapOpen(true);
+    } else if (pendingView === "hub") {
+      showHub();
     } else if (pendingView === "runs" || pendingView === "reviews") {
       showRuns();
     } else {
@@ -2650,6 +2671,7 @@ async function start() {
     }
   } else if (
     !settingsView?.firstRun &&
+    !settingsView?.settings?.reopenLastProject &&
     !navigator.webdriver &&
     !sessionStorage.getItem("postil.greeted")
   ) {
@@ -2669,7 +2691,7 @@ async function start() {
     sessionStorage.removeItem(PENDING_LANE_KEY);
     try {
       const pending = JSON.parse(pendingRaw);
-      if (pending?.repoPath === repo.root && pending.lanePayload) {
+      if (sameRepoPath(pending?.repoPath, repo.root) && pending.lanePayload) {
         await startLaneInCurrentRepo(pending.lanePayload);
       } else if (pending?.lanePayload) {
         showToast("Opened a different repository than the pending Hub task; launch cancelled.");
@@ -2684,7 +2706,7 @@ async function start() {
     sessionStorage.removeItem(PENDING_PIPELINE_KEY);
     try {
       const pending = JSON.parse(pendingPipelineRaw);
-      if (pending?.repoPath === repo.root && pending.pipelineId) {
+      if (sameRepoPath(pending?.repoPath, repo.root) && pending.pipelineId) {
         await focusPipelineInCurrentRepo(pending.pipelineId, pending.runId ?? null);
       } else if (pending?.pipelineId) {
         showToast("Opened a different repository than the pending Hub run.");

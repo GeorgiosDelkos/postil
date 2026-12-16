@@ -898,3 +898,22 @@ test("cutAt never splits a surrogate pair, so a label cut at an emoji draws no U
   assert.ok(line.isWellFormed(), line);
   assert.ok(line.endsWith("…"), line);
 });
+
+test("reserved Object.prototype node ids lay out without polluting Object.prototype", () => {
+  const nodes = [node("pollutedProp"), node("__proto__"), node("constructor"), node("toString")];
+  const laid = layoutDiagram(
+    diagram(nodes, [
+      { from: "pollutedProp", to: "__proto__", label: "a", anchor: null },
+      { from: "pollutedProp", to: "__proto__", label: "b", anchor: null },
+      { from: "constructor", to: "toString", label: "c", anchor: null },
+    ]),
+    dagre,
+    new Map(),
+  );
+  assert.equal({}.pollutedProp, undefined);
+  assert.deepEqual(Object.keys(Object.prototype), []);
+  for (const n of nodes) {
+    const box = laid.nodes.find((entry) => entry.node.id === n.id);
+    assert.ok(box && Number.isFinite(box.x) && Number.isFinite(box.y), `box for ${n.id}`);
+  }
+});

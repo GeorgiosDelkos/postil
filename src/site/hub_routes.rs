@@ -99,6 +99,30 @@ struct HubCreateIssueReply {
     hub: crate::hub::HubView,
 }
 
+/// The body of `POST /api/hub/issues/close`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HubCloseIssueRequest {
+    repo: String,
+    number: u64,
+    #[serde(default)]
+    comment: String,
+    #[serde(default)]
+    reason: crate::github::IssueCloseReason,
+}
+
+/// The reply of `POST /api/hub/issues/close`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HubCloseIssueReply {
+    closed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_error: Option<String>,
+    hub: crate::hub::HubView,
+}
+
 impl Site {
     /// The replies to this file's routes, and 404 for any other path: [`Site::respond`] sends
     /// here every path that is none of its own.
@@ -141,7 +165,7 @@ impl Site {
 
     fn autopilot_set_paused(&self, body: &[u8]) -> Result<Vec<u8>> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct PauseRequest {
             paused: bool,
         }
@@ -156,7 +180,7 @@ impl Site {
         Ok(to_json(&self.autopilot_view()))
     }
 
-    fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
+    pub(super) fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
         // Keyed by the repository's root, which is canonical as git prints it, as is the path
         // the Hub lists a repository by: neither is resolved again on every reply.
         let live_by_repo: std::collections::HashMap<_, _> = self
@@ -176,6 +200,45 @@ impl Site {
             }
             self.hub.cached_repo(path)
         });
+    }
+
+    /// Returns the PR label and state (`open` vs `merged`) if issue `(repo_path, number)` already
+    /// has an open or merged pull request — checking Hub's open PRs and local pipelines/threads
+    /// independently so unsynced repos, past-the-end issues, and shadowed older pipelines are all
+    /// caught.
+    pub(super) fn open_pr_for_issue(&self, repo_path: &str, number: u64) -> Option<IssuePrBlock> {
+        if let Some(pr) = self.hub.linked_pr_for_issue(repo_path, number) {
+            return Some(IssuePrBlock {
+                label: format!("PR #{}", pr.number),
+                merged: false,
+            });
+        }
+        let repo = self
+            .repo()
+            .ok()
+            .filter(|open| open.root() == Path::new(repo_path))
+            .or_else(|| self.hub.cached_repo(repo_path))
+            .or_else(|| Repo::open(Path::new(repo_path)).ok().map(Arc::new))?;
+        let live_ids: Vec<String> = self.live_runner_at(repo.root()).map_or_default(|runner| {
+            runner.with_pipelines(|list| {
+                list.iter()
+                    .filter(|p| p.kind == WorkKind::Issue && p.number == number)
+                    .map(|p| p.id.clone())
+                    .collect()
+            })
+        });
+        let pr = crate::hub::local_open_pr_for_issue(&repo, number, &live_ids)?;
+        let label = pr
+            .url
+            .rsplit("/pull/")
+            .next()
+            .and_then(|tail| tail.split(['?', '#', '/']).next())
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .map_or_else(|| "a pull request".to_owned(), |n| format!("PR #{n}"));
+        Some(IssuePrBlock {
+            label,
+            merged: pr.state == crate::thread::PullState::Merged,
+        })
     }
 
     fn hub_view(&self) -> crate::hub::HubView {
@@ -216,6 +279,12 @@ impl Site {
                 "POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}",
                 || self.hub_create_issue(body),
             ),
+            "/api/hub/issues/close" => on(
+                method,
+                &Method::POST,
+                "POST {\"repo\": ..., \"number\": ..., \"comment\"?: ..., \"reason\"?: \"completed\"|\"not_planned\"}",
+                || self.hub_close_issue(body),
+            ),
             "/api/hub/events/read" => on(
                 method,
                 &Method::POST,
@@ -225,6 +294,7 @@ impl Site {
             "/api/hub/badge" => on(method, &Method::GET, "GET", || {
                 Ok(to_json(&serde_json::json!({
                     "unreadEvents": self.hub.unread_events(),
+                    "openItems": self.hub.open_item_count(),
                 })))
             }),
             _ => not_found(),
@@ -233,7 +303,7 @@ impl Site {
 
     fn hub_mark_events_read(&self, body: &[u8]) -> Result<Vec<u8>> {
         #[derive(Deserialize, Default)]
-        #[serde(rename_all = "camelCase")]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct MarkReadRequest {
             #[serde(default)]
             id: Option<String>,
@@ -305,13 +375,13 @@ impl Site {
                 })?;
             (item, None)
         };
+        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         let queued = self.request_issue_evaluation(&item, forced_agent);
         self.issue_eval.stamp_items(std::slice::from_mut(&mut item));
         if queued {
             item.ai_evaluating = true;
             item.ai_eval_error = None;
         }
-        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         Ok(to_json(&item))
     }
 
@@ -330,6 +400,58 @@ impl Site {
         self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         let hub = self.hub_view();
         Ok(to_json(&HubCreateIssueReply { item, hub }))
+    }
+
+    fn hub_close_issue(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: HubCloseIssueRequest = parse_body(body, Error::BadRequest)?;
+        let repo = self
+            .hub
+            .cached_repo(&request.repo)
+            .or_else(|| Repo::open(Path::new(&request.repo)).ok().map(Arc::new));
+        let active_pipe = repo.as_deref().and_then(|repo| {
+            self.live_runner_at(repo.root())
+                .and_then(|runner| {
+                    runner.with_pipelines(|list| {
+                        list.iter()
+                            .find(|p| {
+                                p.kind == WorkKind::Issue
+                                    && p.number == request.number
+                                    && p.status.is_active()
+                            })
+                            .map(|p| p.id.clone())
+                    })
+                })
+                .or_else(|| {
+                    crate::run::pipeline::read_pipelines_summary(&repo.pipelines_file())
+                        .into_iter()
+                        .find(|p| {
+                            p.kind == WorkKind::Issue
+                                && p.number == request.number
+                                && p.status.is_active()
+                        })
+                        .map(|p| p.id)
+                })
+        });
+        if let Some(pipe_id) = active_pipe {
+            return Err(Error::BadRequest(format!(
+                "issue #{} has active pipeline {pipe_id} running; stop or discard it before closing",
+                request.number
+            )));
+        }
+        let outcome = self.hub.close_issue(
+            &request.repo,
+            request.number,
+            request.reason,
+            &request.comment,
+        )?;
+        self.issue_eval
+            .clear_item(&request.repo, WorkKind::Issue, request.number);
+        Ok(to_json(&HubCloseIssueReply {
+            closed: true,
+            comment_url: outcome.comment_url,
+            comment_error: outcome.comment_error,
+            hub: self.hub_view(),
+        }))
     }
 
     /// Replies to `/api/lanes/preview`, `/api/pipelines`, `/api/lane/*`, and
@@ -457,7 +579,19 @@ impl Site {
         let use_memory = settings.team_memory().resolve(self.memory.is_ready());
         // One read for both, so the item is looked up in the repository whose runner starts it.
         let (repo, runner) = self.repo_and_runner()?;
-        self.fill_start_request(&mut request, &repo.root().to_string_lossy(), use_memory);
+        let repo_root = repo.root().to_string_lossy();
+        if request.kind == WorkKind::Issue
+            && let Some(pr) = self.open_pr_for_issue(&repo_root, request.number)
+        {
+            return Err(Error::BadRequest(format!(
+                "issue #{} already has {} {}; review or update that PR instead of starting \
+                 a new implementation",
+                request.number,
+                pr.label,
+                pr.verb()
+            )));
+        }
+        self.fill_start_request(&mut request, &repo_root, use_memory);
         if !use_memory {
             request.memories.clear();
         }
@@ -531,7 +665,7 @@ impl Site {
 
     fn discard_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct DiscardGateRequest {
             pipeline: String,
             #[serde(default)]
@@ -566,22 +700,17 @@ impl Site {
         Ok(to_json(&self.hub_view()))
     }
 
-    /// The runner of the window's project at `root`, open or in the background pool. Looked
-    /// for under `open_lock`, so a switch under way has put the project in one of the two.
+    /// The runner of the window's project at `root`, open or in the background pool. Acquires
+    /// `project.read()` then `background_projects` (matching `Site::live_runners`) without
+    /// taking `open_lock`, so fast-pool plan routes never stall behind slow project switches.
     pub(super) fn live_runner_at(&self, root: &Path) -> Option<Arc<crate::run::Runner>> {
-        let _opening = lock(&self.open_lock);
-        let open = self
-            .project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        let project = self.project.read().unwrap_or_else(PoisonError::into_inner);
+        let bg = lock(&self.background_projects);
+        project
             .as_ref()
             .filter(|p| p.repo.root() == root)
-            .map(|p| Arc::clone(&p.runner));
-        open.or_else(|| {
-            lock(&self.background_projects)
-                .get(root)
-                .map(|p| Arc::clone(&p.runner))
-        })
+            .map(|p| Arc::clone(&p.runner))
+            .or_else(|| bg.get(root).map(|p| Arc::clone(&p.runner)))
     }
 
     fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {
@@ -619,7 +748,7 @@ impl Site {
         }
         let number = parse_pr_number_query(query)?;
         let (repo, runner) = self.repo_and_runner()?;
-        let reviewed = query_value(query, "pipeline")
+        let reviewed = super::http::query_param(query, "pipeline")?
             .and_then(|id| runner.pipeline(&id))
             .filter(|p| p.kind == WorkKind::PullRequest && p.number == number)
             .and_then(|p| Some((p.head_oid.clone()?, runner.pr_diff(&p)?)));
@@ -706,18 +835,18 @@ impl Site {
         }
         let repo = self.repo()?;
         let path = pr_drafts_file(&repo, request.number);
-        let _held = crate::files::lock(&path.with_extension("lock")).map_err(|error| {
-            let source = match error {
-                std::fs::TryLockError::WouldBlock => {
-                    std::io::Error::new(std::io::ErrorKind::WouldBlock, "PR drafts lock is busy")
-                }
-                std::fs::TryLockError::Error(err) => err,
-            };
-            Error::WritePrDrafts {
-                path: path.clone(),
-                source,
-            }
-        })?;
+        let _held =
+            crate::files::lock(&path.with_extension("lock")).map_err(|error| match error {
+                std::fs::TryLockError::WouldBlock => Error::RecordLocked {
+                    record: crate::error::Record::PrDrafts,
+                    path: path.clone(),
+                    seconds: crate::files::LOCK_WAIT.as_secs(),
+                },
+                std::fs::TryLockError::Error(source) => Error::WritePrDrafts {
+                    path: path.clone(),
+                    source,
+                },
+            })?;
         // Not written over: what a newer Postil saved, this one could not read back.
         if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
             return Err(Error::NewerPrDrafts {
@@ -737,18 +866,18 @@ impl Site {
         let number = parse_pr_number_query(query)?;
         let repo = self.repo()?;
         let path = pr_drafts_file(&repo, number);
-        let _held = crate::files::lock(&path.with_extension("lock")).map_err(|error| {
-            let source = match error {
-                std::fs::TryLockError::WouldBlock => {
-                    std::io::Error::new(std::io::ErrorKind::WouldBlock, "PR drafts lock is busy")
-                }
-                std::fs::TryLockError::Error(err) => err,
-            };
-            Error::WritePrDrafts {
-                path: path.clone(),
-                source,
-            }
-        })?;
+        let _held =
+            crate::files::lock(&path.with_extension("lock")).map_err(|error| match error {
+                std::fs::TryLockError::WouldBlock => Error::RecordLocked {
+                    record: crate::error::Record::PrDrafts,
+                    path: path.clone(),
+                    seconds: crate::files::LOCK_WAIT.as_secs(),
+                },
+                std::fs::TryLockError::Error(source) => Error::WritePrDrafts {
+                    path: path.clone(),
+                    source,
+                },
+            })?;
         if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
             return Err(Error::NewerPrDrafts { number });
         }
@@ -763,8 +892,34 @@ impl Site {
     /// again from the stage it ended at, and answers the pipeline.
     fn retry_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: RetryPipelineBody = parse_body(body, Error::BadRequest)?;
-        let pipeline = self.runner()?.retry_pipeline(&request.pipeline)?;
+        let (repo, runner) = self.repo_and_runner()?;
+        if let Some(existing) = runner.pipeline(&request.pipeline)
+            && existing.kind == WorkKind::Issue
+            && let Some(pr) =
+                self.open_pr_for_issue(&repo.root().to_string_lossy(), existing.number)
+        {
+            return Err(Error::BadRequest(format!(
+                "issue #{} already has {} {}; review or update that PR instead of retrying \
+                 implementation",
+                existing.number,
+                pr.label,
+                pr.verb()
+            )));
+        }
+        let pipeline = runner.retry_pipeline(&request.pipeline)?;
         Ok(to_json(&pipeline))
+    }
+}
+
+/// Summary of an existing open or merged PR blocking new planning/implementation on an issue.
+pub(super) struct IssuePrBlock {
+    pub(super) label: String,
+    pub(super) merged: bool,
+}
+
+impl IssuePrBlock {
+    pub(super) const fn verb(&self) -> &'static str {
+        if self.merged { "merged" } else { "open" }
     }
 }
 

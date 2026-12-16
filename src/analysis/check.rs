@@ -182,6 +182,15 @@ pub(crate) fn claim_check(
     Ok(true)
 }
 
+/// Outcome of [`move_checked`], so callers can roll back on a pre-log launch failure.
+#[derive(Debug, Clone)]
+pub(crate) enum CheckedMove {
+    /// `analysis.checked` was not modified (no analysis file or already at `head`).
+    Unchanged,
+    /// `analysis.checked` moved from `previous` to `head`.
+    Moved { previous: Option<CommitId> },
+}
+
 /// Moves `checked` to `head`, whatever it was: an Update of every diagram the engineer
 /// asked for starts there. Holds [`lock`] from the read to the save; does nothing when there is
 /// no analysis.
@@ -189,13 +198,34 @@ pub(crate) fn claim_check(
 /// # Errors
 ///
 /// As [`lock`], [`load`] and [`save`].
-pub(crate) fn move_checked(repo: &Repo, head: &CommitId) -> Result<()> {
+pub(crate) fn move_checked(repo: &Repo, head: &CommitId) -> Result<CheckedMove> {
     let file = repo.analysis_file();
     let _lock = lock(&file)?;
     if let Some(mut analysis) = load(&file)? {
+        if analysis.checked.as_ref() == Some(head) {
+            return Ok(CheckedMove::Unchanged);
+        }
+        let previous = analysis.checked.clone();
         store_checked(&file, &mut analysis, head)?;
+        return Ok(CheckedMove::Moved { previous });
     }
-    Ok(())
+    Ok(CheckedMove::Unchanged)
+}
+
+/// Restores `checked` from `from` back to `to` if it is still `from` (used to roll back
+/// [`claim_check`] or [`move_checked`] when launching the analysis run fails before its log
+/// exists).
+pub(crate) fn revert_checked(repo: &Repo, from: &CommitId, to: Option<&CommitId>) {
+    let file = repo.analysis_file();
+    let Ok(_lock) = lock(&file) else {
+        return;
+    };
+    if let Ok(Some(mut analysis)) = load(&file)
+        && analysis.checked.as_ref() == Some(from)
+    {
+        analysis.checked = to.cloned();
+        drop(save(&file, &analysis));
+    }
 }
 
 /// Whether `checked` is `head`: after a start refused for a reason another window's start

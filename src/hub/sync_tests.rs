@@ -1915,7 +1915,7 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
         )
     };
 
-    let mut prev_pr = make_pr("SUCCESS", "MERGEABLE");
+    let mut prev_pr = make_pr("passing", "MERGEABLE");
     prev_pr.apply_ai_evaluation(IssueEvaluation {
         evaluated_at: 2_000,
         repo_head: None,
@@ -1932,14 +1932,19 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
     });
 
     // Same revision + same status carries the PR evaluation forward.
-    let mut unchanged = vec![make_pr("SUCCESS", "MERGEABLE")];
+    let mut unchanged = vec![make_pr("passing", "MERGEABLE")];
     cache::carry_sync_state(std::slice::from_ref(&prev_pr), &mut unchanged, false);
     assert!(unchanged[0].ai_evaluation.is_some());
     assert_eq!(unchanged[0].priority, Priority::P3);
 
     // Same revision (`updated_at:head_oid`) but CI just failed: drop stale PR evaluation so fresh
     // heuristic priority takes effect immediately.
-    let failing_fresh = make_pr("FAILURE", "MERGEABLE");
+    let failing_fresh = make_pr("failing", "MERGEABLE");
+    assert!(
+        failing_fresh.priority_reason.contains("CI failing"),
+        "{}",
+        failing_fresh.priority_reason
+    );
     let mut synced = vec![failing_fresh.clone()];
     cache::carry_sync_state(&[prev_pr], &mut synced, false);
     assert!(synced[0].ai_evaluation.is_none());

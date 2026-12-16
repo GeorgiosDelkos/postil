@@ -3,7 +3,7 @@
 // warning an ask shows, a list's filter pill and search box, a CI check's row and a
 // permission request's card.
 
-import { closeButton, el, webUrl } from "./dom.js";
+import { closeButton, el, isComposing, webUrl } from "./dom.js";
 import { keyFor, partLines, permissionKeys } from "./run.js";
 import { checkState, checkTone } from "./runs-overview.js";
 import { pickedReviewers } from "./settings.js";
@@ -57,7 +57,7 @@ export function searchBox({ placeholder, label, onQuery }) {
   input.setAttribute("aria-label", label);
   input.addEventListener("input", () => onQuery(input.value));
   input.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
+    if (isComposing(event) || event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
     if (input.value) {
@@ -73,16 +73,18 @@ export function searchBox({ placeholder, label, onQuery }) {
 // One CI check of a pull request as a row, in the Hub's inspector and a thread's CI drawer:
 // its state in its tone, its workflow and name, and a link to its log when it has one.
 export function checkRow(check) {
-  const row = el("div", "hub-mem-hit");
-  row.append(
-    el("span", `run-entry-status tone-${checkTone(check)}`, checkState(check).toLowerCase()),
-    el("span", "", check.workflowName ? `${check.workflowName} / ${check.name}` : check.name),
+  const row = el("div", "ci-check-row");
+  const status = el("span", `ci-check-status tone-${checkTone(check)}`, checkState(check));
+  const name = el(
+    "span",
+    "ci-check-name",
+    check.workflowName ? `${check.workflowName} / ${check.name}` : check.name,
   );
+  row.append(status, name);
   if (webUrl(check.detailsUrl)) {
-    const link = el("a", "md-link", "Log ↗");
+    const link = el("a", "md-link ci-check-link", "Log ↗");
     link.href = webUrl(check.detailsUrl);
     link.rel = "noopener noreferrer";
-    link.style.marginLeft = "auto";
     row.append(link);
   }
   return row;
@@ -139,7 +141,9 @@ export function reviewSection(title, { reviewed, names, busy, start, hintClass }
   button.addEventListener("click", () => {
     // Once: a second click would only be refused, as a run is then under way.
     button.disabled = true;
-    start();
+    Promise.resolve(start()).finally(() => {
+      if (button.isConnected) button.disabled = false;
+    });
   });
   label.append(button);
   part.append(label);
@@ -159,19 +163,30 @@ export function reviewSection(title, { reviewed, names, busy, start, hintClass }
 // starts the review, and `redraw()` draws the dialog again once `pick` changed.
 export function reviewButton({ reviewed, candidates, pick, busy, start, redraw }) {
   const chosen = pickedReviewers(candidates, pick.picked);
+  const starting = Boolean(pick.starting && pick.startingRoot === pick.root);
   const group = el("span", "split-button");
   const word = reviewed ? "Review again" : "Review";
   const button = el("button", "button", chosen.length > 1 ? `${word} · ${chosen.length}` : word);
   button.type = "button";
-  button.disabled = busy || chosen.length === 0;
+  button.disabled = busy || starting || chosen.length === 0;
   button.title = chosen.length
     ? `Reviewers in order: ${chosen.map((each) => `${each.label} (${each.role})`).join(", ")}`
     : "Pick at least one reviewer";
   button.addEventListener("click", () => {
+    if (pick.starting && pick.startingRoot === pick.root) return;
     // Once: a second click would only be refused, as a run is then under way.
+    const rootAtClick = pick.root;
+    pick.starting = true;
+    pick.startingRoot = rootAtClick;
     button.disabled = true;
+    const wasOpen = pick.open;
     pick.open = false;
-    start(chosen.map((each) => each.slot));
+    if (wasOpen) redraw?.();
+    Promise.resolve(start(chosen.map((each) => each.slot))).finally(() => {
+      if (pick.startingRoot === rootAtClick) pick.starting = false;
+      if (button.isConnected) button.disabled = false;
+      redraw?.();
+    });
   });
   const more = el("button", "button split-button-more", "▾");
   more.type = "button";

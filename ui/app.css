@@ -71,8 +71,8 @@
   --map: #d9a0c9;
   --map-wash: rgb(217 160 201 / 10%);
   --map-border: rgb(217 160 201 / 34%);
-  --attention: #d9a66b;
-  --attention-border: rgb(217 166 107 / 36%);
+  --attention: #e59956;
+  --attention-border: rgb(229 153 86 / 36%);
 
   --syntax-keyword: #c5a3d9;
   --syntax-function: #a9bfe0;
@@ -195,8 +195,8 @@
     --map: #a0457f;
     --map-wash: rgb(160 69 127 / 8%);
     --map-border: rgb(160 69 127 / 28%);
-    --attention: #a35f1c;
-    --attention-border: rgb(163 95 28 / 28%);
+    --attention: #bf5419;
+    --attention-border: rgb(191 84 25 / 28%);
 
     --syntax-keyword: #7d4e9e;
     --syntax-function: #3c5f9c;
@@ -253,15 +253,18 @@ body {
   cursor: default;
 }
 
-code,
-pre,
-kbd,
-samp,
 button,
 input,
 select,
 textarea {
   font-family: "Geist", system-ui, sans-serif;
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-mono);
 }
 
 .visually-hidden {
@@ -499,6 +502,7 @@ textarea.field {
   height: 32px;
   padding: 0 10px;
   min-width: 0;
+  cursor: pointer;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -513,6 +517,11 @@ textarea.field {
 }
 
 .repo-pill:has(#repo-name:empty) {
+  display: none;
+}
+
+.repo-pill:has(#repo-branch:empty) .repo-sep,
+#repo-branch:empty {
   display: none;
 }
 
@@ -565,10 +574,52 @@ textarea.field {
   right: -3px;
 }
 
+/* Flat single-row primary nav bar: Triage (⌘1) · Plan (⌘2) · Work (⌘3) · Code (⌘4). */
+.primary-nav {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 1px;
+}
+
+.primary-nav > .activity-btn {
+  height: 30px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+
+.primary-nav > .activity-btn:hover {
+  background: transparent;
+  color: var(--text-strong);
+}
+
+.primary-nav > .activity-btn[aria-pressed="true"],
+.primary-nav > .activity-btn[aria-pressed="true"]:hover {
+  background: transparent;
+  color: var(--text-strong);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+  box-shadow: none;
+}
+
+.code-map-toggle {
+  height: var(--control-sm);
+  padding: 0 9px;
+  font-size: var(--fs-xs);
+}
+
+.code-map-toggle[aria-pressed="true"] {
+  background: var(--selection);
+  border-color: var(--accent-border);
+  color: var(--text-strong);
+}
+
 .rail-tools {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
   container-type: inline-size;
 }
 
@@ -2603,20 +2654,19 @@ button.repo-name:hover {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
+  gap: 4px;
+  padding-top: 6px;
   border-top: 1px solid var(--border);
 }
 
-/* Global hippius-mem status button: always visible in the left rail across Hub, Code, Map,
-   and Work. */
+/* Global hippius-mem status button: compact row in the left rail. */
 .rail-mem-pill {
   width: 100%;
-  height: 28px;
+  height: 24px;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 9px;
+  padding: 0 8px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);

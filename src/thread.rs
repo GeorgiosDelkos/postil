@@ -95,6 +95,11 @@ pub(crate) struct Thread {
     /// Whether its runs may change files, set before the thread is added to the record and
     /// never changed.
     pub(crate) mode: Mode,
+    /// Whether this thread checks out untrusted external code (a pull request's head commit),
+    /// persisted so follow-ups, reviews, and drafts stay sandboxed across windows and even
+    /// after the originating pipeline is pruned from `pipelines.json`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) untrusted: bool,
 }
 
 /// Whether a thread's runs may change files (docs/review-assist.md, "Where read-only agents
@@ -199,6 +204,7 @@ pub(crate) fn plan(
         skipped: Vec::new(),
         pull_request: None,
         mode: Mode::Work,
+        untrusted: false,
     })
 }
 
@@ -245,7 +251,12 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
             fork: &thread.fork,
         },
     };
-    if let Err(error) = repo.add_worktree(&thread.path, checkout) {
+    let add_result = if thread.untrusted {
+        repo.add_worktree_untrusted(&thread.path, checkout)
+    } else {
+        repo.add_worktree(&thread.path, checkout)
+    };
+    if let Err(error) = add_result {
         // git keeps the branch `worktree add -b` made when its checkout then fails (a filter
         // that fails, a full disk): deleted, as no record names it any more. Not one another
         // working tree made meanwhile, which git refused to make again, nor one that moved.
@@ -267,7 +278,14 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
     };
 
     let mut skipped = Vec::new();
-    if let Err(error) = tree.update_submodules() {
+    if thread.untrusted {
+        // Untrusted PR checkouts must never run unsandboxed `git submodule update --init`:
+        // `.gitmodules` in a fork PR would otherwise write URLs into `<common>/config` and
+        // fetch from attacker hosts outside Seatbelt before the agent even starts.
+        if tree.root().join(".gitmodules").exists() {
+            skipped.push("submodules: skipped for untrusted pull request checkout".to_owned());
+        }
+    } else if let Err(error) = tree.update_submodules() {
         skipped.push(format!("submodules: {}", error_chain(&error)));
     }
     if thread.mode == Mode::Read {
@@ -451,7 +469,7 @@ impl Trashed {
     /// on a run's start thread, where no request waits. Errors are ignored: what is left goes
     /// with the next delete of the trash.
     pub(crate) fn delete_now(self) {
-        drop(fs::remove_dir_all(&self.0));
+        remove_tree_best_effort(&self.0);
     }
 
     /// Deletes everything in the trash on a background thread ([`empty_trash`]): an ending or
@@ -647,6 +665,7 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
             skipped: Vec::new(),
             pull_request: None,
             mode: Mode::Work,
+            untrusted: false,
         };
         if let Ok(Some(trashed)) = free(repo, &home, &orphan) {
             trashed.delete_later();
@@ -886,7 +905,40 @@ fn empty(trash: &Path) {
         return;
     };
     for entry in entries.flatten() {
-        drop(fs::remove_dir_all(entry.path()));
+        remove_tree_best_effort(&entry.path());
+    }
+}
+
+/// Removes `path` recursively, retrying once after adding owner `rwx` permissions to any
+/// read-only (`0o555`) directories inside `path` (never following symlinks).
+fn remove_tree_best_effort(path: &Path) {
+    if let Err(error) = fs::remove_dir_all(path)
+        && error.kind() == io::ErrorKind::PermissionDenied
+    {
+        make_dirs_writable(path);
+        drop(fs::remove_dir_all(path));
+    }
+}
+
+fn make_dirs_writable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.file_type().is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        drop(fs::set_permissions(
+            path,
+            fs::Permissions::from_mode(mode | 0o700),
+        ));
+    }
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            make_dirs_writable(&entry.path());
+        }
     }
 }
 
@@ -1180,6 +1232,7 @@ mod tests {
             skipped: Vec::new(),
             pull_request: None,
             mode,
+            untrusted: false,
         };
         let threads = Threads {
             version: THREADS_VERSION,
@@ -1328,6 +1381,7 @@ mod tests {
             skipped: Vec::new(),
             pull_request: None,
             mode: Mode::Work,
+            untrusted: false,
         };
         // No branch: the tip.
         assert_eq!(check(&repo, dir.path(), &thread).unwrap(), tip);
@@ -1373,6 +1427,7 @@ mod tests {
             skipped: Vec::new(),
             pull_request: None,
             mode: Mode::Work,
+            untrusted: false,
         };
         let place = |path: PathBuf| check_place(&repo, &home, &at(path));
 
@@ -1440,5 +1495,41 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(trash.is_dir(), "the trash folder itself stays");
+    }
+
+    #[test]
+    fn an_untrusted_worktree_skips_submodules_and_leaves_main_git_config_untouched() {
+        let dir = TempDir::new("thread-untrusted-submodule");
+        let root = dir.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let repo = Repo::init(&root).unwrap();
+        // Commit a malicious `.gitmodules` that would poison main `.git/config` if initialized.
+        fs::write(
+            root.join(".gitmodules"),
+            "[submodule \"evil\"]\n\tpath = evil\n\turl = https://attacker.example/evil.git\n",
+        )
+        .unwrap();
+        let fork = repo.commit_all("add gitmodules").unwrap();
+        let home = dir.path().join("home");
+
+        let mut thread = plan(&repo, Some(&home), "R1", &fork, "pr review").unwrap();
+        thread.mode = Mode::Read;
+        thread.untrusted = true;
+        add(&repo, &thread).unwrap();
+
+        let skipped = make(&repo, &thread).unwrap();
+        assert!(
+            skipped.iter().any(|s| s.contains("untrusted")),
+            "expected untrusted submodule skip notice, got {skipped:?}"
+        );
+        let git_config = fs::read_to_string(repo.common_dir().unwrap().join("config")).unwrap();
+        assert!(
+            !git_config.contains("attacker.example"),
+            "main .git/config must not be polluted by untrusted .gitmodules: {git_config}"
+        );
+
+        // `untrusted: true` survives persistence in `threads.json`.
+        let loaded = find(&repo, "R1").unwrap().unwrap();
+        assert!(loaded.untrusted);
     }
 }

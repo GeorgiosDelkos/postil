@@ -127,7 +127,7 @@ describe("buildWorkTree", () => {
     assert.equal(tree.allRoots.length, 1);
   });
 
-  it("places an unsubmitted completed PR review in Needs you with Audit Runs and PR Review & Submit", () => {
+  it("places an unsubmitted completed PR review in Needs you with direct stage leaves", () => {
     const pending = prPipeline();
     const submitted = prPipeline({
       id: "R30",
@@ -140,12 +140,9 @@ describe("buildWorkTree", () => {
     const prRoot = tree.needsYou[0];
     assert.deepEqual(
       prRoot.children.map((c) => c.kind),
-      ["pipeline-audit", "pr-review"],
+      ["stage", "stage"],
     );
-    assert.equal(prRoot.children[0].badge, "2/2");
-    assert.equal(prRoot.children[1].badge, "1 finding");
-    assert.equal(prRoot.children[1].tone, "attention");
-    assert.equal(tree.done[0].children[1].badge, "Submitted");
+    assert.equal(prRoot.children[0].depth, 1);
     assert.equal(tree.done[0].defaultExpanded, false);
   });
 
@@ -258,26 +255,20 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     const visible = flattenVisibleTree(tree, new Map(), stageKey);
     assert.deepEqual(
       visible.map((v) => v.node.key),
-      [
-        "pipeline:R20",
-        "pipeline:R20:audit",
-        "pipeline:R20:stage:0",
-        "pipeline:R20:stage:1",
-        "pipeline:R20:pr-review",
-      ],
+      ["pipeline:R20", "pipeline:R20:stage:0", "pipeline:R20:stage:1"],
     );
     assert.deepEqual(
       ancestorsOf(tree, stageKey).map((n) => n.key),
-      ["pipeline:R20", "pipeline:R20:audit", "pipeline:R20:stage:1"],
+      ["pipeline:R20", "pipeline:R20:stage:1"],
     );
     assert.equal(findTreeNode(tree, stageKey)?.meta.runId, "R21");
 
     // ArrowLeft from leaf jumps to parent; ArrowLeft on expanded parent collapses it.
     assert.deepEqual(stepTreeKey(visible, stageKey, "ArrowLeft"), {
-      selectKey: "pipeline:R20:audit",
+      selectKey: "pipeline:R20",
     });
-    assert.deepEqual(stepTreeKey(visible, "pipeline:R20:audit", "ArrowLeft"), {
-      toggleKey: "pipeline:R20:audit",
+    assert.deepEqual(stepTreeKey(visible, "pipeline:R20", "ArrowLeft"), {
+      toggleKey: "pipeline:R20",
       expand: false,
     });
     assert.deepEqual(stepTreeKey(collapsed, "pipeline:R20", "ArrowRight"), {
@@ -353,5 +344,78 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     ];
     assert.deepEqual(stepTreeKey(mixed, "a", "ArrowDown"), { selectKey: "c" });
     assert.deepEqual(stepTreeKey(mixed, "c", "ArrowUp"), { selectKey: "a" });
+  });
+
+  it("assigns tone 'failed' to failed pipelines and threads and tracks implementRunId follow-ups", () => {
+    const failedPipe = {
+      id: "R40",
+      kind: "issue",
+      number: 99,
+      title: "Broken build",
+      lane: "middle",
+      status: "failed",
+      implementRunId: "R40",
+      stages: [
+        { index: 0, kind: "implement", label: "Implement", status: "completed", runId: "R40" },
+        { index: 1, kind: "reviewPropose", label: "Review", status: "failed", runId: "R41" },
+      ],
+    };
+    const failedThread = {
+      id: "R50",
+      agent: "Claude",
+      status: "failed",
+      notes: ["N1"],
+      entries: [],
+    };
+    const tree = buildWorkTree({
+      pipelines: [failedPipe],
+      knownViews: [
+        failedThread,
+        { id: "R40", agent: "Claude", status: "ended", entries: [] },
+        { id: "R41", agent: "Grok", status: "failed", entries: [] },
+        { id: "R42", agent: "Claude", status: "running", followUp: { of: "R40" }, entries: [] },
+      ],
+    });
+    // R42 is a live follow-up attached to implementRunId (R40), so failedPipe moves into working.
+    assert.equal(tree.working.length, 1);
+    assert.equal(tree.working[0].key, "pipeline:R40");
+    // failedThread gets tone 'failed', populates counts.failed, and matches the 'failed' filter.
+    assert.equal(tree.counts.failed, 1);
+    const onlyFailed = buildWorkTree({
+      pipelines: [failedPipe],
+      knownViews: [failedThread],
+      filter: "failed",
+    });
+    assert.equal(onlyFailed.counts.failed, 2);
+    assert.equal(onlyFailed.done.length, 2);
+  });
+
+  it("marks Review sub-node Clean/resolved when reviewJudge is skipped on zero findings", () => {
+    const cleanPipe = {
+      id: "R60",
+      kind: "issue",
+      number: 100,
+      title: "Clean change",
+      lane: "middle",
+      status: "completed",
+      implementRunId: "R60",
+      findings: [],
+      stages: [
+        { index: 0, kind: "implement", label: "Implement", status: "completed", runId: "R60" },
+        { index: 1, kind: "reviewPropose", label: "Reviewer", status: "completed", runId: "R61" },
+        { index: 2, kind: "reviewJudge", label: "Judge", status: "skipped", runId: null },
+      ],
+    };
+    const tree = buildWorkTree({
+      pipelines: [cleanPipe],
+      knownViews: [
+        { id: "R60", agent: "Claude", status: "ended", entries: [] },
+        { id: "R61", agent: "Grok", status: "ended", entries: [] },
+      ],
+    });
+    const revNode = tree.done[0].children.find((c) => c.kind === "pipeline-review");
+    assert.ok(revNode);
+    assert.equal(revNode.badge, "Clean");
+    assert.equal(revNode.icon, "resolved");
   });
 });

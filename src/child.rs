@@ -380,18 +380,26 @@ fn read_into(pipe: &mut impl Read, held: &Mutex<Held>, keep: Keep) {
 /// gone, which is fine. Run as a command because signalling a group from Rust needs `libc`
 /// and `unsafe`.
 pub(crate) fn kill_group(leader: u32) {
-    // `-0` is this process's own group, `-1` every process the user owns, and anything past
-    // `i32::MAX` overflows `pid_t`: no child of ours has such an id.
-    if leader <= 1 || i32::try_from(leader).is_err() {
+    let Some(target) = group_target(leader) else {
         return;
-    }
+    };
     let killed = Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{leader}")])
+        .args(["-KILL", "--", &target])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     drop(killed);
+}
+
+/// Formats the negative process-group argument for `/bin/kill`, or returns `None` when
+/// `leader` cannot be a child's process group: `0` would signal this process's own group, `1`
+/// every process the user owns, and values past `i32::MAX` overflow `pid_t`.
+fn group_target(leader: u32) -> Option<String> {
+    if leader <= 1 || i32::try_from(leader).is_err() {
+        return None;
+    }
+    Some(format!("-{leader}"))
 }
 
 #[cfg(test)]
@@ -400,53 +408,74 @@ mod tests {
 
     use super::*;
 
+    /// Kills and reaps a spawned test process (and optional grandchild) even if the test panics.
+    struct ChildCleanup {
+        child: std::process::Child,
+        grandchild: Option<u32>,
+    }
+
+    impl Drop for ChildCleanup {
+        fn drop(&mut self) {
+            if let Some(pid) = self.grandchild {
+                drop(
+                    Command::new("/bin/kill")
+                        .args(["-KILL", "--", &pid.to_string()])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status(),
+                );
+            }
+            drop(self.child.kill());
+            drop(self.child.wait());
+        }
+    }
+
     #[test]
-    fn kill_group_ignores_invalid_group_leaders_without_signalling() {
-        // Spawn a child in our own process group so we also assert the group stays alive.
-        let mut sibling = Command::new("/bin/sleep")
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+    fn group_target_rejects_invalid_leaders_and_formats_valid_ones() {
+        let max_pid = u32::try_from(i32::MAX).unwrap();
+        assert_eq!(group_target(0), None);
+        assert_eq!(group_target(1), None);
+        assert_eq!(group_target(max_pid + 1), None);
+        assert_eq!(group_target(u32::MAX), None);
 
-        // `0` would signal this process's own group (killing the test runner), `1` every
-        // process the user owns, and values past `i32::MAX` overflow `pid_t`.
-        kill_group(0);
-        kill_group(1);
-        kill_group(u32::try_from(i32::MAX).unwrap() + 1);
-        kill_group(u32::MAX);
-
-        assert!(
-            sibling.try_wait().unwrap().is_none(),
-            "our process group must not be signalled"
-        );
-        drop(sibling.kill());
-        drop(sibling.wait());
+        assert_eq!(group_target(2).as_deref(), Some("-2"));
+        assert_eq!(group_target(max_pid).as_deref(), Some("-2147483647"));
     }
 
     #[test]
     fn kill_group_ends_a_child_and_its_descendants_in_its_group() {
-        let mut child = Command::new("/bin/sh")
-            .process_group(0)
-            .args(["-c", "sleep 30 & echo $!; wait"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut guard = ChildCleanup {
+            child: Command::new("/bin/sh")
+                .process_group(0)
+                .args(["-c", "/bin/sleep 30 >/dev/null 2>&1 & echo $!; wait"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+            grandchild: None,
+        };
         let mut pid_line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
+        BufReader::new(guard.child.stdout.take().unwrap())
             .read_line(&mut pid_line)
             .unwrap();
         let grandchild_pid: u32 = pid_line
             .trim()
             .parse()
             .expect("shell must print numeric grandchild pid");
+        guard.grandchild = Some(grandchild_pid);
 
-        kill_group(child.id());
-        let status = child.wait().unwrap();
+        kill_group(guard.child.id());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = guard.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "group leader did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert!(!status.success(), "killed group leader must not succeed");
 
         let alive = || {
@@ -457,7 +486,6 @@ mod tests {
                 .unwrap()
                 .success()
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
         while alive() {
             assert!(Instant::now() < deadline, "grandchild still runs");
             std::thread::sleep(Duration::from_millis(20));

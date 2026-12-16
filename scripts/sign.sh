@@ -35,7 +35,11 @@ if [[ $# -eq 1 ]]; then
     ;;
   esac
 fi
-app="${1:-$root/target/release/Postil.app}"
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
+if [[ "$target_dir" != /* ]]; then
+  target_dir="$root/$target_dir"
+fi
+app="${1:-$target_dir/release/Postil.app}"
 
 if [[ -z "${POSTIL_SIGN_IDENTITY:-}" ]]; then
   echo "set POSTIL_SIGN_IDENTITY to the Developer ID certificate's name" >&2

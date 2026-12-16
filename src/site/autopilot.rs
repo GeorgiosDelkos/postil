@@ -316,8 +316,9 @@ impl Site {
                     }
                 }
             }
-            // Paused while this drain launched: the rest waits for the resume.
-            if self.autopilot.is_paused() {
+            // Closing or paused while this drain launched: re-enqueue remaining plans onto disk
+            // so shutdown never silently drops queued Autopilot work.
+            if self.is_closing() || self.autopilot.is_paused() {
                 self.autopilot.enqueue_pending(item, entry.plan);
                 continue;
             }
@@ -431,6 +432,25 @@ impl Site {
         }
     }
 
+    /// Returns a duplicate-skip reason when `plan` should not launch because `item` already
+    /// exhausted its retries or is an issue that already has an open pull request.
+    fn autopilot_skip_reason(&self, item: &HubItem, plan: &AutopilotPlan) -> Option<String> {
+        if let Some(why) = self.autopilot.out_of_tries(item, plan.rule) {
+            return Some(why);
+        }
+        if item.kind == WorkKind::Issue
+            && let Some(pr) = self.open_pr_for_issue(&item.repo_path, item.number)
+        {
+            return Some(format!(
+                "Skipped: issue #{} already has {} {}",
+                item.number,
+                pr.label,
+                pr.verb()
+            ));
+        }
+        None
+    }
+
     /// Launches `plan` on `item` when `room` and the quota allow, counting it in `room`, and
     /// records what came of it; returns whether anything was recorded: not for a plan that
     /// waits on as it did (the same deferral again), which each retry of the queue would
@@ -461,7 +481,7 @@ impl Site {
                 },
             )
         };
-        if let Some(why) = self.autopilot.out_of_tries(item, plan.rule) {
+        if let Some(why) = self.autopilot_skip_reason(item, plan) {
             return record_outcome(AutopilotOutcome::SkippedDuplicate, why, None);
         }
         let repo_root = std::fs::canonicalize(&item.repo_path)
@@ -483,6 +503,10 @@ impl Site {
         }
         let runner = match self.runner_for_repo(Path::new(&item.repo_path)) {
             Ok(runner) => runner,
+            Err(Error::Closing(_)) => {
+                self.autopilot.enqueue_pending(item.clone(), plan.clone());
+                return false;
+            }
             Err(err) => {
                 return record_outcome(
                     AutopilotOutcome::Failed,
@@ -530,6 +554,10 @@ impl Site {
                 "Deferred: another Postil window was checking this repository's pipelines"
                     .to_owned(),
             ),
+            Err(Error::Closing(_)) => {
+                self.autopilot.enqueue_pending(item.clone(), plan.clone());
+                false
+            }
             Err(err) => record_outcome(
                 AutopilotOutcome::Failed,
                 format!("Pipeline start failed: {}", error_chain(&err)),

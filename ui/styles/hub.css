@@ -1544,7 +1544,8 @@ button.hub-chip:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 3px 6px;
   min-width: 0;
 }
 
@@ -3560,4 +3561,655 @@ button.hub-chip:hover {
 
 .pr-verdict-select {
   min-width: 210px;
+}
+
+.ci-check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  font-size: var(--fs-sm);
+}
+
+.ci-check-status {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--canvas);
+}
+
+.ci-check-status.tone-done {
+  color: var(--added);
+  background: var(--added-wash);
+  border-color: var(--border);
+}
+
+.ci-check-status.tone-failed {
+  color: var(--removed);
+  background: var(--removed-wash);
+  border-color: var(--border);
+}
+
+.ci-check-status.tone-live {
+  color: var(--accent);
+  background: var(--selection);
+  border-color: var(--border);
+}
+
+.ci-check-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.ci-check-link {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--fs-xs);
+}
+
+.hub-drawer-panel {
+  flex: none;
+  margin: 0 var(--pane-pad) 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.hub-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.hub-drawer-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.hub-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.hub-activity-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-control);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.hub-ap-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  font-size: var(--fs-xs);
+}
+
+.hub-tree-right-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+
+.hub-repo-remove.armed {
+  width: auto;
+  padding: 0 6px;
+  color: var(--removed);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+/* PR Readiness Signal Strip (Review, Status, Tests, E2E) */
+.hub-pr-signals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.hub-pr-signal {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.hub-pr-signal.tone-failed {
+  border-color: var(--removed-border);
+  background: var(--removed-wash);
+}
+
+.hub-pr-signal.tone-attention {
+  border-color: var(--attention-border);
+}
+
+.hub-pr-signal.tone-accent {
+  border-color: var(--accent-border);
+}
+
+.hub-pr-signal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.hub-pr-signal-label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.hub-pr-signal-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-control);
+  flex: none;
+  background: var(--text-muted);
+}
+
+.hub-pr-signal-dot.tone-done {
+  background: var(--added);
+}
+
+.hub-pr-signal-dot.tone-failed {
+  background: var(--removed);
+}
+
+.hub-pr-signal-dot.tone-attention {
+  background: var(--attention);
+}
+
+.hub-pr-signal-dot.tone-accent {
+  background: var(--accent);
+}
+
+.hub-pr-signal-value {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-pr-signal-value.tone-done {
+  color: var(--added);
+}
+
+.hub-pr-signal-value.tone-failed {
+  color: var(--removed);
+}
+
+.hub-pr-signal-value.tone-attention {
+  color: var(--attention);
+}
+
+.hub-pr-signal-value.tone-accent {
+  color: var(--accent);
+}
+
+.hub-pr-signal-detail {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Redesigned PR CI Checks Panel */
+.hub-ci-head-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hub-ci-summary-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.hub-ci-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-control);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  background: var(--surface);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.hub-ci-pill.tone-done {
+  background: var(--added-wash);
+  color: var(--added);
+}
+
+.hub-ci-pill.tone-failed {
+  background: var(--removed-wash);
+  color: var(--removed);
+  border-color: var(--removed-border);
+}
+
+.hub-ci-pill.tone-attention {
+  background: var(--note-wash);
+  color: var(--attention);
+  border-color: var(--attention-border);
+}
+
+.hub-ci-bar {
+  display: flex;
+  width: 100%;
+  height: 4px;
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  background: var(--surface);
+  gap: 2px;
+  margin-bottom: 6px;
+}
+
+.hub-ci-bar-seg {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-control);
+}
+
+.hub-ci-bar-seg.seg-passed {
+  background: var(--added);
+}
+
+.hub-ci-bar-seg.seg-failed {
+  background: var(--removed);
+}
+
+.hub-ci-bar-seg.seg-action,
+.hub-ci-bar-seg.seg-running {
+  background: var(--attention);
+}
+
+.hub-ci-bar-seg.seg-skipped {
+  background: var(--border-strong);
+}
+
+.hub-ci-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hub-ci-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  border: 1px solid transparent;
+  min-width: 0;
+}
+
+.hub-ci-row.bucket-failed {
+  background: var(--removed-wash);
+  border-color: var(--removed-border);
+}
+
+.hub-ci-row.bucket-action,
+.hub-ci-row.bucket-running {
+  border-color: var(--attention-border);
+}
+
+.hub-ci-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  border-radius: var(--radius-control);
+  flex: none;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  background: var(--card);
+  color: var(--text-muted);
+}
+
+.hub-ci-glyph.bucket-passed {
+  background: var(--added-wash);
+  color: var(--added);
+}
+
+.hub-ci-glyph.bucket-failed {
+  background: var(--removed-wash);
+  color: var(--removed);
+}
+
+.hub-ci-glyph.bucket-action,
+.hub-ci-glyph.bucket-running {
+  background: var(--note-wash);
+  color: var(--attention);
+}
+
+.hub-ci-row-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.hub-ci-row-name {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-ci-row.bucket-skipped .hub-ci-row-name {
+  color: var(--text-muted);
+}
+
+.hub-ci-row-wf {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hub-ci-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.hub-ci-cat {
+  padding: 1px 6px;
+  border-radius: var(--radius-control);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  background: var(--card);
+  color: var(--text-soft);
+  border: 1px solid var(--border);
+}
+
+.hub-ci-cat.cat-e2e {
+  background: var(--info-wash);
+  color: var(--info);
+  border-color: var(--info-border);
+}
+
+.hub-ci-cat.cat-test {
+  background: var(--selection);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.hub-ci-log-link {
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+/* Open-PR workbench lock card on issues */
+.hub-open-pr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.hub-open-pr-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+/* Connected Issue -> Open PR tree in the Triage sidebar */
+.hub-issue-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hub-issue-parent-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hub-issue-disclosure {
+  margin-top: 7px;
+  flex: none;
+  width: 14px;
+  height: 18px;
+}
+
+.hub-issue-disclosure:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.hub-issue-parent-row > .hub-tree-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.hub-tree-item.hub-tree-context {
+  opacity: 0.78;
+}
+
+.hub-tree-item.hub-tree-context:hover,
+.hub-tree-item.hub-tree-context.selected {
+  opacity: 1;
+}
+
+.hub-issue-branch.has-selected-child > .hub-issue-parent-row > .hub-tree-item {
+  border-color: var(--border-strong);
+}
+
+.hub-issue-prs {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0 0 3px 12px;
+  padding-left: 10px;
+  min-width: 0;
+}
+
+.hub-tree-pr-branch {
+  position: relative;
+  min-width: 0;
+}
+
+.hub-tree-pr-branch::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: -4px;
+  width: 7px;
+  height: 20px;
+  border-left: 1.5px solid var(--border-strong);
+  border-bottom: 1.5px solid var(--border-strong);
+  border-bottom-left-radius: 6px;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.hub-tree-pr-branch:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: -4px;
+  bottom: -5px;
+  width: 1.5px;
+  background: var(--border-strong);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.hub-tree-pr-branch.selected::before {
+  border-color: var(--accent);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card {
+  padding: 6px 7px 6px 9px;
+  gap: 3px;
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card.is-working {
+  border-color: var(--accent-border);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card.is-gate {
+  border-color: var(--attention-border);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card.selected {
+  background: var(--raised);
+  border-color: var(--accent-border);
+}
+
+.hub-tree-item.hub-tree-pr-child .hub-tree-item-title {
+  font-size: var(--fs-xs);
+  line-height: 1.3;
+}
+
+/* Clickable parent-issue jump pill in the PR reading header */
+.hub-linked-issue-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--accent-border);
+  background: var(--selection);
+  color: var(--accent);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 100ms ease,
+    border-color 100ms ease;
+}
+
+.hub-linked-issue-btn:hover {
+  background: var(--raised);
+  border-color: var(--accent);
+}
+
+/* Close-issue action strip inside Triage AI evaluation card */
+.hub-ai-close-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.hub-ai-close-label {
+  font-size: var(--fs-xs);
+  color: var(--text-soft);
+}
+
+.hub-ai-close-btn {
+  padding: 4px 10px;
+  font-size: var(--fs-xs);
+  border-color: var(--attention-border);
+  color: var(--attention);
+}
+
+.hub-ai-close-btn:hover:not(:disabled) {
+  background: var(--note-wash);
+  color: var(--attention);
+}
+
+/* Close-issue modal target preview */
+.hub-close-issue-context {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.hub-close-issue-warn {
+  margin-top: 4px;
+  font-size: var(--fs-xs);
+  color: var(--attention);
+}
+
+.hub-close-issue-ref {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.hub-close-issue-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
 }

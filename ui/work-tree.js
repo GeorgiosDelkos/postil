@@ -342,6 +342,14 @@ function makeStageLeaf(pipeline, stage, parentKey, runMap) {
 
 // Builds a root tree node for a Lane pipeline (Issue or Pull Request) with nested sub-work:
 // - Issue / writable PR: Plan & Gate (when present) · Run (+ follow-ups) · Review (when present)
+// Canonical follow-up anchor for a pipeline: prefer the implementation stage over later review
+// stages so Work Tree and Work Detail Views never diverge.
+export function pipelineTailId(pipeline) {
+  if (pipeline.implementRunId) return pipeline.implementRunId;
+  const lastStageWithRun = [...(pipeline.stages ?? [])].reverse().find((s) => s.runId);
+  return lastStageWithRun?.runId ?? pipeline.id;
+}
+
 // - Read-only PR: Audit Runs (stage list) · PR Review & Submit
 function buildPipelineNode(pipeline, runMap, childrenByParent) {
   const rootKey = `pipeline:${pipeline.id}`;
@@ -351,8 +359,7 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
     pipeline.kind === "pullRequest" ? `PR #${pipeline.number}` : `Issue #${pipeline.number}`;
 
   // Detect any waiting permission/question on a stage or follow-up of this pipeline.
-  const lastStageWithRun = [...stages].reverse().find((s) => s.runId);
-  const tailId = lastStageWithRun?.runId ?? pipeline.id;
+  const tailId = pipelineTailId(pipeline);
   const followUps = collectFollowUps(tailId, childrenByParent);
   const stageRuns = stages.map((s) => (s.runId ? runMap.get(s.runId) : null)).filter(Boolean);
   const allPipeRuns = [...stageRuns, ...followUps];
@@ -371,70 +378,14 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
   const children = [];
 
   if (isReadOnlyPr) {
-    // Sub-work 1: Audit Runs (all read-only review stages)
-    const auditKey = `${rootKey}:audit`;
-    const auditLeaves = stages.map((st) => makeStageLeaf(pipeline, st, auditKey, runMap));
-    const doneStages = stages.filter((s) => s.status === "completed").length;
-    const auditAttention = auditLeaves.some((l) => l.tone === "attention");
-    const auditLive = auditLeaves.some((l) => l.tone === "live");
-    const auditFailed = auditLeaves.some((l) => l.tone === "failed");
-    const auditDone = stages.length > 0 && doneStages === stages.length;
-    children.push({
-      key: auditKey,
-      parentKey: rootKey,
-      kind: "pipeline-audit",
-      depth: 1,
-      label: "Audit Runs",
-      sub: `${doneStages}/${stages.length}`,
-      badge: `${doneStages}/${stages.length}`,
-      tone: auditAttention
-        ? "attention"
-        : auditLive
-          ? "live"
-          : auditFailed
-            ? "failed"
-            : auditDone
-              ? "done"
-              : "idle",
-      icon: auditAttention
-        ? "needs"
-        : auditLive
-          ? "working"
-          : auditFailed
-            ? "failed"
-            : auditDone
-              ? "resolved"
-              : "pending",
-      children: auditLeaves,
-      defaultExpanded: auditAttention || auditLive,
-      meta: { pipelineId: pipeline.id },
-    });
-
-    // Sub-work 2: PR Review & Submit (inline diff + findings + submit)
-    const findingsCount = pipeline.findings?.length ?? 0;
-    const prBadge = pipeline.prReviewSubmitted
-      ? "Submitted"
-      : pendingPrSubmit
-        ? findingsCount > 0
-          ? `${findingsCount} ${findingsCount === 1 ? "finding" : "findings"}`
-          : "Ready"
-        : findingsCount > 0
-          ? `${findingsCount}`
-          : "";
-    children.push({
-      key: `${rootKey}:pr-review`,
-      parentKey: rootKey,
-      kind: "pr-review",
-      depth: 1,
-      label: "PR Review & Submit",
-      sub: pipeline.prReviewSubmitted ? "Submitted" : "Diff & findings",
-      badge: prBadge,
-      tone: pendingPrSubmit ? "attention" : pipeline.prReviewSubmitted ? "done" : "idle",
-      icon: pendingPrSubmit ? "needs" : pipeline.prReviewSubmitted ? "resolved" : "pending",
-      children: [],
-      defaultExpanded: false,
-      meta: { pipelineId: pipeline.id },
-    });
+    // Collapse the redundant Audit Runs / PR Review & Submit sub-nodes: the pipeline root
+    // opens the unified Diff-First PR Review & Submit workspace directly (with an Audit Log
+    // tab), while individual audit stage leaves remain expandable underneath when needed.
+    const auditLeaves = stages.map((st) => makeStageLeaf(pipeline, st, rootKey, runMap));
+    for (const leaf of auditLeaves) {
+      leaf.depth = 1;
+      children.push(leaf);
+    }
   } else {
     // Issue pipeline or writable PR pipeline
     const planStages = stages.filter((s) => s.kind === "plan" || s.kind === "planJudge");
@@ -448,7 +399,9 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
       const planAttention = gateWaiting || planLeaves.some((l) => l.tone === "attention");
       const planLive = planLeaves.some((l) => l.tone === "live");
       const planFailed = planLeaves.some((l) => l.tone === "failed");
-      const planDone = planStages.every((s) => s.status === "completed");
+      const planDone =
+        planStages.some((s) => s.status === "completed") &&
+        planStages.every((s) => s.status === "completed" || s.status === "skipped");
       children.push({
         key: planKey,
         parentKey: rootKey,
@@ -551,7 +504,9 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
       const revAttention = revLeaves.some((l) => l.tone === "attention");
       const revLive = revLeaves.some((l) => l.tone === "live");
       const revFailed = revLeaves.some((l) => l.tone === "failed");
-      const revDone = revStages.every((s) => s.status === "completed");
+      const revDone =
+        revStages.some((s) => s.status === "completed") &&
+        revStages.every((s) => s.status === "completed" || s.status === "skipped");
       const findingsCount = pipeline.findings?.length ?? 0;
       const revBadge = revLive
         ? "Reviewing…"
@@ -610,7 +565,13 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
   else if (working) sub = `${kindWord} · Working`;
   else sub = `${kindWord} · ${pipelineStatusLabel(pipeline.status)}`;
 
-  const tone = needsYou ? "attention" : working ? "live" : "done";
+  const tone = needsYou
+    ? "attention"
+    : working
+      ? "live"
+      : pipeline.status === "failed"
+        ? "failed"
+        : "done";
   const hasReview =
     isReadOnlyPr || stages.some((s) => s.kind === "reviewPropose" || s.kind === "reviewJudge");
 
@@ -651,7 +612,7 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
       label: root.id,
       sub: "Could not be read",
       badge: "",
-      tone: "done",
+      tone: "failed",
       icon: "stopped",
       mark: "R",
       children: [],
@@ -793,7 +754,13 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
     label: title,
     sub,
     badge: "",
-    tone: needsYou ? "attention" : working ? "live" : "done",
+    tone: needsYou
+      ? "attention"
+      : working
+        ? "live"
+        : latest.status === "failed" || Boolean(latest.problem)
+          ? "failed"
+          : "done",
     icon: entryIconKind(latest),
     mark: initial,
     children,
@@ -816,7 +783,13 @@ function matchesFilterAndQuery(node, filter, needle) {
   if (filter === "live" && !node.meta.working) return false;
   if (filter === "attention" && !node.meta.needsYou) return false;
   if (filter === "reviews" && !node.meta.hasReview) return false;
-  if (filter === "completed" && (node.meta.working || node.meta.needsYou)) return false;
+  if (filter === "failed" && node.tone !== "failed") return false;
+  if (
+    filter === "completed" &&
+    (node.meta.working || node.meta.needsYou || node.tone === "failed")
+  ) {
+    return false;
+  }
   if (!needle) return true;
 
   const parts = [node.label, node.sub];
@@ -908,23 +881,15 @@ export function buildWorkTree({
 
   const allRoots = [...pipelineNodes, ...threadNodes];
 
-  // Filter counts computed over unfiltered roots (excluding background plan/analysis/remember
-  // runs and avoiding double-counting running pipelines whose active run is in `workLiveRuns`).
-  const workLiveRuns = liveRuns.filter((r) => !r.plan && !r.analysis && !r.remember);
-  const liveRunIds = new Set(workLiveRuns.map((r) => r.id));
-  const extraRunningPipelines = pipelines.filter(
-    (p) =>
-      p.status === "running" &&
-      !liveRunIds.has(p.id) &&
-      !(p.stages ?? []).some((s) => s.runId && liveRunIds.has(s.runId)),
-  ).length;
   const counts = {
     all: allRoots.length,
-    live: workLiveRuns.length + extraRunningPipelines,
+    live: allRoots.filter((n) => n.meta.working).length,
     attention: allRoots.filter((n) => n.meta.needsYou).length,
     pipelines: pipelineNodes.length,
     reviews: allRoots.filter((n) => n.meta.hasReview).length,
-    completed: allRoots.filter((n) => !n.meta.working && !n.meta.needsYou).length,
+    failed: allRoots.filter((n) => n.tone === "failed").length,
+    completed: allRoots.filter((n) => !n.meta.working && !n.meta.needsYou && n.tone !== "failed")
+      .length,
   };
 
   const needle = query.trim().toLowerCase();
@@ -1120,7 +1085,12 @@ export function workSummary(tree) {
 }
 
 // Unified rail badge state for the Work button (`⌘3`).
-export function workBadgeState({ pipelines = [], liveRuns = [], notes = [] }) {
+export function workBadgeState({
+  pipelines = [],
+  liveRuns = [],
+  notes = [],
+  liveThread = () => null,
+}) {
   const workLiveRuns = liveRuns.filter((r) => !r.plan && !r.analysis && !r.remember);
   const liveRunIds = new Set(workLiveRuns.map((r) => r.id));
   const extraRunningPipelines = pipelines.filter(
@@ -1135,9 +1105,12 @@ export function workBadgeState({ pipelines = [], liveRuns = [], notes = [] }) {
       (p.status === "needsDecision" &&
         !workLiveRuns.some(
           (r) =>
+            liveThread(r.id) === p.id ||
             r.thread === p.id ||
             r.id === p.id ||
             r.followUp?.of === p.id ||
+            r.followUp?.of === pipelineTailId(p) ||
+            (p.historyRunIds ?? []).includes(r.followUp?.of) ||
             (p.stages ?? []).some((s) => s.runId && r.followUp?.of === s.runId),
         )),
   ).length;

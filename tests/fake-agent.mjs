@@ -99,8 +99,15 @@ const initialize = (id) =>
     },
   });
 
-let cancelled;
-const onCancel = new Promise((resolve) => (cancelled = resolve));
+let cancelled = () => {};
+let onCancel = new Promise((resolve) => {
+  cancelled = resolve;
+});
+const resetCancel = () => {
+  onCancel = new Promise((resolve) => {
+    cancelled = resolve;
+  });
+};
 
 // The session's settings, as `session/new` reports them: a model select in the shape every
 // agent probed on 2026-11-26 sent (flat options, plus a group, which the schema allows), after
@@ -273,6 +280,7 @@ function analysisReply(text) {
 
 async function prompt(id, params) {
   prompts += 1;
+  resetCancel();
   // Refuses its first prompt before doing anything, as an agent at its rate limit does, and
   // answers the ones after it.
   if (scenario === "refuse-first" && prompts === 1) {
@@ -1190,7 +1198,12 @@ const closeStdinAndRunOn = () => {
 const handle = (line) => {
   const message = JSON.parse(line);
   if (message.method === undefined) {
-    return answers.get(message.id)?.(message);
+    const resolve = answers.get(message.id);
+    if (resolve) {
+      answers.delete(message.id);
+      return resolve(message);
+    }
+    return;
   }
   switch (message.method) {
     case "initialize":
@@ -1226,6 +1239,21 @@ const handle = (line) => {
         // goes to the file the test named, so the test can check it is gone after the drop.
         const child = spawn("sleep", ["1000"], { stdio: "ignore" });
         writeFileSync(extra[0], String(child.pid));
+      }
+      if (scenario === "available-commands") {
+        send({
+          method: "session/update",
+          params: {
+            sessionId: "S1",
+            update: {
+              sessionUpdate: "available_commands_update",
+              availableCommands: [
+                { name: "review", description: "Review code" },
+                { name: "plan", description: "Plan changes" },
+              ],
+            },
+          },
+        });
       }
       send({ method: "_auth/status_update", params: { authStatus: { kind: "account" } } });
       if (scenario === "no-config") {

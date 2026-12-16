@@ -460,7 +460,31 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
       fetchUsage({ force, manual });
     },
     syncView(view) {
-      applyView(view, { fromDialog: true });
+      if (!view) return;
+      if (view.scope === "project" && view.range === "7d") {
+        applyView(view, { fromDialog: true });
+        return;
+      }
+      // Dialog is showing all-projects or another range: merge only account-wide quota data
+      // without overwriting the sidebar's project/7d summary or sessionStorage cache.
+      if (ui.view) {
+        const merged = mergeUsageView(ui.view, {
+          ...ui.view,
+          agents: view.agents ?? ui.view.agents,
+        });
+        ui.view = {
+          ...ui.view,
+          agents: merged.agents.map((a) => {
+            const prev = ui.view.agents?.find((old) => old.name === a.name);
+            return prev ? { ...prev, quota: a.quota } : a;
+          }),
+        };
+      } else {
+        ui.view = { ...view, scope: "project", range: "7d", summary: null };
+      }
+      updateWarnDot(highestQuotaTone(ui.view.agents));
+      renderStrip();
+      if (!popoverEl.hidden) renderPopover();
     },
     setSettings(settings) {
       ui.settings = settings;

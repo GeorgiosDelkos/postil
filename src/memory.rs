@@ -614,10 +614,10 @@ impl Memory {
             .project
             .as_ref()
             .is_some_and(|current| current.root == project.root);
-        inner.project = Some(project);
         if same_project {
             return;
         }
+        inner.project = Some(project);
         inner.calls.switch();
         inner.told_not_given = false;
         self.shared.work.notify_all();
@@ -1123,7 +1123,6 @@ impl Memory {
     pub(crate) fn recall_review(
         &self,
         root: &Path,
-        repo_name: Option<String>,
         queries: Vec<String>,
     ) -> std::result::Result<Vec<MemoryNote>, String> {
         if let Some(why) = not_ready(self.checked_state().as_ref()) {
@@ -1145,23 +1144,16 @@ impl Memory {
                 return Err(WINDOW_CLOSED.to_owned());
             }
             let same_project = inner.project.as_ref().is_some_and(|open| open.root == root);
-            let repo_override = if same_project {
-                None
-            } else if inner.project.is_some()
-                && let Some(repo) = repo_name.filter(|r| !r.trim().is_empty())
-            {
-                // Background / Autopilot review in another repo: route over the persistent MCP
-                // server with an explicit `repo` override so it gets its own team memories without
-                // mixing into the open project's recall cache.
-                Some(repo)
-            } else {
+            if !same_project {
+                // `hippius-mem` selects its profile/vault from the git origin of its working
+                // directory; routing another repository's review through the open project's
+                // persistent MCP server would query the wrong profile vault.
                 return Err(NOT_THE_OPEN_PROJECT.to_owned());
-            };
+            }
             inner.calls.reviews += 1;
             id = inner.calls.reviews;
             let task = ReviewRecall {
                 id,
-                repo_override,
                 queries: queries.into_iter().map(cut).collect(),
                 reply,
                 cancelled: Arc::clone(&cancelled),
@@ -1299,6 +1291,11 @@ impl Memory {
                 Err(error) => Reply::Failed { error },
             });
         }
+        if inner.calls.closed {
+            return Ok(Reply::Failed {
+                error: WINDOW_CLOSED.to_owned(),
+            });
+        }
         if let Some(reply) = inner.calls.health.reply() {
             return Ok(reply);
         }
@@ -1314,6 +1311,9 @@ impl Memory {
     /// [`Error::NoProject`] with no project open, [`Error::StartMemory`] when the thread cannot
     /// start, and [`Error::MemoryBusy`] when the queue is full of tasks it never drops.
     fn queue(&self, inner: &mut Inner, task: Task) -> Result<()> {
+        if inner.calls.closed {
+            return Err(Error::BadRequest(WINDOW_CLOSED.to_owned()));
+        }
         if inner.project.is_none() {
             return Err(Error::NoProject);
         }
@@ -1438,7 +1438,7 @@ impl Memory {
             Task::HubRecall(hub) => {
                 let arguments = RecallArguments {
                     text: &hub.query,
-                    repo: hub.repo.as_deref(),
+                    repo: hub.repo.as_deref().or(next.project.repo.as_deref()),
                 };
                 let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
                     server.call_tool::<Recall>("recall", &arguments, deadline)
@@ -1446,18 +1446,26 @@ impl Memory {
                 self.lock().calls.running = None;
                 self.shared.changed.notify_all();
                 let answer = self.found(done).map(|recall| {
+                    let mut seen = std::collections::HashSet::new();
                     recall
                         .pointers
                         .into_iter()
-                        .filter(|p| {
-                            !p.weak && !p.id.trim().is_empty() && !p.summary.trim().is_empty()
+                        .filter_map(|p| {
+                            if p.weak {
+                                return None;
+                            }
+                            let id = MemoryId::parse(p.id.trim()).ok()?;
+                            let summary = p.summary.trim();
+                            if summary.is_empty() || !seen.insert(id.0.clone()) {
+                                return None;
+                            }
+                            Some(HubMemoryHit {
+                                id: id.0,
+                                summary: summary.to_owned(),
+                                kind: p.kind,
+                            })
                         })
                         .take(hub.limit)
-                        .map(|p| HubMemoryHit {
-                            id: p.id,
-                            summary: p.summary,
-                            kind: p.kind,
-                        })
                         .collect()
                 });
                 drop(hub.reply.try_send(answer));
@@ -1482,9 +1490,11 @@ impl Memory {
                 return None;
             }
             let project = inner.project.as_ref()?;
-            // Without an explicit `--repo` filter, MCP recalls scope to the server's open
-            // project directory; only reuse it when `repo_dir` matches that project.
-            if repo.is_none() && project.root != repo_dir {
+            // `hippius-mem` selects its profile/vault from its working directory's git origin,
+            // so only reuse the open project's persistent MCP server when `repo_dir` matches
+            // that open project; other Hub repos fall back to `hippius-mem recall` in their
+            // own working directory.
+            if project.root != repo_dir {
                 return None;
             }
             inner.calls.reviews += 1;
@@ -1500,17 +1510,27 @@ impl Memory {
                 return None;
             }
         }
-        if let Ok(result) = answer.recv_timeout(self.call_timeout) {
-            Some(result)
-        } else {
-            self.lock()
-                .calls
-                .queue
-                .retain(|task| !matches!(task, Task::HubRecall(hub) if hub.id == id));
-            Some(Err(format!(
-                "`{PROGRAM}` did not answer within {}",
-                duration_words(self.call_timeout)
-            )))
+        match answer.recv_timeout(self.call_timeout) {
+            Ok(result) => Some(result),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.lock()
+                    .calls
+                    .queue
+                    .retain(|task| !matches!(task, Task::HubRecall(hub) if hub.id == id));
+                Some(Err(format!(
+                    "`{PROGRAM}` did not answer within {}",
+                    duration_words(self.call_timeout)
+                )))
+            }
+            // Dropped from the queue on transient saturation or project switch: return `None`
+            // so `recall_for_hub_repo` can fall back to the CLI, unless the window closed.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if self.lock().calls.closed {
+                    Some(Err(WINDOW_CLOSED.to_owned()))
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -1526,12 +1546,7 @@ impl Memory {
         // next review; only skip the uncached per-note `get` RPCs once cancelled.
         let mut recalls = Vec::with_capacity(review.queries.len());
         for query in &review.queries {
-            recalls.push(self.review_recall(
-                server,
-                next,
-                review.repo_override.as_deref(),
-                query,
-            )?);
+            recalls.push(self.review_recall(server, next, query)?);
         }
         let mut notes = Vec::new();
         for id in strong_by_rank(&recalls) {
@@ -1569,43 +1584,38 @@ impl Memory {
     }
 
     /// The recall for `query`: the one kept, else a call, whose answer is kept as a page's
-    /// recall is (only when recalling for the open project, never for a background repo override).
+    /// recall is.
     fn review_recall(
         &self,
         server: &mut Option<Running>,
         next: &Next,
-        repo_override: Option<&str>,
         query: &str,
     ) -> std::result::Result<Recall, String> {
-        if repo_override.is_none() {
-            let kept = {
-                let inner = self.lock();
-                let current = inner.calls.epoch == next.epoch;
-                match inner.calls.recalls.get(query) {
-                    Some(Ok(recall)) if current => Some(recall.clone()),
-                    // A failure stays for the page to read once.
-                    Some(_) | None => None,
-                }
-            };
-            if let Some(recall) = kept {
-                return Ok(recall);
+        let kept = {
+            let inner = self.lock();
+            let current = inner.calls.epoch == next.epoch;
+            match inner.calls.recalls.get(query) {
+                Some(Ok(recall)) if current => Some(recall.clone()),
+                // A failure stays for the page to read once.
+                Some(_) | None => None,
             }
+        };
+        if let Some(recall) = kept {
+            return Ok(recall);
         }
         let arguments = RecallArguments {
             text: query,
-            repo: repo_override.or(next.project.repo.as_deref()),
+            repo: next.project.repo.as_deref(),
         };
         let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
             server.call_tool("recall", &arguments, deadline)
         });
         let recall: Recall = self.found(done)?;
-        if repo_override.is_none() {
-            let mut inner = self.lock();
-            if inner.calls.epoch == next.epoch {
-                inner
-                    .calls
-                    .insert_recall(query.to_owned(), Ok(recall.clone()));
-            }
+        let mut inner = self.lock();
+        if inner.calls.epoch == next.epoch {
+            inner
+                .calls
+                .insert_recall(query.to_owned(), Ok(recall.clone()));
         }
         Ok(recall)
     }
@@ -1660,7 +1670,7 @@ impl Memory {
         let same_project = inner
             .project
             .as_ref()
-            .is_some_and(|project| Arc::ptr_eq(&project.handle, &next.project.handle));
+            .is_some_and(|project| project.root == next.project.root);
         let calls = &mut inner.calls;
         calls.running = None;
         if same_project && !calls.closed {
@@ -2224,9 +2234,6 @@ enum Task {
 struct ReviewRecall {
     /// [`Calls::reviews`] when it was asked.
     id: u64,
-    /// Explicit repository name when recalling for a background / Autopilot review outside the
-    /// open project.
-    repo_override: Option<String>,
     queries: Vec<String>,
     reply: mpsc::SyncSender<std::result::Result<Vec<MemoryNote>, String>>,
     cancelled: Arc<AtomicBool>,

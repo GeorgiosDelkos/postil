@@ -78,12 +78,16 @@ fn pull_request_url(text: &str) -> Option<String> {
     last_url_line(text, "/pull/")
 }
 
-/// The last line of `text` that is a web address (`https://`) with `part` in it.
+/// The last line of `text` that starts with a web address (`https://`) holding `part`, taking
+/// only the URL token (so combined stderr+stdout suffixes like ` (Creating draft PR...)` are
+/// never appended to the stored PR URL).
 fn last_url_line(text: &str, part: &str) -> Option<String> {
     text.lines()
         .rev()
         .map(str::trim)
-        .find(|line| line.starts_with("https://") && line.contains(part))
+        .filter_map(|line| line.split_whitespace().next())
+        .map(|token| token.trim_end_matches([')', ',', ';']))
+        .find(|token| token.starts_with("https://") && token.contains(part))
         .map(str::to_owned)
 }
 
@@ -533,6 +537,50 @@ pub(crate) fn comment_issue(
     let args = ["issue", "comment", num.as_str(), "--body-file", "-"];
     let printed = run(program, dir, search_path, &args, Some(body))?;
     Ok(printed.trim().to_owned())
+}
+
+/// Close state reason passed to `gh issue close --reason`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IssueCloseReason {
+    /// Issue was fixed or implemented (`--reason completed`).
+    #[default]
+    Completed,
+    /// Issue is obsolete, irrelevant, or won't be done (`--reason "not planned"`).
+    NotPlanned,
+}
+
+impl IssueCloseReason {
+    fn as_gh_arg(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::NotPlanned => "not planned",
+        }
+    }
+}
+
+/// Closes GitHub issue `number` with `reason` using `gh issue close`.
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails (not signed in, missing issue, or lacking permission).
+pub(crate) fn close_issue(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    number: u64,
+    reason: IssueCloseReason,
+) -> Result<()> {
+    let num = number.to_string();
+    let args = [
+        "issue",
+        "close",
+        num.as_str(),
+        "--reason",
+        reason.as_gh_arg(),
+    ];
+    drop(run(program, dir, search_path, &args, None)?);
+    Ok(())
 }
 
 /// The last line of `text` that is an issue's URL: `https://` and `/issues/`.

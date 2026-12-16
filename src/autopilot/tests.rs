@@ -453,8 +453,15 @@ fn a_ci_log_fetched_already_is_waited_for_not_downloaded_again() {
             assert!(std::time::Instant::now() < deadline, "gh never ran");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        let waiters_before = CI_FETCH_WAITERS.load(std::sync::atomic::Ordering::SeqCst);
         let second = scope.spawn(|| target().fetch_and_cache(&gh, &search, &hub));
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        while CI_FETCH_WAITERS.load(std::sync::atomic::Ordering::SeqCst) <= waiters_before {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "second fetch never waited"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         std::fs::remove_file(&hold).unwrap();
         assert_eq!(first.join().unwrap().as_deref(), Some("boom"));
         assert_eq!(
@@ -471,6 +478,51 @@ fn a_ci_log_fetched_already_is_waited_for_not_downloaded_again() {
         Some("boom")
     );
     assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 2);
+}
+
+#[test]
+fn autopilot_state_file_persists_launch_counts_and_pending_tombstones() {
+    let dir = crate::testing::TempDir::new("autopilot-state-persist");
+    let history_path = dir.path().join("autopilot.json");
+    let mgr = AutopilotManager::new(Some(history_path.clone()));
+    let pr = sample_pr("alice", &[], false);
+
+    // Record MAX_CI_FIXES launches.
+    for rev in 0..MAX_CI_FIXES {
+        let mut item = pr.clone();
+        item.revision = format!("rev-{rev}");
+        mgr.record(
+            &item,
+            AutopilotRecord {
+                rule: AutopilotRule::FixFailingCi,
+                outcome: AutopilotOutcome::Launched,
+                detail: format!("launch {rev}"),
+                pipeline_id: None,
+            },
+        );
+    }
+    assert!(mgr.out_of_tries(&pr, AutopilotRule::FixFailingCi).is_some());
+
+    // Queue a pending plan, then drain it and ensure cross-instance reload honors the tombstone.
+    mgr.enqueue_pending(pr.clone(), plan(AutopilotRule::ReviewPr));
+    let other = AutopilotManager::new(Some(history_path.clone()));
+    assert_eq!(other.pending_len(), 1);
+    let drained = mgr.take_pending();
+    assert_eq!(drained.len(), 1);
+    assert_eq!(other.pending_len(), 0);
+
+    // After restart, launch counts survive in autopilot-state.json even if history is truncated.
+    std::fs::write(&history_path, r#"{"version":1,"entries":[]}"#).unwrap();
+    let reloaded = AutopilotManager::new(Some(history_path));
+    assert_eq!(
+        reloaded.launches_for(&pr, AutopilotRule::FixFailingCi),
+        MAX_CI_FIXES
+    );
+    assert!(
+        reloaded
+            .out_of_tries(&pr, AutopilotRule::FixFailingCi)
+            .is_some()
+    );
 }
 
 #[test]
@@ -679,6 +731,7 @@ fn a_deferred_plan_applies_while_what_planned_it_stands() {
     let pending = |item: &HubItem, rule| PendingAutopilot {
         item: item.clone(),
         plan: plan(rule),
+        queued_at: 0,
     };
     let review = pending(&pr, AutopilotRule::ReviewPr);
     let fix = pending(&pr, AutopilotRule::FixFailingCi);
@@ -927,6 +980,7 @@ fn conflicting_prs_and_decision_labels_are_skipped_by_writable_rules() {
     let queued_ci = PendingAutopilot {
         item: pr_now.clone(),
         plan: plan(AutopilotRule::FixFailingCi),
+        queued_at: 0,
     };
     assert!(pending_still_applies(&queued_ci, &pr_now, &settings));
     pr_now.mergeable = Some("CONFLICTING".to_owned());

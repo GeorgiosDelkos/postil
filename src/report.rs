@@ -210,13 +210,20 @@ fn step(value: &Value, root: &Path) -> Option<Step> {
     })
 }
 
+/// Maximum length of a recorded check command (characters).
+const MAX_COMMAND: usize = 500;
+
 fn check(value: &Value) -> Option<Check> {
-    let command = value.get("command")?.as_str()?.trim();
+    let raw = value.get("command")?.as_str()?;
+    let command = crate::review::one_line(raw);
+    let command = command.trim();
+    let command = if command.chars().count() > MAX_COMMAND {
+        command.chars().take(MAX_COMMAND).collect()
+    } else {
+        command.to_owned()
+    };
     let result = Claimed::deserialize(value.get("result")?).ok()?;
-    (!command.is_empty()).then(|| Check {
-        command: command.to_owned(),
-        result,
-    })
+    (!command.is_empty()).then_some(Check { command, result })
 }
 
 /// `raw` relative to `root`, as the run log makes tool paths relative (`run/log.rs`,
@@ -233,7 +240,7 @@ pub(crate) fn repo_path(raw: &str, root: &Path) -> Option<String> {
         match part {
             Component::Normal(name) => {
                 let name = name.to_str()?;
-                if name.chars().any(char::is_control) {
+                if name.chars().any(char::is_control) || name.eq_ignore_ascii_case(".git") {
                     return None;
                 }
                 parts.push(name);

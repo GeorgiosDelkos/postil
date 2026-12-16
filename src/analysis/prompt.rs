@@ -238,10 +238,11 @@ fn subject(repo: &Repo, of: &str) -> Result<String> {
         return Ok(text);
     }
     match repo.kind(of)? {
-        Some(PathKind::Folder) => Ok(format!("the folder {of}")),
-        Some(PathKind::File) => Ok(format!("the file {of}")),
+        Some(PathKind::Folder) => Ok(format!("the folder {}", one_line(of))),
+        Some(PathKind::File) => Ok(format!("the file {}", one_line(of))),
         None => Err(Error::BadRequest(format!(
-            "{of} is no node id and names nothing in the working tree"
+            "{} is no node id and names nothing in the working tree",
+            one_line(of)
         ))),
     }
 }

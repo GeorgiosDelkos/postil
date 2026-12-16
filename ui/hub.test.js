@@ -10,18 +10,25 @@ import {
   applyStageOverride,
   countItemsByKind,
   dragHubPane,
+  editCustomStage,
   filterHubItems,
   fitHubPanes,
   formatAge,
   groupByPriority,
+  initialLaneState,
   itemKey,
   keepMarkedReady,
   laneLabel,
   laneSummary,
   memoryBackendSummary,
   parseIssueLabels,
+  reEvaluatedLaneState,
+  resetCustomLane,
   resetHubPane,
+  selectLaneOption,
   stepHubPane,
+  switchPrMode,
+  syncRecommendedLane,
 } from "./hub.js";
 
 const ITEMS = [
@@ -229,4 +236,514 @@ test("a mark goes once its repository synced after it, though GitHub has it a dr
   const shown = keepMarkedReady(synced, marked);
   assert.equal(shown.items[0].isDraft, true, "a draft again, so Mark ready comes back");
   assert.equal(marked.size, 0);
+});
+
+test("manually selecting a lane sticks across renders and never snaps back to recommendedLane", () => {
+  let state = initialLaneState("middle");
+  // User picks Hard on a Middle-recommended PR or issue.
+  state = selectLaneOption(state, "hard", "middle");
+  assert.equal(state.chosenLane, "hard");
+  assert.equal(state.baseLane, "hard");
+  assert.equal(state.laneCustomized, true);
+
+  // Subsequent renders with the same or different backend recommendation must NOT overwrite Hard.
+  state = syncRecommendedLane(state, "middle");
+  assert.equal(state.chosenLane, "hard");
+  state = syncRecommendedLane(state, "easy");
+  assert.equal(state.chosenLane, "hard");
+
+  // Switching to Easy works too.
+  state = selectLaneOption(state, "easy", "middle");
+  assert.equal(state.chosenLane, "easy");
+  state = syncRecommendedLane(state, "middle");
+  assert.equal(state.chosenLane, "easy");
+});
+
+test("an uncustomized lane follows updated AI recommendations, and custom reset keeps manual base", () => {
+  let state = initialLaneState("middle");
+  // Background AI evaluation updates recommendation to Easy before user touches the selector.
+  state = syncRecommendedLane(state, "easy");
+  assert.equal(state.chosenLane, "easy");
+  assert.equal(state.baseLane, "easy");
+  assert.equal(state.laneCustomized, false);
+
+  // User picks Hard, enters Custom, then resets -> returns to Hard (not back to Easy).
+  const preview = [{ agent: "Claude", model: "opus" }];
+  state = selectLaneOption(state, "hard", "easy");
+  state = selectLaneOption(state, "custom", "easy", preview);
+  assert.equal(state.chosenLane, "custom");
+  assert.equal(state.baseLane, "hard");
+  assert.equal(state.customStages.length, 1);
+
+  state = resetCustomLane(state, "easy");
+  assert.equal(state.chosenLane, "hard");
+  assert.equal(state.customStages, null);
+  assert.equal(state.laneCustomized, true);
+  state = syncRecommendedLane(state, "easy");
+  assert.equal(state.chosenLane, "hard");
+});
+
+test("switching PR mode exits custom lane cleanly while preserving a manually chosen standard lane", () => {
+  let state = initialLaneState("middle");
+  state = selectLaneOption(state, "hard", "middle");
+  state = switchPrMode(state, "fix", "middle");
+  assert.equal(state.prMode, "fix");
+  assert.equal(state.chosenLane, "hard");
+  assert.equal(state.laneCustomized, true);
+
+  // Entering Custom then switching back to Review exits Custom cleanly to baseLane (Hard).
+  state = selectLaneOption(state, "custom", "middle", [{ agent: "Claude", model: null }]);
+  state = switchPrMode(state, "review", "middle");
+  assert.equal(state.prMode, "review");
+  assert.equal(state.chosenLane, "hard");
+  assert.equal(state.baseLane, "hard");
+  assert.equal(state.customStages, null);
+  assert.equal(state.laneCustomized, true);
+
+  // No-op when switching to the already active PR mode.
+  assert.equal(switchPrMode(state, "review", "middle"), state);
+});
+
+test("explicitly clicking recommendedLane stays locked across Custom reset and PR mode switches", () => {
+  let state = initialLaneState("middle");
+  // User explicitly clicks Middle (the recommended lane), locking it in.
+  state = selectLaneOption(state, "middle", "middle");
+  assert.equal(state.laneCustomized, true);
+  assert.equal(state.baseLaneCustomized, true);
+
+  // Entering Custom while preview is still loading (null) keeps baseLane and customStages null.
+  state = selectLaneOption(state, "custom", "middle", null);
+  assert.equal(state.chosenLane, "custom");
+  assert.equal(state.baseLane, "middle");
+  assert.equal(state.customStages, null);
+
+  // Editing a stage enters Custom with overridden stages; re-clicking Custom preserves edits.
+  state = editCustomStage(
+    state,
+    [{ agent: "Claude", model: "sonnet" }],
+    0,
+    { agent: "Codex" },
+    "middle",
+  );
+  assert.equal(state.customStages[0].agent, "Codex");
+  state = selectLaneOption(state, "custom", "middle", [{ agent: "Claude", model: "sonnet" }]);
+  assert.equal(state.customStages[0].agent, "Codex");
+
+  // Resetting Custom keeps Middle locked so a later AI update to Hard does not overwrite it.
+  state = resetCustomLane(state, "middle");
+  assert.equal(state.chosenLane, "middle");
+  assert.equal(state.laneCustomized, true);
+  state = syncRecommendedLane(state, "hard");
+  assert.equal(state.chosenLane, "middle");
+
+  // Explicit Re-evaluate clears customization while keeping prMode intact.
+  state = switchPrMode(state, "fix", "middle");
+  state = reEvaluatedLaneState(state, "easy");
+  assert.equal(state.chosenLane, "easy");
+  assert.equal(state.prMode, "fix");
+  assert.equal(state.laneCustomized, false);
+  assert.equal(state.baseLaneCustomized, false);
+});
+
+test("issueHasReadyPr skips auto-evaluation when an open PR or ready pipeline exists", async () => {
+  const { issueHasReadyPr } = await import("./hub.js");
+  assert.equal(issueHasReadyPr({ kind: "pullRequest", number: 1 }), false);
+  assert.equal(issueHasReadyPr({ kind: "issue", number: 1 }), false);
+  assert.equal(
+    issueHasReadyPr({
+      kind: "issue",
+      number: 1,
+      linkedPr: { number: 42, url: "https://github.com/o/r/pull/42", isDraft: false },
+    }),
+    true,
+  );
+  assert.equal(
+    issueHasReadyPr({
+      kind: "issue",
+      number: 1,
+      pipeline: {
+        status: "completed",
+        threadState: "open",
+        pullRequest: { url: "https://github.com/o/r/pull/42", state: "open", isDraft: true },
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    issueHasReadyPr({
+      kind: "issue",
+      number: 1,
+      pipeline: {
+        status: "completed",
+        threadState: "discarded",
+        pullRequest: { url: "https://github.com/o/r/pull/42", state: "closed", isDraft: false },
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    issueHasReadyPr({
+      kind: "issue",
+      number: 1,
+      pipeline: { status: "completed", threadState: "open", pullRequest: null },
+    }),
+    true,
+  );
+  assert.equal(
+    issueHasReadyPr({
+      kind: "issue",
+      number: 1,
+      pipeline: { status: "running", threadState: "open", pullRequest: null },
+    }),
+    true,
+  );
+});
+
+test("issueHasOpenPr distinguishes open PRs from un-opened ready pipelines", async () => {
+  const { issueHasOpenPr, openPrInfo } = await import("./hub.js");
+  assert.equal(issueHasOpenPr({ kind: "issue", number: 1 }), false);
+  assert.equal(
+    issueHasOpenPr({
+      kind: "issue",
+      number: 1,
+      pipeline: { status: "completed", threadState: "open", pullRequest: null },
+    }),
+    false,
+  );
+  assert.deepEqual(
+    openPrInfo({
+      kind: "issue",
+      number: 1,
+      linkedPr: { number: 77, url: "https://github.com/o/r/pull/77", isDraft: true },
+    }),
+    { number: 77, url: "https://github.com/o/r/pull/77", state: "open", isDraft: true },
+  );
+  assert.equal(
+    issueHasOpenPr({
+      kind: "issue",
+      number: 1,
+      pipeline: {
+        status: "completed",
+        threadState: "discarded",
+        pullRequest: { url: "https://github.com/o/r/pull/77", state: "closed", isDraft: false },
+      },
+    }),
+    false,
+  );
+});
+
+test("summarizePrReadiness reports review, failures, tests, e2e, and failure-first order", async () => {
+  const { summarizePrReadiness } = await import("./hub.js");
+  const summary = summarizePrReadiness({
+    kind: "pullRequest",
+    number: 157,
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    reviewDecision: null,
+    pipeline: { status: "completed", writablePr: false, prReviewSubmitted: true, id: "R4" },
+    checks: [
+      { name: "fmt", workflowName: "check", status: "COMPLETED", conclusion: "SUCCESS" },
+      { name: "macos / test", workflowName: "test", status: "COMPLETED", conclusion: "SUCCESS" },
+      {
+        name: "cargo mutants",
+        workflowName: "mutants",
+        status: "COMPLETED",
+        conclusion: "SKIPPED",
+      },
+      {
+        name: "macos / page e2e",
+        workflowName: "test",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+      },
+    ],
+  });
+  assert.equal(summary.review.label, "Reviewed");
+  assert.equal(summary.review.tone, "done");
+  assert.equal(summary.failures.label, "1 failing");
+  assert.equal(summary.failures.tone, "failed");
+  assert.equal(summary.tests.label, "Passed");
+  assert.equal(summary.tests.tone, "done");
+  assert.equal(summary.e2e.label, "Failed");
+  assert.equal(summary.e2e.tone, "failed");
+  assert.equal(summary.sortedChecks[0].name, "macos / page e2e");
+  assert.equal(summary.sortedChecks.at(-1).name, "cargo mutants");
+
+  const unreviewed = summarizePrReadiness({
+    kind: "pullRequest",
+    number: 158,
+    isDraft: false,
+    mergeable: "CONFLICTING",
+    reviewDecision: null,
+    checks: [],
+  });
+  assert.equal(unreviewed.review.label, "Not reviewed");
+  assert.equal(unreviewed.failures.label, "Conflicts");
+  assert.equal(unreviewed.tests.label, "Not run");
+  assert.equal(unreviewed.e2e.label, "No E2E");
+});
+
+test("classifyCheck handles snake_case job names and prefers job name over workflow name", async () => {
+  const { classifyCheck, checkBucket, summarizePrReadiness } = await import("./hub.js");
+  assert.equal(classifyCheck({ name: "page_e2e", workflowName: "CI" }), "e2e");
+  assert.equal(classifyCheck({ name: "unit_tests", workflowName: "CI" }), "test");
+  assert.equal(classifyCheck({ name: "clippy", workflowName: "Test & Lint" }), "lint");
+  assert.equal(classifyCheck({ name: "build", workflowName: "Playwright" }), "e2e");
+
+  assert.equal(
+    checkBucket({ name: "deploy gate", status: "COMPLETED", conclusion: "ACTION_REQUIRED" }),
+    "action",
+  );
+  assert.equal(
+    checkBucket({ name: "stale check", status: "COMPLETED", conclusion: "STALE" }),
+    "skipped",
+  );
+  assert.equal(
+    checkBucket({ name: "done null", status: "COMPLETED", conclusion: null }),
+    "skipped",
+  );
+
+  const actionPr = summarizePrReadiness({
+    kind: "pullRequest",
+    number: 159,
+    checks: [
+      { name: "unit_tests", workflowName: "CI", status: "COMPLETED", conclusion: "SUCCESS" },
+      { name: "approval", workflowName: "CI", status: "COMPLETED", conclusion: "ACTION_REQUIRED" },
+      { name: "old", workflowName: "CI", status: "COMPLETED", conclusion: "STALE" },
+    ],
+  });
+  assert.equal(actionPr.failures.label, "Action required");
+  assert.equal(actionPr.failures.tone, "attention");
+  assert.equal(actionPr.counts.action, 1);
+  assert.equal(actionPr.counts.running, 0);
+  assert.equal(actionPr.counts.skipped, 1);
+  assert.equal(actionPr.sortedChecks[0].name, "approval");
+});
+
+test("buildRepoHubTree nests open PRs under their linked issue, sorts by group priority, and flattens on kind tabs", async () => {
+  const { buildRepoHubTree, flattenRepoHubTree } = await import("./hub.js");
+  const repo = "/repos/postil";
+  // Backend-sorted order: P0 PR #101 (closes P2 issue #10), P1 standalone PR #102,
+  // P2 issue #10 (with local pipeline PR #103 too), P2 issue #11 (no PR).
+  const items = [
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "pullRequest",
+      number: 101,
+      title: "Fix urgent crash (#10)",
+      priority: "P0",
+      priorityScore: 95,
+      linkedIssues: [10],
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "pullRequest",
+      number: 102,
+      title: "Standalone refactor",
+      priority: "P1",
+      priorityScore: 80,
+      linkedIssues: [],
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "issue",
+      number: 10,
+      title: "Crash on startup",
+      priority: "P2",
+      priorityScore: 55,
+      linkedPr: { number: 101, url: "https://github.com/o/r/pull/101", isDraft: false },
+      pipeline: {
+        status: "completed",
+        pullRequest: { url: "https://github.com/o/r/pull/103", state: "open", isDraft: true },
+      },
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "pullRequest",
+      number: 103,
+      title: "Draft follow-up without closing keyword",
+      priority: "P2",
+      priorityScore: 50,
+      linkedIssues: [],
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "issue",
+      number: 11,
+      title: "Add dark theme polish",
+      priority: "P2",
+      priorityScore: 40,
+    },
+  ];
+
+  // On `all`, issue #10 bubbles to top because its child PR #101 is P0, nesting BOTH #101 and #103.
+  const allTree = buildRepoHubTree(items, { kind: "all" });
+  assert.deepEqual(
+    allTree.map((e) => [e.item.kind, e.item.number, e.children.map((c) => c.number)]),
+    [
+      ["issue", 10, [101, 103]],
+      ["pullRequest", 102, []],
+      ["issue", 11, []],
+    ],
+  );
+  assert.deepEqual(
+    flattenRepoHubTree(allTree).map((it) => `${it.kind}:${it.number}`),
+    ["issue:10", "pullRequest:101", "pullRequest:103", "pullRequest:102", "issue:11"],
+  );
+
+  // On `pullRequest`, returns a flat list of PRs only.
+  const prFlat = buildRepoHubTree(items, { kind: "pullRequest" });
+  assert.deepEqual(
+    prFlat.map((e) => [e.item.number, e.children.length]),
+    [
+      [101, 0],
+      [102, 0],
+      [103, 0],
+    ],
+  );
+
+  // On `issue`, returns issues only with no nested PR children.
+  const issueFlat = buildRepoHubTree(items, { kind: "issue" });
+  assert.deepEqual(
+    issueFlat.map((e) => [e.item.number, e.children.length]),
+    [
+      [10, 0],
+      [11, 0],
+    ],
+  );
+
+  // Filtering to P0 on `all` keeps parent issue #10 as context (`matchedSelf: false`) above #101.
+  const p0Tree = buildRepoHubTree(items, { kind: "all", priority: "P0" });
+  assert.equal(p0Tree.length, 1);
+  assert.equal(p0Tree[0].item.number, 10);
+  assert.equal(p0Tree[0].matchedSelf, false);
+  assert.deepEqual(
+    p0Tree[0].children.map((c) => c.number),
+    [101],
+  );
+
+  // Filtering to P2 on `all` excludes non-matching P0 PR #101 so it never leaks or hoists #10.
+  const p2Tree = buildRepoHubTree(items, { kind: "all", priority: "P2" });
+  assert.deepEqual(
+    p2Tree.map((e) => [e.item.number, e.children.map((c) => c.number)]),
+    [
+      [10, [103]],
+      [11, []],
+    ],
+  );
+
+  // A PR closing two open issues attaches once under the higher-priority issue when unfiltered,
+  // and prefers the matching issue when a search filter matches only the lower-priority one.
+  const multi = [
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "issue",
+      number: 20,
+      title: "Auth",
+      priority: "P1",
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "issue",
+      number: 21,
+      title: "Login",
+      priority: "P3",
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "pullRequest",
+      number: 200,
+      title: "Fix Login and Auth",
+      priority: "P2",
+      linkedIssues: [21, 20],
+    },
+  ];
+  const multiTree = buildRepoHubTree(multi, { kind: "all" });
+  assert.deepEqual(
+    multiTree.map((e) => [e.item.number, e.children.map((c) => c.number)]),
+    [
+      [20, [200]],
+      [21, []],
+    ],
+  );
+  const loginTree = buildRepoHubTree(multi, { kind: "all", query: "Login" });
+  assert.deepEqual(
+    loginTree.map((e) => [e.item.number, e.matchedSelf, e.children.map((c) => c.number)]),
+    [[21, true, [200]]],
+  );
+
+  // A dimmed P0 context parent must not hoist its matching P3 PR above a matching P2 issue.
+  const rankItems = [
+    { repoPath: repo, repoName: "postil", kind: "issue", number: 30, title: "Big", priority: "P0" },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "issue",
+      number: 31,
+      title: "SearchMatch",
+      priority: "P2",
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "pullRequest",
+      number: 300,
+      title: "SearchMatch child",
+      priority: "P3",
+      linkedIssues: [30],
+    },
+  ];
+  const rankTree = buildRepoHubTree(rankItems, { kind: "all", query: "SearchMatch" });
+  assert.deepEqual(
+    rankTree.map((e) => [e.item.number, e.matchedSelf, e.children.map((c) => c.number)]),
+    [
+      [31, true, []],
+      [30, false, [300]],
+    ],
+  );
+});
+
+test("draftCloseIssueComment builds prefilled closing comments for fixed and irrelevant issues", async () => {
+  const { draftCloseIssueComment } = await import("./hub.js");
+  const fixed = draftCloseIssueComment({
+    kind: "issue",
+    number: 42,
+    aiEvaluation: {
+      relevance: "possiblyFixed",
+      summary: "Already resolved by PR #159 and commit 1b288f3 in src/hub.rs.",
+      considerations: [
+        "Open PR guard added in src/site/hub_routes.rs",
+        "Covered by unit tests in src/site/tests/hub.rs",
+      ],
+    },
+  });
+  assert.equal(fixed.reason, "completed");
+  assert.match(fixed.comment, /already been fixed/);
+  assert.match(fixed.comment, /PR #159 and commit 1b288f3/);
+  assert.match(fixed.comment, /What addressed this:/);
+  assert.match(fixed.comment, /- Open PR guard added in src\/site\/hub_routes\.rs/);
+  assert.match(fixed.comment, /Please reopen if you are still seeing this issue/);
+
+  const irrelevant = draftCloseIssueComment({
+    kind: "issue",
+    number: 43,
+    aiEvaluation: {
+      relevance: "irrelevant",
+      summary: "Legacy drawer was removed in v0.1.",
+      considerations: [],
+    },
+  });
+  assert.equal(irrelevant.reason, "not_planned");
+  assert.match(irrelevant.comment, /no longer applies/);
+  assert.match(irrelevant.comment, /Legacy drawer was removed/);
+  assert.doesNotMatch(irrelevant.comment, /Details:/);
+  assert.match(irrelevant.comment, /Please reopen if this is still needed/);
 });

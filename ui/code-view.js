@@ -283,12 +283,13 @@ export function codeView({
   async function showAnchor(anchor) {
     const seq = ++anchorSeq;
     const lines = anchor.target === "lines" ? anchor.lines : null;
-    if (!(await bringFile(anchor.path))) return;
-    if (seq !== anchorSeq) return;
+    if (!(await bringFile(anchor.path))) return false;
+    if (seq !== anchorSeq) return false;
     mapped = lines && { path: anchor.path, start: lines.start - 1, end: lines.end - 1 };
     held = lines && lines.start - 1;
     redecorateRows();
     scrollSmoothly(codeEl, lines ? lineTop(lines.start - 1) - codeEl.clientHeight / 3 : 0);
+    return true;
   }
 
   // Opens a line or file note's file, at the note's lines or at the top. A folder note has no
@@ -946,6 +947,26 @@ export function codeView({
     menu.open(event.clientX, event.clientY, codeActions(line, name));
   });
 
+  let armedDeleteNoteId = null;
+  let armedDeleteTimer = null;
+
+  function clearArmedDeleteNote() {
+    armedDeleteNoteId = null;
+    if (armedDeleteTimer !== null) {
+      clearTimeout(armedDeleteTimer);
+      armedDeleteTimer = null;
+    }
+  }
+
+  function armDeleteNote(id) {
+    clearArmedDeleteNote();
+    armedDeleteNoteId = id;
+    armedDeleteTimer = setTimeout(() => {
+      armedDeleteNoteId = null;
+      armedDeleteTimer = null;
+    }, 5000);
+  }
+
   // The actions for the selected lines; `line` is the one right-clicked, for its note, and
   // `name` the name right-clicked, `{ name, line }`, or null when the click was on none.
   function codeActions(line, name) {
@@ -995,11 +1016,20 @@ export function codeView({
     }
     const note = state.noteByLine.get(line);
     if (note) {
-      // A separator sets the one destructive item apart, as macOS menus do.
+      // Require a second click within 5s before deleting from the context menu.
+      const armed = armedDeleteNoteId === note.id;
       actions.push({
-        label: `Delete Note ${note.id}`,
+        label: armed ? `Confirm Delete Note ${note.id}` : `Delete Note ${note.id}`,
         separated: true,
-        run: () => deleteNote(note),
+        run: () => {
+          if (armedDeleteNoteId === note.id) {
+            clearArmedDeleteNote();
+            deleteNote(note);
+          } else {
+            armDeleteNote(note.id);
+            showToast(`Right-click and choose "Confirm Delete Note ${note.id}" to delete.`);
+          }
+        },
       });
     }
     actions.push({
@@ -1241,7 +1271,9 @@ export function codeView({
     const max = lineCount() - 1;
     if (max < 0) return;
     if (event.key !== "g" || event.shiftKey) lastGAt = 0;
-    const currentLine = state.selection ? state.selection.head : activeLine();
+    const currentLine = state.selection
+      ? state.selection.head
+      : Math.max(0, (activeLine()?.line ?? 1) - 1);
     if (event.key === "j" || event.key === "J" || event.key === "ArrowDown") {
       event.preventDefault();
       moveCursor(currentLine + 1, event.shiftKey || visualMode);

@@ -126,6 +126,23 @@ export function inboxView({
   let lastSelectedKey = null;
   // User expand/collapse overrides keyed by `node.key` (`Map<string, boolean>`).
   const expandedMap = new Map();
+  let treeBody = null;
+  let mountedControls = null;
+
+  function ensureStructure(controlsEl) {
+    if (!treeBody) {
+      treeBody = el("div", "inbox-tree-body");
+      listEl.replaceChildren(treeBody);
+    }
+    if (controlsEl && controlsEl !== mountedControls) {
+      mountedControls?.remove();
+      mountedControls = controlsEl;
+      listEl.prepend(controlsEl);
+    } else if (!controlsEl && mountedControls) {
+      mountedControls.remove();
+      mountedControls = null;
+    }
+  }
 
   summaryEl.addEventListener("click", () => {
     showInbox();
@@ -135,6 +152,7 @@ export function inboxView({
   // Standard macOS outline keyboard navigation across visible tree rows.
   listEl.addEventListener("keydown", (event) => {
     if (!lastTree) return;
+    if (!treeBody?.contains(event.target)) return;
     if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"].includes(event.key)) return;
     const active = document.activeElement?.closest?.("[data-tree-key]");
     const currentKey = active?.dataset.treeKey ?? lastSelectedKey;
@@ -351,8 +369,9 @@ export function inboxView({
 
   function render() {
     const given = data();
-    const { tree, selectedKey = null, everything = false } = given;
+    const { tree, selectedKey = null, everything = false, controls = null } = given;
     if (!tree) return;
+    ensureStructure(everything ? controls : null);
     lastTree = tree;
     lastSelectedKey = selectedKey;
 
@@ -401,7 +420,7 @@ export function inboxView({
         : "No work yet. Write a note in Code or start a lane from the Hub.";
       nodes.push(el("div", "inbox-empty", text));
     }
-    keepFocus(listEl, () => listEl.replaceChildren(...nodes));
+    keepFocus(treeBody, () => treeBody.replaceChildren(...nodes));
 
     const summary = workSummary(tree);
     summaryEl.hidden = !summary;
