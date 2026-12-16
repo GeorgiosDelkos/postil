@@ -2177,9 +2177,18 @@ export function hubView({
       const pr = pipe.pullRequest;
       const prNum = prNumberOf(pr?.url);
       const linkedOpenPr = item.kind === "issue" && !pr ? (item.linkedPr ?? null) : null;
+      const readyWritablePr =
+        pipe.status === "completed" &&
+        item.kind === "pullRequest" &&
+        pipe.writablePr &&
+        pipe.threadState === "open" &&
+        pr?.state === "open" &&
+        Boolean(pr?.hasUnpushedCommits);
       let summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)}`;
       if (pipe.status === "needsDecision") {
         summaryText = `${laneLabel(pipe.lane)} Lane · Needs your decision`;
+      } else if (readyWritablePr) {
+        summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Review & Push`;
       } else if (pr) {
         const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";
         summaryText = `${laneLabel(pipe.lane)} Lane · ${prNum ? `PR #${prNum}` : "PR"} (${pr.state}${draftSuffix})`;
@@ -2196,13 +2205,6 @@ export function hubView({
         summaryText = pipe.prReviewSubmitted
           ? `${laneLabel(pipe.lane)} Lane · Review Submitted`
           : `${laneLabel(pipe.lane)} Lane · Completed — Ready to Submit Review`;
-      } else if (
-        pipe.status === "completed" &&
-        item.kind === "pullRequest" &&
-        pipe.writablePr &&
-        pipe.threadState === "open"
-      ) {
-        summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Review & Push`;
       }
       lastText.append(el("span", "hub-last-run-id", pipe.id), el("span", "", summaryText));
       const calloutPrUrl = pr?.url ?? linkedOpenPr?.url ?? null;
@@ -2214,11 +2216,6 @@ export function hubView({
         lastText.append(prLink);
       }
       const needsDecisionCallout = pipe.status === "needsDecision";
-      const readyWritablePr =
-        pipe.status === "completed" &&
-        item.kind === "pullRequest" &&
-        pipe.writablePr &&
-        pipe.threadState === "open";
       const readyForAction =
         needsDecisionCallout ||
         readyWritablePr ||

@@ -233,6 +233,52 @@ describe("buildWorkTree", () => {
     assert.equal(reviewsOnly.needsYou.length, 1);
     assert.equal(reviewsOnly.done.length, 0);
   });
+
+  it("nests a post-fix Final Review under a completed pipeline and surfaces its live state", () => {
+    const pipeline = {
+      id: "R30",
+      lane: "easy",
+      kind: "pullRequest",
+      writablePr: true,
+      number: 162,
+      title: "Fix failing CI",
+      status: "completed",
+      implementRunId: "R30",
+      stages: [
+        {
+          index: 0,
+          kind: "implement",
+          label: "Implement",
+          agent: "Claude",
+          runId: "R30",
+          status: "completed",
+        },
+      ],
+    };
+    const tree = buildWorkTree({
+      pipelines: [pipeline],
+      runIndex: [
+        { id: "R30", agent: "Claude", title: "Fix CI", status: "ended", endReason: "end_turn" },
+        {
+          id: "R31",
+          agent: "Codex",
+          title: "Final review",
+          status: "running",
+          review: { of: "R30", reviewer: 1, reviewers: 2 },
+        },
+      ],
+      everything: true,
+    });
+    assert.equal(tree.working.length, 1);
+    assert.equal(tree.working[0].key, "pipeline:R30");
+    assert.equal(tree.working[0].meta.working, true);
+    assert.equal(tree.working[0].meta.hasReview, true);
+    const reviewChild = tree.working[0].children.find((c) => c.key === "thread:R30:review");
+    assert.ok(reviewChild, "expected post-fix peer review sub-node under pipeline");
+    assert.equal(reviewChild.kind, "thread-review");
+    assert.equal(reviewChild.children.length, 1);
+    assert.equal(reviewChild.children[0].key, "thread:R30:review-stage:R31");
+  });
 });
 
 describe("tree flattening, breadcrumbs, and keyboard navigation", () => {

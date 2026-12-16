@@ -351,16 +351,17 @@ export function pipelineTailId(pipeline) {
 }
 
 // - Read-only PR: Audit Runs (stage list) · PR Review & Submit
-function buildPipelineNode(pipeline, runMap, childrenByParent) {
+function buildPipelineNode(pipeline, runMap, childrenByParent, reviewsByTarget, knownViews) {
   const rootKey = `pipeline:${pipeline.id}`;
   const stages = pipeline.stages ?? [];
   const isReadOnlyPr = pipeline.kind === "pullRequest" && !pipeline.writablePr;
   const kindWord =
     pipeline.kind === "pullRequest" ? `PR #${pipeline.number}` : `Issue #${pipeline.number}`;
 
-  // Detect any waiting permission/question on a stage or follow-up of this pipeline.
+  // Detect any waiting permission/question on a stage, follow-up, or post-fix peer review.
   const tailId = pipelineTailId(pipeline);
   const followUps = collectFollowUps(tailId, childrenByParent);
+  const postFixReview = summarizePeerReview(pipeline.id, reviewsByTarget, knownViews);
   const stageRuns = stages.map((s) => (s.runId ? runMap.get(s.runId) : null)).filter(Boolean);
   const allPipeRuns = [...stageRuns, ...followUps];
   const waitingRun = allPipeRuns.find((r) => r.needsAttention) ?? null;
@@ -372,8 +373,11 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
     pipeline.status === "awaitingGate" ||
     (pipeline.status === "needsDecision" && !liveFollowUp) ||
     Boolean(waitingRun) ||
+    Boolean(postFixReview?.needsAttention) ||
     pendingPrSubmit;
-  const working = !needsYou && (isPipelineActive(pipeline) || Boolean(liveFollowUp));
+  const working =
+    !needsYou &&
+    (isPipelineActive(pipeline) || Boolean(liveFollowUp) || Boolean(postFixReview?.live));
 
   const children = [];
 
@@ -554,14 +558,26 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
         meta: { pipelineId: pipeline.id },
       });
     }
+
+    if (postFixReview) {
+      children.push(
+        buildPeerReviewSubNode(
+          rootKey,
+          pipeline.id,
+          postFixReview,
+          revStages.length > 0 ? "Final Review" : "Review",
+        ),
+      );
+    }
   }
 
   let sub;
   if (pipeline.status === "awaitingGate") sub = `${kindWord} · Plan Gate`;
   else if (pipeline.status === "needsDecision" && !liveFollowUp) {
     sub = `${kindWord} · Needs Decision`;
-  } else if (waitingRun) sub = `${kindWord} · Needs you`;
+  } else if (waitingRun || postFixReview?.needsAttention) sub = `${kindWord} · Needs you`;
   else if (pendingPrSubmit) sub = `${kindWord} · Ready to submit`;
+  else if (postFixReview?.live) sub = `${kindWord} · Reviewing…`;
   else if (working) sub = `${kindWord} · Working`;
   else sub = `${kindWord} · ${pipelineStatusLabel(pipeline.status)}`;
 
@@ -569,11 +585,13 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
     ? "attention"
     : working
       ? "live"
-      : pipeline.status === "failed"
+      : pipeline.status === "failed" || postFixReview?.outcome?.tone === "failed"
         ? "failed"
         : "done";
   const hasReview =
-    isReadOnlyPr || stages.some((s) => s.kind === "reviewPropose" || s.kind === "reviewJudge");
+    isReadOnlyPr ||
+    Boolean(postFixReview) ||
+    stages.some((s) => s.kind === "reviewPropose" || s.kind === "reviewJudge");
 
   return {
     key: rootKey,
@@ -596,6 +614,51 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
       hasReview,
       pendingPrSubmit,
     },
+  };
+}
+
+// Builds the expandable Peer Review sub-node shared by standalone threads and post-fix
+// pipeline reviews, using `thread:<threadId>:review` keys that `runs-view.js` renders directly.
+function buildPeerReviewSubNode(parentKey, threadId, review, label) {
+  const revKey = `thread:${threadId}:review`;
+  const revTone = review.needsAttention
+    ? "attention"
+    : review.live
+      ? "live"
+      : review.outcome.tone === "busy"
+        ? "live"
+        : review.outcome.tone;
+  const stageLeaves = review.stages.map((stage) => {
+    const judges = review.reviewers > 1 && stage.review?.reviewer === review.reviewers;
+    const role = judges ? "judges" : "proposes";
+    return {
+      key: `thread:${threadId}:review-stage:${stage.id}`,
+      parentKey: revKey,
+      kind: "review-stage",
+      depth: 2,
+      label: `${stage.review?.reviewer ?? ""}. ${stage.agent || "Reviewer"} · ${role}`,
+      sub: stage.id,
+      badge: stage.id,
+      tone: stage.needsAttention ? "attention" : entryStatusTone(stage),
+      icon: stage.needsAttention ? "needs" : entryIconKind(stage),
+      children: [],
+      defaultExpanded: false,
+      meta: { threadId, runId: stage.id },
+    };
+  });
+  return {
+    key: revKey,
+    parentKey,
+    kind: "thread-review",
+    depth: 1,
+    label,
+    sub: "",
+    badge: review.outcome.label,
+    tone: revTone,
+    icon: review.needsAttention ? "needs" : review.outcome.icon,
+    children: stageLeaves,
+    defaultExpanded: review.needsAttention || review.live,
+    meta: { threadId, review },
   };
 }
 
@@ -695,46 +758,7 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
 
     // Sub-work 2: Peer Review (expandable into reviewer stages)
     if (review) {
-      const revKey = `${rootKey}:review`;
-      const revTone = review.needsAttention
-        ? "attention"
-        : review.live
-          ? "live"
-          : review.outcome.tone === "busy"
-            ? "live"
-            : review.outcome.tone;
-      const stageLeaves = review.stages.map((stage) => {
-        const judges = review.reviewers > 1 && stage.review?.reviewer === review.reviewers;
-        const role = judges ? "judges" : "proposes";
-        return {
-          key: `${rootKey}:review-stage:${stage.id}`,
-          parentKey: revKey,
-          kind: "review-stage",
-          depth: 2,
-          label: `${stage.review?.reviewer ?? ""}. ${stage.agent || "Reviewer"} · ${role}`,
-          sub: stage.id,
-          badge: stage.id,
-          tone: stage.needsAttention ? "attention" : entryStatusTone(stage),
-          icon: stage.needsAttention ? "needs" : entryIconKind(stage),
-          children: [],
-          defaultExpanded: false,
-          meta: { threadId: root.id, runId: stage.id },
-        };
-      });
-      children.push({
-        key: revKey,
-        parentKey: rootKey,
-        kind: "thread-review",
-        depth: 1,
-        label: "Review",
-        sub: "",
-        badge: review.outcome.label,
-        tone: revTone,
-        icon: review.needsAttention ? "needs" : review.outcome.icon,
-        children: stageLeaves,
-        defaultExpanded: review.needsAttention || review.live,
-        meta: { threadId: root.id, review },
-      });
+      children.push(buildPeerReviewSubNode(rootKey, root.id, review, "Review"));
     }
   }
 
@@ -857,7 +881,7 @@ export function buildWorkTree({
     pipelineOwnedIds.add(p.id);
     for (const st of p.stages ?? []) if (st.runId) pipelineOwnedIds.add(st.runId);
     for (const hid of p.historyRunIds ?? []) pipelineOwnedIds.add(hid);
-    const node = buildPipelineNode(p, runMap, childrenByParent);
+    const node = buildPipelineNode(p, runMap, childrenByParent, reviewsByTarget, knownViews);
     return node;
   });
 
