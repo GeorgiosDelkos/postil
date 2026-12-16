@@ -166,6 +166,9 @@ pub(crate) struct HubItem {
     /// Open PR in the same repository whose title/body closes this issue (computed dynamically).
     #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
     pub(crate) linked_pr: Option<HubLinkedPr>,
+    /// Issue numbers in the same repository that this pull request closes (computed dynamically).
+    #[serde(skip_deserializing, default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) linked_issues: Vec<u64>,
     /// Latest read-only AI agent evaluation of this item against the live repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ai_evaluation: Option<IssueEvaluation>,
@@ -1524,6 +1527,8 @@ impl HubManager {
         drop(writing);
         if kind == WorkKind::Issue {
             updated.linked_pr = linked_pr_for_issue_in_prs(&prs_for_link, number);
+        } else {
+            updated.linked_issues = pr_closing_issues(&updated);
         }
         (self.notify)();
         Ok(updated)
@@ -1755,6 +1760,8 @@ impl HubManager {
         })??;
         if item.kind == WorkKind::Issue {
             item.linked_pr = linked_pr_for_issue_in_prs(&prs, item.number);
+        } else {
+            item.linked_issues = pr_closing_issues(&item);
         }
         Some(item)
     }
@@ -2331,16 +2338,48 @@ impl HubManager {
     }
 }
 
-/// Stamps `linked_pr` on every open issue in `items` that is closed by an open pull request in
-/// the same list.
+/// Extracts unique issue numbers closed by a pull request's body or title in the same repository.
+fn pr_closing_issues(pr: &HubItem) -> Vec<u64> {
+    let repo = pr_repo_identity(&pr.url);
+    let mut issues = closing_issue_numbers(&pr.body, repo);
+    for num in closing_issue_numbers(&pr.title, repo) {
+        if !issues.contains(&num) {
+            issues.push(num);
+        }
+    }
+    issues
+}
+
+/// Stamps `linked_issues` on pull requests and `linked_pr` on every open issue in `items` that
+/// is closed by an open pull request in the same list.
 fn stamp_linked_prs(items: &mut [HubItem]) {
-    let linked = linked_prs_by_issue(items);
-    if linked.is_empty() {
+    let mut by_issue: HashMap<u64, HubLinkedPr> = HashMap::new();
+    for item in items.iter_mut() {
+        if item.kind != WorkKind::PullRequest {
+            continue;
+        }
+        let issues = pr_closing_issues(item);
+        item.linked_issues.clone_from(&issues);
+        let candidate = HubLinkedPr {
+            number: item.number,
+            url: item.url.clone(),
+            is_draft: item.is_draft,
+        };
+        for issue_num in issues {
+            let replace = by_issue.get(&issue_num).is_none_or(|cur| {
+                (!candidate.is_draft, candidate.number) > (!cur.is_draft, cur.number)
+            });
+            if replace {
+                by_issue.insert(issue_num, candidate.clone());
+            }
+        }
+    }
+    if by_issue.is_empty() {
         return;
     }
     for item in items.iter_mut() {
         if item.kind == WorkKind::Issue {
-            item.linked_pr = linked.get(&item.number).cloned();
+            item.linked_pr = by_issue.get(&item.number).cloned();
         }
     }
 }
@@ -2351,13 +2390,7 @@ fn stamp_linked_prs(items: &mut [HubItem]) {
 fn linked_prs_by_issue(items: &[HubItem]) -> HashMap<u64, HubLinkedPr> {
     let mut by_issue: HashMap<u64, HubLinkedPr> = HashMap::new();
     for pr in items.iter().filter(|i| i.kind == WorkKind::PullRequest) {
-        let repo = pr_repo_identity(&pr.url);
-        let mut issues = closing_issue_numbers(&pr.body, repo);
-        for num in closing_issue_numbers(&pr.title, repo) {
-            if !issues.contains(&num) {
-                issues.push(num);
-            }
-        }
+        let issues = pr_closing_issues(pr);
         let candidate = HubLinkedPr {
             number: pr.number,
             url: pr.url.clone(),
