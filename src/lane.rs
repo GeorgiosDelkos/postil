@@ -838,11 +838,12 @@ fn write_conflict_plan_guidance(text: &mut String, conflict_base_oid: Option<&st
     writeln!(
         text,
         "Merge conflict context: this writable PR run must resolve merge conflicts against the \
-         pre-fetched base branch commit `{base_oid}` (inspect differences with `git diff \
-         HEAD...{base_oid}` or `git merge-tree --write-tree HEAD {base_oid}`). The implementation \
-         plan MUST merge `{base_oid}` into the PR branch via `git merge {base_oid}` and NEVER \
-         prescribe `git rebase` or `git fetch` (remote credentials are sandboxed and Postil \
-         requires fast-forward descendants of the PR head).\n",
+         pre-fetched base branch commit `{base_oid}`. Use the pull request diff and your built-in \
+         file-read and search tools to plan the resolution (do NOT run git or shell commands in \
+         this read-only stage). The implementation plan for the writable Implement stage MUST \
+         merge `{base_oid}` into the PR branch via `git merge {base_oid}` and NEVER prescribe \
+         `git rebase` or `git fetch` (remote credentials are sandboxed and Postil requires \
+         fast-forward descendants of the PR head).\n",
     )
     .expect("writing to String cannot fail");
 }

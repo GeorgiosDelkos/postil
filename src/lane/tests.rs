@@ -922,6 +922,10 @@ fn resolve_conflicts_implement_prompt_merges_base_without_rebasing_or_merging_pr
     assert!(hard_plan.contains("Merge conflict context:"), "{hard_plan}");
     assert!(hard_plan.contains("git merge deadbeef1234"), "{hard_plan}");
     assert!(
+        !hard_plan.contains("git diff HEAD...") && !hard_plan.contains("git merge-tree"),
+        "read-only conflict plan prompt must not instruct running git shell commands:\n{hard_plan}"
+    );
+    assert!(
         hard_plan.contains("NEVER prescribe `git rebase`"),
         "{hard_plan}"
     );

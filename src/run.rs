@@ -72,6 +72,7 @@ pub(crate) use events::is_read_only_tool_call;
 use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot, undo_if_live};
 #[cfg(test)]
 use events::{is_merge_tool_call, permission_kinds};
+pub(crate) use log::sanitize_denied_label;
 pub(crate) use pull::OpenedPullRequest;
 #[cfg(test)]
 pub(crate) use room::{FLOOR, TestDisk};
@@ -706,9 +707,22 @@ impl Runner {
             if state.header.plan.is_none() || state.live() {
                 return;
             }
-            let err = state.failure_reason();
-            let ok = state.status() == log::Status::Ended && err.is_none();
-            (state.header.id.clone(), ok, state.reply(), err)
+            let reply = state.reply();
+            let mut err = state.failure_reason();
+            let mut ok = state.status() == log::Status::Ended && err.is_none();
+            if ok
+                && reply.trim().is_empty()
+                && let Some(denied) = state
+                    .last_denied_permission()
+                    .filter(|d| d.after_last_message)
+            {
+                ok = false;
+                err = Some(format!(
+                    "The agent ended without replying after {}. Click Retry or switch models.",
+                    denied.describe(true)
+                ));
+            }
+            (state.header.id.clone(), ok, reply, err)
         };
         let cb = lock(&self.plan_callbacks).remove(&id);
         if let Some(cb) = cb {

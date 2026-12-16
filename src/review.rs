@@ -1055,6 +1055,10 @@ mod tests {
     fn a_proposer_sees_the_notes_the_reply_and_the_changes_and_is_told_not_to_edit() {
         let prompt = propose_prompt(&work());
         assert!(prompt.contains("Do not change any file"), "{prompt}");
+        assert!(
+            prompt.contains("do NOT run shell or terminal commands"),
+            "{prompt}"
+        );
         assert!(prompt.contains("rename one"), "{prompt}");
         assert!(prompt.contains("N1: renamed one to two"), "{prompt}");
         assert!(

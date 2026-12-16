@@ -660,6 +660,10 @@ mod tests {
             "{grok_pr}"
         );
         assert!(grok_pr.contains("Do NOT edit any files"), "{grok_pr}");
+        assert!(
+            grok_pr.contains("do NOT run shell or terminal commands"),
+            "{grok_pr}"
+        );
         assert!(grok_pr.contains("GitHub"), "{grok_pr}");
 
         let claude_review =
@@ -667,6 +671,10 @@ mod tests {
         assert!(claude_review.contains("`/code-review`"), "{claude_review}");
         assert!(
             claude_review.contains("Do NOT edit any files"),
+            "{claude_review}"
+        );
+        assert!(
+            claude_review.contains("do NOT run shell or terminal commands"),
             "{claude_review}"
         );
     }

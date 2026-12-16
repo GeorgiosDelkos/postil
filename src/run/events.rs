@@ -963,23 +963,29 @@ fn end_stage(
     if stage.judges() {
         return None;
     }
-    let (reply, denied_tool) = {
+    let (reply, denied) = {
         let state = run.state();
-        (state.reply(), state.last_denied_permission_title())
-    };
-    let (findings, problem) = if reply.trim().is_empty()
-        && let Some(tool) = denied_tool
-    {
         (
-            Vec::new(),
-            Some(format!(
-                "reviewer ended without replying after read-only mode blocked tool call `{tool}`"
-            )),
+            state.reply(),
+            state
+                .last_denied_permission()
+                .filter(|d| d.after_last_message),
         )
-    } else {
-        match review::findings_in(&reply, found + 1, memories) {
-            Ok(findings) => (findings, None),
-            Err(problem) => (Vec::new(), Some(problem)),
+    };
+    let (findings, problem) = match review::findings_in(&reply, found + 1, memories) {
+        Ok(findings) => (findings, None),
+        Err(problem) => {
+            if let Some(denied) = denied {
+                (
+                    Vec::new(),
+                    Some(format!(
+                        "reviewer ended without findings after {}",
+                        denied.describe(true)
+                    )),
+                )
+            } else {
+                (Vec::new(), Some(problem))
+            }
         }
     };
     // Edits end the review, so no judge takes a changed tree for the reviewed one.
@@ -1199,12 +1205,15 @@ fn report_entry(run: &Run, root: &Path) -> Option<Entry> {
 /// in the worktree meanwhile. Reads every cited file in the worktree and takes `analysis.lock`, so
 /// it is never called under the `Slots` lock.
 fn finish_analysis(runner: &Runner, run: &Run, thread: &Thread) -> Option<Entry> {
-    let (asked, id, reply) = {
+    let (asked, id, reply, denied) = {
         let state = run.state();
         (
             state.header.analysis.clone()?,
             state.header.id.clone(),
             state.reply(),
+            state
+                .last_denied_permission()
+                .filter(|d| d.after_last_message),
         )
     };
     // A forced Stop or a close that claimed the end first ends the run: nothing is stored.
@@ -1216,7 +1225,16 @@ fn finish_analysis(runner: &Runner, run: &Run, thread: &Thread) -> Option<Entry>
     // A run has a thread only with a home: `thread::plan` refuses one without.
     let home = runner.home.as_deref()?;
     let problem = match thread::open(&runner.repo, home, thread) {
-        Ok(tree) => analysis::merge(&runner.repo, &tree, &id, &asked, &reply).err()?,
+        Ok(tree) => match analysis::merge(&runner.repo, &tree, &id, &asked, &reply) {
+            Ok(()) => return None,
+            Err(problem) => match denied {
+                Some(denied) => format!(
+                    "the agent ended without an analysis after {}",
+                    denied.describe(true)
+                ),
+                None => problem,
+            },
+        },
         Err(error) => format!(
             "its worktree could not be opened, so nothing was stored: {}",
             error_chain(&error)
