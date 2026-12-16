@@ -210,6 +210,13 @@ impl HubItem {
     }
 }
 
+/// Result of closing a GitHub issue from the Hub (optionally posting an explanatory comment).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloseIssueOutcome {
+    pub(crate) comment_url: Option<String>,
+    pub(crate) comment_error: Option<String>,
+}
+
 /// Open GitHub pull request in the same repository that links and closes a Hub issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -446,6 +453,31 @@ const FULL_REFRESH_SECS: u64 = 15 * 60;
 /// creation. Past it, an issue a fetch leaves out is taken as gone (closed since, say).
 const CREATED_GRACE_SECS: u64 = 5 * 60;
 
+/// GitHub's hard maximum length for an issue comment body (in Unicode scalar values).
+const MAX_GITHUB_COMMENT_CHARS: usize = 65_536;
+
+/// Strips from `items`, a full fetch, issues closed here less than [`CREATED_GRACE_SECS`] ago so
+/// an in-flight sync that ran before the close cannot resurrect them or raise a spurious
+/// `IssueOpened` event. Entries are dropped once a full fetch omits them or the grace expires.
+fn prune_closed(pending: &mut Vec<(u64, u64)>, items: &mut Vec<HubItem>, now: u64) {
+    pending.retain(|&(number, at)| {
+        let still_present = items
+            .iter()
+            .any(|i| i.kind == WorkKind::Issue && i.number == number);
+        if !still_present {
+            return false;
+        }
+        if now
+            .checked_sub(at)
+            .is_none_or(|passed| passed >= CREATED_GRACE_SECS)
+        {
+            return false;
+        }
+        items.retain(|i| !(i.kind == WorkKind::Issue && i.number == number));
+        true
+    });
+}
+
 /// Merges into `items`, a full fetch, the issues created here that it leaves out, and keeps in
 /// `pending` those still owed a fetch of their own: not listed yet, and created less than
 /// [`CREATED_GRACE_SECS`] before `now`.
@@ -480,6 +512,9 @@ struct RepoSyncState {
     /// Issues created here, with when: merged into what a full fetch returns until it lists
     /// them itself, or [`CREATED_GRACE_SECS`] passes ([`merge_created`]).
     pending_created: Vec<(HubItem, u64)>,
+    /// Issue numbers closed here, with when: stripped from an in-flight full fetch until GitHub
+    /// omits them or [`CREATED_GRACE_SECS`] passes ([`prune_closed`]).
+    pending_closed: Vec<(u64, u64)>,
     syncing: bool,
     generation: u64,
     last_synced: Option<u64>,
@@ -930,6 +965,20 @@ impl HubManager {
     /// Returns the current unread Hub event count without cloning items or inspecting repos.
     pub(crate) fn unread_events(&self) -> usize {
         lock(&self.inner).events.unread_count()
+    }
+
+    /// Returns the total open issues and pull requests across currently selected monitored repos
+    /// from the in-memory snapshot (no repo opens or filesystem I/O, keeping `/api/hub/badge`
+    /// fast).
+    pub(crate) fn open_item_count(&self) -> usize {
+        let inner = lock(&self.inner);
+        inner
+            .repos
+            .iter()
+            .filter(|entry| entry.selected)
+            .filter_map(|entry| inner.by_path.get(&entry.path))
+            .map(|state| state.items.len())
+            .sum()
     }
 
     /// Marks one event (`Some(id)`) or all events (`None`) as read and persists the event store.
@@ -1645,6 +1694,100 @@ impl HubManager {
         Ok(item)
     }
 
+    /// Closes GitHub issue `number` in a monitored repository via `gh issue close`, optionally
+    /// posts an explanatory comment via `gh issue comment`, and removes the closed issue from the
+    /// local Hub cache immediately.
+    ///
+    /// Closing runs before commenting so a permission/not-found failure never leaves a stray
+    /// "closing this issue" comment on an open issue. If closing succeeds and commenting fails,
+    /// the issue is still removed from the Hub cache and `comment_error` carries the reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::BadRequest`] for an invalid issue number or unmonitored repository, or
+    /// [`Error::GitHub`] when `gh` is unavailable or fails to close the issue.
+    pub(crate) fn close_issue(
+        &self,
+        repo_path: &str,
+        number: u64,
+        reason: github::IssueCloseReason,
+        comment: &str,
+    ) -> Result<CloseIssueOutcome> {
+        if number == 0 {
+            return Err(Error::BadRequest(
+                "issue number must be positive".to_owned(),
+            ));
+        }
+        let trimmed_comment = comment.trim_end();
+        if trimmed_comment.chars().count() > MAX_GITHUB_COMMENT_CHARS {
+            return Err(Error::BadRequest(format!(
+                "closing comment exceeds GitHub's {MAX_GITHUB_COMMENT_CHARS}-character limit"
+            )));
+        }
+        let canonical = canonical_or_raw(repo_path);
+        let key_used = {
+            let inner = lock(&self.inner);
+            inner
+                .repos
+                .iter()
+                .find(|r| r.path == canonical || r.path == repo_path)
+                .map(|r| r.path.clone())
+        }
+        .ok_or_else(|| Error::BadRequest(format!("repository is not in Hub: {repo_path}")))?;
+
+        let repo = self.open_repo(&key_used)?;
+        let search_path = self.agents.wait();
+        let Some(gh) = agents::find_program("gh", &search_path) else {
+            return Err(Error::GitHub {
+                command: "gh issue close".to_owned(),
+                message: "GitHub CLI (`gh`) is not installed on PATH".to_owned(),
+            });
+        };
+
+        github::close_issue(&gh, repo.root(), &search_path, number, reason)?;
+
+        let (comment_url, comment_error) = if trimmed_comment.trim().is_empty() {
+            (None, None)
+        } else {
+            match github::comment_issue(&gh, repo.root(), &search_path, number, trimmed_comment) {
+                Ok(url) => ((!url.is_empty()).then_some(url), None),
+                Err(err) => (None, Some(error_chain(&err))),
+            }
+        };
+
+        let writing = lock(&self.cache_writes);
+        let to_save = {
+            let mut inner = lock(&self.inner);
+            inner.by_path.get_mut(&key_used).and_then(|state| {
+                let prev_len = state.items.len();
+                state.items.retain(|existing| {
+                    !(existing.kind == WorkKind::Issue && existing.number == number)
+                });
+                state
+                    .pending_created
+                    .retain(|(existing, _)| existing.number != number);
+                state.pending_closed.retain(|&(n, _)| n != number);
+                state.pending_closed.push((number, now_secs()));
+                // Force the next background sync to perform a full refresh rather than trusting
+                // an ETag captured while this close was in flight.
+                state.events_etag = None;
+                state.full_fetch_wanted = true;
+                (state.items.len() != prev_len)
+                    .then(|| state.cache_snapshot())
+                    .flatten()
+            })
+        };
+        if let Some((ts, items, etag)) = to_save {
+            save_repo_cache(&repo, ts, &items, etag);
+        }
+        drop(writing);
+        (self.notify)();
+        Ok(CloseIssueOutcome {
+            comment_url,
+            comment_error,
+        })
+    }
+
     /// Keeps `item`, an issue just made in `key`, with its repository's items under the locks
     /// [`Self::create_issue`] holds, and selects the repository when it is not: only when
     /// `may_select` (the file's lock was asked for), else [`Kept::LockFirst`]. Returns where it
@@ -1685,6 +1828,7 @@ impl HubManager {
         state
             .pending_created
             .retain(|(existing, _)| existing.number != item.number);
+        state.pending_closed.retain(|&(n, _)| n != item.number);
         state.pending_created.push((created, now_secs()));
         // A repository never synced is not made to look synced: its next sync stays due,
         // and no cache is written, which a restart would read as a whole snapshot of the
@@ -1953,7 +2097,9 @@ impl HubManager {
                     (None, Vec::new(), Vec::new(), None)
                 }
                 Ok(SyncFetch::Updated { mut items, etag }) => {
-                    merge_created(&mut state.pending_created, &mut items, now_secs());
+                    let now = now_secs();
+                    merge_created(&mut state.pending_created, &mut items, now);
+                    prune_closed(&mut state.pending_closed, &mut items, now);
                     // What the items held as this sync lands, an excerpt stored while it
                     // fetched included: kept for a pull request at the same head.
                     carry_sync_state(&state.items, &mut items, use_memory);

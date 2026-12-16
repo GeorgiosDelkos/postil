@@ -4154,3 +4154,62 @@ button.hub-chip:hover {
   background: var(--raised);
   border-color: var(--accent);
 }
+
+/* Close-issue action strip inside Triage AI evaluation card */
+.hub-ai-close-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.hub-ai-close-label {
+  font-size: var(--fs-xs);
+  color: var(--text-soft);
+}
+
+.hub-ai-close-btn {
+  padding: 4px 10px;
+  font-size: var(--fs-xs);
+  border-color: var(--attention-border);
+  color: var(--attention);
+}
+
+.hub-ai-close-btn:hover:not(:disabled) {
+  background: var(--note-wash);
+  color: var(--attention);
+}
+
+/* Close-issue modal target preview */
+.hub-close-issue-context {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.hub-close-issue-warn {
+  margin-top: 4px;
+  font-size: var(--fs-xs);
+  color: var(--attention);
+}
+
+.hub-close-issue-ref {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.hub-close-issue-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}

@@ -751,3 +751,31 @@ export function flattenRepoHubTree(entries) {
   }
   return flat;
 }
+
+// Drafts a prefilled GitHub closing comment and default close reason (`completed` vs
+// `not_planned`) from an issue's AI evaluation so the engineer can review/edit before posting.
+export function draftCloseIssueComment(item) {
+  const ai = item?.aiEvaluation ?? null;
+  const isIrrelevant = ai?.relevance === "irrelevant";
+  const reason = isIrrelevant ? "not_planned" : "completed";
+  const parts = [
+    isIrrelevant
+      ? "Closing this issue as it no longer applies to the current codebase."
+      : "Closing this issue as it appears to have already been fixed in the current codebase.",
+  ];
+  const summary = ai?.summary?.trim();
+  if (summary) parts.push(summary);
+  const notes = (ai?.considerations ?? [])
+    .map((note) => (typeof note === "string" ? note.trim() : ""))
+    .filter(Boolean);
+  if (notes.length > 0) {
+    const heading = isIrrelevant ? "Details:" : "What addressed this:";
+    parts.push(`${heading}\n${notes.map((note) => `- ${note}`).join("\n")}`);
+  }
+  parts.push(
+    isIrrelevant
+      ? "Please reopen if this is still needed."
+      : "Please reopen if you are still seeing this issue.",
+  );
+  return { reason, comment: parts.join("\n\n") };
+}

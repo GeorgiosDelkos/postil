@@ -188,6 +188,11 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "POST {\"blocks\": [{\"language\": \"rust\", \"text\": \"...\"}]}",
     ),
     (
+        "/api/hub/issues/close",
+        &[Method::POST],
+        "POST {\"repo\": ..., \"number\": ..., \"comment\"?: ..., \"reason\"?: \"completed\"|\"not_planned\"}",
+    ),
+    (
         "/api/hub/events/read",
         &[Method::POST],
         "POST {\"id\": \"...\" | null}",

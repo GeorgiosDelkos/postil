@@ -710,3 +710,40 @@ test("buildRepoHubTree nests open PRs under their linked issue, sorts by group p
     ],
   );
 });
+
+test("draftCloseIssueComment builds prefilled closing comments for fixed and irrelevant issues", async () => {
+  const { draftCloseIssueComment } = await import("./hub.js");
+  const fixed = draftCloseIssueComment({
+    kind: "issue",
+    number: 42,
+    aiEvaluation: {
+      relevance: "possiblyFixed",
+      summary: "Already resolved by PR #159 and commit 1b288f3 in src/hub.rs.",
+      considerations: [
+        "Open PR guard added in src/site/hub_routes.rs",
+        "Covered by unit tests in src/site/tests/hub.rs",
+      ],
+    },
+  });
+  assert.equal(fixed.reason, "completed");
+  assert.match(fixed.comment, /already been fixed/);
+  assert.match(fixed.comment, /PR #159 and commit 1b288f3/);
+  assert.match(fixed.comment, /What addressed this:/);
+  assert.match(fixed.comment, /- Open PR guard added in src\/site\/hub_routes\.rs/);
+  assert.match(fixed.comment, /Please reopen if you are still seeing this issue/);
+
+  const irrelevant = draftCloseIssueComment({
+    kind: "issue",
+    number: 43,
+    aiEvaluation: {
+      relevance: "irrelevant",
+      summary: "Legacy drawer was removed in v0.1.",
+      considerations: [],
+    },
+  });
+  assert.equal(irrelevant.reason, "not_planned");
+  assert.match(irrelevant.comment, /no longer applies/);
+  assert.match(irrelevant.comment, /Legacy drawer was removed/);
+  assert.doesNotMatch(irrelevant.comment, /Details:/);
+  assert.match(irrelevant.comment, /Please reopen if this is still needed/);
+});

@@ -626,11 +626,26 @@ fn hub_badge_and_events_mark_read_round_trip() {
     .unwrap();
 
     let site = repo.empty_site();
-    assert_eq!(
-        get_json(&site, "postil://localhost/api/hub/badge")["unreadEvents"],
-        2
-    );
+    let badge = get_json(&site, "postil://localhost/api/hub/badge");
+    assert_eq!(badge["unreadEvents"], 2);
+    assert_eq!(badge["openItems"], 0);
     assert_eq!(get_json(&site, HUB)["unreadEvents"], 2);
+
+    let repo_path = repo.root.to_string_lossy().into_owned();
+    let mut pr = sample_auto_issue(&repo_path, 9, "PR");
+    pr.kind = WorkKind::PullRequest;
+    site.hub.seed_snapshot(
+        &repo_path,
+        vec![
+            sample_auto_issue(&repo_path, 1, "Issue A"),
+            sample_auto_issue(&repo_path, 2, "Issue B"),
+            pr,
+        ],
+    );
+    assert_eq!(
+        get_json(&site, "postil://localhost/api/hub/badge")["openItems"],
+        3
+    );
 
     let (status, body) = post(
         &site,
@@ -2296,4 +2311,133 @@ fn open_pr_blocks_uncached_issue_and_existing_plan_turns_and_judging() {
     );
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("PR #93"), "{body}");
+}
+
+#[test]
+fn hub_close_issue_closes_on_github_posts_comment_and_prunes_cache() {
+    let repo = TempRepo::new("hub-close-issue");
+    repo.write("a.txt", "hello\n");
+    let gh = repo.home().join("test-gh");
+    fs::create_dir_all(&gh).unwrap();
+    fs::write(
+        gh.join("gh"),
+        "#!/bin/sh\n\
+         d=$(dirname \"$0\")\n\
+         echo \"$*\" >> \"$d/calls\"\n\
+         if [ \"$1 $2\" = \"issue comment\" ]; then\n\
+           cat > \"$d/comment.md\"\n\
+           if [ -f \"$d/fail-comment\" ]; then\n\
+             echo \"comment rate limited\" >&2\n\
+             exit 1\n\
+           fi\n\
+           echo \"https://github.com/owner/repo/issues/$3#issuecomment-999\"\n\
+         fi\n\
+         exit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", std::slice::from_ref(&gh));
+    let repo_path = repo.root.to_string_lossy().into_owned();
+    let close_url = "postil://localhost/api/hub/issues/close";
+
+    // Reject unmonitored repo and invalid issue number.
+    let (status, _) = post(
+        &site,
+        close_url,
+        &serde_json::json!({ "repo": repo_path, "number": 42 }).to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    site.hub.seed_snapshot(
+        &repo_path,
+        vec![
+            sample_auto_issue(&repo_path, 42, "Already fixed bug"),
+            sample_auto_issue(&repo_path, 43, "Obsolete request"),
+        ],
+    );
+
+    let (status, _) = post(
+        &site,
+        close_url,
+        &serde_json::json!({ "repo": repo_path, "number": 0 }).to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 1. Close #42 as completed with an explanatory comment.
+    let comment_text =
+        "Closing this issue as already fixed in commit abc123.\n\n- Fixed in src/hub.rs";
+    let (status, body) = post(
+        &site,
+        close_url,
+        &serde_json::json!({
+            "repo": repo_path, "number": 42, "reason": "completed", "comment": comment_text,
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(reply["closed"], true);
+    assert_eq!(
+        reply["commentUrl"],
+        "https://github.com/owner/repo/issues/42#issuecomment-999"
+    );
+    assert!(reply["commentError"].is_null());
+    let remaining: Vec<u64> = reply["hub"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["number"].as_u64())
+        .collect();
+    assert_eq!(remaining, vec![43]);
+    assert_eq!(
+        fs::read_to_string(gh.join("comment.md")).unwrap(),
+        comment_text
+    );
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(
+        calls.contains("issue close 42 --reason completed"),
+        "{calls}"
+    );
+    assert!(calls.contains("issue comment 42 --body-file -"), "{calls}");
+
+    // 2. If close succeeds and comment fails, issue is still pruned and commentError is reported.
+    fs::write(gh.join("fail-comment"), "").unwrap();
+    let (status, body) = post(
+        &site,
+        close_url,
+        &serde_json::json!({
+            "repo": repo_path, "number": 43, "reason": "not_planned", "comment": "Closing as obsolete.",
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply2: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(reply2["closed"], true);
+    assert!(
+        reply2["commentError"]
+            .as_str()
+            .is_some_and(|m| m.contains("comment rate limited")),
+        "{reply2}"
+    );
+    assert_eq!(reply2["hub"]["items"], serde_json::json!([]));
+}
+
+#[test]
+fn hub_close_issue_rejects_oversized_comment_before_calling_gh() {
+    let repo = TempRepo::new("hub-close-oversized");
+    repo.write("a.txt", "hello\n");
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[]);
+    let repo_path = repo.root.to_string_lossy().into_owned();
+    site.hub
+        .seed_snapshot(&repo_path, vec![sample_auto_issue(&repo_path, 42, "Bug")]);
+
+    let huge = "x".repeat(65_537);
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/hub/issues/close",
+        &serde_json::json!({ "repo": repo_path, "number": 42, "comment": huge }).to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("65536"), "{body}");
 }

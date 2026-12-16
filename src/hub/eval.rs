@@ -200,19 +200,19 @@ pub(crate) fn pick_next_stale_issue(
 /// Shared structured-output contract appended to every read-only Hub item evaluation prompt.
 const EVAL_OUTPUT_INSTRUCTIONS: &str = "\
 1. Is still `relevant`, `possiblyFixed` (already addressed by current code/recent \
-commits), `irrelevant` (obsolete/removed feature), or `needsRescoping` (partially fixed \
-or requirements shifted).\n\
+commits — cite the specific commits, PRs, or files that fixed it), `irrelevant` \
+(obsolete/removed feature), or `needsRescoping` (partially fixed or requirements shifted).\n\
 2. What its true priority (`P0`, `P1`, `P2`, or `P3`) and priorityScore (`0` to `100`) \
 should be right now (lower priority if already fixed or irrelevant).\n\
 3. What execution lane fits best (`easy`, `middle`, or `hard`; never pick `easy` when a \
 human product/design decision is needed).\n\
-4. Any new considerations, relevant files/commits, or blockers the engineer should know \
-before opening or starting work on it.\n\n\
+4. Any new considerations, specific commits/PRs/files where it was addressed, or blockers \
+the engineer should know before closing or starting work on it.\n\n\
 End your reply with one JSON object in a code block fenced as json with the exact \
 fields:\n\
 - relevance: \"relevant\" | \"possiblyFixed\" | \"irrelevant\" | \"needsRescoping\"\n\
-- summary: concise 1-2 sentence assessment citing specific files or commits when found\n\
-- considerations: array of short bullet strings (empty array if none)\n\
+- summary: concise 1-2 sentence assessment citing specific files, PRs, or commits when found\n\
+- considerations: array of short bullet strings citing specific commits/files/reasons (empty array if none)\n\
 - priority: \"P0\" | \"P1\" | \"P2\" | \"P3\"\n\
 - priorityScore: integer 0..100\n\
 - priorityReason: one concise line explaining the priority\n\
@@ -691,6 +691,29 @@ impl IssueEvaluator {
         }
         state.failed_until.retain(|k, _| !matches_repo(&k.0));
         state.errors.retain(|k, _| !matches_repo(&k.0));
+    }
+
+    /// Removes queued/backoff/error state for a single Hub item (e.g. after closing an issue).
+    pub(crate) fn clear_item(&self, repo_path: &str, kind: WorkKind, number: u64) {
+        let canonical = std::fs::canonicalize(repo_path)
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_owned));
+        let matches = |path: &str, k: WorkKind, n: u64| {
+            k == kind && n == number && (path == repo_path || canonical.as_deref() == Some(path))
+        };
+        let mut state = lock(&self.state);
+        state
+            .urgent
+            .retain(|j| !matches(&j.item.repo_path, j.item.kind, j.item.number));
+        if state
+            .background
+            .as_ref()
+            .is_some_and(|j| matches(&j.item.repo_path, j.item.kind, j.item.number))
+        {
+            state.background = None;
+        }
+        state.failed_until.retain(|k, _| !matches(&k.0, k.1, k.2));
+        state.errors.retain(|k, _| !matches(&k.0, k.1, k.2));
     }
 
     /// Returns the last non-expired evaluation failure reason for `(repo_path, kind, number)`.
