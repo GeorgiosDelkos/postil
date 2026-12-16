@@ -423,6 +423,12 @@ impl Runner {
                 running
                     .as_ref()
                     .is_none_or(|running| running.contains(&header.id))
+            } else if header
+                .review
+                .as_ref()
+                .is_some_and(|review| pipeline_ids.contains(&review.of))
+            {
+                true
             } else {
                 header.notes.iter().any(|note| left.contains(note))
             };

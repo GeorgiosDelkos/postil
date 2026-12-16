@@ -385,8 +385,14 @@ impl Site {
             .plans
             .get(&req.id)
             .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
-        let full_prompt =
+        let base_prompt =
             planning_turn_prompt(&plan, prompt_text, &memories, &repo_files, req.split);
+        let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());
+        let full_prompt = crate::standards::attach_to_prompt(
+            &base_prompt,
+            crate::standards::Role::Plan,
+            &guidance,
+        );
         self.launch_plan_run(LaunchPlanRun {
             plan,
             runner: &runner,
@@ -421,6 +427,21 @@ impl Site {
             plan.agent.as_deref(),
         )?;
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
+        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+        let memories = if use_memory {
+            let query = format!("{} {}", plan.title, plan.goal);
+            self.memory
+                .recall_for_hub_repo(&HubRecallRequest {
+                    repo_dir: Path::new(&plan.repo_path),
+                    repo_name: Some(&plan.repo_name),
+                    query: &query,
+                    limit: 6,
+                    wait_for_check: false,
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let repo_files = runner.repo().files().unwrap_or_default();
         let plan = self
             .plans
@@ -436,7 +457,13 @@ impl Site {
                 "draft a plan document before requesting a Plan Judge critique".to_owned(),
             ));
         }
-        let judge_prompt = planning_judge_prompt(&plan, &repo_files)?;
+        let base_judge_prompt = planning_judge_prompt(&plan, &memories, &repo_files)?;
+        let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());
+        let judge_prompt = crate::standards::attach_to_prompt(
+            &base_judge_prompt,
+            crate::standards::Role::PlanJudge,
+            &guidance,
+        );
         self.launch_plan_run(LaunchPlanRun {
             plan,
             runner: &runner,

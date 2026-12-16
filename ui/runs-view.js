@@ -961,6 +961,7 @@ export function runsView({
       readOnly: record?.mode === "read",
     };
     const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? root;
+    const postFixReview = reviewOf(root.id, knownViews);
     const sig = JSON.stringify([
       "pipeline",
       pipeline.id,
@@ -977,6 +978,16 @@ export function runsView({
       liveRun ? threadKey([liveRun]) : null,
       latest?.id ?? null,
       followUpTurns.length ? threadKey(followUpTurns) : null,
+      reviewKey(postFixReview),
+      reviewers(),
+      reviewerChoices(),
+      ui.reviewPick.root === root.id
+        ? [
+            ui.reviewPick.open,
+            Boolean(ui.reviewPick.starting && ui.reviewPick.startingRoot === root.id),
+            [...ui.reviewPick.picked],
+          ]
+        : null,
       extrasSig(pipeline.id),
       ui.applyConflict.get(pipeline.id) ?? null,
       ui.threadOverflowOpen.has(pipeline.id),
@@ -1023,7 +1034,7 @@ export function runsView({
       actions.append(retryBtn);
     }
     if ((pipeline.kind === "issue" || pipeline.writablePr) && pipeline.implementRunId) {
-      const toId = pipelineChangesToId(pipeline, followUpTurns);
+      const toId = pipelineChangesToId(pipeline, followUpTurns, postFixReview);
       const diffBtn = el("button", "button", "Changes");
       diffBtn.type = "button";
       diffBtn.addEventListener("click", () => showChanges(pipeline.implementRunId, toId));
@@ -1072,7 +1083,55 @@ export function runsView({
     sections.push(summary);
 
     if (record && record.mode !== "read" && pipeline.implementRunId) {
-      sections.push(renderThreadBar(root, latest, record, busy));
+      const canFinalReview =
+        pipeline.status === "completed" &&
+        (pipeline.kind === "issue" || Boolean(pipeline.writablePr));
+      let reviewControl = null;
+      let reviewPickerOpts = null;
+      if (canFinalReview) {
+        const choices = reviewerChoices();
+        const candidates = reviewCandidates(choices.reviewers, choices.enabled);
+        keepPick(ui.reviewPick, root.id, candidates, choices);
+        reviewPickerOpts = { candidates, pick: ui.reviewPick, redraw: redrawDetail };
+        const hadReview =
+          Boolean(postFixReview) ||
+          (pipeline.stages ?? []).some(
+            (st) => st.kind === "reviewPropose" && st.status === "completed",
+          );
+        reviewControl = reviewButton({
+          ...reviewPickerOpts,
+          reviewed: hadReview,
+          busy: Boolean(busy),
+          start: (slots) => runs.startReview(root.id, slots).finally(redrawDetail),
+        });
+      }
+      // On Hard Lane pipelines Stage 0 (`Plan`) is read-only even though the thread itself is
+      // writable (`record.mode === "work"`), so pass the thread's write mode to `renderThreadBar`.
+      sections.push(
+        renderThreadBar({ ...root, readOnly: record.mode === "read" }, latest, record, busy, {
+          reviewControl,
+        }),
+      );
+      if (reviewPickerOpts && ui.reviewPick.open) sections.push(reviewPicker(reviewPickerOpts));
+      if (postFixReview) {
+        const outcome = reviewOutcome(postFixReview);
+        const reviewBanner = el("button", "runs-stage-card work-subwork-link");
+        reviewBanner.type = "button";
+        const top = el("div", "runs-stage-card-top");
+        top.append(
+          statusIcon(outcome.icon),
+          el(
+            "span",
+            "runs-stage-label",
+            `Final Review · ${postFixReview.stages.length} stage${postFixReview.stages.length === 1 ? "" : "s"}`,
+          ),
+          el("span", `run-entry-status tone-${outcome.tone}`, outcome.label),
+          el("span", "run-chevron", "›"),
+        );
+        reviewBanner.append(top);
+        reviewBanner.addEventListener("click", () => selectKey(`thread:${root.id}:review`));
+        sections.push(reviewBanner);
+      }
     }
 
     if (pipeline.stages?.length) {
@@ -2060,10 +2119,24 @@ export function runsView({
 
   // ---- Draft Protection & Thread PR Extras ---------------------------------------------------
 
-  function pipelineChangesToId(pipeline, followUps) {
-    if (followUps.length > 0) return followUps.at(-1).id;
-    const lastWritable = [...(pipeline.stages ?? [])].reverse().find((s) => s.runId && !s.readOnly);
-    return lastWritable?.runId ?? pipeline.implementRunId;
+  function pipelineChangesToId(pipeline, followUps, postFixReview = null) {
+    const candidates = [];
+    for (const turn of followUps ?? []) {
+      if (turn?.id) candidates.push(turn.id);
+    }
+    for (const stage of pipeline.stages ?? []) {
+      if (stage.runId && !stage.readOnly) candidates.push(stage.runId);
+    }
+    if (postFixReview && postFixReview.reviewers > 1) {
+      for (const stage of postFixReview.stages ?? []) {
+        if (stage?.id && stage.review?.reviewer === postFixReview.reviewers) {
+          candidates.push(stage.id);
+        }
+      }
+    }
+    if (candidates.length === 0) return pipeline.implementRunId;
+    candidates.sort((a, b) => Number(b.slice(1)) - Number(a.slice(1)));
+    return candidates[0];
   }
 
   function pruneWorkItemUi(id) {
@@ -2375,6 +2448,10 @@ export function runsView({
         const isDraft = pr.isDraft !== false;
         const primaryAction = ahead ? "push" : isDraft ? "ready" : "merge";
 
+        // Surface a one-click final review button directly on the PR bar whenever new local
+        // commits (e.g. from Fix PR, Fix CI, or Resolve Conflicts) are ready to review before push.
+        if (reviewControl && ahead) btns.append(reviewControl);
+
         const pushBtn = el(
           "button",
           primaryAction === "push" ? "button primary" : "button",
@@ -2464,7 +2541,7 @@ export function runsView({
         btns.append(moreBtn);
 
         if (overflowOpen) {
-          if (reviewControl) overflowItems.push(reviewControl);
+          if (reviewControl && !ahead) overflowItems.push(reviewControl);
           const applyLocalBtn = el("button", "button", "Apply Locally");
           applyLocalBtn.type = "button";
           applyLocalBtn.dataset.focusKey = `apply-local:${root.id}`;

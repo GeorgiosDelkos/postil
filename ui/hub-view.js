@@ -2177,9 +2177,18 @@ export function hubView({
       const pr = pipe.pullRequest;
       const prNum = prNumberOf(pr?.url);
       const linkedOpenPr = item.kind === "issue" && !pr ? (item.linkedPr ?? null) : null;
+      const readyWritablePr =
+        pipe.status === "completed" &&
+        item.kind === "pullRequest" &&
+        pipe.writablePr &&
+        pipe.threadState === "open" &&
+        pr?.state === "open" &&
+        Boolean(pr?.hasUnpushedCommits);
       let summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)}`;
       if (pipe.status === "needsDecision") {
         summaryText = `${laneLabel(pipe.lane)} Lane · Needs your decision`;
+      } else if (readyWritablePr) {
+        summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Review & Push`;
       } else if (pr) {
         const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";
         summaryText = `${laneLabel(pipe.lane)} Lane · ${prNum ? `PR #${prNum}` : "PR"} (${pr.state}${draftSuffix})`;
@@ -2209,6 +2218,7 @@ export function hubView({
       const needsDecisionCallout = pipe.status === "needsDecision";
       const readyForAction =
         needsDecisionCallout ||
+        readyWritablePr ||
         (pipe.status === "completed" &&
           ((item.kind === "issue" && !pr && !linkedOpenPr && pipe.threadState === "open") ||
             (item.kind === "pullRequest" && !pipe.writablePr && !pipe.prReviewSubmitted)));
@@ -2221,11 +2231,13 @@ export function hubView({
       viewBtn.type = "button";
       const btnLabel = needsDecisionCallout
         ? "Answer Decision"
-        : readyForAction && item.kind === "issue"
-          ? "Review & Open PR"
-          : readyForAction && item.kind === "pullRequest"
-            ? "Review & Submit"
-            : "Open Pipeline";
+        : readyWritablePr
+          ? "Review & Push"
+          : readyForAction && item.kind === "issue"
+            ? "Review & Open PR"
+            : readyForAction && item.kind === "pullRequest"
+              ? "Review & Submit"
+              : "Open Pipeline";
       viewBtn.append(el("span", "", btnLabel), uiIcon("arrowRight"));
       viewBtn.addEventListener("click", () => {
         goToPipeline(item.repoPath, pipe.id, null);

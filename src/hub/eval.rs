@@ -1930,6 +1930,7 @@ rl.on('line', (line) => {{
                 url: "https://github.com/o/r/pull/51".to_owned(),
                 state: PullState::Open,
                 is_draft: Some(false),
+                has_unpushed_commits: false,
             }),
         ));
         assert!(!is_evaluation_stale(
@@ -1961,6 +1962,7 @@ rl.on('line', (line) => {{
                 url: "https://github.com/o/r/pull/52".to_owned(),
                 state: PullState::Closed,
                 is_draft: Some(false),
+                has_unpushed_commits: false,
             }),
         ));
         assert!(is_evaluation_stale(&closed_pr, Some("h1"), 3600, 10_000));

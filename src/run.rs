@@ -138,6 +138,14 @@ const AVAILABLE_COMMANDS_GRACE: Duration = Duration::from_millis(150);
 /// the page; tests count the calls.
 pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
 
+/// Prepared work and snapshots for starting a peer review chain.
+struct ReviewInputs {
+    notes: Vec<String>,
+    work: review::Work,
+    files: Vec<String>,
+    snapshots: ReviewSnapshots,
+}
+
 /// The two nudges the page hears, each for what it then reads again.
 #[derive(Clone)]
 pub(crate) struct Signals {
@@ -1295,8 +1303,15 @@ impl Runner {
                 "no reviewers are set: add them in Settings".to_owned(),
             ));
         }
-        let reviewed = self.run_by_id(of)?;
-        let (notes, work, files, snapshots) = {
+        let ReviewInputs {
+            notes,
+            work,
+            files,
+            snapshots,
+        } = if let Some(pipeline) = self.pipeline_or_on_disk(of) {
+            self.pipeline_review_inputs(of, &pipeline)?
+        } else {
+            let reviewed = self.run_by_id(of)?;
             let state = reviewed.state();
             if state.header.review.is_some() {
                 return Err(Error::BadRequest(format!("{of} is itself a review")));
@@ -1320,7 +1335,12 @@ impl Runner {
                 before: state.snapshot(Point::Before).map(str::to_owned),
                 after: state.snapshot(Point::After).map(str::to_owned),
             };
-            (state.header.notes.clone(), work, files, snapshots)
+            ReviewInputs {
+                notes: state.header.notes.clone(),
+                work,
+                files,
+                snapshots,
+            }
         };
         let chain = Chain {
             stage: Stage {
@@ -1336,6 +1356,98 @@ impl Runner {
             memory,
         };
         self.start_stage(chain, Some(snapshots), None)
+    }
+
+    /// Builds the review inputs for a completed writable pipeline (Issue or writable Fix PR),
+    /// refreshing `work.diffs`, `files`, and `work.reply` from git/latest follow-ups so a final
+    /// review inspects every edit on the thread's branch rather than only the initial stage.
+    fn pipeline_review_inputs(
+        &self,
+        of: &str,
+        pipeline: &pipeline::PipelineRun,
+    ) -> Result<ReviewInputs> {
+        if pipeline.kind == crate::lane::WorkKind::PullRequest && !pipeline.writable_pr {
+            return Err(Error::BadRequest(format!(
+                "{of} only read: there are no changes to review"
+            )));
+        }
+        if pipeline.status != pipeline::PipelineStatus::Completed {
+            return Err(Error::BadRequest(format!(
+                "{of} is {}: finish it before starting a final review",
+                pipeline.status.label()
+            )));
+        }
+        let Some(impl_id) = pipeline.implement_run_id.as_deref() else {
+            return Err(Error::BadRequest(format!(
+                "{of} has no implementation run to review"
+            )));
+        };
+        let mut work = self.work_for_issue_review(pipeline, review::MemoryBlock::default());
+        let impl_run = self.run_by_id(impl_id)?;
+        let (before, impl_after) = {
+            let state = impl_run.state();
+            (
+                state.snapshot(Point::Before).map(str::to_owned),
+                state.snapshot(Point::After).map(str::to_owned),
+            )
+        };
+        let thread = thread::find(&self.repo, of).ok().flatten();
+        let before = before.or_else(|| thread.as_ref().map(|t| t.fork.clone()));
+        let after = thread
+            .as_ref()
+            .map(|t| t.tip.clone())
+            .or(impl_after.clone());
+
+        let mut files = edited_files(&work.diffs);
+        if let (Some(from), Some(to)) = (before.as_deref(), after.as_deref())
+            && from != to
+            && (after.as_deref() != impl_after.as_deref() || work.diffs.is_empty())
+            && let Ok(changed) = self.repo.changed_paths(from, to)
+        {
+            const MAX_DIFF_FILES: usize = 64;
+            let paths: Vec<String> = changed
+                .into_iter()
+                .take(MAX_DIFF_FILES)
+                .map(|c| c.path)
+                .collect();
+            let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let mut before_files = self.repo.read_many_at(from, &path_refs);
+            let mut after_files = self.repo.read_many_at(to, &path_refs);
+            let mut git_diffs = Vec::new();
+            for path in &paths {
+                let prev = before_files.remove(path);
+                let next = after_files.remove(path);
+                if prev.is_none() && next.is_none() {
+                    continue;
+                }
+                git_diffs.push(review::Diff {
+                    path: path.clone(),
+                    before: prev,
+                    after: next.unwrap_or_default(),
+                });
+            }
+            if !git_diffs.is_empty() {
+                work.diffs = git_diffs;
+                files = edited_files(&work.diffs);
+            } else if !paths.is_empty() {
+                files = paths;
+            }
+        }
+        if let Some(latest_id) = pipeline.history_run_ids.last()
+            && latest_id != impl_id
+            && let Ok(latest_run) = self.run_by_id(latest_id)
+        {
+            let latest_work = latest_run.state().work();
+            if !latest_work.reply.trim().is_empty() {
+                work.reply = latest_work.reply;
+            }
+        }
+        Ok(ReviewInputs {
+            notes: Vec::new(),
+            work,
+            files,
+            snapshots: ReviewSnapshots { before, after },
+        })
     }
 
     /// Reads only the header of run `of` (line 1 of its log), avoiding full `.jsonl` entry

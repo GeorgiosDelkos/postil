@@ -34,6 +34,8 @@ pub(crate) struct HubPipelinePrSummary {
     pub(crate) state: crate::thread::PullState,
     #[serde(default)]
     pub(crate) is_draft: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) has_unpushed_commits: bool,
 }
 
 /// Compact summary of the active or latest lane pipeline for a Hub issue/PR.
@@ -264,10 +266,18 @@ fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
     let by_id: HashMap<String, ThreadBrief> = list
         .into_iter()
         .map(|t| {
-            let pull_request = t.pull_request.map(|pr| HubPipelinePrSummary {
-                url: pr.url,
-                state: pr.state,
-                is_draft: pr.is_draft,
+            let tip = t.tip;
+            let pull_request = t.pull_request.map(|pr| {
+                let has_unpushed_commits = pr
+                    .last_pushed
+                    .as_deref()
+                    .is_some_and(|pushed| pushed != tip);
+                HubPipelinePrSummary {
+                    url: pr.url,
+                    state: pr.state,
+                    is_draft: pr.is_draft,
+                    has_unpushed_commits,
+                }
             });
             (
                 t.id,
