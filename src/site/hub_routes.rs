@@ -99,6 +99,30 @@ struct HubCreateIssueReply {
     hub: crate::hub::HubView,
 }
 
+/// The body of `POST /api/hub/issues/close`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HubCloseIssueRequest {
+    repo: String,
+    number: u64,
+    #[serde(default)]
+    comment: String,
+    #[serde(default)]
+    reason: crate::github::IssueCloseReason,
+}
+
+/// The reply of `POST /api/hub/issues/close`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HubCloseIssueReply {
+    closed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_error: Option<String>,
+    hub: crate::hub::HubView,
+}
+
 impl Site {
     /// The replies to this file's routes, and 404 for any other path: [`Site::respond`] sends
     /// here every path that is none of its own.
@@ -255,6 +279,12 @@ impl Site {
                 "POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}",
                 || self.hub_create_issue(body),
             ),
+            "/api/hub/issues/close" => on(
+                method,
+                &Method::POST,
+                "POST {\"repo\": ..., \"number\": ..., \"comment\"?: ..., \"reason\"?: \"completed\"|\"not_planned\"}",
+                || self.hub_close_issue(body),
+            ),
             "/api/hub/events/read" => on(
                 method,
                 &Method::POST,
@@ -264,6 +294,7 @@ impl Site {
             "/api/hub/badge" => on(method, &Method::GET, "GET", || {
                 Ok(to_json(&serde_json::json!({
                     "unreadEvents": self.hub.unread_events(),
+                    "openItems": self.hub.open_item_count(),
                 })))
             }),
             _ => not_found(),
@@ -369,6 +400,43 @@ impl Site {
         self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         let hub = self.hub_view();
         Ok(to_json(&HubCreateIssueReply { item, hub }))
+    }
+
+    fn hub_close_issue(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: HubCloseIssueRequest = parse_body(body, Error::BadRequest)?;
+        let active_pipe = self
+            .live_runner_at(Path::new(&request.repo))
+            .and_then(|runner| {
+                runner.with_pipelines(|list| {
+                    list.iter()
+                        .find(|p| {
+                            p.kind == WorkKind::Issue
+                                && p.number == request.number
+                                && p.status.is_active()
+                        })
+                        .map(|p| p.id.clone())
+                })
+            });
+        if let Some(pipe_id) = active_pipe {
+            return Err(Error::BadRequest(format!(
+                "issue #{} has active pipeline {pipe_id} running; stop or discard it before closing",
+                request.number
+            )));
+        }
+        let outcome = self.hub.close_issue(
+            &request.repo,
+            request.number,
+            request.reason,
+            &request.comment,
+        )?;
+        self.issue_eval
+            .clear_item(&request.repo, WorkKind::Issue, request.number);
+        Ok(to_json(&HubCloseIssueReply {
+            closed: true,
+            comment_url: outcome.comment_url,
+            comment_error: outcome.comment_error,
+            hub: self.hub_view(),
+        }))
     }
 
     /// Replies to `/api/lanes/preview`, `/api/pipelines`, `/api/lane/*`, and

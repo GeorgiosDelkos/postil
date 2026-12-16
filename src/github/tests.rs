@@ -627,6 +627,35 @@ fn create_issue_hydrates_from_view_and_falls_back_to_what_was_sent() {
 }
 
 #[test]
+fn close_issue_passes_reason_flag() {
+    let gh = FakeGh::new("gh-close-issue");
+    gh.answer("issue-close", "", "", 0);
+    close_issue(
+        &gh.program(),
+        gh.dir(),
+        search(),
+        42,
+        IssueCloseReason::Completed,
+    )
+    .unwrap();
+    close_issue(
+        &gh.program(),
+        gh.dir(),
+        search(),
+        43,
+        IssueCloseReason::NotPlanned,
+    )
+    .unwrap();
+    assert_eq!(
+        gh.calls(),
+        vec![
+            "issue close 42 --reason completed",
+            "issue close 43 --reason not planned",
+        ]
+    );
+}
+
+#[test]
 fn list_prs_reads_checks_and_list_issues_refuses_what_is_not_json() {
     let gh = FakeGh::new("gh-lists");
     gh.answer(

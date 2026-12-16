@@ -210,6 +210,13 @@ impl HubItem {
     }
 }
 
+/// Result of closing a GitHub issue from the Hub (optionally posting an explanatory comment).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloseIssueOutcome {
+    pub(crate) comment_url: Option<String>,
+    pub(crate) comment_error: Option<String>,
+}
+
 /// Open GitHub pull request in the same repository that links and closes a Hub issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -932,6 +939,19 @@ impl HubManager {
         lock(&self.inner).events.unread_count()
     }
 
+    /// Returns the total open issues and pull requests across currently selected monitored repos
+    /// (matching `view().items.len()` without cloning items or inspecting repos).
+    pub(crate) fn open_item_count(&self) -> usize {
+        let inner = lock(&self.inner);
+        inner
+            .repos
+            .iter()
+            .filter(|entry| entry.selected)
+            .filter_map(|entry| inner.by_path.get(&entry.path))
+            .map(|state| state.items.len())
+            .sum()
+    }
+
     /// Marks one event (`Some(id)`) or all events (`None`) as read and persists the event store.
     pub(crate) fn mark_events_read(&self, id: Option<&str>) {
         let writing_events = lock(&self.events_writes);
@@ -1643,6 +1663,91 @@ impl HubManager {
             (self.notify)();
         }
         Ok(item)
+    }
+
+    /// Closes GitHub issue `number` in a monitored repository via `gh issue close`, optionally
+    /// posts an explanatory comment via `gh issue comment`, and removes the closed issue from the
+    /// local Hub cache immediately.
+    ///
+    /// Closing runs before commenting so a permission/not-found failure never leaves a stray
+    /// "closing this issue" comment on an open issue. If closing succeeds and commenting fails,
+    /// the issue is still removed from the Hub cache and `comment_error` carries the reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::BadRequest`] for an invalid issue number or unmonitored repository, or
+    /// [`Error::GitHub`] when `gh` is unavailable or fails to close the issue.
+    pub(crate) fn close_issue(
+        &self,
+        repo_path: &str,
+        number: u64,
+        reason: github::IssueCloseReason,
+        comment: &str,
+    ) -> Result<CloseIssueOutcome> {
+        if number == 0 {
+            return Err(Error::BadRequest(
+                "issue number must be positive".to_owned(),
+            ));
+        }
+        let canonical = canonical_or_raw(repo_path);
+        let key_used = {
+            let inner = lock(&self.inner);
+            inner
+                .repos
+                .iter()
+                .find(|r| r.path == canonical || r.path == repo_path)
+                .map(|r| r.path.clone())
+        }
+        .ok_or_else(|| Error::BadRequest(format!("repository is not in Hub: {repo_path}")))?;
+
+        let repo = self.open_repo(&key_used)?;
+        let search_path = self.agents.wait();
+        let Some(gh) = agents::find_program("gh", &search_path) else {
+            return Err(Error::GitHub {
+                command: "gh issue close".to_owned(),
+                message: "GitHub CLI (`gh`) is not installed on PATH".to_owned(),
+            });
+        };
+
+        github::close_issue(&gh, repo.root(), &search_path, number, reason)?;
+
+        let trimmed_comment = comment.trim_end();
+        let (comment_url, comment_error) = if trimmed_comment.trim().is_empty() {
+            (None, None)
+        } else {
+            match github::comment_issue(&gh, repo.root(), &search_path, number, trimmed_comment) {
+                Ok(url) => ((!url.is_empty()).then_some(url), None),
+                Err(err) => (None, Some(error_chain(&err))),
+            }
+        };
+
+        let writing = lock(&self.cache_writes);
+        let to_save = {
+            let mut inner = lock(&self.inner);
+            inner.by_path.get_mut(&key_used).and_then(|state| {
+                let prev_len = state.items.len();
+                state.items.retain(|existing| {
+                    !(existing.kind == WorkKind::Issue && existing.number == number)
+                });
+                state
+                    .pending_created
+                    .retain(|(existing, _)| existing.number != number);
+                // Force the next background sync to pick up the updated state cleanly.
+                state.events_etag = None;
+                (state.items.len() != prev_len)
+                    .then(|| state.cache_snapshot())
+                    .flatten()
+            })
+        };
+        if let Some((ts, items, etag)) = to_save {
+            save_repo_cache(&repo, ts, &items, etag);
+        }
+        drop(writing);
+        (self.notify)();
+        Ok(CloseIssueOutcome {
+            comment_url,
+            comment_error,
+        })
     }
 
     /// Keeps `item`, an issue just made in `key`, with its repository's items under the locks

@@ -510,7 +510,7 @@ let filesOpen = true;
 let trayOpen = readStorage(READER_TRAY_STORAGE_KEY) !== "false";
 const savedHubSub = readStorage(HUB_SUBVIEW_STORAGE_KEY);
 let lastHubView = savedHubSub === "work" || savedHubSub === "plan" ? savedHubSub : "issues";
-let hubUnreadCount = 0;
+let hubOpenCount = 0;
 
 const layout = dividers({ onNarrow: drawMapMode });
 
@@ -605,9 +605,9 @@ const welcome = welcomeScreen({
   },
   hubSummary: () => {
     const { attentionCount, liveCount } = runsMain.badgeState();
-    const waiting = hubUnreadCount + attentionCount;
-    if (waiting > 0) return `${waiting} needing attention`;
+    if (attentionCount > 0) return `${attentionCount} needing attention`;
     if (liveCount > 0) return `${liveCount} live`;
+    if (hubOpenCount > 0) return `${hubOpenCount} open`;
     return "Issues & Work";
   },
   // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
@@ -665,9 +665,9 @@ async function focusPipelineInCurrentRepo(pipelineId, runId) {
 const hubBadgeEl = $("hub-badge-count");
 const planBadgeDotEl = $("plan-badge-dot");
 
-function updateHubBadge(unreadCount) {
-  const n = Number(unreadCount) || 0;
-  hubUnreadCount = n;
+function updateHubBadge(openCount) {
+  const n = Number(openCount) || 0;
+  hubOpenCount = n;
   if (hubBadgeEl) {
     if (n <= 0) {
       hubBadgeEl.hidden = true;
@@ -759,7 +759,7 @@ const hub = hubView({
   hubEl: $("hub"),
   sidebarEl: $("hub-sidebar"),
   issueDialogEl: $("hub-issue-dialog"),
-  onUnreadChange: updateHubBadge,
+  onBadgeChange: updateHubBadge,
   getSettingsView: () => settings.view(),
   setAutopilotEnabled: (enabled) => settings.setAutopilotEnabled(enabled),
   openSettings: (section) => settings.open(section),
@@ -803,6 +803,7 @@ const hub = hubView({
     window.ipc?.postMessage("choose-folder:hub");
   },
   launchLane: launchLaneForRepo,
+  onNotice: showToast,
   onError: showToast,
 });
 

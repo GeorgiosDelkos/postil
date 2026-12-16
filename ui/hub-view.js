@@ -6,7 +6,7 @@
 //              description (Markdown + safe HTML), priority evaluation, CI checks, team memory,
 //              affected architecture, lane selector, live stage roster, and launch bar.
 
-import { openCreateIssueModal } from "./hub-dialogs.js";
+import { openCloseIssueModal, openCreateIssueModal } from "./hub-dialogs.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import {
   actOnSecondClick,
@@ -114,7 +114,8 @@ export function hubView({
   launchLane,
   onPlanIssue,
   findPlanForIssue,
-  onUnreadChange,
+  onBadgeChange,
+  onNotice,
   onError,
 }) {
   const ui = {
@@ -282,7 +283,6 @@ export function hubView({
         ui.lastAutopilotText = autopilotText;
         ui.autopilot = JSON.parse(autopilotText);
       }
-      onUnreadChange?.(hub.unreadEvents ?? 0);
       const latestRepoSync = (hub.repos ?? []).reduce(
         (max, r) => Math.max(max, r.lastSynced ? r.lastSynced * 1000 : 0),
         0,
@@ -353,6 +353,7 @@ export function hubView({
   function setHub(hub, text = null) {
     ui.lastHubText = text;
     ui.data = keepMarkedReady(hub, ui.markedReady);
+    onBadgeChange?.(ui.data?.items?.length ?? 0);
   }
 
   async function markEventsRead(id = null) {
@@ -365,7 +366,6 @@ export function hubView({
       // load's end would have polled again, so this does.
       ++ui.loadSeq;
       setHub(updated);
-      onUnreadChange?.(updated.unreadEvents ?? 0);
       syncPoll();
       render();
     } catch (error) {
@@ -373,10 +373,10 @@ export function hubView({
     }
   }
 
-  // Reads the unread count for the rail's badge while the Hub is hidden: shown, its own loads
-  // bring the count. One read at a time: asked for during one, the count is read once more
-  // after it, as the one under way may be older than the change that asked. The Hub's changes
-  // are few (app.js, `hubChanged`), so the reads are not spaced out.
+  // Reads the open-item count for the rail's Triage badge while the Hub is hidden: shown, its
+  // own loads bring the count. One read at a time: asked for during one, the count is read once
+  // more after it, as the one under way may be older than the change that asked. The Hub's
+  // changes are few (app.js, `hubChanged`), so the reads are not spaced out.
   async function syncBadge() {
     if (ui.badgeInFlight) {
       ui.badgeAgain = true;
@@ -389,7 +389,7 @@ export function hubView({
         if (ui.shown) break;
         const badge = await fetchJson("api/hub/badge");
         // Shown meanwhile, the Hub's load is the newer read.
-        if (!ui.shown) onUnreadChange?.(badge.unreadEvents ?? 0);
+        if (!ui.shown) onBadgeChange?.(badge.openItems ?? 0);
       } while (ui.badgeAgain);
     } catch {
       // Non-critical background badge update.
@@ -840,12 +840,40 @@ export function hubView({
         ui.collapsedRepos.delete(repoPath);
         if (ui.dom) ui.dom.searchInput.value = "";
         ui.lastAutoSyncMs = Date.now();
-        onUnreadChange?.(reply.hub.unreadEvents ?? 0);
         syncPoll();
         if (reply.item) {
           selectItem(reply.item);
         } else {
           render();
+        }
+      },
+    });
+  }
+
+  function openCloseIssueDialog(item) {
+    const dialog = issueDialogEl;
+    if (!dialog || !item || item.kind !== "issue") return;
+    const closedKey = itemKey(item);
+    openCloseIssueModal({
+      dialog,
+      item,
+      fetchJson,
+      onClosed(reply, { postedComment }) {
+        ++ui.loadSeq;
+        if (reply?.hub) setHub(reply.hub);
+        ui.collapsedIssues.delete(closedKey);
+        if (ui.selectedKey === closedKey) ui.selectedKey = null;
+        ui.lastAutoSyncMs = Date.now();
+        syncPoll();
+        render();
+        if (reply?.commentError) {
+          onError(
+            `Closed #${item.number} on GitHub, but posting the closing comment failed: ${reply.commentError}`,
+          );
+        } else if (postedComment) {
+          onNotice?.(`Closed #${item.number} and posted closing comment.`);
+        } else {
+          onNotice?.(`Closed #${item.number} on GitHub.`);
         }
       },
     });
@@ -1161,6 +1189,7 @@ export function hubView({
       ui.modelsSeq,
       linkedPlanId,
       linkedPrIssuesKey,
+      Boolean(ui.data?.ghAvailable),
       settingsView?.settings?.enabledAgents ?? [],
     ]).concat("\n", selected ? itemDigest(selected) : "");
 
@@ -2318,6 +2347,28 @@ export function hubView({
           list.append(el("li", "", note));
         }
         evalCard.append(list);
+      }
+      if (
+        item.kind === "issue" &&
+        (aiEval.relevance === "possiblyFixed" || aiEval.relevance === "irrelevant")
+      ) {
+        const closeBar = el("div", "hub-ai-close-bar");
+        const closePrompt =
+          aiEval.relevance === "possiblyFixed"
+            ? "Already fixed in the repository?"
+            : "No longer applicable?";
+        closeBar.append(el("span", "hub-ai-close-label", closePrompt));
+        const closeIssueBtn = el("button", "button hub-ai-close-btn", "Close Issue & Comment…");
+        closeIssueBtn.type = "button";
+        closeIssueBtn.disabled = activePipe || !ui.data?.ghAvailable;
+        closeIssueBtn.title = activePipe
+          ? `Locked while ${pipe.id} is in progress`
+          : !ui.data?.ghAvailable
+            ? "Install and sign in to GitHub CLI (`gh`) to close issues"
+            : `Close #${item.number} on GitHub with an explanatory comment`;
+        closeIssueBtn.addEventListener("click", () => openCloseIssueDialog(item));
+        closeBar.append(closeIssueBtn);
+        evalCard.append(closeBar);
       }
     }
     if (item.aiEvaluating) {
