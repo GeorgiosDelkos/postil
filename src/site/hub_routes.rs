@@ -156,7 +156,7 @@ impl Site {
         Ok(to_json(&self.autopilot_view()))
     }
 
-    fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
+    pub(super) fn attach_hub_pipelines(&self, items: &mut [crate::hub::HubItem]) {
         // Keyed by the repository's root, which is canonical as git prints it, as is the path
         // the Hub lists a repository by: neither is resolved again on every reply.
         let live_by_repo: std::collections::HashMap<_, _> = self
@@ -176,6 +176,30 @@ impl Site {
             }
             self.hub.cached_repo(path)
         });
+    }
+
+    /// Returns a human label (e.g. `"PR #42"`) if issue `(repo_path, number)` already has an open
+    /// or merged pull request — either linked from open PRs in the same repository or attached to
+    /// its local Postil pipeline.
+    pub(super) fn open_pr_for_issue(&self, repo_path: &str, number: u64) -> Option<String> {
+        let mut item = self.hub.find_item(repo_path, WorkKind::Issue, number)?;
+        if let Some(pr) = &item.linked_pr {
+            return Some(format!("PR #{}", pr.number));
+        }
+        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
+        let pr = item
+            .pipeline
+            .as_ref()
+            .and_then(|pipe| pipe.pull_request.as_ref())
+            .filter(|pr| pr.state != crate::thread::PullState::Closed)?;
+        let label = pr
+            .url
+            .rsplit("/pull/")
+            .next()
+            .and_then(|tail| tail.split(['?', '#', '/']).next())
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .map_or_else(|| "a pull request".to_owned(), |n| format!("PR #{n}"));
+        Some(label)
     }
 
     fn hub_view(&self) -> crate::hub::HubView {
@@ -305,13 +329,13 @@ impl Site {
                 })?;
             (item, None)
         };
+        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         let queued = self.request_issue_evaluation(&item, forced_agent);
         self.issue_eval.stamp_items(std::slice::from_mut(&mut item));
         if queued {
             item.ai_evaluating = true;
             item.ai_eval_error = None;
         }
-        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
         Ok(to_json(&item))
     }
 
@@ -457,7 +481,17 @@ impl Site {
         let use_memory = settings.team_memory().resolve(self.memory.is_ready());
         // One read for both, so the item is looked up in the repository whose runner starts it.
         let (repo, runner) = self.repo_and_runner()?;
-        self.fill_start_request(&mut request, &repo.root().to_string_lossy(), use_memory);
+        let repo_root = repo.root().to_string_lossy();
+        if request.kind == WorkKind::Issue
+            && let Some(pr) = self.open_pr_for_issue(&repo_root, request.number)
+        {
+            return Err(Error::BadRequest(format!(
+                "issue #{} already has {pr} open; review or update that PR instead of starting \
+                 a new implementation",
+                request.number
+            )));
+        }
+        self.fill_start_request(&mut request, &repo_root, use_memory);
         if !use_memory {
             request.memories.clear();
         }

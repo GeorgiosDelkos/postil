@@ -343,13 +343,26 @@ export function welcomeScreen({
       hideWelcome();
     }
   });
-  $("welcome-go-hub")?.addEventListener("click", () => {
-    if (onChooseHub) onChooseHub();
-    else hideWelcome();
+  $("welcome-go-hub")?.addEventListener("click", async () => {
+    if (onChooseHub) {
+      if (!state.projectOpen && recentPromise) {
+        await recentPromise.catch(() => {});
+      }
+      onChooseHub({
+        firstRecent: recentProjects.find((project) => project.exists)?.path ?? null,
+      });
+    } else {
+      hideWelcome();
+    }
   });
-  $("repo-name").addEventListener("click", () => {
+  const openSwitcher = () => {
     onBeforeShow();
     showWelcome();
+  };
+  $("repo-name").addEventListener("click", openSwitcher);
+  document.querySelector?.(".repo-pill")?.addEventListener("click", (event) => {
+    if (event.target.closest("#repo-name")) return;
+    openSwitcher();
   });
 
   return {

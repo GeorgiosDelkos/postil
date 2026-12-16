@@ -573,8 +573,18 @@ const welcome = welcomeScreen({
       welcome.chooseFolder();
     }
   },
-  onChooseHub: () => {
-    showHub();
+  onChooseHub: ({ firstRecent } = {}) => {
+    if (state.projectOpen) {
+      showHub();
+      return;
+    }
+    const target = firstRecent ?? hub.preferredRepoPath();
+    if (target) {
+      sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath: target, view: "hub" }));
+      void welcome.requestProject("api/open", target);
+    } else {
+      showHub();
+    }
   },
   loadQuote: async ({ fresh = false } = {}) => {
     const res = await fetch(fresh ? "api/welcome/quote?fresh=1" : "api/welcome/quote");
@@ -2555,6 +2565,11 @@ async function start() {
   }
   const repo = await response.json();
   if (repo === null) {
+    // Keep the repository pill visible and clickable even before any project is open so it never
+    // vanishes on Triage/Plan and pops in abruptly when switching to Work.
+    $("repo-name").textContent = "Switch project…";
+    $("repo-name").title = "Open or switch project (⇧⌘O)";
+    $("repo-branch").textContent = "";
     liveQuotas.start();
     hub.changed();
     plan.loadBackground();
@@ -2619,6 +2634,8 @@ async function start() {
     if (pendingView === "map") {
       syncModeNav("reader");
       setMapOpen(true);
+    } else if (pendingView === "hub") {
+      showHub();
     } else if (pendingView === "runs" || pendingView === "reviews") {
       showRuns();
     } else {

@@ -1,5 +1,8 @@
 // Pure logic for the multi-repo Agentic Developer Hub (filtering, priority grouping, lane
-// summaries, and hippius-mem backend labels), tested directly with `node --test`.
+// summaries, PR readiness signals, and hippius-mem backend labels), tested directly with
+// `node --test`.
+
+import { checkState, checkTone, isFailingCheck, prNumberOf } from "./runs-overview.js";
 
 export const PRIORITY_META = {
   P0: { id: "P0", label: "P0 · Critical", tone: "attention" },
@@ -369,4 +372,218 @@ export function switchPrMode(state, nextMode, recommendedLane) {
     laneCustomized: keepLocked,
     baseLaneCustomized: exitingCustom ? keepLocked : Boolean(state.baseLaneCustomized),
   };
+}
+
+// Returns the open/merged PR info attached to an issue (either linked from open PRs in the same
+// repo or attached to its local Postil pipeline), or `null` when none exists.
+export function openPrInfo(item) {
+  if (!item || item.kind !== "issue") return null;
+  if (item.linkedPr) {
+    return {
+      number: item.linkedPr.number,
+      url: item.linkedPr.url,
+      state: "open",
+      isDraft: Boolean(item.linkedPr.isDraft),
+    };
+  }
+  const pr = item.pipeline?.pullRequest;
+  if (pr && pr.state !== "closed") {
+    const parsed = prNumberOf(pr.url);
+    return {
+      number: parsed ? Number(parsed) : null,
+      url: pr.url,
+      state: pr.state,
+      isDraft: Boolean(pr.isDraft),
+    };
+  }
+  return null;
+}
+
+// True when an open issue already has an open/merged PR — so Implement, Plan, and automatic
+// re-evaluation are all skipped for that issue.
+export function issueHasOpenPr(item) {
+  return openPrInfo(item) !== null;
+}
+
+// True when an open issue already has an open/merged PR (linked from open repo PRs or attached to
+// its pipeline), an active pipeline, or a completed pipeline ready to open a PR — so automatic
+// background/on-open re-evaluation is skipped.
+export function issueHasReadyPr(item) {
+  if (!item || item.kind !== "issue") return false;
+  if (issueHasOpenPr(item)) return true;
+  const pipe = item.pipeline;
+  if (!pipe) return false;
+  if (pipe.status === "running" || pipe.status === "awaitingGate") return true;
+  return pipe.status === "completed" && pipe.threadState === "open";
+}
+
+const E2E_CHECK_RE =
+  /\b(e2e|end[-_\s]?to[-_\s]?end|playwright|cypress|selenium|browser[-_\s]?tests?)\b/i;
+const TEST_CHECK_RE =
+  /\b(tests?|unit|specs?|pytest|jest|vitest|mocha|cargo[-_\s]?test|rspec|junit|mutants?)\b/i;
+const LINT_CHECK_RE =
+  /\b(lint|clippy|fmt|format|typecheck|oxlint|eslint|prettier|shellcheck|actionlint|zizmor|check)\b/i;
+
+// Classifies a CI check by its workflow and job name into "e2e", "test", "lint", or null.
+export function classifyCheck(check) {
+  const text = `${check?.workflowName ?? ""} ${check?.name ?? ""}`;
+  if (E2E_CHECK_RE.test(text)) return "e2e";
+  if (TEST_CHECK_RE.test(text)) return "test";
+  if (LINT_CHECK_RE.test(text)) return "lint";
+  return null;
+}
+
+// Buckets a CI check into "failed", "running", "passed", or "skipped" for sorting and counts.
+export function checkBucket(check) {
+  if (isFailingCheck(check)) return "failed";
+  if (checkTone(check) === "working") return "running";
+  if (checkState(check) === "SUCCESS") return "passed";
+  return "skipped";
+}
+
+const BUCKET_RANK = { failed: 0, running: 1, passed: 2, skipped: 3 };
+
+function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) {
+  if (group.length === 0) {
+    return { label: emptyLabel, detail: emptyDetail, tone: "muted" };
+  }
+  const active = group.filter((c) => checkBucket(c) !== "skipped");
+  if (active.length === 0) {
+    return {
+      label: "Skipped",
+      detail: group.length === 1 ? group[0].name : `${group.length} skipped`,
+      tone: "muted",
+    };
+  }
+  const failed = active.filter((c) => checkBucket(c) === "failed");
+  if (failed.length > 0) {
+    return {
+      label: active.length === 1 ? "Failed" : `${failed.length}/${active.length} failed`,
+      detail: failed[0].name,
+      tone: "failed",
+    };
+  }
+  const running = active.filter((c) => checkBucket(c) === "running");
+  if (running.length > 0) {
+    return {
+      label: "Running…",
+      detail: running[0].name,
+      tone: "attention",
+    };
+  }
+  const skippedCount = group.length - active.length;
+  const detail =
+    fallbackLabel ??
+    (active.length === 1 && skippedCount === 0
+      ? active[0].name
+      : skippedCount > 0
+        ? `${active.length} passed · ${skippedCount} skipped`
+        : `${active.length}/${active.length} passed`);
+  return {
+    label: active.length === 1 ? "Passed" : `Passed (${active.length})`,
+    detail,
+    tone: "done",
+  };
+}
+
+// Summarizes the four PR triage signals engineers check first (review state, failures/conflicts,
+// test execution, and E2E test coverage) plus counts and failure-first sorted CI checks.
+export function summarizePrReadiness(item) {
+  const checks = item?.checks ?? [];
+  const counts = { failed: 0, running: 0, passed: 0, skipped: 0, total: checks.length };
+  for (const check of checks) {
+    counts[checkBucket(check)] += 1;
+  }
+  const sortedChecks = [...checks].sort(
+    (a, b) => BUCKET_RANK[checkBucket(a)] - BUCKET_RANK[checkBucket(b)],
+  );
+
+  // 1. Review status
+  const pipe = item?.pipeline ?? null;
+  let review;
+  if (item?.reviewDecision === "APPROVED") {
+    review = { label: "Approved", detail: "Approved on GitHub", tone: "done" };
+  } else if (item?.reviewDecision === "CHANGES_REQUESTED") {
+    review = { label: "Changes requested", detail: "Requested on GitHub", tone: "attention" };
+  } else if (pipe?.prReviewSubmitted) {
+    review = { label: "Reviewed", detail: "Submitted from Postil", tone: "done" };
+  } else if (pipe?.status === "completed" && !pipe.writablePr) {
+    review = { label: "Review ready", detail: `${pipe.id} ready to submit`, tone: "accent" };
+  } else if ((pipe?.status === "running" || pipe?.status === "awaitingGate") && !pipe.writablePr) {
+    review = { label: "Reviewing…", detail: `${pipe.id} in progress`, tone: "accent" };
+  } else {
+    review = {
+      label: "Not reviewed",
+      detail: item?.isDraft ? "Draft PR · awaiting review" : "No review yet",
+      tone: "attention",
+    };
+  }
+
+  // 2. Failures & mergeability
+  const hasConflicts = item?.mergeable === "CONFLICTING";
+  const firstFailed = sortedChecks.find((c) => checkBucket(c) === "failed");
+  let failures;
+  if (counts.failed > 0 && hasConflicts) {
+    failures = {
+      label: `${counts.failed} failing`,
+      detail: `Merge conflicts · ${firstFailed?.name ?? ""}`,
+      tone: "failed",
+    };
+  } else if (counts.failed > 0) {
+    failures = {
+      label: `${counts.failed} failing`,
+      detail:
+        counts.failed === 1 ? firstFailed.name : `${firstFailed.name} +${counts.failed - 1} more`,
+      tone: "failed",
+    };
+  } else if (hasConflicts) {
+    failures = {
+      label: "Conflicts",
+      detail: "Merge conflicts with base branch",
+      tone: "failed",
+    };
+  } else if (counts.running > 0) {
+    failures = {
+      label: `${counts.running} running`,
+      detail: counts.passed > 0 ? `${counts.passed} passed so far` : "Checks in progress",
+      tone: "attention",
+    };
+  } else if (counts.passed > 0) {
+    failures = {
+      label: "All clear",
+      detail:
+        counts.skipped > 0
+          ? `${counts.passed} passed · ${counts.skipped} skipped`
+          : `${counts.passed}/${counts.total} checks passing`,
+      tone: "done",
+    };
+  } else if (counts.total > 0) {
+    failures = { label: "No failures", detail: `${counts.skipped} skipped`, tone: "muted" };
+  } else {
+    failures = { label: "No checks", detail: "CI has not reported yet", tone: "muted" };
+  }
+
+  // 3. Tests & 4. E2E Tests
+  const e2eChecks = sortedChecks.filter((c) => classifyCheck(c) === "e2e");
+  const testChecks = sortedChecks.filter((c) => classifyCheck(c) === "test");
+  const tests =
+    testChecks.length > 0
+      ? summarizeCheckGroup(testChecks, {
+          emptyLabel: "Not run",
+          emptyDetail: "No test check in CI",
+        })
+      : e2eChecks.length > 0
+        ? summarizeCheckGroup(e2eChecks, {
+            emptyLabel: "Not run",
+            emptyDetail: "No test check in CI",
+            fallbackLabel: "Covered by E2E checks",
+          })
+        : { label: "Not run", detail: "No test check in CI", tone: "muted" };
+
+  const e2e = summarizeCheckGroup(e2eChecks, {
+    emptyLabel: "No E2E",
+    emptyDetail: "No E2E check in CI",
+  });
+
+  return { review, failures, tests, e2e, counts, sortedChecks };
 }

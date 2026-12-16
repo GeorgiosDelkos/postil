@@ -7,7 +7,6 @@
 //              affected architecture, lane selector, live stage roster, and launch bar.
 
 import { openCreateIssueModal } from "./hub-dialogs.js";
-import { checkRow } from "./dialog-parts.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import {
   actOnSecondClick,
@@ -23,18 +22,24 @@ import {
   AUTO_SYNC_INTERVAL_MS,
   LANES,
   PRIORITY_META,
+  checkBucket,
+  classifyCheck,
   countItemsByKind,
   editCustomStage,
   filterHubItems,
   formatAge,
   initialLaneState,
+  issueHasOpenPr,
+  issueHasReadyPr,
   itemKey,
   keepMarkedReady,
   laneLabel,
   laneSummary,
+  openPrInfo,
   reEvaluatedLaneState,
   resetCustomLane,
   selectLaneOption,
+  summarizePrReadiness,
   switchPrMode,
   syncRecommendedLane,
 } from "./hub.js";
@@ -562,7 +567,7 @@ export function hubView({
    * cached evaluation is missing or past the freshness timer (independent of Autopilot).
    */
   async function autoEvaluateIfStale(item) {
-    if (!item || item.kind !== "issue" || item.aiEvaluating) return;
+    if (!item || item.kind !== "issue" || item.aiEvaluating || issueHasReadyPr(item)) return;
     const key = itemKey(item);
     if (ui.autoEvaluating.has(key)) return;
     ui.autoEvaluating.add(key);
@@ -1580,6 +1585,7 @@ export function hubView({
               );
               topLine.append(idGroup);
               const rightBadges = el("span", "hub-tree-right-badges");
+              const treeIssuePr = !activePipe && issueHasOpenPr(item) ? openPrInfo(item) : null;
               if (activePipe) {
                 const liveBadge = el(
                   "span",
@@ -1597,6 +1603,14 @@ export function hubView({
                 const decBadge = el("span", "hub-tree-live tone-attention");
                 decBadge.append(el("span", "inbox-dot tone-attention"), el("span", "", "Decision"));
                 rightBadges.append(decBadge);
+              } else if (treeIssuePr) {
+                rightBadges.append(
+                  el(
+                    "span",
+                    "hub-tree-prio tone-done",
+                    treeIssuePr.number ? `PR #${treeIssuePr.number}` : "PR",
+                  ),
+                );
               } else if (item.aiEvaluating) {
                 const evalBadge = el("span", "hub-tree-live tone-muted");
                 evalBadge.append(el("span", "hub-run-spinner"), el("span", "", "Eval"));
@@ -1805,7 +1819,150 @@ export function hubView({
     }
     readingInner.append(hero);
 
-    // 2. Pipeline Status Callout (if a pipeline ran or is running for this item)
+    // 2. PR Readiness Signal Strip & Polished CI Checks (top of PR triage so critical signals
+    //    are immediately visible without scrolling past the PR body)
+    if (item.kind === "pullRequest") {
+      const readiness = summarizePrReadiness(item);
+      const signalSec = el("section", "hub-doc-section");
+      const signalGrid = el("div", "hub-pr-signals");
+      const signalDefs = [
+        { title: "Review", data: readiness.review },
+        { title: "Status", data: readiness.failures },
+        { title: "Tests", data: readiness.tests },
+        { title: "E2E Tests", data: readiness.e2e },
+      ];
+      for (const { title, data } of signalDefs) {
+        const tile = el("div", `hub-pr-signal tone-${data.tone}`);
+        const top = el("div", "hub-pr-signal-top");
+        top.append(
+          el("span", "hub-pr-signal-label", title),
+          el("span", `hub-pr-signal-dot tone-${data.tone}`),
+        );
+        const val = el("div", `hub-pr-signal-value tone-${data.tone}`, data.label);
+        const sub = el("div", "hub-pr-signal-detail", data.detail);
+        sub.title = data.detail;
+        tile.append(top, val, sub);
+        signalGrid.append(tile);
+      }
+      signalSec.append(signalGrid);
+      readingInner.append(signalSec);
+
+      if (readiness.counts.total > 0 || item.isDraft) {
+        const ciSec = el("section", "hub-doc-section");
+        const ciHead = el("div", "hub-roster-head");
+        const ciHeadLeft = el("div", "hub-ci-head-left");
+        ciHeadLeft.append(
+          el(
+            "div",
+            "hub-subhead",
+            readiness.counts.total > 0 ? "CI Checks" : "Pull Request Readiness",
+          ),
+        );
+        if (readiness.counts.total > 0) {
+          const pills = el("div", "hub-ci-summary-pills");
+          if (readiness.counts.failed > 0) {
+            pills.append(
+              el("span", "hub-ci-pill tone-failed", `${readiness.counts.failed} failed`),
+            );
+          }
+          if (readiness.counts.running > 0) {
+            pills.append(
+              el("span", "hub-ci-pill tone-attention", `${readiness.counts.running} running`),
+            );
+          }
+          if (readiness.counts.passed > 0) {
+            pills.append(el("span", "hub-ci-pill tone-done", `${readiness.counts.passed} passed`));
+          }
+          if (readiness.counts.skipped > 0) {
+            pills.append(
+              el("span", "hub-ci-pill tone-muted", `${readiness.counts.skipped} skipped`),
+            );
+          }
+          ciHeadLeft.append(pills);
+        }
+        ciHead.append(ciHeadLeft);
+
+        const failingChecks = readiness.sortedChecks.filter(isFailingCheck);
+        const quickBar = el("div", "runs-thread-actions");
+        if (failingChecks.length > 0 && !activePipe && !item.isFork) {
+          const ciLane = lane === "custom" ? "easy" : lane;
+          const fixCiBtn = el("button", "button", `Fix Failing CI (${laneLabel(ciLane)})`);
+          fixCiBtn.type = "button";
+          fixCiBtn.disabled = ui.launching;
+          fixCiBtn.addEventListener("click", () => {
+            void startSelected(
+              item,
+              ciLane,
+              `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
+              { writablePr: true },
+            );
+          });
+          quickBar.append(fixCiBtn);
+        }
+        if (item.isDraft) {
+          const readyBtn = el("button", "button", "Mark Ready for Review");
+          readyBtn.type = "button";
+          readyBtn.addEventListener("click", () => void markHubPrReady(item, readyBtn));
+          quickBar.append(readyBtn);
+        }
+        if (quickBar.childElementCount > 0) ciHead.append(quickBar);
+        ciSec.append(ciHead);
+
+        if (readiness.counts.total > 0) {
+          const ciCard = el("div", "hub-ci-card");
+          const bar = el("div", "hub-ci-bar");
+          const total = readiness.counts.total;
+          const segs = [
+            ["failed", readiness.counts.failed],
+            ["running", readiness.counts.running],
+            ["passed", readiness.counts.passed],
+            ["skipped", readiness.counts.skipped],
+          ];
+          for (const [kind, count] of segs) {
+            if (count <= 0) continue;
+            const seg = el("span", `hub-ci-bar-seg seg-${kind}`);
+            seg.style.width = `${(count / total) * 100}%`;
+            bar.append(seg);
+          }
+          ciCard.append(bar);
+
+          const rows = el("div", "hub-ci-rows");
+          const catLabels = { e2e: "E2E", test: "Tests", lint: "Lint" };
+          const bucketGlyph = { failed: "✕", running: "●", passed: "✓", skipped: "–" };
+          for (const chk of readiness.sortedChecks) {
+            const bucket = checkBucket(chk);
+            const cat = classifyCheck(chk);
+            const row = el("div", `hub-ci-row bucket-${bucket}`);
+            const badge = el("span", `hub-ci-glyph bucket-${bucket}`, bucketGlyph[bucket]);
+            const main = el("div", "hub-ci-row-main");
+            main.append(el("span", "hub-ci-row-name", chk.name));
+            if (chk.workflowName) {
+              main.append(el("span", "hub-ci-row-wf", chk.workflowName));
+            }
+            const right = el("div", "hub-ci-row-right");
+            if (cat && catLabels[cat]) {
+              right.append(el("span", `hub-ci-cat cat-${cat}`, catLabels[cat]));
+            }
+            if (webUrl(chk.detailsUrl)) {
+              const link = el("a", "md-link hub-ci-log-link", "Log ↗");
+              link.href = webUrl(chk.detailsUrl);
+              link.rel = "noopener noreferrer";
+              right.append(link);
+            }
+            row.append(badge, main, right);
+            rows.append(row);
+          }
+          ciCard.append(rows);
+          ciSec.append(ciCard);
+        }
+        if (item.ciFailureExcerpt) {
+          ciSec.append(el("pre", "hub-ci-excerpt", item.ciFailureExcerpt));
+        }
+        readingInner.append(ciSec);
+      }
+    }
+
+    // 3. Pipeline Status Callout (if a pipeline ran or is running for this item)
     if (pipe && !activePipe) {
       const lastCard = el("div", `hub-last-run status-${pipe.status}`);
       const lastText = el("div", "hub-last-run-info");
@@ -1861,9 +2018,39 @@ export function hubView({
       });
       lastCard.append(lastText, viewBtn);
       readingInner.append(lastCard);
+    } else if (!pipe && item.kind === "issue" && item.linkedPr) {
+      const pr = item.linkedPr;
+      const prCard = el("div", "hub-last-run status-completed");
+      const prText = el("div", "hub-last-run-info");
+      const suffix = pr.isDraft ? "open · draft" : "open";
+      prText.append(
+        el("span", "hub-last-run-id", `PR #${pr.number}`),
+        el("span", "", `Pull request already open (${suffix})`),
+      );
+      if (webUrl(pr.url)) {
+        const prLink = el("a", "md-link", `PR #${pr.number} ↗`);
+        prLink.href = webUrl(pr.url);
+        prLink.rel = "noopener noreferrer";
+        prText.append(prLink);
+      }
+      const linkedItem = (ui.data?.items ?? []).find(
+        (each) =>
+          each.kind === "pullRequest" &&
+          each.repoPath === item.repoPath &&
+          each.number === pr.number,
+      );
+      prCard.append(prText);
+      if (linkedItem) {
+        const openPrBtn = el("button", "button hub-icon-btn hub-eval-refresh");
+        openPrBtn.type = "button";
+        openPrBtn.append(el("span", "", `Open PR #${pr.number}`), uiIcon("arrowRight"));
+        openPrBtn.addEventListener("click", () => selectItem(linkedItem));
+        prCard.append(openPrBtn);
+      }
+      readingInner.append(prCard);
     }
 
-    // 3. Description Document (full natural height, comfortable reading measure, Markdown + HTML)
+    // 4. Description Document (full natural height, comfortable reading measure, Markdown + HTML)
     const descSec = el("section", "hub-doc-section");
     const descBody = el("div", "hub-insp-desc hub-doc-card hub-prose");
     if (item.body?.trim()) {
@@ -1873,53 +2060,6 @@ export function hubView({
     }
     descSec.append(descBody);
     readingInner.append(descSec);
-
-    // 4. Structured CI Checks on Pull Requests
-    if (item.kind === "pullRequest" && (item.checks?.length || item.isDraft)) {
-      const ciSec = el("section", "hub-doc-section");
-      const ciHead = el("div", "hub-roster-head");
-      ciHead.append(
-        el(
-          "div",
-          "hub-subhead",
-          item.checks?.length ? `CI Checks (${item.checks.length})` : "Pull Request Readiness",
-        ),
-      );
-      const failingChecks = (item.checks ?? []).filter(isFailingCheck);
-      const quickBar = el("div", "runs-thread-actions");
-      if (failingChecks.length > 0 && !activePipe && !item.isFork) {
-        const ciLane = lane === "custom" ? "easy" : lane;
-        const fixCiBtn = el("button", "button", `Fix Failing CI (${laneLabel(ciLane)})`);
-        fixCiBtn.type = "button";
-        fixCiBtn.disabled = ui.launching;
-        fixCiBtn.addEventListener("click", () => {
-          void startSelected(
-            item,
-            ciLane,
-            `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
-            { writablePr: true },
-          );
-        });
-        quickBar.append(fixCiBtn);
-      }
-      if (item.isDraft) {
-        const readyBtn = el("button", "button", "Mark Ready for Review");
-        readyBtn.type = "button";
-        readyBtn.addEventListener("click", () => void markHubPrReady(item, readyBtn));
-        quickBar.append(readyBtn);
-      }
-      if (quickBar.childElementCount > 0) ciHead.append(quickBar);
-      ciSec.append(ciHead);
-      if (item.checks?.length) {
-        const ciList = el("div", "hub-ci-card");
-        for (const chk of item.checks) ciList.append(checkRow(chk));
-        ciSec.append(ciList);
-      }
-      if (item.ciFailureExcerpt) {
-        ciSec.append(el("pre", "hub-ci-excerpt", item.ciFailureExcerpt));
-      }
-      readingInner.append(ciSec);
-    }
 
     // 5. Team Memory & Affected Architecture Context
     if (item.memories?.length) {
@@ -1963,10 +2103,13 @@ export function hubView({
     evalBtn.type = "button";
     evalBtn.dataset.focusKey = "evaluate";
     const evalBusy = ui.evaluatingKey === itemKey(item) || Boolean(item.aiEvaluating);
+    const hasReadyPr = issueHasReadyPr(item);
     evalBtn.disabled = evalBusy || activePipe;
     evalBtn.title = activePipe
       ? `Locked while ${pipe.id} is in progress`
-      : "Re-evaluate relevance, priority & lane with a read-only AI agent";
+      : hasReadyPr
+        ? "Auto-evaluation paused while a PR is open or ready — click to re-evaluate manually"
+        : "Re-evaluate relevance, priority & lane with a read-only AI agent";
     evalBtn.append(
       uiIcon("refresh", evalBusy ? "spinning" : ""),
       el("span", "", evalBusy ? "Evaluating…" : "Re-evaluate"),
@@ -2034,6 +2177,17 @@ export function hubView({
     }
     triageSec.append(evalHead, evalCard);
     wbBody.append(triageSec);
+
+    const issuePr = !activePipe && issueHasOpenPr(item) ? openPrInfo(item) : null;
+    const linkedPrHubItem =
+      issuePr?.number != null
+        ? (ui.data?.items ?? []).find(
+            (each) =>
+              each.kind === "pullRequest" &&
+              each.repoPath === item.repoPath &&
+              each.number === issuePr.number,
+          )
+        : null;
 
     if (activePipe) {
       // Active run live progress inside workbench
@@ -2137,6 +2291,30 @@ export function hubView({
 
       activeSec.append(activeHead, banner, liveStages);
       wbBody.append(activeSec);
+    } else if (issuePr) {
+      // Issue already has an open/merged PR: hide Implement, Plan, and Execution Lane controls.
+      const prSec = el("section", "hub-wb-section");
+      const prHead = el("div", "hub-roster-head");
+      const prLabel = issuePr.number ? `PR #${issuePr.number}` : "Pull Request";
+      prHead.append(
+        el("div", "hub-subhead", "Implementation"),
+        el(
+          "span",
+          "hub-prio-badge tone-done",
+          issuePr.isDraft ? `${prLabel} · Draft` : `${prLabel} · ${issuePr.state}`,
+        ),
+      );
+      const prBanner = el("div", "hub-open-pr-card");
+      prBanner.append(
+        el("div", "hub-open-pr-title", `${prLabel} is already open for this issue`),
+        el(
+          "p",
+          "hub-insp-hint",
+          "Planning, re-evaluation, and new implementations are disabled while a pull request exists. Review or update the PR directly.",
+        ),
+      );
+      prSec.append(prHead, prBanner);
+      wbBody.append(prSec);
     } else {
       // PR Mode segmented control
       if (item.kind === "pullRequest") {
@@ -2351,6 +2529,27 @@ export function hubView({
       );
       goBtn.addEventListener("click", () => goToActive(item, pipe));
       inspFoot.append(goBtn);
+    } else if (issuePr) {
+      const prLabel = issuePr.number ? `PR #${issuePr.number}` : "Pull Request";
+      if (linkedPrHubItem) {
+        const openPrBtn = el("button", "button primary hub-icon-btn hub-foot-primary");
+        openPrBtn.type = "button";
+        openPrBtn.append(el("span", "", `Open ${prLabel}`), uiIcon("arrowRight"));
+        openPrBtn.addEventListener("click", () => selectItem(linkedPrHubItem));
+        inspFoot.append(openPrBtn);
+      } else if (webUrl(issuePr.url)) {
+        const ghPrLink = el("a", "button primary hub-icon-btn hub-foot-primary");
+        ghPrLink.href = webUrl(issuePr.url);
+        ghPrLink.rel = "noopener noreferrer";
+        ghPrLink.append(el("span", "", `View ${prLabel} on GitHub ↗`));
+        inspFoot.append(ghPrLink);
+      }
+      if (pipe) {
+        const pipeBtn = el("button", "button hub-foot-secondary", `Open Pipeline (${pipe.id})`);
+        pipeBtn.type = "button";
+        pipeBtn.addEventListener("click", () => goToPipeline(item.repoPath, pipe.id, null));
+        inspFoot.append(pipeBtn);
+      }
     } else {
       const verb =
         item.kind === "pullRequest" ? (ui.prMode === "fix" ? "Fix PR" : "Review PR") : "Implement";

@@ -502,6 +502,7 @@ textarea.field {
   height: 32px;
   padding: 0 10px;
   min-width: 0;
+  cursor: pointer;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -516,6 +517,11 @@ textarea.field {
 }
 
 .repo-pill:has(#repo-name:empty) {
+  display: none;
+}
+
+.repo-pill:has(#repo-branch:empty) .repo-sep,
+#repo-branch:empty {
   display: none;
 }
 

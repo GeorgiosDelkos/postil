@@ -162,6 +162,9 @@ pub(crate) struct HubItem {
     /// Active or most recent lane pipeline working on this item (populated dynamically on view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline: Option<HubPipelineSummary>,
+    /// Open PR in the same repository whose title/body closes this issue (computed dynamically).
+    #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
+    pub(crate) linked_pr: Option<HubLinkedPr>,
     /// Latest read-only AI agent evaluation of this item against the live repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ai_evaluation: Option<IssueEvaluation>,
@@ -201,6 +204,15 @@ impl HubItem {
         self.lane_reason.clone_from(&eval.lane_reason);
         self.ai_evaluation = Some(eval);
     }
+}
+
+/// Open GitHub pull request in the same repository that links and closes a Hub issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HubLinkedPr {
+    pub(crate) number: u64,
+    pub(crate) url: String,
+    pub(crate) is_draft: bool,
 }
 
 /// Relevance assessment produced by a background read-only AI issue evaluation.
@@ -1369,7 +1381,8 @@ impl HubManager {
         eval::AiEvalApply::Applied
     }
 
-    /// Returns all currently cached open issues across selected monitored repositories.
+    /// Returns all currently cached open issues across selected monitored repositories, stamped
+    /// with any open pull request in the same repository that already closes the issue.
     pub(crate) fn open_issues_for_eval(&self) -> Vec<HubItem> {
         let inner = lock(&self.inner);
         let mut out = Vec::new();
@@ -1378,9 +1391,12 @@ impl HubManager {
                 continue;
             }
             if let Some(state) = inner.by_path.get(&repo.path) {
+                let linked = linked_prs_by_issue(&state.items);
                 for item in &state.items {
                     if item.kind == WorkKind::Issue {
-                        out.push(item.clone());
+                        let mut issue = item.clone();
+                        issue.linked_pr = linked.get(&issue.number).cloned();
+                        out.push(issue);
                     }
                 }
             }
@@ -1422,33 +1438,41 @@ impl HubManager {
         updated.memories_checked = memories_checked;
 
         let writing = lock(&self.cache_writes);
-        let to_save = {
+        let (to_save, linked_pr) = {
             let mut inner = lock(&self.inner);
-            inner.by_path.get_mut(&key_used).map(|state| {
-                if let Some(slot) = state
-                    .items
-                    .iter_mut()
-                    .find(|i| i.kind == kind && i.number == number)
-                {
-                    // The item as it is now is scored with the memories found, not the copy
-                    // read before the recall: a sync may have landed meanwhile with a newer
-                    // revision, or a CI log been stored on it, which the copy would put back
-                    // without. At a newer revision (retitled, relabelled), the recall asked
-                    // after the old one: the item keeps its own memories and is asked again.
-                    if slot.revision == updated.revision {
-                        updated =
-                            re_score_item(slot.clone(), updated.memories.clone(), &components);
-                        updated.memories_checked = memories_checked;
-                    } else {
-                        updated = re_score_item(slot.clone(), slot.memories.clone(), &components);
-                        updated.memories_checked = false;
+            inner
+                .by_path
+                .get_mut(&key_used)
+                .map_or((None, None), |state| {
+                    if let Some(slot) = state
+                        .items
+                        .iter_mut()
+                        .find(|i| i.kind == kind && i.number == number)
+                    {
+                        // The item as it is now is scored with the memories found, not the copy
+                        // read before the recall: a sync may have landed meanwhile with a newer
+                        // revision, or a CI log been stored on it, which the copy would put back
+                        // without. At a newer revision (retitled, relabelled), the recall asked
+                        // after the old one: the item keeps its own memories and is asked again.
+                        if slot.revision == updated.revision {
+                            updated =
+                                re_score_item(slot.clone(), updated.memories.clone(), &components);
+                            updated.memories_checked = memories_checked;
+                        } else {
+                            updated =
+                                re_score_item(slot.clone(), slot.memories.clone(), &components);
+                            updated.memories_checked = false;
+                        }
+                        *slot = updated.clone();
                     }
-                    *slot = updated.clone();
-                }
-                state.cache_snapshot()
-            })
+                    let linked_pr = (kind == WorkKind::Issue)
+                        .then(|| linked_prs_by_issue(&state.items).remove(&number))
+                        .flatten();
+                    (state.cache_snapshot(), linked_pr)
+                })
         };
-        if let Some(Some((ts, items_snapshot, etag))) = to_save {
+        updated.linked_pr = linked_pr;
+        if let Some((ts, items_snapshot, etag)) = to_save {
             save_repo_cache(&repo, ts, &items_snapshot, etag);
         }
         drop(writing);
@@ -1658,7 +1682,7 @@ impl HubManager {
         state.last_synced.get_or_insert_with(now_secs);
     }
 
-    /// Finds a cached Hub item by repo path, kind, and number.
+    /// Finds a cached Hub item by repo path, kind, and number (stamping `linked_pr` for issues).
     pub(crate) fn find_item(
         &self,
         repo_path: &str,
@@ -1667,7 +1691,11 @@ impl HubManager {
     ) -> Option<HubItem> {
         self.read_state(repo_path, |state| {
             let found = |item: &&HubItem| item.kind == kind && item.number == number;
-            state.items.iter().find(found).cloned()
+            let mut item = state.items.iter().find(found)?.clone();
+            if item.kind == WorkKind::Issue {
+                item.linked_pr = linked_prs_by_issue(&state.items).remove(&item.number);
+            }
+            Some(item)
         })?
     }
 
@@ -1714,7 +1742,9 @@ impl HubManager {
                         open_issues: count(WorkKind::Issue),
                         open_prs: count(WorkKind::PullRequest),
                         items: if entry.selected {
-                            all.to_vec()
+                            let mut repo_items = all.to_vec();
+                            stamp_linked_prs(&mut repo_items);
+                            repo_items
                         } else {
                             Vec::new()
                         },
@@ -2239,6 +2269,186 @@ impl HubManager {
             inner.seen = held.and_then(|_| crate::repo::FileStamp::at(file));
         }
     }
+}
+
+/// Stamps `linked_pr` on every open issue in `items` that is closed by an open pull request in
+/// the same list.
+fn stamp_linked_prs(items: &mut [HubItem]) {
+    let linked = linked_prs_by_issue(items);
+    if linked.is_empty() {
+        return;
+    }
+    for item in items.iter_mut() {
+        if item.kind == WorkKind::Issue {
+            item.linked_pr = linked.get(&item.number).cloned();
+        }
+    }
+}
+
+/// Maps open issue numbers in one repository's item list to the best open pull request that
+/// references them with a GitHub closing keyword (preferring ready-for-review over draft, then
+/// newest PR number).
+fn linked_prs_by_issue(items: &[HubItem]) -> HashMap<u64, HubLinkedPr> {
+    let mut by_issue: HashMap<u64, HubLinkedPr> = HashMap::new();
+    for pr in items.iter().filter(|i| i.kind == WorkKind::PullRequest) {
+        let slug = pr_repo_slug(&pr.url);
+        let mut issues = closing_issue_numbers(&pr.body, slug);
+        for num in closing_issue_numbers(&pr.title, slug) {
+            if !issues.contains(&num) {
+                issues.push(num);
+            }
+        }
+        let candidate = HubLinkedPr {
+            number: pr.number,
+            url: pr.url.clone(),
+            is_draft: pr.is_draft,
+        };
+        for issue_num in issues {
+            let replace = by_issue.get(&issue_num).is_none_or(|cur| {
+                (!candidate.is_draft, candidate.number) > (!cur.is_draft, cur.number)
+            });
+            if replace {
+                by_issue.insert(issue_num, candidate.clone());
+            }
+        }
+    }
+    by_issue
+}
+
+/// Extracts `owner/repo` from a GitHub pull request URL (`https://<host>/<owner>/<repo>/pull/<n>`).
+fn pr_repo_slug(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let (_, path) = rest.split_once('/')?;
+    let (slug, _) = path.split_once("/pull/")?;
+    let mut parts = slug.split('/');
+    let owner = parts.next().filter(|s| !s.is_empty())?;
+    let repo = parts.next().filter(|s| !s.is_empty())?;
+    (parts.next().is_none() && !owner.is_empty() && !repo.is_empty()).then_some(slug)
+}
+
+/// Extracts unique issue numbers closed by GitHub closing keywords (`close`, `closes`, `closed`,
+/// `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) in `text`, ignoring fenced code
+/// blocks and cross-repository references that do not match `repo_slug`.
+pub(crate) fn closing_issue_numbers(text: &str, repo_slug: Option<&str>) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            collect_line_closing_issues(line, repo_slug, &mut out);
+        }
+    }
+    out
+}
+
+fn collect_line_closing_issues(line: &str, repo_slug: Option<&str>, out: &mut Vec<u64>) {
+    // Longest-first so e.g. `closes` matches before `close`.
+    const KEYWORDS: &[&str] = &[
+        "resolves", "resolved", "resolve", "closes", "closed", "close", "fixes", "fixed", "fix",
+    ];
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let at_word_start =
+            i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if !at_word_start || !bytes[i].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let rest = &line[i..];
+        let matched = KEYWORDS.iter().find_map(|kw| {
+            let prefix = rest.get(..kw.len())?;
+            prefix.eq_ignore_ascii_case(kw).then_some(kw.len())
+        });
+        let Some(kw_len) = matched else {
+            i += 1;
+            continue;
+        };
+        let after_kw = &rest[kw_len..];
+        let mut sep = after_kw;
+        let had_colon = sep.starts_with(':');
+        if had_colon {
+            sep = &sep[1..];
+        }
+        let ws_len = sep
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        if !had_colon && ws_len == 0 {
+            i += kw_len;
+            continue;
+        }
+        let target = &sep[ws_len..];
+        if let Some((num, consumed)) = parse_closing_issue_ref(target, repo_slug) {
+            if !out.contains(&num) {
+                out.push(num);
+            }
+            i += kw_len + usize::from(had_colon) + ws_len + consumed;
+        } else {
+            i += kw_len;
+        }
+    }
+}
+
+fn parse_closing_issue_ref(target: &str, repo_slug: Option<&str>) -> Option<(u64, usize)> {
+    if let Some(after_hash) = target.strip_prefix('#') {
+        let (num, digits_len) = parse_issue_digits(after_hash, false)?;
+        return Some((num, 1 + digits_len));
+    }
+    if target.starts_with("https://") || target.starts_with("http://") {
+        let scheme_len = if target.starts_with("https://") { 8 } else { 7 };
+        let after_scheme = &target[scheme_len..];
+        let host_end = after_scheme.find('/')?;
+        let path = &after_scheme[host_end + 1..];
+        let issues_pos = path.find("/issues/")?;
+        let slug = &path[..issues_pos];
+        if slug.split('/').count() != 2 {
+            return None;
+        }
+        if let Some(expected) = repo_slug
+            && !slug.eq_ignore_ascii_case(expected)
+        {
+            return None;
+        }
+        let after_issues = &path[issues_pos + "/issues/".len()..];
+        let (num, digits_len) = parse_issue_digits(after_issues, true)?;
+        let consumed = scheme_len + host_end + 1 + issues_pos + "/issues/".len() + digits_len;
+        return Some((num, consumed));
+    }
+    // Same-repo shorthand `<owner>/<repo>#<n>`.
+    let hash_pos = target.find('#')?;
+    let slug = &target[..hash_pos];
+    if slug.is_empty()
+        || slug.bytes().any(|b| b.is_ascii_whitespace())
+        || slug.split('/').count() != 2
+    {
+        return None;
+    }
+    if !repo_slug.is_some_and(|expected| slug.eq_ignore_ascii_case(expected)) {
+        return None;
+    }
+    let (num, digits_len) = parse_issue_digits(&target[hash_pos + 1..], false)?;
+    Some((num, hash_pos + 1 + digits_len))
+}
+
+fn parse_issue_digits(s: &str, is_url: bool) -> Option<(u64, usize)> {
+    let digits_len = s.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_len == 0 {
+        return None;
+    }
+    if let Some(&next) = s.as_bytes().get(digits_len)
+        && (next.is_ascii_alphanumeric() || next == b'_' || (is_url && next == b'#'))
+    {
+        return None;
+    }
+    let num = s[..digits_len].parse::<u64>().ok().filter(|&n| n >= 1)?;
+    Some((num, digits_len))
 }
 
 /// Extracts a PR number from either a bare numeric string (`"42"`) or a GitHub PR URL

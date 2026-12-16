@@ -344,3 +344,141 @@ test("explicitly clicking recommendedLane stays locked across Custom reset and P
   assert.equal(state.laneCustomized, false);
   assert.equal(state.baseLaneCustomized, false);
 });
+
+test("issueHasReadyPr skips auto-evaluation when an open PR or ready pipeline exists", async () => {
+  const { issueHasReadyPr } = await import("./hub.js");
+  assert.equal(issueHasReadyPr({ kind: "pullRequest", number: 1 }), false);
+  assert.equal(issueHasReadyPr({ kind: "issue", number: 1 }), false);
+  assert.equal(
+    issueHasReadyPr({
+      kind: "issue",
+      number: 1,
+      linkedPr: { number: 42, url: "https://github.com/o/r/pull/42", isDraft: false },
+    }),
+    true,
+  );
+  assert.equal(
+    issueHasReadyPr({
+      kind: "issue",
+      number: 1,
+      pipeline: {
+        status: "completed",
+        threadState: "open",
+        pullRequest: { url: "https://github.com/o/r/pull/42", state: "open", isDraft: true },
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    issueHasReadyPr({
+      kind: "issue",
+      number: 1,
+      pipeline: {
+        status: "completed",
+        threadState: "discarded",
+        pullRequest: { url: "https://github.com/o/r/pull/42", state: "closed", isDraft: false },
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    issueHasReadyPr({
+      kind: "issue",
+      number: 1,
+      pipeline: { status: "completed", threadState: "open", pullRequest: null },
+    }),
+    true,
+  );
+  assert.equal(
+    issueHasReadyPr({
+      kind: "issue",
+      number: 1,
+      pipeline: { status: "running", threadState: "open", pullRequest: null },
+    }),
+    true,
+  );
+});
+
+test("issueHasOpenPr distinguishes open PRs from un-opened ready pipelines", async () => {
+  const { issueHasOpenPr, openPrInfo } = await import("./hub.js");
+  assert.equal(issueHasOpenPr({ kind: "issue", number: 1 }), false);
+  assert.equal(
+    issueHasOpenPr({
+      kind: "issue",
+      number: 1,
+      pipeline: { status: "completed", threadState: "open", pullRequest: null },
+    }),
+    false,
+  );
+  assert.deepEqual(
+    openPrInfo({
+      kind: "issue",
+      number: 1,
+      linkedPr: { number: 77, url: "https://github.com/o/r/pull/77", isDraft: true },
+    }),
+    { number: 77, url: "https://github.com/o/r/pull/77", state: "open", isDraft: true },
+  );
+  assert.equal(
+    issueHasOpenPr({
+      kind: "issue",
+      number: 1,
+      pipeline: {
+        status: "completed",
+        threadState: "discarded",
+        pullRequest: { url: "https://github.com/o/r/pull/77", state: "closed", isDraft: false },
+      },
+    }),
+    false,
+  );
+});
+
+test("summarizePrReadiness reports review, failures, tests, e2e, and failure-first order", async () => {
+  const { summarizePrReadiness } = await import("./hub.js");
+  const summary = summarizePrReadiness({
+    kind: "pullRequest",
+    number: 157,
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    reviewDecision: null,
+    pipeline: { status: "completed", writablePr: false, prReviewSubmitted: true, id: "R4" },
+    checks: [
+      { name: "fmt", workflowName: "check", status: "COMPLETED", conclusion: "SUCCESS" },
+      { name: "macos / test", workflowName: "test", status: "COMPLETED", conclusion: "SUCCESS" },
+      {
+        name: "cargo mutants",
+        workflowName: "mutants",
+        status: "COMPLETED",
+        conclusion: "SKIPPED",
+      },
+      {
+        name: "macos / page e2e",
+        workflowName: "test",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+      },
+    ],
+  });
+  assert.equal(summary.review.label, "Reviewed");
+  assert.equal(summary.review.tone, "done");
+  assert.equal(summary.failures.label, "1 failing");
+  assert.equal(summary.failures.tone, "failed");
+  assert.equal(summary.tests.label, "Passed");
+  assert.equal(summary.tests.tone, "done");
+  assert.equal(summary.e2e.label, "Failed");
+  assert.equal(summary.e2e.tone, "failed");
+  assert.equal(summary.sortedChecks[0].name, "macos / page e2e");
+  assert.equal(summary.sortedChecks.at(-1).name, "cargo mutants");
+
+  const unreviewed = summarizePrReadiness({
+    kind: "pullRequest",
+    number: 158,
+    isDraft: false,
+    mergeable: "CONFLICTING",
+    reviewDecision: null,
+    checks: [],
+  });
+  assert.equal(unreviewed.review.label, "Not reviewed");
+  assert.equal(unreviewed.failures.label, "Conflicts");
+  assert.equal(unreviewed.tests.label, "Not run");
+  assert.equal(unreviewed.e2e.label, "No E2E");
+});

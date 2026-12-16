@@ -152,6 +152,15 @@ impl Site {
         let mut input: CreatePlanInput = parse_body(body, Error::BadRequest)?;
         let repo = Repo::open(Path::new(input.repo_path.trim()))?;
         input.repo_path = repo.root().to_string_lossy().into_owned();
+        if let Some(src) = &input.source_issue
+            && let Some(pr) = self.open_pr_for_issue(&input.repo_path, src.number)
+        {
+            return Err(Error::BadRequest(format!(
+                "issue #{} already has {pr} open; review or update that PR instead of planning a \
+                 new implementation",
+                src.number
+            )));
+        }
         if input.repo_name.trim().is_empty() {
             input.repo_name = repo.root().file_name().map_or_else(
                 || input.repo_path.clone(),

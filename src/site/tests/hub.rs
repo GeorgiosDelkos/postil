@@ -2162,3 +2162,71 @@ fn hub_evaluate_respects_freshness_on_open_regardless_of_autopilot() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("No enabled and installed AI agent"), "{body}");
 }
+
+#[test]
+fn issue_with_open_pr_blocks_implement_plan_and_auto_evaluation() {
+    let repo = TempRepo::new("hub-open-pr-blocks");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[]);
+    let repo_path = repo.root.to_string_lossy().into_owned();
+
+    let issue = sample_auto_issue(&repo_path, 55, "Add widget");
+    let mut pr = sample_auto_issue(&repo_path, 91, "Add widget (#55)");
+    pr.kind = WorkKind::PullRequest;
+    pr.body = "Closes #55\n\nImplemented.".to_owned();
+    pr.url = "https://github.com/owner/repo/pull/91".to_owned();
+    site.hub.seed_snapshot(&repo_path, vec![issue, pr]);
+
+    // 1. Auto-evaluation (`force: false`) skips an issue that already has an open PR.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/hub/evaluate",
+        &serde_json::json!({
+            "repo": repo_path,
+            "kind": "issue",
+            "number": 55,
+            "force": false,
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let eval_reply: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(eval_reply["linkedPr"]["number"], 91);
+    assert!(eval_reply["aiEvaluating"].is_null());
+
+    // 2. Starting an Issue implementation lane is refused when an open PR exists.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/lane/start",
+        &serde_json::json!({
+            "lane": "easy",
+            "kind": "issue",
+            "number": 55,
+            "title": "Add widget",
+            "body": "",
+            "url": "https://github.com/owner/repo/issues/55",
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #91"), "{body}");
+
+    // 3. Creating a Planning Mode session from that source issue is also refused.
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/plans",
+        &serde_json::json!({
+            "repoPath": repo_path,
+            "repoName": "repo",
+            "title": "Plan #55",
+            "sourceIssue": {
+                "number": 55,
+                "title": "Add widget",
+                "url": "https://github.com/owner/repo/issues/55"
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("PR #91"), "{body}");
+}

@@ -540,20 +540,22 @@ impl Site {
         if !settings.lanes().auto_triage {
             return false;
         }
+        let mut items = self.hub.open_issues_for_eval();
+        self.attach_hub_pipelines(&mut items);
+        items.retain(|item| !crate::hub::eval::issue_has_pr_or_active_work(item));
+        if items.is_empty() {
+            return self.issue_eval.has_active();
+        }
         // If startup PATH discovery is still in flight, keep the short Hub scheduler cadence so
         // open issues don't sleep for the full 5-minute sync interval before their first check.
         if self.agents.path().is_none() {
-            return !self.hub.open_issues_for_eval().is_empty();
+            return true;
         }
         let Some(agent) = self.issue_eval_agent(&settings) else {
             return false;
         };
         if self.issue_eval_over_quota(&settings, &agent.name) {
             return false;
-        }
-        let items = self.hub.open_issues_for_eval();
-        if items.is_empty() {
-            return self.issue_eval.has_active();
         }
         let mut repo_heads = std::collections::HashMap::new();
         for item in &items {

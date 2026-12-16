@@ -90,15 +90,43 @@ fn truncate_bytes(raw: &str, max_bytes: usize, suffix: &str) -> String {
 /// Key uniquely identifying one open Hub item in a monitored repository.
 pub(crate) type EvalKey = (String, WorkKind, u64);
 
+/// Returns `true` when an open issue already has an open/merged PR (either linked from the repo's
+/// open PRs or attached to its local pipeline), a completed pipeline ready to open a PR, or an
+/// actively running pipeline — so automatic background/on-open re-evaluation should be skipped.
+pub(crate) fn issue_has_pr_or_active_work(item: &HubItem) -> bool {
+    if item.kind != WorkKind::Issue {
+        return false;
+    }
+    if item.linked_pr.is_some() {
+        return true;
+    }
+    let Some(pipe) = &item.pipeline else {
+        return false;
+    };
+    if pipe
+        .pull_request
+        .as_ref()
+        .is_some_and(|pr| pr.state != crate::thread::PullState::Closed)
+    {
+        return true;
+    }
+    if pipe.status.is_active() {
+        return true;
+    }
+    pipe.status == crate::run::pipeline::PipelineStatus::Completed
+        && pipe.thread_state == Some(crate::thread::State::Open)
+}
+
 /// Returns `true` when `item` is an open issue whose background AI evaluation is missing, past
 /// `interval_secs`, or invalidated by a newer issue revision or repository `HEAD` commit.
+/// Always returns `false` when [`issue_has_pr_or_active_work`] is true.
 pub(crate) fn is_evaluation_stale(
     item: &HubItem,
     current_repo_head: Option<&str>,
     interval_secs: u64,
     now: u64,
 ) -> bool {
-    if item.kind != WorkKind::Issue {
+    if item.kind != WorkKind::Issue || issue_has_pr_or_active_work(item) {
         return false;
     }
     let Some(eval) = &item.ai_evaluation else {
@@ -1730,5 +1758,155 @@ rl.on('line', (line) => {{
 
         // Closing while idle returns promptly without deadlocking.
         evaluator.close();
+    }
+
+    #[test]
+    fn closing_issue_numbers_parses_github_keywords_and_ignores_fences_and_other_repos() {
+        use crate::hub::closing_issue_numbers;
+
+        let body = concat!(
+            "Closes #42\n",
+            "Fixes: #7 and resolves owner/repo#99\n",
+            "Fixed https://github.com/owner/repo/issues/105.\n",
+            "Closes other/repo#55\n",
+            "Fixes https://github.com/other/repo/issues/56\n",
+            "Fixes https://github.com/owner/repo/issues/57#issuecomment-123\n",
+            "Bugfix #12, prefix #13, unclosed #14, related to #15, fixes #16a\n",
+            "```\nCloses #88\n```\n",
+        );
+        assert_eq!(
+            closing_issue_numbers(body, Some("owner/repo")),
+            vec![42, 7, 99, 105]
+        );
+    }
+
+    #[test]
+    fn stale_check_skips_issues_with_open_pr_or_ready_pipeline_but_allows_closed_pr() {
+        use crate::hub::pipelines::HubPipelinePrSummary;
+        use crate::hub::{HubLinkedPr, HubPipelineSummary};
+        use crate::run::pipeline::PipelineStatus;
+        use crate::thread::{PullState, State as ThreadState};
+
+        let pipe_with =
+            |status, thread_state, pr: Option<HubPipelinePrSummary>| HubPipelineSummary {
+                id: "R1".to_owned(),
+                lane: Lane::Middle,
+                status,
+                current_stage: 0,
+                stages: Vec::new(),
+                active_run_id: None,
+                created_at: 100,
+                pull_request: pr,
+                pr_review_submitted: false,
+                writable_pr: false,
+                thread_state,
+                runs_elsewhere: false,
+            };
+
+        let mut with_linked_pr = sample_issue(1, "Has open PR", "2026-01-01T00:00:00Z");
+        with_linked_pr.linked_pr = Some(HubLinkedPr {
+            number: 50,
+            url: "https://github.com/o/r/pull/50".to_owned(),
+            is_draft: true,
+        });
+        assert!(!is_evaluation_stale(
+            &with_linked_pr,
+            Some("h1"),
+            3600,
+            10_000
+        ));
+
+        let mut with_pipe_pr = sample_issue(2, "Has pipeline PR", "2026-01-01T00:00:00Z");
+        with_pipe_pr.pipeline = Some(pipe_with(
+            PipelineStatus::Completed,
+            Some(ThreadState::Open),
+            Some(HubPipelinePrSummary {
+                url: "https://github.com/o/r/pull/51".to_owned(),
+                state: PullState::Open,
+                is_draft: Some(false),
+            }),
+        ));
+        assert!(!is_evaluation_stale(
+            &with_pipe_pr,
+            Some("h1"),
+            3600,
+            10_000
+        ));
+
+        let mut ready_to_open = sample_issue(3, "Completed worktree", "2026-01-01T00:00:00Z");
+        ready_to_open.pipeline = Some(pipe_with(
+            PipelineStatus::Completed,
+            Some(ThreadState::Open),
+            None,
+        ));
+        assert!(!is_evaluation_stale(
+            &ready_to_open,
+            Some("h1"),
+            3600,
+            10_000
+        ));
+
+        // A closed (unmerged) PR whose thread was discarded resumes automatic evaluation.
+        let mut closed_pr = sample_issue(4, "Closed unmerged PR", "2026-01-01T00:00:00Z");
+        closed_pr.pipeline = Some(pipe_with(
+            PipelineStatus::Completed,
+            Some(ThreadState::Discarded),
+            Some(HubPipelinePrSummary {
+                url: "https://github.com/o/r/pull/52".to_owned(),
+                state: PullState::Closed,
+                is_draft: Some(false),
+            }),
+        ));
+        assert!(is_evaluation_stale(&closed_pr, Some("h1"), 3600, 10_000));
+    }
+
+    #[test]
+    fn open_issues_for_eval_stamps_linked_pr_from_same_repo_open_pr() {
+        use crate::github::GhPr;
+        use crate::hub::evaluate_pr;
+
+        let agents = Scanner::new(std::ffi::OsString::new);
+        let memory = crate::memory::Memory::new(agents.clone());
+        let hub = HubManager::new(None, agents, memory, Arc::new(|| {}));
+        let issue_with_pr = sample_issue(42, "Fix bug", "2026-01-01T00:00:00Z");
+        let issue_without_pr = sample_issue(43, "Other bug", "2026-01-01T00:00:00Z");
+        let pr = evaluate_pr(
+            "/tmp/repo",
+            "repo",
+            GhPr {
+                number: 101,
+                title: "Fix bug (#42)".to_owned(),
+                body: "Closes #42\n\nImplemented in Postil.".to_owned(),
+                url: "https://github.com/owner/repo/pull/101".to_owned(),
+                labels: Vec::new(),
+                assignees: Vec::new(),
+                author: "dev".to_owned(),
+                head_ref: "postil/r1-fix".to_owned(),
+                head_oid: "abc123".to_owned(),
+                base_ref: "main".to_owned(),
+                is_draft: false,
+                is_cross_repository: false,
+                mergeable: "MERGEABLE".to_owned(),
+                review_decision: String::new(),
+                checks_state: String::new(),
+                checks: Vec::new(),
+                additions: 10,
+                deletions: 2,
+                changed_files: 1,
+                created_at: "2026-01-02T00:00:00Z".to_owned(),
+                updated_at: "2026-01-02T00:00:00Z".to_owned(),
+            },
+            Vec::new(),
+            &[],
+        );
+        hub.seed_snapshot("/tmp/repo", vec![issue_with_pr, issue_without_pr, pr]);
+
+        let issues = hub.open_issues_for_eval();
+        let i42 = issues.iter().find(|i| i.number == 42).unwrap();
+        let i43 = issues.iter().find(|i| i.number == 43).unwrap();
+        assert_eq!(i42.linked_pr.as_ref().map(|p| p.number), Some(101));
+        assert!(i43.linked_pr.is_none());
+        assert!(!is_evaluation_stale(i42, Some("h1"), 3600, 10_000));
+        assert!(is_evaluation_stale(i43, Some("h1"), 3600, 10_000));
     }
 }
