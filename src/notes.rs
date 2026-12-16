@@ -675,7 +675,7 @@ pub(crate) fn listed(repo: &Repo, ids: &[String]) -> Result<String> {
 /// `text` as Markdown inline code: in a run of backticks longer than any it holds, with a
 /// space inside each end when it starts or ends with one, so a path with a backtick stays one
 /// span.
-fn code_span(text: &str) -> String {
+pub(crate) fn code_span(text: &str) -> String {
     let ticks = "`".repeat(crate::standards::longest_backtick_run(text) + 1);
     let pad = if text.starts_with('`') || text.ends_with('`') {
         " "

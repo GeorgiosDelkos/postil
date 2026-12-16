@@ -1762,9 +1762,9 @@ impl HubManager {
                 state.items.retain(|existing| {
                     !(existing.kind == WorkKind::Issue && existing.number == number)
                 });
-                state
-                    .pending_created
-                    .retain(|(existing, _)| existing.number != number);
+                state.pending_created.retain(|(existing, _)| {
+                    !(existing.kind == WorkKind::Issue && existing.number == number)
+                });
                 state
                     .pending_closed
                     .retain(|&(k, n, _)| !(k == WorkKind::Issue && n == number));
@@ -1823,7 +1823,7 @@ impl HubManager {
         let inner = lock(&self.inner);
         let key = Self::resolve_state_key(&inner.by_path, repo_path)?;
         let state = inner.by_path.get(&key)?;
-        if state.last_synced.is_none() && state.items.is_empty() {
+        if !state.has_synced_once {
             return None;
         }
         Some(
@@ -1897,14 +1897,19 @@ impl HubManager {
                     mutated = true;
                 }
                 for &issue_num in &closed_issues {
-                    state
-                        .pending_created
-                        .retain(|(existing, _)| existing.number != issue_num);
+                    state.pending_created.retain(|(existing, _)| {
+                        !(existing.kind == WorkKind::Issue && existing.number == issue_num)
+                    });
                     state
                         .pending_closed
                         .retain(|&(k, n, _)| !(k == WorkKind::Issue && n == issue_num));
                     state.pending_closed.push((WorkKind::Issue, issue_num, now));
                     mutated = true;
+                }
+                if let Some(pr_num) = pr_number {
+                    state.pending_created.retain(|(existing, _)| {
+                        !(existing.kind == WorkKind::PullRequest && existing.number == pr_num)
+                    });
                 }
                 if mutated {
                     state.events_etag = None;
@@ -1925,6 +1930,111 @@ impl HubManager {
             (self.notify)();
         }
         closed_issues
+    }
+
+    /// Immediately inserts a newly opened pull request into the cached Hub item list for
+    /// `repo_path` (when monitored in Hub), records it in `pending_created` so an in-flight sync
+    /// cannot drop it while GitHub's list catches up, saves the cache when already synced once,
+    /// and notifies listeners. Returns the matched Hub repository key so the caller can trigger a
+    /// background sync to hydrate full GitHub metadata and checks.
+    pub(crate) fn record_opened_pr(
+        &self,
+        repo_path: &Path,
+        opened: &crate::run::OpenedPullRequest,
+    ) -> Option<String> {
+        self.follow_file();
+        let canonical = repo_path.canonicalize().ok();
+        let raw_str = repo_path.to_string_lossy();
+        let writing = lock(&self.cache_writes);
+        let (matched_key, inserted, to_save) = {
+            let mut inner = lock(&self.inner);
+            let key = inner
+                .repos
+                .iter()
+                .find(|r| {
+                    r.path == raw_str.as_ref()
+                        || canonical.as_ref().is_some_and(|c| {
+                            c.to_string_lossy() == r.path
+                                || Path::new(&r.path).canonicalize().ok().as_ref() == Some(c)
+                        })
+                })
+                .map(|r| r.path.clone());
+            let key = key?;
+            let state = inner.by_path.entry(key.clone()).or_default();
+            // If `gh pr create` recovered an already-existing PR that Hub already tracks (e.g. a
+            // non-draft PR with real checks/reviews), keep the richer entry intact and just mark
+            // the repo for an immediate full refresh so we never emit a bogus draft->ready event.
+            let already_tracked = state.items.iter().any(|existing| {
+                existing.kind == WorkKind::PullRequest && existing.number == opened.number
+            });
+            if already_tracked {
+                state.events_etag = None;
+                state.full_fetch_wanted = true;
+                (key, false, None)
+            } else {
+                let repo_name = Path::new(&key)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&key)
+                    .to_owned();
+                let mut item = evaluate_pr(
+                    &key,
+                    &repo_name,
+                    github::GhPr {
+                        number: opened.number,
+                        title: opened.title.clone(),
+                        body: opened.body.clone(),
+                        url: opened.url.clone(),
+                        labels: Vec::new(),
+                        assignees: Vec::new(),
+                        author: String::new(),
+                        head_ref: opened.head_ref.clone(),
+                        head_oid: opened.head_oid.clone(),
+                        base_ref: opened.base_ref.clone(),
+                        is_draft: opened.is_draft,
+                        is_cross_repository: false,
+                        mergeable: String::new(),
+                        review_decision: String::new(),
+                        checks_state: String::new(),
+                        checks: Vec::new(),
+                        additions: 0,
+                        deletions: 0,
+                        changed_files: opened.changed_files,
+                        created_at: String::new(),
+                        updated_at: String::new(),
+                    },
+                    Vec::new(),
+                    &[],
+                );
+                item.created_here = true;
+                item.linked_issues = pr_closing_issues(&item);
+                state.items.push(item.clone());
+                state.pending_created.retain(|(existing, _)| {
+                    !(existing.kind == WorkKind::PullRequest && existing.number == item.number)
+                });
+                state
+                    .pending_closed
+                    .retain(|&(k, n, _)| !(k == WorkKind::PullRequest && n == item.number));
+                state.pending_created.push((item, now_secs()));
+                state.events_etag = None;
+                state.full_fetch_wanted = true;
+                let snapshot = state
+                    .has_synced_once
+                    .then(|| state.cache_snapshot())
+                    .flatten();
+                (key, true, snapshot)
+            }
+        };
+        if let Some((ts, items, etag)) = to_save
+            && let Some(repo) = self.cached_repo(&matched_key)
+        {
+            save_repo_cache(&repo, ts, &items, etag);
+        }
+        drop(writing);
+        if inserted {
+            (self.notify)();
+        }
+        Some(matched_key)
     }
 
     /// Keeps `item`, an issue just made in `key`, with its repository's items under the locks
@@ -1963,10 +2073,9 @@ impl HubManager {
             ..item.clone()
         };
         state.items.push(created.clone());
-        // Only issues are created here, so the number alone names one.
-        state
-            .pending_created
-            .retain(|(existing, _)| existing.number != item.number);
+        state.pending_created.retain(|(existing, _)| {
+            !(existing.kind == item.kind && existing.number == item.number)
+        });
         state
             .pending_closed
             .retain(|&(k, n, _)| !(k == item.kind && n == item.number));

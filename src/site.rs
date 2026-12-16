@@ -560,6 +560,16 @@ impl Site {
         }
     }
 
+    /// Called immediately after `Runner::open_pull_request` creates a draft pull request on
+    /// GitHub: inserts the PR into the Hub cache right away (so Triage and the PR list update
+    /// immediately) and triggers a background sync to hydrate full GitHub metadata and checks.
+    fn on_pr_opened(&self, repo_root: &Path, opened: &crate::run::OpenedPullRequest) {
+        if let Some(key) = self.hub.record_opened_pr(repo_root, opened) {
+            let use_memory = triages_with_memory(&self.current_settings(), self.memory.is_ready());
+            self.hub.sync_repo(&key, use_memory);
+        }
+    }
+
     /// Resolves the first installed read-only agent for background Hub issue evaluation (`Fast`
     /// tier slots in order -> Analyzer -> Default), returning `None` when none is available or
     /// when the login-shell PATH scan has not finished yet.
@@ -944,8 +954,10 @@ impl Site {
             self.home.clone(),
             self.usage_file.clone(),
         );
+        let hub_for_open = self.hub.clone();
         if let Some(weak_site) = self.self_weak.get().cloned() {
             let weak_space = std::sync::Weak::clone(&weak_site);
+            let weak_open = std::sync::Weak::clone(&weak_site);
             runner.set_space_reclaimer(Arc::new(move |requesting_root| {
                 if let Some(site) = weak_space.upgrade() {
                     site.reclaim_space_from_other_repos(requesting_root);
@@ -955,6 +967,17 @@ impl Site {
                 if let Some(site) = weak_site.upgrade() {
                     site.on_pr_merged(repo_root, pr_num, issues, skip_id);
                 }
+            }));
+            runner.set_pr_opened_callback(Arc::new(move |repo_root, opened| {
+                if let Some(site) = weak_open.upgrade() {
+                    site.on_pr_opened(repo_root, &opened);
+                }
+            }));
+        } else {
+            // Even before `start_background_services` runs (or in tests without background
+            // daemons), immediately add newly opened PRs to the Hub PR list.
+            runner.set_pr_opened_callback(Arc::new(move |repo_root, opened| {
+                let _ = hub_for_open.record_opened_pr(repo_root, &opened);
             }));
         }
         Project {
@@ -992,6 +1015,16 @@ impl Site {
                 },
             ) as crate::run::PrMergedCallback
         };
+        let make_open_cb = || {
+            let weak_site = Arc::downgrade(self);
+            Arc::new(
+                move |repo_root: &Path, opened: crate::run::OpenedPullRequest| {
+                    if let Some(site) = weak_site.upgrade() {
+                        site.on_pr_opened(repo_root, &opened);
+                    }
+                },
+            ) as crate::run::PrOpenedCallback
+        };
         if let Some(project) = self
             .project
             .read()
@@ -1000,10 +1033,12 @@ impl Site {
         {
             project.runner.set_space_reclaimer(make_cb());
             project.runner.set_pr_merged_callback(make_merge_cb());
+            project.runner.set_pr_opened_callback(make_open_cb());
         }
         for project in lock(&self.background_projects).values() {
             project.runner.set_space_reclaimer(make_cb());
             project.runner.set_pr_merged_callback(make_merge_cb());
+            project.runner.set_pr_opened_callback(make_open_cb());
         }
     }
 
