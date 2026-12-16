@@ -22,6 +22,7 @@ import {
   laneSummary,
   memoryBackendSummary,
   parseIssueLabels,
+  prQuickFixAction,
   reEvaluatedLaneState,
   resetCustomLane,
   resetHubPane,
@@ -746,4 +747,60 @@ test("draftCloseIssueComment builds prefilled closing comments for fixed and irr
   assert.match(irrelevant.comment, /Legacy drawer was removed/);
   assert.doesNotMatch(irrelevant.comment, /Details:/);
   assert.match(irrelevant.comment, /Please reopen if this is still needed/);
+});
+
+test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and forks", () => {
+  const failingCheck = { name: "ci / test", status: "COMPLETED", conclusion: "FAILURE" };
+  const passingCheck = { name: "ci / test", status: "COMPLETED", conclusion: "SUCCESS" };
+
+  assert.equal(prQuickFixAction({ kind: "issue", number: 1, mergeable: "CONFLICTING" }), null);
+  assert.equal(
+    prQuickFixAction({
+      kind: "pullRequest",
+      number: 10,
+      isFork: true,
+      mergeable: "CONFLICTING",
+      checks: [failingCheck],
+    }),
+    null,
+  );
+  assert.equal(
+    prQuickFixAction({
+      kind: "pullRequest",
+      number: 11,
+      mergeable: "MERGEABLE",
+      checks: [passingCheck],
+    }),
+    null,
+  );
+
+  const ciOnly = prQuickFixAction({
+    kind: "pullRequest",
+    number: 12,
+    mergeable: "MERGEABLE",
+    checks: [failingCheck],
+  });
+  assert.equal(ciOnly.kind, "ci");
+  assert.equal(ciOnly.labelBase, "Fix Failing CI");
+  assert.equal(ciOnly.resolveConflicts, false);
+
+  const conflictsOnly = prQuickFixAction({
+    kind: "pullRequest",
+    number: 13,
+    mergeable: "CONFLICTING",
+    checks: [],
+  });
+  assert.equal(conflictsOnly.kind, "conflicts");
+  assert.equal(conflictsOnly.labelBase, "Resolve Conflicts");
+  assert.equal(conflictsOnly.resolveConflicts, true);
+
+  const both = prQuickFixAction({
+    kind: "pullRequest",
+    number: 14,
+    mergeable: "conflicting",
+    checks: [failingCheck],
+  });
+  assert.equal(both.kind, "conflicts_and_ci");
+  assert.equal(both.labelBase, "Resolve Conflicts & Fix CI");
+  assert.equal(both.resolveConflicts, true);
 });

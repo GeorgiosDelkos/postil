@@ -546,7 +546,7 @@ export function summarizePrReadiness(item) {
   }
 
   // 2. Failures & mergeability
-  const hasConflicts = item?.mergeable === "CONFLICTING";
+  const hasConflicts = isConflictingPr(item);
   const firstFailed = sortedChecks.find((c) => checkBucket(c) === "failed");
   const firstAction = sortedChecks.find((c) => checkBucket(c) === "action");
   let failures;
@@ -778,4 +778,40 @@ export function draftCloseIssueComment(item) {
       : "Please reopen if you are still seeing this issue.",
   );
   return { reason, comment: parts.join("\n\n") };
+}
+
+// Returns true when GitHub reports merge conflicts on `item`.
+export function isConflictingPr(item) {
+  return String(item?.mergeable ?? "").toUpperCase() === "CONFLICTING";
+}
+
+// Returns the one-click writable PR remediation action when a non-fork PR has merge conflicts
+// and/or failing CI checks, or `null` when no fix action applies.
+export function prQuickFixAction(item) {
+  if (item?.kind !== "pullRequest" || item.isFork) return null;
+  const hasConflicts = isConflictingPr(item);
+  const hasFailingCi = (item.checks ?? []).some(isFailingCheck);
+  if (!hasConflicts && !hasFailingCi) return null;
+  if (hasConflicts && hasFailingCi) {
+    return {
+      kind: "conflicts_and_ci",
+      labelBase: "Resolve Conflicts & Fix CI",
+      resolveConflicts: true,
+      extraInstructions: `Resolve the merge conflicts with the base branch and fix the failing CI checks on PR #${item.number}, then verify locally with tests and lints so the PR is ready to merge.`,
+    };
+  }
+  if (hasConflicts) {
+    return {
+      kind: "conflicts",
+      labelBase: "Resolve Conflicts",
+      resolveConflicts: true,
+      extraInstructions: `Resolve the merge conflicts between PR #${item.number} and its base branch, and verify locally with tests and lints so the PR is ready to merge.`,
+    };
+  }
+  return {
+    kind: "ci",
+    labelBase: "Fix Failing CI",
+    resolveConflicts: false,
+    extraInstructions: `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
+  };
 }

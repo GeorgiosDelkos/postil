@@ -381,15 +381,6 @@ body.plan-mode > .divider {
   color: var(--text-strong);
 }
 
-.hub-draft-pill {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--note-wash);
-  color: var(--note);
-  font-size: var(--fs-xs);
-  font-weight: 500;
-}
-
 .hub-diff-stat {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -762,12 +753,13 @@ body.plan-mode > .divider {
   gap: 6px;
   padding: 2px 0 0;
   border-bottom: 0;
+  container-type: inline-size;
 }
 
 /* Clean borderless underline filter tabs (All · Issues 2 · PRs 0). */
 .hub-side-controls .hub-kind-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   gap: 0;
   padding: 0;
@@ -779,10 +771,13 @@ body.plan-mode > .divider {
 
 .hub-side-controls .hub-kind-tab {
   justify-content: center;
+  min-width: 0;
   height: 26px;
   padding: 0 4px;
   margin-bottom: -1px;
   gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
   font-size: var(--fs-xs);
   font-weight: 500;
   color: var(--text-muted);
@@ -794,6 +789,12 @@ body.plan-mode > .divider {
   transition:
     color 140ms ease,
     border-bottom-color 140ms ease;
+}
+
+@container (max-width: 215px) {
+  .hub-side-controls .hub-kind-tab-icon {
+    display: none;
+  }
 }
 
 .hub-side-controls .hub-kind-tab:hover {
@@ -1540,6 +1541,72 @@ button.hub-chip:hover {
   background: var(--accent);
 }
 
+.hub-tree-item.hub-card.kind-issue.selected::before {
+  background: var(--added);
+}
+
+.hub-tree-item.hub-card.kind-pr {
+  background: var(--map-wash);
+}
+
+.hub-tree-item.hub-card.kind-pr:hover {
+  background: var(--hover);
+  border-color: var(--map-border);
+}
+
+.hub-tree-item.hub-card.kind-pr.selected {
+  background: var(--raised);
+  border-color: var(--map-border);
+}
+
+.hub-tree-item.hub-card.kind-pr.selected::before {
+  background: var(--map);
+}
+
+.hub-tree-item.hub-card.kind-pr-draft {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  border-style: dashed;
+}
+
+.hub-tree-item.hub-card.kind-pr-draft:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.hub-tree-item.hub-card.kind-pr-draft.selected {
+  background: var(--raised);
+  border-color: var(--border-strong);
+}
+
+.hub-tree-item.hub-card.kind-pr-draft.selected::before {
+  background: var(--text-muted);
+}
+
+.hub-tree-item.hub-card.kind-pr.is-working,
+.hub-tree-item.hub-card.kind-pr-draft.is-working {
+  border-color: var(--accent-border);
+}
+
+.hub-tree-item.hub-card.kind-pr.is-gate,
+.hub-tree-item.hub-card.kind-pr-draft.is-gate {
+  border-color: var(--attention-border);
+}
+
+.hub-kind-tab-icon {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+
+.hub-kind-tab-icon.kind-issue {
+  color: var(--added);
+}
+
+.hub-kind-tab-icon.kind-pr {
+  color: var(--map);
+}
+
 .hub-tree-item-top {
   display: flex;
   align-items: center;
@@ -1552,26 +1619,83 @@ button.hub-chip:hover {
 .hub-tree-item-id {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
 }
 
-.hub-tree-kind-icon {
-  width: 12px;
-  height: 12px;
+.hub-tree-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-xs);
+  border: 1px solid transparent;
   flex: none;
-  color: var(--text-muted);
+  transition:
+    transform 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
 }
 
-.hub-tree-kind-icon.is-pr,
-.hub-tree-item.selected .hub-tree-kind-icon {
-  color: var(--accent);
+.hub-tree-kind-badge.kind-issue {
+  background: var(--added-wash);
+  color: var(--added);
+  border-color: var(--border-strong);
+}
+
+.hub-tree-kind-badge.kind-pr {
+  background: var(--map-wash);
+  color: var(--map);
+  border-color: var(--map-border);
+}
+
+.hub-tree-kind-badge.kind-pr-draft {
+  background: var(--surface);
+  color: var(--text-muted);
+  border-color: var(--border-strong);
+  border-style: dashed;
+}
+
+.hub-tree-item:hover .hub-tree-kind-badge,
+.hub-tree-item.selected .hub-tree-kind-badge {
+  transform: scale(1.06);
+}
+
+.hub-tree-item:hover .hub-tree-kind-badge.kind-issue,
+.hub-tree-item.selected .hub-tree-kind-badge.kind-issue {
+  border-color: var(--added);
+}
+
+.hub-tree-item:hover .hub-tree-kind-badge.kind-pr,
+.hub-tree-item.selected .hub-tree-kind-badge.kind-pr {
+  border-color: var(--map);
+}
+
+.hub-tree-item:hover .hub-tree-kind-badge.kind-pr-draft,
+.hub-tree-item.selected .hub-tree-kind-badge.kind-pr-draft {
+  border-color: var(--text-muted);
+}
+
+.hub-tree-kind-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: inherit;
 }
 
 .hub-tree-num {
   flex: none;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.hub-tree-num.kind-pr {
+  color: var(--map);
+}
+
+.hub-tree-num.kind-pr-draft {
   color: var(--text-muted);
 }
 
@@ -1696,10 +1820,40 @@ button.hub-chip:hover {
 .hub-kind-pill {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   color: var(--text-muted);
+}
+
+.hub-kind-pill {
+  padding: 1px 7px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  font-weight: 600;
+}
+
+.hub-kind-pill .hub-meta-icon {
+  color: inherit;
+}
+
+.hub-kind-pill.kind-issue {
+  background: var(--added-wash);
+  color: var(--added);
+  border-color: var(--border-strong);
+}
+
+.hub-kind-pill.kind-pr {
+  background: var(--map-wash);
+  color: var(--map);
+  border-color: var(--map-border);
+}
+
+.hub-kind-pill.kind-pr-draft {
+  background: var(--surface);
+  color: var(--text-muted);
+  border-color: var(--border-strong);
+  border-style: dashed;
 }
 
 .hub-lane-chip {
@@ -4097,32 +4251,52 @@ button.hub-chip:hover {
 }
 
 .hub-tree-pr-branch.selected::before {
-  border-color: var(--accent);
+  border-color: var(--map);
+}
+
+.hub-tree-pr-branch.is-draft.selected::before {
+  border-color: var(--text-muted);
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card {
   padding: 6px 7px 6px 9px;
   gap: 3px;
-  background: var(--surface);
+  background: var(--map-wash);
   border-color: var(--border);
 }
 
-.hub-tree-item.hub-tree-pr-child.hub-card.is-working {
-  border-color: var(--accent-border);
-}
-
-.hub-tree-item.hub-tree-pr-child.hub-card.is-gate {
-  border-color: var(--attention-border);
+.hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  border-style: dashed;
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card:hover {
   background: var(--hover);
+  border-color: var(--map-border);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft:hover {
   border-color: var(--border-strong);
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card.selected {
   background: var(--raised);
+  border-color: var(--map-border);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft.selected {
+  border-color: var(--border-strong);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card.is-working,
+.hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft.is-working {
   border-color: var(--accent-border);
+}
+
+.hub-tree-item.hub-tree-pr-child.hub-card.is-gate,
+.hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft.is-gate {
+  border-color: var(--attention-border);
 }
 
 .hub-tree-item.hub-tree-pr-child .hub-tree-item-title {

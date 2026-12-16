@@ -34,8 +34,14 @@
   .map-edge-line,
   .map-node,
   .map-node-box,
-  .map-group-head {
+  .map-group-head,
+  .hub-tree-kind-badge {
     transition: none;
+  }
+
+  .hub-tree-item:hover .hub-tree-kind-badge,
+  .hub-tree-item.selected .hub-tree-kind-badge {
+    transform: none;
   }
 
   .run-progress.indeterminate .run-progress-fill {

@@ -30,6 +30,7 @@ import {
   flattenRepoHubTree,
   formatAge,
   initialLaneState,
+  isConflictingPr,
   issueHasOpenPr,
   issueHasReadyPr,
   issueLinkedPrNumbers,
@@ -38,6 +39,7 @@ import {
   laneLabel,
   laneSummary,
   openPrInfo,
+  prQuickFixAction,
   reEvaluatedLaneState,
   resetCustomLane,
   selectLaneOption,
@@ -91,13 +93,21 @@ function hasPlanJudge(lane, stages, baseLane = null) {
 // "gate" or "running": how an active pipeline `pipe` is toned.
 const activeTone = (pipe) => (pipe.status === "awaitingGate" ? "gate" : "running");
 
-// The pill that says what `item` is: its kind's icon and its number.
+// Visual identity for an Issue, open PR, or draft PR (icon glyph, CSS class, and label).
+function itemKindMeta(item) {
+  if (item.kind === "pullRequest") {
+    return item.isDraft
+      ? { icon: "prDraft", cls: "kind-pr kind-pr-draft", label: "Draft PR" }
+      : { icon: "pr", cls: "kind-pr", label: "PR" };
+  }
+  return { icon: "issue", cls: "kind-issue", label: "Issue" };
+}
+
+// The pill that says what `item` is: its kind's icon, label, and number.
 function kindPill(item) {
-  const pill = el("span", "hub-kind-pill");
-  pill.append(
-    uiIcon(item.kind === "pullRequest" ? "pr" : "issue", "hub-meta-icon"),
-    el("span", "", `#${item.number}`),
-  );
+  const meta = itemKindMeta(item);
+  const pill = el("span", `hub-kind-pill ${meta.cls}`);
+  pill.append(uiIcon(meta.icon, "hub-meta-icon"), el("span", "", `${meta.label} #${item.number}`));
   return pill;
 }
 
@@ -742,13 +752,19 @@ export function hubView({
    * Starts `lane` on `item`. A writable PR run is told its failing CI by the server, as the Hub
    * read it, apart from `extraInstructions`, which are the engineer's.
    */
-  async function startSelected(item, lane, extraInstructions = null, { writablePr = null } = {}) {
+  async function startSelected(
+    item,
+    lane,
+    extraInstructions = null,
+    { writablePr = null, resolveConflicts = null } = {},
+  ) {
     if (ui.launching) return;
     ui.launching = true;
     render();
     try {
       const stages = activeStages();
       const isWritablePr = writablePr ?? (item.kind === "pullRequest" && ui.prMode === "fix");
+      const shouldResolveConflicts = isWritablePr && (resolveConflicts ?? isConflictingPr(item));
       const payload = {
         repoPath: item.repoPath,
         lane,
@@ -764,6 +780,7 @@ export function hubView({
         humanGate: hasPlanJudge(lane, stages, ui.baseLane) ? ui.humanGate : false,
         memories: item.memories ?? [],
         writablePr: isWritablePr,
+        resolveConflicts: shouldResolveConflicts,
         isDraft: item.kind === "pullRequest" ? Boolean(item.isDraft) : null,
       };
       if (extraInstructions) {
@@ -890,15 +907,20 @@ export function hubView({
     kindTabs.setAttribute("aria-label", "Work type");
     const kindButtons = new Map();
     const kindCounts = new Map();
-    for (const [value, label] of [
-      ["all", "All"],
-      ["issue", "Issues"],
-      ["pullRequest", "PRs"],
+    for (const [value, label, icon] of [
+      ["all", "All", null],
+      ["issue", "Issues", "issue"],
+      ["pullRequest", "PRs", "pr"],
     ]) {
       const btn = el("button", "hub-kind-tab");
       btn.type = "button";
       btn.setAttribute("role", "radio");
       btn.setAttribute("aria-checked", String(ui.kind === value));
+      if (icon) {
+        btn.append(
+          uiIcon(icon, `hub-kind-tab-icon ${value === "pullRequest" ? "kind-pr" : "kind-issue"}`),
+        );
+      }
       btn.append(el("span", "hub-kind-label", label));
       if (value !== "all") {
         const countEl = el("span", "hub-kind-count", "0");
@@ -1516,6 +1538,7 @@ export function hubView({
     ) => {
       const key = itemKey(item);
       const isSelected = selected && itemKey(selected) === key;
+      const meta = itemKindMeta(item);
       const prioMeta = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
       const pipe = item.pipeline ?? null;
       const activePipe = isPipelineActive(pipe);
@@ -1529,27 +1552,21 @@ export function hubView({
           : "";
       const btn = el(
         "button",
-        `inbox-sub-row hub-tree-item hub-card${isChildPr ? " hub-tree-pr-child" : ""}${isContext ? " hub-tree-context" : ""}${stateClass}${isSelected ? " selected" : ""}`,
+        `inbox-sub-row hub-tree-item hub-card ${meta.cls}${isChildPr ? " hub-tree-pr-child" : ""}${isContext ? " hub-tree-context" : ""}${stateClass}${isSelected ? " selected" : ""}`,
       );
       btn.type = "button";
       btn.dataset.key = key;
       btn.dataset.focusKey = `hub-item:${key}`;
-      btn.setAttribute(
-        "aria-label",
-        `${item.kind === "pullRequest" ? "PR" : "Issue"} #${item.number}: ${item.title}`,
-      );
+      btn.setAttribute("aria-label", `${meta.label} #${item.number}: ${item.title}`);
       if (isSelected) btn.setAttribute("aria-current", "true");
-      btn.title = `#${item.number} · ${item.title}`;
+      btn.title = `${meta.label} #${item.number} · ${item.title}`;
 
       const topLine = el("div", "hub-tree-item-top");
       const idGroup = el("span", "hub-tree-item-id");
-      idGroup.append(
-        uiIcon(
-          item.kind === "pullRequest" ? "pr" : "issue",
-          `hub-tree-kind-icon${item.kind === "pullRequest" ? " is-pr" : ""}`,
-        ),
-        el("span", "hub-tree-num", `#${item.number}`),
-      );
+      const kindBadge = el("span", `hub-tree-kind-badge ${meta.cls}`);
+      kindBadge.setAttribute("aria-hidden", "true");
+      kindBadge.append(uiIcon(meta.icon, `hub-tree-kind-icon ${meta.cls}`));
+      idGroup.append(kindBadge, el("span", `hub-tree-num ${meta.cls}`, `#${item.number}`));
       topLine.append(idGroup);
       const rightBadges = el("span", "hub-tree-right-badges");
       const treeIssuePr = !activePipe && issueHasOpenPr(item) ? openPrInfo(item) : null;
@@ -1585,7 +1602,7 @@ export function hubView({
         rightBadges.append(evalBadge);
       } else if (item.kind === "pullRequest" && (item.checks ?? []).some(isFailingCheck)) {
         rightBadges.append(el("span", "hub-tree-prio tone-failed", "CI"));
-      } else if (item.kind === "pullRequest" && item.mergeable === "CONFLICTING") {
+      } else if (item.kind === "pullRequest" && isConflictingPr(item)) {
         rightBadges.append(el("span", "hub-tree-prio tone-failed", "Conflicts"));
       } else if (item.kind === "pullRequest" && item.reviewDecision === "APPROVED") {
         rightBadges.append(el("span", "hub-tree-prio tone-done", "Approved"));
@@ -1793,7 +1810,11 @@ export function hubView({
                 const prList = el("div", "hub-issue-prs");
                 for (const childPr of entry.children) {
                   const childSelected = Boolean(selected && itemKey(selected) === itemKey(childPr));
-                  const prNode = el("div", `hub-tree-pr-branch${childSelected ? " selected" : ""}`);
+                  const childDraftClass = childPr.isDraft ? " is-draft" : "";
+                  const prNode = el(
+                    "div",
+                    `hub-tree-pr-branch${childDraftClass}${childSelected ? " selected" : ""}`,
+                  );
                   prNode.append(buildTreeItemButton(childPr, { isChildPr: true }));
                   prList.append(prNode);
                 }
@@ -1921,9 +1942,8 @@ export function hubView({
       el("span", "hub-repo-pill", item.repoName),
     );
     if (item.kind === "pullRequest") {
-      if (item.isDraft) badges.append(el("span", "hub-draft-pill", "Draft"));
       if (item.isFork) badges.append(el("span", "hub-label-chip", "Fork"));
-      if (item.mergeable === "CONFLICTING") {
+      if (isConflictingPr(item)) {
         badges.append(el("span", "hub-prio-badge tone-failed", "Conflicts"));
       }
       if (item.reviewDecision === "APPROVED") {
@@ -2023,7 +2043,9 @@ export function hubView({
       signalSec.append(signalGrid);
       readingInner.append(signalSec);
 
-      if (readiness.counts.total > 0 || item.isDraft) {
+      const hasConflicts = isConflictingPr(item);
+      const fixAction = !activePipe ? prQuickFixAction(item) : null;
+      if (readiness.counts.total > 0 || item.isDraft || hasConflicts) {
         const ciSec = el("section", "hub-doc-section");
         const ciHead = el("div", "hub-roster-head");
         const ciHeadLeft = el("div", "hub-ci-head-left");
@@ -2034,8 +2056,11 @@ export function hubView({
             readiness.counts.total > 0 ? "CI Checks" : "Pull Request Readiness",
           ),
         );
-        if (readiness.counts.total > 0) {
+        if (readiness.counts.total > 0 || hasConflicts) {
           const pills = el("div", "hub-ci-summary-pills");
+          if (hasConflicts) {
+            pills.append(el("span", "hub-ci-pill tone-failed", "Merge conflicts"));
+          }
           if (readiness.counts.failed > 0) {
             pills.append(
               el("span", "hub-ci-pill tone-failed", `${readiness.counts.failed} failed`),
@@ -2067,22 +2092,19 @@ export function hubView({
         }
         ciHead.append(ciHeadLeft);
 
-        const failingChecks = readiness.sortedChecks.filter(isFailingCheck);
         const quickBar = el("div", "runs-thread-actions");
-        if (failingChecks.length > 0 && !activePipe && !item.isFork) {
+        if (fixAction) {
           const ciLane = lane === "custom" ? "easy" : lane;
-          const fixCiBtn = el("button", "button", `Fix Failing CI (${laneLabel(ciLane)})`);
-          fixCiBtn.type = "button";
-          fixCiBtn.disabled = ui.launching;
-          fixCiBtn.addEventListener("click", () => {
-            void startSelected(
-              item,
-              ciLane,
-              `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
-              { writablePr: true },
-            );
+          const fixBtn = el("button", "button", `${fixAction.labelBase} (${laneLabel(ciLane)})`);
+          fixBtn.type = "button";
+          fixBtn.disabled = ui.launching;
+          fixBtn.addEventListener("click", () => {
+            void startSelected(item, ciLane, fixAction.extraInstructions, {
+              writablePr: true,
+              resolveConflicts: fixAction.resolveConflicts,
+            });
           });
-          quickBar.append(fixCiBtn);
+          quickBar.append(fixBtn);
         }
         if (item.isDraft) {
           const readyBtn = el("button", "button", "Mark Ready for Review");
