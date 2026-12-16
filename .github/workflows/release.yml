@@ -32,11 +32,11 @@
 #   APPLE_API_KEY               App Store Connect key id (not the .p8 itself)
 #   APPLE_API_KEY_P8            the AuthKey_<id>.p8 text
 #
-# Both jobs run on macos-15, not test.yml's macos-latest: the scripts use /usr/bin/trash, which
-# macOS 15 ships, and a release should not change image when GitHub moves macos-latest. Both ask
-# for the same image label, so the sign job unpacks with the same macOS release's ditto that
-# packed. The build job runs the tests itself, so a release is tested on the image it is built
-# on.
+# Both jobs run on macos-15, not test.yml's macos-latest: pinning macos-15 keeps the build and
+# ditto environments reproducible so a release does not change image when GitHub moves
+# macos-latest. Both ask for the same image label, so the sign job unpacks with the same macOS
+# release's ditto that packed. The build job runs the tests itself, so a release is tested on
+# the image it is built on.
 name: release
 on:
   push:
@@ -213,9 +213,16 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "${keychain_password}" "${keychain}" > /dev/null
           # codesign finds the identity only in a keychain on the search list.
-          existing="$(security list-keychains -d user | tr -d '"' | xargs)"
-          # shellcheck disable=SC2086 # the existing keychains are one word each, by design
-          security list-keychains -d user -s "${keychain}" ${existing}
+          existing_raw="$(security list-keychains -d user)"
+          existing=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            line="${line#\"}"
+            line="${line%\"}"
+            [[ -n "${line}" ]] && existing+=("${line}")
+          done <<< "${existing_raw}"
+          security list-keychains -d user -s "${keychain}" ${existing[@]+"${existing[@]}"}
           printf '%s\n' "${APPLE_API_KEY_P8}" > "${key}"
           xcrun notarytool store-credentials postil --key "${key}" --key-id "${APPLE_API_KEY}" \
             --issuer "${APPLE_API_ISSUER}" --keychain "${keychain}"

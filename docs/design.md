@@ -156,7 +156,6 @@ Motion: every animation is short and ends still.
 The window draws only when something changed. An idle window draws zero frames. Every animation
 is off when macOS's Reduce Motion is on (`prefers-reduced-motion`). The side panes ease only
 while focus mode changes, never while a divider is dragged, which follows the pointer at once.
-Keyboard scroll waits for `j` and `k`, which are not built.
 
 ## Architecture
 
@@ -431,8 +430,8 @@ As built (`src/notes.rs`):
   on one line. A note's text is at most 64 KiB, as added or edited: every read of the notes
   and every prompt carries it. Only a change (add, edit, delete, resolve, reopen, remember, marking sent)
   writes the file, with every note at its current place; reading never writes, so the refresh
-  on focus cannot overwrite a hand edit. A file that does not parse, is of a version newer
-  than this build reads (it reads 1 to 7), or repeats an id is reported with its path and
+  on focus cannot overwrite a hand edit. A file that does not parse, is of a version other
+  than this build's current format (version 8), or repeats an id is reported with its path and
   never overwritten. A note id is `N` and a number with no leading zero.
 - Every change holds an exclusive lock on `<git dir>/postil/review.lock` from its read to its
   rename, so two app windows on one working tree keep each other's notes. A script that edits
@@ -1777,22 +1776,15 @@ answers, and fails an earlier billing request with "no auth context"). Claude is
 HTTPS with the agent's own sign-in: its token from the macOS Keychain item Claude Code writes,
 or `~/.claude/.credentials.json`. The token goes to `/usr/bin/curl` on stdin (`--config -`, with
 `--disable` so no `~/.curlrc` applies), never in its arguments; it is never logged or sent to
-the page. When the access token has expired (or the usage call answers 401) and the sign-in has
-a refresh token, Postil refreshes it with Anthropic's OAuth endpoint, as Claude Code would, and
-writes the result back where it read it (the Keychain item or the file): the server may rotate
-the refresh token, and a rotated token kept only in Postil's memory would sign Claude Code out.
-One refresh runs at a time, and each first reads the stored sign-in again, so a token someone
-else refreshed meanwhile is taken rather than the old one spent twice; a refresh refused as
-spent reads it once more, since Claude Code may have rotated it while Postil's request was out.
-A write-back that fails keeps the refreshed sign-in in memory, and each later probe tries the
-write again, for as long as the store still holds the token it replaced; a temporary file left
-by a failed write to the credentials file is removed. A credentials file that is a symbolic link
-stays one: the file it points at gets the new tokens. The Keychain item is written with
-`security -i`, which reads its command from stdin (never the arguments) and runs one past
-4095 bytes cut there, writing a part of the secret: so a sign-in that long (one holding many
-MCP servers' tokens, say) is never written, and one within 256 bytes of it is not refreshed
-either, since the rotated token could not be saved; the probe says to run `claude`, which
-refreshes it. The endpoint (Anthropic's
+the page. Postil treats Claude Code's credentials strictly read-only: it never refreshes OAuth
+tokens or writes back to macOS Keychain or `~/.claude/.credentials.json`, so it cannot race
+with Claude Code's own token rotation or sign Claude Code out. When a stored access token is
+already past expiry, Postil reports a re-login notice immediately; when the usage call returns
+HTTP 401 on a non-expired token, Postil re-reads the stored credentials once (retrying if the
+token changed while the request was in flight) before reporting a re-login notice. In both
+cases Autopilot's quota gate stays fail-closed until Claude Code refreshes the token. HTTP
+429 responses back off per token fingerprint so multiple windows or retries do not hammer the
+endpoint. The endpoint (Anthropic's
 `api/oauth/usage`) is the one Claude Code calls and is not documented, so Anthropic may change
 it; a probe that fails shows why and leaves the rest of the dialog working. A probe that fails
 (a Keychain that is locked or was denied, a call that went unanswered or answered an error) keeps
@@ -2074,8 +2066,8 @@ Assumed until someone objects:
 2. **ACP client.** Hand-written on serde_json, not the upstream schema crate or the full SDK.
 3. **Platforms.** macOS only at first, with Linux later. On Linux wry uses WebKitGTK, a different
    engine build, so the look needs its own check there.
-4. **The look.** Graphite as default with Paper as the light theme, three panes with focus mode,
-   as in the mockups, or changes to them.
+4. **The look.** Dusk as the dark default with its matching light theme, three panes with focus
+   mode, as in the mockups, or changes to them.
 5. **Where notes live.** Inside the git directory, private to the clone (recommended), or a
    tracked file in the repository that teammates can see.
 6. **Name.** Postil, chosen 2026-11-22: a postil is a note written in the margin of a text. The
@@ -2110,9 +2102,9 @@ Assumed until someone objects:
    own), and queueing sends beyond the agent cap
    (it would hold the request thread). Pull requests need `gh`, installed and signed in.
 9. **Account quotas with the agents' own sign-in.** The Usage dialog reads the token Claude Code
-   already stored (and, until Gemini moved to `agy` on 2026-11-26, the Gemini CLI's), writing it
-   back only after refreshing an expired token (see "Usage"), and calls the provider's quota
-   endpoint with it when the Usage dialog or the sidebar's quota strip asks (section "Usage"). Decided by the owner
+   already stored strictly read-only (never refreshing or mutating external Keychain items or
+   credential files; see "Usage"), and calls the provider's quota endpoint with it when the Usage
+   dialog or the sidebar's quota strip asks (section "Usage"). Decided by the owner
    2026-11-25, in the review of #57, over dropping live quotas (the ledger only) and probing
    Codex only. Accepted: the endpoints are undocumented and may change, and this is the one
    place Postil reaches the network or another tool's credentials.

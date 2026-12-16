@@ -14,16 +14,32 @@ cargo build --release --locked
 # `cargo pkgid` ends in `#<version>`, or in `#postil@<version>` when the package name differs
 # from its directory's.
 version="$(cargo pkgid | sed 's/.*[#@]//')"
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
+if [[ "$target_dir" != /* ]]; then
+  target_dir="$root/$target_dir"
+fi
+release_dir="$target_dir/release"
 
-# The bundle is put together in a temporary directory and moved into place last, so a step
-# that fails leaves the previous bundle as it was, not one without its icon or Info.plist.
-# The directory is in $TMPDIR, and is left there, with the previous bundle moved into it, for
-# macOS to delete once unused for three days. A trap sending it to the Trash, as bash-style
-# asks of temporary files, put the previous bundle and an iconset in the Trash on every build.
-work="$(mktemp -d)"
+# The bundle is staged on the same filesystem beside the target so the final swap is an atomic
+# rename(2) with rollback on failure, and cleaned up on exit or signal.
+work="$(mktemp -d "$release_dir/.postil-bundle.XXXXXX")"
+app="$release_dir/Postil.app"
+previous="$work/Postil.app.previous"
+had_previous=0
+swapped=0
+cleanup() {
+  if [[ "$had_previous" -eq 1 && "$swapped" -eq 0 && ! -e "$app" && ! -L "$app" && ( -e "$previous" || -L "$previous" ) ]]; then
+    mv "$previous" "$app" || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 staged="$work/Postil.app"
-mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources"
-cp target/release/postil "$staged/Contents/MacOS/postil"
+mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources/LICENSES"
+cp "$release_dir/postil" "$staged/Contents/MacOS/postil"
+cp ui/vendor/dagre.LICENSE ui/icons.LICENSE ui/fonts/OFL.txt "$staged/Contents/Resources/LICENSES/"
 
 # The .icns holds the icon at every size macOS asks for, from 16 to 1024 px.
 iconset="$work/Postil.iconset"
@@ -73,10 +89,11 @@ cat >"$staged/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$staged/Contents/Info.plist" >/dev/null
 
-app="target/release/Postil.app"
-if [[ -e "$app" ]]; then
-  mv "$app" "$work/Postil.app.previous"
+if [[ -e "$app" || -L "$app" ]]; then
+  mv "$app" "$previous"
+  had_previous=1
 fi
 mv "$staged" "$app"
+swapped=1
 
 echo "built $app ($version)"

@@ -36,10 +36,11 @@ else
   dest="$HOME/Applications"
 fi
 
-# `trash` is needed only once an app is there, after the build: a reinstall without it would
-# fail then, and leave the staged copy behind.
-if ! command -v trash >/dev/null; then
-  echo "scripts/install.sh needs macOS's trash command, macOS 15 and later" >&2
+# `/usr/bin/trash` is needed only once an app is there, after the build: a reinstall without it
+# would fail then, and leave the staged copy behind. Use macOS's built-in path directly so a
+# third-party `trash` earlier on PATH cannot shadow it.
+if [[ ! -x /usr/bin/trash ]]; then
+  echo "scripts/install.sh needs macOS's /usr/bin/trash command, macOS 15 and later" >&2
   exit 2
 fi
 
@@ -49,21 +50,26 @@ if [[ -n "${POSTIL_NOTARY_PROFILE:-}" && -z "${POSTIL_SIGN_IDENTITY:-}" ]]; then
   exit 2
 fi
 
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
+if [[ "$target_dir" != /* ]]; then
+  target_dir="$root/$target_dir"
+fi
+built_app="$target_dir/release/Postil.app"
 "$root/scripts/bundle.sh"
 if [[ -n "${POSTIL_SIGN_IDENTITY:-}" ]]; then
-  "$root/scripts/sign.sh"
+  "$root/scripts/sign.sh" "$built_app"
 fi
 
 mkdir -p "$dest"
 # Copied in beside the old one first, so a copy that fails leaves the installed app as it was.
 # ditto keeps the bundle's extended attributes and symbolic links as Finder would.
 staged="$dest/.Postil.app.installing"
-if [[ -e "$staged" ]]; then
-  trash "$staged"
+if [[ -e "$staged" || -L "$staged" ]]; then
+  /usr/bin/trash "$staged"
 fi
-ditto "$root/target/release/Postil.app" "$staged"
-if [[ -e "$dest/Postil.app" ]]; then
-  trash "$dest/Postil.app"
+ditto "$built_app" "$staged"
+if [[ -e "$dest/Postil.app" || -L "$dest/Postil.app" ]]; then
+  /usr/bin/trash "$dest/Postil.app"
 fi
 mv "$staged" "$dest/Postil.app"
 echo "installed $dest/Postil.app"

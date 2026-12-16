@@ -32,6 +32,12 @@ repos:
         # Manifest and lint-config changes can introduce warnings without touching a .rs file.
         files: '(\.rs|Cargo\.toml|Cargo\.lock|clippy\.toml|rust-toolchain\.toml)$'
         pass_filenames: false
+      - id: cargo-clippy-no-default-features
+        name: cargo clippy (--no-default-features), warnings denied
+        entry: env CARGO_BUILD_WARNINGS=deny cargo clippy --locked --all-targets --no-default-features
+        language: system
+        files: '(\.rs|Cargo\.toml|Cargo\.lock|clippy\.toml|rust-toolchain\.toml)$'
+        pass_filenames: false
       # Clippy does not run rustdoc, so a broken intra-doc link would pass it.
       - id: cargo-doc
         name: cargo doc, warnings denied
@@ -41,13 +47,13 @@ repos:
         pass_filenames: false
       - id: oxlint
         name: oxlint --deny-warnings
-        entry: npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
+        entry: env npm_config_ignore_scripts=true npx --yes oxlint@1.93.0 --deny-warnings ui/ tests/e2e/ tests/fake-agent.mjs
         language: system
         files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|\.oxlintrc\.json)$'
         pass_filenames: false
       - id: oxfmt
         name: oxfmt --check
-        entry: npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/*.js' tests/fake-agent.mjs
+        entry: env npm_config_ignore_scripts=true npx --yes oxfmt@0.78.0 --check 'ui/**/*.js' 'tests/e2e/**/*.js' tests/fake-agent.mjs
         language: system
         files: '^(ui/.*\.js|tests/e2e/.*\.js|tests/fake-agent\.mjs|\.oxfmtrc\.json)$'
         pass_filenames: false
