@@ -955,3 +955,42 @@ fn resolve_conflicts_implement_prompt_merges_base_without_rebasing_or_merging_pr
     assert!(!normal.contains("Merge conflict resolution:"), "{normal}");
     assert!(normal.contains("involves merge conflicts"), "{normal}");
 }
+
+#[test]
+fn all_read_only_prompts_forbid_shell_commands_in_opening_paragraph() {
+    let task = TaskContext {
+        kind: WorkKind::PullRequest,
+        number: 165,
+        title: "Stabilize e2e".to_owned(),
+        body: "Body".to_owned(),
+        url: "https://github.com/o/r/pull/165".to_owned(),
+        labels: Vec::new(),
+        base_branch: Some("main".to_owned()),
+        head_branch: Some("postil/r10".to_owned()),
+        diff: Some(std::sync::Arc::from("diff --git a/x b/x\n")),
+    };
+    let prompts = [
+        plan_prompt(&task, &MemoryBlock::default(), &PlanInputs::default()),
+        plan_judge_prompt(
+            &task,
+            &MemoryBlock::default(),
+            &PlanJudgeInputs {
+                plan_text: "Plan",
+                plan_doc: None,
+                ci_context: None,
+                extra_instructions: None,
+                conflict_base_oid: None,
+            },
+        ),
+        pr_context_prompt(&task, &MemoryBlock::default()),
+        pr_review_prompt(&task, &MemoryBlock::default(), None),
+        pr_synthesis_prompt(&task, &MemoryBlock::default(), &[]),
+    ];
+    for prompt in prompts {
+        let opening = prompt.split("\n\n").next().unwrap_or_default();
+        assert!(
+            opening.contains("Do NOT run shell or terminal commands"),
+            "read-only prompt must forbid shell commands before first paragraph break:\n{opening}"
+        );
+    }
+}

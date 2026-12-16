@@ -1559,6 +1559,68 @@ impl RunState {
         })
     }
 
+    /// Title or command of the latest permission request answered with a `Reject*` option, if
+    /// any. Used to explain why an agent ended its turn with an empty reply (e.g. `agy acp`
+    /// aborting a read-only turn after a shell command was blocked).
+    pub(super) fn last_denied_permission_title(&self) -> Option<String> {
+        self.entries.iter().rev().find_map(|entry| {
+            let Entry::Answer {
+                request,
+                option: Some(chosen),
+            } = entry
+            else {
+                return None;
+            };
+            let (tool_call, perm_title) = self.entries.iter().rev().find_map(|perm| {
+                let Entry::Permission {
+                    request: perm_req,
+                    tool_call,
+                    title,
+                    options,
+                } = perm
+                else {
+                    return None;
+                };
+                let rejected = perm_req == request
+                    && options.iter().any(|opt| {
+                        opt.id == *chosen
+                            && matches!(
+                                opt.kind,
+                                PermissionKind::RejectOnce | PermissionKind::RejectAlways
+                            )
+                    });
+                rejected.then_some((tool_call.as_str(), title.as_deref()))
+            })?;
+            let raw = perm_title
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    self.entries.iter().rev().find_map(|tool| match tool {
+                        Entry::Tool {
+                            id, title, command, ..
+                        } if id == tool_call => command
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                let t = title.trim();
+                                (!t.is_empty()).then_some(t)
+                            }),
+                        _ => None,
+                    })
+                })
+                .unwrap_or("tool call");
+            let single = crate::review::one_line(raw);
+            let bounded = if single.chars().count() > 120 {
+                let cut: String = single.chars().take(119).collect();
+                format!("{cut}…")
+            } else {
+                single
+            };
+            Some(bounded)
+        })
+    }
+
     /// Whether this run is a completed writable follow-up turn (not read-only, not a review,
     /// and ended without failure or cancellation).
     pub(super) fn is_completed_writable_follow_up(&self) -> bool {

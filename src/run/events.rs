@@ -963,10 +963,24 @@ fn end_stage(
     if stage.judges() {
         return None;
     }
-    let reply = run.state().reply();
-    let (findings, problem) = match review::findings_in(&reply, found + 1, memories) {
-        Ok(findings) => (findings, None),
-        Err(problem) => (Vec::new(), Some(problem)),
+    let (reply, denied_tool) = {
+        let state = run.state();
+        (state.reply(), state.last_denied_permission_title())
+    };
+    let (findings, problem) = if reply.trim().is_empty()
+        && let Some(tool) = denied_tool
+    {
+        (
+            Vec::new(),
+            Some(format!(
+                "reviewer ended without replying after read-only mode blocked tool call `{tool}`"
+            )),
+        )
+    } else {
+        match review::findings_in(&reply, found + 1, memories) {
+            Ok(findings) => (findings, None),
+            Err(problem) => (Vec::new(), Some(problem)),
+        }
     };
     // Edits end the review, so no judge takes a changed tree for the reviewed one.
     let edited = undone.is_some();

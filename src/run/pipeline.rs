@@ -2294,7 +2294,7 @@ impl Runner {
         if !lock(&self.pipelines).contains_key(thread_id) {
             return;
         }
-        let (ended_id, reply_text, failure, is_follow_up, is_read_only) = {
+        let (ended_id, reply_text, failure, is_follow_up, is_read_only, denied_tool) = {
             let state = ended.state();
             (
                 state.header.id.clone(),
@@ -2302,6 +2302,7 @@ impl Runner {
                 state.failure(),
                 state.header.follow_up.is_some(),
                 state.header.read_only,
+                state.last_denied_permission_title(),
             )
         };
 
@@ -2338,7 +2339,24 @@ impl Runner {
                 return;
             }
             let outcome = if ended_well {
-                apply_stage_output(pipeline, current, &ended_id, &reply_text)
+                if reply_text.trim().is_empty() && (denied_tool.is_some() || is_read_only) {
+                    let message = match denied_tool {
+                        Some(tool) if is_read_only => format!(
+                            "agent ended without replying after read-only mode blocked tool call \
+                             `{tool}` — click Retry to run again"
+                        ),
+                        Some(tool) => format!(
+                            "agent ended without replying after Postil blocked tool call \
+                             `{tool}` — click Retry to run again"
+                        ),
+                        None => "agent ended its turn without replying — click Retry to run again"
+                            .to_owned(),
+                    };
+                    pipeline.stages[current].error = Some(message);
+                    StageOutcome::Failed
+                } else {
+                    apply_stage_output(pipeline, current, &ended_id, &reply_text)
+                }
             } else {
                 // The run's own account when it has one: a read-only stage whose edits were
                 // put back says so, and which files.

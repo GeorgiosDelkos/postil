@@ -274,7 +274,9 @@ impl fmt::Debug for MemoryBlock {
 pub(crate) fn propose_prompt(work: &Work) -> String {
     let mut text = String::from(
         "You are reviewing work another coding agent did in this repository. Do not change \
-         any file: you may only read and search.\n\n",
+         any file, and do NOT run shell or terminal commands (`git`, `ls`, `find`, `grep`, \
+         `bash`, etc. are disabled in read-only mode and will be automatically rejected): use \
+         only your built-in file-read and search tools.\n\n",
     );
     context(&mut text, work);
     rated_low(&mut text, work);
