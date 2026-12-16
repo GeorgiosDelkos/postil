@@ -2603,11 +2603,21 @@ impl Runner {
         }
     }
 
-    /// Prefilled PR title and body when opening a draft PR from an Issue pipeline thread. The
-    /// issue's title and the plan's summary are of any length: the title is cut on one line,
-    /// and the body to GitHub's limit, as a thread's notes are.
+    /// Prefilled PR title and body when opening a draft PR from an Issue pipeline thread.
+    #[cfg(test)]
     pub(super) fn pipeline_pr_text(&self, thread_id: &str) -> Option<(String, String)> {
-        let pipeline = self.pipeline(thread_id)?;
+        self.pipeline_pr_text_with_changes(thread_id, &[])
+    }
+
+    /// Prefilled PR title and structured Markdown body when opening a draft PR from an Issue
+    /// pipeline thread: includes `Closes #<n>`, summary (plan + implementer reply), changed
+    /// files, and verification results, bounded cleanly to GitHub's body limit.
+    pub(super) fn pipeline_pr_text_with_changes(
+        &self,
+        thread_id: &str,
+        changed: &[crate::repo::ChangedPath],
+    ) -> Option<(String, String)> {
+        let pipeline = self.pipeline_or_on_disk(thread_id)?;
         if pipeline.kind != WorkKind::Issue {
             return None;
         }
@@ -2617,18 +2627,85 @@ impl Runner {
             .take(super::pull::TITLE_LENGTH.saturating_sub(number.chars().count()))
             .collect();
         let title = format!("{}{number}", title.trim_end());
+
+        // Read the implementer run (and latest writable follow-up, if any) for summary & checks.
+        let impl_id = pipeline.implement_run_id.as_deref().unwrap_or(&pipeline.id);
+        let impl_summary = self.read_pr_run_summary(impl_id);
+        let followup_summary = pipeline
+            .history_run_ids
+            .last()
+            .filter(|id| id.as_str() != impl_id)
+            .and_then(|id| self.read_pr_run_summary(id));
+
         let mut body = format!(
             "Closes #{}\n\nImplemented in Postil ({} Lane, thread {}).\n",
             pipeline.number,
             pipeline.lane.label(),
             pipeline.id
         );
+
+        // 1. Summary: plan summary/approach and/or agent implementation reply.
+        let agent_reply = impl_summary
+            .as_ref()
+            .map(|s| super::pull::clean_pr_reply(&s.reply))
+            .filter(|s| !s.is_empty());
+        let followup_reply = followup_summary
+            .as_ref()
+            .map(|s| super::pull::clean_pr_reply(&s.reply))
+            .filter(|s| !s.is_empty());
         if let Some(plan) = &pipeline.plan {
             body.push_str(&format!("\n### Summary\n{}\n", plan.summary));
+            let approach = plan.approach.trim();
+            if !approach.is_empty() && approach != plan.summary.trim() {
+                body.push_str(&format!("\n### Approach\n{approach}\n"));
+            }
+            if let Some(reply) = agent_reply {
+                body.push_str(&format!("\n### Implementation Notes\n{reply}\n"));
+            }
+        } else if let Some(reply) = agent_reply {
+            body.push_str(&format!("\n### Summary\n{reply}\n"));
+        } else {
+            body.push_str(&format!(
+                "\n### Summary\nResolves #{}: {}.\n",
+                pipeline.number,
+                crate::review::one_line(&pipeline.title)
+            ));
         }
+        if let Some(reply) = followup_reply {
+            body.push_str(&format!("\n### Follow-up Updates\n{reply}\n"));
+        }
+
+        // 2. Changes: files touched in fork..tip, annotated with author report reasons if present.
+        let report = followup_summary
+            .as_ref()
+            .and_then(|s| s.report.as_ref())
+            .or_else(|| impl_summary.as_ref().and_then(|s| s.report.as_ref()));
+        if let Some(changes_md) = super::pull::format_pr_changes(changed, report) {
+            body.push_str(&format!("\n### Changes\n{changes_md}\n"));
+        }
+
+        // 3. Verification: executed verification commands + report checks + plan test checklist.
+        let mut verified_cmds: Vec<String> = Vec::new();
+        for src in [impl_summary.as_ref(), followup_summary.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            for cmd in &src.verified_commands {
+                if !verified_cmds.contains(cmd) {
+                    verified_cmds.push(cmd.clone());
+                }
+            }
+        }
+        let plan_tests: &[String] = pipeline.plan.as_ref().map_or(&[], |p| p.tests.as_slice());
+        if let Some(verify_md) =
+            super::pull::format_pr_verification(report, &verified_cmds, plan_tests)
+        {
+            body.push_str(&format!("\n### Verification\n{verify_md}\n"));
+        }
+
         if body.chars().count() > super::pull::BODY_LENGTH {
             let cut: String = body.chars().take(super::pull::BODY_LENGTH).collect();
-            // A cut inside the summary's code block would put the line below in it.
+            // A cut inside a code block would put the line below inside it.
             body = crate::notes::closed_fences(&cut).into_owned();
             body.push_str("\n\n(The plan goes on; the rest is in Postil.)");
         }

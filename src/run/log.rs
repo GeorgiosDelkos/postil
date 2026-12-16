@@ -1559,6 +1559,38 @@ impl RunState {
         })
     }
 
+    /// Summary inputs from a finished run for prefilling a pull-request description: the agent's
+    /// reply (with any logged report JSON block removed), the structured author [`Report`] if
+    /// present, and distinct passing verification commands executed by tool calls.
+    pub(super) fn pr_run_summary(&self) -> PrRunSummary {
+        let mut reply = self.reply();
+        let report = self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Report { report } => Some(report.clone()),
+            _ => None,
+        });
+        if let Some(rep) = &report
+            && !rep.block.is_empty()
+            && let Some(idx) = reply.rfind(&rep.block)
+        {
+            let before = reply[..idx].trim_end();
+            let after = reply[idx + rep.block.len()..].trim_start();
+            reply = match (before.is_empty(), after.is_empty()) {
+                (true, true) => String::new(),
+                (false, true) => before.to_owned(),
+                (true, false) => after.to_owned(),
+                (false, false) => format!("{before}\n\n{after}"),
+            };
+        }
+
+        let verified_commands = collect_verified_commands(&self.entries);
+
+        PrRunSummary {
+            reply: reply.trim().to_owned(),
+            report,
+            verified_commands,
+        }
+    }
+
     /// Failure, read-only undo, or non-`EndTurn` cancellation message recorded on this run.
     pub(super) fn failure_reason(&self) -> Option<String> {
         self.failure().or_else(|| {
@@ -1768,6 +1800,148 @@ impl RunState {
         }
         Status::Running
     }
+}
+
+/// Summary inputs extracted from a run log for prefilling a pull-request description.
+#[derive(Debug, Clone)]
+pub(super) struct PrRunSummary {
+    pub(super) reply: String,
+    pub(super) report: Option<Report>,
+    pub(super) verified_commands: Vec<String>,
+}
+
+struct ExecCall<'a> {
+    tool: ToolKind,
+    status: ToolCallStatus,
+    cmd: Option<&'a str>,
+    exit: Option<i64>,
+}
+
+/// Folds `Entry::Tool` / `Entry::ToolUpdate` records to collect up to 8 distinct passing
+/// verification commands (test, lint, format, build) run during the turn.
+fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
+    let mut calls: HashMap<&str, ExecCall<'_>> = HashMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    for entry in entries {
+        match entry {
+            Entry::Tool {
+                id,
+                title,
+                tool,
+                status,
+                command,
+                exit,
+                ..
+            } => {
+                let cmd = command
+                    .as_deref()
+                    .filter(|c| !c.trim().is_empty())
+                    .or_else(|| (!title.trim().is_empty()).then_some(title.as_str()));
+                if !calls.contains_key(id.as_str()) {
+                    order.push(id.as_str());
+                }
+                calls.insert(
+                    id.as_str(),
+                    ExecCall {
+                        tool: *tool,
+                        status: *status,
+                        cmd,
+                        exit: *exit,
+                    },
+                );
+            }
+            Entry::ToolUpdate {
+                id,
+                title,
+                tool,
+                status,
+                command,
+                exit,
+                ..
+            } => {
+                if let Some(slot) = calls.get_mut(id.as_str()) {
+                    if let Some(t) = tool {
+                        slot.tool = *t;
+                    }
+                    if let Some(s) = status {
+                        slot.status = *s;
+                    }
+                    if let Some(c) = command.as_deref().filter(|c| !c.trim().is_empty()) {
+                        slot.cmd = Some(c);
+                    } else if slot.cmd.is_none()
+                        && let Some(t) = title.as_deref().filter(|t| !t.trim().is_empty())
+                    {
+                        slot.cmd = Some(t);
+                    }
+                    if exit.is_some() {
+                        slot.exit = *exit;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut verified_commands = Vec::new();
+    for id in order {
+        let Some(call) = calls.get(id) else {
+            continue;
+        };
+        if call.tool != ToolKind::Execute {
+            continue;
+        }
+        let passed = call.exit == Some(0)
+            || (call.exit.is_none() && call.status == ToolCallStatus::Completed);
+        let Some(raw) = call.cmd.filter(|_| passed) else {
+            continue;
+        };
+        let line = crate::review::one_line(raw);
+        if line.is_empty() || !is_verification_command(&line) {
+            continue;
+        }
+        let trimmed: String = line.chars().take(120).collect();
+        if !verified_commands.contains(&trimmed) {
+            verified_commands.push(trimmed);
+            if verified_commands.len() >= 8 {
+                break;
+            }
+        }
+    }
+    verified_commands
+}
+
+/// Whether a shell command executed by an agent looks like a test, lint, format, or build check
+/// worth citing in a pull request's Verification section.
+fn is_verification_command(cmd: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "cargo test",
+        "cargo clippy",
+        "cargo check",
+        "cargo fmt",
+        "cargo build",
+        "node --test",
+        "npm test",
+        "npm run test",
+        "npm run lint",
+        "npm run check",
+        "pnpm test",
+        "yarn test",
+        "pytest",
+        "go test",
+        "go vet",
+        "oxlint",
+        "oxfmt",
+        "eslint",
+        "prettier",
+        "tsc ",
+        "ruff ",
+        "mypy ",
+        "playwright",
+        "vitest",
+        "jest",
+        "scripts/comment-width",
+    ];
+    let lower = cmd.to_ascii_lowercase();
+    NEEDLES.iter().any(|needle| lower.contains(needle))
 }
 
 mod storage;

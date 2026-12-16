@@ -2229,6 +2229,69 @@ fn closing_issue_does_not_retire_pipeline_with_still_open_pr_and_clear_done_keep
 }
 
 #[test]
+fn pipeline_pr_text_builds_structured_description_for_easy_lane_without_plan() {
+    let dir = TempDir::new("pipeline-pr-desc");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+
+    let mut pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    pipe.lane = Lane::Easy;
+    pipe.number = 42;
+    pipe.title = "Add PR description builder".to_owned();
+    pipe.plan = None;
+    pipe.implement_run_id = Some("R1".to_owned());
+    insert(&runner, pipe);
+
+    // Write a realistic run log: passing verification command + prose reply + trailing JSON report.
+    let log = concat!(
+        "{\"version\":10,\"id\":\"R1\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"fix #42\",\"startedAt\":1}\n",
+        "{\"kind\":\"tool\",\"id\":\"t1\",\"title\":\"Run cargo test\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"cargo test --locked --lib\"}\n",
+        "{\"kind\":\"toolUpdate\",\"id\":\"t1\",\"status\":\"completed\",\"exit\":0}\n",
+        "{\"kind\":\"message\",\"text\":\"Added structured PR descriptions with Summary, Changes, and Verification sections.\\n\\n```json\\n{\\\"steps\\\":[{\\\"path\\\":\\\"src/run/pull.rs\\\",\\\"lines\\\":[1,10],\\\"why\\\":\\\"Build PR body\\\",\\\"risk\\\":\\\"routine\\\"}],\\\"checks\\\":[]}\\n```\"}\n",
+        "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+    );
+    fs::write(runs_dir.join("R1.jsonl"), log).unwrap();
+
+    let changed = vec![
+        crate::repo::ChangedPath {
+            change: crate::repo::Change::Modified,
+            path: "src/run/pull.rs".to_owned(),
+        },
+        crate::repo::ChangedPath {
+            change: crate::repo::Change::Added,
+            path: "src/run/pull_desc.rs".to_owned(),
+        },
+    ];
+    let (title, body) = runner
+        .pipeline_pr_text_with_changes("R1", &changed)
+        .unwrap();
+    assert_eq!(title, "Add PR description builder (#42)");
+    assert!(body.starts_with("Closes #42\n"), "{body}");
+    assert!(
+        body.contains("### Summary\nAdded structured PR descriptions"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("\"steps\""),
+        "trailing JSON report block must be stripped from prose: {body}"
+    );
+    assert!(
+        body.contains("### Changes\n- `M` `src/run/pull.rs`\n- `A` `src/run/pull_desc.rs`"),
+        "{body}"
+    );
+    assert!(
+        body.contains("### Verification\n- Passed: `cargo test --locked --lib`"),
+        "{body}"
+    );
+}
+
+#[test]
 fn implement_stage_decision_escalation_stops_pipeline_without_holding_active_slot() {
     let stages = [
         StageKind::Implement,

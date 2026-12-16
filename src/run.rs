@@ -72,6 +72,7 @@ pub(crate) use events::is_read_only_tool_call;
 use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot, undo_if_live};
 #[cfg(test)]
 use events::{is_merge_tool_call, permission_kinds};
+pub(crate) use pull::OpenedPullRequest;
 #[cfg(test)]
 pub(crate) use room::{FLOOR, TestDisk};
 pub(crate) use slots::StartedUpdate;
@@ -139,6 +140,10 @@ const AVAILABLE_COMMANDS_GRACE: Duration = Duration::from_millis(150);
 /// pipelines for the repo. Arguments: `(repo_root, pr_number, issue_numbers, skip_id)`.
 pub(crate) type PrMergedCallback =
     Arc<dyn Fn(&Path, Option<u64>, &[u64], Option<&str>) + Send + Sync>;
+
+/// Callback invoked after a draft pull request is opened via [`Runner::open_pull_request`] so
+/// Site can immediately add it to the Hub PR list and trigger a background refresh.
+pub(crate) type PrOpenedCallback = Arc<dyn Fn(&Path, pull::OpenedPullRequest) + Send + Sync>;
 
 /// Tells the page that something changed. In the app it wakes the event loop, which calls
 /// the page; tests count the calls.
@@ -296,6 +301,9 @@ pub(crate) struct Runner {
     /// Optional Site-level callback fired after a PR is merged so Hub cache and linked plans
     /// are pruned immediately.
     pr_merged_callback: Mutex<Option<PrMergedCallback>>,
+    /// Optional Site-level callback fired after a draft PR is opened so Hub's PR list updates
+    /// immediately.
+    pr_opened_callback: Mutex<Option<PrOpenedCallback>>,
     /// The pipelines file's run ids, each with its pipeline's, as read at the stamp kept with
     /// them ([`Runner::thread_of_pipeline_run`]): a run of no pipeline here is looked up in
     /// the file, and is asked about on every view of its thread.
@@ -377,6 +385,7 @@ impl Runner {
             pipelines_stamp: Mutex::new(pipelines_stamp),
             space_reclaimer: Mutex::new(None),
             pr_merged_callback: Mutex::new(None),
+            pr_opened_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
@@ -403,6 +412,20 @@ impl Runner {
     /// and retire linked planning sessions immediately.
     pub(crate) fn set_pr_merged_callback(&self, cb: PrMergedCallback) {
         *lock(&self.pr_merged_callback) = Some(cb);
+    }
+
+    /// Wires a Site-level callback invoked after a draft PR is opened so Site can immediately
+    /// update the Hub PR list and trigger a background refresh.
+    pub(crate) fn set_pr_opened_callback(&self, cb: PrOpenedCallback) {
+        *lock(&self.pr_opened_callback) = Some(cb);
+    }
+
+    /// Notifies Site (if wired) that `opened` was just created in this repository.
+    pub(super) fn notify_pr_opened(&self, opened: pull::OpenedPullRequest) {
+        let cb = lock(&self.pr_opened_callback).clone();
+        if let Some(cb) = cb {
+            cb(self.repo.root(), opened);
+        }
     }
 
     /// Notifies Site (if wired) that `pr_number` (and any `issue_numbers`) merged in this repo.

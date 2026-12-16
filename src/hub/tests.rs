@@ -837,3 +837,64 @@ fn prune_merged_pr_removes_pr_and_closing_issues_and_populates_pending_closed() 
             .any(|&(k, n, _)| k == WorkKind::Issue && n == 42)
     );
 }
+
+#[test]
+fn record_opened_pr_inserts_draft_pr_links_closing_issue_and_survives_stale_sync() {
+    let dir = crate::testing::TempDir::new("hub-record-opened-pr");
+    let repo_key = canonical_or_raw(&dir.path().to_string_lossy());
+    let mgr = test_manager();
+    let issue_42 = evaluate_issue(
+        &repo_key,
+        "o/r",
+        sample_issue(42, "Missing PR description", &[]),
+        Vec::new(),
+        &[],
+    );
+    mgr.seed_snapshot(&repo_key, vec![issue_42.clone()]);
+
+    let opened = crate::run::OpenedPullRequest {
+        number: 91,
+        url: "https://github.com/o/r/pull/91".to_owned(),
+        title: "Missing PR description (#42)".to_owned(),
+        body: "Closes #42\n\n### Summary\nPopulates PR body from run log.".to_owned(),
+        head_ref: "postil/R1".to_owned(),
+        head_oid: "abc123".to_owned(),
+        base_ref: "main".to_owned(),
+        is_draft: true,
+        changed_files: 3,
+    };
+    let matched = mgr.record_opened_pr(dir.path(), &opened);
+    assert_eq!(matched.as_deref(), Some(repo_key.as_str()));
+
+    let view = mgr.view();
+    let pr = view
+        .items
+        .iter()
+        .find(|i| i.kind == WorkKind::PullRequest && i.number == 91)
+        .expect("opened PR should immediately appear in Hub view");
+    assert!(pr.is_draft);
+    assert_eq!(pr.changed_files, 3);
+    assert_eq!(pr.linked_issues, vec![42]);
+    let issue = view
+        .items
+        .iter()
+        .find(|i| i.kind == WorkKind::Issue && i.number == 42)
+        .expect("issue #42 still in Hub view");
+    assert_eq!(
+        issue.linked_pr.as_ref().map(|l| l.number),
+        Some(91),
+        "issue should immediately link to the newly opened draft PR"
+    );
+
+    // A stale sync that omits PR #91 still keeps it via `pending_created` during the grace window.
+    let mut inner = lock(&mgr.inner);
+    let state = inner.by_path.get_mut(&repo_key).unwrap();
+    let mut stale = vec![issue_42];
+    merge_created(&mut state.pending_created, &mut stale, now_secs());
+    assert!(
+        stale
+            .iter()
+            .any(|i| i.kind == WorkKind::PullRequest && i.number == 91),
+        "stale sync must not drop newly opened PR during grace window"
+    );
+}

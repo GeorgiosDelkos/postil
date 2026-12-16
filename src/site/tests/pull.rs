@@ -1140,3 +1140,40 @@ fn external_merge_discovered_by_pr_state_retires_clean_thread() {
         "local postil/* branch should be deleted on external merge retirement"
     );
 }
+
+#[test]
+fn opening_a_pull_request_includes_changes_and_updates_hub_pr_list() {
+    let (repo, site, nudges, gh, _bare) = published("pull-hub-refresh");
+    let repo_str = repo.root.to_string_lossy().into_owned();
+    site.hub.seed_snapshot(&repo_str, Vec::new());
+
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+
+    // PR body includes changed files section from fork..tip.
+    let pr_body = fs::read_to_string(gh.join("body")).unwrap();
+    assert!(pr_body.contains("### Changes"), "{pr_body}");
+    assert!(pr_body.contains("`a.txt`"), "{pr_body}");
+
+    // Hub PR list is immediately updated with the newly opened draft PR #7.
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let (status, raw) = get(&site, "postil://localhost/api/hub");
+        assert_eq!(status, StatusCode::OK, "{raw}");
+        let hub: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let found = hub["items"].as_array().unwrap().iter().any(|item| {
+            item["kind"].as_str() == Some("pullRequest")
+                && item["number"].as_u64() == Some(7)
+                && item["isDraft"].as_bool() == Some(true)
+        });
+        if found {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "newly opened PR #7 did not appear in Hub PR list: {raw}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
