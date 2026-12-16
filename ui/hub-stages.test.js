@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { availableEmbeddedKeyForStage, resolveEmbeddedTarget } from "./hub-stages.js";
+import {
+  availableEmbeddedKeyForStage,
+  hasUnpushedStageCommits,
+  resolveEmbeddedTarget,
+} from "./hub-stages.js";
 
 test("resolveEmbeddedTarget routes local open-notes and thread stages into runsView", () => {
   const notesItem = { id: "open-notes", kind: "open-notes", isActiveRepo: true };
@@ -82,5 +86,60 @@ test("resolveEmbeddedTarget routes PR fix, review_ci, and merge stages cleanly",
   assert.equal(
     resolveEmbeddedTarget(pr, { id: "merge" }, { mergeSubMode: "embedded" })?.key,
     "pipeline:R30",
+  );
+});
+
+test("resolveEmbeddedTarget handles real active-repo PipelineRun (PR on thread) and refuses runsElsewhere/stale pipelines", () => {
+  // Real active-repo PipelineRun omits `.pullRequest`; PR metadata lives on `item.thread`.
+  const activeIssue = {
+    id: "issue:/repo::55",
+    kind: "issue",
+    isActiveRepo: true,
+    hubItem: { kind: "issue", number: 55 },
+    linkedPrItem: { kind: "pullRequest", number: 120 },
+    pipeline: { id: "R55", status: "completed", stages: [{ kind: "implement" }] },
+    thread: {
+      id: "R55",
+      state: "open",
+      tip: "deadbeef",
+      pullRequest: {
+        url: "https://github.com/o/r/pull/120",
+        state: "open",
+        isDraft: false,
+        lastPushed: "cafebabe",
+      },
+    },
+  };
+  const localIds = new Set(["R55"]);
+  assert.equal(
+    availableEmbeddedKeyForStage(activeIssue, { id: "merge" }, { localPipelineIds: localIds }),
+    "pipeline:R55",
+  );
+  assert.equal(
+    resolveEmbeddedTarget(
+      activeIssue,
+      { id: "merge" },
+      { mergeSubMode: "embedded", localPipelineIds: localIds },
+    )?.key,
+    "pipeline:R55",
+  );
+  assert.equal(
+    resolveEmbeddedTarget(activeIssue, { id: "review_ci" }, { localPipelineIds: localIds })?.key,
+    "pipeline:R55",
+  );
+  assert.equal(hasUnpushedStageCommits(activeIssue), true);
+
+  // `runsElsewhere` or missing from local `pipelineGate` refuses embedding.
+  const remoteProcIssue = {
+    ...activeIssue,
+    pipeline: { id: "R99", status: "running", runsElsewhere: true },
+  };
+  assert.equal(
+    resolveEmbeddedTarget(remoteProcIssue, { id: "implement" }, { localPipelineIds: localIds }),
+    null,
+  );
+  assert.equal(
+    resolveEmbeddedTarget(activeIssue, { id: "implement" }, { localPipelineIds: new Set() }),
+    null,
   );
 });

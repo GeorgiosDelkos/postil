@@ -83,27 +83,44 @@ export function renderTimelineColumn(
   if (collapsed) {
     const expandBtn = el("button", "icon-button hub-timeline-rail-toggle");
     expandBtn.type = "button";
+    expandBtn.dataset.focusKey = "timeline-collapse";
     expandBtn.title = "Expand timeline (⌥⌘B)";
     expandBtn.setAttribute("aria-label", "Expand timeline");
     expandBtn.append(uiIcon("chevronRight"));
     expandBtn.addEventListener("click", () => onToggleCollapse?.(false));
 
     const railList = el("ol", "hub-timeline-rail-list");
+    railList.setAttribute("role", "listbox");
     railList.setAttribute("aria-label", `${item.title} lifecycle milestones`);
 
+    const railButtons = [];
     timeline.stages.forEach((stage, idx) => {
       const li = el("li", `hub-timeline-rail-item state-${stage.state}`);
+      li.setAttribute("role", "presentation");
       if (stage.id === selectedId) li.classList.add("is-selected");
       if (stage.id === timeline.activeStageId) li.setAttribute("aria-current", "step");
 
       const btn = el("button", `hub-timeline-medallion state-${stage.state}`);
       btn.type = "button";
+      btn.setAttribute("role", "option");
       btn.dataset.stageId = stage.id;
+      btn.dataset.focusKey = `timeline-stage:${stage.id}`;
       btn.setAttribute("aria-selected", String(stage.id === selectedId));
       btn.title = `${stage.index}. ${stage.title} — ${stage.headline}`;
       btn.setAttribute("aria-label", `${stage.index}. ${stage.title}: ${stage.headline}`);
       btn.append(el("span", "hub-timeline-glyph", STATE_GLYPH[stage.state] ?? "○"));
       btn.addEventListener("click", () => onSelectStage?.(stage.id));
+      btn.addEventListener("keydown", (event) => {
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        event.preventDefault();
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        const next = railButtons[(idx + delta + railButtons.length) % railButtons.length];
+        if (next) {
+          next.focus();
+          onSelectStage?.(next.dataset.stageId);
+        }
+      });
+      railButtons.push(btn);
       li.append(btn);
 
       if (idx < timeline.stages.length - 1) {
@@ -137,12 +154,12 @@ export function renderTimelineColumn(
   if (ghUrl) {
     const ext = el("a", "hub-timeline-ext-link", "GitHub ↗");
     ext.href = ghUrl;
-    ext.target = "_blank";
-    ext.rel = "noreferrer noopener";
+    ext.rel = "noopener noreferrer";
     heroActions.append(ext);
   }
   const collapseBtn = el("button", "icon-button hub-timeline-collapse-btn");
   collapseBtn.type = "button";
+  collapseBtn.dataset.focusKey = "timeline-collapse";
   collapseBtn.title = "Collapse timeline to milestone rail (⌥⌘B)";
   collapseBtn.setAttribute("aria-label", "Collapse timeline to milestone rail");
   collapseBtn.append(uiIcon("chevronLeft"));
@@ -168,6 +185,7 @@ export function renderTimelineColumn(
       `Jump to active: ${activeObj?.title ?? "Current stage"} →`,
     );
     jumpBtn.type = "button";
+    jumpBtn.dataset.focusKey = "timeline-jump";
     jumpBtn.addEventListener("click", () => onJumpActive?.());
     jumpBar.append(jumpBtn);
     hero.append(jumpBar);
@@ -175,11 +193,13 @@ export function renderTimelineColumn(
 
   // Spacious vertical timeline cards.
   const list = el("ol", "hub-timeline-list");
+  list.setAttribute("role", "listbox");
   list.setAttribute("aria-label", "Item lifecycle timeline");
 
   const stageButtons = [];
   timeline.stages.forEach((stage, idx) => {
     const li = el("li", `hub-timeline-step state-${stage.state}`);
+    li.setAttribute("role", "presentation");
     if (stage.id === selectedId) li.classList.add("is-selected");
     if (stage.id === timeline.activeStageId) li.setAttribute("aria-current", "step");
 
@@ -198,7 +218,9 @@ export function renderTimelineColumn(
     // Clickable rich milestone card.
     const card = el("button", `hub-timeline-card state-${stage.state}`);
     card.type = "button";
+    card.setAttribute("role", "option");
     card.dataset.stageId = stage.id;
+    card.dataset.focusKey = `timeline-stage:${stage.id}`;
     card.setAttribute("aria-selected", String(stage.id === selectedId));
     if (stage.id === selectedId) card.classList.add("is-selected");
 

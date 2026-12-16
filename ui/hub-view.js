@@ -17,6 +17,8 @@ import {
   buildPlanBridgeStage,
   buildPrReadinessSections,
   buildStageFallbackCard,
+  effectiveStagePr,
+  hasUnpushedStageCommits,
   resolveEmbeddedTarget,
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
@@ -246,6 +248,7 @@ export function hubView({
     modelsSeq: 0,
     sidebarDigest: null,
     topBarDigest: null,
+    topCrumbDigest: null,
     timelineDigest: null,
     wbHeaderDigest: null,
     wbDigest: null,
@@ -256,6 +259,7 @@ export function hubView({
     timelineWidth: readTimelineWidth(),
     timelineCollapsed: readTimelineCollapsed(),
     autoCollapsed: false,
+    autoCollapseOverridden: false,
     liveRaf: null,
     timelineClock: null,
     resizeObserver: null,
@@ -631,11 +635,33 @@ export function hubView({
     return model.flatItems[0] ?? null;
   }
 
-  function requestThreadsForItem(item) {
+  function getLocalPipelineIds() {
+    return new Set((getPipelines?.() ?? []).map((p) => p?.id).filter(Boolean));
+  }
+
+  function requestThreadsForItem(item, localPipelineIds = null) {
     if (!item || !item.isActiveRepo || !requestThread) return;
-    if (item.pipeline?.id) requestThread(item.pipeline.id);
-    if (item.prReviewPipeline?.id) requestThread(item.prReviewPipeline.id);
+    const ids = localPipelineIds ?? getLocalPipelineIds();
+    if (item.pipeline?.id && !item.pipeline.runsElsewhere && ids.has(item.pipeline.id)) {
+      requestThread(item.pipeline.id);
+    }
+    if (
+      item.prReviewPipeline?.id &&
+      !item.prReviewPipeline.runsElsewhere &&
+      ids.has(item.prReviewPipeline.id)
+    ) {
+      requestThread(item.prReviewPipeline.id);
+    }
     if (item.threadId) requestThread(item.threadId);
+  }
+
+  function pruneItemMaps(model) {
+    if (!ui.data || !model?.byId) return;
+    for (const map of [ui.manualStageByItem, ui.reviewSubModeByItem, ui.mergeSubModeByItem]) {
+      for (const id of map.keys()) {
+        if (!model.byId.has(id)) map.delete(id);
+      }
+    }
   }
 
   function selectUnifiedItem(unified, { resetStage = true } = {}) {
@@ -974,6 +1000,9 @@ export function hubView({
         ++ui.loadSeq;
         if (reply?.hub) setHub(reply.hub);
         ui.collapsedIssues.delete(closedKey);
+        ui.manualStageByItem.delete(closedId);
+        ui.reviewSubModeByItem.delete(closedId);
+        ui.mergeSubModeByItem.delete(closedId);
         if (ui.selectedKey === closedKey) ui.selectedKey = null;
         if (ui.selectedId === closedId) ui.selectedId = null;
         ui.lastAutoSyncMs = Date.now();
@@ -1212,12 +1241,14 @@ export function hubView({
         const width = entries[0]?.contentRect?.width ?? 0;
         if (width <= 0) return;
         const nextAuto = shouldAutoCollapseTimeline(width);
-        const clamped = clampTimelineWidth(ui.timelineWidth, width);
-        const widthChanged = clamped !== ui.timelineWidth;
-        if (widthChanged) ui.timelineWidth = clamped;
-        if (nextAuto !== ui.autoCollapsed || widthChanged) {
-          ui.autoCollapsed = nextAuto;
+        if (!nextAuto) ui.autoCollapseOverridden = false;
+        const autoChanged = nextAuto !== ui.autoCollapsed;
+        ui.autoCollapsed = nextAuto;
+        // Always schedule a layout clamp on width changes without mutating saved `timelineWidth`.
+        if (autoChanged) {
           scheduleLiveRefresh();
+        } else if (ui.shown) {
+          requestAnimationFrame(() => syncTimelineLayout());
         }
       });
       ui.resizeObserver.observe(shell);
@@ -1260,26 +1291,37 @@ export function hubView({
   }
 
   function isTimelineCollapsed() {
-    return ui.timelineCollapsed || ui.autoCollapsed;
+    return ui.timelineCollapsed || (ui.autoCollapsed && !ui.autoCollapseOverridden);
   }
 
   function syncTimelineLayout() {
     if (!ui.dom) return;
     const collapsed = isTimelineCollapsed();
-    const expanded = !ui.timelineCollapsed;
+    const expanded = !collapsed;
+    const shellWidth = ui.dom.stageGrid.clientWidth || ui.dom.shell.clientWidth || 0;
+    const drawnWidth =
+      shellWidth > 0 ? clampTimelineWidth(ui.timelineWidth, shellWidth) : ui.timelineWidth;
     ui.dom.wbToggleBtn.setAttribute("aria-pressed", String(expanded));
     ui.dom.wbToggleBtn.setAttribute(
       "aria-label",
       expanded ? "Collapse timeline to expand workbench" : "Expand timeline column",
     );
-    ui.dom.stageGrid.style.setProperty("--hub-timeline-width", `${ui.timelineWidth}px`);
+    ui.dom.stageGrid.style.setProperty("--hub-timeline-width", `${drawnWidth}px`);
     ui.dom.stageGrid.classList.toggle("is-timeline-collapsed", collapsed);
+    ui.dom.timelineDivider.tabIndex = collapsed ? -1 : 0;
   }
 
   function setTimelineCollapsed(collapsed) {
-    if (ui.timelineCollapsed === collapsed) return;
-    ui.timelineCollapsed = collapsed;
-    saveTimelineCollapsed(collapsed);
+    const currentlyCollapsed = isTimelineCollapsed();
+    if (currentlyCollapsed === collapsed) return;
+    if (collapsed) {
+      ui.timelineCollapsed = true;
+      ui.autoCollapseOverridden = false;
+    } else {
+      ui.timelineCollapsed = false;
+      if (ui.autoCollapsed) ui.autoCollapseOverridden = true;
+    }
+    saveTimelineCollapsed(ui.timelineCollapsed);
     syncTimelineLayout();
     if (ui.shown) render();
   }
@@ -1293,7 +1335,6 @@ export function hubView({
     if (!ui.timelineClock) {
       ui.timelineClock = setInterval(() => {
         if (!ui.shown || document.hidden) return;
-        ui.timelineDigest = null;
         render();
       }, 1000);
     }
@@ -1316,14 +1357,16 @@ export function hubView({
     }
     const nowMs = Date.now();
     const model = buildModel(nowMs);
+    pruneItemMaps(model);
+    const localPipelineIds = getLocalPipelineIds();
     const selected = activeUnifiedItem(model);
     if (selected) {
       const prevId = ui.selectedId;
       if (prevId !== selected.id) {
         ui.selectedId = selected.id;
         ui.manualStageByItem.delete(selected.id);
-        requestThreadsForItem(selected);
       }
+      requestThreadsForItem(selected, localPipelineIds);
       if (selected.hubItem) {
         const key = itemKey(selected.hubItem);
         if (ui.selectedKey !== key) {
@@ -1395,6 +1438,8 @@ export function hubView({
         it.hubItem?.isDraft ?? null,
         it.timeline?.microBadge ?? null,
         it.timeline?.tone ?? null,
+        Boolean(it.timeline?.needsAttention),
+        Boolean(it.timeline?.isActive),
       ]),
     ]);
 
@@ -1418,7 +1463,7 @@ export function hubView({
       }
     }
 
-    renderStageContent(dom, model, selected, settingsView, minuteBucket);
+    renderStageContent(dom, model, selected, settingsView, minuteBucket, localPipelineIds);
   }
 
   async function mutateAutopilot({ enabled = null, paused = null } = {}) {
@@ -1706,6 +1751,7 @@ export function hubView({
       }
       const badge = unified.timeline?.microBadge;
       if (!badge) return null;
+      if (unified.hubItem?.priority && badge.label === unified.hubItem.priority) return null;
       if (hideLinkedPrBadge && /^PR\b/i.test(badge.label)) return null;
       return el("span", `hub-micro-badge tone-${badge.tone || "neutral"}`, badge.label);
     };
@@ -2123,36 +2169,45 @@ export function hubView({
   }
 
   function renderTopCrumb(dom, selected) {
+    const repo = selected
+      ? selected.hubItem
+        ? selected.repoName
+        : selected.repoName || "Workspace"
+      : null;
+    const num = selected
+      ? selected.hubItem
+        ? `#${selected.number}`
+        : selected.kind === "plan"
+          ? selected.plan?.id || "Plan"
+          : selected.kind === "open-notes"
+            ? "Margin Notes"
+            : selected.threadId || "Local Work"
+      : null;
+    const digest = JSON.stringify([repo, num]);
+    if (digest === ui.topCrumbDigest) return;
+    ui.topCrumbDigest = digest;
     if (!selected) {
       dom.topCrumb.hidden = true;
       dom.topCrumb.replaceChildren();
       return;
     }
     dom.topCrumb.hidden = false;
-    if (selected.hubItem) {
-      dom.topCrumb.replaceChildren(
-        el("span", "hub-crumb-sep", "/"),
-        el("span", "hub-crumb-repo", selected.repoName),
-        el("span", "hub-crumb-sep", "/"),
-        el("span", "hub-crumb-num", `#${selected.number}`),
-      );
-      return;
-    }
-    const tag =
-      selected.kind === "plan"
-        ? selected.plan?.id || "Plan"
-        : selected.kind === "open-notes"
-          ? "Margin Notes"
-          : selected.threadId || "Local Work";
     dom.topCrumb.replaceChildren(
       el("span", "hub-crumb-sep", "/"),
-      el("span", "hub-crumb-repo", selected.repoName || "Workspace"),
+      el("span", "hub-crumb-repo", repo),
       el("span", "hub-crumb-sep", "/"),
-      el("span", "hub-crumb-num", tag),
+      el("span", "hub-crumb-num", num),
     );
   }
 
-  function renderStageContent(dom, model, selected, settingsView, minuteBucket) {
+  function renderStageContent(
+    dom,
+    model,
+    selected,
+    settingsView,
+    minuteBucket,
+    localPipelineIds = null,
+  ) {
     if (!selected) {
       clearEmbeddedWork();
       renderTopCrumb(dom, null);
@@ -2225,6 +2280,8 @@ export function hubView({
     const timelineDigest = JSON.stringify([
       selected.id,
       selected.title,
+      selected.repoName ?? "",
+      selected.hubItem?.url || selected.linkedPrItem?.url || "",
       manualStageId,
       activeStage?.id ?? null,
       collapsed,
@@ -2257,8 +2314,11 @@ export function hubView({
     const embeddedTarget = resolveEmbeddedTarget(selected, activeStage, {
       reviewSubMode,
       mergeSubMode,
+      localPipelineIds,
     });
-    const availEmbedKey = availableEmbeddedKeyForStage(selected, activeStage);
+    const availEmbedKey = availableEmbeddedKeyForStage(selected, activeStage, {
+      localPipelineIds,
+    });
     const hasPrForSubToggle = Boolean(
       selected.kind === "pr" ? selected.hubItem : selected.linkedPrItem,
     );
@@ -2341,17 +2401,28 @@ export function hubView({
       linkedPrIssuesKey,
       Boolean(ui.data?.ghAvailable),
       settingsView?.settings?.enabledAgents ?? [],
+      selected.isActiveRepo,
       selected.plan?.updatedAt ?? null,
       selected.plan?.status ?? null,
+      selected.plan?.title ?? null,
+      selected.plan?.document?.goal ?? null,
+      selected.plan?.document?.steps?.length ?? 0,
       selected.plan?.judge?.verdict ?? null,
+      selected.plan?.judge?.summary ?? null,
       selected.plan?.lastError ?? null,
       selected.pipeline?.id ?? null,
       selected.pipeline?.status ?? null,
+      selected.pipeline?.currentStage ?? null,
+      (selected.pipeline?.stages ?? []).map((s) => [s.status, s.runId ?? null]),
       selected.prReviewPipeline?.id ?? null,
       selected.prReviewPipeline?.status ?? null,
+      selected.prReviewPipeline?.currentStage ?? null,
+      (selected.prReviewPipeline?.stages ?? []).map((s) => [s.status, s.runId ?? null]),
       selected.thread?.state ?? null,
+      selected.thread?.tip ?? null,
       selected.thread?.pullRequest ?? null,
       activeStage?.headline ?? null,
+      Boolean(availEmbedKey),
     ]).concat(
       "\n",
       item ? itemDigest(item) : "",
@@ -2368,7 +2439,7 @@ export function hubView({
       ui.lastStageKey = stageKey;
       const prevScroll = sameStage ? dom.wbScroll.scrollTop : 0;
       keepFocus(dom.workbenchCol, () =>
-        renderNativeStageWorkbench(dom, selected, activeStage, settingsView),
+        renderNativeStageWorkbench(dom, selected, activeStage, settingsView, localPipelineIds),
       );
       dom.wbScroll.scrollTop = prevScroll;
     }
@@ -2449,7 +2520,7 @@ export function hubView({
     headerEl.replaceChildren(left, actions);
   }
 
-  function renderNativeStageWorkbench(dom, selected, stage, settingsView) {
+  function renderNativeStageWorkbench(dom, selected, stage, settingsView, localPipelineIds = null) {
     dom.wbFooter.hidden = true;
     dom.wbFooter.replaceChildren();
 
@@ -2658,7 +2729,9 @@ export function hubView({
 
     // Merge stage (Merge Readiness Checklist)
     if (stage?.id === "merge") {
-      const canEmbedMerge = Boolean(availableEmbeddedKeyForStage(selected, stage));
+      const canEmbedMerge = Boolean(
+        availableEmbeddedKeyForStage(selected, stage, { localPipelineIds }),
+      );
       dom.wbScroll.replaceChildren(
         buildMergeChecklistStage(selected, {
           launching: ui.launching,
@@ -2685,6 +2758,7 @@ export function hubView({
     const inner = el("div", "hub-stage-wb-inner");
     inner.append(
       ...buildGithubReadingSections(item, pipe, activePipe, lane, {
+        selected,
         onFixCi,
         onJumpToStage: jumpToStage,
         isActiveRepo: selected.isActiveRepo,
@@ -2707,7 +2781,7 @@ export function hubView({
     pipe,
     activePipe,
     lane,
-    { onFixCi, onJumpToStage, isActiveRepo },
+    { selected = null, onFixCi, onJumpToStage, isActiveRepo },
   ) {
     const sections = [];
 
@@ -2812,16 +2886,19 @@ export function hubView({
     if (pipe && !activePipe) {
       const lastCard = el("div", `hub-last-run status-${pipe.status}`);
       const lastText = el("div", "hub-last-run-info");
-      const pr = pipe.pullRequest;
+      const pr = effectiveStagePr(selected, pipe);
+      const threadState =
+        selected?.thread?.state ?? pipe.threadState ?? item.pipeline?.threadState ?? null;
+      const prSubmitted = Boolean(pipe.prReviewSubmitted ?? item.pipeline?.prReviewSubmitted);
       const prNum = prNumberOf(pr?.url);
       const linkedOpenPr = item.kind === "issue" && !pr ? (item.linkedPr ?? null) : null;
       const readyWritablePr =
         pipe.status === "completed" &&
         item.kind === "pullRequest" &&
         pipe.writablePr &&
-        pipe.threadState === "open" &&
+        threadState === "open" &&
         pr?.state === "open" &&
-        Boolean(pr?.hasUnpushedCommits);
+        hasUnpushedStageCommits(selected, pr);
       let summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)}`;
       if (pipe.status === "needsDecision") {
         summaryText = `${laneLabel(pipe.lane)} Lane · Needs your decision`;
@@ -2833,14 +2910,10 @@ export function hubView({
       } else if (linkedOpenPr) {
         const suffix = linkedOpenPr.isDraft ? "open · draft" : "open";
         summaryText = `${laneLabel(pipe.lane)} Lane · PR #${linkedOpenPr.number} (${suffix})`;
-      } else if (
-        pipe.status === "completed" &&
-        item.kind === "issue" &&
-        pipe.threadState === "open"
-      ) {
+      } else if (pipe.status === "completed" && item.kind === "issue" && threadState === "open") {
         summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Open PR`;
       } else if (pipe.status === "completed" && item.kind === "pullRequest" && !pipe.writablePr) {
-        summaryText = pipe.prReviewSubmitted
+        summaryText = prSubmitted
           ? `${laneLabel(pipe.lane)} Lane · Review Submitted`
           : `${laneLabel(pipe.lane)} Lane · Completed — Ready to Submit Review`;
       }
@@ -2858,8 +2931,8 @@ export function hubView({
         needsDecisionCallout ||
         readyWritablePr ||
         (pipe.status === "completed" &&
-          ((item.kind === "issue" && !pr && !linkedOpenPr && pipe.threadState === "open") ||
-            (item.kind === "pullRequest" && !pipe.writablePr && !pipe.prReviewSubmitted)));
+          ((item.kind === "issue" && !pr && !linkedOpenPr && threadState === "open") ||
+            (item.kind === "pullRequest" && !pipe.writablePr && !prSubmitted)));
       const viewBtn = el(
         "button",
         readyForAction
@@ -2886,7 +2959,7 @@ export function hubView({
                 : "review_ci"
               : pr || linkedOpenPr
                 ? "review_ci"
-                : pipe.status === "completed" && pipe.threadState === "open"
+                : pipe.status === "completed" && threadState === "open"
                   ? "open_pr"
                   : "implement";
           onJumpToStage(targetStage);
@@ -3592,7 +3665,7 @@ export function hubView({
       scheduleLiveRefresh();
     },
     toggleWorkbench() {
-      setTimelineCollapsed(!ui.timelineCollapsed);
+      setTimelineCollapsed(!isTimelineCollapsed());
     },
     closePopovers() {
       if (!ui.eventsOpen && !ui.autopilotOpen) return false;
@@ -3601,7 +3674,7 @@ export function hubView({
       if (ui.dom) renderTopBar(ui.dom);
       return true;
     },
-    isWorkbenchOpen: () => !ui.timelineCollapsed,
+    isWorkbenchOpen: () => !isTimelineCollapsed(),
     preferredRepoPath() {
       const selected = activeUnifiedItem(buildModel());
       const repos = ui.data?.repos ?? [];

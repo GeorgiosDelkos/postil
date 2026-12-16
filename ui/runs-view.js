@@ -124,12 +124,17 @@ export function runsView({
   hubPrOf,
   onError,
   onListChange = () => {},
+  onWorkDeleted = null,
 }) {
   const ui = {
     shown: false,
     // Non-null when `ui.dom.shell` is mounted inside the Unified Hub's Right Stage Workbench
     // rather than `#runs-view`.
     embeddedHost: null,
+    // Root key & preferred PR tab requested by the Hub embed; intra-workbench drill-downs
+    // (`note:N1`, `pipeline:R10:stage:0`, tab switches) stay intact until these change.
+    embeddedRootKey: null,
+    embeddedPrViewTab: null,
     // Preserves standalone Work mode's selected key across temporary Hub embeds.
     savedStandaloneKey: null,
     filter: "all",
@@ -187,6 +192,7 @@ export function runsView({
       pruneWorkItemUi(id);
       await Promise.all([runs.reload(), pipelineGate.sync()]);
       onListChange();
+      onWorkDeleted?.();
       const freed = formatFreedBytes(report?.freedBytes ?? 0);
       showToast(`Deleted ${label || id}${freed ? ` (${freed} freed)` : ""}.`);
     } catch (error) {
@@ -209,6 +215,7 @@ export function runsView({
       ui.detailDigest = null;
       await Promise.all([runs.reload(), pipelineGate.sync()]);
       onListChange();
+      onWorkDeleted?.();
       showToast(formatClearDoneToast(report));
     } catch (error) {
       onError(String(error?.message ?? error));
@@ -607,6 +614,18 @@ export function runsView({
     renderBreadcrumbs(tree, key);
 
     if (!key) {
+      if (ui.embeddedHost) {
+        const emptySig = "embedded-empty";
+        if (ui.detailDigest === emptySig) return;
+        ui.detailDigest = emptySig;
+        ui.streamed = [];
+        detailHeader.replaceChildren(el("span", "hub-pane-title", "Workbench"));
+        hideFollowUpFooter();
+        const empty = el("div", "runs-detail-empty");
+        empty.append(el("p", "", "This work item is no longer active in the current repository."));
+        detailBody.replaceChildren(empty);
+        return;
+      }
       const none = tree.allRoots.length === 0 && !tree.openNotes;
       const emptySig = none ? "none" : "empty";
       if (ui.detailDigest === emptySig) return;
@@ -3062,17 +3081,21 @@ export function runsView({
     if (hostChanged) {
       hostEl.replaceChildren(ui.dom.shell);
     }
+    const rootChanged = hostChanged || selectionKey !== ui.embeddedRootKey;
+    const tabArgChanged = rootChanged || prViewTab !== ui.embeddedPrViewTab;
+    ui.embeddedRootKey = selectionKey;
+    ui.embeddedPrViewTab = prViewTab;
+
     let tabChanged = false;
-    if (prViewTab && selectionKey?.startsWith("pipeline:")) {
+    if (tabArgChanged && prViewTab && selectionKey?.startsWith("pipeline:")) {
       const pid = selectionKey.split(":")[1];
       if (pid && ui.prViewTab.get(pid) !== prViewTab) {
         ui.prViewTab.set(pid, prViewTab);
         tabChanged = true;
       }
     }
-    const keyChanged = selectionKey !== ui.selectedKey;
-    if (keyChanged || hostChanged || tabChanged) {
-      ui.selectedKey = selectionKey;
+    if (rootChanged || tabChanged) {
+      if (rootChanged) ui.selectedKey = selectionKey;
       ui.detailDigest = null;
     }
     render({ notifyInbox: false });
@@ -3081,6 +3104,8 @@ export function runsView({
   function unmountEmbedded() {
     if (!ui.embeddedHost) return;
     ui.embeddedHost = null;
+    ui.embeddedRootKey = null;
+    ui.embeddedPrViewTab = null;
     ui.selectedKey = ui.savedStandaloneKey;
     ui.savedStandaloneKey = null;
     ui.detailDigest = null;

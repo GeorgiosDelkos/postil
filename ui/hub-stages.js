@@ -15,12 +15,36 @@ import {
 } from "./hub.js";
 import { isFailingCheck } from "./runs-overview.js";
 
+// Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
+// `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.
+export function effectiveStagePr(item, pipe = null) {
+  return (
+    item?.thread?.pullRequest ?? pipe?.pullRequest ?? item?.hubItem?.pipeline?.pullRequest ?? null
+  );
+}
+
+// Whether local worktree commits exist that have not yet been pushed to the open PR branch.
+export function hasUnpushedStageCommits(item, pr = null) {
+  const effective = pr ?? effectiveStagePr(item, item?.pipeline);
+  if (!effective) return false;
+  if (effective.hasUnpushedCommits) return true;
+  const tip = item?.thread?.tip ?? null;
+  const lastPushed = effective.lastPushed ?? null;
+  return Boolean(tip && lastPushed && tip !== lastPushed);
+}
+
+function isEmbeddablePipeline(pipe, localPipelineIds = null) {
+  if (!pipe?.id || pipe.runsElsewhere) return false;
+  if (localPipelineIds && !localPipelineIds.has(pipe.id)) return false;
+  return true;
+}
+
 // Resolves whether `(item, stage)` should host `runsView` inline inside the Right Action
 // Workbench, returning `{ key, prViewTab, canToggleNative, nativeLabel, embeddedLabel }` or null.
 export function resolveEmbeddedTarget(
   item,
   stage,
-  { reviewSubMode = "embedded", mergeSubMode = "checklist" } = {},
+  { reviewSubMode = "embedded", mergeSubMode = "checklist", localPipelineIds = null } = {},
 ) {
   if (!item || !stage) return null;
 
@@ -37,8 +61,13 @@ export function resolveEmbeddedTarget(
 
   if (!item.isActiveRepo) return null;
 
+  const pipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
+  const prReviewPipe = isEmbeddablePipeline(item.prReviewPipeline, localPipelineIds)
+    ? item.prReviewPipeline
+    : null;
+  const prRecord = effectiveStagePr(item, pipe);
+
   if (item.kind === "issue") {
-    const pipe = item.pipeline;
     if (stage.id === "plan" && pipe) {
       const hasPlanStage =
         pipe.status === "awaitingGate" ||
@@ -55,11 +84,11 @@ export function resolveEmbeddedTarget(
       return { key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
     }
     if (stage.id === "review_ci") {
-      const targetPipe = item.prReviewPipeline ?? (pipe?.pullRequest ? pipe : null);
+      const targetPipe = prReviewPipe ?? (pipe && (prRecord || item.linkedPrItem) ? pipe : null);
       if (targetPipe && reviewSubMode !== "ci") {
         return {
           key: `pipeline:${targetPipe.id}`,
-          prViewTab: targetPipe.writablePr ? null : "review",
+          prViewTab: targetPipe.writablePr || targetPipe === pipe ? null : "review",
           canToggleNative: Boolean(item.linkedPrItem),
           nativeLabel: "CI & Readiness",
           embeddedLabel: "Pipeline & Review",
@@ -68,9 +97,9 @@ export function resolveEmbeddedTarget(
       return null;
     }
     if (stage.id === "merge") {
-      const mergePipe = item.prReviewPipeline?.writablePr
-        ? item.prReviewPipeline
-        : pipe?.pullRequest
+      const mergePipe = prReviewPipe?.writablePr
+        ? prReviewPipe
+        : pipe && (prRecord || item.linkedPrItem)
           ? pipe
           : null;
       if (mergePipe && mergeSubMode === "embedded") {
@@ -87,7 +116,6 @@ export function resolveEmbeddedTarget(
   }
 
   if (item.kind === "pr") {
-    const pipe = item.pipeline;
     if (stage.id === "fix" && pipe) {
       return { key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
     }
@@ -136,29 +164,34 @@ export function resolveEmbeddedTarget(
 
 // Whether an active-repo PR pipeline or thread exists that can be toggled into embedded view
 // from the `review_ci` or `merge` stage header.
-export function availableEmbeddedKeyForStage(item, stage) {
+export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = null } = {}) {
   if (!item?.isActiveRepo || !stage) return null;
+  const pipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
+  const prReviewPipe = isEmbeddablePipeline(item.prReviewPipeline, localPipelineIds)
+    ? item.prReviewPipeline
+    : null;
+  const prRecord = effectiveStagePr(item, pipe);
   if (stage.id === "review_ci") {
     if (item.kind === "issue") {
-      const target = item.prReviewPipeline ?? (item.pipeline?.pullRequest ? item.pipeline : null);
+      const target = prReviewPipe ?? (pipe && (prRecord || item.linkedPrItem) ? pipe : null);
       return target ? `pipeline:${target.id}` : null;
     }
     if (item.kind === "pr") {
-      if (item.pipeline) return `pipeline:${item.pipeline.id}`;
+      if (pipe) return `pipeline:${pipe.id}`;
       if (item.thread?.id) return `thread:${item.thread.id}`;
     }
   }
   if (stage.id === "merge") {
     if (item.kind === "issue") {
-      const target = item.prReviewPipeline?.writablePr
-        ? item.prReviewPipeline
-        : item.pipeline?.pullRequest
-          ? item.pipeline
+      const target = prReviewPipe?.writablePr
+        ? prReviewPipe
+        : pipe && (prRecord || item.linkedPrItem)
+          ? pipe
           : null;
       return target ? `pipeline:${target.id}` : null;
     }
     if (item.kind === "pr") {
-      if (item.pipeline?.writablePr) return `pipeline:${item.pipeline.id}`;
+      if (pipe?.writablePr) return `pipeline:${pipe.id}`;
       if (item.thread?.id) return `thread:${item.thread.id}`;
     }
   }
@@ -430,7 +463,7 @@ export function buildMergeChecklistStage(
 ) {
   const prHub = item.kind === "pr" ? item.hubItem : item.linkedPrItem;
   const fallbackPr = item.kind === "issue" && item.hubItem ? openPrInfo(item.hubItem) : null;
-  const prThread = item.thread?.pullRequest ?? item.pipeline?.pullRequest ?? null;
+  const prThread = effectiveStagePr(item, item.pipeline);
   const prUrl = prHub?.url ?? fallbackPr?.url ?? prThread?.url ?? null;
   const prNumber = prHub?.number ?? fallbackPr?.number ?? null;
 
@@ -460,7 +493,7 @@ export function buildMergeChecklistStage(
   const pendingChecks = checks.filter((c) => checkBucket(c) === "running").length;
   const conflicts = Boolean(prHub && isConflictingPr(prHub));
   const reviewDecision = prHub?.reviewDecision ?? null;
-  const unpushed = Boolean(prThread?.hasUnpushedCommits);
+  const unpushed = hasUnpushedStageCommits(item, prThread);
 
   const rows = [
     {
@@ -508,9 +541,13 @@ export function buildMergeChecklistStage(
     },
     {
       label: "Branch mergeability",
-      value: conflicts ? "Merge conflicts with base branch" : "No merge conflicts",
-      tone: conflicts ? "failed" : "done",
-      glyph: conflicts ? "✕" : "✓",
+      value: !prHub
+        ? "Checking mergeability"
+        : conflicts
+          ? "Merge conflicts with base branch"
+          : "No merge conflicts",
+      tone: !prHub ? "neutral" : conflicts ? "failed" : "done",
+      glyph: !prHub ? "○" : conflicts ? "✕" : "✓",
     },
   ];
   if (unpushed) {
@@ -550,7 +587,7 @@ export function buildMergeChecklistStage(
     actions.append(fixBtn);
   }
   if (canOpenEmbedded && onOpenEmbeddedControls) {
-    const ctrlBtn = el("button", isDraft ? "button" : "button primary hub-icon-btn");
+    const ctrlBtn = el("button", isDraft ? "button hub-icon-btn" : "button primary hub-icon-btn");
     ctrlBtn.type = "button";
     ctrlBtn.append(el("span", "", "Open Merge & Push Controls"), uiIcon("arrowRight"));
     ctrlBtn.addEventListener("click", () => onOpenEmbeddedControls());

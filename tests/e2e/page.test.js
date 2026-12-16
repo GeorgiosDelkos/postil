@@ -5549,6 +5549,15 @@ test("Unified Hub shows 3-column timeline, mounts Plan Gate and Open Notes inlin
   await hub.locator(".hub-insp-desc", { hasText: "Detailed issue specification" }).waitFor();
   await hub.locator(".hub-timeline-jump-btn").waitFor();
 
+  // Keyboard ArrowDown steps through timeline stages while keeping focus across redraws.
+  await hub.locator('.hub-timeline-card[data-stage-id="triage"]').focus();
+  await page.keyboard.press("ArrowDown");
+  await hub.locator('.hub-timeline-card[data-stage-id="plan"][aria-selected="true"]').waitFor();
+  await page.keyboard.press("ArrowDown");
+  await hub
+    .locator('.hub-timeline-card[data-stage-id="implement"][aria-selected="true"]')
+    .waitFor();
+
   // Collapsing the timeline shrinks it to the 56px clickable milestone rail; clicking a medallion
   // still navigates stages, and expanding restores full timeline cards.
   await page.locator("#hub-toggle-workbench").click();
@@ -5561,7 +5570,12 @@ test("Unified Hub shows 3-column timeline, mounts Plan Gate and Open Notes inlin
   await page.locator("#hub-toggle-workbench").click();
   await hub.locator('.hub-timeline-card[data-stage-id="plan"]').waitFor();
 
-  // Clicking `Open Margin Notes` in Local Work embeds the Margin Notes panel inline.
+  // Clicking `Open Margin Notes` in Local Work embeds the Margin Notes panel inline, and
+  // drilling into a note keeps its breadcrumb visible and survives live run updates.
   await sidebar.locator('.hub-tree-item[data-unified-id="open-notes"]').click();
   await hub.locator(".hub-stage-wb-embedded", { hasText: "Check timeline copy." }).waitFor();
+  await hub.locator(".hub-stage-wb-embedded").getByText("Check timeline copy.").first().click();
+  await hub.locator(".hub-stage-wb-embedded .work-crumb-btn", { hasText: "Open Notes" }).waitFor();
+  await page.evaluate(() => window.postil.runChanged());
+  await hub.locator(".hub-stage-wb-embedded .work-crumb-btn", { hasText: "Open Notes" }).waitFor();
 });

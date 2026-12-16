@@ -796,8 +796,9 @@ const hub = hubView({
       setFilesOpen(true);
       return;
     }
-    hideHub();
-    hidePlan();
+    if (guardDraft("opening another project")) return;
+    hideHub({ persist: false });
+    hidePlan({ persist: false });
     void welcome.requestProject("api/open", path);
   },
   // Refused while a project opens, even for the open one: the server may have opened the
@@ -973,6 +974,7 @@ const runsMain = runsView({
     state.repo?.root && prNumber ? hub.findPrItem(state.repo.root, prNumber) : null,
   onError: showToast,
   onListChange: () => inbox?.render(),
+  onWorkDeleted: () => hub.changed(),
 });
 
 function updateRunsBadge() {
@@ -1929,7 +1931,8 @@ function guardDraft(action, { views = true } = {}) {
   }
   if (views && runsMain.hasDraft()) {
     closeDialogs();
-    hideHub();
+    hideHub({ persist: false });
+    hidePlan({ persist: false });
     welcome.hide({ keepQuestion: true });
     showRuns();
     runsMain.revealDraft();

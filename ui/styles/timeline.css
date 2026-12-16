@@ -710,10 +710,6 @@
   background: transparent;
 }
 
-.hub-stage-wb-embedded .work-breadcrumbs {
-  display: none;
-}
-
 /* Dedicated Merge Readiness Checklist card inside the Merge stage workbench. */
 .hub-merge-card {
   display: flex;
@@ -726,13 +722,6 @@
   background: var(--raised);
 }
 
-.hub-merge-card-title {
-  margin: 0;
-  font-size: var(--fs-md);
-  font-weight: 650;
-  color: var(--text-strong);
-}
-
 .hub-merge-checklist {
   display: flex;
   flex-direction: column;
@@ -740,71 +729,6 @@
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.hub-merge-check {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--fs-sm);
-  color: var(--text);
-}
-
-.hub-merge-check.is-ok {
-  color: var(--added);
-}
-
-.hub-merge-check.is-warn {
-  color: var(--attention);
-}
-
-.hub-merge-check.is-bad {
-  color: var(--removed);
-}
-
-.hub-merge-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-top: 4px;
-}
-
-/* Plan preview bridge card (PR 2 -> replaced by full inline Planning Mode in PR 3). */
-.hub-plan-stage-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin: 16px;
-  padding: 16px 18px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--raised);
-}
-
-.hub-stage-placeholder {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 20px 18px;
-  padding: 18px 20px;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--raised);
-}
-
-.hub-stage-placeholder-title {
-  margin: 0;
-  font-size: var(--fs-md);
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
-.hub-stage-placeholder-desc {
-  margin: 0;
-  font-size: var(--fs-sm);
-  line-height: 1.5;
-  color: var(--text-muted);
 }
 
 .hub-stage-grid[hidden],
