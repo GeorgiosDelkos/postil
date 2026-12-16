@@ -605,12 +605,13 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
     return expected.every((cls, idx) => actual[idx] === cls);
   }, order);
   // The decisions are at the bar's end, Apply last; the branch is said in words under it.
+  await detail.locator(".run-thread-line", { hasText: "postil/r1-rename-two" }).waitFor();
+  await detail.locator(".run-actions-end button", { hasText: "Apply" }).waitFor();
   const ends = await detail
     .locator(".run-actions-end > *")
     .evaluateAll((all) => all.map((node) => node.textContent.trim()));
   assert.equal(ends.at(-1), "Apply", JSON.stringify(ends));
   assert.ok(ends.includes("Open pull request"), JSON.stringify(ends));
-  await detail.locator(".run-thread-line", { hasText: "postil/r1-rename-two" }).waitFor();
 
   // Stopped, the bar is full; Conversation has the reply, Steps the step.
   await detail.getByRole("button", { name: "Stop", exact: true }).click();
