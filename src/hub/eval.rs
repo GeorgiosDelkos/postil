@@ -1920,5 +1920,13 @@ rl.on('line', (line) => {{
         assert!(i43.linked_pr.is_none());
         assert!(!is_evaluation_stale(i42, Some("h1"), 3600, 10_000));
         assert!(is_evaluation_stale(i43, Some("h1"), 3600, 10_000));
+
+        let view = hub.view();
+        let pr_view = view
+            .items
+            .iter()
+            .find(|i| i.kind == WorkKind::PullRequest && i.number == 101)
+            .unwrap();
+        assert_eq!(pr_view.linked_issues, vec![42]);
     }
 }

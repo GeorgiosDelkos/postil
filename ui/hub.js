@@ -621,3 +621,132 @@ export function summarizePrReadiness(item) {
 
   return { review, failures, tests, e2e, counts, sortedChecks };
 }
+
+// Collects all open/merged PR numbers known to be associated with `item` (both its GitHub
+// closing-keyword `linkedPr` and any non-closed PR on its local Postil pipeline).
+export function issueLinkedPrNumbers(item) {
+  if (!item || item.kind !== "issue") return [];
+  const nums = [];
+  if (item.linkedPr?.number != null) nums.push(item.linkedPr.number);
+  const pipePr = item.pipeline?.pullRequest;
+  if (pipePr && pipePr.state !== "closed") {
+    const parsed = prNumberOf(pipePr.url);
+    const num = parsed ? Number(parsed) : null;
+    if (num != null && !nums.includes(num)) nums.push(num);
+  }
+  return nums;
+}
+
+// Groups one repository's Hub items into a connected Issue -> Open PR tree on the `all` tab
+// (and flat filtered lists on the `issue` / `pullRequest` tabs).
+//
+// Each returned node has `{ item, children, matchedSelf }`:
+// - Open PRs that close (or were opened by a local pipeline for) an open issue in the same repo
+//   nest under their highest-priority matching open issue.
+// - Standalone PRs stay alongside issues in the same priority-sorted list.
+// - Issue groups sort by the highest priority (earliest index in `allRepoItems`) among the issue
+//   and its nested PRs so urgent PRs never sink beneath a lower-priority issue.
+export function buildRepoHubTree(
+  allRepoItems,
+  { kind = "all", priority = "all", query = "" } = {},
+) {
+  const items = allRepoItems ?? [];
+  if (kind !== "all") {
+    return filterHubItems(items, { kind, priority, query }).map((item) => ({
+      item,
+      children: [],
+      matchedSelf: true,
+    }));
+  }
+
+  const orderIndex = new Map();
+  const issueByNum = new Map();
+  const issuesByPrNum = new Map();
+  for (const [idx, item] of items.entries()) {
+    orderIndex.set(itemKey(item), idx);
+    if (item.kind === "issue") {
+      issueByNum.set(item.number, item);
+      for (const prNum of issueLinkedPrNumbers(item)) {
+        const list = issuesByPrNum.get(prNum) ?? [];
+        if (!list.includes(item.number)) list.push(item.number);
+        issuesByPrNum.set(prNum, list);
+      }
+    }
+  }
+
+  const childrenByIssueNum = new Map();
+  const attachedPrKeys = new Set();
+  for (const item of items) {
+    if (item.kind !== "pullRequest") continue;
+    const candidates = [];
+    for (const num of item.linkedIssues ?? []) {
+      if (issueByNum.has(num) && !candidates.includes(num)) candidates.push(num);
+    }
+    for (const num of issuesByPrNum.get(item.number) ?? []) {
+      if (issueByNum.has(num) && !candidates.includes(num)) candidates.push(num);
+    }
+    if (candidates.length === 0) continue;
+    // Attach multi-issue PRs once under their highest-priority matching open issue.
+    candidates.sort(
+      (a, b) =>
+        orderIndex.get(itemKey(issueByNum.get(a))) - orderIndex.get(itemKey(issueByNum.get(b))),
+    );
+    const parentNum = candidates[0];
+    const children = childrenByIssueNum.get(parentNum) ?? [];
+    children.push(item);
+    childrenByIssueNum.set(parentNum, children);
+    attachedPrKeys.add(itemKey(item));
+  }
+
+  const hasFilter = priority !== "all" || query.trim() !== "";
+  const matchedKeys = hasFilter
+    ? new Set(filterHubItems(items, { kind: "all", priority, query }).map(itemKey))
+    : null;
+  const matches = (item) => (matchedKeys ? matchedKeys.has(itemKey(item)) : true);
+
+  const entries = [];
+  for (const item of items) {
+    if (item.kind === "pullRequest") {
+      if (attachedPrKeys.has(itemKey(item))) continue;
+      if (matches(item)) entries.push({ item, children: [], matchedSelf: true });
+      continue;
+    }
+    const allChildren = childrenByIssueNum.get(item.number) ?? [];
+    const selfMatches = matches(item);
+    if (selfMatches) {
+      const matchingChildren = hasFilter ? allChildren.filter(matches) : allChildren;
+      entries.push({
+        item,
+        children: hasFilter && matchingChildren.length > 0 ? matchingChildren : allChildren,
+        matchedSelf: true,
+      });
+    } else if (hasFilter) {
+      const matchingChildren = allChildren.filter(matches);
+      if (matchingChildren.length > 0) {
+        entries.push({ item, children: matchingChildren, matchedSelf: false });
+      }
+    }
+  }
+
+  const groupRank = (entry) => {
+    let best = orderIndex.get(itemKey(entry.item)) ?? Number.MAX_SAFE_INTEGER;
+    for (const child of entry.children) {
+      best = Math.min(best, orderIndex.get(itemKey(child)) ?? Number.MAX_SAFE_INTEGER);
+    }
+    return best;
+  };
+  entries.sort((a, b) => groupRank(a) - groupRank(b));
+  return entries;
+}
+
+// Flattens a repository's Issue -> PR tree into visual traversal order (parent then children).
+export function flattenRepoHubTree(entries) {
+  const flat = [];
+  for (const entry of entries ?? []) {
+    flat.push(entry.item);
+    for (const child of entry.children ?? []) {
+      flat.push(child);
+    }
+  }
+  return flat;
+}

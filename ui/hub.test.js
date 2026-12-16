@@ -519,3 +519,141 @@ test("classifyCheck handles snake_case job names and prefers job name over workf
   assert.equal(actionPr.counts.skipped, 1);
   assert.equal(actionPr.sortedChecks[0].name, "approval");
 });
+
+test("buildRepoHubTree nests open PRs under their linked issue, sorts by group priority, and flattens on kind tabs", async () => {
+  const { buildRepoHubTree, flattenRepoHubTree } = await import("./hub.js");
+  const repo = "/repos/postil";
+  // Backend-sorted order: P0 PR #101 (closes P2 issue #10), P1 standalone PR #102,
+  // P2 issue #10 (with local pipeline PR #103 too), P2 issue #11 (no PR).
+  const items = [
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "pullRequest",
+      number: 101,
+      title: "Fix urgent crash (#10)",
+      priority: "P0",
+      priorityScore: 95,
+      linkedIssues: [10],
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "pullRequest",
+      number: 102,
+      title: "Standalone refactor",
+      priority: "P1",
+      priorityScore: 80,
+      linkedIssues: [],
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "issue",
+      number: 10,
+      title: "Crash on startup",
+      priority: "P2",
+      priorityScore: 55,
+      linkedPr: { number: 101, url: "https://github.com/o/r/pull/101", isDraft: false },
+      pipeline: {
+        status: "completed",
+        pullRequest: { url: "https://github.com/o/r/pull/103", state: "open", isDraft: true },
+      },
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "pullRequest",
+      number: 103,
+      title: "Draft follow-up without closing keyword",
+      priority: "P2",
+      priorityScore: 50,
+      linkedIssues: [],
+    },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "issue",
+      number: 11,
+      title: "Add dark theme polish",
+      priority: "P2",
+      priorityScore: 40,
+    },
+  ];
+
+  // On `all`, issue #10 bubbles to top because its child PR #101 is P0, nesting BOTH #101 and #103.
+  const allTree = buildRepoHubTree(items, { kind: "all" });
+  assert.deepEqual(
+    allTree.map((e) => [e.item.kind, e.item.number, e.children.map((c) => c.number)]),
+    [
+      ["issue", 10, [101, 103]],
+      ["pullRequest", 102, []],
+      ["issue", 11, []],
+    ],
+  );
+  assert.deepEqual(
+    flattenRepoHubTree(allTree).map((it) => `${it.kind}:${it.number}`),
+    ["issue:10", "pullRequest:101", "pullRequest:103", "pullRequest:102", "issue:11"],
+  );
+
+  // On `pullRequest`, returns a flat list of PRs only.
+  const prFlat = buildRepoHubTree(items, { kind: "pullRequest" });
+  assert.deepEqual(
+    prFlat.map((e) => [e.item.number, e.children.length]),
+    [
+      [101, 0],
+      [102, 0],
+      [103, 0],
+    ],
+  );
+
+  // On `issue`, returns issues only with no nested PR children.
+  const issueFlat = buildRepoHubTree(items, { kind: "issue" });
+  assert.deepEqual(
+    issueFlat.map((e) => [e.item.number, e.children.length]),
+    [
+      [10, 0],
+      [11, 0],
+    ],
+  );
+
+  // Filtering to P0 on `all` keeps parent issue #10 as context (`matchedSelf: false`) above #101.
+  const p0Tree = buildRepoHubTree(items, { kind: "all", priority: "P0" });
+  assert.equal(p0Tree.length, 1);
+  assert.equal(p0Tree[0].item.number, 10);
+  assert.equal(p0Tree[0].matchedSelf, false);
+  assert.deepEqual(
+    p0Tree[0].children.map((c) => c.number),
+    [101],
+  );
+
+  // A PR closing two open issues attaches once under the higher-priority issue (no duplicates).
+  const multi = [
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "issue",
+      number: 20,
+      title: "High",
+      priority: "P1",
+    },
+    { repoPath: repo, repoName: "postil", kind: "issue", number: 21, title: "Low", priority: "P3" },
+    {
+      repoPath: repo,
+      repoName: "postil",
+      kind: "pullRequest",
+      number: 200,
+      title: "Closes #20 and #21",
+      priority: "P2",
+      linkedIssues: [21, 20],
+    },
+  ];
+  const multiTree = buildRepoHubTree(multi, { kind: "all" });
+  assert.deepEqual(
+    multiTree.map((e) => [e.item.number, e.children.map((c) => c.number)]),
+    [
+      [20, [200]],
+      [21, []],
+    ],
+  );
+});

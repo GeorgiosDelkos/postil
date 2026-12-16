@@ -22,15 +22,17 @@ import {
   AUTO_SYNC_INTERVAL_MS,
   LANES,
   PRIORITY_META,
+  buildRepoHubTree,
   checkBucket,
   classifyCheck,
   countItemsByKind,
   editCustomStage,
-  filterHubItems,
+  flattenRepoHubTree,
   formatAge,
   initialLaneState,
   issueHasOpenPr,
   issueHasReadyPr,
+  issueLinkedPrNumbers,
   itemKey,
   keepMarkedReady,
   laneLabel,
@@ -137,6 +139,8 @@ export function hubView({
     query: "",
     // Paths of monitored repositories explicitly collapsed in the left sidebar tree.
     collapsedRepos: new Set(),
+    // Item keys of parent issues whose nested PR children are explicitly collapsed in the tree.
+    collapsedIssues: new Set(),
     selectedKey: null,
     chosenLane: null,
     baseLane: null,
@@ -268,12 +272,7 @@ export function hubView({
         );
         if (found) {
           ui.pendingSelectIssue = null;
-          ui.kind = "all";
-          ui.priority = "all";
-          ui.query = "";
-          if (ui.dom?.searchInput) ui.dom.searchInput.value = "";
-          ui.collapsedRepos.delete(target.repoPath);
-          selectItem(found);
+          revealItem(found);
         }
       }
       ui.recent = recent;
@@ -509,23 +508,68 @@ export function hubView({
       void markEventsRead(ev.id);
       return;
     }
-    ui.kind = "all";
-    ui.priority = "all";
-    ui.query = "";
-    ui.collapsedRepos.delete(ev.repoPath);
-    if (ui.dom) ui.dom.searchInput.value = "";
-    selectItem(match);
+    revealItem(match);
     void markEventsRead(ev.id);
   }
 
-  function visibleItems() {
+  function buildTreesByRepo() {
     const all = ui.data?.items ?? [];
-    return filterHubItems(all, { kind: ui.kind, priority: ui.priority, query: ui.query });
+    const byRepo = new Map();
+    for (const item of all) {
+      const list = byRepo.get(item.repoPath) ?? [];
+      list.push(item);
+      byRepo.set(item.repoPath, list);
+    }
+    const trees = new Map();
+    const filter = { kind: ui.kind, priority: ui.priority, query: ui.query };
+    for (const [repoPath, repoItems] of byRepo) {
+      trees.set(repoPath, buildRepoHubTree(repoItems, filter));
+    }
+    return trees;
   }
 
-  function activeItem(items) {
+  function orderedVisibleFromTrees(treesByRepo) {
+    const flat = [];
+    let firstDirect = null;
+    const seenRepos = new Set();
+    const visit = (repoPath) => {
+      if (seenRepos.has(repoPath)) return;
+      seenRepos.add(repoPath);
+      const entries = treesByRepo.get(repoPath) ?? [];
+      for (const entry of entries) {
+        if (!firstDirect) {
+          firstDirect = entry.matchedSelf ? entry.item : (entry.children[0] ?? entry.item);
+        }
+      }
+      flat.push(...flattenRepoHubTree(entries));
+    };
+    for (const repo of ui.data?.repos ?? []) {
+      visit(repo.path);
+    }
+    for (const repoPath of treesByRepo.keys()) {
+      visit(repoPath);
+    }
+    return { items: flat, firstDirect };
+  }
+
+  function visibleItems() {
+    return orderedVisibleFromTrees(buildTreesByRepo()).items;
+  }
+
+  function activeItem(items, fallback = null) {
     if (items.length === 0) return null;
-    return items.find((item) => itemKey(item) === ui.selectedKey) ?? items[0];
+    return items.find((item) => itemKey(item) === ui.selectedKey) ?? fallback ?? items[0];
+  }
+
+  function expandParentIssuesForPr(prItem) {
+    if (!prItem || prItem.kind !== "pullRequest") return;
+    const linked = new Set(prItem.linkedIssues ?? []);
+    for (const each of ui.data?.items ?? []) {
+      if (each.kind !== "issue" || each.repoPath !== prItem.repoPath) continue;
+      if (linked.has(each.number) || issueLinkedPrNumbers(each).includes(prItem.number)) {
+        ui.collapsedIssues.delete(itemKey(each));
+      }
+    }
   }
 
   function applyLaneState(next, { userEdit = false } = {}) {
@@ -554,6 +598,7 @@ export function hubView({
 
   function selectItem(item) {
     const key = itemKey(item);
+    expandParentIssuesForPr(item);
     if (ui.selectedKey !== key) {
       choose(item, getSettingsView?.() ?? null);
     }
@@ -1016,8 +1061,9 @@ export function hubView({
     if (settingsView?.settings) {
       models.request(settingsView.settings);
     }
-    const items = visibleItems();
-    const selected = activeItem(items);
+    const treesByRepo = buildTreesByRepo();
+    const { items, firstDirect } = orderedVisibleFromTrees(treesByRepo);
+    const selected = activeItem(items, firstDirect);
     if (selected) {
       const key = itemKey(selected);
       if (ui.selectedKey !== key) {
@@ -1067,6 +1113,7 @@ export function hubView({
         ui.query,
         kindTotals,
         [...ui.collapsedRepos],
+        [...ui.collapsedIssues],
         ui.data?.repos ?? [],
         ui.recent,
         Boolean(ui.data?.syncing),
@@ -1108,7 +1155,7 @@ export function hubView({
       const focusedKey = dom.sideTree.contains(document.activeElement)
         ? document.activeElement.closest("[data-key]")?.dataset.key
         : undefined;
-      keepFocus(dom.sideTree, () => renderSidebarContent(dom, items, selected, kindTotals));
+      keepFocus(dom.sideTree, () => renderSidebarContent(dom, treesByRepo, selected, kindTotals));
       dom.sideTree.scrollTop = treeScroll;
       if (focusedKey !== undefined) {
         const card = [...dom.sideTree.querySelectorAll("[data-key]")].find(
@@ -1403,8 +1450,9 @@ export function hubView({
   }
 
   // Renders the left rail's Hub Tree: each synced repository as an expandable root node with
-  // its matching Issues & Pull Requests nested underneath, plus Add repository below.
-  function renderSidebarContent(dom, items, selected, kindTotals) {
+  // its matching Issues & Pull Requests nested underneath (open PRs connected beneath their
+  // parent issue on the `all` tab), plus Add repository below.
+  function renderSidebarContent(dom, treesByRepo, selected, kindTotals) {
     for (const [value, btn] of dom.kindButtons.entries()) {
       btn.setAttribute("aria-checked", String(ui.kind === value));
     }
@@ -1413,14 +1461,119 @@ export function hubView({
     }
     dom.prioSelect.value = ui.priority;
 
-    const repos = ui.data?.repos ?? [];
-    const itemsByRepo = new Map();
-    for (const item of items) {
-      const list = itemsByRepo.get(item.repoPath) ?? [];
-      list.push(item);
-      itemsByRepo.set(item.repoPath, list);
-    }
+    const buildTreeItemButton = (
+      item,
+      {
+        isChildPr = false,
+        hideLinkedPrBadge = false,
+        collapsedPrCount = 0,
+        isContext = false,
+      } = {},
+    ) => {
+      const key = itemKey(item);
+      const isSelected = selected && itemKey(selected) === key;
+      const prioMeta = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
+      const pipe = item.pipeline ?? null;
+      const activePipe = isPipelineActive(pipe);
+      const needsDecision = !activePipe && pipe?.status === "needsDecision";
+      const stateClass = activePipe
+        ? pipe.status === "awaitingGate"
+          ? " is-gate"
+          : " is-working"
+        : needsDecision
+          ? " is-gate"
+          : "";
+      const btn = el(
+        "button",
+        `inbox-sub-row hub-tree-item hub-card${isChildPr ? " hub-tree-pr-child" : ""}${isContext ? " hub-tree-context" : ""}${stateClass}${isSelected ? " selected" : ""}`,
+      );
+      btn.type = "button";
+      btn.dataset.key = key;
+      btn.dataset.focusKey = `hub-item:${key}`;
+      btn.setAttribute(
+        "aria-label",
+        `${item.kind === "pullRequest" ? "PR" : "Issue"} #${item.number}: ${item.title}`,
+      );
+      if (isSelected) btn.setAttribute("aria-current", "true");
+      btn.title = `#${item.number} · ${item.title}`;
 
+      const topLine = el("div", "hub-tree-item-top");
+      const idGroup = el("span", "hub-tree-item-id");
+      idGroup.append(
+        uiIcon(
+          item.kind === "pullRequest" ? "pr" : "issue",
+          `hub-tree-kind-icon${item.kind === "pullRequest" ? " is-pr" : ""}`,
+        ),
+        el("span", "hub-tree-num", `#${item.number}`),
+      );
+      topLine.append(idGroup);
+      const rightBadges = el("span", "hub-tree-right-badges");
+      const treeIssuePr = !activePipe && issueHasOpenPr(item) ? openPrInfo(item) : null;
+      if (activePipe) {
+        const liveBadge = el(
+          "span",
+          `hub-tree-live ${pipe.status === "awaitingGate" ? "tone-attention" : "tone-live"}`,
+        );
+        liveBadge.append(
+          el("span", pipe.status === "running" ? "hub-run-spinner" : "inbox-dot tone-attention"),
+          el("span", "", pipe.status === "awaitingGate" ? "Gate" : "Live"),
+        );
+        rightBadges.append(liveBadge);
+      } else if (needsDecision) {
+        const decBadge = el("span", "hub-tree-live tone-attention");
+        decBadge.append(el("span", "inbox-dot tone-attention"), el("span", "", "Decision"));
+        rightBadges.append(decBadge);
+      } else if (collapsedPrCount > 0) {
+        const badgeText =
+          collapsedPrCount > 1
+            ? `${collapsedPrCount} PRs`
+            : treeIssuePr?.number
+              ? `PR #${treeIssuePr.number}`
+              : "1 PR";
+        rightBadges.append(el("span", "hub-tree-prio tone-done", badgeText));
+      } else if (treeIssuePr && !hideLinkedPrBadge) {
+        rightBadges.append(
+          el(
+            "span",
+            "hub-tree-prio tone-done",
+            treeIssuePr.number ? `PR #${treeIssuePr.number}` : "PR",
+          ),
+        );
+      } else if (item.aiEvaluating) {
+        const evalBadge = el("span", "hub-tree-live tone-muted");
+        evalBadge.append(el("span", "hub-run-spinner"), el("span", "", "Eval"));
+        rightBadges.append(evalBadge);
+      } else if (item.kind === "pullRequest" && (item.checks ?? []).some(isFailingCheck)) {
+        rightBadges.append(el("span", "hub-tree-prio tone-failed", "CI"));
+      } else if (item.kind === "pullRequest" && item.mergeable === "CONFLICTING") {
+        rightBadges.append(el("span", "hub-tree-prio tone-failed", "Conflicts"));
+      } else if (item.kind === "pullRequest" && item.reviewDecision === "APPROVED") {
+        rightBadges.append(el("span", "hub-tree-prio tone-done", "Approved"));
+      } else if (item.kind === "pullRequest" && item.reviewDecision === "CHANGES_REQUESTED") {
+        rightBadges.append(el("span", "hub-tree-prio tone-attention", "Changes"));
+      } else if (item.kind === "pullRequest" && item.isDraft) {
+        rightBadges.append(el("span", "hub-tree-prio tone-muted", "Draft"));
+      } else if (
+        item.aiEvaluation?.relevance === "possiblyFixed" ||
+        item.aiEvaluation?.relevance === "irrelevant"
+      ) {
+        rightBadges.append(
+          el(
+            "span",
+            "hub-tree-prio tone-muted",
+            item.aiEvaluation.relevance === "possiblyFixed" ? "Fixed?" : "Stale",
+          ),
+        );
+      }
+      // Always keep P0-P3 priority visible alongside status badges.
+      rightBadges.append(el("span", `hub-tree-prio tone-${prioMeta.tone}`, item.priority));
+      topLine.append(rightBadges);
+      btn.append(topLine, el("div", "hub-tree-item-title", item.title));
+      btn.addEventListener("click", () => selectItem(item));
+      return btn;
+    };
+
+    const repos = ui.data?.repos ?? [];
     const treeFrag = document.createDocumentFragment();
     if (repos.length === 0) {
       treeFrag.append(
@@ -1434,7 +1587,11 @@ export function hubView({
       );
       treeFrag.append(head);
       for (const repo of repos) {
-        const repoItems = itemsByRepo.get(repo.path) ?? [];
+        const repoTree = treesByRepo.get(repo.path) ?? [];
+        const repoVisibleCount = repoTree.reduce(
+          (sum, entry) => sum + 1 + entry.children.length,
+          0,
+        );
         const expanded = repo.selected && !ui.collapsedRepos.has(repo.path);
 
         const node = el("div", "inbox-node hub-repo-node");
@@ -1492,7 +1649,7 @@ export function hubView({
         } else if (repo.error) {
           statusBadge = el("span", "hub-tree-repo-count tone-failed", "error");
         } else if (repo.selected) {
-          statusBadge = el("span", "hub-tree-repo-count", String(repoItems.length));
+          statusBadge = el("span", "hub-tree-repo-count", String(repoVisibleCount));
         }
 
         const repoActions = el("div", "hub-tree-repo-actions");
@@ -1538,7 +1695,7 @@ export function hubView({
 
         if (expanded) {
           const childWrap = el("div", "inbox-children hub-tree-children");
-          if (repoItems.length === 0) {
+          if (repoTree.length === 0) {
             const emptyMsg = repo.syncing
               ? "Syncing issues & PRs…"
               : ui.query.trim() || ui.priority !== "all" || ui.kind !== "all"
@@ -1546,95 +1703,61 @@ export function hubView({
                 : "No open issues or PRs";
             childWrap.append(el("div", "hub-tree-empty", emptyMsg));
           } else {
-            for (const item of repoItems) {
-              const key = itemKey(item);
-              const isSelected = selected && itemKey(selected) === key;
-              const prioMeta = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
-              const pipe = item.pipeline ?? null;
-              const activePipe = isPipelineActive(pipe);
-              const needsDecision = !activePipe && pipe?.status === "needsDecision";
-              const stateClass = activePipe
-                ? pipe.status === "awaitingGate"
-                  ? " is-gate"
-                  : " is-working"
-                : needsDecision
-                  ? " is-gate"
-                  : "";
-              const btn = el(
-                "button",
-                `inbox-sub-row hub-tree-item hub-card${stateClass}${isSelected ? " selected" : ""}`,
-              );
-              btn.type = "button";
-              btn.dataset.key = key;
-              btn.dataset.focusKey = `hub-item:${key}`;
-              btn.setAttribute(
-                "aria-label",
-                `${item.kind === "pullRequest" ? "PR" : "Issue"} #${item.number}: ${item.title}`,
-              );
-              if (isSelected) btn.setAttribute("aria-current", "true");
-              btn.title = `#${item.number} · ${item.title}`;
-
-              const topLine = el("div", "hub-tree-item-top");
-              const idGroup = el("span", "hub-tree-item-id");
-              idGroup.append(
-                uiIcon(
-                  item.kind === "pullRequest" ? "pr" : "issue",
-                  `hub-tree-kind-icon${item.kind === "pullRequest" ? " is-pr" : ""}`,
-                ),
-                el("span", "hub-tree-num", `#${item.number}`),
-              );
-              topLine.append(idGroup);
-              const rightBadges = el("span", "hub-tree-right-badges");
-              const treeIssuePr = !activePipe && issueHasOpenPr(item) ? openPrInfo(item) : null;
-              if (activePipe) {
-                const liveBadge = el(
-                  "span",
-                  `hub-tree-live ${pipe.status === "awaitingGate" ? "tone-attention" : "tone-live"}`,
-                );
-                liveBadge.append(
-                  el(
-                    "span",
-                    pipe.status === "running" ? "hub-run-spinner" : "inbox-dot tone-attention",
-                  ),
-                  el("span", "", pipe.status === "awaitingGate" ? "Gate" : "Live"),
-                );
-                rightBadges.append(liveBadge);
-              } else if (needsDecision) {
-                const decBadge = el("span", "hub-tree-live tone-attention");
-                decBadge.append(el("span", "inbox-dot tone-attention"), el("span", "", "Decision"));
-                rightBadges.append(decBadge);
-              } else if (treeIssuePr) {
-                rightBadges.append(
-                  el(
-                    "span",
-                    "hub-tree-prio tone-done",
-                    treeIssuePr.number ? `PR #${treeIssuePr.number}` : "PR",
-                  ),
-                );
-              } else if (item.aiEvaluating) {
-                const evalBadge = el("span", "hub-tree-live tone-muted");
-                evalBadge.append(el("span", "hub-run-spinner"), el("span", "", "Eval"));
-                rightBadges.append(evalBadge);
-              } else if (item.kind === "pullRequest" && (item.checks ?? []).some(isFailingCheck)) {
-                rightBadges.append(el("span", "hub-tree-prio tone-failed", "CI"));
-              } else if (
-                item.aiEvaluation?.relevance === "possiblyFixed" ||
-                item.aiEvaluation?.relevance === "irrelevant"
-              ) {
-                rightBadges.append(
-                  el(
-                    "span",
-                    "hub-tree-prio tone-muted",
-                    item.aiEvaluation.relevance === "possiblyFixed" ? "Fixed?" : "Stale",
-                  ),
-                );
+            for (const entry of repoTree) {
+              if (entry.children.length === 0) {
+                childWrap.append(buildTreeItemButton(entry.item));
+                continue;
               }
-              // Always keep P0-P3 priority visible alongside status badges.
-              rightBadges.append(el("span", `hub-tree-prio tone-${prioMeta.tone}`, item.priority));
-              topLine.append(rightBadges);
-              btn.append(topLine, el("div", "hub-tree-item-title", item.title));
-              btn.addEventListener("click", () => selectItem(item));
-              childWrap.append(btn);
+              const issueKey = itemKey(entry.item);
+              const isCollapsed = ui.collapsedIssues.has(issueKey);
+              const hasSelectedChild = Boolean(
+                selected && entry.children.some((c) => itemKey(c) === itemKey(selected)),
+              );
+              const branch = el(
+                "div",
+                `hub-issue-branch${hasSelectedChild ? " has-selected-child" : ""}${isCollapsed ? " is-collapsed" : ""}`,
+              );
+              const parentRow = el("div", "hub-issue-parent-row");
+              const issueToggle = el(
+                "button",
+                `inbox-disclosure hub-issue-disclosure${isCollapsed ? "" : " expanded"}`,
+                "▸",
+              );
+              issueToggle.type = "button";
+              issueToggle.tabIndex = -1;
+              issueToggle.setAttribute(
+                "aria-label",
+                isCollapsed
+                  ? `Expand linked pull requests for #${entry.item.number}`
+                  : `Collapse linked pull requests for #${entry.item.number}`,
+              );
+              issueToggle.setAttribute("aria-expanded", String(!isCollapsed));
+              issueToggle.addEventListener("click", (event) => {
+                event.stopPropagation();
+                if (ui.collapsedIssues.has(issueKey)) ui.collapsedIssues.delete(issueKey);
+                else ui.collapsedIssues.add(issueKey);
+                render();
+              });
+              parentRow.append(
+                issueToggle,
+                buildTreeItemButton(entry.item, {
+                  hideLinkedPrBadge: !isCollapsed,
+                  collapsedPrCount: isCollapsed ? entry.children.length : 0,
+                  isContext: !entry.matchedSelf,
+                }),
+              );
+              branch.append(parentRow);
+              if (!isCollapsed) {
+                const prList = el("div", "hub-issue-prs");
+                for (const childPr of entry.children) {
+                  const childSelected = Boolean(selected && itemKey(selected) === itemKey(childPr));
+                  const prNode = el("div", `hub-tree-pr-branch${childSelected ? " selected" : ""}`);
+                  prNode.append(buildTreeItemButton(childPr, { isChildPr: true }));
+                  prList.append(prNode);
+                }
+                branch.append(prList);
+              }
+              childWrap.append(branch);
             }
           }
           node.append(childWrap);
@@ -1784,6 +1907,24 @@ export function hubView({
           `+${item.additions} −${item.deletions} · ${item.changedFiles}f`,
         ),
       );
+      const linkedIssueNums = new Set(item.linkedIssues ?? []);
+      const linkedOpenIssues = (ui.data?.items ?? []).filter(
+        (each) =>
+          each.kind === "issue" &&
+          each.repoPath === item.repoPath &&
+          (linkedIssueNums.has(each.number) || issueLinkedPrNumbers(each).includes(item.number)),
+      );
+      for (const linkedIssue of linkedOpenIssues) {
+        const issueChip = el("button", "hub-linked-issue-btn");
+        issueChip.type = "button";
+        issueChip.title = `Jump to Issue #${linkedIssue.number}: ${linkedIssue.title}`;
+        issueChip.append(
+          uiIcon("issue", "hub-meta-icon"),
+          el("span", "", `Closes #${linkedIssue.number}`),
+        );
+        issueChip.addEventListener("click", () => revealItem(linkedIssue));
+        badges.append(issueChip);
+      }
     }
     for (const lbl of (item.labels ?? []).slice(0, 5)) {
       badges.append(el("span", "hub-label-chip", lbl));
@@ -2600,7 +2741,7 @@ export function hubView({
     dom.inspBody.replaceChildren(grid);
   }
 
-  // Selects `target` while clearing any active Hub filter or collapsed repo group that would
+  // Selects `target` while clearing any active Hub filter or collapsed repo/issue group that would
   // otherwise hide it from the visible list (so `activeItem()` never snaps back to another item).
   function revealItem(target) {
     ui.kind = "all";
@@ -2609,6 +2750,7 @@ export function hubView({
     if (ui.dom?.searchInput) ui.dom.searchInput.value = "";
     if (ui.dom?.prioSelect) ui.dom.prioSelect.value = "all";
     ui.collapsedRepos.delete(target.repoPath);
+    expandParentIssuesForPr(target);
     selectItem(target);
   }
 
