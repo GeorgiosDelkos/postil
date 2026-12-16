@@ -2021,6 +2021,12 @@ export function planView({
     },
     openCreateDialog,
     openForIssue,
+    sessions: () => ui.plans,
+    selectPlan(planId) {
+      ui.selectedGateId = null;
+      ui.selectedId = planId;
+      if (ui.shown) render();
+    },
     findForIssue(repoPath, number) {
       return (
         ui.plans.find((p) => p.repoPath === repoPath && p.sourceIssue?.number === number) ?? null

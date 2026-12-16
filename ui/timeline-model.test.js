@@ -420,4 +420,17 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
   assert.equal(formatElapsed(100, 145_000), "45s");
   assert.equal(formatElapsed(100, 290_000), "3m 10s");
   assert.equal(formatElapsed(100, 3_820_000), "1h 02m");
+
+  // Unreviewed, unchecked non-draft PR stays on Review & CI instead of jumping to Merge.
+  const unreviewedPr = buildItemTimeline({
+    id: "pr:/repo::7",
+    kind: "pr",
+    repoPath: "/repo",
+    number: 7,
+    title: "Fresh non-draft PR",
+    hubItem: { kind: "pullRequest", number: 7, isDraft: false, checks: [], reviewDecision: null },
+  });
+  assert.equal(unreviewedPr.defaultStageId, "review_ci");
+  assert.equal(unreviewedPr.stages.find((s) => s.id === "review_ci").state, "upcoming");
+  assert.equal(unreviewedPr.stages.find((s) => s.id === "merge").state, "upcoming");
 });

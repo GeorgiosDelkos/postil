@@ -5443,3 +5443,139 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   assert.equal(mergePayloads.length, 1);
   assert.deepEqual(mergePayloads[0], { thread: "R81", method: "merge", cleanup: true });
 });
+
+test("Unified Hub shows 3-column timeline, mounts Plan Gate and Open Notes inline, and collapses to milestone rail", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const repoRoot = repo.root;
+
+  // Create one open margin note so Local Work appears inside the Unified Hub Left Bar.
+  await api("api/notes", {
+    method: "POST",
+    body: JSON.stringify({ path: "src/a.rs", target: "file", body: "Check timeline copy." }),
+  });
+
+  const issue = {
+    repoPath: repoRoot,
+    repoName: repo.name,
+    kind: "issue",
+    number: 42,
+    title: "Unify timeline workbench",
+    body: "Detailed issue specification for the 3-column Hub.",
+    url: "https://github.com/o/r/issues/42",
+    labels: ["enhancement"],
+    assignees: [],
+    author: "georgios",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    isDraft: false,
+    checks: [],
+    additions: 0,
+    deletions: 0,
+    changedFiles: 0,
+    priority: "P1",
+    priorityScore: 82,
+    priorityReason: "Core UX improvement",
+    recommendedLane: "hard",
+    laneReason: "Architecture change",
+    memories: [],
+    affectedComponents: ["Hub"],
+    revision: "1",
+    memoriesChecked: true,
+    pipeline: {
+      id: "R-gate",
+      lane: "hard",
+      status: "awaitingGate",
+      currentStage: 1,
+      stages: [
+        { kind: "plan", label: "Plan", agent: "Claude", status: "completed", runId: "R-plan" },
+        {
+          kind: "planJudge",
+          label: "Plan Judge",
+          agent: "Codex",
+          status: "completed",
+          runId: "R-judge",
+        },
+        { kind: "implement", label: "Implement", agent: "Claude", status: "pending", runId: null },
+      ],
+    },
+  };
+
+  const gatePipeline = {
+    ...GATE,
+    id: "R-gate",
+    number: 42,
+    title: "Unify timeline workbench",
+    kind: "issue",
+  };
+
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repoRoot, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: [issue],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [gatePipeline] }));
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+
+  const hub = page.locator("#hub");
+  const sidebar = page.locator("#hub-sidebar");
+
+  // Left Bar shows unified filter pills, the issue row, and Local Work (Open Margin Notes).
+  await sidebar.locator('.hub-tree-item[data-key="' + `${repoRoot}::issue::42` + '"]').waitFor();
+  await sidebar.locator('.hub-tree-item[data-unified-id="open-notes"]').waitFor();
+
+  // Middle Timeline renders all 6 Issue lifecycle stages and auto-lands on Plan Gate (`plan`).
+  await hub.locator(".hub-timeline-col .hub-timeline-card").first().waitFor();
+  assert.equal(await hub.locator(".hub-timeline-col .hub-timeline-card").count(), 6);
+  await hub.locator('.hub-timeline-card[data-stage-id="plan"][aria-selected="true"]').waitFor();
+
+  // Right Action Workbench hosts the interactive Plan Gate directly inside the Hub!
+  await hub.locator('.hub-stage-wb-embedded [data-focus-key="gate-extra:R-gate"]').waitFor();
+
+  // Clicking `Triage` switches the Right Workbench to the issue spec and shows Jump to active.
+  await hub.locator('.hub-timeline-card[data-stage-id="triage"]').click();
+  await hub.locator(".hub-insp-desc", { hasText: "Detailed issue specification" }).waitFor();
+  await hub.locator(".hub-timeline-jump-btn").waitFor();
+
+  // Keyboard ArrowDown steps through timeline stages while keeping focus across redraws.
+  await hub.locator('.hub-timeline-card[data-stage-id="triage"]').focus();
+  await page.keyboard.press("ArrowDown");
+  await hub.locator('.hub-timeline-card[data-stage-id="plan"][aria-selected="true"]').waitFor();
+  await page.keyboard.press("ArrowDown");
+  await hub
+    .locator('.hub-timeline-card[data-stage-id="implement"][aria-selected="true"]')
+    .waitFor();
+
+  // Collapsing the timeline shrinks it to the 56px clickable milestone rail; clicking a medallion
+  // still navigates stages, and expanding restores full timeline cards.
+  await page.locator("#hub-toggle-workbench").click();
+  await hub
+    .locator(".hub-timeline-col.timeline-collapsed .hub-timeline-medallion")
+    .first()
+    .waitFor();
+  await hub.locator('.hub-timeline-medallion[data-stage-id="plan"]').click();
+  await hub.locator('.hub-stage-wb-embedded [data-focus-key="gate-extra:R-gate"]').waitFor();
+  await page.locator("#hub-toggle-workbench").click();
+  await hub.locator('.hub-timeline-card[data-stage-id="plan"]').waitFor();
+
+  // Clicking `Open Margin Notes` in Local Work embeds the Margin Notes panel inline, and
+  // drilling into a note keeps its breadcrumb visible and survives live run updates.
+  await sidebar.locator('.hub-tree-item[data-unified-id="open-notes"]').click();
+  await hub.locator(".hub-stage-wb-embedded", { hasText: "Check timeline copy." }).waitFor();
+  await hub.locator(".hub-stage-wb-embedded").getByText("Check timeline copy.").first().click();
+  await hub.locator(".hub-stage-wb-embedded .work-crumb-btn", { hasText: "Open Notes" }).waitFor();
+  await page.evaluate(() => window.postil.runChanged());
+  await hub.locator(".hub-stage-wb-embedded .work-crumb-btn", { hasText: "Open Notes" }).waitFor();
+});

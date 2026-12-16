@@ -823,12 +823,21 @@ function buildReviewAndCiStage({
     } else if (hasRunningCi) {
       state = "active";
       headline = `CI checks running (${readiness?.failures.detail || "in progress"})`;
-    } else if (prOpen) {
+    } else if (
+      prOpen &&
+      ((readiness?.counts.passed ?? 0) > 0 ||
+        prItem?.reviewDecision === "APPROVED" ||
+        Boolean(prPipeline?.prReviewSubmitted))
+    ) {
       state = "done";
       headline =
         (readiness?.counts.passed ?? 0) > 0
           ? `All clear · ${readiness.failures.detail}`
-          : "PR ready for merge";
+          : "Review approved · ready to merge";
+    } else if (prOpen) {
+      state = "upcoming";
+      headline = "Awaiting review or CI checks";
+      actionHint = "Review PR →";
     }
   }
 
@@ -886,14 +895,14 @@ function buildMergeStage({
     state = "failed";
     headline = "Closed without merging";
     actionHint = "Clean Up Worktree →";
+  } else if (hasPr && prDraft) {
+    state = "upcoming";
+    headline = "Mark Ready & pass CI before merging";
   } else if (hasPr && reviewCiState === "done" && prOpen) {
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`.trim();
     subline = "Regular merge commit · deletes branch & retires item";
     actionHint = "Merge PR →";
-  } else if (hasPr && prDraft) {
-    state = "upcoming";
-    headline = "Mark Ready & pass CI before merging";
   }
 
   return {

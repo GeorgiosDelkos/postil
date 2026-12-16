@@ -746,6 +746,7 @@ const plan = planView({
       planBadgeDotEl.classList.toggle("attention", Boolean(attention));
       planBadgeDotEl.classList.toggle("live", activeNow && !attention);
     }
+    if (typeof hub !== "undefined") hub.onLiveWorkChange();
   },
   onOpenHubIssue: (repoPath, number) => {
     hub.selectIssue(repoPath, number);
@@ -769,6 +770,23 @@ const hub = hubView({
     void plan.openForIssue(item);
   },
   findPlanForIssue: (repoPath, number) => plan.findForIssue(repoPath, number),
+  getActiveRepoPath: () => (state.projectOpen ? (state.repo?.root ?? null) : null),
+  getPipelines: () => pipelineGate.pipelines(),
+  getThreads: () => runs.knownThreads(),
+  getRuns: () => runs.knownViews(),
+  getRunIndex: () => runs.index(),
+  getPlans: () => plan.sessions(),
+  getNotes: () => state.notes ?? [],
+  requestThread: (id) => runs.thread(id),
+  getRunsMain: () => runsMain,
+  onOpenPlanSession: (planId) => {
+    showPlan();
+    plan.selectPlan(planId);
+  },
+  onCreatePlan: () => {
+    showPlan();
+    plan.openCreateDialog();
+  },
   openRepo: (path) => {
     if (welcome.refuseWhileOpening()) return;
     if (state.projectOpen && state.repo?.root === path) {
@@ -778,8 +796,9 @@ const hub = hubView({
       setFilesOpen(true);
       return;
     }
-    hideHub();
-    hidePlan();
+    if (guardDraft("opening another project")) return;
+    hideHub({ persist: false });
+    hidePlan({ persist: false });
     void welcome.requestProject("api/open", path);
   },
   // Refused while a project opens, even for the open one: the server may have opened the
@@ -906,23 +925,23 @@ const runsMain = runsView({
   pipelineGate,
   noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
   openNoteInCode: (note) => {
-    hideRuns();
+    hideViews();
     showNoteInCode(note);
   },
   openFile: (path, line = null) => {
-    hideRuns();
+    hideViews();
     return openAtLine(path, line);
   },
   openMemory: (id) => memoryDetail.open(id),
   reviewers: reviewerNames,
   reviewerChoices,
   showChanges: (from, to) => {
-    hideRuns();
+    hideViews();
     showChangesAt(from, to, null);
   },
   changeMapState: () => map.changeMapState(),
   showChangeMap: (from, to) => {
-    hideRuns();
+    hideViews();
     showMap();
     map.showChangeMap(from, to);
   },
@@ -935,25 +954,27 @@ const runsMain = runsView({
   createNoteFromFinding,
   fixFindingsWithNewRun,
   sendNoteAlone: (note, { review }) => {
-    if (review || !state.settings?.agent?.name) hideRuns();
+    if (review || !state.settings?.agent?.name) hideViews();
     return tray.sendAlone(note, { review });
   },
   openSendInWorkspace: () => {
-    hideRuns();
+    hideViews();
     setTrayOpen(true, { animate: false });
     tray.openSend();
   },
   onPrSubmitted: (message) => {
     showToast(message);
     void pipelineGate.sync();
+    hub.changed();
   },
   openHub: () => showHub(),
-  openWorkspace: () => hideRuns(),
+  openWorkspace: () => hideViews(),
   repoRoot: () => state.repo?.root ?? null,
   hubPrOf: (prNumber) =>
     state.repo?.root && prNumber ? hub.findPrItem(state.repo.root, prNumber) : null,
   onError: showToast,
   onListChange: () => inbox?.render(),
+  onWorkDeleted: () => hub.changed(),
 });
 
 function updateRunsBadge() {
@@ -974,6 +995,7 @@ function drawViews() {
   inbox?.render();
   updateRunsBadge();
   plan.syncGates();
+  hub.onLiveWorkChange();
 }
 
 inbox = inboxView({
@@ -1516,7 +1538,10 @@ window.addEventListener("keydown", (event) => {
   if (hub.isShown()) {
     if (event.key === "Escape" && hub.closePopovers()) {
       event.preventDefault();
+      return;
     }
+    const typing = event.target.matches("input, textarea, select, [contenteditable]");
+    if (!typing && runsMain.isEmbedded() && runs.keydown(event)) return;
     return;
   }
   if (plan.isShown()) return;
@@ -1906,7 +1931,8 @@ function guardDraft(action, { views = true } = {}) {
   }
   if (views && runsMain.hasDraft()) {
     closeDialogs();
-    hideHub();
+    hideHub({ persist: false });
+    hidePlan({ persist: false });
     welcome.hide({ keepQuestion: true });
     showRuns();
     runsMain.revealDraft();
@@ -2186,7 +2212,7 @@ window.postil = {
   hubChanged: () => {
     hub.changed();
     plan.changed();
-    if (runsMain.isShown()) runsMain.render();
+    if (runsMain.isShown() || runsMain.isEmbedded()) runsMain.render();
   },
   dictation: {
     start(options) {
