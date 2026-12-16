@@ -2292,6 +2292,112 @@ fn pipeline_pr_text_builds_structured_description_for_easy_lane_without_plan() {
 }
 
 #[test]
+fn pipeline_pr_text_filters_non_follow_up_history_and_redacts_sensitive_commands() {
+    let dir = TempDir::new("pipeline-pr-desc-hardening");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    let write_log =
+        |id: &str, body: &str| fs::write(runs_dir.join(format!("{id}.jsonl")), body).unwrap();
+
+    let mut pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[
+            StageKind::Plan,
+            StageKind::Implement,
+            StageKind::ReviewJudge,
+        ],
+    );
+    pipe.lane = Lane::Hard;
+    pipe.number = 55;
+    pipe.title = "Harden PR body builder".to_owned();
+    pipe.plan = None;
+    pipe.implement_run_id = Some("R4".to_owned());
+    // Mix rejected plan (R2), failed retry (R3), read-only review (R5), and real follow-up (R6).
+    pipe.history_run_ids = ["R2", "R3", "R5", "R6"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    insert(&runner, pipe);
+
+    write_log(
+        "R2",
+        "{\"version\":10,\"id\":\"R2\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"plan\",\"startedAt\":2,\"readOnly\":true}\n\
+         {\"kind\":\"message\",\"text\":\"REJECTED PLAN NOISE\"}\n\
+         {\"kind\":\"ended\",\"reason\":\"end_turn\"}\n",
+    );
+    write_log(
+        "R3",
+        "{\"version\":10,\"id\":\"R3\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"retry\",\"startedAt\":3,\"followUp\":{\"of\":\"R1\",\"text\":\"retry\"}}\n\
+         {\"kind\":\"message\",\"text\":\"FAILED RETRY NOISE\"}\n\
+         {\"kind\":\"failed\",\"error\":\"boom\"}\n",
+    );
+    write_log(
+        "R4",
+        concat!(
+            "{\"version\":10,\"id\":\"R4\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"impl\",\"startedAt\":4,\"followUp\":{\"of\":\"R1\",\"text\":\"impl\"}}\n",
+            "{\"kind\":\"tool\",\"id\":\"t1\",\"title\":\"Run cargo test\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[]}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t1\",\"status\":\"completed\",\"exit\":0}\n",
+            "{\"kind\":\"tool\",\"id\":\"t2\",\"title\":\"secret\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"GITHUB_TOKEN=ghp_secret123 cargo test\"}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t2\",\"status\":\"completed\",\"exit\":0}\n",
+            "{\"kind\":\"tool\",\"id\":\"t3\",\"title\":\"db\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"DATABASE_URL=postgres://user:pw@host/db pytest\"}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t3\",\"status\":\"completed\",\"exit\":0}\n",
+            "{\"kind\":\"tool\",\"id\":\"t4\",\"title\":\"rg\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"rg 'cargo test' src/\"}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t4\",\"status\":\"completed\",\"exit\":0}\n",
+            "{\"kind\":\"tool\",\"id\":\"t5\",\"title\":\"fail\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"cargo test --fail\"}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t5\",\"status\":\"completed\",\"exit\":1}\n",
+            "{\"kind\":\"tool\",\"id\":\"t6\",\"title\":\"ok\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"cargo test --locked --lib\"}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t6\",\"status\":\"completed\",\"exit\":0}\n",
+            "{\"kind\":\"message\",\"text\":\"Implemented the hardened builder cleanly.\"}\n",
+            "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+        ),
+    );
+    write_log(
+        "R5",
+        "{\"version\":10,\"id\":\"R5\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"review\",\"startedAt\":5,\"readOnly\":true,\"followUp\":{\"of\":\"R4\",\"text\":\"review\"}}\n\
+         {\"kind\":\"message\",\"text\":\"READONLY REVIEW NOISE\"}\n\
+         {\"kind\":\"ended\",\"reason\":\"end_turn\"}\n",
+    );
+    write_log(
+        "R6",
+        "{\"version\":10,\"id\":\"R6\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"fix\",\"startedAt\":6,\"followUp\":{\"of\":\"R4\",\"text\":\"fix\"}}\n\
+         {\"kind\":\"message\",\"text\":\"Applied follow-up polish after review.\"}\n\
+         {\"kind\":\"ended\",\"reason\":\"end_turn\"}\n",
+    );
+
+    let (_, body) = runner.pipeline_pr_text_with_changes("R1", &[]).unwrap();
+    assert!(
+        body.contains("### Summary\nImplemented the hardened builder cleanly."),
+        "{body}"
+    );
+    assert!(
+        body.contains("### Follow-up Updates\nApplied follow-up polish after review."),
+        "{body}"
+    );
+    for forbidden in [
+        "REJECTED PLAN NOISE",
+        "FAILED RETRY NOISE",
+        "READONLY REVIEW NOISE",
+        "ghp_secret123",
+        "postgres://user:pw",
+        "rg 'cargo test'",
+        "cargo test --fail",
+        "Run cargo test",
+    ] {
+        assert!(
+            !body.contains(forbidden),
+            "leaked `{forbidden}` in:\n{body}"
+        );
+    }
+    assert!(
+        body.contains("- Passed: `cargo test --locked --lib`"),
+        "{body}"
+    );
+}
+
+#[test]
 fn implement_stage_decision_escalation_stops_pipeline_without_holding_active_slot() {
     let stages = [
         StageKind::Implement,

@@ -2628,14 +2628,26 @@ impl Runner {
             .collect();
         let title = format!("{}{number}", title.trim_end());
 
-        // Read the implementer run (and latest writable follow-up, if any) for summary & checks.
-        let impl_id = pipeline.implement_run_id.as_deref().unwrap_or(&pipeline.id);
-        let impl_summary = self.read_pr_run_summary(impl_id);
-        let followup_summary = pipeline
-            .history_run_ids
-            .last()
-            .filter(|id| id.as_str() != impl_id)
-            .and_then(|id| self.read_pr_run_summary(id));
+        // Resolve the Implement stage run strictly (never fall back to a Plan stage run) and look
+        // up only the latest completed writable follow-up *after* `impl_id` (skipping revised
+        // plans, failed retries, and read-only reviews stored in `history_run_ids`).
+        let impl_id = pipeline.implement_run_id.as_deref().or_else(|| {
+            pipeline
+                .stages
+                .iter()
+                .rev()
+                .find(|s| s.kind == StageKind::Implement && s.status == StageStatus::Completed)
+                .and_then(|s| s.run_id.as_deref())
+        });
+        let impl_num = impl_id.and_then(super::log::run_number).unwrap_or(0);
+        let impl_summary = impl_id.and_then(|id| self.read_pr_run_summary(id));
+        let followup_summary = pipeline.history_run_ids.iter().rev().find_map(|id| {
+            let num = super::log::run_number(id)?;
+            if num <= impl_num || Some(id.as_str()) == impl_id {
+                return None;
+            }
+            self.read_completed_follow_up_summary(id)
+        });
 
         let mut body = format!(
             "Closes #{}\n\nImplemented in Postil ({} Lane, thread {}).\n",
@@ -2654,10 +2666,12 @@ impl Runner {
             .map(|s| super::pull::clean_pr_reply(&s.reply))
             .filter(|s| !s.is_empty());
         if let Some(plan) = &pipeline.plan {
-            body.push_str(&format!("\n### Summary\n{}\n", plan.summary));
+            let summary = crate::notes::closed_fences(&plan.summary);
+            body.push_str(&format!("\n### Summary\n{summary}\n"));
             let approach = plan.approach.trim();
             if !approach.is_empty() && approach != plan.summary.trim() {
-                body.push_str(&format!("\n### Approach\n{approach}\n"));
+                let closed_approach = crate::notes::closed_fences(approach);
+                body.push_str(&format!("\n### Approach\n{closed_approach}\n"));
             }
             if let Some(reply) = agent_reply {
                 body.push_str(&format!("\n### Implementation Notes\n{reply}\n"));

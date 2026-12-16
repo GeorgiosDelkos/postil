@@ -189,80 +189,70 @@ impl Runner {
         self.begin_pull_work(id, PullWork::Opening)?;
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
-        let after_runner = Arc::clone(self);
-        let opened_out = Arc::new(std::sync::Mutex::new(None::<OpenedPullRequest>));
-        let opened_writer = Arc::clone(&opened_out);
-        self.spawn_job_with_after(
-            id,
-            true,
-            move |search_path| {
-                let Opening {
-                    thread,
-                    remote,
-                    base,
-                    title,
-                    body,
-                    changed_files,
-                    tip,
-                    lock: _held,
-                } = opening;
-                let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-                runner
-                    .repo
-                    .push_commit_to(&remote, &tip, &thread.branch, search_path)?;
-                let new = NewPullRequest {
-                    base: &base,
-                    head: &thread.branch,
-                    title: &title,
-                    body: &body,
-                };
-                let url = github::create(&program, runner.repo.root(), search_path, &new)?;
-                if let Some(number) = github::pr_number_from_url(&url) {
-                    *lock(&opened_writer) = Some(OpenedPullRequest {
-                        number,
-                        url: url.clone(),
-                        title: title.clone(),
-                        body: body.clone(),
-                        head_ref: thread.branch.clone(),
-                        head_oid: tip.clone(),
-                        base_ref: base.clone(),
-                        is_draft: true,
-                        changed_files,
-                    });
-                }
-                let recorded = thread::update(&runner.repo, &thread_id, |stored| {
-                    stored.tip.clone_from(&tip);
-                    stored.pull_request = Some(PullRequest {
-                        url: url.clone(),
-                        state: PullState::Open,
-                        is_draft: Some(true),
-                        last_pushed: Some(tip.clone()),
-                        target_ref: None,
-                    });
+        self.spawn_pull_work(id, move |search_path| {
+            let Opening {
+                thread,
+                remote,
+                base,
+                title,
+                body,
+                changed_files,
+                tip,
+                lock: held,
+            } = opening;
+            let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+            runner
+                .repo
+                .push_commit_to(&remote, &tip, &thread.branch, search_path)?;
+            let new = NewPullRequest {
+                base: &base,
+                head: &thread.branch,
+                title: &title,
+                body: &body,
+            };
+            let url = github::create(&program, runner.repo.root(), search_path, &new)?;
+            let opened = github::pr_number_from_url(&url).map(|number| OpenedPullRequest {
+                number,
+                url: url.clone(),
+                title: title.clone(),
+                body: body.clone(),
+                head_ref: thread.branch.clone(),
+                head_oid: tip.clone(),
+                base_ref: base.clone(),
+                is_draft: true,
+                changed_files,
+            });
+            let recorded = thread::update(&runner.repo, &thread_id, |stored| {
+                stored.tip.clone_from(&tip);
+                stored.pull_request = Some(PullRequest {
+                    url: url.clone(),
+                    state: PullState::Open,
+                    is_draft: Some(true),
+                    last_pushed: Some(tip.clone()),
+                    target_ref: None,
                 });
-                if recorded.is_ok() {
-                    runner.resolve_decision_status(
-                        &thread_id,
-                        crate::run::pipeline::PipelineStatus::Completed,
-                    );
-                }
-                // Opened, so the next Open would find it: the engineer needs its URL now.
-                recorded.map_err(|error| Error::GitHub {
-                    command: "gh pr create".to_owned(),
-                    message: format!(
-                        "opened {url}, but it could not be recorded: {}",
-                        error_chain(&error)
-                    ),
-                })
-            },
-            move |_ok| {
-                // Even if local thread recording failed after `gh pr create` succeeded, the PR
-                // exists on GitHub — immediately add it to the Hub PR list and trigger a sync.
-                if let Some(opened) = lock(&opened_out).take() {
-                    after_runner.notify_pr_opened(opened);
-                }
-            },
-        );
+            });
+            if recorded.is_ok() {
+                runner.resolve_decision_status(
+                    &thread_id,
+                    crate::run::pipeline::PipelineStatus::Completed,
+                );
+            }
+            // Release thread lock before notifying Site/Hub so the newly opened PR is already in
+            // Hub's list before `finish_pull_work` emits `(self.hub_notify)()`.
+            drop(held);
+            if let Some(opened) = opened {
+                runner.notify_pr_opened(opened);
+            }
+            // Opened, so the next Open would find it: the engineer needs its URL now.
+            recorded.map_err(|error| Error::GitHub {
+                command: "gh pr create".to_owned(),
+                message: format!(
+                    "opened {url}, but it could not be recorded: {}",
+                    error_chain(&error)
+                ),
+            })
+        });
         Ok(())
     }
 
@@ -892,27 +882,27 @@ impl Runner {
     /// quotes the code they are on. A thread whose first run or notes cannot be read gets a
     /// title naming it, and a body saying where it came from only.
     /// Reads summary inputs (cleaned agent reply, structured author report, and passing
-    /// verification commands) for run `run_id` from memory or disk.
+    /// verification commands) for run `run_id` via [`Runner::run_by_id`] (validated + cached).
     pub(super) fn read_pr_run_summary(
         &self,
         run_id: &str,
     ) -> Option<crate::run::log::PrRunSummary> {
-        let in_mem = {
-            let slots = self.slots();
-            slots
-                .by_thread
-                .values()
-                .filter_map(|s| s.run.as_ref())
-                .find(|r| r.state().header.id == run_id)
-                .cloned()
-        };
-        if let Some(run) = in_mem {
-            return Some(run.state().pr_run_summary());
-        }
-        let path = self.repo.runs_dir().join(format!("{run_id}.jsonl"));
-        crate::run::log::Run::read(&path)
+        self.run_by_id(run_id)
             .ok()
             .map(|run| run.state().pr_run_summary())
+    }
+
+    /// Like [`Runner::read_pr_run_summary`], returning `Some` only when `run_id` is a completed
+    /// writable follow-up turn (skipping rejected plans, failed retries, and read-only reviews).
+    pub(super) fn read_completed_follow_up_summary(
+        &self,
+        run_id: &str,
+    ) -> Option<crate::run::log::PrRunSummary> {
+        let run = self.run_by_id(run_id).ok()?;
+        let state = run.state();
+        state
+            .is_completed_writable_follow_up()
+            .then(|| state.pr_run_summary())
     }
 
     fn pull_request_text(
@@ -1126,22 +1116,44 @@ const MAX_PR_REPLY_CHARS: usize = 2_500;
 /// Maximum changed files listed individually in a prefilled PR description.
 const MAX_PR_CHANGED_FILES: usize = 30;
 
-/// Strips trailing Postil internal JSON blocks (e.g. decision escalations or author reports not
-/// already stripped via `Entry::Report`) and bounds the prose cleanly for a GitHub PR body.
+/// Deserializer that matches only Postil internal JSON objects (`steps`, `checks`,
+/// `needsDecision`, or `findings`) so `last_json_block_and_span` skips unrelated trailing JSON
+/// examples in prose replies.
+struct InternalJsonBlock;
+
+impl<'de> serde::Deserialize<'de> for InternalJsonBlock {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let is_internal = value.as_object().is_some_and(|obj| {
+            obj.contains_key("steps")
+                || obj.contains_key("checks")
+                || obj.contains_key("needsDecision")
+                || obj.contains_key("findings")
+        });
+        if is_internal {
+            Ok(Self)
+        } else {
+            Err(serde::de::Error::custom("not a Postil internal JSON block"))
+        }
+    }
+}
+
+/// Strips Postil internal JSON blocks (author reports, decision escalations, findings) and
+/// bounds the prose cleanly for a GitHub PR body with balanced code fences.
 pub(super) fn clean_pr_reply(raw: &str) -> String {
     let mut text = raw.trim().to_owned();
     // Strip Postil's injected engineering-standards block if an agent echoed prompt instructions.
     if text.contains("Engineering standards:\n") {
         text = standards::remove_block(&text);
     }
-    if let Ok((val, span)) = crate::review::last_json_block_and_span::<serde_json::Value>(&text)
-        && val.as_object().is_some_and(|obj| {
-            obj.contains_key("steps")
-                || obj.contains_key("checks")
-                || obj.contains_key("needsDecision")
-                || obj.contains_key("findings")
-        })
-    {
+    for _ in 0..4 {
+        let Ok((_, span)) = crate::review::last_json_block_and_span::<InternalJsonBlock>(&text)
+        else {
+            break;
+        };
         let before = text[..span.start].trim_end();
         let after = text[span.end..].trim_start();
         text = match (before.is_empty(), after.is_empty()) {
@@ -1153,15 +1165,17 @@ pub(super) fn clean_pr_reply(raw: &str) -> String {
     }
     if text.chars().count() > MAX_PR_REPLY_CHARS {
         let cut: String = text.chars().take(MAX_PR_REPLY_CHARS).collect();
-        let closed = notes::closed_fences(cut.trim_end()).into_owned();
-        format!("{closed}…")
+        // Append `…` BEFORE closing fences so an open fence closes on its own valid line (` ``` `),
+        // never ` ```… ` (which is not a valid CommonMark closing fence).
+        let with_ellipsis = format!("{}…", cut.trim_end());
+        notes::closed_fences(&with_ellipsis).into_owned()
     } else {
-        text
+        notes::closed_fences(&text).into_owned()
     }
 }
 
 /// Formats changed files (annotated with matching author-report `why` lines when present) for
-/// the `## Changes` section of a prefilled PR description.
+/// the `### Changes` section of a prefilled PR description.
 pub(super) fn format_pr_changes(
     changed: &[crate::repo::ChangedPath],
     report: Option<&crate::report::Report>,
@@ -1183,15 +1197,12 @@ pub(super) fn format_pr_changes(
     if changed.is_empty() {
         if let Some(rep) = report {
             for step in rep.steps.iter().take(MAX_PR_CHANGED_FILES) {
+                let path = notes::code_span(&step.path);
                 let why = step.why.trim();
                 if why.is_empty() {
-                    lines.push(format!("- `{}`", step.path));
+                    lines.push(format!("- {path}"));
                 } else {
-                    lines.push(format!(
-                        "- `{}` — {}",
-                        step.path,
-                        crate::review::one_line(why)
-                    ));
+                    lines.push(format!("- {path} — {}", crate::review::one_line(why)));
                 }
             }
             if rep.steps.len() > MAX_PR_CHANGED_FILES {
@@ -1209,14 +1220,14 @@ pub(super) fn format_pr_changes(
                 Change::Deleted => "D",
                 Change::TypeChanged => "T",
             };
+            let path = notes::code_span(&item.path);
             if let Some(why) = why_by_path.get(item.path.as_str()) {
                 lines.push(format!(
-                    "- `{tag}` `{}` — {}",
-                    item.path,
+                    "- `{tag}` {path} — {}",
                     crate::review::one_line(why)
                 ));
             } else {
-                lines.push(format!("- `{tag}` `{}`", item.path));
+                lines.push(format!("- `{tag}` {path}"));
             }
         }
         if changed.len() > MAX_PR_CHANGED_FILES {
@@ -1230,7 +1241,7 @@ pub(super) fn format_pr_changes(
 }
 
 /// Formats verification commands (from author report checks, passing tool executions, and plan
-/// test items) for the `## Verification` section of a prefilled PR description.
+/// test items) for the `### Verification` section of a prefilled PR description.
 pub(super) fn format_pr_verification(
     report: Option<&crate::report::Report>,
     verified_commands: &[String],
@@ -1249,7 +1260,7 @@ pub(super) fn format_pr_verification(
                 Claimed::Passed => "Passed",
                 Claimed::Failed => "Failed",
             };
-            lines.push(format!("- {status}: `{cmd}`"));
+            lines.push(format!("- {status}: {}", notes::code_span(&cmd)));
         }
     }
     for cmd in verified_commands {
@@ -1257,7 +1268,7 @@ pub(super) fn format_pr_verification(
         if clean.is_empty() || !seen_cmds.insert(clean.clone()) {
             continue;
         }
-        lines.push(format!("- Passed: `{clean}`"));
+        lines.push(format!("- Passed: {}", notes::code_span(&clean)));
     }
     for test in plan_tests {
         let clean = crate::review::one_line(test);
@@ -1289,5 +1300,55 @@ mod tests {
         // The engineer's own follow-up, whatever it says, is theirs.
         let own = "Fix X.\n\nEngineering standards:\n- keep Y\n\nThanks";
         assert!(!written_by_postil(own));
+    }
+
+    #[test]
+    fn clean_pr_reply_strips_internal_json_preserves_examples_and_closes_fences() {
+        // Strips multiple Postil internal JSON blocks while preserving unrelated JSON examples.
+        let raw = concat!(
+            "Updated the serializer.\n\n",
+            "Example payload:\n```json\n{\"foo\":\"bar\"}\n```\n\n",
+            "```json\n{\"findings\":[],\"verdict\":\"approve\"}\n```\n\n",
+            "```json\n{\"steps\":[],\"checks\":[]}\n```"
+        );
+        let cleaned = clean_pr_reply(raw);
+        assert!(cleaned.contains("Updated the serializer."), "{cleaned}");
+        assert!(
+            cleaned.contains("\"foo\":\"bar\""),
+            "unrelated example JSON must be preserved: {cleaned}"
+        );
+        assert!(
+            !cleaned.contains("\"steps\"") && !cleaned.contains("\"findings\""),
+            "Postil internal JSON blocks must be stripped: {cleaned}"
+        );
+
+        // Unclosed fence without truncation is still closed cleanly.
+        let unclosed = "Summary:\n```rust\nlet x = 1;";
+        let closed = clean_pr_reply(unclosed);
+        assert!(closed.ends_with("\n```"), "{closed}");
+
+        // Truncating inside an open code fence puts `…` before the closing fence (never ` ```… `).
+        let long_fenced = format!("Intro\n```rust\n{}", "a".repeat(MAX_PR_REPLY_CHARS + 200));
+        let truncated = clean_pr_reply(&long_fenced);
+        assert!(
+            truncated.ends_with("…\n```"),
+            "closing fence must sit on its own line after ellipsis: {}",
+            &truncated[truncated.len().saturating_sub(40)..]
+        );
+        assert!(!truncated.contains("```…"), "{truncated}");
+    }
+
+    #[test]
+    fn pr_changes_and_verification_escape_embedded_backticks() {
+        let changed = vec![crate::repo::ChangedPath {
+            change: crate::repo::Change::Modified,
+            path: "docs/weird`path.md".to_owned(),
+        }];
+        let changes_md = format_pr_changes(&changed, None).unwrap();
+        assert_eq!(changes_md, "- `M` ``docs/weird`path.md``");
+
+        let cmds = vec!["cargo test -- `backtick`".to_owned()];
+        let verify_md = format_pr_verification(None, &cmds, &[]).unwrap();
+        assert_eq!(verify_md, "- Passed: `` cargo test -- `backtick` ``");
     }
 }

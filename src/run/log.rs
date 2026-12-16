@@ -1559,6 +1559,16 @@ impl RunState {
         })
     }
 
+    /// Whether this run is a completed writable follow-up turn (not read-only, not a review,
+    /// and ended without failure or cancellation).
+    pub(super) fn is_completed_writable_follow_up(&self) -> bool {
+        !self.header.read_only
+            && self.header.follow_up.is_some()
+            && self.header.review.is_none()
+            && self.failure_reason().is_none()
+            && self.status() == Status::Ended
+    }
+
     /// Summary inputs from a finished run for prefilling a pull-request description: the agent's
     /// reply (with any logged report JSON block removed), the structured author [`Report`] if
     /// present, and distinct passing verification commands executed by tool calls.
@@ -1818,7 +1828,9 @@ struct ExecCall<'a> {
 }
 
 /// Folds `Entry::Tool` / `Entry::ToolUpdate` records to collect up to 8 distinct passing
-/// verification commands (test, lint, format, build) run during the turn.
+/// verification commands (test, lint, format, build) run during the turn. Requires an explicit
+/// shell `command` (never prose `title`), skips commands carrying credentials or secret-like
+/// environment variables, and matches verification binaries at command-start boundaries only.
 fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
     let mut calls: HashMap<&str, ExecCall<'_>> = HashMap::new();
     let mut order: Vec<&str> = Vec::new();
@@ -1826,17 +1838,13 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
         match entry {
             Entry::Tool {
                 id,
-                title,
                 tool,
                 status,
                 command,
                 exit,
                 ..
             } => {
-                let cmd = command
-                    .as_deref()
-                    .filter(|c| !c.trim().is_empty())
-                    .or_else(|| (!title.trim().is_empty()).then_some(title.as_str()));
+                let cmd = command.as_deref().filter(|c| !c.trim().is_empty());
                 if !calls.contains_key(id.as_str()) {
                     order.push(id.as_str());
                 }
@@ -1852,7 +1860,6 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
             }
             Entry::ToolUpdate {
                 id,
-                title,
                 tool,
                 status,
                 command,
@@ -1868,10 +1875,6 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
                     }
                     if let Some(c) = command.as_deref().filter(|c| !c.trim().is_empty()) {
                         slot.cmd = Some(c);
-                    } else if slot.cmd.is_none()
-                        && let Some(t) = title.as_deref().filter(|t| !t.trim().is_empty())
-                    {
-                        slot.cmd = Some(t);
                     }
                     if exit.is_some() {
                         slot.exit = *exit;
@@ -1889,16 +1892,21 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
         if call.tool != ToolKind::Execute {
             continue;
         }
-        let passed = call.exit == Some(0)
-            || (call.exit.is_none() && call.status == ToolCallStatus::Completed);
+        let passed =
+            call.status == ToolCallStatus::Completed && call.exit.is_none_or(|code| code == 0);
         let Some(raw) = call.cmd.filter(|_| passed) else {
             continue;
         };
         let line = crate::review::one_line(raw);
-        if line.is_empty() || !is_verification_command(&line) {
+        if line.is_empty() || contains_sensitive_token(&line) || !is_verification_command(&line) {
             continue;
         }
-        let trimmed: String = line.chars().take(120).collect();
+        let trimmed = if line.chars().count() > 120 {
+            let cut: String = line.chars().take(119).collect();
+            format!("{cut}…")
+        } else {
+            line
+        };
         if !verified_commands.contains(&trimmed) {
             verified_commands.push(trimmed);
             if verified_commands.len() >= 8 {
@@ -1909,39 +1917,126 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
     verified_commands
 }
 
-/// Whether a shell command executed by an agent looks like a test, lint, format, or build check
-/// worth citing in a pull request's Verification section.
+/// Conservative check for credentials or secret-bearing environment assignments in a shell
+/// command so they are never copied into a GitHub pull request description.
+fn contains_sensitive_token(cmd: &str) -> bool {
+    const SENSITIVE_ENV_PARTS: &[&str] = &[
+        "token",
+        "secret",
+        "key",
+        "pass",
+        "pwd",
+        "auth",
+        "cred",
+        "cookie",
+        "dsn",
+        "database_url",
+    ];
+    let lower = cmd.to_ascii_lowercase();
+    if lower.contains("authorization:")
+        || lower.contains("bearer ")
+        || lower.contains("ghp_")
+        || lower.contains("github_pat_")
+        || lower.contains("sk-")
+        || lower.contains("xoxb-")
+    {
+        return true;
+    }
+    // URL with embedded credentials (`scheme://user:pass@host`).
+    if let Some(idx) = lower.find("://") {
+        let after = &lower[idx + 3..];
+        let authority = after.split(['/', ' ', '\t']).next().unwrap_or("");
+        if authority.contains('@') && authority.contains(':') {
+            return true;
+        }
+    }
+    for word in cmd.split_whitespace() {
+        if let Some((lhs, _rhs)) = word.split_once('=')
+            && !lhs.is_empty()
+            && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            let lhs_lower = lhs.to_ascii_lowercase();
+            if SENSITIVE_ENV_PARTS
+                .iter()
+                .any(|part| lhs_lower.contains(part))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether a shell command executed by an agent invokes a test, lint, format, or build check
+/// at a command-start boundary (not merely mentioning one in `rg`, `echo`, or `git log`).
 fn is_verification_command(cmd: &str) -> bool {
-    const NEEDLES: &[&str] = &[
-        "cargo test",
-        "cargo clippy",
-        "cargo check",
-        "cargo fmt",
-        "cargo build",
-        "node --test",
-        "npm test",
-        "npm run test",
-        "npm run lint",
-        "npm run check",
-        "pnpm test",
-        "yarn test",
+    const TWO_WORD: &[(&str, &str)] = &[
+        ("cargo", "test"),
+        ("cargo", "clippy"),
+        ("cargo", "check"),
+        ("cargo", "fmt"),
+        ("cargo", "build"),
+        ("node", "--test"),
+        ("npm", "test"),
+        ("pnpm", "test"),
+        ("yarn", "test"),
+        ("go", "test"),
+        ("go", "vet"),
+    ];
+    const THREE_WORD: &[(&str, &str, &str)] = &[
+        ("npm", "run", "test"),
+        ("npm", "run", "lint"),
+        ("npm", "run", "check"),
+        ("pnpm", "run", "test"),
+        ("pnpm", "run", "lint"),
+        ("yarn", "run", "test"),
+    ];
+    const SINGLE_BIN: &[&str] = &[
         "pytest",
-        "go test",
-        "go vet",
         "oxlint",
         "oxfmt",
         "eslint",
         "prettier",
-        "tsc ",
-        "ruff ",
-        "mypy ",
+        "tsc",
+        "ruff",
+        "mypy",
         "playwright",
         "vitest",
         "jest",
-        "scripts/comment-width",
     ];
-    let lower = cmd.to_ascii_lowercase();
-    NEEDLES.iter().any(|needle| lower.contains(needle))
+    // Split chained shell commands (`&&`, `||`, `;`) and inspect each sub-command's leading tokens.
+    let normalized = cmd.replace("&&", ";").replace("||", ";");
+    for segment in normalized.split(';') {
+        let mut words = segment.split_whitespace().skip_while(|w| {
+            w.contains('=') || *w == "env" || *w == "npx" || *w == "--yes" || *w == "--no-install"
+        });
+        let Some(first) = words.next() else {
+            continue;
+        };
+        let bin = first
+            .rsplit('/')
+            .next()
+            .unwrap_or(first)
+            .to_ascii_lowercase();
+        if first.ends_with("scripts/comment-width.sh") || SINGLE_BIN.contains(&bin.as_str()) {
+            return true;
+        }
+        let second = words.next().map(str::to_ascii_lowercase);
+        if let Some(ref s2) = second
+            && TWO_WORD.iter().any(|&(a, b)| bin == a && s2 == b)
+        {
+            return true;
+        }
+        let third = words.next().map(str::to_ascii_lowercase);
+        if let (Some(s2), Some(s3)) = (second.as_deref(), third.as_deref())
+            && THREE_WORD
+                .iter()
+                .any(|&(a, b, c)| bin == a && s2 == b && s3 == c)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 mod storage;
