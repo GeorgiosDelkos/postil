@@ -891,6 +891,23 @@
   background: transparent;
 }
 
+.hub-stage-wb-embedded > .plan-shell {
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+}
+
+.hub-stage-wb-embedded > .plan-shell .plan-main {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+.hub-stage-wb-embedded > .plan-shell .hub-title {
+  display: none;
+}
+
 .hub-timeline-chip.tone-done {
   border-color: var(--added);
   background: var(--added-wash);

@@ -210,7 +210,7 @@ export function welcomeScreen({
     const hubChip = $("welcome-hub-chip");
     if (hubChip) {
       const summary = hubSummary?.();
-      hubChip.textContent = summary || "Issues & Work";
+      hubChip.textContent = summary || "Issues, Plans & Work";
     }
   }
 

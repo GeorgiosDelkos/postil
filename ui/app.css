@@ -574,10 +574,14 @@ textarea.field {
   right: -3px;
 }
 
-/* Flat single-row primary nav bar: Triage (⌘1) · Plan (⌘2) · Work (⌘3) · Code (⌘4). */
+/* Flat single-row primary nav bar: Hub (⌘1) · Code (⌘2). */
 .primary-nav {
   border-bottom: 1px solid var(--border);
   padding-bottom: 1px;
+}
+
+.primary-nav > .activity-btn > .activity-badge-dot {
+  position: static;
 }
 
 .primary-nav > .activity-btn {

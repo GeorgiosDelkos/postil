@@ -3162,6 +3162,7 @@ export function runsView({
     deleteWorkItem,
     clearDoneWork,
     hasDraft: () => draftHolder() !== null,
+    draftHolderInfo: () => draftHolder(),
     revealDraft() {
       const holder = draftHolder();
       if (!holder) return;

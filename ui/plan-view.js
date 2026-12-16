@@ -83,6 +83,7 @@ export function planView({
   onGateDecision = null,
   onOpenGateInWork = null,
   onActiveChange,
+  onPlanCreated = null,
   onOpenHubIssue,
   onLaunchLane,
   onError,
@@ -90,6 +91,9 @@ export function planView({
 }) {
   const ui = {
     shown: false,
+    // Non-null when `ui.dom.shell` is mounted inside the Unified Hub's Right Stage Workbench.
+    embeddedHost: null,
+    embeddedPlanId: null,
     dirtyWhenHidden: false,
     loaded: false,
     plans: [],
@@ -151,6 +155,10 @@ export function planView({
     return ui.plans[0];
   }
 
+  function isRendered() {
+    return ui.shown || ui.embeddedHost !== null;
+  }
+
   function syncActiveBadge() {
     const hasGates = (getPendingGates?.() ?? []).length > 0;
     onActiveChange?.(hasActivePlanRun(ui.plans) || hasGates, hasGates);
@@ -159,7 +167,7 @@ export function planView({
   function syncPoll() {
     clearTimeout(ui.pollTimer);
     ui.pollTimer = null;
-    if (!ui.shown) return;
+    if (!isRendered()) return;
     if (hasActivePlanRun(ui.plans)) {
       ui.pollTimer = setTimeout(() => void load({ background: true }), PLAN_POLL_MS);
     }
@@ -175,7 +183,8 @@ export function planView({
         ui.threadOpen ? "Hide planner thread" : "Show planner thread",
       );
     }
-    viewEl.classList.toggle("plan-thread-collapsed", !ui.threadOpen);
+    viewEl?.classList.toggle("plan-thread-collapsed", !ui.threadOpen);
+    ui.dom?.shell?.classList.toggle("plan-thread-collapsed", !ui.threadOpen);
   }
 
   function upsertPlan(plan) {
@@ -220,7 +229,7 @@ export function planView({
           ui.selectedId = ui.plans[0]?.id ?? null;
         }
         syncActiveBadge();
-        if (ui.shown) {
+        if (isRendered()) {
           const settingsView = getSettingsView?.();
           if (settingsView?.settings) models.request(settingsView.settings);
           render();
@@ -317,7 +326,9 @@ export function planView({
     footBar.append(newBtn);
     sideFoot.append(footBar);
 
-    sidebarEl.replaceChildren(sideTop, sideList, sideFoot);
+    if (sidebarEl) {
+      sidebarEl.replaceChildren(sideTop, sideList, sideFoot);
+    }
 
     // ---- Main Canvas (#plan-view) ----
     const shell = el("div", "hub-shell plan-shell");
@@ -376,9 +387,10 @@ export function planView({
     const stage = el("div", "plan-stage");
     mainPane.append(topBar, stage);
     shell.append(mainPane);
-    viewEl.replaceChildren(shell);
+    (ui.embeddedHost ?? viewEl)?.replaceChildren(shell);
 
     ui.dom = {
+      shell,
       sideList,
       statusButtons,
       statusCounts,
@@ -1891,9 +1903,9 @@ export function planView({
   }
 
   function render() {
-    if (!ui.shown) return;
+    if (!isRendered()) return;
     currentPlan();
-    renderSidebar();
+    if (!ui.embeddedHost) renderSidebar();
     renderMain();
   }
 
@@ -1926,6 +1938,7 @@ export function planView({
           ui.selectedGateId = null;
           ui.selectedId = created.id;
           ui.editorMode = "preview";
+          onPlanCreated?.(created);
           render();
           if (initialPrompt) {
             void sendTurn(created, initialPrompt);
@@ -1960,7 +1973,7 @@ export function planView({
         ui.selectedId = existing.id;
         ui.editorMode = "preview";
         render();
-        return;
+        return existing;
       }
       const created = await fetchJson("api/plans", {
         method: "POST",
@@ -1984,19 +1997,81 @@ export function planView({
       ui.selectedId = created.id;
       ui.editorMode = "preview";
       render();
+      return created;
     } catch (error) {
       onError?.(String(error?.message ?? error));
+      return null;
     } finally {
       ui.openingIssues.delete(issueKey);
     }
   }
 
+  function mountEmbedded(hostEl, planId) {
+    if (!hostEl) return;
+    ensureShell();
+    const hostChanged = ui.embeddedHost !== hostEl || ui.dom.shell.parentElement !== hostEl;
+    ui.embeddedHost = hostEl;
+    if (hostChanged) {
+      hostEl.replaceChildren(ui.dom.shell);
+      setThreadOpen(ui.threadOpen);
+    }
+    const planChanged = hostChanged || planId !== ui.embeddedPlanId;
+    ui.embeddedPlanId = planId;
+    ui.selectedGateId = null;
+    if (planChanged) {
+      ui.selectedId = planId;
+      ui.mainDigest = null;
+    }
+    const settingsView = getSettingsView?.();
+    if (settingsView?.settings) models.request(settingsView.settings);
+    render();
+    if (!ui.loaded || ui.dirtyWhenHidden) {
+      ui.dirtyWhenHidden = false;
+      void load({ background: ui.loaded });
+    } else {
+      syncPoll();
+    }
+  }
+
+  function unmountEmbedded() {
+    if (!ui.embeddedHost) return;
+    ui.embeddedHost = null;
+    ui.embeddedPlanId = null;
+    if (ui.dom?.shell && viewEl && ui.dom.shell.parentElement !== viewEl) {
+      viewEl.replaceChildren(ui.dom.shell);
+    }
+    if (!ui.shown) {
+      clearTimeout(ui.pollTimer);
+      ui.pollTimer = null;
+    }
+  }
+
+  function draftTargetPlanId() {
+    for (const [planId, draft] of ui.editDrafts) {
+      const plan = ui.plans.find((p) => p.id === planId);
+      if (isEditDraftDirty(plan, draft)) return planId;
+    }
+    for (const [planId, text] of ui.promptDrafts) {
+      if (String(text ?? "").trim() && ui.plans.some((p) => p.id === planId)) return planId;
+    }
+    for (const [key, text] of ui.subTitleDrafts) {
+      const sep = key.indexOf(":");
+      if (sep < 0) continue;
+      const planId = key.slice(0, sep);
+      const subId = key.slice(sep + 1);
+      const sub = ui.plans.find((p) => p.id === planId)?.subIssues?.find((s) => s.id === subId);
+      if (sub && String(text ?? "").trim() !== sub.title) return planId;
+    }
+    return null;
+  }
+
   return {
     show() {
+      unmountEmbedded();
       ui.shown = true;
       document.body.classList.add("plan-mode");
-      viewEl.hidden = false;
-      sidebarEl.hidden = false;
+      if (viewEl) viewEl.hidden = false;
+      if (sidebarEl) sidebarEl.hidden = false;
       render();
       if (!ui.loaded || ui.dirtyWhenHidden) {
         ui.dirtyWhenHidden = false;
@@ -2012,10 +2087,14 @@ export function planView({
       clearTimeout(ui.pollTimer);
       ui.pollTimer = null;
       document.body.classList.remove("plan-mode");
-      viewEl.hidden = true;
-      sidebarEl.hidden = true;
+      if (viewEl) viewEl.hidden = true;
+      if (sidebarEl) sidebarEl.hidden = true;
     },
+    mountEmbedded,
+    unmountEmbedded,
+    isEmbedded: () => ui.embeddedHost !== null,
     isShown: () => ui.shown,
+    draftTargetPlanId,
     toggleThread() {
       setThreadOpen(!ui.threadOpen);
     },
@@ -2025,7 +2104,7 @@ export function planView({
     selectPlan(planId) {
       ui.selectedGateId = null;
       ui.selectedId = planId;
-      if (ui.shown) render();
+      if (isRendered()) render();
     },
     findForIssue(repoPath, number) {
       return (
@@ -2033,7 +2112,7 @@ export function planView({
       );
     },
     changed() {
-      if (ui.shown || hasActivePlanRun(ui.plans)) {
+      if (isRendered() || hasActivePlanRun(ui.plans)) {
         void load({ background: true });
       } else {
         ui.dirtyWhenHidden = true;
@@ -2045,7 +2124,7 @@ export function planView({
     invalidateModels() {
       models.reset();
       ui.modelsSeq += 1;
-      if (ui.shown) {
+      if (isRendered()) {
         const settingsView = getSettingsView?.();
         if (settingsView?.settings) models.request(settingsView.settings);
         render();
@@ -2079,6 +2158,7 @@ export function planView({
       return false;
     },
     revealDraft() {
+      const root = ui.embeddedHost ?? viewEl;
       for (const [planId, draft] of ui.editDrafts) {
         const plan = ui.plans.find((p) => p.id === planId);
         if (isEditDraftDirty(plan, draft)) {
@@ -2086,7 +2166,7 @@ export function planView({
           ui.selectedId = planId;
           ui.editorMode = "edit";
           render();
-          viewEl.querySelector(".plan-edit-card input, .plan-edit-card textarea")?.focus();
+          root?.querySelector(".plan-edit-card input, .plan-edit-card textarea")?.focus();
           return;
         }
       }
@@ -2096,7 +2176,7 @@ export function planView({
           ui.selectedId = planId;
           setThreadOpen(true);
           render();
-          viewEl.querySelector(".plan-composer textarea")?.focus();
+          root?.querySelector(".plan-composer textarea")?.focus();
           return;
         }
       }
@@ -2109,7 +2189,7 @@ export function planView({
           ui.selectedGateId = pipeId;
           render();
           const key = hasFeedback ? `gate-feedback:${pipeId}` : `gate-extra:${pipeId}`;
-          viewEl.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)?.focus();
+          root?.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)?.focus();
           return;
         }
       }
@@ -2123,8 +2203,8 @@ export function planView({
           ui.selectedGateId = null;
           ui.selectedId = planId;
           render();
-          viewEl
-            .querySelector(`[data-focus-key="${CSS.escape(`plan-sub-title:${planId}:${subId}`)}"]`)
+          root
+            ?.querySelector(`[data-focus-key="${CSS.escape(`plan-sub-title:${planId}:${subId}`)}"]`)
             ?.focus();
           return;
         }

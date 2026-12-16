@@ -7,10 +7,32 @@ import {
   resolveEmbeddedTarget,
 } from "./hub-stages.js";
 
-test("resolveEmbeddedTarget routes local open-notes and thread stages into runsView", () => {
+test("resolveEmbeddedTarget routes local open-notes, plans, and thread stages cleanly", () => {
   const notesItem = { id: "open-notes", kind: "open-notes", isActiveRepo: true };
   assert.deepEqual(resolveEmbeddedTarget(notesItem, { id: "notes" }), {
+    kind: "runs",
     key: "open-notes",
+    prViewTab: null,
+    canToggleNative: false,
+  });
+
+  const planItem = { id: "plan:P1", kind: "plan", plan: { id: "P1" }, isActiveRepo: false };
+  assert.deepEqual(resolveEmbeddedTarget(planItem, { id: "draft" }), {
+    kind: "plan",
+    key: "P1",
+    prViewTab: null,
+    canToggleNative: false,
+  });
+
+  const issueWithPlan = {
+    id: "issue:/other::10",
+    kind: "issue",
+    isActiveRepo: false,
+    plan: { id: "P2" },
+  };
+  assert.deepEqual(resolveEmbeddedTarget(issueWithPlan, { id: "plan" }), {
+    kind: "plan",
+    key: "P2",
     prViewTab: null,
     canToggleNative: false,
   });

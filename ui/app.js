@@ -320,8 +320,9 @@ const tray = notesTray({
   restoreHeader: () => code.restoreHeader(),
   onTab: (tab) => (tab === "memory" ? memory.show() : memory.hide()),
   onAgentStatus: () => {
-    if (hub.isShown() || plan.isShown() || runsMain.isShown()) {
-      showRuns();
+    if (hub.isShown()) {
+      const live = runs.liveRuns().at(-1);
+      if (live) hub.selectWorkKey(`thread:${live.id}`);
       return;
     }
     leaveFocus();
@@ -401,7 +402,7 @@ const changes = changesView({
   onError: showToast,
   onClose: () => code.restoreHeader(),
   openMemory: (id) => memoryDetail.open(id),
-  backToRuns: () => showRuns(),
+  backToRuns: () => showHub(),
 });
 
 const noteDetail = noteDialog($("note-dialog"), {
@@ -487,7 +488,6 @@ const mapMode = { open: false, shows: "map" };
 
 // Whether the file list drawer shows beside the activity bar (View > Files, Cmd-B).
 const MODE_STORAGE_KEY = "postil.appMode";
-const HUB_SUBVIEW_STORAGE_KEY = "postil.hubSubView";
 const READER_TRAY_STORAGE_KEY = "postil.readerTrayOpen";
 
 function readStorage(key) {
@@ -508,9 +508,8 @@ function writeStorage(key, value) {
 
 let filesOpen = true;
 let trayOpen = readStorage(READER_TRAY_STORAGE_KEY) !== "false";
-const savedHubSub = readStorage(HUB_SUBVIEW_STORAGE_KEY);
-let lastHubView = savedHubSub === "work" || savedHubSub === "plan" ? savedHubSub : "issues";
 let hubOpenCount = 0;
+let planActivity = { active: false, attention: false };
 
 const layout = dividers({ onNarrow: drawMapMode });
 
@@ -608,7 +607,7 @@ const welcome = welcomeScreen({
     if (attentionCount > 0) return `${attentionCount} needing attention`;
     if (liveCount > 0) return `${liveCount} live`;
     if (hubOpenCount > 0) return `${hubOpenCount} open`;
-    return "Issues & Work";
+    return "Issues, Plans & Work";
   },
   // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
   onQuestionDropped: (path) => {
@@ -645,25 +644,23 @@ async function startLaneInCurrentRepo(payload) {
   });
   if (!response.ok) throw new Error(await response.text());
   const started = await response.json();
-  hideHub();
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   drawViews();
-  showRuns();
-  runsMain.selectPipeline(started.id);
+  showHub();
+  hub.selectWorkKey(`pipeline:${started.id}`);
   showToast(`Started ${started.lane} lane for #${started.number}`);
 }
 
 async function focusPipelineInCurrentRepo(pipelineId, runId) {
-  hideHub();
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   drawViews();
-  showRuns();
-  if (runId) runsMain.selectRun(runId);
-  else runsMain.selectPipeline(pipelineId);
+  showHub();
+  hub.selectWorkKey(`pipeline:${pipelineId}`);
+  if (runId && runsMain.isEmbedded()) runsMain.selectRun(runId);
 }
 
 const hubBadgeEl = $("hub-badge-count");
-const planBadgeDotEl = $("plan-badge-dot");
+const hubBadgeDotEl = $("hub-badge-dot");
 
 function updateHubBadge(openCount) {
   const n = Number(openCount) || 0;
@@ -680,6 +677,17 @@ function updateHubBadge(openCount) {
   welcome.refreshHubSummary();
 }
 
+function updateHubActivityDot() {
+  if (!hubBadgeDotEl) return;
+  const { liveCount, attentionCount, openNotesCount } = runsMain.badgeState();
+  const hasAttention = (state.projectOpen && attentionCount > 0) || planActivity.attention;
+  const hasLive =
+    (state.projectOpen && (liveCount > 0 || openNotesCount > 0)) || planActivity.active;
+  hubBadgeDotEl.hidden = !hasAttention && !hasLive;
+  hubBadgeDotEl.classList.toggle("attention", hasAttention);
+  hubBadgeDotEl.classList.toggle("live", !hasAttention && hasLive);
+}
+
 async function launchLaneForRepo(payload) {
   const { repoPath, ...lanePayload } = payload;
   if (welcome.refuseWhileOpening()) return;
@@ -691,7 +699,6 @@ async function launchLaneForRepo(payload) {
   welcome.dropQuestion();
   sessionStorage.setItem(PENDING_LANE_KEY, JSON.stringify({ repoPath, lanePayload }));
   hideHub({ persist: false });
-  hidePlan({ persist: false });
   const outcome = await welcome.requestProject("api/open", repoPath);
   if (outcome !== true && outcome !== "conflict") {
     sessionStorage.removeItem(PENDING_LANE_KEY);
@@ -700,7 +707,7 @@ async function launchLaneForRepo(payload) {
 
 const plan = planView({
   viewEl: $("plan-view"),
-  sidebarEl: $("plan-sidebar"),
+  sidebarEl: null,
   createDialogEl: $("plan-create-dialog"),
   getSettingsView: () => settings.view(),
   getMonitoredRepos: () => {
@@ -726,8 +733,8 @@ const plan = planView({
     await Promise.all([runs.sync(), pipelineGate.sync()]);
     drawViews();
     if (action === "approve") {
-      showRuns();
-      runsMain.selectPipeline(pipelineId);
+      showHub();
+      hub.selectWorkKey(`pipeline:${pipelineId}`);
       showToast("Plan approved — implementation started.");
     } else if (action === "revise") {
       showToast("Sent revision feedback to the Planner.");
@@ -736,21 +743,22 @@ const plan = planView({
     }
   },
   onOpenGateInWork: (pipelineId) => {
-    showRuns();
-    runsMain.selectPlanGate(pipelineId);
+    showHub();
+    hub.selectWorkKey(`pipeline:${pipelineId}`);
   },
   onActiveChange: (active, attention = false) => {
-    const activeNow = Boolean(active);
-    if (planBadgeDotEl) {
-      planBadgeDotEl.hidden = !activeNow;
-      planBadgeDotEl.classList.toggle("attention", Boolean(attention));
-      planBadgeDotEl.classList.toggle("live", activeNow && !attention);
-    }
+    planActivity = { active: Boolean(active), attention: Boolean(attention) };
+    if (typeof runsMain !== "undefined") updateHubActivityDot();
     if (typeof hub !== "undefined") hub.onLiveWorkChange();
   },
-  onOpenHubIssue: (repoPath, number) => {
-    hub.selectIssue(repoPath, number);
+  onPlanCreated: (created) => {
+    if (!created?.id) return;
     showHub();
+    hub.selectPlan(created.id);
+  },
+  onOpenHubIssue: (repoPath, number) => {
+    showHub();
+    hub.selectIssue(repoPath, number);
   },
   onLaunchLane: launchLaneForRepo,
   onError: (msg) => showToast(msg),
@@ -765,9 +773,12 @@ const hub = hubView({
   getSettingsView: () => settings.view(),
   setAutopilotEnabled: (enabled) => settings.setAutopilotEnabled(enabled),
   openSettings: (section) => settings.open(section),
-  onPlanIssue: (item) => {
-    showPlan();
-    void plan.openForIssue(item);
+  onPlanIssue: async (item) => {
+    const opened = await plan.openForIssue(item);
+    if (opened) {
+      hub.onLiveWorkChange();
+      hub.selectIssue(item.repoPath, item.number, "plan");
+    }
   },
   findPlanForIssue: (repoPath, number) => plan.findForIssue(repoPath, number),
   getActiveRepoPath: () => (state.projectOpen ? (state.repo?.root ?? null) : null),
@@ -779,26 +790,22 @@ const hub = hubView({
   getNotes: () => state.notes ?? [],
   requestThread: (id) => runs.thread(id),
   getRunsMain: () => runsMain,
+  getPlanView: () => plan,
   onOpenPlanSession: (planId) => {
-    showPlan();
-    plan.selectPlan(planId);
+    hub.selectPlan(planId);
   },
   onCreatePlan: () => {
-    showPlan();
-    plan.openCreateDialog();
+    void plan.openCreateDialog();
   },
   openRepo: (path) => {
     if (welcome.refuseWhileOpening()) return;
     if (state.projectOpen && state.repo?.root === path) {
       hideHub();
-      hidePlan();
-      hideRuns();
       setFilesOpen(true);
       return;
     }
     if (guardDraft("opening another project")) return;
     hideHub({ persist: false });
-    hidePlan({ persist: false });
     void welcome.requestProject("api/open", path);
   },
   // Refused while a project opens, even for the open one: the server may have opened the
@@ -977,23 +984,12 @@ const runsMain = runsView({
   onWorkDeleted: () => hub.changed(),
 });
 
-function updateRunsBadge() {
-  const dot = $("runs-badge-dot");
-  const { liveCount, attentionCount, openNotesCount } = runsMain.badgeState();
-  const visible = state.projectOpen && (liveCount > 0 || attentionCount > 0 || openNotesCount > 0);
-  if (dot) {
-    dot.hidden = !visible;
-    dot.classList.toggle("attention", attentionCount > 0);
-    dot.classList.toggle("live", attentionCount === 0 && (liveCount > 0 || openNotesCount > 0));
-  }
-}
-
-// Draws again the Work view, the rail's Work Tree, and its badge after runs, pipelines or
-// notes changed.
+// Draws again the embedded workbench, Code Mode's Work Tree, and the Hub badge after runs,
+// pipelines, or notes changed.
 function drawViews() {
   runsMain.render({ notifyInbox: false });
   inbox?.render();
-  updateRunsBadge();
+  updateHubActivityDot();
   plan.syncGates();
   hub.onLiveWorkChange();
 }
@@ -1016,12 +1012,12 @@ inbox = inboxView({
           },
         },
   open(node) {
-    showRuns();
-    runsMain.selectNode(node);
+    showHub();
+    if (node?.key) hub.selectWorkKey(node.key);
   },
   onDeleteItem: (id, label) => runsMain.deleteWorkItem(id, label),
   onClearDone: () => runsMain.clearDoneWork(),
-  showInbox: () => showRuns(),
+  showInbox: () => showHub(),
 });
 
 runs.onRender(drawViews);
@@ -1039,30 +1035,23 @@ function syncModeNav(mode) {
   document.body.classList.toggle("mode-reader", !isHub);
 }
 
-function saveMode(mode, subView = null) {
+function saveMode(mode) {
   writeStorage(MODE_STORAGE_KEY, mode);
-  if (subView) {
-    lastHubView = subView;
-    writeStorage(HUB_SUBVIEW_STORAGE_KEY, subView);
-  }
 }
 
-// Presses the rail's button of `view` ("hub", "plan", or "runs"), the one view that shows over
-// the workspace, and no other.
+// Presses the rail's button of `view` ("hub" or "files") and clears the other.
 function pressRail(view) {
-  for (const name of ["hub", "plan", "files", "runs", "map"]) {
+  for (const name of ["hub", "files", "map"]) {
     $(`toggle-${name}`)?.setAttribute("aria-pressed", String(name === view));
   }
 }
 
-// Whether the workspace (the files, the code, the map and the tray) is in view: none of Hub,
-// Plan, or Work covers it.
+// Whether the Code workspace (files, code, map, and tray) is in view rather than the Hub.
 function inWorkspace() {
-  return !hub.isShown() && !plan.isShown() && !runsMain.isShown();
+  return !hub.isShown();
 }
 
-// After Hub or Work hid: with the workspace back in view, the rail presses Reader + Code again,
-// and Map while the map is open.
+// After Hub hid: with the Code workspace back in view, press Code (and Map while open).
 function pressWorkspace({ persist = true } = {}) {
   if (!inWorkspace()) return;
   syncModeNav("reader");
@@ -1075,12 +1064,10 @@ function pressWorkspace({ persist = true } = {}) {
 function showHub({ persist = true } = {}) {
   leaveFocus();
   welcome.hide();
-  plan.hide();
-  runsMain.hide();
   hub.show();
   syncModeNav("hub");
   pressRail("hub");
-  if (persist) saveMode("hub", "issues");
+  if (persist) saveMode("hub");
 }
 
 function hideHub({ persist = true } = {}) {
@@ -1089,51 +1076,9 @@ function hideHub({ persist = true } = {}) {
   pressWorkspace({ persist });
 }
 
-function showPlan({ persist = true } = {}) {
-  leaveFocus();
-  welcome.hide();
-  hub.hide();
-  runsMain.hide();
-  plan.show();
-  syncModeNav("hub");
-  pressRail("plan");
-  if (persist) saveMode("hub", "plan");
-}
-
-function hidePlan({ persist = true } = {}) {
-  if (!plan.isShown()) return;
-  plan.hide();
-  $("toggle-plan")?.setAttribute("aria-pressed", "false");
-  pressWorkspace({ persist });
-}
-
-function showRuns({ persist = true } = {}) {
-  if (!state.projectOpen) {
-    void openWorkspaceFromHub({ targetView: "runs" });
-    return;
-  }
-  leaveFocus();
-  welcome.hide();
-  hub.hide();
-  plan.hide();
-  runsMain.show();
-  syncModeNav("hub");
-  pressRail("runs");
-  if (persist) saveMode("hub", "work");
-}
-
-function hideRuns({ persist = true } = {}) {
-  if (!runsMain.isShown()) return;
-  runsMain.hide();
-  $("toggle-runs").setAttribute("aria-pressed", "false");
-  pressWorkspace({ persist });
-}
-
-// Hides the full-canvas views that cover the workspace, whichever is shown.
+// Hides the full-canvas Hub covering the Code workspace.
 function hideViews({ persist = true } = {}) {
   hideHub({ persist });
-  hidePlan({ persist });
-  hideRuns({ persist });
 }
 
 async function openWorkspaceFromHub({ openMap = false, targetView = null } = {}) {
@@ -1141,16 +1086,10 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
   // from a server that may have opened the next project by then.
   if (welcome.refuseWhileOpening()) return;
   if (state.projectOpen) {
-    if (targetView === "runs") {
-      showRuns();
-    } else {
-      hideHub({ persist: false });
-      hidePlan({ persist: false });
-      hideRuns({ persist: false });
-      pressWorkspace({ persist: true });
-      if (openMap) setMapOpen(true);
-      else setFilesOpen(true);
-    }
+    hideHub({ persist: false });
+    pressWorkspace({ persist: true });
+    if (openMap) setMapOpen(true);
+    else setFilesOpen(true);
     return;
   }
   let repoPath = hub.preferredRepoPath();
@@ -1164,29 +1103,18 @@ async function openWorkspaceFromHub({ openMap = false, targetView = null } = {})
     const pending = targetView ?? (openMap ? "map" : "code");
     sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath, view: pending }));
     hideHub({ persist: false });
-    hidePlan({ persist: false });
     const outcome = await welcome.requestProject("api/open", repoPath);
     if (outcome !== true && outcome !== "conflict") {
       sessionStorage.removeItem(PENDING_VIEW_KEY);
     }
   } else {
     hideHub({ persist: false });
-    hidePlan({ persist: false });
     welcome.show();
   }
 }
 
 $("toggle-hub").addEventListener("click", () => {
   if (!hub.isShown()) showHub();
-});
-
-$("toggle-plan")?.addEventListener("click", () => {
-  if (!plan.isShown()) showPlan();
-});
-
-$("toggle-runs").addEventListener("click", () => {
-  if (welcome.isShown()) return;
-  if (!runsMain.isShown()) showRuns();
 });
 
 // ---- Notes --------------------------------------------------------------------------------
@@ -1488,16 +1416,6 @@ window.addEventListener("keydown", (event) => {
   }
   if (event.metaKey && event.key === "2") {
     event.preventDefault();
-    showPlan();
-    return;
-  }
-  if (event.metaKey && event.key === "3" && !welcome.isShown()) {
-    event.preventDefault();
-    showRuns();
-    return;
-  }
-  if (event.metaKey && event.key === "4") {
-    event.preventDefault();
     if (state.projectOpen) {
       hideViews();
       welcome.hide();
@@ -1527,8 +1445,6 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     if (hub.isShown()) {
       hub.toggleWorkbench();
-    } else if (plan.isShown()) {
-      plan.toggleThread();
     } else if (inWorkspace() && state.projectOpen) {
       leaveFocus();
       setTrayOpen(!trayOpen);
@@ -1542,12 +1458,6 @@ window.addEventListener("keydown", (event) => {
     }
     const typing = event.target.matches("input, textarea, select, [contenteditable]");
     if (!typing && runsMain.isEmbedded() && runs.keydown(event)) return;
-    return;
-  }
-  if (plan.isShown()) return;
-  if (runsMain.isShown()) {
-    const typing = event.target.matches("input, textarea, select, [contenteditable]");
-    if (!typing && runs.keydown(event)) return;
     return;
   }
 
@@ -1921,22 +1831,24 @@ function guardDraft(action, { views = true } = {}) {
   }
   if (views && plan.hasDraft()) {
     closeDialogs();
-    hideHub({ persist: false });
-    hideRuns({ persist: false });
     welcome.hide({ keepQuestion: true });
-    showPlan();
+    showHub();
+    const draftPlanId = plan.draftTargetPlanId();
+    if (draftPlanId) hub.selectPlan(draftPlanId);
     plan.revealDraft();
-    showToast(`Save or clear your draft in Plan before ${action}.`);
+    showToast(`Save or clear your draft in Hub before ${action}.`);
     return true;
   }
   if (views && runsMain.hasDraft()) {
     closeDialogs();
-    hideHub({ persist: false });
-    hidePlan({ persist: false });
     welcome.hide({ keepQuestion: true });
-    showRuns();
+    const holder = runsMain.draftHolderInfo();
+    showHub();
+    if (holder?.key) {
+      hub.selectWorkKey(holder.key, { prViewTab: holder.prReviewTab ? "review" : null });
+    }
     runsMain.revealDraft();
-    showToast(`Save or clear your draft in Work before ${action}.`);
+    showToast(`Save or clear your draft in Hub before ${action}.`);
     return true;
   }
   // A flow's question in the map's box: the box must be in view to be asked or cleared. It
@@ -2333,14 +2245,8 @@ function showFiles() {
 // the button's click is done.
 function backToWorkspace(openMap) {
   if (welcome.isShown()) return true;
-  if (hub.isShown() || plan.isShown()) {
+  if (hub.isShown()) {
     void openWorkspaceFromHub({ openMap });
-    return true;
-  }
-  if (runsMain.isShown()) {
-    hideRuns();
-    if (openMap) setMapOpen(true);
-    else setFilesOpen(true);
     return true;
   }
   if (!state.projectOpen) {
@@ -2461,8 +2367,6 @@ async function writeOnAnchor(anchor, intent) {
 function goToFile() {
   if (welcome.isShown() || !state.projectOpen) return;
   if (hub.isShown()) hideHub();
-  if (plan.isShown()) hidePlan();
-  if (runsMain.isShown()) hideRuns();
   // The filter is in the file list, which focus mode or a collapsed drawer hides.
   showFiles();
   filterEl.focus();
@@ -2681,7 +2585,7 @@ async function start() {
   }
   files.render();
   tray.render();
-  updateRunsBadge();
+  updateHubActivityDot();
   hub.changed();
   plan.loadBackground();
   if (analysis) {
@@ -2707,10 +2611,8 @@ async function start() {
     if (pendingView === "map") {
       syncModeNav("reader");
       setMapOpen(true);
-    } else if (pendingView === "hub") {
+    } else if (pendingView === "hub" || pendingView === "runs" || pendingView === "reviews") {
       showHub();
-    } else if (pendingView === "runs" || pendingView === "reviews") {
-      showRuns();
     } else {
       syncModeNav("reader");
     }
@@ -2724,9 +2626,7 @@ async function start() {
     syncModeNav("reader");
     welcome.show();
   } else if (readStorage(MODE_STORAGE_KEY) === "hub") {
-    if (lastHubView === "work") showRuns({ persist: false });
-    else if (lastHubView === "plan") showPlan({ persist: false });
-    else showHub({ persist: false });
+    showHub({ persist: false });
   } else {
     syncModeNav("reader");
   }

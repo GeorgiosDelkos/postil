@@ -188,7 +188,8 @@ async function openHubView(page) {
 }
 
 async function openWorkView(page) {
-  await page.locator("#toggle-runs").click();
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub").waitFor({ state: "visible" });
 }
 
 test("one click on Stop stops a run that streams (JS1)", async (t) => {
@@ -208,16 +209,16 @@ test("one click on Stop stops a run that streams (JS1)", async (t) => {
   assert.equal(run.status, "ended");
 });
 
-test("Stop in the Runs view keeps the focus when the detail is drawn again", async (t) => {
+test("Stop in the Hub workbench keeps the focus when the detail is drawn again", async (t) => {
   const { page, api } = await openProject(t);
   const note = await addNote(api, "Rename two.");
   await startRun(page, api, [note]);
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="thread"]').first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await page.locator('#hub-sidebar .hub-tree-item[data-unified-id^="thread:"]').first().click();
   await view.getByRole("button", { name: "Stop", exact: true }).focus();
   await page.evaluate(() => {
-    window.drawnTitle = document.querySelector("#runs-view .runs-detail-title-group");
+    window.drawnTitle = document.querySelector("#hub .runs-detail-title-group");
   });
   // The note the run is on changes: the detail, which lists it, is drawn anew.
   await api(`api/notes?id=${note.id}`, {
@@ -230,18 +231,18 @@ test("Stop in the Runs view keeps the focus when the detail is drawn again", asy
   assert.equal(focused, "Stop");
 });
 
-test("the Runs view's detail has the follow-up box on top, then the summary, actions and tabs", async (t) => {
+test("the Hub workbench detail has header, body, and bottom follow-up composer", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="thread"]').first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await page.locator('#hub-sidebar .hub-tree-item[data-unified-id^="thread:"]').first().click();
   await view.getByRole("button", { name: "Stop", exact: true }).click();
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
 
-  // The box sits between the header and the body, so it stays in sight as the body scrolls.
+  // The box sits below the body, so status and output lead while the body scrolls.
   const order = await page.evaluate(() =>
-    [...document.querySelector("#runs-view .runs-detail-header").parentElement.children]
+    [...document.querySelector("#hub .runs-detail-header").parentElement.children]
       .filter((part) => !part.hidden)
       .map((part) =>
         ["runs-detail-header", "runs-detail-footer", "runs-detail-body"].find((name) =>
@@ -267,17 +268,17 @@ test("the Runs view's detail has the follow-up box on top, then the summary, act
   await body.locator(".runs-tool-row").first().waitFor();
 });
 
-test("a question's field in the Runs view keeps the focus when the detail is drawn again", async (t) => {
+test("a question's field in the Hub workbench keeps the focus when the detail is drawn again", async (t) => {
   const { page, api } = await openProject(t, "ask-number");
   const note = await addNote(api, "Count them.");
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="thread"]').first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await page.locator('#hub-sidebar .hub-tree-item[data-unified-id^="thread:"]').first().click();
   const why = view.locator("form.question").getByLabel("Why");
   await why.fill("it is");
   await page.evaluate(() => {
-    window.drawnTitle = document.querySelector("#runs-view .runs-detail-title-group");
+    window.drawnTitle = document.querySelector("#hub .runs-detail-title-group");
   });
   await api(`api/notes?id=${note.id}`, {
     method: "PATCH",
@@ -333,10 +334,10 @@ test("a stage's run that cannot be read opens as why, not as the run shown befor
   );
   await page.evaluate(() => window.postil.runChanged());
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"][data-id="R78"]').click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Tidy the slot lock" }).click();
   await view.locator(".runs-stage-pill", { hasText: "Implementer" }).click();
-  // Stage opens inline in Work (no modal popup) with a breadcrumb back to the pipeline.
+  // Stage opens inline in Hub workbench (no modal popup) with a breadcrumb back to the pipeline.
   await view.getByText("no run R77").waitFor();
   assert.equal(await view.locator(".runs-detail-header .hub-pane-title").textContent(), "R77");
   assert.equal(await view.getByText("One.").count(), 0, "not R1's");
@@ -4337,8 +4338,6 @@ test("Code in Code swaps the rail's file list for the inbox and Go to File bring
   assert.ok(await divider.isVisible(), "the rail can still be resized");
   for (const id of [
     "#toggle-hub",
-    "#toggle-plan",
-    "#toggle-runs",
     "#toggle-files",
     "#toggle-map",
     "#open-usage",
@@ -4381,23 +4380,17 @@ test("every view keeps the 10 px gutter and starts one gap after the rail", asyn
   assert.equal((await inset(page, "#code-pane")).left, afterRail);
   assert.equal((await inset(page, "#tray")).right, 10);
 
-  // Triage and Work sit beside the rail showing their sidebars. The global hippius-mem button
-  // stays visible in every view.
+  // Hub sits beside the rail showing its sidebar. The global hippius-mem button stays visible.
   assert.ok(await page.locator("#rail-mem-pill").isVisible(), "Code: rail-mem-pill");
-  for (const [toggle, view, railContent] of [
-    ["#toggle-hub", "#hub", "#hub-sidebar"],
-    ["#toggle-runs", "#runs-view", "#inbox"],
-  ]) {
-    await page.locator(toggle).click();
-    await page.locator(view).waitFor();
-    assert.deepEqual(await inset(page, view), { left: afterRail, right: 10 }, view);
-    assert.ok(await page.locator(railContent).isVisible(), `${view}: ${railContent}`);
-    assert.ok(await page.locator("#rail-mem-pill").isVisible(), `${view}: rail-mem-pill`);
-    assert.ok(!(await page.locator("#sidebar").isVisible()), `${view}: no file list`);
-  }
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub").waitFor();
+  assert.deepEqual(await inset(page, "#hub"), { left: afterRail, right: 10 }, "#hub");
+  assert.ok(await page.locator("#hub-sidebar").isVisible(), "#hub: #hub-sidebar");
+  assert.ok(await page.locator("#rail-mem-pill").isVisible(), "#hub: rail-mem-pill");
+  assert.ok(!(await page.locator("#sidebar").isVisible()), "#hub: no file list");
 });
 
-test("an inbox row opens its run in Work", async (t) => {
+test("an inbox row opens its run in Hub", async (t) => {
   const { page, api } = await openProject(t);
   // Collapsing the file list shows the Work Tree in the rail; with no runs it says so.
   await page.locator("#toggle-files").click();
@@ -4410,14 +4403,14 @@ test("an inbox row opens its run in Work", async (t) => {
   const row = page.locator('#inbox .inbox-row[data-kind="thread"]').first();
   await row.waitFor();
   const id = await row.getAttribute("data-id");
-  // Opened from the keyboard, the row keeps the focus as the tree is drawn again marked.
   await row.focus();
   await page.keyboard.press("Enter");
-  await page.locator("#runs-view").waitFor();
-  assert.equal(await page.locator("#toggle-runs").getAttribute("aria-pressed"), "true");
-  const opened = page.locator(`#inbox .inbox-row[data-id="${id}"].selected`);
-  await opened.waitFor();
-  assert.equal(await opened.evaluate((rowEl) => rowEl === document.activeElement), true);
+  await page.locator("#hub").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
+  await page
+    .locator(`#hub-sidebar .hub-tree-item[data-unified-id="thread:${id}"].selected`)
+    .waitFor();
+  await page.locator("#hub .hub-stage-wb-embedded .runs-detail-header").waitFor();
 });
 
 test("Hub shows synced repositories and issues in the left sidebar and renders Markdown and safe HTML in the middle", async (t) => {
@@ -4506,7 +4499,7 @@ test("a long branch is cut before the project name in the rail's pill", async (t
 test("each view's pill in the rail is named by the text it shows", async (t) => {
   // WCAG 2.5.3: a voice user says what they see ("click Code"), so the name must hold it.
   const { page } = await openProject(t, "plain");
-  for (const label of ["Triage", "Plan", "Work", "Code"]) {
+  for (const label of ["Hub", "Code"]) {
     const pill = page.locator("#primary-nav").getByRole("button", { name: label, exact: true });
     assert.equal(await pill.count(), 1, label);
     assert.equal((await pill.locator(".activity-label").textContent()).trim(), label);
@@ -4705,14 +4698,15 @@ test("a review the server posted but could not record is not offered to be poste
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
-  const post = page.locator("#runs-view button", { hasText: "Post Review to PR #7" });
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Make a say b" }).first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  const post = view.locator("button", { hasText: "Post Review to PR #7" });
   await post.click();
 
-  const posted = page.locator("#runs-view button", { hasText: "Posted to PR #7" });
+  const posted = view.locator("button", { hasText: "Posted to PR #7" });
   await posted.waitFor();
   assert.equal(await posted.isDisabled(), true);
-  await page.locator("#runs-view").getByText("do not send it again").waitFor();
+  await view.getByText("do not send it again").waitFor();
   assert.equal(posts.length, 1);
   assert.equal(posts[0].number, 7);
   assert.ok(
@@ -4744,15 +4738,13 @@ test("saved diff comments that cannot be read stop the review from being posted 
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
-  await page.locator("#runs-view button", { hasText: "Post Review to PR #7" }).click();
-  await page
-    .locator("#runs-view")
-    .getByText("The saved diff comments could not be read: disk on fire")
-    .waitFor();
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Make a say b" }).first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator("button", { hasText: "Post Review to PR #7" }).click();
+  await view.getByText("The saved diff comments could not be read: disk on fire").waitFor();
   assert.equal(posts, 0);
   // Post is offered again: nothing went to GitHub.
-  await page.locator("#runs-view button", { hasText: "Post Review to PR #7" }).waitFor();
+  await view.locator("button", { hasText: "Post Review to PR #7" }).waitFor();
 });
 
 // The diff of PR_REVIEW's pull request, as `api/pr/diff` answers it.
@@ -4774,8 +4766,8 @@ test("a diff comment being written outlives Escape, another line and a hidden di
     window.ipc.postMessage = (message) => window.posted.push(message);
   });
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Make a say b" }).first().click();
   await view.locator('[title="Add PR comment on src/a.rs:1 (RIGHT)"]').click();
   const box = view.locator(".reviews-pr-diff-composer textarea");
   await box.fill("Keep this.");
@@ -4792,7 +4784,7 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   await view.getByRole("button", { name: "Hide Diff" }).click();
   await box.waitFor({ state: "detached" });
   await page.evaluate(() => window.postil.menu("quit"));
-  await page.getByText("Save or clear your draft in Work before quitting.").waitFor();
+  await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
   await box.waitFor();
   assert.equal(await box.inputValue(), "Keep this.");
   assert.deepEqual(await page.evaluate(() => window.posted), []);
@@ -4809,8 +4801,8 @@ test("a review's summary does not hold the send step", async (t) => {
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Make a say b" }).first().click();
   await view.locator('[data-focus-key="pr-summary:7"]').fill("Looks close.");
 
   await addNote(api, "Rename.");
@@ -4839,8 +4831,10 @@ test("posted diff comments are let go of in turn, and a clear that fails is said
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
-  await page.locator("#runs-view button", { hasText: "Post Review to PR #7" }).click();
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Make a say b" }).first().click();
+  await page
+    .locator("#hub .hub-stage-wb-embedded button", { hasText: "Post Review to PR #7" })
+    .click();
   await page.getByText("The draft comments on PR #7 were not saved: disk on fire").waitFor();
   assert.deepEqual(deletes, ["DELETE"]);
 });
@@ -4977,23 +4971,26 @@ test("a note being written in the changes view holds them until it is saved or d
   assert.equal(await page.locator(".composer textarea").inputValue(), "Keep this.");
 });
 
-test("a note edit in Work outlives leaving Work, and another note's Edit waits for it", async (t) => {
+test("a note edit in Hub outlives leaving Hub, and another note's Edit waits for it", async (t) => {
   const { page, api } = await openProject(t, "plain");
   await addNote(api, "first note");
   await addNote(api, "second note");
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
-  const view = page.locator("#runs-view");
+  const view = page.locator("#hub .hub-stage-wb-embedded");
   await openWorkView(page);
-  await page.locator('#inbox .inbox-row[data-kind="open-notes"]').click();
+  await page.locator('#hub-sidebar .hub-tree-item[data-unified-id="open-notes"]').click();
   await view.getByText("first note").first().click();
   await view.getByRole("button", { name: "Edit", exact: true }).click();
   const editor = view.locator(".reviews-note-editor textarea");
   await editor.fill("first note, reworded");
 
-  // Away to Hub and back: the edit is as it was left.
+  // Away to Code and back: the edit is as it was left.
+  await page.locator("#toggle-files").click();
+  await page.locator("#code-pane").waitFor({ state: "visible" });
   await page.locator("#toggle-hub").click();
-  await page.locator("#toggle-runs").click();
+  await page.locator('#hub-sidebar .hub-tree-item[data-unified-id="open-notes"]').click();
+  await view.getByText("first note").first().click();
   assert.equal(await editor.inputValue(), "first note, reworded");
 
   // Another note's Edit is refused while this one is changed, and shows it again.
@@ -5004,19 +5001,21 @@ test("a note edit in Work outlives leaving Work, and another note's Edit waits f
   assert.equal(await editor.inputValue(), "first note, reworded");
 });
 
-test("Enter on a Work Tree row keeps focus on it once the tree redraws", async (t) => {
+test("Enter on a Work Tree row opens it in Hub", async (t) => {
   const { page, api } = await openProject(t);
   await addNote(api, "first note");
   await addNote(api, "second note");
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
-  await openWorkView(page);
+  await page.locator("#toggle-files").click();
   const row = page.locator('#inbox .inbox-row[data-kind="open-notes"]');
   await row.focus();
   await page.keyboard.press("Enter");
-  await page.locator('#inbox .inbox-row[data-kind="open-notes"].selected').waitFor();
-  const focused = await page.evaluate(() => document.activeElement?.dataset?.focusKey ?? null);
-  assert.equal(focused, "inbox:open-notes");
+  await page.locator("#hub").waitFor({ state: "visible" });
+  await page
+    .locator('#hub-sidebar .hub-tree-item[data-unified-id="open-notes"].selected')
+    .waitFor();
+  await page.locator("#hub .hub-stage-wb-embedded", { hasText: "first note" }).waitFor();
 });
 
 const GATE = {
@@ -5067,8 +5066,8 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
     window.ipc.postMessage = (message) => window.posted.push(message);
   });
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator("#inbox .inbox-row", { hasText: "Tidy the slot lock" }).click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Tidy the slot lock" }).click();
   const box = view.locator(".runs-followup-input");
   await box.fill("Also rename the guard.");
 
@@ -5081,10 +5080,11 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
   assert.ok(held.length >= 2, "the thread was read again");
   // Its record not known meanwhile, the draft is kept: a quit is still held.
   await page.evaluate(() => window.postil.menu("quit"));
-  await page.getByText("Save or clear your draft in Work before quitting.").waitFor();
+  await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
   assert.deepEqual(await page.evaluate(() => window.posted), []);
 
   await Promise.all(held.slice(1).map((route) => route.fulfill({ json: open })));
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Tidy the slot lock" }).click();
   await box.waitFor();
   assert.equal(await box.inputValue(), "Also rename the guard.");
 });
@@ -5106,14 +5106,14 @@ test("a Plan Gate approved with instructions sends them, and its box no longer h
     window.ipc.postMessage = (message) => window.posted.push(message);
   });
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator("#inbox .inbox-row", { hasText: "Split the slot lock" }).click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Split the slot lock" }).click();
   const extra = view.locator('[data-focus-key="gate-extra:R-gate"]');
   await extra.fill("Keep the old lock for reads.");
 
-  // Typed and not sent: a quit is held, and Work shows the gate.
+  // Typed and not sent: a quit is held, and Hub shows the gate.
   await page.evaluate(() => window.postil.menu("quit"));
-  await page.getByText("Save or clear your draft in Work before quitting.").waitFor();
+  await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
   assert.deepEqual(await page.evaluate(() => window.posted), []);
 
   await view.getByRole("button", { name: /Approve Plan/ }).click();
@@ -5138,7 +5138,7 @@ test("Hub and Reader modes remember their last view and support collapsible righ
   await page.locator("#toggle-tray").click();
   await page.locator("#tray").waitFor({ state: "visible" });
 
-  // Switch to Triage, toggle workbench, switch to Work, switch to Code, reload preserves Work.
+  // Switch to Hub, toggle timeline rail, switch to Code, switch back to Hub, reload preserves Hub.
   await page.locator("#toggle-hub").click();
   await page.locator("#hub").waitFor({ state: "visible" });
   assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
@@ -5147,17 +5147,15 @@ test("Hub and Reader modes remember their last view and support collapsible righ
   await page.locator("#hub-toggle-workbench").click();
   assert.equal(await page.locator("#hub-toggle-workbench").getAttribute("aria-pressed"), "true");
 
-  await page.locator("#toggle-runs").click();
-  await page.locator("#runs-view").waitFor({ state: "visible" });
   await page.locator("#toggle-files").click();
   await page.locator("#code-pane").waitFor({ state: "visible" });
-  await page.locator("#toggle-runs").click();
-  await page.locator("#runs-view").waitFor({ state: "visible" });
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub").waitFor({ state: "visible" });
 
-  // Reloading remembers Work view.
+  // Reloading remembers Hub view.
   await page.reload();
-  await page.locator("#runs-view").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#toggle-runs").getAttribute("aria-pressed"), "true");
+  await page.locator("#hub").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
 });
 
 test("the personal Welcome screen greets the user with a quote and routes to Reader or Hub", async (t) => {
@@ -5182,7 +5180,7 @@ test("the personal Welcome screen greets the user with a quote and routes to Rea
     .waitFor();
   await welcome.locator("#welcome-quote-badge", { hasText: "Live daily quote" }).waitFor();
 
-  // Choosing Hub takes the user straight into Triage.
+  // Choosing Hub takes the user straight into the Unified Hub.
   await welcome.locator("#welcome-go-hub").click();
   await welcome.waitFor({ state: "hidden" });
   await page.locator("#hub").waitFor({ state: "visible" });
@@ -5199,13 +5197,13 @@ test("the personal Welcome screen greets the user with a quote and routes to Rea
 
 test("Hub Planning Mode creates, edits, splits sub-issues, and collapses the planner thread", async (t) => {
   const { page } = await openProject(t, "plain");
-  await page.locator("#toggle-plan").click();
-  await page.locator("#plan-view").waitFor({ state: "visible" });
-  await page.locator("#plan-sidebar").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#toggle-plan").getAttribute("aria-pressed"), "true");
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub").waitFor({ state: "visible" });
+  await page.locator("#hub-sidebar").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
 
   // Create a fresh planning session without auto-starting an agent.
-  await page.locator("#plan-sidebar .plan-new-btn").click();
+  await page.locator("#hub-sidebar .plan-new-btn").click();
   const dialog = page.locator("#plan-create-dialog");
   await dialog.waitFor({ state: "visible" });
   await dialog.locator('input[type="text"]').first().fill("Design Planning Mode");
@@ -5214,51 +5212,51 @@ test("Hub Planning Mode creates, edits, splits sub-issues, and collapses the pla
   await dialog.getByRole("button", { name: "Create Plan" }).click();
   await dialog.waitFor({ state: "hidden" });
 
-  await page.locator(".plan-doc-title", { hasText: "Design Planning Mode" }).waitFor();
-  await page
-    .locator("#plan-sidebar .plan-list-item", { hasText: "Design Planning Mode" })
-    .waitFor();
+  // Draft Plan appears in the Unified Hub Left Bar and mounts its full editor inline!
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Design Planning Mode" }).waitFor();
+  const embedded = page.locator("#hub .hub-stage-wb-embedded");
+  await embedded.locator(".plan-doc-title", { hasText: "Design Planning Mode" }).waitFor();
 
   // Before a complete plan document exists, Publish and Publish & Launch MUST stay disabled.
   assert.equal(
-    await page.locator(".plan-handoff-btn", { hasText: "Publish Issue" }).isDisabled(),
+    await embedded.locator(".plan-handoff-btn", { hasText: "Publish Issue" }).isDisabled(),
     true,
   );
   assert.equal(
-    await page.locator(".plan-handoff-btn", { hasText: "Publish & Launch →" }).isDisabled(),
+    await embedded.locator(".plan-handoff-btn", { hasText: "Publish & Launch →" }).isDisabled(),
     true,
   );
 
   // Switch to Edit mode, save a structured Plan Document, and verify Preview renders alerts.
-  await page.locator(".plan-mode-tab", { hasText: "Edit" }).click();
-  await page.locator('[data-focus-key$=":summary"]').fill("Add Planning Mode to Hub.");
-  await page.locator('[data-focus-key$=":steps"]').fill("src/plans.rs — Persist sessions");
-  await page.locator('[data-focus-key$=":invariants"]').fill("Read-only exploration");
-  await page.getByRole("button", { name: "Save Changes" }).click();
-  await page.locator(".plan-preview-card", { hasText: "Add Planning Mode to Hub." }).waitFor();
-  await page.locator(".plan-preview-card", { hasText: "Read-only exploration" }).waitFor();
+  await embedded.locator(".plan-mode-tab", { hasText: "Edit" }).click();
+  await embedded.locator('[data-focus-key$=":summary"]').fill("Add Planning Mode to Hub.");
+  await embedded.locator('[data-focus-key$=":steps"]').fill("src/plans.rs — Persist sessions");
+  await embedded.locator('[data-focus-key$=":invariants"]').fill("Read-only exploration");
+  await embedded.getByRole("button", { name: "Save Changes" }).click();
+  await embedded.locator(".plan-preview-card", { hasText: "Add Planning Mode to Hub." }).waitFor();
+  await embedded.locator(".plan-preview-card", { hasText: "Read-only exploration" }).waitFor();
 
   // Once a complete plan is saved, Publish & Launch unlocks.
   assert.equal(
-    await page.locator(".plan-handoff-btn", { hasText: "Publish & Launch →" }).isDisabled(),
+    await embedded.locator(".plan-handoff-btn", { hasText: "Publish & Launch →" }).isDisabled(),
     false,
   );
 
   // Add an optional sub-issue and verify handoff button switches to multi-issue publish.
-  await page.getByRole("button", { name: "+ Add Sub-Issue" }).click();
-  await page.locator(".plan-subissue-row").waitFor();
-  await page.locator(".plan-handoff-btn", { hasText: "Publish 2 Issues" }).waitFor();
+  await embedded.getByRole("button", { name: "+ Add Sub-Issue" }).click();
+  await embedded.locator(".plan-subissue-row").waitFor();
+  await embedded.locator(".plan-handoff-btn", { hasText: "Publish 2 Issues" }).waitFor();
 
-  // Toggle the collapsible right-hand Planner Thread rail.
-  await page.locator("#plan-toggle-thread").click();
-  assert.equal(await page.locator("#plan-toggle-thread").getAttribute("aria-pressed"), "false");
-  assert.equal(await page.locator(".plan-thread-rail").isVisible(), false);
-  await page.locator("#plan-toggle-thread").click();
-  assert.equal(await page.locator("#plan-toggle-thread").getAttribute("aria-pressed"), "true");
-  assert.equal(await page.locator(".plan-thread-rail").isVisible(), true);
+  // Toggle the collapsible right-hand Planner Thread rail inline inside the Hub.
+  await embedded.locator("#plan-toggle-thread").click();
+  assert.equal(await embedded.locator("#plan-toggle-thread").getAttribute("aria-pressed"), "false");
+  assert.equal(await embedded.locator(".plan-thread-rail").isVisible(), false);
+  await embedded.locator("#plan-toggle-thread").click();
+  assert.equal(await embedded.locator("#plan-toggle-thread").getAttribute("aria-pressed"), "true");
+  assert.equal(await embedded.locator(".plan-thread-rail").isVisible(), true);
 });
 
-test("Work view deletes a Done item and clears safe Done items from UI and disk", async (t) => {
+test("Hub deletes a Done item and Work Tree clears safe Done items from UI and disk", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const runAndWait = async (body, expectedId) => {
     const note = await addNote(api, body);
@@ -5274,34 +5272,35 @@ test("Work view deletes a Done item and clears safe Done items from UI and disk"
   await runAndWait("Second finished item.", "R2");
 
   await openWorkView(page);
-  await page.locator('#inbox .inbox-row[data-id="R1"]').waitFor();
-  await page.locator('#inbox .inbox-row[data-id="R2"]').waitFor();
+  await page.locator('#hub-sidebar .hub-tree-item[data-unified-id="thread:R1"]').waitFor();
+  await page.locator('#hub-sidebar .hub-tree-item[data-unified-id="thread:R2"]').waitFor();
 
-  // Discard R2 through the Work view once its thread settles so it is safe for bulk Clear Done.
-  await page.locator('#inbox .inbox-row[data-id="R2"]').click();
-  const discardBtn = page.locator('#runs-view button[data-focus-key="discard:R2"]:not(:disabled)');
+  // Discard R2 through the Hub workbench once its thread settles so it is safe for bulk Clear Done.
+  await page.locator('#hub-sidebar .hub-tree-item[data-unified-id="thread:R2"]').click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  const discardBtn = view.locator('button[data-focus-key="discard:R2"]:not(:disabled)');
   await discardBtn.waitFor();
   await discardBtn.click();
-  await page
-    .locator('#runs-view button[data-focus-key="discard:R2"]', {
-      hasText: "Confirm Discard",
-    })
-    .click();
+  await view.locator('button[data-focus-key="discard:R2"]', { hasText: "Confirm Discard" }).click();
   await page.waitForFunction(async () => {
     const t = await fetch("api/thread?id=R2").then((res) => res.json());
     return t?.state === "discarded";
   });
 
-  // Per-item two-click Delete on R1 from the Work detail header.
-  await page.locator('#inbox .inbox-row[data-id="R1"]').click();
-  const deleteBtn = page.locator('#runs-view .runs-delete-btn[data-delete-work-id="R1"]');
+  // Per-item two-click Delete on R1 from the Hub workbench header.
+  await page.locator('#hub-sidebar .hub-tree-item[data-unified-id="thread:R1"]').click();
+  const deleteBtn = view.locator('.runs-delete-btn[data-delete-work-id="R1"]');
   await deleteBtn.waitFor();
   await deleteBtn.click();
   assert.equal((await deleteBtn.textContent()).trim(), "Confirm Delete");
   await deleteBtn.click();
-  await page.locator('#inbox .inbox-row[data-id="R1"]').waitFor({ state: "detached" });
+  await page
+    .locator('#hub-sidebar .hub-tree-item[data-unified-id="thread:R1"]')
+    .waitFor({ state: "detached" });
 
-  // Bulk two-click Clear removes the discarded R2 item from UI and disk.
+  // Bulk two-click Clear in Code Mode's Work Tree removes the discarded R2 item from UI and disk.
+  await page.locator("#toggle-files").click();
+  await page.locator("#toggle-files").click();
   const clearBtn = page.locator("#inbox .inbox-group-clear");
   await clearBtn.waitFor({ state: "visible" });
   await clearBtn.click();
@@ -5411,14 +5410,11 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
 
-  // Sidebar groups use Needs you + Open PRs (no Done group for PR pipelines).
-  await page.locator("#inbox .inbox-group", { hasText: "Needs you" }).waitFor();
-  await page.locator("#inbox .inbox-group", { hasText: "Open PRs" }).waitFor();
-  assert.equal(await page.locator("#inbox .inbox-group", { hasText: /^Done/ }).count(), 0);
-
   // Issue pipeline without PR shows lifecycle stepper + Open PR (primary), without top-level Apply.
-  await page.locator('#inbox .inbox-row[data-id="R80"]').click();
-  const view = page.locator("#runs-view");
+  await page
+    .locator("#hub-sidebar .hub-tree-item", { hasText: "Lifecycle issue ready for PR" })
+    .click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
   await view.locator(".lifecycle-card").waitFor();
   await view.locator(".lifecycle-stepper").waitFor();
   assert.equal(await view.locator(".lifecycle-step").count(), 5);
@@ -5430,16 +5426,28 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
     .locator('button[data-focus-key="apply-local:R80"]', { hasText: "Apply Locally" })
     .waitFor();
 
-  // Pushed open PR sits in Open PRs, merges with method "merge", and disappears with no ghost row.
-  await page.locator('#inbox .inbox-row[data-id="R81"]').click();
+  // Pushed open PR opens its Merge stage, mounts Merge controls, merges with merge commit, and
+  // retires from the Unified Hub sidebar with no ghost row.
+  await page
+    .locator("#hub-sidebar .hub-tree-item", { hasText: "Lifecycle PR ready to merge" })
+    .click();
+  await page.locator('#hub .hub-timeline-card[data-stage-id="merge"]').click();
+  await page.locator("#hub").getByRole("button", { name: "Open Merge & Push Controls" }).click();
   const mergeBtn = view.locator('button.primary[data-focus-key="merge:R81"]');
   await mergeBtn.waitFor();
   await mergeBtn.click();
   assert.equal((await mergeBtn.textContent()).trim(), "Confirm Merge");
   await mergeBtn.click();
   await page.evaluate(() => window.postil.runChanged());
-  await page.locator('#inbox .inbox-row[data-id="R81"]').waitFor({ state: "detached" });
-  assert.equal(await page.locator('#inbox .inbox-row[data-id="R81"]').count(), 0);
+  await page
+    .locator("#hub-sidebar .hub-tree-item", { hasText: "Lifecycle PR ready to merge" })
+    .waitFor({ state: "detached" });
+  assert.equal(
+    await page
+      .locator("#hub-sidebar .hub-tree-item", { hasText: "Lifecycle PR ready to merge" })
+      .count(),
+    0,
+  );
   assert.equal(mergePayloads.length, 1);
   assert.deepEqual(mergePayloads[0], { thread: "R81", method: "merge", cleanup: true });
 });

@@ -225,7 +225,12 @@ function shouldSynthesizeMissingPipeline(pipe, thread) {
   ) {
     return true;
   }
-  return thread?.pullRequest?.state === "open";
+  if (thread?.pullRequest?.state === "open") return true;
+  if (pipe.status === "completed") {
+    if (pipe.kind === "pullRequest" && !pipe.writablePr && !pipe.prReviewSubmitted) return true;
+    if (thread?.state === "open" && thread?.pullRequest?.state !== "merged") return true;
+  }
+  return false;
 }
 
 // Builds the unified Hub model for the 3-column layout (Left Bar, Middle Timeline, Workbench).

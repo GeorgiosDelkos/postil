@@ -171,6 +171,7 @@ export function hubView({
   getNotes = () => [],
   requestThread = null,
   getRunsMain = () => null,
+  getPlanView = () => null,
   onOpenPlanSession = null,
   onCreatePlan = null,
   onBadgeChange,
@@ -355,6 +356,9 @@ export function hubView({
         if (found) {
           ui.pendingSelectIssue = null;
           revealItem(found);
+          if (target.stageId) {
+            selectStageForItem(hubItemToUnifiedId(found), target.stageId);
+          }
         }
       }
       ui.recent = recent;
@@ -751,7 +755,15 @@ export function hubView({
    * cached evaluation is missing or past the freshness timer (independent of Autopilot).
    */
   async function autoEvaluateIfStale(item) {
-    if (!item || item.kind !== "issue" || item.aiEvaluating || issueHasReadyPr(item)) return;
+    if (
+      !item ||
+      item.kind !== "issue" ||
+      item.synthetic ||
+      item.aiEvaluating ||
+      issueHasReadyPr(item)
+    ) {
+      return;
+    }
     const key = itemKey(item);
     if (ui.autoEvaluating.has(key)) return;
     ui.autoEvaluating.add(key);
@@ -1021,15 +1033,21 @@ export function hubView({
     });
   }
 
-  function clearEmbeddedWork() {
+  function clearEmbeddedWork({ keepKind = null } = {}) {
     const runsMain = getRunsMain?.();
-    if (runsMain?.isEmbedded?.()) {
+    if (keepKind !== "runs" && runsMain?.isEmbedded?.()) {
       runsMain.unmountEmbedded();
     }
-    ui.embeddedSelectionKey = null;
-    if (ui.dom) {
-      ui.dom.wbEmbedded.hidden = true;
-      ui.dom.wbScroll.hidden = false;
+    const planMain = getPlanView?.();
+    if (keepKind !== "plan" && planMain?.isEmbedded?.()) {
+      planMain.unmountEmbedded();
+    }
+    if (!keepKind) {
+      ui.embeddedSelectionKey = null;
+      if (ui.dom) {
+        ui.dom.wbEmbedded.hidden = true;
+        ui.dom.wbScroll.hidden = false;
+      }
     }
   }
 
@@ -1355,10 +1373,13 @@ export function hubView({
     if (settingsView?.settings) {
       models.request(settingsView.settings);
     }
+    const localPipelineIds = getLocalPipelineIds();
+    if (requestThread) {
+      for (const pid of localPipelineIds) requestThread(pid);
+    }
     const nowMs = Date.now();
     const model = buildModel(nowMs);
     pruneItemMaps(model);
-    const localPipelineIds = getLocalPipelineIds();
     const selected = activeUnifiedItem(model);
     if (selected) {
       const prevId = ui.selectedId;
@@ -1852,7 +1873,7 @@ export function hubView({
     const treeFrag = document.createDocumentFragment();
 
     if (showRepos) {
-      if (repos.length === 0) {
+      if (model.repos.length === 0) {
         treeFrag.append(
           el("div", "inbox-empty", "Add a repository below to sync its issues and pull requests."),
         );
@@ -1860,7 +1881,7 @@ export function hubView({
         const head = el("div", "hub-side-section-head");
         head.append(
           el("span", "hub-side-section-title", "Repositories"),
-          el("span", "hub-side-section-count", String(repos.length)),
+          el("span", "hub-side-section-count", String(model.repos.length)),
         );
         treeFrag.append(head);
         for (const repoModel of model.repos) {
@@ -2058,8 +2079,12 @@ export function hubView({
       }
     }
 
-    // Collapsible Draft Plans section
-    if (model.draftPlans.length > 0 || ui.filter === "plans") {
+    // Collapsible Draft Plans section (always shown on All/Plans so "+ New" is 1 click away)
+    if (
+      model.draftPlans.length > 0 ||
+      ui.filter === "plans" ||
+      (ui.filter === "all" && onCreatePlan)
+    ) {
       const planSec = el("div", "hub-side-section");
       const planHead = el("div", "hub-side-section-head");
       const toggleBtn = el("button", "hub-side-section-toggle");
@@ -2076,9 +2101,10 @@ export function hubView({
       });
       planHead.append(toggleBtn);
       if (onCreatePlan) {
-        const newPlanBtn = el("button", "hub-side-section-action", "+ New");
+        const newPlanBtn = el("button", "hub-side-section-action plan-new-btn", "+ New");
         newPlanBtn.type = "button";
         newPlanBtn.title = "Create a new architecture plan";
+        newPlanBtn.setAttribute("aria-label", "New Plan");
         newPlanBtn.addEventListener("click", () => onCreatePlan());
         planHead.append(newPlanBtn);
       }
@@ -2350,9 +2376,24 @@ export function hubView({
       });
     }
 
-    if (embeddedTarget) {
+    if (embeddedTarget?.kind === "plan") {
+      const planMain = getPlanView?.();
+      if (planMain?.mountEmbedded) {
+        clearEmbeddedWork({ keepKind: "plan" });
+        dom.wbScroll.hidden = true;
+        dom.wbFooter.hidden = true;
+        dom.wbEmbedded.hidden = false;
+        ui.embeddedSelectionKey = `plan:${embeddedTarget.key}`;
+        ui.wbDigest = null;
+        planMain.mountEmbedded(dom.wbEmbedded, embeddedTarget.key);
+        return;
+      }
+    }
+
+    if (embeddedTarget?.kind === "runs") {
       const runsMain = getRunsMain?.();
       if (runsMain?.mountEmbedded) {
+        clearEmbeddedWork({ keepKind: "runs" });
         dom.wbScroll.hidden = true;
         dom.wbFooter.hidden = true;
         dom.wbEmbedded.hidden = false;
@@ -3692,9 +3733,9 @@ export function hubView({
     async ensureLoaded() {
       if (!ui.data) await load({ background: true });
     },
-    selectIssue(repoPath, number) {
+    selectIssue(repoPath, number, stageId = null) {
       if (!ui.data) {
-        ui.pendingSelectIssue = { repoPath, number };
+        ui.pendingSelectIssue = { repoPath, number, stageId };
         return;
       }
       const items = ui.data.items ?? [];
@@ -3704,9 +3745,111 @@ export function hubView({
       if (found) {
         ui.pendingSelectIssue = null;
         revealItem(found);
+        if (stageId) {
+          selectStageForItem(hubItemToUnifiedId(found), stageId);
+        }
       } else {
         // Hub data may be stale (e.g. a newly published issue): remember target for next reload.
-        ui.pendingSelectIssue = { repoPath, number };
+        ui.pendingSelectIssue = { repoPath, number, stageId };
+      }
+    },
+    selectPlan(planId) {
+      if (!planId) return;
+      ui.filter = "all";
+      ui.priority = "all";
+      ui.query = "";
+      ui.plansSectionCollapsed = false;
+      if (ui.dom?.searchInput) ui.dom.searchInput.value = "";
+      if (ui.dom?.prioSelect) ui.dom.prioSelect.value = "all";
+      const model = buildModel();
+      const draftId = unifiedItemId("plan", planId);
+      const draft = model.byId.get(draftId);
+      if (draft) {
+        selectUnifiedItem(draft);
+        return;
+      }
+      // Plan may be attached to an open GitHub Issue in the unified model.
+      for (const item of model.byId.values()) {
+        if (item.plan?.id === planId) {
+          if (item.repoPath) ui.collapsedRepos.delete(item.repoPath);
+          selectUnifiedItem(item, { resetStage: false });
+          selectStageForItem(item.id, "plan");
+          return;
+        }
+      }
+      ui.selectedId = draftId;
+      render();
+    },
+    selectWorkKey(key, { prViewTab = null } = {}) {
+      if (!key) return;
+      ui.filter = "all";
+      ui.priority = "all";
+      ui.query = "";
+      ui.localSectionCollapsed = false;
+      if (ui.dom?.searchInput) ui.dom.searchInput.value = "";
+      if (ui.dom?.prioSelect) ui.dom.prioSelect.value = "all";
+      const model = buildModel();
+
+      let targetItem = null;
+      let targetStageId = null;
+
+      if (key === "open-notes" || key.startsWith("note:")) {
+        targetItem = model.byId.get("open-notes") ?? null;
+        targetStageId = "notes";
+      } else if (key.startsWith("pipeline:")) {
+        const parts = key.split(":");
+        const pipeId = parts[1];
+        for (const item of model.byId.values()) {
+          if (item.pipeline?.id === pipeId) {
+            targetItem = item;
+            if (item.kind === "pr") {
+              targetStageId =
+                item.pipeline.writablePr && prViewTab !== "review" ? "fix" : "review_ci";
+            } else {
+              targetStageId = item.pipeline.status === "awaitingGate" ? "plan" : "implement";
+            }
+            break;
+          }
+          if (item.prReviewPipeline?.id === pipeId) {
+            targetItem = item;
+            targetStageId = "review_ci";
+            break;
+          }
+        }
+      } else if (key.startsWith("thread:")) {
+        const parts = key.split(":");
+        const threadId = parts[1];
+        targetItem = model.byId.get(unifiedItemId("thread", threadId)) ?? null;
+        if (targetItem) {
+          targetStageId = parts[2] === "review" ? "peer_review" : "run";
+        } else {
+          // Standalone thread may have attached to an open PR item.
+          for (const item of model.byId.values()) {
+            if (item.thread?.id === threadId) {
+              targetItem = item;
+              targetStageId = "review_ci";
+              break;
+            }
+          }
+        }
+      }
+
+      if (targetItem) {
+        if (targetItem.repoPath) ui.collapsedRepos.delete(targetItem.repoPath);
+        if (targetStageId === "review_ci") ui.reviewSubModeByItem.set(targetItem.id, "embedded");
+        selectUnifiedItem(targetItem, { resetStage: false });
+        if (targetStageId) selectStageForItem(targetItem.id, targetStageId);
+        // Forward deep sub-node selection (`note:N1`, `pipeline:R10:stage:0`) to embedded runsView.
+        const runsMain = getRunsMain?.();
+        if (runsMain?.isEmbedded?.()) {
+          if (prViewTab && key.startsWith("pipeline:")) {
+            runsMain.selectPrReview(key.split(":")[1]);
+          } else {
+            runsMain.selectKey(key);
+          }
+        }
+      } else {
+        render();
       }
     },
     // The Hub changed on the server: shown, it is read again, which brings the badge's count
