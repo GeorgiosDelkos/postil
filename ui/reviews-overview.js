@@ -220,7 +220,15 @@ export function filterReviews({
 // how many entries the run has: an agent streams many a second, and a detail built again on each
 // would drop a click whose press and release land on two nodes, and disarm the two-click Delete
 // before its second click. Nothing of the run is counted while the note is edited.
-export function noteDetailDigest({ note, card, run, shown = null, isEditing, saving }) {
+export function noteDetailDigest({
+  note,
+  card,
+  run,
+  shown = null,
+  isEditing,
+  saving,
+  threadBusy = false,
+}) {
   return JSON.stringify([
     "note",
     note,
@@ -230,5 +238,6 @@ export function noteDetailDigest({ note, card, run, shown = null, isEditing, sav
     isEditing ? null : shown,
     Boolean(isEditing),
     isEditing ? Boolean(saving) : false,
+    Boolean(threadBusy),
   ]);
 }

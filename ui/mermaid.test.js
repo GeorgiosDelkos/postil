@@ -248,3 +248,23 @@ test("a note's long run of blanks and a label of many lines are read and drawn",
     globalThis.document = previous;
   }
 });
+
+test("reserved Object.prototype node ids lay out without polluting Object.prototype", () => {
+  const parsed = parseMermaid(`
+    flowchart TD
+      pollutedProp --> __proto__
+      pollutedProp --> __proto__
+      constructor --> toString
+      __proto__ --> valueOf
+  `);
+  const previous = globalThis.document;
+  globalThis.document = makeFakeDocument();
+  try {
+    const svg = renderMermaidSvg(parsed, dagre);
+    assert.ok(svg);
+    assert.equal({}.pollutedProp, undefined);
+    assert.deepEqual(Object.keys(Object.prototype), []);
+  } finally {
+    globalThis.document = previous;
+  }
+});

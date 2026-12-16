@@ -16,13 +16,18 @@
   .run-progress-segment.summary-busy,
   .status-dot.tone-busy,
   .status-icon.starting,
-  .status-icon.working {
+  .status-icon.working,
+  .hub-run-spinner,
+  .quota-popover:not([hidden]) {
     animation: none;
   }
 
   body.panes-moving > .left-rail,
   body.panes-moving > .tray,
   body.panes-moving .sidebar,
+  body.panes-moving.focus-mode > .left-rail,
+  body.panes-moving.focus-mode > .tray,
+  body.panes-moving.files-collapsed .sidebar,
   .switch,
   .switch::after,
   .map-edge,

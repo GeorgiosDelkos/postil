@@ -359,7 +359,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
           );
           return;
         }
-        const reason = replyProblem(reply).replace(/\.$/, "");
+        const reason = (replyProblem(reply) ?? "unexpected reply").replace(/\.$/, "");
         form.checkEl.replaceChildren(el("div", "empty", `Check did not run: ${reason}.`));
       },
     });

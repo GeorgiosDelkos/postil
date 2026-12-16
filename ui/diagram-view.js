@@ -406,7 +406,10 @@ export function diagramView({
   function showKind(kind) {
     leaveChange();
     view.kind = kind;
-    if (kind !== "flow") view.focusFlow = false;
+    if (kind !== "flow") {
+      view.focusFlow = false;
+      flowDictation.cancel();
+    }
     openDiagram(topOf(kind)[0]?.id ?? null);
   }
 
@@ -584,7 +587,10 @@ export function diagramView({
   // and a row per flow, which opens it, with a Delete that takes two clicks, as a note's does.
   function renderFlows() {
     flows.hidden = !usable() || view.kind !== "flow";
-    if (flows.hidden) return;
+    if (flows.hidden) {
+      flowDictation.cancel();
+      return;
+    }
     flowFrom.hidden = !view.flowOf;
     flowFromLabel.textContent = view.flowOf ? `From ${view.flowOf.label}` : "";
     flowFromLabel.title = flowFromLabel.textContent;
@@ -626,6 +632,9 @@ export function diagramView({
 
   flowForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const typed = flowInput.value;
+    flowDictation.cancel();
+    flowInput.value = typed;
     view.flowProblem = checkFlowQuestion(flowInput.value);
     if (view.flowProblem) {
       renderFlows();
@@ -999,6 +1008,12 @@ export function diagramView({
   // well wrote the analysis, which is read again: also with the map closed since, for the code's
   // stripes and chips. Then HEAD is checked again: commits may have landed while it ran.
   function runChanged() {
+    // Adopt an already-live analysis run after a page reload only when no run is tracked yet,
+    // so its completion reloads the map and re-enables map action buttons.
+    if (!view.runId) {
+      const active = liveRun();
+      if (active) view.runId = active.id;
+    }
     const tracked = view.runId && runs.byId(view.runId);
     if (tracked && !isLive(tracked) && view.settled !== tracked.id) {
       view.settled = tracked.id;

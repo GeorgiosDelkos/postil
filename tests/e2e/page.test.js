@@ -39,13 +39,20 @@ const init = () => {
       window.postil?.hubChanged?.();
       return;
     }
-    Promise.resolve(window.postil?.runChanged?.()).then(() => {
-      window.e2eDraws.run += 1;
-    });
+    window.postil?.runChanged?.();
   };
   addEventListener("DOMContentLoaded", () => {
     const dialog = new MutationObserver(() => (window.e2eDraws.noteDialog += 1));
     dialog.observe(document.getElementById("note-dialog"), { childList: true });
+    // Count real DOM mutations on `#run-header` / `#run` rather than raw SSE microtasks so
+    // lost-click regression tests verify actual redraws occurred during pointer holds.
+    const runObserver = new MutationObserver(() => (window.e2eDraws.run += 1));
+    const runHeader = document.getElementById("run-header");
+    const runBody = document.getElementById("run");
+    if (runHeader)
+      runObserver.observe(runHeader, { childList: true, subtree: true, characterData: true });
+    if (runBody)
+      runObserver.observe(runBody, { childList: true, subtree: true, characterData: true });
   });
 };
 
@@ -61,13 +68,23 @@ after(() => browser?.close());
 async function newPage(t) {
   const page = await browser.newPage();
   const said = [];
+  const pageErrors = [];
+  let closing = false;
   page.on("console", (message) => {
     if (message.type() === "error") said.push(`console: ${message.text()}`);
   });
   // With where it was thrown: a fetch that fails says only "Load failed".
+  // WebKit's benign ResizeObserver loop warning and its synthetic "due to access control checks."
+  // message when `page.reload()`/`page.close()` aborts a background fetch are still logged in
+  // `said` for diagnostics, without failing the uncaught-error check.
   page.on("pageerror", (error) => {
     const where = (error.stack ?? "").split("\n").slice(0, 4).join(" | ");
-    said.push(`thrown: ${error.message}${where ? ` at ${where}` : ""}`);
+    const msg = `thrown: ${error.message}${where ? ` at ${where}` : ""}`;
+    said.push(msg);
+    const benign =
+      /^ResizeObserver loop\b/.test(error.message ?? "") ||
+      /\bdue to access control checks\./.test(error.message ?? "");
+    if (!closing && !benign) pageErrors.push(msg);
   });
   page.on("response", async (response) => {
     if (response.status() < 400) return;
@@ -75,6 +92,8 @@ async function newPage(t) {
     said.push(`${response.status()} ${new URL(response.url()).pathname}: ${body.slice(0, 300)}`);
   });
   t.after(async () => {
+    closing = true;
+    const errors = [...pageErrors];
     for (const line of said) t.diagnostic(line);
     // A route the test set may still be handling a request (a poll of the hub, the usage or
     // the settings) as the page closes: its response is then disposed, and the handler's
@@ -82,6 +101,7 @@ async function newPage(t) {
     // first, such a handler ends quietly.
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await page.close();
+    assert.deepEqual(errors, [], "uncaught page errors");
   });
   page.setDefaultTimeout(WAIT);
   await page.addInitScript(init);
@@ -96,7 +116,18 @@ async function openProject(t, scenario = "flood", route = "new", { files } = {})
   const body = JSON.stringify({ scenario, files });
   const created = await fetch(new URL(route, bridge), { method: "POST", body });
   const site = new URL((await created.json()).base, bridge);
-  const page = await newPage(t);
+  // Register page teardown before site teardown so `node:test`'s FIFO `t.after` closes the
+  // page before the backend site is removed.
+  let page;
+  try {
+    page = await newPage(t);
+  } catch (error) {
+    await fetch(site, { method: "DELETE" }).catch(() => {});
+    throw error;
+  }
+  t.after(async () => {
+    await fetch(site, { method: "DELETE" }).catch(() => {});
+  });
   await page.goto(site.href);
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   const api = async (path, options) => {
@@ -558,22 +589,21 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   await page.locator("#run .run-entry").click();
   const detail = page.locator("#run-detail");
-  // The kind of each part of the dialog's body, in order.
-  const parts = () =>
-    page.evaluate(() =>
-      [...document.querySelectorAll("#run-detail .note-dialog-body > *")].map(
-        (part) => part.classList[0],
-      ),
-    );
 
   // Under way, with no plan to measure by: the summary says so first, and its bar runs on.
   const summary = detail.locator(".note-dialog-body > .run-summary");
   await summary.locator(".run-summary-text", { hasText: "Working" }).waitFor();
   await summary.locator(".run-progress.indeterminate").waitFor();
   const order = ["run-summary", "follow-up", "run-actions", "run-thread-line", "detail-tabs"];
-  // The thread's line is drawn once its record is read, after the run's own parts.
-  await detail.locator(".note-dialog-body > .run-thread-line").waitFor();
-  assert.deepEqual((await parts()).slice(0, order.length), order);
+  // The thread's line is drawn once its record is read, after the run's own parts. Check the
+  // full prefix in one evaluation so a `starting -> running` thread re-fetch cannot split the
+  // wait and the assertion across two frames.
+  await page.waitForFunction((expected) => {
+    const actual = [...document.querySelectorAll("#run-detail .note-dialog-body > *")].map(
+      (part) => part.classList[0],
+    );
+    return expected.every((cls, idx) => actual[idx] === cls);
+  }, order);
   // The decisions are at the bar's end, Apply last; the branch is said in words under it.
   const ends = await detail
     .locator(".run-actions-end > *")
@@ -3046,6 +3076,15 @@ test("an analysis file this build cannot read offers Start over, which clears th
   // Out of the engineer's Trash again, but only the file this test wrote, found in a Trash.
   const inTrash =
     trashed.startsWith(join(homedir(), ".Trash") + sep) || trashed.split(sep).includes(".Trashes");
+  t.after(() => {
+    if (inTrash) {
+      try {
+        unlinkSync(trashed);
+      } catch {
+        // Already removed below.
+      }
+    }
+  });
   assert.ok(inTrash, `${trashed} is in no Trash`);
   assert.equal(readFileSync(trashed, "utf8"), "{ not json");
   unlinkSync(trashed);

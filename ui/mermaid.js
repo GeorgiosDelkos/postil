@@ -23,12 +23,22 @@ export function loadDagre() {
   if (window.dagre) return Promise.resolve(window.dagre);
   if (dagrePromise) return dagrePromise;
   dagrePromise = new Promise((resolve) => {
+    const onLoad = (scriptEl) => () => {
+      if (window.dagre) {
+        resolve(window.dagre);
+      } else {
+        scriptEl.remove();
+        dagrePromise = null;
+        resolve(null);
+      }
+    };
     const existing = document.querySelector(`script[src="${DAGRE_SRC}"]`);
     if (existing) {
-      existing.addEventListener("load", () => resolve(window.dagre ?? null), { once: true });
+      existing.addEventListener("load", onLoad(existing), { once: true });
       existing.addEventListener(
         "error",
         () => {
+          existing.remove();
           dagrePromise = null;
           resolve(null);
         },
@@ -38,7 +48,7 @@ export function loadDagre() {
     }
     const script = document.createElement("script");
     script.src = DAGRE_SRC;
-    script.addEventListener("load", () => resolve(window.dagre ?? null), { once: true });
+    script.addEventListener("load", onLoad(script), { once: true });
     script.addEventListener("error", () => {
       script.remove();
       dagrePromise = null;
@@ -542,19 +552,36 @@ function layoutFlowchart(parsed, dagre) {
         marginy: 20,
       });
       g.setDefaultEdgeLabel(() => ({}));
+      // Map every raw node id to an opaque index key (`n0`, `n1`, ...) before passing it to
+      // dagre's graphlib: vendored graphlib stores node/edge maps on plain `{}` objects, so raw
+      // ids like `__proto__`, `constructor`, or `toString` can pollute `Object.prototype`.
+      const dagreIds = new Map();
+      const dagreId = (raw) => {
+        let key = dagreIds.get(raw);
+        if (key === undefined) {
+          key = `n${dagreIds.size}`;
+          dagreIds.set(raw, key);
+        }
+        return key;
+      };
       for (const node of parsed.nodes.values()) {
         const size = sizes.get(node.id);
-        g.setNode(node.id, { width: size.width, height: size.height });
+        g.setNode(dagreId(node.id), { width: size.width, height: size.height });
       }
       parsed.edges.forEach((edge, i) => {
         const labelLines = edge.label ? edge.label.split("\n") : [];
         const lw = edge.label ? longest(labelLines) * 6.6 + 16 : 0;
         const lh = edge.label ? labelLines.length * 14 + 8 : 0;
-        g.setEdge(edge.from, edge.to, { width: lw, height: lh, labelpos: "c" }, `e${i}`);
+        g.setEdge(
+          dagreId(edge.from),
+          dagreId(edge.to),
+          { width: lw, height: lh, labelpos: "c" },
+          `e${i}`,
+        );
       });
       dagre.layout(g);
       for (const node of parsed.nodes.values()) {
-        const pos = g.node(node.id);
+        const pos = g.node(dagreId(node.id));
         boxes.set(node.id, {
           x: pos.x - pos.width / 2,
           y: pos.y - pos.height / 2,
@@ -565,7 +592,7 @@ function layoutFlowchart(parsed, dagre) {
         });
       }
       parsed.edges.forEach((edge, i) => {
-        const data = g.edge({ v: edge.from, w: edge.to, name: `e${i}` });
+        const data = g.edge({ v: dagreId(edge.from), w: dagreId(edge.to), name: `e${i}` });
         routes.push({
           edge,
           points: data?.points ?? [],

@@ -11,12 +11,15 @@ import {
   statusIcon,
 } from "./dom.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
+import { isMemoryId } from "./memory.js";
 import { fullPlace } from "./note-place.js";
 import { noteDetailDigest } from "./reviews-overview.js";
 import {
   hasBeforeSnapshot,
   isAsk,
+  isLive,
   isResolved,
+  sentIn,
   statusLine,
   statusWord,
   toolMark,
@@ -75,6 +78,14 @@ export function notesPanel({
       return { noteId: editing.noteId };
     }
     return null;
+  }
+
+  function guardEditDraft(action) {
+    const holder = draftHolder();
+    if (!holder) return false;
+    showToast(`Save or cancel your edit of ${holder.noteId} before ${action}.`);
+    selectNote(holder.noteId);
+    return true;
   }
 
   function runShown(note, run) {
@@ -153,7 +164,10 @@ export function notesPanel({
         top.append(left, right);
         btn.append(
           top,
-          fillInlineMarkdown(el("div", "runs-card-title reviews-note-preview"), note.body),
+          fillInlineMarkdown(el("div", "runs-card-title reviews-note-preview"), note.body, {
+            files: false,
+            links: false,
+          }),
         );
         btn.addEventListener("click", () => selectNote(note.id));
         row.append(btn);
@@ -165,6 +179,7 @@ export function notesPanel({
           quickBtn.setAttribute("aria-label", `Send note ${note.id} alone`);
           quickBtn.addEventListener("click", (event) => {
             event.stopPropagation();
+            if (guardEditDraft("sending it")) return;
             void sendNoteAlone(note, { review: event.shiftKey });
           });
           row.append(quickBtn);
@@ -200,6 +215,8 @@ export function notesPanel({
     const run = tray.runFor(note);
     const isEditing = editing?.noteId === note.id;
     const shown = isEditing ? null : runShown(note, run);
+    const rootId = sentIn(note);
+    const threadBusy = !isMemoryId(note.memory) && Boolean(rootId && runs.threadLive(rootId));
     return {
       sig: noteDetailDigest({
         note,
@@ -208,11 +225,13 @@ export function notesPanel({
         shown: shown && { ...shown, reply: shown.reply !== "" },
         isEditing,
         saving: isEditing ? editing.saving : false,
+        threadBusy,
       }),
       card,
       run,
       shown,
       isEditing,
+      threadBusy,
     };
   }
 
@@ -222,7 +241,7 @@ export function notesPanel({
     if (shown) streamReply?.(shown.reply);
   }
 
-  function buildNote(note, { card, run, shown, isEditing }) {
+  function buildNote(note, { card, run, shown, isEditing, threadBusy }) {
     streamReply = null;
     const titleGroup = el("div", "runs-detail-title-group");
     titleGroup.append(
@@ -235,7 +254,10 @@ export function notesPanel({
     const actions = el("div", "runs-detail-actions");
     const openCodeBtn = el("button", "button", "Open in Code");
     openCodeBtn.type = "button";
-    openCodeBtn.addEventListener("click", () => openNoteInCode(note));
+    openCodeBtn.addEventListener("click", () => {
+      if (guardEditDraft("opening in Code")) return;
+      openNoteInCode(note);
+    });
     actions.append(openCodeBtn);
 
     if (card.sendable) {
@@ -243,6 +265,7 @@ export function notesPanel({
       sendBtn.type = "button";
       sendBtn.title = "Send now · Shift-click to preview prompt";
       sendBtn.addEventListener("click", (event) => {
+        if (guardEditDraft("sending it")) return;
         void sendNoteAlone(note, { review: event.shiftKey });
       });
       actions.append(sendBtn);
@@ -251,12 +274,21 @@ export function notesPanel({
     if (!isResolved(note)) {
       const resBtn = el("button", "button", "Resolve");
       resBtn.type = "button";
-      resBtn.addEventListener("click", () => void resolveNote(note));
+      const askLive = isAsk(note) && isLive(run);
+      resBtn.disabled = askLive;
+      if (askLive) resBtn.title = "Wait for the answer to finish";
+      resBtn.addEventListener("click", () => {
+        if (guardEditDraft("resolving it")) return;
+        void resolveNote(note);
+      });
       actions.append(resBtn);
     } else {
       const reopenBtn = el("button", "button", "Reopen");
       reopenBtn.type = "button";
-      reopenBtn.addEventListener("click", () => void reopenNote(note));
+      reopenBtn.addEventListener("click", () => {
+        if (guardEditDraft("reopening it")) return;
+        void reopenNote(note);
+      });
       actions.append(reopenBtn);
     }
 
@@ -314,10 +346,13 @@ export function notesPanel({
         bodyBtns.append(makeBtn);
       }
 
-      const memBtn = el("button", "button", note.memory ? "View Memory" : "Remember");
+      const hasMemory = isMemoryId(note.memory);
+      const memBtn = el("button", "button", hasMemory ? "View Memory" : "Remember");
       memBtn.type = "button";
+      memBtn.disabled = Boolean(threadBusy);
+      if (threadBusy) memBtn.title = "Wait for the run";
       memBtn.addEventListener("click", () => {
-        if (note.memory) openMemory(note.memory);
+        if (hasMemory) openMemory(note.memory);
         else rememberNote(note);
       });
       bodyBtns.append(memBtn);

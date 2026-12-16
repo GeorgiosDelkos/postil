@@ -1115,14 +1115,3 @@ mark.find-hit.current {
 .changes-hunk-block[aria-current="step"] > .changes-hunk {
   border-left: 3px solid var(--accent);
 }
-
-/* Narrow diff panes automatically stack Split diff rows into unified vertical order so code
-   never clips horizontally. */
-@container (max-width: 720px) {
-  .changes-split-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .changes-split-cell.empty {
-    display: none;
-  }
-}

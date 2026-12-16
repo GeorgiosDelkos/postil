@@ -283,12 +283,13 @@ export function codeView({
   async function showAnchor(anchor) {
     const seq = ++anchorSeq;
     const lines = anchor.target === "lines" ? anchor.lines : null;
-    if (!(await bringFile(anchor.path))) return;
-    if (seq !== anchorSeq) return;
+    if (!(await bringFile(anchor.path))) return false;
+    if (seq !== anchorSeq) return false;
     mapped = lines && { path: anchor.path, start: lines.start - 1, end: lines.end - 1 };
     held = lines && lines.start - 1;
     redecorateRows();
     scrollSmoothly(codeEl, lines ? lineTop(lines.start - 1) - codeEl.clientHeight / 3 : 0);
+    return true;
   }
 
   // Opens a line or file note's file, at the note's lines or at the top. A folder note has no
