@@ -2186,7 +2186,7 @@ window.postil = {
   hubChanged: () => {
     hub.changed();
     plan.changed();
-    if (state.mode === "runs") runsMain.render();
+    if (runsMain.isShown()) runsMain.render();
   },
   dictation: {
     start(options) {
