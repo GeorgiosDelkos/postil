@@ -149,7 +149,7 @@ fn peek_leading_version(bytes: &[u8]) -> Option<u32> {
         .iter()
         .position(|b| !b.is_ascii_digit())
         .unwrap_or(rest.len());
-    if digit_end == 0 {
+    if digit_end == 0 || (digit_end > 1 && rest[0] == b'0') {
         return None;
     }
     let after = trim_json_ws(&rest[digit_end..]);
@@ -202,8 +202,10 @@ pub(crate) fn is_newer_version(file: &Path, version: u32) -> bool {
             Err(_) => return false,
         }
     }
-    if let Some(stored) = peek_leading_version(&head[..n]) {
-        return stored > version;
+    if let Some(stored) = peek_leading_version(&head[..n])
+        && stored <= version
+    {
+        return false;
     }
     let Ok(bytes) = fs::read(file) else {
         return false;

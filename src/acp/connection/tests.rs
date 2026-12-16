@@ -699,11 +699,11 @@ fn start_up_failures_name_the_step_and_the_fix() {
 
 #[test]
 fn dropping_the_agent_ends_its_process_group_and_its_events() {
-    let pid_file = std::env::temp_dir().join(format!("postil-acp-{}", std::process::id()));
+    let dir = TempDir::new("acp-drop");
+    let pid_file = dir.path().join("child.pid");
     let command = format!("{} {}", command("spawns-child"), pid_file.display());
     let (agent, events) = start_command(&command, WAIT).unwrap();
     let pid = std::fs::read_to_string(&pid_file).unwrap();
-    drop(std::fs::remove_file(&pid_file));
     let alive = || {
         Command::new("/bin/kill")
             .args(["-0", &pid])
@@ -715,7 +715,14 @@ fn dropping_the_agent_ends_its_process_group_and_its_events() {
     assert!(alive(), "the grandchild runs while the agent does");
 
     drop(agent);
-    assert!(!alive(), "the grandchild went with the agent");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while alive() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the grandchild went with the agent"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     // The reader ends without reporting an exit the app caused itself.
     assert!(matches!(
         events.recv_timeout(WAIT),
@@ -860,6 +867,36 @@ fn an_agent_that_closes_its_input_and_runs_on_is_ended_with_its_turn() {
         matches!(agent.prompt(&[text("y")]), Err(Error::AgentExited { .. })),
         "exited, not a turn still running"
     );
+}
+
+#[test]
+fn wait_available_commands_and_cancel_permission_work_end_to_end() {
+    let (agent, _events) = start("available-commands").unwrap();
+    let commands = agent
+        .wait_available_commands(WAIT)
+        .expect("available commands received");
+    let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, vec!["review", "plan"]);
+
+    let (perm_agent, perm_events) = start("turn").unwrap();
+    let responder = perm_agent.permission_responder();
+    perm_agent.prompt(&[text("do something")]).unwrap();
+    let req = loop {
+        match perm_events.recv_timeout(WAIT).unwrap() {
+            Event::Permission(req) => break req,
+            Event::Update(_) => {}
+            other => panic!("unexpected event before permission: {other:?}"),
+        }
+    };
+    responder.cancel_permission(req.number).unwrap();
+    let end = loop {
+        match perm_events.recv_timeout(WAIT).unwrap() {
+            Event::TurnEnded(end) => break end,
+            Event::Update(_) => {}
+            other => panic!("unexpected event after cancel_permission: {other:?}"),
+        }
+    };
+    assert!(matches!(end, TurnEnd::Stopped { .. }), "{end:?}");
 }
 
 /// A real agent answers a prompt over a real session. Ignored unless asked for, with

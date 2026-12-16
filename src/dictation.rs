@@ -249,8 +249,12 @@ impl Rollover {
     }
 
     /// Records a partial transcript from the active task and returns the full session text.
+    /// Transient empty/whitespace partials do not wipe an existing active partial.
     pub(crate) fn on_partial(&mut self, text: &str) -> String {
-        text.trim().clone_into(&mut self.current);
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            trimmed.clone_into(&mut self.current);
+        }
         self.text()
     }
 
@@ -1070,6 +1074,11 @@ mod macos {
             }
             if let Some(active) = &mut self.active {
                 stop_audio_capture(active);
+                // SAFETY: Resetting the stopped engine drops stale cached bus formats before
+                // reinstalling the tap on the new hardware route.
+                unsafe {
+                    active.engine.reset();
+                }
             }
             // Prepare and install the fresh recognition request before restarting the tap so the
             // first PCM buffers from the new audio device are never dropped into `None`.
@@ -1266,15 +1275,11 @@ mod macos {
             },
         );
         let block_ptr = RcBlock::as_ptr(&block);
-        // SAFETY: `installTapOnBus_bufferSize_format_block` copies the block onto the heap; the
-        // tap is removed before the engine is dropped.
+        // SAFETY: `installTapOnBus_bufferSize_format_block` copies the block onto the heap; passing
+        // `None` uses the bus's live format to avoid format-mismatch `NSException`s across route
+        // changes. The tap is removed before the engine is dropped.
         unsafe {
-            node.installTapOnBus_bufferSize_format_block(
-                0,
-                TAP_BUFFER_FRAMES,
-                Some(&format),
-                block_ptr,
-            );
+            node.installTapOnBus_bufferSize_format_block(0, TAP_BUFFER_FRAMES, None, block_ptr);
         }
         // SAFETY: `prepare` pre-allocates audio engine resources on the main thread.
         unsafe {
@@ -1427,6 +1432,8 @@ mod tests {
         assert!(!rollover.should_rollover(Duration::from_secs(15), Duration::from_secs(3)));
         // Natural pause after spoken text rolls over.
         rollover.on_partial("check the lock");
+        // Transient empty partial does not erase the live transcript.
+        assert_eq!(rollover.on_partial("   "), "check the lock");
         assert!(rollover.should_rollover(Duration::from_secs(15), Duration::from_secs(2)));
         assert!(!rollover.should_rollover(Duration::from_secs(15), Duration::from_secs(1)));
         // Soft limit + brief pause rolls over.

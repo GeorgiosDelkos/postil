@@ -185,6 +185,13 @@ impl ModelProber {
             // Blocks until the login shell has said where programs are, a few seconds at most
             // and only once per app.
             let search_path = agents.wait();
+            let still_current = lock(&shared)
+                .entries
+                .get(&key)
+                .is_some_and(|entry| entry.probe == probe);
+            if !still_current {
+                return;
+            }
             let started = |stopper: Stopper| keep_stopper(&shared, &key, probe, stopper);
             let report = probe_fn(&key, &search_path, &started);
             store(&shared, &key, probe, report);
@@ -287,19 +294,53 @@ fn store(state: &Mutex<State>, command: &str, probe: u64, report: ModelReport) {
     }
 }
 
-/// Starts the agent `command` in `$TMPDIR/postil-models`, opens a session, and reports the
+/// Private `0o700` per-probe directory outside any project, removed on drop so unsandboxed
+/// model probes never share a predictable temp directory with other local users.
+struct ProbeDir(std::path::PathBuf);
+
+impl ProbeDir {
+    fn create() -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let pid = std::process::id();
+        for _ in 0..16 {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("postil-models-{pid}-{seq}"));
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700);
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not create a unique model probe directory",
+        ))
+    }
+}
+
+impl Drop for ProbeDir {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
+/// Starts the agent `command` in a private temporary directory, opens a session, and reports the
 /// model select it offers. The agent is stopped when the report is made, as dropping it does.
 fn probe_models(command: &str, search_path: &OsStr, started: &dyn Fn(Stopper)) -> ModelReport {
     let failed = |error: String| ModelReport::Failed { error };
-    // A folder of Postil's own outside any project, shared by every probe, so the probe's
-    // session sees no project: nothing the agent reads or writes at start-up lands in one.
-    let cwd = std::env::temp_dir().join("postil-models");
-    if let Err(error) = fs::create_dir_all(&cwd) {
-        return failed(format!("cannot make the folder {}: {error}", cwd.display()));
-    }
+    // A private per-probe folder outside any project so the probe's session sees no repository
+    // and cannot read untrusted files planted in a shared temp directory.
+    let cwd = match ProbeDir::create() {
+        Ok(dir) => dir,
+        Err(error) => return failed(format!("cannot make the probe folder: {error}")),
+    };
     let launch = Launch {
         command,
-        cwd: &cwd,
+        cwd: &cwd.0,
         search_path,
         mcp_servers: &[],
         timeout: PROBE_TIMEOUT,

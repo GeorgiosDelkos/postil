@@ -18,7 +18,7 @@ fn wait_for_pipeline_status(
     pipeline_id: &str,
     target: &str,
 ) -> serde_json::Value {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + 3 * WAIT;
     loop {
         let list = get_json(site, PIPELINES);
         if let Some(found) = list
@@ -225,7 +225,7 @@ fn hard_lane_stage_fails_when_plan_output_is_unparseable() {
     let started: serde_json::Value = serde_json::from_str(&body).unwrap();
     let pipeline_id = started["id"].as_str().unwrap().to_owned();
 
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + 3 * WAIT;
     let failed = loop {
         let list = get_json(&site, PIPELINES);
         if let Some(found) = list
@@ -418,31 +418,60 @@ fn a_retry_restarts_a_failed_pipeline_s_failed_stage() {
     let started: serde_json::Value = serde_json::from_str(&body).unwrap();
     let pipeline_id = started["id"].as_str().unwrap().to_owned();
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let list = get_json(&site, PIPELINES);
-        if list
-            .as_array()
-            .and_then(|arr| arr.iter().find(|p| p["id"] == pipeline_id))
-            .is_some_and(|p| p["status"] == "failed")
-        {
-            break;
+    let first_run_id = {
+        let deadline = Instant::now() + 3 * WAIT;
+        loop {
+            let list = get_json(&site, PIPELINES);
+            if let Some(found) = list
+                .as_array()
+                .and_then(|arr| arr.iter().find(|p| p["id"] == pipeline_id))
+                && found["status"] == "failed"
+            {
+                break found["stages"][0]["runId"].as_str().unwrap().to_owned();
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out waiting for pipeline to fail");
+            let _ = nudges
+                .recv_timeout(left.min(Duration::from_millis(200)))
+                .ok();
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "timed out waiting for pipeline to fail");
-        let _ = nudges
-            .recv_timeout(left.min(Duration::from_millis(200)))
-            .ok();
-    }
+    };
 
     let retry_body = serde_json::json!({ "pipeline": pipeline_id }).to_string();
     let (status, body) = post(&site, "postil://localhost/api/lane/retry", &retry_body);
     assert_eq!(status, StatusCode::OK, "{body}");
     let retried: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(
-        !retried["historyRunIds"].as_array().unwrap().is_empty(),
-        "old failed run id should be archived in historyRunIds"
+        retried["historyRunIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == &first_run_id),
+        "old failed run id should be archived in historyRunIds: {retried}"
     );
+    let second_run_id = retried["stages"][0]["runId"].as_str().unwrap().to_owned();
+    assert_ne!(
+        second_run_id, first_run_id,
+        "retry should allocate a new run id for stage 0"
+    );
+    // Wait for the retried stage 0 run to actually finish before dropping the site.
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let list = get_json(&site, PIPELINES);
+        if let Some(found) = list
+            .as_array()
+            .and_then(|arr| arr.iter().find(|p| p["id"] == pipeline_id))
+            && found["stages"][0]["runId"] == second_run_id
+            && found["status"] == "failed"
+        {
+            break;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out waiting for retried stage 0");
+        let _ = nudges
+            .recv_timeout(left.min(Duration::from_millis(200)))
+            .ok();
+    }
 }
 
 #[test]
@@ -1708,6 +1737,9 @@ fn hub_events_that_come_in_after_shutdown_fetch_nothing() {
     fs::remove_file(&calls).unwrap();
 
     site.shutdown();
+    // Use a distinct Actions run id so this check cannot collide with the first fetch's
+    // `CI_FETCHES` deduplication key even if the detached thread has not exited yet.
+    pr.checks[0].details_url = "https://github.com/org/bg-b/actions/runs/43".to_owned();
     failed.id = "ev-ci-2".to_owned();
     site.handle_hub_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
     std::thread::sleep(Duration::from_millis(500));
@@ -1864,6 +1896,7 @@ fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
         message: None,
         fetched_at: Some(now),
         retry_after: None,
+        unverified_unavailable: false,
     });
     drop(poller.query(&["Fake"], std::ffi::OsStr::new(""), QuotaFetch::Refresh));
     poller.join_probes();

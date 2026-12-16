@@ -25,7 +25,7 @@ use crate::site::http::{
 };
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanTurnRequest {
     id: String,
     prompt: String,
@@ -38,7 +38,7 @@ struct PlanTurnRequest {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanJudgeRequest {
     id: String,
     #[serde(default)]
@@ -48,13 +48,13 @@ struct PlanJudgeRequest {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanStopRequest {
     id: String,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PlanPublishRequest {
     id: String,
     /// When true and checked sub-issues exist, creates linked child issues + a parent tracking
@@ -350,6 +350,12 @@ impl Site {
             Vec::new()
         };
         let repo_files = runner.repo().files().unwrap_or_default();
+        // Re-read the session after slow repo/memory/git I/O so concurrent edits are reflected
+        // in the prompt rather than overwritten with a stale pre-I/O snapshot.
+        let plan = self
+            .plans
+            .get(&req.id)
+            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
         let full_prompt =
             planning_turn_prompt(&plan, prompt_text, &memories, &repo_files, req.split);
         self.launch_plan_run(LaunchPlanRun {
@@ -382,6 +388,15 @@ impl Site {
         )?;
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
         let repo_files = runner.repo().files().unwrap_or_default();
+        let plan = self
+            .plans
+            .get(&req.id)
+            .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
+        if plan.document.is_none() {
+            return Err(Error::BadRequest(
+                "draft a plan document before requesting a Plan Judge critique".to_owned(),
+            ));
+        }
         let judge_prompt = planning_judge_prompt(&plan, &repo_files)?;
         self.launch_plan_run(LaunchPlanRun {
             plan,
@@ -440,7 +455,7 @@ impl Site {
             let has_parent = plan
                 .published_issues
                 .iter()
-                .any(|i| i.role.as_deref() == Some("parent"));
+                .any(|i| matches!(i.role.as_deref(), Some("issue" | "parent")));
             let selected_subs: Vec<PlanSubIssue> = plan
                 .sub_issues
                 .iter()
@@ -500,7 +515,7 @@ impl Site {
         if let Some(existing) = plan
             .published_issues
             .iter()
-            .find(|i| i.role.as_deref() == Some("parent"))
+            .find(|i| matches!(i.role.as_deref(), Some("issue" | "parent")))
         {
             return Ok(Some(existing.number));
         }
@@ -529,6 +544,26 @@ impl Site {
         Ok(Some(parent.number))
     }
 
+    fn sync_split_parent_body(
+        &self,
+        plan: &PlanSession,
+        parent_number: Option<u64>,
+        all_children: &[(String, u64, String)],
+    ) -> Result<()> {
+        let Some(parent_num) = parent_number.filter(|_| !all_children.is_empty()) else {
+            return Ok(());
+        };
+        let (gh, search_path) = self.gh()?;
+        let body = format_plan_as_issue_body(plan, all_children);
+        github::edit_issue_body(
+            &gh,
+            Path::new(&plan.repo_path),
+            &search_path,
+            parent_num,
+            &body,
+        )
+    }
+
     fn publish_plan_split(
         &self,
         plan: &PlanSession,
@@ -541,12 +576,12 @@ impl Site {
             .sub_issues
             .iter()
             .filter_map(|sub| {
-                if !sub.included {
-                    return None;
-                }
-                let number = sub.issue_number?;
-                let url = sub.issue_url.clone().unwrap_or_default();
-                Some((sub.title.clone(), number, url))
+                let number = sub.included.then_some(sub.issue_number).flatten()?;
+                Some((
+                    sub.title.clone(),
+                    number,
+                    sub.issue_url.clone().unwrap_or_default(),
+                ))
             })
             .collect();
         let mut resolved_deps: std::collections::HashMap<String, u64> = plan
@@ -562,21 +597,31 @@ impl Site {
         let parent_number =
             self.ensure_split_parent(plan, &all_children, use_memory, &mut published)?;
 
-        for sub in selected_subs {
+        for sub in &order_sub_issues_by_deps(selected_subs) {
             let child_body = format_sub_issue_body(parent_number, &plan.title, sub, &resolved_deps);
-            let mut child_labels = sub.labels.clone();
-            if child_labels.is_empty() {
-                child_labels.clone_from(&plan.labels);
-            }
-            let created = self.hub.create_issue(
+            let child_labels = if sub.labels.is_empty() {
+                &plan.labels
+            } else {
+                &sub.labels
+            };
+            let created = match self.hub.create_issue(
                 &plan.repo_path,
                 &NewIssue {
                     title: &sub.title,
                     body: &child_body,
-                    labels: &child_labels,
+                    labels: child_labels,
                 },
                 use_memory,
-            )?;
+            ) {
+                Ok(created) => created,
+                Err(error) => {
+                    if !published.is_empty() {
+                        drop(self.sync_split_parent_body(plan, parent_number, &all_children));
+                        (self.signals.hub)();
+                    }
+                    return Err(error);
+                }
+            };
             resolved_deps.insert(sub.id.clone(), created.number);
             all_children.push((sub.title.clone(), created.number, created.url.clone()));
             let child_link = LinkedIssue {
@@ -597,23 +642,16 @@ impl Site {
             ));
         }
 
-        if let Some(parent_num) = parent_number
-            && !all_children.is_empty()
-            && let Ok((gh, search_path)) = self.gh()
-        {
-            let final_parent_body = format_plan_as_issue_body(plan, &all_children);
-            drop(github::edit_issue_body(
-                &gh,
-                Path::new(&plan.repo_path),
-                &search_path,
-                parent_num,
-                &final_parent_body,
-            ));
-        }
+        let parent_edit_err = self
+            .sync_split_parent_body(plan, parent_number, &all_children)
+            .err();
         let updated = self
             .plans
             .record_published(&plan.id, published.clone(), &sub_links)?;
         (self.signals.hub)();
+        if let Some(error) = parent_edit_err {
+            return Err(error);
+        }
         Ok(to_json(&serde_json::json!({
             "plan": updated,
             "issues": published,
@@ -657,4 +695,49 @@ impl Site {
             "mode": "issue",
         })))
     }
+}
+
+/// Topologically orders `subs` so dependencies appear before dependents when creating GitHub
+/// sub-issues, falling back to input order for independent or cyclic entries.
+fn order_sub_issues_by_deps(subs: &[PlanSubIssue]) -> Vec<PlanSubIssue> {
+    struct DepOrder<'a> {
+        subs: &'a [PlanSubIssue],
+        by_id: std::collections::HashMap<&'a str, usize>,
+        visited: Vec<bool>,
+        active: Vec<bool>,
+        ordered: Vec<PlanSubIssue>,
+    }
+
+    impl DepOrder<'_> {
+        fn visit(&mut self, idx: usize) {
+            if self.visited[idx] || self.active[idx] {
+                return;
+            }
+            self.active[idx] = true;
+            for dep in &self.subs[idx].depends_on {
+                if let Some(&dep_idx) = self.by_id.get(dep.as_str()) {
+                    self.visit(dep_idx);
+                }
+            }
+            self.active[idx] = false;
+            self.visited[idx] = true;
+            self.ordered.push(self.subs[idx].clone());
+        }
+    }
+
+    let mut state = DepOrder {
+        subs,
+        by_id: subs
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.id.as_str(), i))
+            .collect(),
+        visited: vec![false; subs.len()],
+        active: vec![false; subs.len()],
+        ordered: Vec::with_capacity(subs.len()),
+    };
+    for idx in 0..subs.len() {
+        state.visit(idx);
+    }
+    state.ordered
 }

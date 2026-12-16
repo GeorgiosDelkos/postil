@@ -316,8 +316,9 @@ impl Site {
                     }
                 }
             }
-            // Paused while this drain launched: the rest waits for the resume.
-            if self.autopilot.is_paused() {
+            // Closing or paused while this drain launched: re-enqueue remaining plans onto disk
+            // so shutdown never silently drops queued Autopilot work.
+            if self.is_closing() || self.autopilot.is_paused() {
                 self.autopilot.enqueue_pending(item, entry.plan);
                 continue;
             }
@@ -483,6 +484,10 @@ impl Site {
         }
         let runner = match self.runner_for_repo(Path::new(&item.repo_path)) {
             Ok(runner) => runner,
+            Err(Error::Closing(_)) => {
+                self.autopilot.enqueue_pending(item.clone(), plan.clone());
+                return false;
+            }
             Err(err) => {
                 return record_outcome(
                     AutopilotOutcome::Failed,
@@ -530,6 +535,10 @@ impl Site {
                 "Deferred: another Postil window was checking this repository's pipelines"
                     .to_owned(),
             ),
+            Err(Error::Closing(_)) => {
+                self.autopilot.enqueue_pending(item.clone(), plan.clone());
+                false
+            }
             Err(err) => record_outcome(
                 AutopilotOutcome::Failed,
                 format!("Pipeline start failed: {}", error_chain(&err)),

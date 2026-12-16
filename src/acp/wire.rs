@@ -283,6 +283,8 @@ pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
     let current = select
         .get("currentValue")
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
         .map(str::to_owned);
     let entries = select.get("options").and_then(Value::as_array);
     let read = |entry: &Value| ModelOption::deserialize(entry).ok();

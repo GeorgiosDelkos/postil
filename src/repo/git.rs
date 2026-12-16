@@ -219,6 +219,9 @@ pub(super) fn git_command(dir: &Path, search: Search) -> Command {
     command
         .arg("-C")
         .arg(dir)
+        // Never spawn a repository-configured fsmonitor daemon from Postil's own git calls
+        // (an untrusted worktree must not execute arbitrary commands during status/add/diff).
+        .args(["-c", "core.fsmonitor="])
         // Never wait on a terminal prompt: there is none, and a send would hang.
         .env("GIT_TERMINAL_PROMPT", "0")
         // Messages in English whatever the user's locale: `Repo::open` matches one of them.

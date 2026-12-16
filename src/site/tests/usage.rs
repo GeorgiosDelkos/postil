@@ -38,6 +38,7 @@ fn usage_lists_installed_built_in_agents_with_live_quotas_and_refresh() {
             message: None,
             fetched_at: Some(1_795_000_000),
             retry_after: None,
+            unverified_unavailable: false,
         }
     });
 
@@ -163,10 +164,7 @@ fn a_finished_run_records_model_tokens_and_cost_that_survive_note_deletion() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     site.agents.wait();
-    let usage = get_json(
-        &site,
-        "postil://localhost/api/usage?scope=project&range=24h",
-    );
+    let usage = wait_for_usage_runs(&site, 1);
 
     assert_eq!(usage["summary"]["runs"], 1);
     assert_eq!(usage["summary"]["totalTokens"], 160);
@@ -195,6 +193,17 @@ fn a_finished_run_records_model_tokens_and_cost_that_survive_note_deletion() {
     assert_eq!(fake["activity"]["models"][0]["totalTokens"], 160);
 }
 
+fn wait_for_usage_runs(site: &Site, expected: u64) -> serde_json::Value {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let usage = get_json(site, "postil://localhost/api/usage?scope=project&range=24h");
+        if usage["summary"]["runs"].as_u64() == Some(expected) || Instant::now() >= deadline {
+            return usage;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn a_kept_agent_follow_up_records_only_its_session_cost_delta() {
     let repo = TempRepo::new("usage-followup-delta");
@@ -221,10 +230,7 @@ fn a_kept_agent_follow_up_records_only_its_session_cost_delta() {
     assert_eq!(second["status"], "ended");
 
     site.agents.wait();
-    let usage = get_json(
-        &site,
-        "postil://localhost/api/usage?scope=project&range=24h",
-    );
+    let usage = wait_for_usage_runs(&site, 2);
 
     assert_eq!(usage["summary"]["runs"], 2);
     let cost = usage["summary"]["cost"]["amount"].as_f64().unwrap();
@@ -257,10 +263,7 @@ fn grok_meta_usage_records_tokens_and_per_turn_cost_across_follow_ups() {
     assert_eq!(wait_for_run(&site, &nudges, "R2")["status"], "ended");
 
     site.agents.wait();
-    let usage = get_json(
-        &site,
-        "postil://localhost/api/usage?scope=project&range=24h",
-    );
+    let usage = wait_for_usage_runs(&site, 2);
     assert_eq!(usage["summary"]["runs"], 2);
     assert_eq!(usage["summary"]["inputTokens"], 3000);
     assert_eq!(usage["summary"]["outputTokens"], 100);

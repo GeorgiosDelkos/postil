@@ -638,10 +638,13 @@ fn the_owner_lock_is_asked_for_again_while_a_probe_holds_it() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let probe = fs::File::create(&path).unwrap();
     probe.try_lock().unwrap();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let looking = std::thread::spawn(move || {
-        std::thread::sleep(OWNER_LOCK_RETRY * 2);
+        ready_tx.send(()).unwrap();
+        std::thread::sleep(OWNER_LOCK_RETRY);
         drop(probe);
     });
+    ready_rx.recv().unwrap();
     let held = hold_owner_lock(&file);
     looking.join().unwrap();
     assert!(held.is_ok(), "taken once the probe let it go");
@@ -1938,6 +1941,7 @@ fn seed_test_thread(
             skipped: Vec::new(),
             pull_request: None,
             mode: crate::thread::Mode::Work,
+            untrusted: false,
         },
     )
     .unwrap();
@@ -2167,4 +2171,109 @@ fn needs_decision_is_preserved_by_clear_done_and_exits_on_resolution() {
     let discarded = runner.pipeline("R1").unwrap();
     assert_eq!(discarded.status, PipelineStatus::Stopped);
     assert!(discarded.decision.is_none());
+}
+
+#[test]
+fn consecutive_stamped_saves_keep_pipelines_created_by_another_window_or_runner() {
+    let dir = TempDir::new("pipeline-stamped-foreign");
+    let file = dir.path().join("postil/pipelines.json");
+    let foreign_pid = std::process::id() + 9;
+    let lock_path = owner_lock_file(&file, foreign_pid);
+    fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let owner = fs::File::create(&lock_path).unwrap();
+    owner.try_lock().unwrap();
+
+    let mut mine = gated("R1");
+    mine.owner_pid = Some(std::process::id());
+    let mut map = HashMap::from([(mine.id.clone(), mine.clone())]);
+    let mut stamp = None;
+    assert!(save_pipelines_stamped(&file, &mut map, &mut stamp));
+    assert!(stamp.is_some());
+
+    // Another window and a sibling same-PID runner write R2 and R3 to disk.
+    let mut external_window = running("R2", foreign_pid);
+    external_window.created_at = 200;
+    let mut sibling_runner = sample(
+        "R3",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    sibling_runner.owner_pid = Some(std::process::id());
+    sibling_runner.created_at = 300;
+    write_file(&file, &[mine, external_window, sibling_runner]);
+
+    // First save merges R2 and R3 and clears `stamp` because disk holds rows outside `map`.
+    map.get_mut("R1").unwrap().title = "Updated once".to_owned();
+    assert!(save_pipelines_stamped(&file, &mut map, &mut stamp));
+    assert!(
+        stamp.is_none(),
+        "external pipelines on disk must invalidate stamp fast path"
+    );
+
+    // Second save must still keep R2 and R3 on disk (the stamp fast path cannot drop them).
+    map.get_mut("R1").unwrap().title = "Updated twice".to_owned();
+    assert!(save_pipelines_stamped(&file, &mut map, &mut stamp));
+
+    let on_disk = read_pipelines_summary(&file);
+    let ids: HashSet<&str> = on_disk.iter().map(|p| p.id.as_str()).collect();
+    assert!(ids.contains("R1"), "own pipeline kept: {ids:?}");
+    assert!(ids.contains("R2"), "other window pipeline kept: {ids:?}");
+    assert!(ids.contains("R3"), "sibling runner pipeline kept: {ids:?}");
+}
+
+#[test]
+fn unlocked_stamped_save_never_caches_or_trusts_file_stamp() {
+    let dir = TempDir::new("pipeline-stamped-unlocked");
+    let file = dir.path().join("postil/pipelines.json");
+    let mut mine = gated("R1");
+    mine.owner_pid = Some(std::process::id());
+    let mut map = HashMap::from([(mine.id.clone(), mine)]);
+    let mut stamp = None;
+
+    assert!(save_pipelines_stamped(&file, &mut map, &mut stamp));
+    assert!(stamp.is_some(), "locked save records file stamp");
+
+    // An unlocked dropping save must clear the stamp so the next save re-reads disk.
+    assert!(save_pipelines_dropping_stamped(
+        &file,
+        &mut map,
+        &[],
+        &mut stamp,
+        false,
+    ));
+    assert!(stamp.is_none(), "unlocked save clears cached stamp");
+}
+
+#[test]
+fn is_pr_thread_stays_true_for_persisted_untrusted_threads_and_other_window_pr_pipelines() {
+    let dir = TempDir::new("pipeline-pr-thread-untrusted");
+    let runner = runner(&dir);
+
+    // Case 1: Thread marked `untrusted: true` with no pipeline in memory or on disk (e.g. pruned).
+    let mut pruned_thread =
+        crate::thread::plan(&runner.repo, Some(dir.path()), "R1", "deadbeef", "pr").unwrap();
+    pruned_thread.untrusted = true;
+    assert!(
+        runner.is_pr_thread(&pruned_thread),
+        "persisted untrusted flag must keep thread sandboxed after pipeline pruning"
+    );
+
+    // Case 2: Legacy thread (`untrusted: false`) whose PR pipeline was written by another window.
+    let mut pr_pipe = sample(
+        "R2",
+        WorkKind::PullRequest,
+        PipelineStatus::Completed,
+        &[StageKind::ReviewPropose],
+    );
+    pr_pipe.owner_pid = Some(std::process::id() + 5);
+    write_file(&runner.repo.pipelines_file(), &[pr_pipe]);
+
+    let legacy_thread =
+        crate::thread::plan(&runner.repo, Some(dir.path()), "R2", "deadbeef", "pr").unwrap();
+    assert!(!legacy_thread.untrusted);
+    assert!(
+        runner.is_pr_thread(&legacy_thread),
+        "PR pipeline on disk from another window must keep thread sandboxed"
+    );
 }

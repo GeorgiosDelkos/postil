@@ -27,6 +27,13 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+struct DirGuard(PathBuf);
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
 #[test]
 #[ignore = "opens the app's window: needs a logged-in macOS session, see the README, Development"]
 fn the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself() {
@@ -47,11 +54,15 @@ fn the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself() {
     });
     fs::write(repo.join("long.rs"), lines).unwrap();
 
+    let config = temp_dir("config");
+    let _repo_guard = DirGuard(repo.clone());
+    let _config_guard = DirGuard(config.clone());
+
     let mut child = Command::new(env!("CARGO_BIN_EXE_postil"))
         .arg(&repo)
         .args(["--bench", "long.rs"])
         // The recent list and the settings go here, not into the engineer's own.
-        .env("XDG_CONFIG_HOME", temp_dir("config"))
+        .env("XDG_CONFIG_HOME", &config)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -99,7 +110,7 @@ fn the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself() {
     let stderr = stderr.join().unwrap();
     // A debug build may miss the map's layout budget, which the bench reports and fails on;
     // the window opening, painting and closing is what this test is about.
-    let missed_budget = stderr.contains("postil: bench: ");
+    let missed_budget = stderr.contains("postil: bench: ") && stderr.contains("over its");
     assert!(
         status.success() || missed_budget,
         "{status}\n{stdout}\n{stderr}"
@@ -111,5 +122,5 @@ fn the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself() {
         .unwrap_or_else(|| panic!("no page report: {stdout}"));
     let report: serde_json::Value = serde_json::from_str(page).unwrap();
     assert!(report.is_object(), "{report}");
-    drop(fs::remove_dir_all(&repo));
+    assert!(report["diagram"]["layoutMs"].is_number(), "{report}");
 }

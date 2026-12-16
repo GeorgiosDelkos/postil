@@ -18,6 +18,7 @@ use crate::memory::HubMemoryHit;
 use crate::repo::Repo;
 
 pub(super) enum SyncFetch {
+    Stale,
     Unchanged,
     Updated {
         items: Vec<HubItem>,

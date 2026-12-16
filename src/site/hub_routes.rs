@@ -141,7 +141,7 @@ impl Site {
 
     fn autopilot_set_paused(&self, body: &[u8]) -> Result<Vec<u8>> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct PauseRequest {
             paused: bool,
         }
@@ -233,7 +233,7 @@ impl Site {
 
     fn hub_mark_events_read(&self, body: &[u8]) -> Result<Vec<u8>> {
         #[derive(Deserialize, Default)]
-        #[serde(rename_all = "camelCase")]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct MarkReadRequest {
             #[serde(default)]
             id: Option<String>,
@@ -531,7 +531,7 @@ impl Site {
 
     fn discard_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct DiscardGateRequest {
             pipeline: String,
             #[serde(default)]
@@ -566,22 +566,17 @@ impl Site {
         Ok(to_json(&self.hub_view()))
     }
 
-    /// The runner of the window's project at `root`, open or in the background pool. Looked
-    /// for under `open_lock`, so a switch under way has put the project in one of the two.
+    /// The runner of the window's project at `root`, open or in the background pool. Acquires
+    /// `project.read()` then `background_projects` (matching `Site::live_runners`) without
+    /// taking `open_lock`, so fast-pool plan routes never stall behind slow project switches.
     pub(super) fn live_runner_at(&self, root: &Path) -> Option<Arc<crate::run::Runner>> {
-        let _opening = lock(&self.open_lock);
-        let open = self
-            .project
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        let project = self.project.read().unwrap_or_else(PoisonError::into_inner);
+        let bg = lock(&self.background_projects);
+        project
             .as_ref()
             .filter(|p| p.repo.root() == root)
-            .map(|p| Arc::clone(&p.runner));
-        open.or_else(|| {
-            lock(&self.background_projects)
-                .get(root)
-                .map(|p| Arc::clone(&p.runner))
-        })
+            .map(|p| Arc::clone(&p.runner))
+            .or_else(|| bg.get(root).map(|p| Arc::clone(&p.runner)))
     }
 
     fn submit_pr_review(&self, body: &[u8]) -> Result<Vec<u8>> {
@@ -619,7 +614,7 @@ impl Site {
         }
         let number = parse_pr_number_query(query)?;
         let (repo, runner) = self.repo_and_runner()?;
-        let reviewed = query_value(query, "pipeline")
+        let reviewed = super::http::query_param(query, "pipeline")?
             .and_then(|id| runner.pipeline(&id))
             .filter(|p| p.kind == WorkKind::PullRequest && p.number == number)
             .and_then(|p| Some((p.head_oid.clone()?, runner.pr_diff(&p)?)));
@@ -706,18 +701,18 @@ impl Site {
         }
         let repo = self.repo()?;
         let path = pr_drafts_file(&repo, request.number);
-        let _held = crate::files::lock(&path.with_extension("lock")).map_err(|error| {
-            let source = match error {
-                std::fs::TryLockError::WouldBlock => {
-                    std::io::Error::new(std::io::ErrorKind::WouldBlock, "PR drafts lock is busy")
-                }
-                std::fs::TryLockError::Error(err) => err,
-            };
-            Error::WritePrDrafts {
-                path: path.clone(),
-                source,
-            }
-        })?;
+        let _held =
+            crate::files::lock(&path.with_extension("lock")).map_err(|error| match error {
+                std::fs::TryLockError::WouldBlock => Error::RecordLocked {
+                    record: crate::error::Record::PrDrafts,
+                    path: path.clone(),
+                    seconds: crate::files::LOCK_WAIT.as_secs(),
+                },
+                std::fs::TryLockError::Error(source) => Error::WritePrDrafts {
+                    path: path.clone(),
+                    source,
+                },
+            })?;
         // Not written over: what a newer Postil saved, this one could not read back.
         if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
             return Err(Error::NewerPrDrafts {
@@ -737,18 +732,18 @@ impl Site {
         let number = parse_pr_number_query(query)?;
         let repo = self.repo()?;
         let path = pr_drafts_file(&repo, number);
-        let _held = crate::files::lock(&path.with_extension("lock")).map_err(|error| {
-            let source = match error {
-                std::fs::TryLockError::WouldBlock => {
-                    std::io::Error::new(std::io::ErrorKind::WouldBlock, "PR drafts lock is busy")
-                }
-                std::fs::TryLockError::Error(err) => err,
-            };
-            Error::WritePrDrafts {
-                path: path.clone(),
-                source,
-            }
-        })?;
+        let _held =
+            crate::files::lock(&path.with_extension("lock")).map_err(|error| match error {
+                std::fs::TryLockError::WouldBlock => Error::RecordLocked {
+                    record: crate::error::Record::PrDrafts,
+                    path: path.clone(),
+                    seconds: crate::files::LOCK_WAIT.as_secs(),
+                },
+                std::fs::TryLockError::Error(source) => Error::WritePrDrafts {
+                    path: path.clone(),
+                    source,
+                },
+            })?;
         if crate::files::is_newer_version(&path, PR_DRAFTS_VERSION) {
             return Err(Error::NewerPrDrafts { number });
         }

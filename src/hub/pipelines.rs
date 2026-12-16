@@ -62,6 +62,17 @@ pub(crate) struct HubPipelineSummary {
     pub(crate) runs_elsewhere: bool,
 }
 
+/// Ownership of a [`PipelineBrief`] relative to the current process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipelineOwner {
+    /// Owned by this process (`owner_pid == Some(current_pid)`).
+    Here,
+    /// Actively running in another live process.
+    RunningElsewhere,
+    /// Idle or not owned by a live process.
+    None,
+}
+
 /// Lightweight projection of a [`PipelineRun`] containing only the metadata needed by Hub
 /// summaries, avoiding deep clones of plans, findings, diffs, and bodies.
 #[derive(Debug, Clone)]
@@ -75,7 +86,7 @@ pub(crate) struct PipelineBrief {
     created_at: u64,
     pr_review_submitted: bool,
     writable_pr: bool,
-    runs_elsewhere: bool,
+    owner: PipelineOwner,
 }
 
 impl PipelineBrief {
@@ -86,6 +97,14 @@ impl PipelineBrief {
             .and_then(|s| s.run_id.clone())
             .or_else(|| p.stages.iter().rev().find_map(|s| s.run_id.clone()))
             .or_else(|| Some(p.id.clone()));
+        let owner = if p.owner_pid == Some(std::process::id()) {
+            PipelineOwner::Here
+        } else if p.status == PipelineStatus::Running && p.owner_pid.is_some() {
+            // One whose owner died reads as stopped by now (`pipeline::read_pipelines_summary`).
+            PipelineOwner::RunningElsewhere
+        } else {
+            PipelineOwner::None
+        };
         Self {
             id: p.id.clone(),
             lane: p.lane,
@@ -106,9 +125,7 @@ impl PipelineBrief {
             created_at: p.created_at,
             pr_review_submitted: p.pr_review_submitted.is_some(),
             writable_pr: p.writable_pr,
-            // One whose owner died reads as stopped by now (`pipeline::read_pipelines_summary`).
-            runs_elsewhere: p.status == PipelineStatus::Running
-                && p.owner_pid.is_some_and(|pid| pid != std::process::id()),
+            owner,
         }
     }
 }
@@ -324,13 +341,14 @@ impl<'a> Sources<'a> {
         let repo = OnceCell::new();
         let mut live = live_by_repo.get(path);
         let mut disk = Arc::default();
-        if live.is_none()
-            && let Some(opened) = repo.get_or_init(|| resolve_repo(path))
-        {
-            live = live_by_repo.get(&*opened.root().to_string_lossy());
+        if let Some(opened) = repo.get_or_init(|| resolve_repo(path)) {
             if live.is_none() {
-                disk = cached_disk_pipelines(&opened.pipelines_file());
+                live = live_by_repo.get(&*opened.root().to_string_lossy());
             }
+            // Always consult the stamp-cached `pipelines.json` summary even when a live Runner
+            // exists in this window, so pipelines started, finished, or stopped in another
+            // window appear promptly and `runsElsewhere` polling stops when they end.
+            disk = cached_disk_pipelines(&opened.pipelines_file());
         }
         Self {
             repo,
@@ -342,7 +360,28 @@ impl<'a> Sources<'a> {
 
     /// The pipeline shown for the item `key` names, if it has one.
     fn best(&self, key: (WorkKind, u64)) -> Option<&PipelineBrief> {
-        self.live.unwrap_or(&self.disk).get(&key)
+        let live = self.live.and_then(|map| map.get(&key));
+        let disk = self.disk.get(&key);
+        match (live, disk) {
+            (Some(live), Some(disk)) => {
+                if live.id == disk.id {
+                    if live.owner == PipelineOwner::Here {
+                        Some(live)
+                    } else {
+                        Some(disk)
+                    }
+                } else if brief_rank(disk) > brief_rank(live) {
+                    Some(disk)
+                } else if live.owner == PipelineOwner::Here {
+                    Some(live)
+                } else {
+                    Some(disk)
+                }
+            }
+            (Some(live), None) => Some(live),
+            (None, Some(disk)) => Some(disk),
+            (None, None) => None,
+        }
     }
 }
 
@@ -380,6 +419,10 @@ fn pipeline_rank(p: &PipelineRun) -> (bool, u64, &str) {
     (p.status.is_active(), p.created_at, p.id.as_str())
 }
 
+fn brief_rank(p: &PipelineBrief) -> (bool, u64, &str) {
+    (p.status.is_active(), p.created_at, p.id.as_str())
+}
+
 fn summarize_pipeline(
     best: &PipelineBrief,
     threads: &HashMap<String, ThreadBrief>,
@@ -397,7 +440,7 @@ fn summarize_pipeline(
         pr_review_submitted: best.pr_review_submitted,
         writable_pr: best.writable_pr,
         thread_state: thread.map(|t| t.state.clone()),
-        runs_elsewhere: best.runs_elsewhere,
+        runs_elsewhere: best.owner == PipelineOwner::RunningElsewhere,
     }
 }
 
@@ -494,7 +537,7 @@ mod tests {
         let elsewhere = |status, owner| {
             let mut run = pipe("R6", status, 100, "R6");
             run.owner_pid = owner;
-            PipelineBrief::from_run(&run).runs_elsewhere
+            PipelineBrief::from_run(&run).owner == PipelineOwner::RunningElsewhere
         };
         // Pid 1 is never a test's.
         assert!(elsewhere(PipelineStatus::Running, Some(1)));

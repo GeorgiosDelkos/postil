@@ -473,6 +473,10 @@ pub enum Record {
     Analysis,
     /// The threads record, `threads.json`.
     Threads,
+    /// The plans file, `plans.json`.
+    Plans,
+    /// A pull request's draft review comments file.
+    PrDrafts,
 }
 
 impl Record {
@@ -482,6 +486,8 @@ impl Record {
             Self::Review => "start with no notes",
             Self::Analysis => "start over",
             Self::Threads => "clear the thread list",
+            Self::Plans => "start with no plans",
+            Self::PrDrafts => "clear the draft comments",
         }
     }
 
@@ -491,6 +497,8 @@ impl Record {
             Self::Review => "the change",
             Self::Analysis => "the analysis",
             Self::Threads => "the thread record",
+            Self::Plans => "the plan",
+            Self::PrDrafts => "the draft comments",
         }
     }
 }

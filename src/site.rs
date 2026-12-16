@@ -479,20 +479,26 @@ impl Site {
     }
 
     /// Resolves the first installed read-only agent for background Hub issue evaluation (`Fast`
-    /// tier slots in order -> Analyzer -> Default), returning `None` when none is available.
+    /// tier slots in order -> Analyzer -> Default), returning `None` when none is available or
+    /// when the login-shell PATH scan has not finished yet.
     pub(super) fn issue_eval_agent(
         &self,
         settings: &Settings,
     ) -> Option<crate::agents::AgentChoice> {
-        let candidates = settings.issue_evaluator_candidates();
-        let path = self.agents.path();
-        candidates.into_iter().find(|choice| {
-            let Some(program) = choice.command.split_whitespace().next() else {
-                return false;
-            };
-            path.as_ref()
-                .is_none_or(|p| agents::find_program(program, p).is_some())
-        })
+        let path = self.agents.path()?;
+        self.issue_eval_agent_on_path(settings, &path)
+    }
+
+    fn issue_eval_agent_on_path(
+        &self,
+        settings: &Settings,
+        search_path: &std::ffi::OsStr,
+    ) -> Option<crate::agents::AgentChoice> {
+        let _ = self;
+        settings
+            .issue_evaluator_candidates()
+            .into_iter()
+            .find(|choice| agents::is_installed(choice, search_path))
     }
 
     /// True when `agent_name`'s provider is currently over the configured quota pause threshold.
@@ -534,6 +540,11 @@ impl Site {
         if !settings.lanes().auto_triage {
             return false;
         }
+        // If startup PATH discovery is still in flight, keep the short Hub scheduler cadence so
+        // open issues don't sleep for the full 5-minute sync interval before their first check.
+        if self.agents.path().is_none() {
+            return !self.hub.open_issues_for_eval().is_empty();
+        }
         let Some(agent) = self.issue_eval_agent(&settings) else {
             return false;
         };
@@ -574,13 +585,15 @@ impl Site {
         if self.is_closing() {
             return Err(Error::Closing("the window"));
         }
-        self.issue_eval_agent(settings).ok_or_else(|| {
-            Error::BadRequest(
-                "No enabled and installed AI agent is available to re-evaluate this item. \
+        let search_path = self.agents.wait();
+        self.issue_eval_agent_on_path(settings, &search_path)
+            .ok_or_else(|| {
+                Error::BadRequest(
+                    "No enabled and installed AI agent is available to re-evaluate this item. \
                  Configure an agent in Settings → Agents."
-                    .to_owned(),
-            )
-        })
+                        .to_owned(),
+                )
+            })
     }
 
     /// Enqueues an urgent background AI evaluation for `item`.
@@ -1247,8 +1260,8 @@ impl Site {
                 out.push(b',');
             }
             let item = if started.elapsed() >= HIGHLIGHT_BATCH_BUDGET {
-                let lines = self.highlighter.block("", &block.text)?;
-                to_json(&HighlightView { lines })
+                // Report null lines so the client does not cache uncolored fallback output.
+                br#"{"lines":null}"#.to_vec()
             } else {
                 self.highlight_cached(block.language, block.text)?
             };
@@ -1472,7 +1485,7 @@ impl Site {
     /// writes it.
     fn analysis(&self, query: &str) -> Result<Vec<u8>> {
         let repo = self.repo()?;
-        if let Some(commit) = query_value(query, "at") {
+        if let Some(commit) = http::query_param(query, "at")? {
             return Ok(to_json(&analysis::at(&repo, &commit)?));
         }
         let analysis = analysis::current(&repo)?.map(|analysis| analysis::view(&repo, analysis));
@@ -1819,7 +1832,7 @@ impl Site {
             )
         })?;
         self.repo()?.check_path(&path)?;
-        let node = query_value(query, "node").filter(|label| !label.is_empty());
+        let node = http::query_param(query, "node")?.filter(|label| !label.is_empty());
         Ok(to_json(&self.memory.recall_file(&path, node.as_deref())?))
     }
 
@@ -1902,13 +1915,23 @@ impl Site {
             }
         }
         let loaded = settings::load(file);
+        // Re-check the FileStamp after reading so a concurrent save or creation between metadata
+        // and load never poisons `settings_cache` with a mismatched stamp.
+        let post_stamp = match std::fs::metadata(file) {
+            Ok(meta) => FileStamp::of(&meta).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+            Err(_) => None,
+        };
         // A file that could not be used is read again each time: a fix to its mode or owner
         // changes neither its time nor its length, and a cached problem would outlast it.
-        let cached = loaded.problem.is_none().then(|| SettingsCache {
-            stamp,
-            loaded: loaded.clone(),
-        });
-        *lock(&self.settings_cache) = cached;
+        if loaded.problem.is_none() && post_stamp == Some(stamp) {
+            *lock(&self.settings_cache) = Some(SettingsCache {
+                stamp,
+                loaded: loaded.clone(),
+            });
+        } else if loaded.problem.is_some() {
+            *lock(&self.settings_cache) = None;
+        }
         loaded
     }
 
@@ -1953,9 +1976,11 @@ impl Site {
             .map(|path| tools_view(&self.agents, path));
         let memory_status = self.memory.status();
         let memory_ready = matches!(memory_status.state, Some(memory::State::Ready { .. }));
+        let agent_memory_auto = loaded.settings.team_memory() == TeamMemory::Auto;
         let resolved_settings = loaded.settings.with_resolved_memory(memory_ready);
         to_json(&SettingsView {
             settings: &resolved_settings,
+            agent_memory_auto,
             problem: loaded.problem,
             revision: loaded.revision,
             file,
@@ -2072,7 +2097,7 @@ impl Site {
             .unzip();
         let has_project = project_root.is_some();
 
-        let requested_scope = match query_value(query, "scope") {
+        let requested_scope = match http::query_param(query, "scope")? {
             Some(value) => Scope::parse(&value).ok_or_else(|| {
                 Error::BadRequest(format!("scope={value:?}: expected project or all"))
             })?,
@@ -2084,7 +2109,7 @@ impl Site {
         } else {
             Scope::All
         };
-        let range = match query_value(query, "range") {
+        let range = match http::query_param(query, "range")? {
             Some(value) => Range::parse(&value).ok_or_else(|| {
                 Error::BadRequest(format!("range={value:?}: expected 24h, 7d, 30d or all"))
             })?,
@@ -2178,9 +2203,14 @@ impl Site {
             }
         };
         let tailed = match tail_base {
-            Some((offset, prev)) => {
-                ledger::read_tail(file, offset, (dev, ino))?.map(|chunk| (prev, chunk))
-            }
+            Some((offset, prev)) => match ledger::read_tail(file, offset, (dev, ino)) {
+                Ok(chunk) => chunk.map(|c| (prev, c)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    *lock(&self.ledger_cache) = None;
+                    return Ok(Arc::from([]));
+                }
+                Err(error) => return Err(error),
+            },
             None => None,
         };
         // Replaced or truncated since it was last read, or never read: read whole.

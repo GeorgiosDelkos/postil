@@ -41,6 +41,9 @@ pub(super) fn page_diff(dir: &Path, revisions: &[&str], limits: DiffLimits) -> R
         // The pipe is closed once read (`read` owns it): after a failed read git ends at its
         // next write (`SIGPIPE`), and the stderr thread, which waits for it to end, with it.
         let read = filter.read(io::BufReader::with_capacity(DIFF_CHUNK, stdout));
+        if filter.cut_short || read.is_err() {
+            drop(child.kill());
+        }
         (read, message.join().unwrap_or_default())
     });
     let status = child.wait().map_err(Error::SpawnGit)?;
@@ -167,12 +170,17 @@ impl DiffFilter {
     /// its hunks go, and it is listed with the lines counted so far.
     fn stop(&mut self) {
         self.cut_short = true;
-        if let Some(file) = &mut self.current
-            && let Some(hunks) = file.hunks
-            && !file.cut
-        {
-            self.patch.truncate(hunks);
-            file.cut = true;
+        if let Some(file) = &mut self.current {
+            if let Some(hunks) = file.hunks {
+                if !file.cut {
+                    self.patch.truncate(hunks);
+                    file.cut = true;
+                }
+            } else {
+                // Read limit hit mid-header before any `@@`: drop the incomplete header cleanly.
+                self.patch.truncate(file.start);
+                self.current = None;
+            }
         }
     }
 

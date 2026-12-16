@@ -75,20 +75,52 @@ pub(in crate::run) fn hold_thread_lock(dir: &Path, id: &str) -> Result<File> {
         source,
     })?;
     let path = threads.join(format!("{id}.lock"));
-    let file = File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|source| Error::WriteRun {
-            path: path.clone(),
-            source,
+    let deadline = Instant::now() + LOCK_PATIENCE;
+    loop {
+        let file = File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|source| Error::WriteRun {
+                path: path.clone(),
+                source,
+            })?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        take_lock(&file, left).map_err(|source| match source {
+            TryLockError::WouldBlock => Error::RunElsewhere,
+            TryLockError::Error(source) => Error::WriteRun {
+                path: path.clone(),
+                source,
+            },
         })?;
-    take_lock(&file, LOCK_PATIENCE).map_err(|source| match source {
-        TryLockError::WouldBlock => Error::RunElsewhere,
-        TryLockError::Error(source) => Error::WriteRun { path, source },
-    })?;
-    Ok(file)
+        // Verify the locked descriptor still matches the inode at `path`: another holder may
+        // have unlinked the file via `remove_thread_lock` while we waited for its flock.
+        if same_inode(&file, &path) {
+            return Ok(file);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::RunElsewhere);
+        }
+    }
+}
+
+/// True when `file` still refers to the same inode currently linked at `path`.
+#[cfg(unix)]
+fn same_inode(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(fd_meta) = file.metadata() else {
+        return false;
+    };
+    let Ok(path_meta) = fs::metadata(path) else {
+        return false;
+    };
+    fd_meta.dev() == path_meta.dev() && fd_meta.ino() == path_meta.ino()
+}
+
+#[cfg(not(unix))]
+fn same_inode(_file: &File, path: &Path) -> bool {
+    path.exists()
 }
 
 /// Deletes thread `id`'s lock file, once no run will work in the thread again: it was

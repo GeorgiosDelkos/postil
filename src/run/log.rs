@@ -230,6 +230,10 @@ pub(super) struct RunState {
     /// that logged the end during the merge would release the thread's lock, and the thread's
     /// worktree would be freed under the merge's reads. Not logged.
     end_claimed: bool,
+    /// True once one caller has claimed [`Runner::end_analysis_thread`] for this finished run so
+    /// concurrent close/cancel/start cleanups do not race on `hold_thread_lock` and poison
+    /// `problem`. Not logged.
+    pub(super) thread_ending: bool,
     /// The notes sent, until the agent shows it took the turn; then they are marked sent.
     pub(super) unmarked: Option<Vec<String>>,
     /// The underlying model id the agent reported for its session, if any.
@@ -1375,6 +1379,7 @@ impl RunState {
             after_busy: false,
             undo_busy: false,
             end_claimed: false,
+            thread_ending: false,
             unmarked: None,
             model: None,
             usage: RunUsage::default(),
@@ -1386,6 +1391,11 @@ impl RunState {
             problem: None,
             memory_notice: None,
         }
+    }
+
+    /// Last reported [`ToolKind`] for `call_id`, if any.
+    pub(super) fn kind_of(&self, call_id: &str) -> Option<ToolKind> {
+        self.kinds.get(call_id).copied()
     }
 
     /// `entry` with a tool update's output left out when it repeats what the call last

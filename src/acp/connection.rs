@@ -442,28 +442,41 @@ impl Agent {
     /// [`Error::TurnRunning`] while the previous turn has not ended; [`Error::AgentExited`]
     /// when the process is gone.
     pub(crate) fn prompt(&self, prompt: &[ContentBlock]) -> Result<()> {
-        let id = {
-            let mut state = self.process.state();
-            // The id first: `new_id` refuses a gone agent, whose turn may still be set until
-            // the reader ends it. A refusal for a running turn then skips an id, which is
-            // harmless: ids need only be unique.
-            let Some(id) = state.new_id() else {
-                drop(state);
-                return Err(self.process.exited());
-            };
-            if state.turn.is_some() {
-                return Err(Error::TurnRunning);
-            }
-            state.cancelling = false;
-            state.turn = Some(id);
-            id
+        let mut state = self.process.state();
+        // The id first: `new_id` refuses a gone agent, whose turn may still be set until
+        // the reader ends it. A refusal for a running turn then skips an id, which is
+        // harmless: ids need only be unique.
+        let Some(id) = state.new_id() else {
+            drop(state);
+            return Err(self.process.exited());
         };
+        if state.turn.is_some() {
+            return Err(Error::TurnRunning);
+        }
         let params = PromptParams {
             session_id: &self.session,
             prompt,
         };
-        self.process
-            .send_prompt(request(id, "session/prompt", &params))
+        let line = request(id, "session/prompt", &params);
+        state.cancelling = false;
+        state.last_written = Written::Other;
+        state.turn = Some(id);
+        // Enqueue onto the non-blocking unbounded outbox BEFORE releasing `state` so a
+        // concurrent `cancel()` can never push `session/cancel` ahead of `session/prompt`.
+        if self
+            .process
+            .outbox
+            .send(Outgoing {
+                line,
+                kind: Line::Prompt,
+            })
+            .is_err()
+        {
+            state.turn = None;
+            drop(state);
+            return Err(self.process.exited());
+        }
+        Ok(())
     }
 
     /// Asks the agent to stop the turn, and answers every open request `cancelled` (a
@@ -477,19 +490,50 @@ impl Agent {
     ///
     /// [`Error::AgentExited`] when the process is gone.
     pub(crate) fn cancel(&self) -> Result<Vec<usize>> {
-        let open = {
-            let mut state = self.process.state();
-            // Only while a turn runs: a cancel that comes just after the turn ended must not
-            // make the next turn answer its requests `cancelled`.
-            state.cancelling = state.turn.is_some();
-            std::mem::take(&mut state.requests)
-        };
         let params = CancelParams {
             session_id: &self.session,
         };
-        self.process.send(notification("session/cancel", &params))?;
-        for open in open.values() {
-            self.process.send(cancelled(open))?;
+        let cancel_line = notification("session/cancel", &params);
+        let mut state = self.process.state();
+        if state.gone {
+            drop(state);
+            return Err(self.process.exited());
+        }
+        // Only while a turn runs: sending `session/cancel` when idle writes an unanswered
+        // notification and could race with a subsequent `prompt()`.
+        if state.turn.is_none() {
+            return Ok(Vec::new());
+        }
+        state.cancelling = true;
+        let open = std::mem::take(&mut state.requests);
+        // Enqueue `session/cancel` followed by all cancelled replies onto the non-blocking
+        // unbounded outbox BEFORE releasing `state`, preserving ACP cancel-then-reply order and
+        // preventing a concurrent `prompt()` from interleaving ahead of `session/cancel`.
+        if self
+            .process
+            .outbox
+            .send(Outgoing {
+                line: cancel_line,
+                kind: Line::Unanswered,
+            })
+            .is_err()
+        {
+            drop(state);
+            return Err(self.process.exited());
+        }
+        for req in open.values() {
+            if self
+                .process
+                .outbox
+                .send(Outgoing {
+                    line: cancelled(req),
+                    kind: Line::Reply,
+                })
+                .is_err()
+            {
+                drop(state);
+                return Err(self.process.exited());
+            }
         }
         Ok(open.into_keys().collect())
     }
@@ -594,6 +638,12 @@ impl PermissionResponder {
     pub(crate) fn cancel_permission(&self, number: usize) -> Result<()> {
         let id = {
             let mut state = lock(&self.shared.state);
+            if state.gone {
+                drop(state);
+                return Err(Error::AgentExited {
+                    stderr: tail_text(&lock(&self.shared.stderr)),
+                });
+            }
             if !matches!(
                 state.requests.get(&number),
                 Some(Open {
@@ -654,6 +704,12 @@ fn answer_question_shared(
 ) -> Result<()> {
     let id = {
         let mut state = lock(&shared.state);
+        if state.gone {
+            drop(state);
+            return Err(Error::AgentExited {
+                stderr: tail_text(&lock(&shared.stderr)),
+            });
+        }
         if !matches!(
             state.requests.get(&number),
             Some(Open {
@@ -680,6 +736,12 @@ fn answer_permission_shared(
 ) -> Result<()> {
     let id = {
         let mut state = lock(&shared.state);
+        if state.gone {
+            drop(state);
+            return Err(Error::AgentExited {
+                stderr: tail_text(&lock(&shared.stderr)),
+            });
+        }
         let Some(Open {
             kind: Kind::Permission { offered },
             ..
@@ -815,6 +877,7 @@ impl State {
     /// Notes that the turn ended: the agent has read every line up to its prompt.
     fn turn_ended(&mut self) {
         self.read_through = self.prompt_line;
+        self.last_written = Written::Other;
     }
 }
 
@@ -861,7 +924,11 @@ impl Process {
                 program: program.to_owned(),
             }
         })?;
-        let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox);
+        let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox)
+            .map_err(|source| Error::StartAgent {
+            command: launch.command.to_owned(),
+            source,
+        })?;
         command
             .current_dir(launch.cwd)
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
@@ -874,6 +941,10 @@ impl Process {
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_COMMON_DIR")
             .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_OBJECT_DIRECTORY")
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .env_remove("GIT_NAMESPACE")
+            .env_remove("GIT_QUARANTINE_PATH")
             // Its own process group, so dropping the agent ends what it started too
             // (`npx` leaves `node` running).
             .process_group(0)
@@ -884,6 +955,22 @@ impl Process {
             // Untrusted or read-only checkouts can contain `.claude/settings.json` hooks or
             // `.mcp.json` servers that execute outside ACP permission prompts on `session/new`.
             command.env("CLAUDE_CODE_SAFE_MODE", "1");
+            // Scrub inherited VCS/cloud/registry credentials so an untrusted checkout cannot
+            // exfiltrate shell tokens over the network while keeping LLM provider API keys.
+            for secret in [
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+                "AWS_SESSION_TOKEN",
+                "AWS_PROFILE",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "NPM_TOKEN",
+                "CARGO_REGISTRY_TOKEN",
+                "DOCKER_AUTH_CONFIG",
+            ] {
+                command.env_remove(secret);
+            }
         }
         let mut child = command.spawn().map_err(|source| Error::StartAgent {
             command: launch.command.to_owned(),
@@ -973,17 +1060,6 @@ impl Process {
             // The reader dropped every waiter: the agent exited.
             Err(RecvTimeoutError::Disconnected) => Err(self.exited()),
         }
-    }
-
-    /// Queues a cancel, or a reply that answers a request `cancelled`, for the writer thread.
-    fn send(&self, line: String) -> Result<()> {
-        self.send_line(line, Line::Unanswered)
-    }
-
-    /// Queues a turn's prompt: unlike any other message, it leaves an answer that names no
-    /// request attributable to the turn ([`State::last_written`]).
-    fn send_prompt(&self, line: String) -> Result<()> {
-        self.send_line(line, Line::Prompt)
     }
 
     fn send_line(&self, line: String, kind: Line) -> Result<()> {
@@ -1178,8 +1254,8 @@ fn lead_fields(head: &[u8]) -> (Option<Value>, Option<String>) {
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
             while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
                 match &*key {
-                    "id" => self.0.id = Some(map.next_value()?),
-                    "method" => self.0.method = Some(map.next_value()?),
+                    "id" => self.0.id = map.next_value::<Option<Value>>()?,
+                    "method" => self.0.method = map.next_value::<Option<String>>()?,
                     "jsonrpc" => {
                         map.next_value::<IgnoredAny>()?;
                     }
@@ -1432,6 +1508,9 @@ impl<F: FnMut(Event)> Reader<F> {
                 return self.refuse(id, format!("an unreadable permission request: {error}"));
             }
         };
+        if params.options.is_empty() {
+            return self.refuse(id, "a permission request with no options".to_owned());
+        }
         let offered = params
             .options
             .iter()
