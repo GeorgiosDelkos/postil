@@ -14,6 +14,7 @@ const STYLESHEETS = [
   "styles/changes.css",
   "styles/map.css",
   "styles/hub.css",
+  "styles/timeline.css",
   "styles/work.css",
   "styles/plan.css",
   "styles/reduced-motion.css",

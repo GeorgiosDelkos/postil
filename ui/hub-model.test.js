@@ -41,6 +41,7 @@ test("joins issues with linked PRs, attaches linked plans (preferring parent rol
         priority: "P3",
         priorityScore: 30,
         isDraft: false,
+        reviewDecision: "APPROVED",
         linkedIssues: [],
         checks: [],
       },

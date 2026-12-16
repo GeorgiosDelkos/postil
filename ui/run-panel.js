@@ -102,6 +102,7 @@ export function runPanel({
     // A run the engineer chose to see: read again if the cache let it go.
     want: store.want,
     knownViews: store.knownViews,
+    knownThreads: store.knownThreads,
     startReview: store.startReview,
     answerQuestion: store.answerQuestion,
     holdDraft: dialog.holdDraft,

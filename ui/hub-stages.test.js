@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { availableEmbeddedKeyForStage, resolveEmbeddedTarget } from "./hub-stages.js";
+
+test("resolveEmbeddedTarget routes local open-notes and thread stages into runsView", () => {
+  const notesItem = { id: "open-notes", kind: "open-notes", isActiveRepo: true };
+  assert.deepEqual(resolveEmbeddedTarget(notesItem, { id: "notes" }), {
+    key: "open-notes",
+    prViewTab: null,
+    canToggleNative: false,
+  });
+
+  const threadItem = {
+    id: "thread:R12",
+    kind: "thread",
+    threadId: "R12",
+    isActiveRepo: true,
+    postFixReview: { stages: [{ id: "R13" }] },
+  };
+  assert.equal(resolveEmbeddedTarget(threadItem, { id: "run" })?.key, "thread:R12");
+  assert.equal(resolveEmbeddedTarget(threadItem, { id: "peer_review" })?.key, "thread:R12:review");
+  assert.equal(resolveEmbeddedTarget(threadItem, { id: "apply_or_pr" })?.key, "thread:R12");
+});
+
+test("resolveEmbeddedTarget mounts active-repo Issue stages and falls back for other repos", () => {
+  const issue = {
+    id: "issue:/repo::42",
+    kind: "issue",
+    isActiveRepo: true,
+    hubItem: { kind: "issue", number: 42 },
+    linkedPrItem: { kind: "pullRequest", number: 99 },
+    pipeline: {
+      id: "R10",
+      status: "awaitingGate",
+      stages: [{ kind: "plan" }, { kind: "planJudge" }, { kind: "implement" }],
+      pullRequest: { url: "https://github.com/o/r/pull/99", state: "open" },
+    },
+    prReviewPipeline: { id: "R20", status: "completed", writablePr: false },
+  };
+
+  assert.equal(resolveEmbeddedTarget(issue, { id: "triage" }), null);
+  assert.equal(resolveEmbeddedTarget(issue, { id: "plan" })?.key, "pipeline:R10");
+  assert.equal(resolveEmbeddedTarget(issue, { id: "implement" })?.key, "pipeline:R10");
+  // Already has a linkedPrItem -> open_pr stays native summary card.
+  assert.equal(resolveEmbeddedTarget(issue, { id: "open_pr" }), null);
+  // review_ci embeds PR review pipeline with review tab unless user toggled to "ci".
+  const rev = resolveEmbeddedTarget(issue, { id: "review_ci" });
+  assert.equal(rev?.key, "pipeline:R20");
+  assert.equal(rev?.prViewTab, "review");
+  assert.equal(rev?.canToggleNative, true);
+  assert.equal(resolveEmbeddedTarget(issue, { id: "review_ci" }, { reviewSubMode: "ci" }), null);
+
+  // merge defaults to native checklist, switches to embedded PR controls on demand.
+  assert.equal(resolveEmbeddedTarget(issue, { id: "merge" }), null);
+  assert.equal(
+    resolveEmbeddedTarget(issue, { id: "merge" }, { mergeSubMode: "embedded" })?.key,
+    "pipeline:R10",
+  );
+  assert.equal(availableEmbeddedKeyForStage(issue, { id: "merge" }), "pipeline:R10");
+
+  // Non-active repository never mounts active-repo runsView.
+  const remoteIssue = { ...issue, isActiveRepo: false };
+  assert.equal(resolveEmbeddedTarget(remoteIssue, { id: "plan" }), null);
+  assert.equal(resolveEmbeddedTarget(remoteIssue, { id: "implement" }), null);
+  assert.equal(resolveEmbeddedTarget(remoteIssue, { id: "review_ci" }), null);
+  assert.equal(availableEmbeddedKeyForStage(remoteIssue, { id: "review_ci" }), null);
+});
+
+test("resolveEmbeddedTarget routes PR fix, review_ci, and merge stages cleanly", () => {
+  const pr = {
+    id: "pr:/repo::7",
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem: { kind: "pullRequest", number: 7 },
+    pipeline: { id: "R30", status: "running", writablePr: true },
+  };
+  assert.equal(resolveEmbeddedTarget(pr, { id: "fix" })?.key, "pipeline:R30");
+  const rev = resolveEmbeddedTarget(pr, { id: "review_ci" });
+  assert.equal(rev?.key, "pipeline:R30");
+  assert.equal(rev?.prViewTab, null);
+  assert.equal(
+    resolveEmbeddedTarget(pr, { id: "merge" }, { mergeSubMode: "embedded" })?.key,
+    "pipeline:R30",
+  );
+});

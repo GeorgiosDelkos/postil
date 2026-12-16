@@ -127,6 +127,11 @@ export function runsView({
 }) {
   const ui = {
     shown: false,
+    // Non-null when `ui.dom.shell` is mounted inside the Unified Hub's Right Stage Workbench
+    // rather than `#runs-view`.
+    embeddedHost: null,
+    // Preserves standalone Work mode's selected key across temporary Hub embeds.
+    savedStandaloneKey: null,
     filter: "all",
     query: "",
     // Canonical tree key (`pipeline:R10`, `thread:R12:review`, `note:N1`, etc.) of the selected
@@ -326,7 +331,7 @@ export function runsView({
     detailPane.append(breadcrumbs, detailHeader, detailBody, detailFooter);
 
     shell.append(detailPane);
-    viewEl.replaceChildren(shell);
+    (ui.embeddedHost ?? viewEl).replaceChildren(shell);
 
     ui.dom = {
       shell,
@@ -407,6 +412,10 @@ export function runsView({
     }
   }
 
+  function isRendered() {
+    return ui.shown || ui.embeddedHost !== null;
+  }
+
   function resolveSelectedKey(tree, notes) {
     if (ui.selectedKey?.startsWith("note:")) {
       const noteId = ui.selectedKey.slice(5);
@@ -416,6 +425,9 @@ export function runsView({
     if (ui.selectedKey && findTreeNode(tree, ui.selectedKey)) {
       return ui.selectedKey;
     }
+    // When embedded inside the Unified Hub's workbench for a specific item/stage, never jump to
+    // an unrelated pipeline or thread if the target key is absent.
+    if (ui.embeddedHost) return null;
     if (tree.needsYou.length > 0) return tree.needsYou[0].key;
     if (tree.working.length > 0) return tree.working[0].key;
     if (tree.openPrs?.length > 0) return tree.openPrs[0].key;
@@ -427,12 +439,13 @@ export function runsView({
   function render({ notifyInbox = true } = {}) {
     cachedInboxSnapshot = null;
     cachedBadgeSnapshot = null;
-    if (!ui.shown) return;
+    if (!isRendered()) return;
     ensureShell();
+    const embedded = ui.embeddedHost !== null;
     const { pipelines, liveRuns, knownViews, notes, tree } = gatherData({
       everything: true,
-      filter: ui.filter,
-      query: ui.query,
+      filter: embedded ? "all" : ui.filter,
+      query: embedded ? "" : ui.query,
     });
     forgetGoneExtras(pipelines, tree);
     prReview.forgetGonePrs(collectPrPipelines(pipelines));
@@ -440,7 +453,9 @@ export function runsView({
     ui.selectedKey = resolveSelectedKey(tree, notes);
     loadRunsForSelection(tree, ui.selectedKey);
 
-    cachedInboxSnapshot = { tree, selectedKey: ui.selectedKey, everything: true };
+    if (!embedded) {
+      cachedInboxSnapshot = { tree, selectedKey: ui.selectedKey, everything: true };
+    }
     cachedBadgeSnapshot = workBadgeState({
       pipelines,
       liveRuns,
@@ -448,25 +463,27 @@ export function runsView({
       liveThread: (id) => runs.liveThread(id),
     });
 
-    renderFilterCounts(tree.counts);
+    if (!embedded) renderFilterCounts(tree.counts);
     if (notifyInbox) onListChange();
 
     const moved = ui.selectedKey !== ui.shownKey;
     ui.shownKey = ui.selectedKey;
-    keepFocus(viewEl, () => renderDetailPane(tree, pipelines, liveRuns, knownViews, notes));
+    keepFocus(ui.embeddedHost ?? viewEl, () =>
+      renderDetailPane(tree, pipelines, liveRuns, knownViews, notes),
+    );
     if (moved) ui.dom.detailBody.scrollTop = 0;
     syncClock(liveRuns.length > 0);
   }
 
   function syncClock(hasLive) {
-    if (!hasLive || !ui.shown) {
+    if (!hasLive || !isRendered()) {
       clearInterval(ui.clock);
       ui.clock = null;
       return;
     }
     if (!ui.clock) {
       ui.clock = setInterval(() => {
-        if (!ui.shown || document.hidden) return;
+        if (!isRendered() || document.hidden) return;
         const timeEl = ui.dom?.detailHeader?.querySelector(".runs-live-elapsed");
         if (timeEl) {
           const startedAt = Number(timeEl.dataset.startedAt);
@@ -3034,12 +3051,58 @@ export function runsView({
     });
   }
 
+  function mountEmbedded(hostEl, selectionKey, { prViewTab = null } = {}) {
+    if (!hostEl) return;
+    ensureShell();
+    if (!ui.embeddedHost) {
+      ui.savedStandaloneKey = ui.selectedKey;
+    }
+    const hostChanged = ui.embeddedHost !== hostEl || ui.dom.shell.parentElement !== hostEl;
+    ui.embeddedHost = hostEl;
+    if (hostChanged) {
+      hostEl.replaceChildren(ui.dom.shell);
+    }
+    let tabChanged = false;
+    if (prViewTab && selectionKey?.startsWith("pipeline:")) {
+      const pid = selectionKey.split(":")[1];
+      if (pid && ui.prViewTab.get(pid) !== prViewTab) {
+        ui.prViewTab.set(pid, prViewTab);
+        tabChanged = true;
+      }
+    }
+    const keyChanged = selectionKey !== ui.selectedKey;
+    if (keyChanged || hostChanged || tabChanged) {
+      ui.selectedKey = selectionKey;
+      ui.detailDigest = null;
+    }
+    render({ notifyInbox: false });
+  }
+
+  function unmountEmbedded() {
+    if (!ui.embeddedHost) return;
+    ui.embeddedHost = null;
+    ui.selectedKey = ui.savedStandaloneKey;
+    ui.savedStandaloneKey = null;
+    ui.detailDigest = null;
+    if (ui.dom?.shell && ui.dom.shell.parentElement !== viewEl) {
+      viewEl.replaceChildren(ui.dom.shell);
+    }
+    if (!ui.shown) {
+      ui.activePermissionRunId = null;
+      syncClock(false);
+    }
+  }
+
   return {
     show() {
+      unmountEmbedded();
       ui.shown = true;
       viewEl.hidden = false;
       document.body.classList.add("runs-mode");
       ensureShell();
+      if (ui.dom.shell.parentElement !== viewEl) {
+        viewEl.replaceChildren(ui.dom.shell);
+      }
       render();
     },
     hide() {
@@ -3049,6 +3112,9 @@ export function runsView({
       syncClock(false);
       onListChange();
     },
+    mountEmbedded,
+    unmountEmbedded,
+    isEmbedded: () => ui.embeddedHost !== null,
     isShown: () => ui.shown,
     inboxData,
     selectKey,
@@ -3065,7 +3131,7 @@ export function runsView({
     selectPlanGate(id) {
       selectKey(`pipeline:${id}`, { clearFilters: true });
     },
-    activePermissionRunId: () => (ui.shown ? ui.activePermissionRunId : undefined),
+    activePermissionRunId: () => (isRendered() ? ui.activePermissionRunId : undefined),
     selectRun,
     selectNote,
     deleteWorkItem,
@@ -3084,7 +3150,7 @@ export function runsView({
       clearFiltersForSelection();
       ui.selectedKey = holder.key;
       ui.detailDigest = null;
-      if (ui.shown) render();
+      if (isRendered()) render();
     },
     render,
     badgeState,

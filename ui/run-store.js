@@ -614,6 +614,8 @@ export function runStore({ render, onChange, onLoaded, onError }) {
     },
     checkPullRequests,
     knownViews,
+    // Read-only snapshot of every thread record already fetched (`{ [id]: record }`).
+    knownThreads: () => Object.fromEntries(threads),
     // Lightweight summaries of every run (`GET /api/runs`'s `index`), overlaid with live
     // status from in-memory views so streaming transitions update the Work Tree immediately.
     index: () =>

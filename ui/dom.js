@@ -176,7 +176,20 @@ const UI_ICON_PATHS = {
   ],
   arrowRight: ['<path d="M3.5 8h9M9 4.5 12.5 8 9 11.5"/>'],
   chevronDown: ['<path d="M4 6l4 4 4-4"/>'],
+  chevronLeft: ['<path d="M10 4 6 8l4 4"/>'],
   chevronRight: ['<path d="M6 4l4 4-4 4"/>'],
+  plan: [
+    '<rect x="3" y="2.5" width="10" height="11" rx="1.5"/>',
+    '<path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/>',
+  ],
+  note: [
+    '<path d="M3.5 3h9a1 1 0 0 1 1 1v6.25L10.25 13.5H3.5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/>',
+    '<path d="M10 13.25V10.5a.5.5 0 0 1 .5-.5h2.75"/>',
+  ],
+  terminal: [
+    '<rect x="2.25" y="3" width="11.5" height="10" rx="1.75"/>',
+    '<path d="M5 6.5 7 8.25 5 10M8.5 10h2.5"/>',
+  ],
   sparkles: ['<path d="M8 2.5 9.2 6.8 13.5 8 9.2 9.2 8 13.5 6.8 9.2 2.5 8 6.8 6.8Z"/>'],
   cloud: [
     '<path d="M4.75 12h7a2.5 2.5 0 0 0 .4-4.96A3.75 3.75 0 0 0 5 6.2a2.75 2.75 0 0 0-.25 5.8Z"/>',
