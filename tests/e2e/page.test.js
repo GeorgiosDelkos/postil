@@ -489,6 +489,143 @@ test("the palette finds work, files and commands, and Escape leaves it and stays
   await page.locator("#crumbs", { hasText: "a.rs" }).waitFor();
 });
 
+test("the dock in Code reads the Hub by itself, and offers what waits as it comes", async (t) => {
+  const { page, api } = await openProject(t, "ask-number");
+  const next = page.locator("#code-dock-next .dock-main");
+  await page.locator("#code-dock").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#hub").isVisible(), false);
+  await next.filter({ hasText: "Add repository" }).waitFor();
+
+  // A run that asks something waits for the engineer, who is still in Code.
+  const note = await addNote(api, "Count them.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await next.filter({ hasText: "Answer" }).click();
+  await page.locator("#hub form.question").waitFor();
+
+  // Stopped, it is no longer offered back in Code.
+  const { id } = await api("api/run");
+  await api("api/run/cancel", { method: "POST", body: JSON.stringify({ run: id }) });
+  await page.locator("#toggle-files").click();
+  await page.waitForFunction(
+    () => !document.querySelector("#code-dock-next .dock-main")?.textContent.includes("Answer"),
+  );
+});
+
+test("the timeline says why GitHub is not read, also beside other work", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const broken = { path: "/r", name: "r", selected: true, exists: true, error: "no token" };
+    const hub = { ...(await response.json()), syncing: false, repos: [broken] };
+    await route.fulfill({ response, json: hub });
+  });
+  await page.evaluate(() => window.postil.hubChanged());
+  await openHubView(page);
+  await laneOf(page, "thread:").waitFor();
+  const calm = page.locator("#hub .line-all-clear");
+  await calm.getByText("Could not read r").waitFor();
+  assert.equal(await calm.count(), 1);
+});
+
+test("Code shows the code from the timeline, also after the map alone", async (t) => {
+  const { page } = await openProject(t, "plain", "new", { asShipped: true });
+  await page.evaluate(() => window.postil.menu("map"));
+  await page.waitForFunction(() => document.body.classList.contains("map-alone"));
+  await openWorkView(page);
+  await page.locator("#toggle-files").click();
+  await page.locator("#hub").waitFor({ state: "hidden" });
+  await page.locator("#code-pane #code").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#map").isVisible(), false);
+});
+
+test("a run's changes close an empty note box, and wait for one with text", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.locator('#files .file[data-path="src/b.rs"]').click();
+  await page.locator("#crumbs b").filter({ hasText: "b.rs" }).waitFor();
+  const box = page.locator("#composer-host .composer");
+  const changes = page.locator("#changes-view");
+  const openChanges = async () => {
+    await page.locator("#run .run-entry").click();
+    await page.locator("#run-detail").getByRole("button", { name: "Changes" }).click();
+  };
+
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  await box.locator("textarea").fill("On b.");
+  await openChanges();
+  await box.getByText("Save or discard this note before showing the changes.").waitFor();
+  assert.equal(await changes.isVisible(), false);
+  assert.equal(await box.locator("textarea").inputValue(), "On b.");
+
+  await box.locator("textarea").fill("");
+  await openChanges();
+  await changes.waitFor();
+  assert.equal(await box.count(), 0);
+});
+
+test("Recent files finds a file by its path", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.locator('#files .dir[data-path="src"]').click();
+  for (const name of ["a.rs", "b.rs"]) {
+    await page.locator(`#files .file[data-path="src/${name}"]`).click();
+    await page.locator("#crumbs b").filter({ hasText: name }).waitFor();
+  }
+  await page.keyboard.press("Meta+e");
+  await page.getByRole("combobox", { name: "Recent files" }).fill("src/a");
+  await page.getByRole("option", { name: /a\.rs/ }).waitFor();
+});
+
+test("a follow-up sent from the Hub with the caret in its box leaves the box empty", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await openWorkView(page);
+  await openLane(page, "thread:");
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.getByRole("button", { name: "Stop", exact: true }).click();
+  const box = view.locator(".runs-followup-input:enabled");
+  await box.fill("And the tests.");
+  const sent = page.waitForRequest("**/api/run/follow");
+  await page.keyboard.press("Meta+Enter");
+  await sent;
+  await page.waitForFunction(
+    () => document.querySelector("#hub .runs-followup-input")?.value === "",
+  );
+});
+
+test("the judge and publishing wait for a plan's edits to be saved", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const { path, name } = await api("api/repo").then((repo) => ({
+    path: repo.root,
+    name: repo.name ?? "repo",
+  }));
+  const plan = await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: path, repoName: name, title: "Faster start" }),
+  });
+  const document = { summary: "Load less.", approach: "Lazily.", steps: [] };
+  await api("api/plans/update", {
+    method: "PUT",
+    body: JSON.stringify({ id: plan.id, document }),
+  });
+  await page.reload();
+  let asked = 0;
+  await page.route(/\/api\/plans\/(judge|publish)/, (route) => {
+    asked += 1;
+    return route.abort();
+  });
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  const item = page.locator("#hub .hub-stage-wb-embedded");
+  await item.getByRole("button", { name: "Edit the plan" }).click();
+  await item.getByLabel("Summary").fill("Load nothing.");
+  await item.locator('[data-focus-key="plan-judge"]').click();
+  await page.getByText("Save or cancel your edits of the plan first.").waitFor();
+  assert.equal(asked, 0);
+});
+
 test("a repository change that fails while a sync is shown keeps polling", async (t) => {
   const { page } = await openProject(t, "plain");
   // A sync under way, every read: the page polls while it lasts.

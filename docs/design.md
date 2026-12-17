@@ -703,8 +703,8 @@ Built in `src/run.rs` (with `src/run/ending.rs` and `src/run/prompts.rs`) and
   pending, since an agent streams its reply in many small parts. The Hub's changes (a sync
   ended, an event raised or read, Autopilot launched or paused, a pipeline of any project
   this app has open moved on) come by a call of their own,
-  `window.postil.hubChanged()`, coalesced the same way: the page then reads the Hub again, or
-  only its badge's count while the Hub is hidden, and reads neither for a run's chunk. A
+  `window.postil.hubChanged()`, coalesced the same way: the page then reads the Hub again,
+  hidden or not, as the dock of Code and Map says what waits, and does not for a run's chunk. A
   pipeline another Postil process runs tells this one nothing: while the Hub shows one
   (`runsElsewhere` on its item's pipeline) the page reads the Hub again every 1.5 s.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`

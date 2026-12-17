@@ -152,12 +152,13 @@ export function hubView({
   onOpenPlanSession = null,
   onCreatePlan = null,
   onBadgeChange,
+  // What waits may have changed while the Hub is hidden: `nextKey` and `nextButton` say it.
+  onHiddenChange = null,
   onNotice,
   onError,
 }) {
   const ui = {
     shown: false,
-    dirtyWhenHidden: false,
     // A quiet reload after the Hub changed is under way, and another is owed after it.
     refreshing: false,
     refreshAgain: false,
@@ -172,7 +173,7 @@ export function hubView({
     recent: [],
     rangeId: readChoice(RANGE_KEY) ?? "1d",
     onlyMine: readChoice(ONLY_MINE_KEY) === "true",
-    // What the last draw of the timeline put on it, in its order.
+    // What is on the timeline, in its order, kept up while the Hub is hidden too.
     lanes: [],
     // Canonical unified item ID (`issue:...`, `pr:...`, `plan:...`, `thread:...`, `open-notes`).
     selectedId: null,
@@ -211,9 +212,6 @@ export function hubView({
     // Background loads failed in a row: the poll waits longer after each.
     pollFailures: 0,
     lastAutoSyncMs: 0,
-    // The badge's count is being read, and whether it was asked for again meanwhile.
-    badgeInFlight: false,
-    badgeAgain: false,
     loadSeq: 0,
     // Bumped by a pause or resume: a load that started before it does not put the old state back.
     autopilotSeq: 0,
@@ -358,10 +356,10 @@ export function hubView({
   /**
    * Reloads the Hub quietly after it changed (`changed`): throttled to at most once per
    * `BG_REFRESH_COOLDOWN_MS` with a single trailing reload, so the repositories of one Sync
-   * all, each ending with a change of its own, do not reload the Hub one after another.
+   * all, each ending with a change of its own, do not reload the Hub one after another. While
+   * it is hidden too: the dock of Code and Map says what waits, and the bell what happened.
    */
   function refreshInBackground() {
-    if (!ui.shown) return;
     if (ui.refreshing) {
       ui.refreshAgain = true;
       return;
@@ -371,7 +369,7 @@ export function hubView({
       if (!ui.refreshTimer) {
         ui.refreshTimer = setTimeout(() => {
           ui.refreshTimer = null;
-          if (ui.shown) void runBackgroundRefresh();
+          void runBackgroundRefresh();
         }, BG_REFRESH_COOLDOWN_MS - elapsedMs);
       }
       return;
@@ -380,7 +378,7 @@ export function hubView({
   }
 
   async function runBackgroundRefresh() {
-    if (ui.refreshing || !ui.shown) return;
+    if (ui.refreshing) return;
     ui.refreshing = true;
     ui.refreshAgain = false;
     ui.lastBgRefreshMs = Date.now();
@@ -388,7 +386,7 @@ export function hubView({
       await load({ background: true });
     } finally {
       ui.refreshing = false;
-      if (ui.refreshAgain && ui.shown) {
+      if (ui.refreshAgain) {
         ui.refreshAgain = false;
         refreshInBackground();
       }
@@ -423,42 +421,13 @@ export function hubView({
     }
   }
 
-  // Reads the open-item count for the rail's Triage badge while the Hub is hidden: shown, its
-  // own loads bring the count. One read at a time: asked for during one, the count is read once
-  // more after it, as the one under way may be older than the change that asked. The Hub's
-  // changes are few (app.js, `hubChanged`), so the reads are not spaced out.
-  async function syncBadge() {
-    if (ui.badgeInFlight) {
-      ui.badgeAgain = true;
-      return;
-    }
-    ui.badgeInFlight = true;
-    try {
-      do {
-        ui.badgeAgain = false;
-        if (ui.shown) break;
-        const badge = await fetchJson("api/hub/badge");
-        // Shown meanwhile, the Hub's load is the newer read.
-        if (!ui.shown) {
-          onBadgeChange?.(badge.openItems ?? 0);
-          drawBell(badge.unreadEvents ?? 0);
-        }
-      } while (ui.badgeAgain);
-    } catch {
-      // Non-critical background badge update.
-    } finally {
-      ui.badgeInFlight = false;
-    }
-  }
-
   // Background sync is owned by the Rust Hub scheduler; keep a throttled focus refresh so
   // returning to the window shows updates without spamming requests on quick app switches.
   const FOCUS_REFRESH_COOLDOWN_MS = 30_000;
   function maybeRefreshOnFocus() {
     if (!ui.shown || document.hidden || ui.refreshing) return;
-    if (!ui.dirtyWhenHidden && Date.now() - ui.lastBgRefreshMs < FOCUS_REFRESH_COOLDOWN_MS) return;
-    ui.dirtyWhenHidden = false;
-    void refreshInBackground();
+    if (Date.now() - ui.lastBgRefreshMs < FOCUS_REFRESH_COOLDOWN_MS) return;
+    refreshInBackground();
   }
 
   document.addEventListener("visibilitychange", maybeRefreshOnFocus);
@@ -479,7 +448,10 @@ export function hubView({
       ui.autopilot?.enabled &&
       !ui.autopilot.paused &&
       ui.autopilot.pendingCount > 0;
-    if (ui.shown && (ui.data?.syncing || runsElsewhere || aiEvaluating || scanning || deferred)) {
+    // Hidden, only the search for `gh` is waited for: nothing tells of its end, and a sync's end
+    // is told (`changed`).
+    const waits = ui.data?.syncing || runsElsewhere || aiEvaluating || deferred;
+    if (scanning || (ui.shown && waits)) {
       const base = scanning
         ? 400
         : ui.data?.syncing
@@ -1129,26 +1101,30 @@ export function hubView({
   }
 
   function scheduleLiveRefresh() {
-    if (!ui.shown || ui.liveRaf !== null) return;
+    if (ui.liveRaf !== null) return;
     ui.liveRaf = requestAnimationFrame(() => {
       ui.liveRaf = null;
-      if (ui.shown) render();
+      render();
     });
   }
 
   function render() {
-    if (!ui.shown) return;
-    const dom = ensureShell();
-    const settingsView = getSettingsView?.() ?? null;
-    if (settingsView?.settings) {
-      models.request(settingsView.settings);
-    }
     const localPipelineIds = getLocalPipelineIds();
     if (requestThread) {
       for (const pid of localPipelineIds) requestThread(pid);
     }
     const nowMs = Date.now();
     const model = buildModel(nowMs);
+    if (!ui.shown) {
+      ui.lanes = currentLanes(model, nowMs);
+      onHiddenChange?.();
+      return;
+    }
+    const dom = ensureShell();
+    const settingsView = getSettingsView?.() ?? null;
+    if (settingsView?.settings) {
+      models.request(settingsView.settings);
+    }
     pruneItemMaps(model);
     const selected = activeUnifiedItem(model);
     if (selected) {
@@ -1468,15 +1444,13 @@ export function hubView({
       const look = { icon: "layers", label: "Repositories", run: choose };
       return say("fail", "alertCircle", `Could not read ${broken.name}`, broken.error, look);
     }
-    if (!ui.data.ghAvailable && !ui.data.ghScanning) {
-      return say("fail", "alertCircle", "GitHub could not be read");
-    }
-    return say("work", "check", "All clear");
+    if (ui.data.ghScanning) return say("work", "refresh", "Reading GitHub…");
+    if (!ui.data.ghAvailable) return say("fail", "alertCircle", "GitHub could not be read");
+    return say("work", "check", "All clear", "Nothing needs you.");
   }
 
-  // What the timeline shows when there is nothing on it, or null.
-  function emptyLine(lanes) {
-    if (lanes.length > 0) return null;
+  // What the timeline shows where what waits would stand, when nothing does.
+  function calmNode() {
     const state = lineState();
     const node = el("div", "line-all-clear");
     node.dataset.digest = JSON.stringify([state.title, state.text]);
@@ -1501,7 +1475,7 @@ export function hubView({
       rangeId: ui.rangeId,
       onlyMine: ui.onlyMine,
       manyRepos: (ui.data?.repos ?? []).filter((repo) => repo.selected).length > 1,
-      empty: emptyLine(ui.lanes),
+      calm: calmNode(),
       doneCount: ui.doneCount,
     });
     renderHomeDock(dom);
@@ -3057,36 +3031,19 @@ export function hubView({
       document.body.classList.add("hub-mode");
       hubEl.hidden = false;
       render();
-      // Keep already-loaded Hub data, models, and DOM intact across view switches; only fetch
-      // on first show or when the server notified us of a change while Hub was hidden.
-      if (ui.data === null || ui.dirtyWhenHidden) {
-        ui.dirtyWhenHidden = false;
-        void load({ background: ui.data !== null });
-      } else {
-        syncPoll();
-      }
+      // What is known shows at once and is read again: while the Hub was hidden nothing told of
+      // what another Postil's runs did.
+      void load({ background: ui.data !== null });
     },
     hide() {
-      const hadPendingRefresh = ui.refreshTimer !== null || ui.refreshAgain || ui.refreshing;
       ui.shown = false;
-      clearTimeout(ui.pollTimer);
-      clearTimeout(ui.refreshTimer);
+      syncPoll();
       clearInterval(ui.timelineClock);
-      if (ui.liveRaf !== null) {
-        cancelAnimationFrame(ui.liveRaf);
-        ui.liveRaf = null;
-      }
       ui.timelineClock = null;
       ui.dom?.line.stop();
-      ui.refreshTimer = null;
-      ui.refreshAgain = false;
       clearEmbeddedWork();
       document.body.classList.remove("hub-mode");
       hubEl.hidden = true;
-      if (hadPendingRefresh) {
-        ui.dirtyWhenHidden = true;
-        void syncBadge();
-      }
     },
     isShown: () => ui.shown,
     onLiveWorkChange() {
@@ -3157,15 +3114,8 @@ export function hubView({
     selectWorkKey(key, opts) {
       selectWorkKeyInternal(key, opts);
     },
-    // The Hub changed on the server: shown, it is read again, which brings the badge's count
-    // too; hidden, mark dirty for next show and update only the badge's count.
-    changed() {
-      if (ui.shown) refreshInBackground();
-      else {
-        ui.dirtyWhenHidden = true;
-        void syncBadge();
-      }
-    },
+    // The Hub changed on the server: it is read again, shown or not.
+    changed: refreshInBackground,
     findPrItem(repoPath, number) {
       if (!repoPath || !number) return null;
       const norm = (p) => (p ? p.replace(/^\/private(?=\/)/, "") : "");

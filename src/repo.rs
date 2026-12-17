@@ -2262,11 +2262,12 @@ impl Repo {
 
     /// All uncommitted changes in the working tree against `HEAD` (or against nothing when the
     /// repository has no commits yet), as the page reads them ([`PageDiff`]), or only those to
-    /// `file` when given. An untracked file that is not ignored is a new file in it.
+    /// `file` when given. An untracked file that is not ignored is a new file in it, unless git
+    /// cannot snapshot the working tree: then only the changes to tracked files are.
     ///
     /// # Errors
     ///
-    /// [`Error::OutsideRepository`] as for [`Repo::read`], and those of [`Repo::snapshot`].
+    /// [`Error::OutsideRepository`] as for [`Repo::read`], and the git errors.
     pub(crate) fn working_diff(&self, file: Option<&str>) -> Result<PageDiff> {
         self.working_diff_within(file, DiffLimits::PAGE)
     }
@@ -2281,9 +2282,17 @@ impl Repo {
             Some(head) => head,
             None => self.empty_tree()?,
         };
-        let after = self.snapshot()?;
-        let between = [before.as_str(), after.as_str(), "--"];
-        let against = [&between, file.as_deref().as_slice()].concat();
+        let mut against = vec![before.as_str()];
+        let after = match self.snapshot() {
+            Ok(tree) => Some(tree),
+            // One untracked item git cannot add (a file it may not read, a repository with no
+            // commit) must not hide every other change: the files as they are, without it.
+            Err(Error::Git { .. }) => None,
+            Err(error) => return Err(error),
+        };
+        against.extend(after.as_deref());
+        against.push("--");
+        against.extend(file.as_deref());
         page_diff(&self.root, &against, limits)
     }
 
