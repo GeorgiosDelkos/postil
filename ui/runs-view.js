@@ -2425,6 +2425,11 @@ export function runsView({
 
     if (actionable && isReadOnly) {
       more.push(cleanup("Clean up"));
+    } else if (actionable && !pr && !busy && record.tip && record.tip === record.fork) {
+      // Nothing was changed: what is left is to write to the agent, or to drop it. The rest stays
+      // at hand, for a commit the engineer made in the worktree.
+      if (reviewControl) more.push(reviewControl);
+      more.push(apply(false), openPr(false), cleanup("Discard"));
     } else if (actionable && !pr) {
       if (reviewControl) acts.push(reviewControl);
       // An issue's work goes to GitHub, a note's into the engineer's own files.

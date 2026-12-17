@@ -1050,6 +1050,46 @@ fn a_three_way_apply_that_cannot_read_the_working_tree_says_so_apart_from_a_conf
     assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
 }
 
+/// The file an earlier apply made is untracked until the engineer adds it: another thread that
+/// adds the same one merges with it, and does not refuse the whole patch.
+#[test]
+fn a_three_way_apply_merges_with_an_untracked_file() {
+    let dir = TempDir::new("repo-apply-untracked");
+    let root = dir.path();
+    init_repo(root);
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    fs::write(root.join("a.txt"), "two\n").unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    fs::write(root.join("tests/new é.txt"), "theirs\n").unwrap();
+    fs::write(root.join("tests/other.txt"), "other\n").unwrap();
+    let tip = repo.commit_all("second").unwrap();
+    let patch = repo.patch(&fork, &tip).unwrap();
+    git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+
+    fs::create_dir_all(root.join("tests")).unwrap();
+    let new = root.join("tests/new é.txt");
+    fs::write(&new, "mine\n").unwrap();
+    assert_eq!(repo.apply_three_way(&patch).unwrap(), ["tests/new é.txt"]);
+    let merged = fs::read_to_string(&new).unwrap();
+    assert!(
+        merged.contains("<<<<<<<") && merged.contains("mine\n") && merged.contains("theirs\n"),
+        "{merged}"
+    );
+    let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    assert_eq!(read("a.txt"), "two\n");
+    assert_eq!(read("tests/other.txt"), "other\n");
+    let staged = git(root, &["diff", "--cached", "--name-only"]).unwrap();
+    assert_eq!(staged, "", "the engineer's index stays");
+
+    // The same text on both sides is no conflict.
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    fs::write(&new, "theirs\n").unwrap();
+    assert_eq!(repo.apply_three_way(&patch).unwrap(), [""; 0]);
+    assert_eq!(fs::read_to_string(&new).unwrap(), "theirs\n");
+}
+
 #[test]
 fn parse_grep_line_needs_all_four_fields() {
     let found = parse_grep_line(b"a b\x003\x007\x00text: with\x00nul\n").unwrap();

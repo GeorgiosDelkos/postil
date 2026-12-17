@@ -1843,10 +1843,25 @@ test("the run's dialog shows its branch, and Apply ends the thread once the run 
       t.diagnostic(`branch section: ${drawn}`);
       throw error;
     });
+  // What it writes is listed at once: the window does not lose the focus for it.
+  let applied = false;
+  await page.route("**/api/thread/apply", async (route) => {
+    applied = true;
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { conflicts: ["src/a.rs"] } });
+  });
+  await page.route("**/api/repo", async (route) => {
+    const response = await route.fetch();
+    const json = { ...(await response.json()), fileStatus: applied ? { "src/a.rs": "M" } : {} };
+    await route.fulfill({ response, json });
+  });
   await explained(detail.getByRole("button", { name: "Apply", disabled: false }).click());
   await explained(detail.locator(".run-thread-line").filter({ hasText: "Applied" }).waitFor());
   const thread = await api("api/thread?id=R1");
   assert.equal(thread.state, "applied");
+  await page.locator('#mode-changed[title="1 changed file"]').waitFor({ state: "attached" });
+  // And a file left with conflict markers is named.
+  await page.locator("#toast").filter({ hasText: "to resolve in src/a.rs." }).waitFor();
 });
 
 test("a run's card marks its worst check, and a Checks row opens the step that ran it", async (t) => {

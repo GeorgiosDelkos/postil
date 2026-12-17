@@ -132,6 +132,7 @@ fn a_three_way_apply_merges_into_unstaged_edits_and_leaves_the_index_alone() {
     let body = serde_json::json!({ "thread": "R1", "threeWay": true }).to_string();
     let (status, reply) = post(&site, &format!("{THREAD}/apply"), &body);
     assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply, r#"{"conflicts":["a.txt"]}"#);
 
     // Merged into the unstaged edit, with markers where the two clash.
     let merged = fs::read_to_string(repo.root.join("a.txt")).unwrap();

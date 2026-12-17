@@ -47,7 +47,7 @@ import {
 } from "./hub.js";
 import { isPipelineActive, pipelineStatusLabel, prNumberOf } from "./runs-overview.js";
 import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
-import { laneOf, laneTag, lanesOf } from "./line-model.js";
+import { laneOf, laneTag, lanesOf, plainTitle } from "./line-model.js";
 import { lineView } from "./line-view.js";
 import { sheet } from "./sheet.js";
 import { spineView } from "./spine-view.js";
@@ -1289,6 +1289,7 @@ export function hubView({
       } else if (name === "autopilot") {
         fillAutopilot(panel, {
           ap: ui.autopilot,
+          rules: getSettingsView?.()?.settings?.autopilot ?? null,
           busy: ui.autopilotBusy,
           change: (change) => void mutateAutopilot(change),
           openRules() {
@@ -1867,8 +1868,8 @@ export function hubView({
     const back = iconButton("chevronLeft", "Timeline (esc)", backToLine);
     back.classList.add("item-back");
     back.dataset.focusKey = "item-back";
-    const title = el("h1", "item-title", selected.title);
-    title.title = selected.title;
+    const title = el("h1", "item-title", plainTitle(selected.title));
+    title.title = title.textContent;
     title.tabIndex = -1;
     title.dataset.focusKey = "item-title";
     const end = el("div", "item-end");

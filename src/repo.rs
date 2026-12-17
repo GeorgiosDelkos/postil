@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -2160,24 +2161,25 @@ impl Repo {
 
     /// Applies `patch` with `git apply --3way`, so a hunk that overlaps the engineer's own
     /// edits is merged, with conflict markers where it clashes, instead of refusing the whole
-    /// patch. Returns `Ok(())` both when the patch applies cleanly and when git writes conflict
-    /// markers into the working tree; `Err` only when git applied nothing.
+    /// patch. Returns the files git wrote conflict markers into, none when the patch applies
+    /// cleanly; `Err` only when git applied nothing.
     ///
     /// `--3way` stages what it applies, and wants each file it patches to match the index: it
     /// runs through an index of Postil's own instead, the engineer's with every tracked change
-    /// of the working tree added, which is deleted after. The engineer's index is left as it
-    /// was, and unstaged edits are what the patch merges into.
+    /// of the working tree added, and each untracked file the patch writes, which is deleted
+    /// after. The engineer's index is left as it was, and unstaged edits are what the patch
+    /// merges into.
     ///
     /// # Errors
     ///
     /// [`Error::CopyIndex`] when the index cannot be copied; [`Error::ReadWorkingTree`] when
     /// the working tree's tracked changes cannot be added to it; the git error when git cannot
     /// apply or 3-way merge the patch.
-    pub(crate) fn apply_three_way(&self, patch: &[u8]) -> Result<()> {
+    pub(crate) fn apply_three_way(&self, patch: &[u8]) -> Result<Vec<String>> {
         // A unique name only: two windows may apply at once.
         static APPLIES: AtomicU64 = AtomicU64::new(0);
         if patch.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let index = self.postil_dir().join("apply").join(format!(
             "{}.{}.index",
@@ -2194,8 +2196,11 @@ impl Repo {
             Error::Git { stderr, .. } => Error::ReadWorkingTree { stderr },
             error => error,
         })?;
-        let unmerged_before =
-            run_git(&self.root, Some(&index), &["ls-files", "--unmerged"]).unwrap_or_default();
+        self.add_untracked_of(patch, &index)?;
+        let unmerged = || {
+            run_git(&self.root, Some(&index), &["ls-files", "--unmerged", "-z"]).unwrap_or_default()
+        };
+        let before = unmerged();
         let args = [
             "-c",
             "core.hooksPath=/dev/null",
@@ -2206,23 +2211,61 @@ impl Repo {
         ]
         .map(OsStr::new);
         match run_git_with(&self.root, Search::Here, Some(&index), &args, Some(patch)) {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(Vec::new()),
             Err(error) if matches!(&error, Error::Git { stderr, .. } if stderr.contains("with conflicts")) =>
             {
                 // Only treat a failed `git apply --3way` as applied-with-conflicts when git
                 // actually wrote new unmerged conflict entries into Postil's temp index. When a
                 // later file in a multi-file patch fails `check_patch_list`, git aborts before
                 // writing anything to disk even though stderr still mentions "with conflicts".
-                let unmerged_after = run_git(&self.root, Some(&index), &["ls-files", "--unmerged"])
-                    .unwrap_or_default();
-                if !unmerged_after.is_empty() && unmerged_after != unmerged_before {
-                    Ok(())
-                } else {
+                let before: HashSet<&str> = before.split('\0').collect();
+                // Each `<mode> <object> <stage>\t<path>`, a path's stages one after the other.
+                let mut clashed: Vec<String> = unmerged()
+                    .split('\0')
+                    .filter(|entry| !before.contains(entry))
+                    .filter_map(|entry| Some(entry.split_once('\t')?.1.to_owned()))
+                    .collect();
+                clashed.dedup();
+                if clashed.is_empty() {
                     Err(error)
+                } else {
+                    Ok(clashed)
                 }
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Adds to `index` each file `patch` names that is in the working tree and not in `index`:
+    /// one the engineer has not added yet, as a file an earlier apply made. `git apply --3way`
+    /// refuses the whole patch over it otherwise, when two threads each add the same file.
+    fn add_untracked_of(&self, patch: &[u8], index: &Path) -> Result<()> {
+        let numstat = ["apply", "--numstat", "-z", "-"].map(OsStr::new);
+        let named = run_git_with(&self.root, Search::Here, None, &numstat, Some(patch))?;
+        let tracked = run_git_bytes(&self.root, Some(index), &["ls-files", "-z"])?;
+        let tracked: HashSet<&[u8]> = tracked.split(|&byte| byte == 0).collect();
+        let mut add = Vec::new();
+        // Each `<added>\t<deleted>\t<path>`.
+        for line in named.split(|&byte| byte == 0) {
+            let Some(path) = line.splitn(3, |&byte| byte == b'\t').nth(2) else {
+                continue;
+            };
+            let file = fs::symlink_metadata(self.root.join(OsStr::from_bytes(path)));
+            if !tracked.contains(path) && file.is_ok_and(|found| !found.is_dir()) {
+                add.extend_from_slice(path);
+                add.push(0);
+            }
+        }
+        if add.is_empty() {
+            return Ok(());
+        }
+        let args = ["update-index", "--add", "-z", "--stdin"].map(OsStr::new);
+        run_git_with(&self.root, Search::Here, Some(index), &args, Some(&add))
+            .map(drop)
+            .map_err(|error| match error {
+                Error::Git { stderr, .. } => Error::ReadWorkingTree { stderr },
+                error => error,
+            })
     }
 
     /// Searches tracked files in the repository with `git grep`, returning up to

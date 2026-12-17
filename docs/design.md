@@ -1071,10 +1071,11 @@ Three things end a thread, each one of the engineer's clicks:
   is refused (409) with the files that clash, and the thread stays open. **3-Way Apply**
   (`threeWay` on `/api/thread/apply`) merges instead, with `git apply --3way`: a hunk that
   overlaps the engineer's own edits is merged into them, with conflict markers where the two
-  clash, and the thread ends applied. `--3way` stages what it applies and wants each file to
+  clash, and the thread ends applied; the page names the files that have them. `--3way` stages what it applies and wants each file to
   match the index, so it runs through an index of Postil's own, `<git dir>/postil/apply/`: the
-  engineer's, with every tracked change of the working tree added, deleted after. Postil leaves
-  the engineer's index alone (section "The changes view").
+  engineer's, with every tracked change of the working tree added and each untracked file the
+  patch writes (two threads may add the same one), deleted after. Postil leaves the engineer's
+  index alone (section "The changes view").
 - **Discard** ends the thread with nothing applied.
 - **A merged or closed pull request** (built, `src/run/pull.rs`, `src/github.rs`). Open pull
   request, in the thread's dialog, does not end the thread. It is never automatic: it writes
