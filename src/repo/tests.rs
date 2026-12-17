@@ -1365,3 +1365,103 @@ fn fetch_pr_base_fetches_remote_branch_into_scoped_ref_and_rejects_bad_names() {
         Err(Error::BadRequest(_))
     ));
 }
+
+#[test]
+fn newest_base_is_the_upstream_only_when_it_adds_to_head() {
+    let dir = TempDir::new("repo-newest-base");
+    let remote_dir = dir.path().join("remote.git");
+    let mine = dir.path().join("mine");
+    let theirs = dir.path().join("theirs");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let run = |at: &Path, args: &[&str]| git(at, args).unwrap();
+    run(
+        dir.path(),
+        &["init", "--bare", "--quiet", remote_dir.to_str().unwrap()],
+    );
+    for at in [&mine, &theirs] {
+        fs::create_dir_all(at).unwrap();
+        run(at, &["init", "--quiet", "-b", "main"]);
+        run(at, &["config", "user.name", "Postil Test"]);
+        run(at, &["config", "user.email", "postil-test@example.invalid"]);
+    }
+    let repo = Repo::open(&mine).unwrap();
+    assert_eq!(repo.newest_base(&path).unwrap(), None, "no commit yet");
+    fs::write(mine.join("a.txt"), "one\n").unwrap();
+    let first = repo.commit_all("first").unwrap();
+    assert_eq!(
+        repo.newest_base(&path).unwrap(),
+        Some(first.clone()),
+        "no remote"
+    );
+    let url = remote_dir.to_str().unwrap();
+    run(&mine, &["remote", "add", "origin", url]);
+    run(&mine, &["push", "--quiet", "origin", "main"]);
+
+    // Someone else's merge lands on the remote.
+    run(&theirs, &["pull", "--quiet", url, "main"]);
+    fs::write(theirs.join("b.txt"), "two\n").unwrap();
+    let merged = Repo::open(&theirs).unwrap().commit_all("second").unwrap();
+    run(&theirs, &["push", "--quiet", url, "main"]);
+    assert_eq!(repo.newest_base(&path).unwrap(), Some(merged.clone()));
+    assert_eq!(repo.head().unwrap(), Some(first.clone()), "HEAD stays");
+    assert_eq!(
+        repo.remote_branch_commit("origin", "main").unwrap(),
+        Some(merged.clone()),
+        "what a pull request is compared with"
+    );
+
+    // The engineer switches to a branch at the same commit while the remote is asked.
+    run(&mine, &["branch", "other"]);
+    let switch = format!(
+        "git -C '{}' checkout --quiet other; git-upload-pack",
+        mine.display()
+    );
+    run(&mine, &["config", "remote.origin.uploadpack", &switch]);
+    assert_eq!(
+        repo.newest_base(&path).unwrap(),
+        Some(first.clone()),
+        "switched"
+    );
+    assert_eq!(repo.branch().unwrap(), "other", "the fetch ran the switch");
+    run(&mine, &["config", "--unset", "remote.origin.uploadpack"]);
+
+    run(&mine, &["checkout", "--quiet", "--detach"]);
+    assert_eq!(
+        repo.newest_base(&path).unwrap(),
+        Some(first.clone()),
+        "detached"
+    );
+    run(&mine, &["checkout", "--quiet", "main"]);
+
+    // With a commit of the engineer's own the two have parted.
+    fs::write(mine.join("c.txt"), "mine\n").unwrap();
+    let own = repo.commit_all("own").unwrap();
+    assert_eq!(repo.newest_base(&path).unwrap(), Some(own.clone()));
+
+    run(&mine, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    fs::remove_dir_all(&remote_dir).unwrap();
+    assert_eq!(
+        repo.newest_base(&path).unwrap(),
+        Some(merged),
+        "the remote does not answer: as last fetched"
+    );
+    run(&mine, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    assert_eq!(
+        repo.newest_base(&path).unwrap(),
+        Some(first),
+        "never fetched"
+    );
+}
+
+#[test]
+fn output_within_ends_git_at_the_time_given() {
+    let dir = TempDir::new("repo-output-within");
+    let args = ["-c", "alias.wait=!sleep 3", "wait"].map(OsStr::new);
+    let mut command = git::git_command(dir.path(), git::Search::Here);
+    command.args(args);
+    let ended = git::output_within(command, &args, None, Duration::from_millis(200));
+    assert!(
+        matches!(&ended, Err(Error::Git { stderr, .. }) if stderr.contains("timed out")),
+        "{ended:?}"
+    );
+}

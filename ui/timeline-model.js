@@ -4,7 +4,7 @@
 // telemetry chips, previews, action hints, and deterministic auto-stage focus.
 // Kept completely free of DOM globals so `node --test` tests every state directly.
 
-import { formatAge, isConflictingPr, laneLabel, summarizePrReadiness } from "./hub.js";
+import { filesLabel, formatAge, isConflictingPr, laneLabel, summarizePrReadiness } from "./hub.js";
 import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
 import { foldRun, isLive, openPermission, openQuestion } from "./run.js";
 import { isFailingCheck, prNumberOf } from "./runs-overview.js";
@@ -542,7 +542,7 @@ function buildIssueOpenPrStage(item, pipeline, thread, prItem, implState, postFi
     });
   }
   if (prItem?.changedFiles > 0) {
-    chips.push({ label: `${prItem.changedFiles} files`, tone: "neutral" });
+    chips.push({ label: filesLabel(prItem.changedFiles), tone: "neutral" });
   }
   if (prItem && (prItem.additions > 0 || prItem.deletions > 0)) {
     chips.push({ label: `+${prItem.additions} -${prItem.deletions}`, tone: "neutral" });
@@ -795,6 +795,8 @@ function buildReviewAndCiStage({
   let subline = "";
   let preview = "";
   let actionHint = "";
+  // Failed for what GitHub says of the pull request, not for a run of Postil's.
+  let byChecks = false;
 
   if (skippedByLocalEnd && !hasPr) {
     state = "skipped";
@@ -881,15 +883,18 @@ function buildReviewAndCiStage({
       actionHint = "Review & Push Updates →";
     } else if (hasConflicts && hasFailingCi) {
       state = "failed";
+      byChecks = true;
       headline = "Merge conflicts & failing CI";
       preview = truncateText(prItem?.ciFailureExcerpt ?? "", 140);
       actionHint = "Resolve Conflicts & Fix CI →";
     } else if (hasConflicts) {
       state = "failed";
+      byChecks = true;
       headline = "Merge conflicts with base branch";
       actionHint = "Resolve Conflicts →";
     } else if (hasFailingCi) {
       state = "failed";
+      byChecks = true;
       headline = `CI failing (${readiness?.failures.detail || "check logs"})`;
       preview = truncateText(prItem?.ciFailureExcerpt ?? "", 140);
       actionHint = "Fix Failing CI →";
@@ -939,6 +944,7 @@ function buildReviewAndCiStage({
     id: "review_ci",
     title: "Review & CI",
     state,
+    byChecks,
     headline,
     subline,
     chips,
@@ -1116,7 +1122,7 @@ function buildPrTimeline(item, nowMs) {
   if (prItem?.isFork) contextChips.push({ label: "Fork PR", tone: "warn" });
   if (prItem?.changedFiles > 0) {
     contextChips.push({
-      label: `${prItem.changedFiles} files · +${prItem.additions ?? 0} -${prItem.deletions ?? 0}`,
+      label: `${filesLabel(prItem.changedFiles)} · +${prItem.additions ?? 0} -${prItem.deletions ?? 0}`,
       tone: "neutral",
     });
   }

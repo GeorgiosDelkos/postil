@@ -653,6 +653,8 @@ test("a follow-up sent from the Hub with the caret in its box leaves the box emp
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await view.getByRole("button", { name: "Stop", exact: true }).click();
   const box = view.locator(".runs-followup-input:enabled");
+  // Long as a review of nine findings is: the new turn is drawn below what is in view.
+  await page.addStyleTag({ content: ".runs-turn-section { min-height: 1500px; }" });
   await box.fill("And the tests.");
   const sent = page.waitForRequest("**/api/run/follow");
   await page.keyboard.press("Meta+Enter");
@@ -660,6 +662,226 @@ test("a follow-up sent from the Hub with the caret in its box leaves the box emp
   await page.waitForFunction(
     () => document.querySelector("#hub .runs-followup-input")?.value === "",
   );
+  await inView(page, "R2");
+});
+
+// Waits until the turn of run `id` is drawn at the top of its item.
+async function inView(page, id) {
+  await page.waitForFunction((run) => {
+    const turn = document.querySelector(`#hub .runs-turn-section[data-run="${run}"]`);
+    const top = turn?.getBoundingClientRect().top ?? -1;
+    return top > 0 && top < innerHeight / 2;
+  }, id);
+}
+
+// A lane draws its findings first and the messages after them in turn: the one sent was below
+// what is in view, and nothing showed that it was.
+test("a message to a lane's thread is brought into view, under its findings", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const done = {
+    ...GATE,
+    id: "R1",
+    status: "completed",
+    title: "Tidy the slot lock",
+    stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: "R1" }],
+    implementRunId: "R1",
+    currentStage: 0,
+  };
+  const run = (id, more) => ({
+    id,
+    agent: "Fake",
+    notes: [],
+    prompt: "",
+    title: id,
+    startedAt: 1,
+    endedAt: 2,
+    status: "ended",
+    entries: [{ kind: "ended", reason: "end_turn" }],
+    total: 1,
+    ...more,
+  });
+  const runs = { R1: run("R1"), R2: run("R2", { followUp: { of: "R1", text: "One." } }) };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done] }));
+  await page.route(/\/api\/runs$/, (route) =>
+    route.fulfill({ json: { runs: Object.keys(runs).reverse(), live: [], index: [] } }),
+  );
+  await page.route(/\/api\/run(\?|$)/, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const found = runs[query.get("id") ?? Object.keys(runs).at(-1)];
+    const entries = found.entries.slice(Number(query.get("after") ?? 0));
+    return route.fulfill({ json: { ...found, entries } });
+  });
+  await page.route(/api\/thread\?id=R1/, (route) =>
+    route.fulfill({ json: { state: "open", mode: "write", branch: "postil/r1", tip: "abc" } }),
+  );
+  await page.route("**/api/run/follow", (route) => {
+    runs.R3 = run("R3", { followUp: { of: "R2", text: "Two." } });
+    return route.fulfill({ json: {} });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.addStyleTag({ content: ".runs-turn-section { min-height: 1500px; }" });
+  await openWorkView(page);
+  await openLane(page, { hasText: "Tidy the slot lock" });
+  const box = page.locator("#hub .runs-followup-input:enabled");
+  await box.fill("Two.");
+  const sent = page.waitForResponse("**/api/run/follow");
+  await page.keyboard.press("Meta+Enter");
+  await sent;
+  await page.evaluate(() => window.postil.runChanged());
+  await inView(page, "R3");
+});
+
+// The timeline mounts the plan again with each redraw, every second while an agent works: that
+// put off the next reading of the plans each time, and "Preparing…" stayed for the whole turn.
+test("a planner's turn is followed while the timeline redraws", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
+  });
+  let reads = 0;
+  await page.route(/\/api\/plans$/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    reads += 1;
+    for (const plan of body.plans) {
+      Object.assign(plan, { activeRunId: "R9", activeRole: "planner", status: "running" });
+      plan.live = { runId: "R9", role: "planner", reply: "", activity: `Reading ${reads}` };
+    }
+    await route.fulfill({ response, json: body });
+  });
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  const item = page.locator("#hub .hub-stage-wb-embedded");
+  await item.getByText(/^Reading \d+$/).waitFor();
+  const before = reads;
+  // Each click draws the item again, sooner than the page reads the plans (1.2 s).
+  const stage = page.locator("#hub .spine-stage").first();
+  for (let i = 0; i < 12; i++) {
+    await stage.click();
+    await page.waitForTimeout(300);
+  }
+  assert.ok(reads > before, "the plans were read again");
+});
+
+test("Escape closes what is open over a plan's dock before it leaves the plan", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
+  });
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  const item = page.locator("#hub .hub-item");
+  await item.locator('[data-focus-key="plan-more"]').click();
+  const drawer = item.locator(".dock-drawer");
+  await drawer.getByRole("button", { name: "Hard" }).click();
+  await drawer.locator('[data-focus-key="plan-lane:hard"][aria-pressed="true"]').waitFor();
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert.ok(await item.isVisible(), "still on the plan");
+  await page.keyboard.press("Escape");
+  await item.waitFor({ state: "hidden" });
+});
+
+test("a plan's page stays open as its issue's once it is published", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
+  });
+  let published = false;
+  const issue = { number: 12, title: "Faster start", url: "https://github.com/o/r/issues/12" };
+  await page.route(/\/api\/plans$/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (published) for (const plan of body.plans) plan.publishedIssues = [issue];
+    await route.fulfill({ response, json: body });
+  });
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const item = {
+      ...issue,
+      repoPath: repo.root,
+      repoName: "repo",
+      kind: "issue",
+      body: "",
+      labels: [],
+      assignees: [],
+      author: "someone",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      checks: [],
+      priority: "P2",
+      priorityScore: 1,
+      priorityReason: "",
+      recommendedLane: "easy",
+      laneReason: "",
+      memories: [],
+      affectedComponents: [],
+      revision: "1",
+      memoriesChecked: true,
+    };
+    const of = { path: repo.root, name: "repo", selected: true, exists: true, lastSynced: 1 };
+    const json = { ...(await response.json()), repos: [of], items: published ? [item] : [] };
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  published = true;
+  await page.evaluate(() => window.postil.hubChanged());
+  const item = page.locator("#hub .hub-item");
+  await item.getByText("#12").first().waitFor();
+  await item.getByText("Faster start").first().waitFor();
+});
+
+// Its issue closed, a published plan leaves the timeline, but not with text of the engineer's in
+// it: that holds Quit, and could then be neither read nor cleared.
+test("a plan over with unsaved text in it stays until that is cleared", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
+  });
+  let over = false;
+  await page.route(/\/api\/plans$/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (over) for (const plan of body.plans) plan.publishedIssues = [{ number: 12, title: "x" }];
+    await route.fulfill({ response, json: body });
+  });
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const of = { path: repo.root, name: "repo", selected: true, exists: true, lastSynced: 9e9 };
+    await route.fulfill({ response, json: { ...(await response.json()), repos: [of], items: [] } });
+  });
+  await page.reload();
+  await page.evaluate(() => {
+    window.posted = [];
+    window.ipc.postMessage = (message) => window.posted.push(message);
+  });
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  const box = page.locator('#hub .hub-item [data-focus-key^="plan-prompt:"]');
+  await box.fill("And the cache?");
+  over = true;
+  const read = page.waitForResponse(/\/api\/plans$/);
+  await page.evaluate(() => window.postil.hubChanged());
+  await (await read).finished();
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
+  assert.equal(await box.inputValue(), "And the cache?");
+  await box.fill("");
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.waitForFunction(() => window.posted.includes("quit"));
 });
 
 test("the judge and publishing wait for a plan's edits to be saved", async (t) => {
@@ -5841,6 +6063,24 @@ test("an icon says what it does after a moment, beside it and inside the window"
   await page.mouse.move(400, 400);
   await hint.waitFor({ state: "hidden" });
   assert.equal(await button.getAttribute("title"), title, "the button keeps its title");
+
+  // Pressed, then drawn again under the pointer at rest: nobody asked what the new one does.
+  await button.evaluate((element, named) => {
+    const anew = (event) => {
+      event.stopImmediatePropagation();
+      const copy = element.cloneNode(true);
+      // The one pressed has its title held back while the pointer is on it.
+      copy.title = named;
+      element.replaceWith(copy);
+    };
+    element.addEventListener("click", anew, { capture: true, once: true });
+  }, title);
+  await button.click();
+  await page.waitForTimeout(600);
+  assert.equal(await hint.isVisible(), false, "a press is no question");
+  await page.mouse.move(400, 400);
+  await button.hover();
+  await hint.waitFor({ state: "visible" });
 });
 
 test("a signal over a dialog is dismissed by its button and leaves the dialog open", async (t) => {

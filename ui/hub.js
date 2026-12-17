@@ -743,3 +743,8 @@ export function prQuickFixAction(item) {
     extraInstructions: `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
   };
 }
+
+// "1 file", "3 files".
+export function filesLabel(count) {
+  return count === 1 ? "1 file" : `${count} files`;
+}

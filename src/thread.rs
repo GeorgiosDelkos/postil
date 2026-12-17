@@ -3,7 +3,8 @@
 //!
 //! A thread is a run of notes with its follow-ups and review stages. Its id is the first
 //! run's (`R3`). It works in a linked git worktree of its own, on branch `postil/r3-<slug>`
-//! started at the commit `HEAD` named at send, so two threads never write one working tree,
+//! started at the commit `HEAD` named at send, or for a lane or a plan the one its branch has on
+//! the remote (`Repo::newest_base`), so two threads never write one working tree,
 //! and the engineer's working tree is never an agent's.
 //!
 //! # The record
@@ -74,7 +75,8 @@ pub(crate) struct Thread {
     pub(crate) path: PathBuf,
     /// The thread's branch, `postil/r3-fix-the-parser`.
     pub(crate) branch: String,
-    /// The commit the branch started from: what `HEAD` named at send.
+    /// The commit the branch started from: what `HEAD` named at send, or the newer commit of its
+    /// upstream ([`Repo::newest_base`]).
     pub(crate) fork: String,
     /// The branch `HEAD` was on at send, or `None` when it was detached: a pull request goes
     /// to this branch.

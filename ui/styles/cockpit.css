@@ -2007,6 +2007,13 @@ button.sheet-row:hover {
   scrollbar-width: none;
 }
 
+/* One line, as the empty box is. */
+.dock-say textarea::placeholder {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .dock-say .dictation-btn {
   flex: none;
   justify-content: center;

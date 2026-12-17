@@ -9,6 +9,7 @@
 // (run-panel.js), which takes the front whenever the agent needs the engineer.
 
 import { $, actOnSecondClick, agentLogoIcon, el, keepFocus, showError, statusIcon } from "./dom.js";
+import { fillInlineMarkdown } from "./markdown-view.js";
 import { fullPlace, onLines, shortPlace } from "./note-place.js";
 import { notesMargin } from "./notes-margin.js";
 import { isAsk, isResolved, promptLines, sendable, waitsToSend } from "./run.js";
@@ -289,7 +290,12 @@ export function notesTray({
     const place = el("span", "note-place", card.place);
     place.title = card.fullPlace;
     head.append(label, place, el("span", "note-id", card.id));
-    button.append(head, el("div", "note-body", card.body));
+    // No links in it: the card is a button itself.
+    const body = fillInlineMarkdown(el("div", "note-body"), card.body, {
+      files: false,
+      links: false,
+    });
+    button.append(head, body);
     button.addEventListener("click", onClick);
     return button;
   }

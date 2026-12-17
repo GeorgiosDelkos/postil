@@ -478,3 +478,36 @@ test("buildUnifiedHubModel preserves submitted read-only PR review alongside wri
   assert.match(issue.timeline.stages.find((s) => s.id === "review_ci").headline, /Unpushed fixes/);
   assert.equal(issue.timeline.stages.find((s) => s.id === "merge").state, "upcoming");
 });
+
+test("a plan leaves with the issue it was published as, once that is read as closed", () => {
+  const plan = {
+    id: "P1",
+    repoPath: "/r",
+    title: "Reserve a book",
+    status: "published",
+    publishedIssues: [{ number: 10, role: "issue" }],
+    updatedAt: 1000,
+  };
+  const plansShown = (over, lastSynced = 2000, items = [], pinnedWorkKeys = []) => {
+    const repos = [{ path: "/r", name: "r", selected: true, lastSynced }];
+    const model = buildUnifiedHubModel({
+      hubView: { repos, items, events: [] },
+      plans: [{ ...plan, ...over }],
+      activeRepoPath: "/r",
+      pinnedWorkKeys,
+    });
+    return model.draftPlans.length;
+  };
+  assert.equal(plansShown({}), 0, "closed");
+  assert.equal(plansShown({}, 2000, [], ["plan:P1"]), 1, "text in it is not saved");
+  assert.equal(plansShown({}, 1030), 1, "GitHub may not list it yet");
+  assert.equal(plansShown({}, null), 1, "never read");
+  assert.equal(plansShown({ publishedIssues: [] }), 1, "a draft");
+  assert.equal(plansShown({ activeRunId: "R1" }), 1, "a planner is at it");
+  const left = [{ id: "S1", title: "Second half", included: true }];
+  assert.equal(plansShown({ subIssues: left }), 1, "part of it is not published");
+  const issue = (number) => ({ kind: "issue", repoPath: "/r", number, title: "t" });
+  const many = Array.from({ length: 100 }, (_, index) => issue(index + 100));
+  assert.equal(plansShown({}, 2000, many), 1, "the list may be cut");
+  assert.equal(plansShown({}, 2000, many.slice(1)), 0);
+});

@@ -16,15 +16,15 @@ import {
   statusWord,
   stopKey,
 } from "./run.js";
-import { checksOf, collectRunThreads } from "./runs-overview.js";
+import { checksOf, collectRunThreads, runWork } from "./runs-overview.js";
 
 // The Run tab's light for a run's tone; a run that ended well or was stopped has none.
 const DOT_CLASSES = { attention: "", busy: "live", failed: "is-critical" };
 
 // `store` holds the runs (run-store.js) and `dialog` is the run dialog (run-dialog.js).
 // `panelEl` is the Run tab's body, `headerEl` the tray header's run part, `tabEl` and
-// `dotEl` the tab and its light.
-export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl }) {
+// `dotEl` the tab and its light. `pipelines()` gives the lanes (plan-gate.js).
+export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelines }) {
   let clock = null;
   // The tray header's nodes, `{ key, title, stop }`, built by `renderHeader`.
   let header = null;
@@ -115,17 +115,11 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl }) {
     }
     for (const { id, root: view, latest } of shown) {
       const checks = view ? checksOf(latest) : null;
+      const work = view ? runWork(view, pipelines()) : "";
       const sig = view
-        ? JSON.stringify([
-            latest.id,
-            latest.status,
-            view.agent,
-            view.notes,
-            statusWord(latest),
-            checks,
-          ])
+        ? JSON.stringify([latest.id, latest.status, view.agent, work, statusWord(latest), checks])
         : (store.failure(id) ?? "loading");
-      wanted.push([`run:${id}`, sig, () => runCard(id, view, latest, checks)]);
+      wanted.push([`run:${id}`, sig, () => runCard(id, view, latest, checks, work)]);
     }
 
     const next = new Map();
@@ -165,8 +159,8 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl }) {
 
   // A run's card: its status, id, agent and notes, in one line. The status is its thread's
   // latest run's, `latest`: the run itself, or its last follow-up. `checks` is `latest`'s
-  // worst claimed check (`checksOf`), or null.
-  function runCard(id, view, latest, checks) {
+  // worst claimed check (`checksOf`), or null, and `work` what it is of (`runWork`).
+  function runCard(id, view, latest, checks, work) {
     const button = el("button", "run-card run-entry");
     button.type = "button";
     if (!view) {
@@ -178,11 +172,13 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl }) {
       if (problem) button.title = problem;
       return button;
     }
-    const more = latest.id === view.id ? "" : ` · +${latest.id}`;
+    const more = latest.id === view.id ? "" : `+${latest.id}`;
     button.append(statusIcon(iconKind(latest)), el("span", "run-id", view.id));
     const logo = agentLogoIcon(view.agent);
     if (logo) button.append(logo);
-    button.append(el("span", "run-card-text", `${view.agent} · ${view.notes.join(" ")}${more}`));
+    button.append(
+      el("span", "run-card-text", [view.agent, work, more].filter(Boolean).join(" · ")),
+    );
     if (checks) {
       const mark = el("span", `run-evidence tool-state ${checks}`, CHECK_MARKS[checks]);
       mark.title = CHECK_TITLES[checks];

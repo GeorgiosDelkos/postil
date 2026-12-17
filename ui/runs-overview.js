@@ -304,3 +304,18 @@ const PULL_WORK_TEXT = {
 export function pullWorkText(work) {
   return Object.hasOwn(PULL_WORK_TEXT, work?.kind ?? "") ? PULL_WORK_TEXT[work.kind] : "";
 }
+
+// What run `view` is of, for its card: the notes sent in it, else the issue or pull
+// request its lane works on and its stage of that lane ("#10 Reviewer 1"), else "".
+export function runWork(view, pipelines) {
+  if (view.notes.length > 0) return view.notes.join(" ");
+  for (const pipeline of pipelines) {
+    const stage = pipeline.stages?.find((one) => one.runId === view.id);
+    if (stage) return `#${pipeline.number} ${stage.label}`;
+    // One a retry or a plan asked for again took the place of.
+    if (pipeline.id === view.id || pipeline.historyRunIds?.includes(view.id)) {
+      return `#${pipeline.number}`;
+    }
+  }
+  return "";
+}

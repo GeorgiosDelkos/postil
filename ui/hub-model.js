@@ -5,12 +5,18 @@
 // Kept completely free of DOM globals so `node --test` tests every join and filter directly.
 
 import { buildRepoHubTree } from "./hub.js";
+import { selectedUnpublishedSubIssues } from "./plan-helpers.js";
 import { isLive, waitsToSend } from "./run.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { reviewOf } from "./status.js";
 import { buildItemTimeline } from "./timeline-model.js";
 
 const MAX_CHAIN_NODES = 256;
+
+// How long after a plan's last change GitHub's list may still lack the issue it became.
+const PUBLISHED_GRACE_SECS = 60;
+// The most issues one read of a repository gives (src/github.rs, `LIST_LIMIT`).
+const ISSUES_READ = 100;
 
 // Canonical stable ID for every selectable item in the Unified Hub Left Bar.
 export function unifiedItemId(kind, ...parts) {
@@ -172,6 +178,17 @@ function planMatchesOpenIssue(plan, openIssuesByRepoNum) {
   return null;
 }
 
+// Whether the issues `plan` was published as are all closed, as far as `repo` (an entry of the
+// model's repositories) tells: the plan went where its issue did, and is not to start again.
+// Not known while its repository was last read before, or just after, it was published, nor when
+// the list is as long as one read gives and may lack an open one.
+function planIsOver(plan, repo) {
+  if (!plan.publishedIssues?.length || selectedUnpublishedSubIssues(plan).length > 0) return false;
+  const read = repo?.selected ? (repo.lastSynced ?? 0) : 0;
+  if (read <= (plan.updatedAt ?? 0) + PUBLISHED_GRACE_SECS) return false;
+  return repo.rawItems.filter((item) => item.kind === "issue").length < ISSUES_READ;
+}
+
 function itemMatchesQuery(item, needle) {
   if (!needle) return true;
   const parts = [
@@ -264,6 +281,7 @@ export function buildUnifiedHubModel({
 } = {}) {
   const pinnedPipelineIds = new Set();
   const pinnedThreadIds = new Set();
+  const pinnedPlanIds = new Set();
   for (const key of pinnedWorkKeys ?? []) {
     if (typeof key !== "string") continue;
     if (key.startsWith("pipeline:")) {
@@ -272,6 +290,8 @@ export function buildUnifiedHubModel({
     } else if (key.startsWith("thread:")) {
       const tid = key.split(":")[1];
       if (tid) pinnedThreadIds.add(tid);
+    } else if (key.startsWith("plan:")) {
+      pinnedPlanIds.add(key.slice("plan:".length));
     }
   }
   const allRuns = runs ?? [];
@@ -492,6 +512,8 @@ export function buildUnifiedHubModel({
       }
       continue;
     }
+    const kept = plan.activeRunId || pinnedPlanIds.has(plan.id);
+    if (!kept && planIsOver(plan, repoMap.get(plan.repoPath))) continue;
     const unified = {
       id: unifiedItemId("plan", plan.id),
       kind: "plan",

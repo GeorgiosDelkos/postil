@@ -12,6 +12,7 @@ import {
   pipelineStatusLabel,
   prNumberOf,
   pullWorkText,
+  runWork,
 } from "./runs-overview.js";
 
 const makeRun = (id, overrides = {}) => ({
@@ -224,4 +225,20 @@ test("a turn's worst claimed check is read from its report, and none without one
   assert.equal(checksOf(failed), "failed");
   assert.equal(checksOf(makeRun("R2")), null);
   assert.equal(checksOf(null), null);
+});
+
+test("a run's card names its notes, or its stage of a lane", () => {
+  const stages = [
+    { label: "Implementer", runId: "R3" },
+    { label: "Reviewer 1", runId: "R4" },
+  ];
+  const pipelines = [
+    { id: "R1", number: 2, stages: [], historyRunIds: ["R2"] },
+    { id: "R3", number: 10, stages },
+  ];
+  assert.equal(runWork({ id: "R1", notes: [] }, pipelines), "#2");
+  assert.equal(runWork({ id: "R2", notes: [] }, pipelines), "#2");
+  assert.equal(runWork({ id: "R4", notes: [] }, pipelines), "#10 Reviewer 1");
+  assert.equal(runWork({ id: "R4", notes: ["N1", "N2"] }, pipelines), "N1 N2");
+  assert.equal(runWork({ id: "R9", notes: [] }, pipelines), "");
 });

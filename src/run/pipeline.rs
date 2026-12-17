@@ -1275,7 +1275,11 @@ impl Runner {
                 target.conflict_base_oid,
             )
         } else {
-            let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
+            let search_path = self.agents.wait();
+            let fork = self
+                .repo
+                .newest_base(&search_path)?
+                .ok_or(Error::NoCommit)?;
             (None, request.head_oid.take(), fork, None)
         };
 

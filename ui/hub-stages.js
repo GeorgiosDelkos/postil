@@ -300,6 +300,14 @@ export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) 
   );
 }
 
+// Which side of the Review stage opens: "embedded", the work, or "ci", the checks, whose Fix is
+// what a pull request in conflict or with a red check waits for. One that a run of Postil's
+// failed keeps the run in view, with its error and Retry.
+export function reviewSubModeFor(item, stage) {
+  const pr = item.kind === "pr" ? item.hubItem : item.linkedPrItem;
+  return stage?.id === "review_ci" && stage.byChecks && prQuickFixAction(pr) ? "ci" : "embedded";
+}
+
 // Whether an active-repo PR pipeline or thread exists that can be toggled into embedded view
 // from the `review_ci` or `merge` stage header.
 export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = null } = {}) {
@@ -347,7 +355,7 @@ export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = n
 // a row per check.
 export function buildPrReadiness(
   prItem,
-  { activePipe = false, lane = "easy", launching = false, onFixCi, onMarkReady },
+  { activePipe = false, lane = "easy", launching = false, onFixCi, fixIsMain = false, onMarkReady },
 ) {
   if (!prItem || prItem.kind !== "pullRequest") return { nodes: [], acts: [] };
   const readiness = summarizePrReadiness(prItem);
@@ -370,15 +378,16 @@ export function buildPrReadiness(
 
   const acts = [];
   const fixAction = !activePipe ? prQuickFixAction(prItem) : null;
+  let fix = null;
   if (fixAction && onFixCi) {
     const ciLane = lane === "custom" ? "easy" : lane;
-    const fix = pill("Fix", () => onFixCi(prItem, ciLane, fixAction), {
-      icon: "bolt",
-      disabled: launching,
-      key: "fix-ci",
-    });
+    const run = () => onFixCi(prItem, ciLane, fixAction);
+    fix = fixIsMain
+      ? mainPill(launching ? "Starting…" : fixAction.labelBase, "bolt", run)
+      : pill("Fix", run, { icon: "bolt", key: "fix-ci" });
+    fix.disabled = launching;
     fix.title = `${fixAction.labelBase} in ${laneLabel(ciLane)} Lane`;
-    acts.push(fix);
+    if (!fixIsMain) acts.push(fix);
   }
   if (prItem.isDraft && onMarkReady) {
     const ready = pill("Mark ready", () => onMarkReady(prItem, ready), {
@@ -388,6 +397,7 @@ export function buildPrReadiness(
     ready.title = "Mark the pull request ready for review";
     acts.push(ready);
   }
+  if (fix && fixIsMain) acts.push(fix);
 
   if (readiness.counts.total > 0 || hasConflicts) {
     const rows = el("div", "row-card check-rows");
