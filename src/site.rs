@@ -1190,7 +1190,7 @@ impl Site {
         let body = request.body();
         match uri.path() {
             "/api/repo" => on(method, &Method::GET, "GET", || self.repo_info()),
-            "/api/recent" => on(method, &Method::GET, "GET", || Ok(self.recent())),
+            "/api/recent" => self.respond_recent(method, query),
             "/api/welcome/quote" => on(method, &Method::GET, "GET", || Ok(self.welcome_quote())),
             "/api/open" => on(method, &Method::POST, "POST {\"path\": ...}", || {
                 self.open_folder(body, Repo::open)
@@ -1484,6 +1484,17 @@ impl Site {
         Ok(b"{}".to_vec())
     }
 
+    fn respond_recent(&self, method: &Method, query: &str) -> Reply {
+        match *method {
+            Method::GET => reply(StatusCode::OK, "application/json", self.recent()),
+            Method::DELETE => match query_value(query, "path").filter(|path| !path.is_empty()) {
+                Some(path) => json_or_error(self.remove_recent(&path)),
+                None => bad_request("expected ?path=<percent-encoded path>"),
+            },
+            _ => not_allowed("GET the recent projects or DELETE ?path=<path>"),
+        }
+    }
+
     fn recent(&self) -> Vec<u8> {
         let listed = self.recent_file.as_deref().map(recent::list);
         // `exists` checks each folder on the request thread. A folder on a network volume that
@@ -1503,6 +1514,13 @@ impl Site {
             })
             .collect();
         to_json(&projects)
+    }
+
+    fn remove_recent(&self, path: &str) -> Result<Vec<u8>> {
+        if let Some(file) = self.recent_file.as_deref() {
+            recent::remove(file, path)?;
+        }
+        Ok(self.recent())
     }
 
     /// The reply to `GET /api/welcome/quote`: the user's first name for the Welcome greeting.

@@ -31,8 +31,13 @@
   width: var(--control-lg);
   min-width: 0;
   padding: 0;
-  border-left: 1px solid var(--line-on-accent);
+  margin-left: -1.5px;
   border-radius: 0 999px 999px 0;
+}
+
+.send-bar .pill:hover:not(:disabled),
+.send-bar .pill:focus-visible {
+  z-index: 1;
 }
 
 .note-item:has(.note-tick) {

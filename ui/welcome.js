@@ -213,7 +213,7 @@ export function welcomeScreen({
     drawProjects();
     void loadRecent();
     onToggle();
-    $("recent").firstElementChild?.focus();
+    focusTile($("recent").firstElementChild);
   }
 
   // Leaves the question standing, if one is, unanswered: it is not asked again, and what
@@ -259,6 +259,38 @@ export function welcomeScreen({
     return node;
   }
 
+  function focusTile(entry) {
+    if (!entry) return;
+    if (entry.classList?.contains?.("project-slot")) {
+      const target = entry.firstElementChild?.disabled
+        ? entry.lastElementChild
+        : entry.firstElementChild;
+      target?.focus?.();
+      return;
+    }
+    entry.focus?.();
+  }
+
+  async function removeRecent(path, button) {
+    button.disabled = true;
+    try {
+      const response = await fetch(`api/recent?path=${encodeURIComponent(path)}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) {
+        const why = await response.text().catch(() => `HTTP ${response.status}`);
+        showToast(why || "Could not remove project.", "fail");
+        button.disabled = false;
+        return;
+      }
+      recentProjects = await response.json();
+      drawProjects();
+    } catch (error) {
+      showToast(`Could not remove project: ${error}`, "fail");
+      button.disabled = false;
+    }
+  }
+
   // The tiles: the open project first, the others as they were opened last, and Open.
   function drawProjects() {
     const recentEl = $("recent");
@@ -267,6 +299,7 @@ export function welcomeScreen({
     const others = recentProjects.filter((project) => !isHere(project)).slice(0, here ? 10 : 11);
     const tiles = others.map((project) => {
       const path = homeShort(project.path);
+      const slot = el("div", `project-slot${project.exists ? "" : " is-missing"}`);
       const node = tile({
         icon: "folder",
         name: project.name,
@@ -274,7 +307,15 @@ export function welcomeScreen({
         run: () => requestProject("api/open", project.path),
       });
       node.disabled = !project.exists;
-      return node;
+      const remove = el("button", "project-remove");
+      remove.type = "button";
+      const label = `Remove ${project.name} from recent projects`;
+      remove.title = label;
+      remove.setAttribute("aria-label", label);
+      remove.append(uiIcon("close"));
+      remove.addEventListener("click", () => void removeRecent(project.path, remove));
+      slot.append(node, remove);
+      return slot;
     });
     if (here) {
       const { tone, text } = projectState();
@@ -292,9 +333,11 @@ export function welcomeScreen({
     });
     open.id = "open-folder";
     tiles.push(open);
-    const at = [...recentEl.children].indexOf(document.activeElement);
+    const at = [...recentEl.children].findIndex(
+      (child) => child === document.activeElement || child.contains?.(document.activeElement),
+    );
     recentEl.replaceChildren(...tiles);
-    if (at >= 0) tiles[Math.min(at, tiles.length - 1)].focus();
+    if (at >= 0) focusTile(tiles[Math.min(at, tiles.length - 1)]);
   }
 
   async function loadRecent() {

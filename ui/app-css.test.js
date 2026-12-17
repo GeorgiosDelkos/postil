@@ -67,6 +67,7 @@ const ROLES = [
   "--note",
   "--attention",
   "--info",
+  "--cyan",
   "--map",
   "--syntax-type",
   "--syntax-keyword",
@@ -123,6 +124,16 @@ function fallback(name) {
 
 test("the gap the pane maths counts is the one app.css draws", () => {
   assert.equal(rule(":root").match(/--gap: (\d+)px;/)?.[1], String(GAP));
+});
+
+test("primary and main buttons use the glowing timeline-head style rather than solid fills", () => {
+  assert.doesNotMatch(css, /--primary\b/);
+  assert.match(rule(".button.primary"), /color-mix\(/);
+  assert.match(rule(".pill.is-main,\n.pill.is-hot"), /color-mix\(/);
+});
+
+test("a short project name is not cut by a percentage cap inside the shrink-wrapped repo pill", () => {
+  assert.doesNotMatch(rule(".repo-pill > .repo-name"), /calc\(100%/);
 });
 
 test("the Hub takes the window's width, and Code's rail keeps its column", () => {

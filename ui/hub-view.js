@@ -2770,13 +2770,13 @@ export function hubView({
         acts.push(pipeBtn);
       }
       if (linkedPrHubItem) {
-        const openPrBtn = el("button", "pill dock-main is-main");
+        const openPrBtn = el("button", "pill dock-main is-main tone-cyan");
         openPrBtn.type = "button";
         openPrBtn.append(uiIcon("pr"), el("span", "", `Open ${prLabel}`));
         openPrBtn.addEventListener("click", () => revealItem(linkedPrHubItem));
         acts.push(openPrBtn);
       } else if (webUrl(issuePr.url)) {
-        const ghPrLink = el("a", "pill dock-main is-main");
+        const ghPrLink = el("a", "pill dock-main is-main tone-cyan");
         ghPrLink.href = webUrl(issuePr.url);
         ghPrLink.rel = "noopener noreferrer";
         ghPrLink.append(uiIcon("externalLink"), el("span", "", `View ${prLabel}`));

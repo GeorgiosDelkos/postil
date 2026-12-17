@@ -286,6 +286,24 @@ fn a_recent_project_that_was_moved_is_listed_as_missing() {
 
     let recent = get_json(&site, "postil://localhost/api/recent");
     assert_eq!(recent[0]["exists"], false);
+
+    let gone = recent[0]["path"].as_str().unwrap();
+    let encoded = gone
+        .replace('%', "%25")
+        .replace('/', "%2F")
+        .replace(' ', "%20");
+    let uri = format!("postil://localhost/api/recent?path={encoded}");
+    let (status, body) = delete(&site, &uri);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(after, serde_json::json!([]));
+    assert_eq!(
+        get_json(&site, "postil://localhost/api/recent"),
+        serde_json::json!([])
+    );
+
+    let (status, _) = delete(&site, "postil://localhost/api/recent");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[test]

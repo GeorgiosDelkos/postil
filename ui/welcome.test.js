@@ -407,3 +407,43 @@ test("a refusal whose reason is slow to read holds the switch until it is drawn"
   assert.equal(await refused, false);
   assert.equal(state.switching, false);
 });
+
+test("a moved or deleted recent project can be removed from its tile", async () => {
+  setUp([]);
+  let listed = [
+    { name: "gone", path: "/work/gone", exists: false },
+    { name: "kept", path: "/work/kept", exists: true },
+  ];
+  const calls = [];
+  globalThis.fetch = async (route, init = {}) => {
+    calls.push({ route, method: init.method ?? "GET" });
+    if (route === "api/recent") return { ok: true, json: async () => listed };
+    if (init.method === "DELETE" && route.startsWith("api/recent?path=")) {
+      const target = decodeURIComponent(route.slice("api/recent?path=".length));
+      listed = listed.filter((project) => project.path !== target);
+      return { ok: true, json: async () => listed };
+    }
+    return { ok: false, status: 404, text: async () => "not found" };
+  };
+  const welcome = await screen({ state: { projectOpen: false, repo: null, switching: false } });
+  await welcome.loadRecent();
+  const recent = document.getElementById("recent");
+  // Two recent project slots followed by the Open tile.
+  assert.equal(recent.children.length, 3);
+  const [goneSlot, keptSlot] = recent.children;
+  assert.equal(goneSlot.className, "project-slot is-missing");
+  assert.equal(keptSlot.className, "project-slot");
+  assert.equal(goneSlot.children[0].disabled, true);
+  const removeBtn = goneSlot.children[1];
+  assert.equal(removeBtn.className, "project-remove");
+
+  removeBtn.listeners.click();
+  for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+
+  assert.deepEqual(calls, [
+    { route: "api/recent", method: "GET" },
+    { route: "api/recent?path=%2Fwork%2Fgone", method: "DELETE" },
+  ]);
+  assert.equal(recent.children.length, 2);
+  assert.equal(recent.children[0].children[0].children[1].textContent, "kept");
+});

@@ -42,12 +42,9 @@
   --text-muted: #8f8d87;
   --line-number: #7a7872;
 
-  /* The primary button: off-white with dark text, so the sage accent stays rare. */
-  --primary: #ecebe7;
-  --primary-text: #141518;
   --accent: #9cc4b2;
   --accent-text: #14201b;
-  /* A line drawn over the accent fill: a key hint's border, the split button's divider. */
+  /* A line drawn over the accent fill: a key hint's border. */
   --line-on-accent: rgb(20 21 24 / 25%);
   --selection: rgb(156 196 178 / 13%);
   /* The ring of a thing under way, as `--attention-border` rings one waiting. */
@@ -64,6 +61,7 @@
   --info: #7ab8e8;
   --info-wash: rgb(122 184 232 / 10%);
   --info-border: rgb(122 184 232 / 34%);
+  --cyan: #6ed0dc;
   --map: #d9a0c9;
   --map-wash: rgb(217 160 201 / 10%);
   --map-border: rgb(217 160 201 / 34%);
@@ -167,8 +165,6 @@
     --text-muted: #6b6862;
     --line-number: #827f78;
 
-    --primary: #1d1e21;
-    --primary-text: #ffffff;
     --accent: #3d7a62;
     --accent-text: #ffffff;
     --line-on-accent: rgb(255 255 255 / 35%);
@@ -185,6 +181,7 @@
     --info: #2568a8;
     --info-wash: rgb(37 104 168 / 8%);
     --info-border: rgb(37 104 168 / 28%);
+    --cyan: #127280;
     --map: #a0457f;
     --map-wash: rgb(160 69 127 / 8%);
     --map-border: rgb(160 69 127 / 28%);
@@ -388,10 +385,16 @@ body > * {
 
 /* The project name keeps its room in the pill: it does not shrink, so a long branch is cut
    before the name is (a shrink factor, however small, still takes a pixel from it). Only a
-   name too long for the pill is cut, leaving the separator and the branch's least width. */
+   name too long for the pill is cut, leaving the separator and the branch's least width; a
+   fixed cap rather than a percentage keeps a short name whole when a short branch shrinks the
+   pill. */
 .repo-pill > .repo-name {
   flex: none;
-  max-width: calc(100% - 48px);
+  max-width: 192px;
+}
+
+.repo-pill:has(#repo-branch:empty) > .repo-name {
+  max-width: 100%;
 }
 
 .sidebar {
@@ -1377,16 +1380,27 @@ body.map-alone > .composer-host {
 }
 
 .button.primary {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--primary-text);
+  --c: var(--info);
+  background: color-mix(in srgb, var(--c) 16%, var(--surface));
+  border-color: var(--c);
+  box-shadow:
+    inset 0 0 0 0.5px var(--c),
+    0 0 16px color-mix(in srgb, var(--c) 30%, transparent);
+  color: var(--c);
   font-weight: 600;
 }
 
 .button.primary:hover {
-  background: var(--primary);
-  color: var(--primary-text);
-  filter: brightness(1.08);
+  background: color-mix(in srgb, var(--c) 24%, var(--surface));
+  border-color: var(--c);
+  box-shadow:
+    inset 0 0 0 0.5px var(--c),
+    0 0 22px color-mix(in srgb, var(--c) 42%, transparent);
+  color: var(--c);
+}
+
+.button.primary:disabled {
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--c) 70%, transparent);
 }
 
 .button kbd {

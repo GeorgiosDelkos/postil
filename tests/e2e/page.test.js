@@ -4484,10 +4484,11 @@ test("a long branch is cut before the project name in the rail's pill", async (t
   const { page } = await openProject(t, "plain");
   const name = page.locator("#repo-name");
   const project = await name.textContent();
+  const cut = (element) => element.scrollWidth > element.clientWidth;
+  assert.equal(await name.evaluate(cut), false, `"${project}" fits whole beside a short branch`);
   await page.locator("#repo-branch").evaluate((branch) => {
     branch.textContent = "feature/a-very-long-branch-name-that-cannot-fit-in-the-pill";
   });
-  const cut = (element) => element.scrollWidth > element.clientWidth;
   assert.equal(await name.evaluate(cut), false, `"${project}" is shown whole`);
   assert.equal(await page.locator("#repo-branch").evaluate(cut), true, "the branch is cut");
 

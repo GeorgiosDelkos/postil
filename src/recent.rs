@@ -71,6 +71,33 @@ pub(crate) fn record(file: &Path, root: &Path) -> Result<()> {
     })
 }
 
+/// Removes `path` from the list. Nothing is written when the list is missing, from a newer
+/// build, or does not hold `path`.
+///
+/// # Errors
+///
+/// [`Error::WriteRecent`] when the file cannot be written.
+pub(crate) fn remove(file: &Path, path: &str) -> Result<()> {
+    let mut projects = match load_versioned::<RecentFile>(file, VERSION) {
+        Stored::Current(recent) => recent.projects,
+        Stored::Nothing | Stored::Newer => return Ok(()),
+    };
+    let before = projects.len();
+    projects.retain(|project| project != path);
+    if projects.len() == before {
+        return Ok(());
+    }
+
+    let recent = RecentFile {
+        version: VERSION,
+        projects,
+    };
+    save_json_relaxed(file, &recent).map_err(|source| Error::WriteRecent {
+        path: file.to_owned(),
+        source,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +163,27 @@ mod tests {
         assert_eq!(list(&file), Vec::<String>::new());
         record(&file, Path::new("/p/b")).unwrap();
         assert_eq!(list(&file), ["/p/b"]);
+    }
+
+    #[test]
+    fn remove_drops_only_the_named_project_and_leaves_newer_files_alone() {
+        let dir = TempDir::new("recent-remove");
+        let file = dir.path().join("recent.json");
+        record(&file, Path::new("/p/a")).unwrap();
+        record(&file, Path::new("/p/b")).unwrap();
+        record(&file, Path::new("/p/c")).unwrap();
+
+        remove(&file, "/p/b").unwrap();
+        assert_eq!(list(&file), ["/p/c", "/p/a"]);
+
+        // Removing a path not in the list is a no-op.
+        remove(&file, "/p/missing").unwrap();
+        assert_eq!(list(&file), ["/p/c", "/p/a"]);
+
+        let newer = r#"{"version": 2, "projects": ["/p/a"]}"#;
+        fs::write(&file, newer).unwrap();
+        remove(&file, "/p/a").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), newer);
     }
 
     #[test]
