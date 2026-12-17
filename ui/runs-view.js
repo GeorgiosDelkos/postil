@@ -57,6 +57,7 @@ import { reviewCandidates } from "./settings.js";
 import {
   lifecycleSummary,
   noteStatus,
+  prLiveRunKey,
   reportOf,
   reviewKey,
   reviewOf,
@@ -926,14 +927,15 @@ export function runsView({
     const { detailHeader, detailBody } = ui.dom;
     hideFollowUpFooter();
     const activeTab = ui.prViewTab.get(pipeline.id) ?? "review";
+    const isAuditTab = activeTab === "audit";
     const liveRun = activeLiveRunForPipeline(pipeline);
     ui.activePermissionRunId = liveRun?.id ?? null;
-    const prRecord = runs.thread(pipeline.id);
-    const hubCtx = lifecycleHubContext(pipeline, prRecord);
+    const prRecord = isAuditTab ? runs.thread(pipeline.id) : null;
+    const hubCtx = isAuditTab ? lifecycleHubContext(pipeline, prRecord) : null;
     const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
-      liveRun ? threadKey([liveRun]) : null,
+      prLiveRunKey(liveRun, { includeActivity: isAuditTab }),
       prRecord,
       hubCtx,
       busy,
@@ -972,20 +974,22 @@ export function runsView({
       );
     }
 
-    const failed = pipeline.stages?.find((stage) => stage.status === "failed");
     const auditSections = [];
-    if (liveRun) appendAttentionCards(auditSections, liveRun);
-    const summary = lifecycleStepper(
-      lifecycleSummary(pipeline, { thread: prRecord, liveRun, hubItem: hubCtx }),
-    );
-    if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
-    auditSections.push(summary);
-    const stagesSec = el("section", "runs-detail-section");
-    stagesSec.append(
-      el("div", "hub-subhead", `Audit Stages (${pipeline.stages?.length ?? 0})`),
-      buildStageCards(pipeline, pipeline.stages ?? [], failed),
-    );
-    auditSections.push(stagesSec);
+    if (isAuditTab) {
+      const failed = pipeline.stages?.find((stage) => stage.status === "failed");
+      if (liveRun) appendAttentionCards(auditSections, liveRun);
+      const summary = lifecycleStepper(
+        lifecycleSummary(pipeline, { thread: prRecord, liveRun, hubItem: hubCtx }),
+      );
+      if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
+      auditSections.push(summary);
+      const stagesSec = el("section", "runs-detail-section");
+      stagesSec.append(
+        el("div", "hub-subhead", `Audit Stages (${pipeline.stages?.length ?? 0})`),
+        buildStageCards(pipeline, pipeline.stages ?? [], failed),
+      );
+      auditSections.push(stagesSec);
+    }
 
     const built = prReview.build(pipeline, {
       activeTab,

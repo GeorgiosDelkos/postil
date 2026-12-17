@@ -4757,7 +4757,11 @@ const PR_DIFF = {
 test("a diff comment being written outlives Escape, another line and a hidden diff", async (t) => {
   const { page } = await openProject(t, "plain");
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
-  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
+  const diffWithTrailingBlank = {
+    ...PR_DIFF,
+    diff: "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@\n-a\n+b\n c\n \n",
+  };
+  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: diffWithTrailingBlank }));
   await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
@@ -4793,6 +4797,162 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   await view.locator(".reviews-pr-diff-composer").getByRole("button", { name: "Cancel" }).click();
   await page.evaluate(() => window.postil.menu("quit"));
   await page.waitForFunction(() => window.posted.includes("quit"));
+});
+
+test("PR diff stays highlighted without flashing while a PR review streams and finishes", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let running = true;
+  let runFetches = 0;
+  let highlightCalls = 0;
+
+  const runningPipeline = {
+    ...PR_REVIEW,
+    status: "running",
+    currentStage: 0,
+    stages: [
+      {
+        kind: "review",
+        label: "Reviewer",
+        agent: "claude",
+        status: "running",
+        runId: "R-pr-stage",
+      },
+    ],
+    findings: [],
+  };
+  const completedPipeline = {
+    ...PR_REVIEW,
+    status: "completed",
+    currentStage: 0,
+    stages: [
+      {
+        kind: "review",
+        label: "Reviewer",
+        agent: "claude",
+        status: "completed",
+        runId: "R-pr-stage",
+      },
+    ],
+  };
+
+  await page.route("**/api/pipelines", (route) =>
+    route.fulfill({ json: [running ? runningPipeline : completedPipeline] }),
+  );
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({
+      json: {
+        runs: ["R-pr-stage"],
+        live: running ? [{ id: "R-pr-stage", thread: "R-pr" }] : [],
+        index: [
+          {
+            id: "R-pr-stage",
+            agent: "claude",
+            status: running ? "running" : "completed",
+            startedAt: 1,
+            notes: [],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(/\/api\/run(\?|$)/, (route) => {
+    const url = new URL(route.request().url());
+    const after = Number(url.searchParams.get("after") ?? "0");
+    if (running) runFetches += 1;
+    const allEntries = [];
+    for (let i = 1; i <= Math.max(runFetches, 1); i += 1) {
+      allEntries.push({
+        kind: "tool",
+        id: `t${i}`,
+        title: `Inspect file ${i}`,
+        tool: "read",
+        status: "in_progress",
+        places: [],
+        output: [],
+        at: i,
+      });
+    }
+    return route.fulfill({
+      json: {
+        id: "R-pr-stage",
+        agent: "claude",
+        status: running ? "running" : "completed",
+        startedAt: 1,
+        notes: [],
+        prompt: "Review PR #7",
+        total: allEntries.length,
+        entries: allEntries.slice(after),
+      },
+    });
+  });
+  const diffWithTrailingBlank = {
+    ...PR_DIFF,
+    diff: "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@\n-a\n+b\n c\n \n",
+  };
+  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: diffWithTrailingBlank }));
+  await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/highlight/batch", (route) => {
+    highlightCalls += 1;
+    return route.continue();
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Make a say b" }).first().click();
+
+  // Wait for the PR diff to load and complete its initial syntax highlight pass.
+  await view.locator('.work-diff-section .changes-text[data-highlighted="1"]').first().waitFor();
+  assert.equal(highlightCalls, 1);
+
+  await page.evaluate(() => {
+    const sec = document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section");
+    if (sec) sec.__stableDiffTag = "keep";
+    const submit = document.querySelector("#hub .hub-stage-wb-embedded .work-pr-submit-card");
+    if (submit) submit.__stableSubmitTag = "keep";
+  });
+
+  // Let several live-run streaming updates arrive while the review is still running.
+  await page.waitForFunction(() =>
+    Boolean(document.querySelector("#hub .hub-stage-wb-embedded button.stop")),
+  );
+  for (let tick = 0; tick < 3; tick += 1) {
+    const prev = runFetches;
+    await page.evaluate(() => window.postil.runChanged());
+    const deadline = Date.now() + 4000;
+    while (runFetches <= prev && Date.now() < deadline) {
+      await page.waitForTimeout(50);
+    }
+    assert.ok(runFetches > prev, `tick ${tick + 1} should fetch a live run update`);
+  }
+  await draws(page, 3);
+  assert.equal(highlightCalls, 1);
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      diff: document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section")
+        ?.__stableDiffTag,
+      submit: document.querySelector("#hub .hub-stage-wb-embedded .work-pr-submit-card")
+        ?.__stableSubmitTag,
+    })),
+    { diff: "keep", submit: "keep" },
+  );
+
+  // Finish the PR review: findings appear, while the highlighted diff DOM is preserved intact
+  // (even with a trailing blank diff line, no second highlight pass is triggered).
+  running = false;
+  await page.evaluate(() => window.postil.runChanged());
+  await view.getByText("Needs a test.").waitFor();
+  assert.equal(highlightCalls, 1);
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      diff: document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section")
+        ?.__stableDiffTag,
+      submit: document.querySelector("#hub .hub-stage-wb-embedded .work-pr-submit-card")
+        ?.__stableSubmitTag,
+    })),
+    { diff: "keep", submit: undefined },
+  );
 });
 
 test("a review's summary does not hold the send step", async (t) => {
