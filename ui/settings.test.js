@@ -480,6 +480,13 @@ test("pendingImplLabelSave returns a full settings update on dialog close when c
 
 // As much of an element as the settings dialog draws with: its children, its listeners, and
 // the two lookups the dialog makes, by class and by `data-key`.
+// The icons' shapes are not read here, so their parser finds none.
+globalThis.DOMParser = class {
+  parseFromString() {
+    return { documentElement: { childNodes: [] } };
+  }
+};
+
 class FakeNode {
   constructor() {
     this.className = "";
@@ -494,6 +501,10 @@ class FakeNode {
 
   setAttribute() {}
 
+  cloneNode() {
+    return new FakeNode();
+  }
+
   append(...items) {
     this.children.push(...items.filter((item) => item instanceof FakeNode));
   }
@@ -504,6 +515,10 @@ class FakeNode {
   }
 
   after() {}
+
+  matches() {
+    return false;
+  }
 
   contains() {
     return false;
@@ -565,7 +580,10 @@ async function withSettingsPage(run) {
     file: "/settings.json",
   };
   const asked = [];
-  globalThis.document = { createElement: () => new FakeNode() };
+  globalThis.document = {
+    createElement: () => new FakeNode(),
+    createElementNS: () => new FakeNode(),
+  };
   globalThis.window = { addEventListener() {} };
   globalThis.HTMLTextAreaElement = globalThis.HTMLInputElement = class {};
   globalThis.fetch = async (route, init) => {

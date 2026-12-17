@@ -4,6 +4,13 @@ import test from "node:test";
 // The welcome screen's answers to opening a project, against a document of plain objects: the
 // elements welcome.js reaches by id, and a `fetch` that answers each request in turn.
 
+// The icons' shapes are not read here, so their parser finds none.
+globalThis.DOMParser = class {
+  parseFromString() {
+    return { documentElement: { childNodes: [] } };
+  }
+};
+
 // An element with what welcome.js and dom.js touch.
 function fakeElement(tag = "div") {
   return {
@@ -13,6 +20,11 @@ function fakeElement(tag = "div") {
     className: "",
     children: [],
     classList: { add() {}, remove() {} },
+    setAttribute() {},
+    cloneNode: () => fakeElement(tag),
+    append(...children) {
+      this.children.push(...children);
+    },
     replaceChildren(...children) {
       this.children = children;
     },
@@ -43,6 +55,8 @@ function setUp(replies) {
     if (reply instanceof Error) throw reply;
     return { ok: reply.status === 200, status: reply.status, text: async () => reply.text ?? "" };
   };
+  // The text of a signal, which stands between its icon and its close button.
+  const signal = () => elements.get("toast").children[1].textContent;
   let reloaded = 0;
   globalThis.location = { reload: () => (reloaded += 1) };
   globalThis.window = { ipc: { postMessage() {} } };
@@ -54,10 +68,7 @@ function setUp(replies) {
       text: elements.get("welcome-error-text")?.textContent,
       actions: elements.get("welcome-error-actions")?.children ?? [],
     }),
-    toast: () =>
-      elements.get("toast")?.hidden === false ? elements.get("toast").textContent : null,
-    // Clicks the element with `id` as the engineer would.
-    click: (id) => elements.get(id).listeners.click(),
+    toast: () => (elements.get("toast")?.hidden === false ? signal() : null),
   };
 }
 
@@ -262,7 +273,7 @@ test("leaving the screen any way but for a draft drops the run question for good
   let dropped = 0;
   const welcome = await screen({ onQuestionDropped: () => (dropped += 1) });
   await welcome.requestProject("api/open", "/work/other");
-  page.click("welcome-back");
+  welcome.hide();
   welcome.show();
   assert.equal(page.error().shown, false, "the question is not asked again later");
   assert.equal(dropped, 1, "what waited on it is dropped");

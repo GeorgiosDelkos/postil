@@ -52,18 +52,12 @@
   --selection: rgb(156 196 178 / 13%);
   /* The ring of a thing under way, as `--attention-border` rings one waiting. */
   --accent-border: rgb(156 196 178 / 36%);
-  --hub-tab-active-bg: rgb(156 196 178 / 14%);
-  --hub-tab-glow:
-    0 0 0 1px rgb(156 196 178 / 36%), 0 2px 14px -2px rgb(156 196 178 / 22%),
-    inset 0 1px 0 rgb(255 255 255 / 8%);
   --note: #d9a66b;
   --note-wash: rgb(217 166 107 / 10%);
-  --note-border: rgb(217 166 107 / 34%);
 
   /* Lines a run added and removed, and a run that needs the engineer. */
   --added: #a8c98c;
   --added-wash: rgb(168 201 140 / 9%);
-  --added-border: rgb(168 201 140 / 34%);
   --removed: #d98c8c;
   --removed-wash: rgb(217 140 140 / 9%);
   --removed-border: rgb(217 140 140 / 34%);
@@ -77,51 +71,6 @@
   --attention-border: rgb(229 153 86 / 36%);
 
   /* Subtle Raycast/Linear luminous washes, specular hairlines, and soft glow rings. */
-  --specular-top: inset 0 1px 0 rgb(255 255 255 / 6%);
-  --glow-accent:
-    0 0 0 1px rgb(156 196 178 / 38%), 0 4px 16px -4px rgb(156 196 178 / 26%),
-    inset 0 1px 0 rgb(255 255 255 / 8%);
-  --glow-attention:
-    0 0 0 1px rgb(229 153 86 / 44%), 0 4px 16px -4px rgb(229 153 86 / 26%),
-    inset 0 1px 0 rgb(255 255 255 / 8%);
-  --glow-failed:
-    0 0 0 1px rgb(217 140 140 / 40%), 0 4px 14px -4px rgb(217 140 140 / 24%),
-    inset 0 1px 0 rgb(255 255 255 / 7%);
-  --glow-done: 0 0 0 1px rgb(168 201 140 / 34%), 0 2px 12px -4px rgb(168 201 140 / 20%);
-  --glow-info: 0 0 0 1px rgb(122 184 232 / 38%), 0 4px 14px -4px rgb(122 184 232 / 22%);
-  --glow-map: 0 0 0 1px rgb(217 160 201 / 38%), 0 4px 14px -4px rgb(217 160 201 / 22%);
-  --wash-accent-grad: linear-gradient(
-    135deg,
-    rgb(156 196 178 / 13%) 0%,
-    rgb(156 196 178 / 3%) 100%
-  );
-  --wash-attention-grad: linear-gradient(
-    135deg,
-    rgb(229 153 86 / 14%) 0%,
-    rgb(229 153 86 / 3%) 100%
-  );
-  --wash-failed-grad: linear-gradient(
-    135deg,
-    rgb(217 140 140 / 13%) 0%,
-    rgb(217 140 140 / 3%) 100%
-  );
-  --wash-done-grad: linear-gradient(135deg, rgb(168 201 140 / 10%) 0%, rgb(168 201 140 / 2%) 100%);
-  --wash-selected-grad: linear-gradient(
-    135deg,
-    rgb(156 196 178 / 10%) 0%,
-    rgb(122 184 232 / 4%) 100%
-  );
-  --wash-pr-grad: linear-gradient(135deg, rgb(217 160 201 / 12%) 0%, rgb(122 184 232 / 3%) 100%);
-  --wash-plan-grad: linear-gradient(135deg, rgb(217 166 107 / 12%) 0%, rgb(229 153 86 / 3%) 100%);
-  --timeline-flow-grad: linear-gradient(
-    180deg,
-    rgb(156 196 178 / 0%) 0%,
-    rgb(156 196 178 / 65%) 40%,
-    rgb(224 250 238 / 100%) 72%,
-    rgb(156 196 178 / 0%) 100%
-  );
-  --timeline-flow-glow: 0 0 4px rgb(156 196 178 / 95%);
-  --motion-fast: 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 
   --syntax-keyword: #c5a3d9;
   --syntax-function: #a9bfe0;
@@ -142,53 +91,52 @@
 
   /* The code view's text size, line height, and tab width. ui/app.js sets all three from the
      settings (applySettings) and places rows by the line height; these are the defaults. */
-  --code-font-size: 13px;
+  --code-font-size: var(--fs-md);
   --line-height: 22px;
   --tab-width: 4;
 
   /* The scale every rule below draws from, so that a thing of one kind has one size wherever
-     it shows. */
-  --fs-xs: 11px;
+     it shows. Text: what is around the work, the work, a sheet's title and an item's, and the
+     one line of a whole screen. */
+  --fs-xs: 12px;
   --fs-sm: 12px;
   --fs-md: 13px;
-  --fs-lg: 14px;
-  /* A view's title in its head (the Hub, Runs, Reviews). */
-  --fs-title: 18px;
-  --fs-display: 28px;
+  --fs-lg: 16px;
+  --fs-title: 20px;
+  --fs-display: 24px;
 
-  /* Radii: badges and chips; controls and rows; cards; panes, dialogs and floating panels. */
+  /* Radii: what stands in a line; rows, fields and cards; sheets. A button is round. */
   --radius-xs: 6px;
-  --radius-sm: 9px;
-  --radius-md: 11px;
-  --radius-lg: 14px;
-  /* Buttons are pills: half their height, whatever the height. */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 12px;
+  --radius-sheet: 24px;
   --radius-control: 999px;
 
-  /* Heights: an inline action inside a card or row; every button, field, select and
-     segmented control; the send bar's and the welcome screen's main actions. */
-  --control-sm: 22px;
-  --control: 26px;
+  /* Heights: an action inside a row; a pane's own small controls; every other button, field
+     and switch of choices. */
+  --control-sm: 24px;
+  --control: 28px;
   --control-lg: 32px;
 
   /* Bars: the top bar (src/shell.rs centers the window's buttons in it),
-     every pane's header, and a dialog's header and footer. */
+     every pane's header, and a sheet's header and footer. */
   --titlebar-height: 56px;
   --header-height: 48px;
-  --dialog-header-height: 48px;
-  --dialog-footer-height: 50px;
+  --sheet-head: 56px;
+  --sheet-foot: 64px;
 
   /* Spacing: the outer gutter & gap between floating panes; every pane's shared vertical
-     content rail; a card's inset; a dialog's inset. */
+     content rail; a card's inset; a sheet's inset. */
   --gap: 10px;
-  --pane-pad: 14px;
-  --card-pad-y: 10px;
+  --pane-pad: 16px;
+  --card-pad-y: 12px;
   --card-pad-x: 12px;
-  --dialog-pad: 18px;
+  --dialog-pad: 24px;
 
-  /* Dialog widths: a single text box; a form or report; a note's or run's detail. */
-  --dialog-narrow: 520px;
-  --dialog-standard: 640px;
-  --dialog-wide: 760px;
+  /* Widths: a sheet, and one that holds code, as wide as an item's page. */
+  --sheet-width: 640px;
+  --sheet-wide: 880px;
 }
 
 @media (prefers-color-scheme: light) {
@@ -226,17 +174,11 @@
     --line-on-accent: rgb(255 255 255 / 35%);
     --selection: rgb(61 122 98 / 11%);
     --accent-border: rgb(61 122 98 / 34%);
-    --hub-tab-active-bg: rgb(61 122 98 / 10%);
-    --hub-tab-glow:
-      0 0 0 1px rgb(61 122 98 / 30%), 0 2px 12px -2px rgb(61 122 98 / 18%),
-      inset 0 1px 0 rgb(255 255 255 / 80%);
     --note: #a35f1c;
     --note-wash: rgb(163 95 28 / 9%);
-    --note-border: rgb(163 95 28 / 28%);
 
     --added: #4d7a1f;
     --added-wash: rgb(77 122 31 / 9%);
-    --added-border: rgb(77 122 31 / 28%);
     --removed: #b23e45;
     --removed-wash: rgb(178 62 69 / 8%);
     --removed-border: rgb(178 62 69 / 30%);
@@ -248,43 +190,6 @@
     --map-border: rgb(160 69 127 / 28%);
     --attention: #bf5419;
     --attention-border: rgb(191 84 25 / 28%);
-
-    --specular-top: inset 0 1px 0 rgb(255 255 255 / 80%);
-    --glow-accent:
-      0 0 0 1px rgb(61 122 98 / 32%), 0 4px 14px -4px rgb(61 122 98 / 20%),
-      inset 0 1px 0 rgb(255 255 255 / 85%);
-    --glow-attention:
-      0 0 0 1px rgb(191 84 25 / 34%), 0 4px 14px -4px rgb(191 84 25 / 20%),
-      inset 0 1px 0 rgb(255 255 255 / 85%);
-    --glow-failed:
-      0 0 0 1px rgb(178 62 69 / 34%), 0 4px 14px -4px rgb(178 62 69 / 18%),
-      inset 0 1px 0 rgb(255 255 255 / 85%);
-    --glow-done: 0 0 0 1px rgb(77 122 31 / 28%), 0 2px 10px -4px rgb(77 122 31 / 16%);
-    --glow-info: 0 0 0 1px rgb(37 104 168 / 30%), 0 4px 14px -4px rgb(37 104 168 / 18%);
-    --glow-map: 0 0 0 1px rgb(160 69 127 / 30%), 0 4px 14px -4px rgb(160 69 127 / 18%);
-    --wash-accent-grad: linear-gradient(135deg, rgb(61 122 98 / 11%) 0%, rgb(61 122 98 / 2%) 100%);
-    --wash-attention-grad: linear-gradient(
-      135deg,
-      rgb(191 84 25 / 11%) 0%,
-      rgb(191 84 25 / 2%) 100%
-    );
-    --wash-failed-grad: linear-gradient(135deg, rgb(178 62 69 / 10%) 0%, rgb(178 62 69 / 2%) 100%);
-    --wash-done-grad: linear-gradient(135deg, rgb(77 122 31 / 9%) 0%, rgb(77 122 31 / 2%) 100%);
-    --wash-selected-grad: linear-gradient(
-      135deg,
-      rgb(61 122 98 / 9%) 0%,
-      rgb(37 104 168 / 3%) 100%
-    );
-    --wash-pr-grad: linear-gradient(135deg, rgb(160 69 127 / 10%) 0%, rgb(37 104 168 / 2%) 100%);
-    --wash-plan-grad: linear-gradient(135deg, rgb(163 95 28 / 10%) 0%, rgb(191 84 25 / 2%) 100%);
-    --timeline-flow-grad: linear-gradient(
-      180deg,
-      rgb(61 122 98 / 0%) 0%,
-      rgb(61 122 98 / 60%) 40%,
-      rgb(28 110 80 / 100%) 72%,
-      rgb(61 122 98 / 0%) 100%
-    );
-    --timeline-flow-glow: 0 0 4px rgb(61 122 98 / 75%);
 
     --syntax-keyword: #7d4e9e;
     --syntax-function: #3c5f9c;
@@ -353,6 +258,12 @@ pre,
 kbd,
 samp {
   font-family: var(--font-mono);
+}
+
+/* The focus a key moved, in the app's accent rather than the system's blue. */
+:where(button, a):focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .visually-hidden {
@@ -438,11 +349,6 @@ body > * {
   grid-row: 2;
 }
 
-.drag-strip {
-  height: var(--titlebar-height);
-  flex: none;
-}
-
 .repo-pill {
   display: flex;
   flex: none;
@@ -524,27 +430,29 @@ body.files-collapsed .inbox {
   border-bottom: 0;
 }
 
-/* The inbox: the runs and pipelines of this project in three groups, Needs you, Working and
-   Done, as Herdr's inbox lists agents. A row opens its run or pipeline in Runs. */
+/* The project's work in place of the files: what needs you, what is at work and the rest, each
+   a row with its light, as the line's lanes have. A row opens its work on the timeline. */
 .inbox {
   flex: 1;
   min-height: 0;
   flex-direction: column;
-  gap: 2px;
   overflow-y: auto;
+  padding-top: 8px;
 }
 
 .inbox-group {
+  --c: var(--text-muted);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 10px 6px 4px;
-  color: var(--text-muted);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  height: 32px;
+  padding: 0 12px;
+  color: var(--c);
+  font-size: var(--fs-xs);
+}
+
+.inbox-group.tone-attention {
+  --c: var(--attention);
 }
 
 .inbox-group-rail {
@@ -553,81 +461,53 @@ body.files-collapsed .inbox {
   gap: 8px;
 }
 
-.inbox-group-clear {
-  padding: 1px 6px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  cursor: pointer;
-  transition:
-    color 100ms ease,
-    border-color 100ms ease,
-    background-color 100ms ease;
-}
-
-.inbox-group-clear:hover {
-  color: var(--text-strong);
-  background: var(--hover);
-}
-
-.inbox-group-clear.armed {
-  color: var(--removed);
-  border-color: var(--removed);
-  background: var(--hover);
-}
-
 .inbox-group-count {
-  min-width: 14px;
-  text-align: right;
   font-variant-numeric: tabular-nums;
 }
 
-.inbox-group.tone-attention {
-  color: var(--attention);
+.inbox-group-clear,
+.inbox-row-delete {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  transition:
+    opacity 120ms ease,
+    color 120ms ease,
+    background-color 120ms ease;
 }
 
-.inbox-node {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.inbox-group-clear {
+  padding: 0 8px;
 }
 
-.inbox-item-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
+.inbox-group-clear:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.inbox-row-delete:hover,
+.inbox-group-clear.armed,
+.inbox-row-delete.armed {
+  background: var(--hover);
+  color: var(--removed);
+}
+
+.inbox-row-delete.armed {
+  padding: 0 8px;
 }
 
 .inbox-row-delete {
-  flex: none;
-  min-width: 24px;
-  height: 24px;
-  padding: 0 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 10px;
-  font-weight: 600;
-  cursor: pointer;
   opacity: 0;
   pointer-events: none;
-  transition:
-    opacity 100ms ease,
-    color 100ms ease,
-    border-color 100ms ease,
-    background-color 100ms ease;
 }
 
 .inbox-item-row:hover .inbox-row-delete,
@@ -637,25 +517,26 @@ body.files-collapsed .inbox {
   pointer-events: auto;
 }
 
-.inbox-row-delete:hover {
-  color: var(--removed);
-  background: var(--hover);
-}
-
-.inbox-row-delete.armed {
-  color: var(--removed);
-  border-color: var(--removed);
-  background: var(--hover);
-}
-
 .inbox-row-delete svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
+}
+
+.inbox-node {
+  display: flex;
+  flex-direction: column;
+}
+
+.inbox-item-row,
+.inbox-sub-wrap {
+  display: flex;
+  align-items: center;
+  min-width: 0;
 }
 
 .inbox-disclosure,
 .inbox-disclosure-spacer {
-  width: 18px;
+  width: 16px;
   height: 24px;
   flex: none;
   display: grid;
@@ -664,21 +545,16 @@ body.files-collapsed .inbox {
 
 .inbox-disclosure {
   padding: 0;
-  background: none;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
+  background: none;
   color: var(--text-muted);
   font-size: var(--fs-xs);
   line-height: 1;
-  cursor: pointer;
-  transition:
-    transform 120ms ease,
-    color 120ms ease,
-    background-color 120ms ease;
+  transition: transform 120ms ease;
 }
 
 .inbox-disclosure:hover {
-  background: var(--hover);
   color: var(--text-strong);
 }
 
@@ -686,175 +562,126 @@ body.files-collapsed .inbox {
   transform: rotate(90deg);
 }
 
-.inbox-row {
+.inbox-row,
+.inbox-sub-row {
+  --c: var(--text-muted);
   display: flex;
   align-items: center;
-  gap: 8px;
   flex: 1;
   min-width: 0;
-  min-height: 42px;
-  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
   background: none;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
   color: var(--text);
   font: inherit;
   text-align: left;
-  cursor: pointer;
-  transition:
-    background-color 100ms ease,
-    border-color 100ms ease;
+  transition: background-color 120ms ease;
+}
+
+.inbox-row {
+  gap: 12px;
+  height: 48px;
+  padding: 0 12px 0 4px;
+}
+
+.inbox-sub-row {
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px 0 4px;
+}
+
+:is(.inbox-row, .inbox-sub-row, .inbox-sub-badge).tone-attention {
+  --c: var(--attention);
+}
+
+:is(.inbox-row, .inbox-sub-row, .inbox-sub-badge).tone-live {
+  --c: var(--accent);
+}
+
+:is(.inbox-row, .inbox-sub-row, .inbox-sub-badge).tone-done {
+  --c: var(--added);
+}
+
+:is(.inbox-row, .inbox-sub-row, .inbox-sub-badge).tone-failed {
+  --c: var(--removed);
+}
+
+.inbox-row:hover,
+.inbox-sub-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.inbox-row:focus-visible,
+.inbox-sub-row:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.inbox-sub-row:disabled {
+  opacity: var(--disabled-opacity);
+}
+
+.inbox-row.selected,
+.inbox-sub-row.selected {
+  background: var(--card);
 }
 
 .inbox-children {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-left: 11px;
-  padding-left: 7px;
+  margin-left: 32px;
   border-left: 1px solid var(--border);
 }
 
 .inbox-children.depth-2 {
-  margin-left: 10px;
-  padding-left: 7px;
+  margin-left: 24px;
 }
 
-.inbox-sub-wrap {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-
-.inbox-sub-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-  min-height: 26px;
-  padding: 4px 7px;
-  background: none;
-  border: 1px solid transparent;
-  border-radius: var(--radius-xs);
-  color: var(--text-soft);
-  font: inherit;
-  font-size: var(--fs-xs);
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color 100ms ease,
-    border-color 100ms ease,
-    color 100ms ease;
-}
-
-.inbox-sub-row:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text-strong);
-}
-
-.inbox-sub-row:focus-visible {
-  outline: 1.5px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.inbox-sub-row:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.inbox-sub-row.tone-attention {
-  color: var(--attention);
-}
-
-.inbox-sub-row.tone-live {
-  color: var(--text-strong);
-}
-
-.inbox-sub-row.tone-failed {
-  color: var(--removed);
-}
-
-.inbox-sub-row.selected {
-  background: var(--card);
-  border-color: var(--border-strong);
-  color: var(--text-strong);
+.inbox-sub-row > .ui-icon,
+.inbox-sub-row > svg {
+  color: var(--c);
 }
 
 .inbox-sub-label {
   flex: 1;
   min-width: 0;
   overflow: hidden;
+  color: var(--text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .inbox-sub-badge {
   flex: none;
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--card);
-  color: var(--text-muted);
+  color: var(--c, var(--text-muted));
   font-size: var(--fs-xs);
-  line-height: 1.4;
   white-space: nowrap;
 }
 
-.inbox-sub-badge.tone-attention {
-  background: var(--note-wash);
-  color: var(--attention);
-}
-
-.inbox-sub-badge.tone-live {
-  color: var(--accent);
-}
-
-.inbox-sub-badge.tone-done {
-  color: var(--added);
-}
-
-.inbox-sub-badge.tone-failed {
-  color: var(--removed);
-}
-
-.inbox-row:hover {
-  background: var(--hover);
-}
-
-.inbox-row:focus-visible {
-  outline: 1.5px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.inbox-row.tone-attention {
-  background: var(--card);
-  border-color: var(--attention-border);
-}
-
-.inbox-row.tone-done {
-  color: var(--text-soft);
-}
-
-/* The row Runs shows. */
-.inbox-row.selected {
-  background: var(--card);
-  border-color: var(--border-strong);
-}
-
+/* The row's light: what it is, in the colour of how it stands. */
 .inbox-mark {
   width: 24px;
   height: 24px;
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-xs);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  color: var(--text-soft);
-  font-family: var(--font-mono);
-  font-size: 10px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 60%, transparent);
+  color: var(--c);
+  font-size: var(--fs-xs);
   font-weight: 600;
+}
+
+:is(.tone-attention, .tone-live) > .inbox-mark {
+  background: color-mix(in srgb, var(--c) 14%, var(--canvas));
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--c) 60%, transparent),
+    0 0 12px color-mix(in srgb, var(--c) 34%, transparent);
+}
+
+.inbox-mark .ui-icon {
+  width: 12px;
+  height: 12px;
 }
 
 .inbox-text {
@@ -862,20 +689,18 @@ body.files-collapsed .inbox {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
 }
 
 .inbox-title,
 .inbox-sub {
   overflow: hidden;
+  line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .inbox-title {
   color: var(--text-strong);
-  font-size: var(--fs-sm);
-  font-weight: 500;
 }
 
 .inbox-sub {
@@ -883,26 +708,9 @@ body.files-collapsed .inbox {
   font-size: var(--fs-xs);
 }
 
-.inbox-dot {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: 50%;
-}
-
-.inbox-dot.tone-attention {
-  background: var(--attention);
-}
-
-.inbox-dot.tone-live {
-  background: var(--accent);
-}
-
 .inbox-empty {
-  padding: 10px var(--card-pad-x);
+  padding: 12px;
   color: var(--text-muted);
-  font-size: var(--fs-sm);
-  line-height: 1.5;
 }
 
 .repo-branch {
@@ -1098,40 +906,6 @@ body.files-collapsed .inbox {
 }
 
 .pane-toggle-btn[aria-pressed="true"]:hover {
-  border-bottom-color: var(--accent);
-}
-
-/* Single-slot stateful underline toggle (e.g., View/Hide PR Diff): shows current state and shifts on click. */
-.state-toggle-btn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 8px;
-  background: transparent;
-  border: 0;
-  border-bottom: 2px solid var(--border);
-  border-radius: 0;
-  font: inherit;
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  color: var(--text-muted);
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    color 140ms ease,
-    border-bottom-color 140ms ease;
-}
-
-.state-toggle-btn:hover {
-  color: var(--text-strong);
-  border-bottom-color: var(--border-strong);
-}
-
-.state-toggle-btn[aria-pressed="true"] {
-  color: var(--text-strong);
-  font-weight: 600;
   border-bottom-color: var(--accent);
 }
 
@@ -1621,35 +1395,6 @@ body.map-alone > .composer-host {
   opacity: 0.7;
 }
 
-/* A focus ring only after a key (ui/app.js sets `keyboard-input`): WebKit draws its own thick
-   ring on a button a dialog focused when it opened, which read as a pressed button. */
-:is(
-  .button,
-  .icon-button,
-  .tray-tab,
-  .segment,
-  .menu-item,
-  .switch,
-  .select,
-  .state-toggle-btn,
-  .sidebar-mode-btn):focus {
-  outline: none;
-}
-
-body.keyboard-input
-  :is(
-    .button,
-    .icon-button,
-    .tray-tab,
-    .segment,
-    .switch,
-    .select,
-    .state-toggle-btn,
-    .sidebar-mode-btn):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .button:disabled {
   opacity: var(--disabled-opacity);
   filter: none;
@@ -1904,417 +1649,7 @@ body.keyboard-input
   opacity: 0;
 }
 
-/* Welcome screen: shown when no project is open, or when the engineer switches projects. The
-   body's three columns give way to one, holding only this screen. */
-
-body.welcome-mode {
-  grid-template-rows: minmax(0, 1fr);
-  grid-template-columns: minmax(0, 1fr);
-  padding: 0;
-}
-
-body.welcome-mode > .top-bar,
-body.welcome-mode > .left-rail,
-body.welcome-mode > .pane,
-body.welcome-mode > .hub {
-  display: none;
-}
-
-.welcome {
-  grid-row: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow-y: auto;
-  background: radial-gradient(680px 320px at 50% 0%, var(--selection), transparent 72%);
-}
-
-.welcome-body {
-  width: min(680px, 100% - 48px);
-  margin: 7vh auto 56px;
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-
-.welcome-hero {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-/* The mark beside the greeting: a pilcrow, a note's sign, on a soft glowing tile. */
-.welcome-mark {
-  width: 48px;
-  height: 48px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  border: 1px solid var(--accent-border);
-  box-shadow: var(--hub-tab-glow);
-  color: var(--accent);
-  font-size: 23px;
-}
-
-.welcome-hero-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.welcome-eyebrow {
-  margin: 0;
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--accent);
-}
-
-.welcome-title {
-  margin: 0;
-  font-size: 28px;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1.15;
-  color: var(--text-strong);
-}
-
-.welcome-quote-card {
-  margin: 0;
-  padding: 18px 20px 16px;
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.welcome-quote-text {
-  margin: 0;
-  font-size: 15px;
-  font-style: italic;
-  line-height: 1.62;
-  color: var(--text-strong);
-}
-
-.welcome-quote-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.welcome-quote-author {
-  font-size: var(--fs-sm);
-  font-weight: 500;
-  color: var(--text-soft);
-}
-
-.welcome-quote-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
-.welcome-quote-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: var(--radius-xs);
-  background: var(--card);
-  border: 1px solid var(--border);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-}
-
-.welcome-quote-refresh {
-  width: 24px;
-  height: 24px;
-  color: var(--text-muted);
-}
-
-.welcome-quote-refresh:hover {
-  color: var(--text-strong);
-}
-
-.welcome-intent {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.welcome-prompt {
-  margin: 0;
-  font-size: var(--fs-lg);
-  font-weight: 500;
-  color: var(--text-soft);
-}
-
-.welcome-choices {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.welcome-choice {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 18px 20px;
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    border-color 140ms ease,
-    box-shadow 140ms ease,
-    transform 140ms ease;
-}
-
-.welcome-choice:hover {
-  background: var(--raised);
-  border-color: var(--accent-border);
-  box-shadow: var(--pane-shadow);
-}
-
-.welcome-choice:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.welcome-choice-top {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.welcome-choice-icon {
-  width: 34px;
-  height: 34px;
-  flex: none;
-  display: inline-grid;
-  place-items: center;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-}
-
-.welcome-choice-icon.tone-reader {
-  background: var(--selection);
-  border-color: var(--accent-border);
-  color: var(--accent);
-}
-
-.welcome-choice-icon.tone-hub {
-  background: var(--map-wash);
-  border-color: var(--map-border);
-  color: var(--map);
-}
-
-.welcome-choice-chip {
-  max-width: 180px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.welcome-choice-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
-.welcome-choice-desc {
-  margin: 0;
-  font-size: var(--fs-sm);
-  line-height: 1.55;
-  color: var(--text-muted);
-  flex: 1;
-}
-
-.welcome-choice-cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--accent);
-}
-
-.welcome-choice-arrow {
-  display: inline-block;
-  transition: transform 140ms ease;
-}
-
-.welcome-choice:hover .welcome-choice-arrow {
-  transform: translateX(3px);
-}
-
-.welcome-projects {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border);
-}
-
-.welcome-projects-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.welcome-hint {
-  margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-}
-
-.welcome-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.welcome-actions .button {
-  height: 28px;
-  padding: 0 11px;
-  gap: 8px;
-  font-size: var(--fs-xs);
-}
-
-.welcome-error {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  padding: var(--card-pad-y) var(--card-pad-x);
-  background: var(--card);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-}
-
-.welcome-error-text {
-  margin: 0;
-  color: var(--text-strong);
-  overflow-wrap: anywhere;
-}
-
-.welcome-error-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.welcome-error-actions:empty {
-  display: none;
-}
-
-.welcome-heading {
-  margin: 0;
-}
-
-@media (max-width: 600px) {
-  .welcome-choices {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.recent {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.recent-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 44px;
-  padding: 0 10px;
-  margin: 0 -10px;
-  background: none;
-  border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  transition: background-color 80ms linear;
-}
-
-.recent-item:hover:not(:disabled) {
-  background: var(--hover);
-}
-
-.recent-item:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.recent-item:disabled {
-  opacity: var(--disabled-opacity);
-}
-
-.recent-mark {
-  width: 28px;
-  height: 28px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-sm);
-  background: var(--card);
-  color: var(--text-soft);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-}
-
-.recent-name {
-  flex: none;
-  font-weight: 500;
-  color: var(--text-strong);
-}
-
-.recent-path {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: var(--fs-xs) var(--font-mono);
-  color: var(--text-muted);
-}
-
-.recent-empty {
-  color: var(--text-muted);
-}
-
-/* The project name in the sidebar is the way back to the welcome screen. */
+/* The project name is the way back to the projects. */
 
 button.repo-name {
   display: block;
@@ -2377,23 +1712,5 @@ button.repo-name:hover {
 .note-item.confirming .note-delete {
   color: var(--text-strong);
   border-color: var(--text-muted);
-}
-
-/* Failures with no better place to show, for a few seconds at the bottom of the window. */
-
-.toast {
-  position: fixed;
-  z-index: 40;
-  inset: auto auto 20px 50%;
-  margin: 0;
-  width: max-content;
-  max-width: min(560px, 100% - 48px);
-  transform: translateX(-50%);
-  padding: var(--card-pad-y) var(--card-pad-x);
-  background: var(--raised);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow);
-  color: var(--text-strong);
 }
 

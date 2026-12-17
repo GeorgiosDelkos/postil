@@ -1,5 +1,5 @@
 // The left rail's Work Tree: this project's main work items (pipelines and threads) in three
-// urgency groups (Needs you, Working, Done), each with nested sub-work (Plan & Gate, Run /
+// urgency groups (You, Agents, Done), each with nested sub-work (Plan & Gate, Run /
 // Turns / Audit, Peer Review + reviewer stages, PR Review & Submit), plus a compact Open Notes
 // entry at the top when unsent margin notes exist. Clicking any root or sub-node opens it
 // inline in the unified Work view.
@@ -16,6 +16,9 @@ import {
 } from "./work-tree.js";
 
 export { DONE_SHOWN };
+
+// The marks that have an icon, the one the timeline shows; an agent is its initial.
+const MARK_ICON = { PR: "pr", "#": "issue", "¶": "note", R: "alertCircle" };
 
 /**
  * Legacy flat grouping helper kept for unit tests and compatibility.
@@ -199,14 +202,14 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     btn.dataset.focusKey = `inbox:${node.key}`;
     btn.title = node.label;
 
-    const mark = el("span", "inbox-mark", node.mark || "·");
+    const mark = el("span", "inbox-mark");
+    if (MARK_ICON[node.mark]) mark.append(uiIcon(MARK_ICON[node.mark]));
+    else mark.textContent = node.mark || "·";
     const text = el("span", "inbox-text");
     text.append(el("span", "inbox-title", node.label), el("span", "inbox-sub", node.sub));
     btn.append(mark, text);
     if (node.badge) {
       btn.append(el("span", `inbox-sub-badge tone-${node.tone}`, node.badge));
-    } else if (node.tone === "attention" || node.tone === "live") {
-      btn.append(el("span", `inbox-dot tone-${node.tone}`));
     }
     btn.addEventListener("click", () => {
       if (node.children?.length && !expanded) {
@@ -380,10 +383,10 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
       nodes.push(buildNodeSubtree(tree.openNotes, selectedKey, forcedOpen));
     }
     if (tree.needsYou.length) {
-      nodes.push(...group("Needs you", tree.needsYou, selectedKey, forcedOpen, "attention"));
+      nodes.push(...group("You", tree.needsYou, selectedKey, forcedOpen, "attention"));
     }
     if (tree.working.length) {
-      nodes.push(...group("Working", tree.working, selectedKey, forcedOpen));
+      nodes.push(...group("Agents", tree.working, selectedKey, forcedOpen));
     }
     if (openPrs.length) {
       nodes.push(
@@ -394,7 +397,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     }
     if (tree.done.length) {
       nodes.push(
-        ...group("Local Notes & Asks", tree.done, selectedKey, forcedOpen, null, tree.doneCount, {
+        ...group("Done", tree.done, selectedKey, forcedOpen, null, tree.doneCount, {
           clearDone: true,
           deletable: true,
         }),

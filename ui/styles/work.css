@@ -3,9 +3,8 @@
 /* A section's label: the same small capitals wherever a list, a dialog or a pane is split into
    parts (the tray's groups, a dialog's sections, the Settings and Usage headings, the Hub's
    groups, the welcome screen's Recent). */
-.welcome-heading,
+
 .settings-heading,
-.usage-sub-heading,
 .hub-subhead,
 .note-group,
 .run-label,
@@ -14,8 +13,6 @@
 .md-label {
   font-size: var(--fs-xs);
   font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
   color: var(--text-muted);
 }
 
@@ -25,10 +22,8 @@
 
 /* A badge: one height, inset, radius and text for every small label on a card or a header
    (a priority, a lane, a score, a risk, an agent's kind, a plan). Each keeps its own colours. */
-.agent-badge,
+
 .changes-risk,
-.usage-pill,
-.hub-prio-badge,
 .hub-map-chip {
   flex: none;
   height: 20px;
@@ -263,7 +258,7 @@
 }
 
 .runs-detail-header .hub-pane-title {
-  font-size: 15px;
+  font-size: var(--fs-md);
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--text-strong);
@@ -864,10 +859,8 @@
   border-radius: var(--radius-xs);
   border: 1px solid var(--info-border);
   background: var(--surface);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--info);
 }
 
@@ -1171,35 +1164,4 @@
   align-items: center;
   gap: 8px;
   flex: none;
-}
-
-.pr-mode-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border);
-  background: var(--canvas);
-}
-
-.pr-mode-tab {
-  padding: 4px 10px;
-  border: 0;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.pr-mode-tab:hover {
-  color: var(--text);
-}
-
-.pr-mode-tab.active {
-  background: var(--card);
-  color: var(--text);
-  box-shadow: var(--pane-shadow);
 }

@@ -21,24 +21,29 @@ export function matchEntries(query, entries, limit = SHOWN) {
   return rank(query, [...byText.keys()], limit).map((match) => byText.get(match.path));
 }
 
-// `entries()` returns what can be found now.
-export function palette({ dialogEl, entries, onError }) {
+// `entries()` returns what can be found now, of which `limit` show. An entry's `pick` runs as it
+// is picked, before the box closes, and its `run` after; `onClose` runs however the box closes.
+export function palette({
+  dialogEl,
+  entries,
+  label = "Find or do anything",
+  limit = SHOWN,
+  onClose = null,
+  onError = null,
+}) {
   let found = [];
   let at = 0;
 
   dialogEl.className = "palette";
-  dialogEl.setAttribute("aria-label", "Find or do anything");
   const input = el("input", "palette-input");
   input.type = "text";
-  input.placeholder = "Find or do anything";
   input.autocomplete = "off";
   input.spellcheck = false;
   input.setAttribute("role", "combobox");
-  input.setAttribute("aria-label", "Find or do anything");
   input.setAttribute("aria-expanded", "true");
-  input.setAttribute("aria-controls", "palette-list");
+  input.setAttribute("aria-controls", `${dialogEl.id}-list`);
   const list = el("div", "palette-list");
-  list.id = "palette-list";
+  list.id = `${dialogEl.id}-list`;
   list.setAttribute("role", "listbox");
   dialogEl.replaceChildren(input, list);
 
@@ -53,11 +58,11 @@ export function palette({ dialogEl, entries, onError }) {
     });
   }
 
-  function draw() {
-    found = matchEntries(input.value, entries());
+  function draw(first = 0) {
+    found = matchEntries(input.value, entries(), limit);
     const rows = found.map((entry, index) => {
       const row = el("div", "palette-row");
-      row.id = `palette-${index}`;
+      row.id = `${dialogEl.id}-${index}`;
       row.setAttribute("role", "option");
       row.append(uiIcon(entry.icon), el("span", "palette-label", entry.label));
       if (entry.tag) row.append(el("span", "palette-tag num", entry.tag));
@@ -73,20 +78,21 @@ export function palette({ dialogEl, entries, onError }) {
       input.removeAttribute("aria-activedescendant");
       list.append(el("p", "palette-none", "Nothing by that name"));
     } else {
-      mark(0);
+      mark(Math.min(first, rows.length - 1));
     }
   }
 
   function run(index) {
     const entry = found[index];
     if (!entry) return;
+    entry.pick?.();
     dialogEl.close();
     Promise.resolve()
-      .then(() => entry.run())
-      .catch((error) => onError(String(error?.message ?? error)));
+      .then(() => entry.run?.())
+      .catch((error) => onError?.(String(error?.message ?? error)));
   }
 
-  input.addEventListener("input", draw);
+  input.addEventListener("input", () => draw());
   input.addEventListener("keydown", (event) => {
     if (isComposing(event)) return;
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
@@ -105,11 +111,17 @@ export function palette({ dialogEl, entries, onError }) {
     if (event.target === dialogEl) dialogEl.close();
   });
 
+  if (onClose) dialogEl.addEventListener("close", onClose);
+
   return {
-    open() {
+    // `label` names the box this time, and `first` is the row marked as it opens.
+    open({ label: named = label, first = 0 } = {}) {
       if (dialogEl.open) return;
+      dialogEl.setAttribute("aria-label", named);
+      input.placeholder = named;
+      input.setAttribute("aria-label", named);
       input.value = "";
-      draw();
+      draw(first);
       dialogEl.showModal();
       input.focus();
     },

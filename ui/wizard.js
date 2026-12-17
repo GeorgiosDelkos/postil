@@ -11,10 +11,10 @@ import {
 } from "./settings.js";
 
 export const STEPS = [
-  { id: "agents", label: "Agents", title: "Connect your coding agents" },
-  { id: "workflow", label: "Workflow", title: "Default agent and reviewers" },
-  { id: "appearance", label: "Appearance", title: "Appearance and startup" },
-  { id: "ready", label: "Ready", title: "Ready to review" },
+  { id: "agents", label: "Agents", title: "Who works with you?" },
+  { id: "workflow", label: "Workflow", title: "Who does what?" },
+  { id: "appearance", label: "Appearance", title: "How should it look?" },
+  { id: "ready", label: "Ready", title: "All set" },
 ];
 
 // Clamps a step index into the wizard's steps.
@@ -140,30 +140,33 @@ export function wizardSummary(draft, models) {
   const slot = (each) => formatSlot(each, models[each.name]);
   return [
     {
-      label: "Enabled agents",
+      icon: "users",
+      label: "Agents",
       value: draft.enabledAgents.length ? draft.enabledAgents.join(", ") : "None",
       muted: draft.enabledAgents.length === 0,
     },
     {
-      label: "Send notes to",
+      icon: "bolt",
+      label: "Builds",
       value: draft.agent ? slot(draft.agent) : "Not chosen yet",
       muted: draft.agent === null,
     },
     {
-      label: "Reviewers",
-      value: draft.reviewers.length
-        ? draft.reviewers.map(slot).join(" → ")
-        : "None (review changes yourself)",
+      icon: "eye",
+      label: "Reviews",
+      value: draft.reviewers.length ? draft.reviewers.map(slot).join(" → ") : "You",
       muted: draft.reviewers.length === 0,
     },
     {
-      label: "Appearance",
+      icon: "sun",
+      label: "Look",
       value: `${themeLabel} · ${draft.codeFontSize} px · ${draft.tabWidth}-space tabs`,
       muted: false,
     },
     {
-      label: "Startup",
-      value: draft.reopenLastProject ? "Reopen the last project" : "Show the welcome screen",
+      icon: "folder",
+      label: "Starts with",
+      value: draft.reopenLastProject ? "The last project" : "Your projects",
       muted: false,
     },
   ];

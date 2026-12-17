@@ -23,12 +23,6 @@
   margin: auto;
 }
 
-.hub-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
 .hub-meta-icon {
   width: 12px;
   height: 12px;
@@ -108,7 +102,6 @@ body.hub-mode > .divider {
   flex-direction: column;
 }
 
-.hub-main,
 .hub-inspector {
   min-width: 0;
   min-height: 0;
@@ -261,75 +254,6 @@ body.hub-mode > .divider {
   border-color: transparent;
 }
 
-.hub-issue-dialog {
-  width: min(var(--dialog-standard), calc(100vw - 32px));
-}
-
-.hub-issue-form {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: var(--dialog-pad);
-}
-
-.hub-issue-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.hub-issue-label {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-}
-
-.hub-issue-select,
-.hub-issue-input,
-.hub-issue-textarea {
-  width: 100%;
-}
-
-.hub-issue-textarea {
-  resize: vertical;
-  min-height: 132px;
-  line-height: 1.5;
-  padding: 8px 10px;
-  font-family: inherit;
-}
-
-.hub-issue-error {
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--attention-border);
-  background: var(--removed-wash);
-  color: var(--attention);
-  font-size: var(--fs-sm);
-}
-
-.hub-issue-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
-}
-
-.hub-issue-shortcut {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-}
-
-.hub-issue-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .hub-banner {
   padding: 10px 14px;
   border-radius: var(--radius-sm);
@@ -357,27 +281,6 @@ body.hub-mode > .divider {
   border-color: var(--removed-border);
   border-left-color: var(--removed);
   background: var(--removed-wash);
-}
-
-.hub-prio-badge {
-  font-family: var(--font-mono);
-  color: var(--text-soft);
-}
-
-.hub-prio-badge.tone-attention {
-  color: var(--attention);
-  border-color: var(--attention-border);
-  background: var(--removed-wash);
-}
-
-.hub-prio-badge.tone-note {
-  color: var(--note);
-  background: var(--note-wash);
-}
-
-.hub-prio-badge.tone-accent {
-  color: var(--accent);
-  background: var(--selection);
 }
 
 .hub-label-chip {
@@ -661,7 +564,7 @@ body.hub-mode > .divider {
   border-radius: 3px;
   border: 1px solid var(--border-strong);
   background: var(--canvas);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   line-height: 1;
   color: var(--added);
 }
@@ -742,7 +645,7 @@ body.hub-mode > .divider {
 
 .md-code-lang {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
   text-transform: lowercase;
 }
@@ -996,8 +899,6 @@ body.hub-mode > .divider {
   font-size: var(--fs-xs);
   font-weight: 700;
   line-height: 1;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 .hub-prose .md-alert-title::before,
@@ -1011,7 +912,7 @@ body.hub-mode > .divider {
   border-radius: 50%;
   border: 1px solid currentColor;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   font-weight: 700;
   line-height: 1;
 }
@@ -1081,7 +982,7 @@ body.hub-mode > .divider {
 .hub-prose .md-alert-warning .md-alert-title::before,
 .run-message .md-alert-warning .md-alert-title::before {
   content: "▲";
-  font-size: 8px;
+  font-size: var(--fs-xs);
 }
 
 .hub-prose .md-alert-caution,
@@ -1099,7 +1000,7 @@ body.hub-mode > .divider {
 .hub-prose .md-alert-caution .md-alert-title::before,
 .run-message .md-alert-caution .md-alert-title::before {
   content: "×";
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 /* Collapsible <details> blocks inside rendered Markdown. */
@@ -1162,7 +1063,7 @@ body.hub-mode > .divider {
 
 .md-mermaid-badge {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
   text-transform: lowercase;
 }
@@ -1541,8 +1442,6 @@ body.hub-mode > .divider {
   flex: none;
   font-size: var(--fs-xs);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   padding: 2px 7px;
   border-radius: var(--radius-control);
   border: 1px solid var(--border);
@@ -1627,34 +1526,4 @@ body.hub-mode > .divider {
 .hub-ai-close-btn:hover:not(:disabled) {
   background: var(--note-wash);
   color: var(--attention);
-}
-
-/* Close-issue modal target preview */
-.hub-close-issue-context {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--card);
-  border: 1px solid var(--border);
-}
-
-.hub-close-issue-warn {
-  margin-top: 4px;
-  font-size: var(--fs-xs);
-  color: var(--attention);
-}
-
-.hub-close-issue-ref {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-}
-
-.hub-close-issue-title {
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--text-strong);
-  overflow-wrap: anywhere;
 }

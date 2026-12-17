@@ -8,7 +8,7 @@
 // Cmd-Shift-Enter again, or Send, sends; Escape closes the step. The run then shows in the Run tab
 // (run-panel.js), which takes the front whenever the agent needs the engineer.
 
-import { $, actOnSecondClick, agentLogoIcon, el, keepFocus, showToast, statusIcon } from "./dom.js";
+import { $, actOnSecondClick, agentLogoIcon, el, keepFocus, showError, statusIcon } from "./dom.js";
 import { fullPlace, onLines, shortPlace } from "./note-place.js";
 import { notesMargin } from "./notes-margin.js";
 import { isAsk, isResolved, promptLines, sendable, waitsToSend } from "./run.js";
@@ -581,7 +581,7 @@ export function notesTray({
     try {
       started = await startRun(tickedIds(), agent);
     } catch (error) {
-      showToast(String(error?.message ?? error));
+      showError(error?.message ?? error);
     } finally {
       send.sending = false;
       if (state.send === send) renderSendBar();
@@ -608,7 +608,7 @@ export function notesTray({
     try {
       if (await startRun([note.id], agent)) showTab("notes");
     } catch (error) {
-      showToast(String(error?.message ?? error));
+      showError(error?.message ?? error);
     } finally {
       sendingAlone.delete(note.id);
     }
@@ -619,7 +619,7 @@ export function notesTray({
     const body = JSON.stringify({ notes: ids, agent });
     const response = await fetch("api/run", { method: "POST", body });
     if (!response.ok) {
-      showToast(await response.text());
+      showError(await response.text());
       return false;
     }
     await runs.sync();

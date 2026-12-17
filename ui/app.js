@@ -31,12 +31,14 @@ import {
   isComposing,
   keepClicksAcrossRedraws,
   loadIcons,
+  showError,
   showToast,
 } from "./dom.js";
 import { fileHistory } from "./file-history.js";
 import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
 import { memoryBackendSummary } from "./hub.js";
+import { hints } from "./hints.js";
 import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
 import { inboxView } from "./inbox.js";
@@ -186,7 +188,7 @@ const code = codeView({
     tray.render();
     files.render();
     drawViews();
-    if (refreshOwed) refresh().catch((error) => showToast(String(error)));
+    if (refreshOwed) refresh().catch((error) => showError(error));
   },
   // The ask's card shows its run, as a note sent alone does.
   onAsked: () => runs.sync(),
@@ -224,7 +226,7 @@ const runs = runPanel({
     tray.render();
     map.runChanged();
   },
-  onError: showToast,
+  onError: showError,
   noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
   openNote: (id) => noteDetail.open(id),
   openFile: (path) => openAtLine(path),
@@ -383,7 +385,7 @@ const changes = changesView({
     showToast(`Saved note on ${path}:${line}`);
     return null;
   },
-  onError: showToast,
+  onError: showError,
   onClose: () => {
     restoreHeader();
     tray.render();
@@ -429,7 +431,7 @@ async function openDiff(url, title, nothing) {
     showCode();
     changes.showRawDiff(title, diff);
   } catch (error) {
-    if (!isLate()) showToast(String(error?.message ?? error));
+    if (!isLate()) showError(error?.message ?? error);
   }
 }
 
@@ -450,7 +452,7 @@ const history = fileHistory({
       subject,
       "This commit left the file's text as it was.",
     ),
-  onError: showToast,
+  onError: showError,
 });
 
 const noteDetail = noteDialog($("note-dialog"), {
@@ -501,14 +503,14 @@ const noteDetail = noteDialog($("note-dialog"), {
         body: JSON.stringify({ repo: state.repo.root, title, body, labels: [] }),
       });
       if (!res.ok) {
-        showToast(await res.text());
+        showError(await res.text());
         return false;
       }
       const created = await res.json();
       showToast(`Created GitHub issue #${created.item?.number ?? ""}`);
       return true;
     } catch (error) {
-      showToast(String(error?.message ?? error));
+      showError(error?.message ?? error);
       return false;
     }
   },
@@ -592,7 +594,7 @@ const map = diagramView({
     runs.drawDialog();
     dock.draw();
   },
-  onError: showToast,
+  onError: showError,
 });
 
 const welcome = welcomeScreen({
@@ -601,67 +603,20 @@ const welcome = welcomeScreen({
   codeEl,
   guardDraft,
   leaveFocus,
-  beforeSwitch: () => {
-    liveQuotas.closePopover();
-    return files.flushPendingSave();
-  },
-  onBeforeShow: () => {
-    hideViews({ persist: false });
-    liveQuotas.closePopover();
-  },
-  onChooseReader: async ({ firstRecent } = {}) => {
-    if (welcome.refuseWhileOpening()) return;
-    if (state.projectOpen) {
-      welcome.hide();
-      hideViews({ persist: false });
-      pressWorkspace({ persist: true });
-      return;
-    }
-    const target = firstRecent ?? hub.preferredRepoPath();
-    if (target) {
-      if (guardDraft("opening another project")) return;
-      welcome.dropQuestion();
-      sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath: target, view: "code" }));
-      const outcome = await welcome.requestProject("api/open", target);
-      if (outcome !== true && outcome !== "conflict") {
-        sessionStorage.removeItem(PENDING_VIEW_KEY);
-      }
-    } else {
-      welcome.chooseFolder();
-    }
-  },
-  onChooseHub: async ({ firstRecent } = {}) => {
-    if (welcome.refuseWhileOpening()) return;
-    if (state.projectOpen) {
-      showHub();
-      return;
-    }
-    const target = firstRecent ?? hub.preferredRepoPath();
-    if (target) {
-      if (guardDraft("opening another project")) return;
-      welcome.dropQuestion();
-      sessionStorage.setItem(PENDING_VIEW_KEY, JSON.stringify({ repoPath: target, view: "hub" }));
-      const outcome = await welcome.requestProject("api/open", target);
-      if (outcome !== true && outcome !== "conflict") {
-        sessionStorage.removeItem(PENDING_VIEW_KEY);
-      }
-      if (outcome === false) showHub();
-    } else {
-      showHub();
-    }
-  },
+  beforeSwitch: () => files.flushPendingSave(),
+  onBeforeShow: () => hideViews({ persist: false }),
+  onToggle: () => pressViews(),
   loadQuote: async ({ fresh = false } = {}) => {
     const res = await fetch(fresh ? "api/welcome/quote?fresh=1" : "api/welcome/quote");
     return res.ok ? res.json() : null;
   },
-  hubSummary: () => {
+  projectState: () => {
     const { attentionCount, liveCount } = runsMain.badgeState();
-    if (attentionCount > 0) return `${attentionCount} needing attention`;
-    if (liveCount > 0) return `${liveCount} live`;
-    if (planActivity.attention) return "Plan needing attention";
-    if (planActivity.active) return "Planning live";
-    if (hubOpenCount > 0) return `${hubOpenCount} open`;
-    return "Issues, Plans & Work";
+    if (attentionCount > 0) return { tone: "you", text: `${attentionCount} for you` };
+    if (planActivity.attention) return { tone: "you", text: "A plan for you" };
+    if (liveCount > 0) return { tone: "work", text: `${liveCount} at work` };
+    if (planActivity.active) return { tone: "work", text: "A plan at work" };
+    return { tone: "work", text: hubOpenCount > 0 ? `${hubOpenCount} open` : "" };
   },
   // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
   onQuestionDropped: (path) => {
@@ -717,7 +672,7 @@ const hubBadgeDotEl = $("hub-badge-dot");
 function updateHubBadge(openCount) {
   const n = Number(openCount) || 0;
   hubOpenCount = n;
-  welcome.refreshHubSummary();
+  welcome.refresh();
 }
 
 function updateHubActivityDot() {
@@ -749,7 +704,7 @@ async function launchLaneForRepo(payload) {
 }
 
 const plan = planView({
-  createDialogEl: $("plan-create-dialog"),
+  createDialogEl: $("form-sheet"),
   getSettingsView: () => settings.view(),
   getMonitoredRepos: () => {
     const monitored = hub.monitoredRepos();
@@ -766,7 +721,7 @@ const plan = planView({
   onActiveChange: (active) => {
     planActivity = { active: Boolean(active), attention: false };
     if (typeof runsMain !== "undefined") updateHubActivityDot();
-    welcome.refreshHubSummary();
+    welcome.refresh();
     if (typeof hub !== "undefined") hub.onLiveWorkChange();
   },
   onPlanCreated: (created) => {
@@ -774,18 +729,21 @@ const plan = planView({
     showHub();
     hub.selectPlan(created.id);
   },
+  newIssue: (typed) => hub.openCreateIssue(typed),
+  // An issue is created in a repository of the timeline, where a plan may be of the project open.
+  canCreateIssue: () => hub.monitoredRepos().some((repo) => repo.exists),
   onOpenHubIssue: (repoPath, number) => {
     showHub();
     hub.selectIssue(repoPath, number);
   },
   onLaunchLane: launchLaneForRepo,
-  onError: (msg) => showToast(msg),
+  onError: showError,
   onNotice: (msg) => showToast(msg),
 });
 
 const hub = hubView({
   hubEl: $("hub"),
-  issueDialogEl: $("hub-issue-dialog"),
+  issueDialogEl: $("form-sheet"),
   reposDialogEl: $("hub-repos"),
   autopilotDialogEl: $("hub-autopilot"),
   eventsDialogEl: $("hub-events"),
@@ -816,8 +774,8 @@ const hub = hubView({
   requestThread: (id) => runs.thread(id),
   getRunsMain: () => runsMain,
   getPlanView: () => plan,
-  onCreatePlan: () => {
-    void plan.openCreateDialog();
+  onCreatePlan: (typed) => {
+    void plan.openCreateDialog(typed);
   },
   openRepo: (path) => {
     if (welcome.refuseWhileOpening()) return;
@@ -853,7 +811,7 @@ const hub = hubView({
   },
   launchLane: launchLaneForRepo,
   onNotice: showToast,
-  onError: showToast,
+  onError: showError,
 });
 
 // The dock under Code and Map.
@@ -889,7 +847,7 @@ const dock = codeDock({
 // files, which show once something is typed.
 const finder = palette({
   dialogEl: $("palette"),
-  onError: showToast,
+  onError: showError,
   entries() {
     const go = [
       { id: "timeline", icon: "activity", label: "Timeline", key: "⌘1", run: goToTimeline },
@@ -1096,7 +1054,7 @@ const runsMain = runsView({
   nextKey: () => hub.nextKey(),
   hubPrOf: (prNumber) =>
     state.repo?.root && prNumber ? hub.findPrItem(state.repo.root, prNumber) : null,
-  onError: showToast,
+  onError: showError,
   onListChange: () => inbox?.render(),
   onWorkDeleted: () => hub.changed(),
 });
@@ -1178,7 +1136,10 @@ function pressWorkspace({ persist = true } = {}) {
 
 // Presses Code and Map for what of them is in sight.
 function pressViews() {
-  const there = inWorkspace() && state.projectOpen;
+  const projects = document.body.classList.contains("welcome-mode");
+  const there = inWorkspace() && state.projectOpen && !projects;
+  // With no project open there is no code and no map to go to from the projects.
+  for (const id of ["toggle-files", "toggle-map"]) $(id).disabled = projects && !state.projectOpen;
   $("toggle-files").setAttribute("aria-pressed", String(there && !isMapAlone()));
   const map = mapMode.open && (!layout.isNarrow() || mapMode.shows === "map");
   $("toggle-map").setAttribute("aria-pressed", String(there && map));
@@ -1384,7 +1345,7 @@ async function deleteNote(note) {
   );
   if (!outcome.ok) {
     // A run log that could not be removed: the note may be gone all the same.
-    showToast(outcome.text);
+    showError(outcome.text);
     await loadNotes();
   } else if (outcome.taken) {
     redrawNotes();
@@ -1402,7 +1363,7 @@ async function editNote(note, body) {
     }),
   );
   if (!outcome.ok) {
-    showToast(outcome.text);
+    showError(outcome.text);
     return false;
   }
   if (outcome.taken) redrawNotes();
@@ -1416,7 +1377,7 @@ async function changeNote(action, note) {
     fetch(`api/notes/${action}?id=${encodeURIComponent(note.id)}`, { method: "POST" }),
   );
   if (!outcome.ok) {
-    showToast(outcome.text);
+    showError(outcome.text);
     await loadNotes();
     return;
   }
@@ -1472,7 +1433,7 @@ function followRun(run, previous, { liveEnded } = {}) {
     clearTimeout(editRefreshTimer);
     editRefreshTimer = null;
     if (state.tab === "run") tray.showTab("notes");
-    if (liveEnded) refresh().catch((error) => showToast(String(error)));
+    if (liveEnded) refresh().catch((error) => showError(error));
     return;
   }
   const fresh = previous?.id !== run.id;
@@ -1492,7 +1453,7 @@ function followRun(run, previous, { liveEnded } = {}) {
   if (statusChanged || liveEnded) {
     clearTimeout(editRefreshTimer);
     editRefreshTimer = null;
-    refresh().catch((error) => showToast(String(error)));
+    refresh().catch((error) => showError(error));
     if (run.status === "ended" && previous?.status !== run.status) {
       liveQuotas.refresh({ force: true });
     }
@@ -1500,7 +1461,7 @@ function followRun(run, previous, { liveEnded } = {}) {
     clearTimeout(editRefreshTimer);
     editRefreshTimer = setTimeout(() => {
       editRefreshTimer = null;
-      refresh().catch((error) => showToast(String(error)));
+      refresh().catch((error) => showError(error));
     }, 150);
   } else if (
     !notesPolling &&
@@ -1514,7 +1475,7 @@ function followRun(run, previous, { liveEnded } = {}) {
     // in `problem`, and they are not read on every update after that.
     notesPolling = true;
     loadNotes()
-      .catch((error) => showToast(String(error)))
+      .catch((error) => showError(error))
       .finally(() => {
         notesPolling = false;
       });
@@ -1524,6 +1485,7 @@ function followRun(run, previous, { liveEnded } = {}) {
 
 // ---- MRU Recent-Files Switcher (Cmd-E) ----------------------------------------------------
 const mru = createMruSwitcher({
+  dialogEl: $("mru-dialog"),
   state,
   openFile: (path) => openAtLine(path),
   beforeOpen: () => {
@@ -1532,6 +1494,8 @@ const mru = createMruSwitcher({
     showCode();
   },
 });
+
+hints({ root: document.body, hintEl: $("hover-hint") });
 
 // ---- Input --------------------------------------------------------------------------------
 
@@ -1903,13 +1867,13 @@ function startVoiceCommandSession() {
       if (event.state === "listening") {
         showToast("Listening…");
       } else if (event.state === "denied" || event.state === "restricted") {
-        if (event.message) showToast(event.message);
+        if (event.message) showError(event.message);
         finishVoiceCommandSession({ execute: false });
       } else if (event.state === "idle") {
         finishVoiceCommandSession();
       }
     } else if (event.type === "error") {
-      if (event.message) showToast(event.message);
+      if (event.message) showError(event.message);
       finishVoiceCommandSession({ execute: false });
     }
   });
@@ -1997,7 +1961,7 @@ function guardDraft(action, { views = true } = {}) {
     const draftPlanId = plan.draftTargetPlanId();
     if (draftPlanId) hub.selectPlan(draftPlanId);
     plan.revealDraft();
-    showToast(`Save or clear your draft in Hub before ${action}.`);
+    showToast(`Save or clear your draft in Hub before ${action}.`, "you");
     return true;
   }
   if (views && runsMain.hasDraft()) {
@@ -2009,7 +1973,7 @@ function guardDraft(action, { views = true } = {}) {
       hub.selectWorkKey(holder.key, { prViewTab: holder.prReviewTab ? "review" : null });
     }
     runsMain.revealDraft();
-    showToast(`Save or clear your draft in Hub before ${action}.`);
+    showToast(`Save or clear your draft in Hub before ${action}.`, "you");
     return true;
   }
   // A flow's question in the map's box: the box must be in view to be asked or cleared. It
@@ -2088,7 +2052,7 @@ async function refresh() {
     map
       .load()
       .then(() => map.check())
-      .catch((error) => showToast(String(error)));
+      .catch((error) => showError(error));
     return;
   }
   refreshOwed = false;
@@ -2109,7 +2073,7 @@ async function refresh() {
   void map
     .applyAnalysis(analysis)
     .then(() => map.check())
-    .catch((error) => showToast(String(error)));
+    .catch((error) => showError(error));
   // A later refresh draws what it read.
   if (generation !== refreshes) return;
   // A note begun while the replies were in flight: the refresh waits for it, as one asked for
@@ -2242,21 +2206,18 @@ const dictationListeners = new Set();
 window.postil = {
   openFolder: (path) => {
     menu.close();
-    liveQuotas.closePopover();
     if (welcome.refuseWhileOpening()) return;
     hideViews();
     welcome.requestProject("api/open", path);
   },
   addHubFolder: (path) => {
     menu.close();
-    liveQuotas.closePopover();
     void hub.addMonitoredRepo(path);
   },
   menu: (command) => {
     // A click in the menu bar reaches the page as no event at all, so nothing else closes
     // the right-click menu: it would stay drawn over the welcome screen or the filter.
     menu.close();
-    liveQuotas.closePopover();
     if (command === "open-folder") {
       welcome.chooseFolder();
     } else if (command === "switch-project") {
@@ -2328,7 +2289,6 @@ function toggleFocus() {
     return;
   }
   // The send step's ticks live in the tray, which focus mode hides: it closes first.
-  liveQuotas.closePopover();
   tray.closeSend();
   movePanes(() => document.body.classList.add("focus-mode"));
   drawMapMode();
@@ -2409,7 +2369,12 @@ function showFiles() {
 // list; with no project open, the welcome screen. Returns whether that was the case, and so
 // the button's click is done.
 function backToWorkspace(openMap) {
-  if (welcome.isShown()) return true;
+  if (welcome.isShown()) {
+    if (!state.projectOpen) return true;
+    if (openMap) goToMap();
+    else goToCode();
+    return true;
+  }
   if (hub.isShown()) {
     void openWorkspaceFromHub({ openMap });
     return true;
@@ -2616,13 +2581,12 @@ function applySettings(settings) {
   }
   // Another Analyzer may start the forced update a missing one held back.
   if (effects.analyzer && state.projectOpen) {
-    void map.check().catch((error) => showToast(String(error)));
+    void map.check().catch((error) => showError(error));
   }
 }
 
 const liveQuotas = usageBar({
   stripEl: $("quota-strip"),
-  popoverEl: $("quota-popover"),
   warnDotEl: $("usage-warn-dot"),
   openUsage: () => usage.open(),
 });
@@ -2660,7 +2624,6 @@ const wizard = wizardDialog($("wizard"), {
 });
 showMemoryState();
 $("open-settings").addEventListener("click", () => {
-  liveQuotas.closePopover();
   wizard.close();
   settings.open();
 });
@@ -2674,7 +2637,6 @@ const usage = usageDialog($("usage"), {
 });
 $("usage").addEventListener("close", () => liveQuotas.refresh());
 $("open-usage").addEventListener("click", () => {
-  liveQuotas.closePopover();
   usage.open();
 });
 
@@ -2730,7 +2692,7 @@ async function start() {
       return null;
     }),
     map.fetchAnalysis().catch((error) => {
-      showToast(String(error));
+      showError(error);
       return null;
     }),
   ]);
@@ -2744,7 +2706,7 @@ async function start() {
   hub.changed();
   plan.loadBackground();
   if (analysis) {
-    await map.applyAnalysis(analysis).catch((error) => showToast(String(error)));
+    await map.applyAnalysis(analysis).catch((error) => showError(error));
   }
   // Finish awaiting the latest run and pipeline gate started in parallel above.
   await Promise.all([runsSync, gateSync]);
@@ -2797,7 +2759,7 @@ async function start() {
         showToast("Opened a different repository than the pending Hub task; launch cancelled.");
       }
     } catch (error) {
-      showToast(String(error.message ?? error));
+      showError(error.message ?? error);
     }
   }
 
@@ -2812,7 +2774,7 @@ async function start() {
         showToast("Opened a different repository than the pending Hub run.");
       }
     } catch (error) {
-      showToast(String(error.message ?? error));
+      showError(error.message ?? error);
     }
   }
 
@@ -2822,7 +2784,7 @@ async function start() {
   }
   liveQuotas.start();
   // Commits made while Postil was closed are checked once it opens.
-  void map.check().catch((error) => showToast(String(error)));
+  void map.check().catch((error) => showError(error));
   if (settingsView?.firstRun) wizard.open({ firstRun: true, view: settingsView });
 }
 
@@ -2830,7 +2792,7 @@ async function start() {
 // without a word: its error is shown as any other failure is. One listener rather than a
 // `.catch` at each call site, so a call added later is covered too (review item JS7).
 addEventListener("unhandledrejection", (event) => {
-  showToast(String(event.reason?.message ?? event.reason));
+  showError(event.reason?.message ?? event.reason);
 });
 
 start();

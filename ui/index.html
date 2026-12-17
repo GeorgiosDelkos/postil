@@ -82,7 +82,6 @@
           class="quota-strip"
           id="quota-strip"
           aria-haspopup="dialog"
-          aria-expanded="false"
           aria-label="Agents and what is left of their quotas"
           hidden
         ></button>
@@ -373,113 +372,25 @@
     <section class="hub" id="hub" aria-label="Agentic Hub" hidden></section>
 
     <section class="welcome" id="welcome" aria-labelledby="welcome-title" hidden>
-      <div class="drag-strip" data-drag></div>
       <div class="welcome-body">
-        <header class="welcome-hero">
-          <div class="welcome-mark" aria-hidden="true">¶</div>
-          <div class="welcome-hero-copy">
-            <p class="welcome-eyebrow" id="welcome-eyebrow"></p>
-            <h1 class="welcome-title" id="welcome-title">Welcome to Postil</h1>
-          </div>
-        </header>
-
-        <figure class="welcome-quote-card" aria-label="Quote of the day">
-          <blockquote class="welcome-quote-text" id="welcome-quote-text"></blockquote>
-          <figcaption class="welcome-quote-foot">
-            <span class="welcome-quote-author" id="welcome-quote-author"></span>
-            <div class="welcome-quote-meta">
-              <span class="welcome-quote-badge" id="welcome-quote-badge">Quote of the day</span>
-              <button
-                type="button"
-                class="icon-button welcome-quote-refresh"
-                id="welcome-quote-refresh"
-                aria-label="Another quote"
-                title="Show another quote"
-              >
-                <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M13 8a5 5 0 1 1-1.35-3.42" />
-                  <path d="M13 3.25v2.75h-2.75" />
-                </svg>
-              </button>
-            </div>
-          </figcaption>
-        </figure>
-
+        <span class="orb tone-work welcome-mark" aria-hidden="true">¶</span>
+        <h1 class="welcome-title" id="welcome-title">Where were we?</h1>
         <div class="welcome-error" id="welcome-error" role="alert" hidden>
           <p class="welcome-error-text" id="welcome-error-text"></p>
           <div class="welcome-error-actions" id="welcome-error-actions"></div>
         </div>
-
-        <div class="welcome-intent">
-          <h2 class="welcome-prompt">What would you like to do today?</h2>
-          <div class="welcome-choices">
-            <button type="button" class="welcome-choice welcome-choice-hub" id="welcome-go-hub">
-              <div class="welcome-choice-top">
-                <span class="welcome-choice-icon tone-hub" aria-hidden="true">
-                  <svg class="ui-icon" viewBox="0 0 16 16">
-                    <path d="M8 2.5 9.2 6.8 13.5 8 9.2 9.2 8 13.5 6.8 9.2 2.5 8 6.8 6.8Z" />
-                  </svg>
-                </span>
-                <span class="welcome-choice-chip" id="welcome-hub-chip"
-                  >Issues, Plans &amp; Work</span
-                >
-              </div>
-              <div class="welcome-choice-title">Go to the Hub</div>
-              <p class="welcome-choice-desc">
-                Track issues, pull requests, plans, and active agent work in one unified timeline.
-              </p>
-              <span class="welcome-choice-cta"
-                >Enter Hub Mode <span class="welcome-choice-arrow" aria-hidden="true">→</span></span
-              >
-            </button>
-
-            <button
-              type="button"
-              class="welcome-choice welcome-choice-reader"
-              id="welcome-go-reader"
-            >
-              <div class="welcome-choice-top">
-                <span class="welcome-choice-icon tone-reader" aria-hidden="true">
-                  <svg class="ui-icon" viewBox="0 0 16 16">
-                    <path
-                      d="M2.5 3.75A1.75 1.75 0 0 1 4.25 2H8v11.5H4.25A1.75 1.75 0 0 0 2.5 15V3.75Z"
-                    />
-                    <path
-                      d="M13.5 3.75A1.75 1.75 0 0 0 11.75 2H8v11.5h3.75A1.75 1.75 0 0 1 13.5 15V3.75Z"
-                    />
-                  </svg>
-                </span>
-                <span class="welcome-choice-chip" id="welcome-reader-chip"></span>
-              </div>
-              <div class="welcome-choice-title">Read &amp; Take Notes</div>
-              <p class="welcome-choice-desc">
-                Browse code, explore the architecture map, and capture calm margin notes.
-              </p>
-              <span class="welcome-choice-cta"
-                >Enter Reader Mode
-                <span class="welcome-choice-arrow" aria-hidden="true">→</span></span
-              >
-            </button>
-          </div>
-        </div>
-
-        <div class="welcome-projects">
-          <div class="welcome-projects-head">
-            <h2 class="welcome-heading">Recent Projects</h2>
-            <div class="welcome-actions">
-              <button type="button" class="button" id="welcome-back" hidden></button>
-              <button type="button" class="button" id="open-folder">
-                Open Folder… <kbd>⌘O</kbd>
-              </button>
-            </div>
-          </div>
-          <div class="recent" id="recent"></div>
-          <p class="welcome-hint">or drop a folder anywhere on this window</p>
-        </div>
+        <div class="tiles project-tiles" id="recent"></div>
+        <button
+          type="button"
+          class="welcome-quote"
+          id="welcome-quote"
+          title="Show another"
+        ></button>
       </div>
     </section>
 
     <div class="toast" id="toast" role="status" popover="manual" hidden></div>
+    <div class="hover-hint" id="hover-hint" popover="manual" aria-hidden="true"></div>
 
     <dialog class="palette" id="palette"></dialog>
     <dialog class="sheet" id="hub-repos"></dialog>
@@ -496,11 +407,8 @@
       id="node-dialog"
       aria-labelledby="node-dialog-title"
     ></dialog>
-    <dialog
-      class="note-dialog definitions-dialog"
-      id="definitions-dialog"
-      aria-labelledby="definitions-title"
-    ></dialog>
+    <dialog class="palette" id="definitions-dialog"></dialog>
+    <dialog class="palette" id="mru-dialog"></dialog>
     <dialog
       class="note-dialog run-detail"
       id="run-detail"
@@ -526,18 +434,7 @@
       aria-labelledby="usage-title"
       tabindex="-1"
     ></dialog>
-    <dialog
-      class="note-dialog hub-issue-dialog"
-      id="hub-issue-dialog"
-      aria-labelledby="hub-issue-dialog-title"
-      tabindex="-1"
-    ></dialog>
-    <dialog
-      class="note-dialog plan-create-dialog"
-      id="plan-create-dialog"
-      aria-labelledby="plan-create-dialog-title"
-      tabindex="-1"
-    ></dialog>
+    <dialog class="sheet is-small" id="form-sheet" tabindex="-1"></dialog>
     <dialog class="wizard" id="wizard" aria-labelledby="wizard-title" tabindex="-1"></dialog>
 
     <div
@@ -545,14 +442,6 @@
       id="context-menu"
       role="menu"
       aria-label="Actions"
-      tabindex="-1"
-      hidden
-    ></div>
-    <div
-      class="quota-popover"
-      id="quota-popover"
-      role="dialog"
-      aria-label="Live quotas"
       tabindex="-1"
       hidden
     ></div>

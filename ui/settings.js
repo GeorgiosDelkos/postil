@@ -46,13 +46,9 @@ export function sameJson(a, b) {
 // AgentSlot). The analyzer is null when analyses go to the agent notes are sent to.
 
 export const CAPABILITY_TIERS = [
-  [
-    "frontier",
-    "Tier 3 · Frontier",
-    "Hard Lane planning, plan judging, deep implementation & final judge",
-  ],
-  ["standard", "Tier 2 · Standard", "Day-to-day implementation & Middle Lane peer reviews"],
-  ["fast", "Tier 1 · Fast", "Queue triage, quick checks & Easy Lane trivial tasks"],
+  ["frontier", "Frontier", "Plans, judges and builds what is hard. Two of them check each other."],
+  ["standard", "Standard", "Builds and reviews the everyday work"],
+  ["fast", "Fast", "Sorts the issues and does the small things"],
 ];
 
 // The capability tiers and the lanes' switches of `settings`, or the defaults for settings

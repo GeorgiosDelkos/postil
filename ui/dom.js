@@ -147,6 +147,26 @@ const SVG = "http://www.w3.org/2000/svg";
 // (stroke="currentColor", stroke-width="1.5", round caps/joins, fill="none").
 const UI_ICON_PATHS = {
   plus: ['<path d="M8 3.25v9.5M3.25 8h9.5"/>'],
+  minus: ['<path d="M3.25 8h9.5"/>'],
+  sun: [
+    '<circle cx="8" cy="8" r="2.75"/>',
+    '<path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/>',
+  ],
+  moon: ['<path d="M13 9.6A5.4 5.4 0 0 1 6.4 3 5.4 5.4 0 1 0 13 9.6Z"/>'],
+  monitor: ['<rect x="2" y="3" width="12" height="8" rx="1.5"/>', '<path d="M6 13.5h4"/>'],
+  users: [
+    '<circle cx="6" cy="5.5" r="2.25"/>',
+    '<path d="M2 13c0-2.2 1.8-3.5 4-3.5s4 1.3 4 3.5M10.5 3.5a2.25 2.25 0 0 1 0 4M11.75 9.9c1.4.5 2.25 1.6 2.25 3.1"/>',
+  ],
+  pilot: ['<path d="M8 2.5 13 13.25 8 10.75 3 13.25 8 2.5Z"/>'],
+  file: ['<path d="M4.25 2.25h4.5l3 3v8.5h-7.5v-11.5Z"/>', '<path d="M8.75 2.25v3h3"/>'],
+  folder: [
+    '<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.75H13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4.5Z"/>',
+  ],
+  clock: ['<circle cx="8" cy="8" r="5.5"/>', '<path d="M8 4.75V8l2.25 1.5"/>'],
+  pencil: ['<path d="M3 13l.75-3L10.5 3.25l2.25 2.25L6 12.25 3 13Z"/>'],
+  arrowDown: ['<path d="M8 3.5v9M4.5 9 8 12.5 11.5 9"/>'],
+  tag: ['<path d="M2.75 8.25v-5.5h5.5l5 5-5.5 5.5-5-5Z"/>', '<circle cx="5.5" cy="5.5" r=".75"/>'],
   close: ['<path d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5"/>'],
   refresh: ['<path d="M13 8a5 5 0 1 1-1.35-3.42"/>', '<path d="M13 3.25v2.75h-2.75"/>'],
   issue: [
@@ -352,7 +372,7 @@ export function asCloseButton(button, label = "Close") {
   button.className = "icon-button dialog-close";
   button.textContent = "";
   button.setAttribute("aria-label", label);
-  button.title = `${label} (esc)`;
+  button.title = `${label} (Esc)`;
   return button;
 }
 
@@ -370,7 +390,7 @@ export function backButton(onClick, label, className = "") {
   const button = el("button", `icon-button back-button ${className}`.trim());
   button.type = "button";
   button.setAttribute("aria-label", label);
-  button.title = `${label} (esc)`;
+  button.title = `${label} (Esc)`;
   button.addEventListener("click", onClick);
   return button;
 }
@@ -525,10 +545,24 @@ export async function copyText(text) {
   return copied ? "command" : null;
 }
 
-// A short message at the bottom of the window, for failures with no better place to show.
-export function showToast(text) {
+const SIGNAL_ICON = { work: "bell", you: "alertCircle", fail: "alertCircle" };
+// How long a signal stands, in ms: what went wrong longer, to be read.
+const SIGNAL_MS = { work: 5000, you: 9000, fail: 9000 };
+
+// A signal: a few words over the dock, in the colour of what they mean (`tone`, as in
+// `tone-<it>`), for what has no better place to show. It goes by itself, or by its button.
+export function showToast(text, tone = "work") {
   const toast = $("toast");
-  toast.textContent = text;
+  const close = () => {
+    clearTimeout(showToast.timer);
+    toast.hidden = true;
+    if (toast.hidePopover && toast.isConnected && toast.matches(":popover-open")) {
+      toast.hidePopover();
+    }
+  };
+  const said = el("span", "toast-text", text);
+  toast.className = `toast tone-${tone}`;
+  toast.replaceChildren(uiIcon(SIGNAL_ICON[tone]), said, closeButton(close, "Dismiss"));
   toast.hidden = false;
   // Over the dialogs too, which are in the top layer: shown again, it is the last one there.
   if (toast.hidePopover && toast.isConnected) {
@@ -536,12 +570,12 @@ export function showToast(text) {
     toast.showPopover();
   }
   clearTimeout(showToast.timer);
-  showToast.timer = setTimeout(() => {
-    toast.hidden = true;
-    if (toast.hidePopover && toast.isConnected && toast.matches(":popover-open")) {
-      toast.hidePopover();
-    }
-  }, 5000);
+  showToast.timer = setTimeout(close, SIGNAL_MS[tone]);
+}
+
+// A signal for what went wrong.
+export function showError(text) {
+  showToast(String(text), "fail");
 }
 
 // Wraps `send(body)` so its calls go out one at a time, in the order made, and a body that a

@@ -4,7 +4,7 @@
 
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { hero, iconButton, pill } from "./cockpit-parts.js";
-import { el, focusUnlessTyping, isComposing, postilCheckbox, showToast } from "./dom.js";
+import { el, focusUnlessTyping, isComposing, postilCheckbox, showError, showToast } from "./dom.js";
 import { markdownView } from "./markdown-view.js";
 import { parsePatch } from "./patch.js";
 import {
@@ -240,7 +240,7 @@ export function prReviewPanel({
 
   function holdsComment(diffState) {
     if (!diffState.composer?.text?.trim()) return false;
-    showToast("Add or cancel the comment you are writing first.");
+    showToast("Add or cancel the comment you are writing first.", "you");
     return true;
   }
 
@@ -257,7 +257,7 @@ export function prReviewPanel({
             });
       if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
     } catch (error) {
-      showToast(`The draft comments on PR #${number} were not saved: ${error?.message ?? error}`);
+      showError(`The draft comments on PR #${number} were not saved: ${error?.message ?? error}`);
     }
   }
 

@@ -99,7 +99,7 @@ cd postil
 cargo run --release -- /path/to/a/repository
 ```
 
-`postil` with no folder shows the welcome screen with the recent projects.
+`postil` with no folder shows your projects.
 
 ```text
 usage: postil [DIR] [--bench FILE]

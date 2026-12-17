@@ -3,7 +3,8 @@
 // stage shown needs, drawn here or by the Work and Plan views mounted in it. The dock at the
 // bottom holds the actions of what is on screen, the main one at its right end.
 
-import { openCloseIssueModal, openCreateIssueModal } from "./hub-dialogs.js";
+import { openCloseIssueModal } from "./hub-dialogs.js";
+import { openNewSheet } from "./new-sheet.js";
 import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
 import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
 import { fillAutopilot, fillEvents, fillRepos } from "./hub-sheets.js";
@@ -952,7 +953,10 @@ export function hubView({
     }
   }
 
-  function openCreateIssueDialog() {
+  const newPlan = (typed) => onCreatePlan(typed);
+
+  // `typed` is what the new plan's sheet held, when the engineer changed their mind there.
+  function openCreateIssueDialog(typed = {}) {
     const dialog = issueDialogEl;
     if (!dialog) return;
     const repos = (ui.data?.repos ?? []).filter((r) => r.exists);
@@ -960,25 +964,29 @@ export function hubView({
 
     const currentSelected = activeUnifiedItem(buildModel());
     const defaultRepo =
+      repos.find((r) => r.path === typed.repo)?.path ||
       (currentSelected?.repoPath && repos.find((r) => r.path === currentSelected.repoPath)?.path) ||
       repos.find((r) => r.selected)?.path ||
       repos[0].path;
 
-    openCreateIssueModal({
+    openNewSheet({
       dialog,
+      kind: "issue",
       repos,
-      defaultRepo,
-      fetchJson,
-      onCreated(reply) {
+      ...typed,
+      repo: defaultRepo,
+      switchKind: onCreatePlan && newPlan,
+      async create({ repo, title, body, labels }) {
+        const reply = await fetchJson("api/hub/issues", {
+          method: "POST",
+          body: JSON.stringify({ repo, title, body, labels }),
+        });
         ++ui.loadSeq;
         setHub(reply.hub);
         ui.lastAutoSyncMs = Date.now();
         syncPoll();
-        if (reply.item) {
-          selectItem(reply.item);
-        } else {
-          render();
-        }
+        if (reply.item) selectItem(reply.item);
+        else render();
       },
     });
   }
@@ -1317,6 +1325,7 @@ export function hubView({
     if (digest === ui.topBarDigest) return;
     ui.topBarDigest = digest;
 
+    dom.syncBtn.closest(".line-ruler")?.classList.toggle("is-reading", syncing);
     const last = ui.lastAutoSyncMs ? formatAge(Math.floor(ui.lastAutoSyncMs / 1000)) : "";
     dom.syncBtn.disabled = syncing || (ui.data?.repos?.length ?? 0) === 0;
     dom.syncBtn.title = syncing ? "Syncing" : last ? `Sync · last ${last}` : "Sync";
@@ -1510,7 +1519,7 @@ export function hubView({
       },
     ];
     if (onCreatePlan) {
-      actions.push({ label: "New plan", icon: uiIcon("plan"), run: () => onCreatePlan() });
+      actions.push({ label: "New plan", icon: uiIcon("plan"), run: () => newPlan() });
     }
     // Over the button: the menu is moved up by what it would cross of the window's bottom.
     openMenu(box.left, box.top - 8 - actions.length * 32 - 16, actions);
@@ -1636,9 +1645,9 @@ export function hubView({
         id: "new-issue",
         icon: "issue",
         label: "New issue",
-        run: openCreateIssueDialog,
+        run: () => openCreateIssueDialog(),
       },
-      onCreatePlan && { id: "new-plan", icon: "plan", label: "New plan", run: onCreatePlan },
+      onCreatePlan && { id: "new-plan", icon: "plan", label: "New plan", run: () => newPlan() },
       { id: "repos", icon: "layers", label: "Repositories", run: () => openSheet("repos") },
       { id: "autopilot", icon: "bolt", label: "Autopilot", run: () => openSheet("autopilot") },
       {
@@ -2593,7 +2602,7 @@ export function hubView({
         errWrap.append(el("span", "hub-roster-error", ui.stagePreviewError));
         const cfg = el("button", "button", "Model Tiers…");
         cfg.type = "button";
-        cfg.addEventListener("click", () => openSettings("tiers"));
+        cfg.addEventListener("click", () => openSettings("models"));
         errWrap.append(cfg);
         factorySec.append(errWrap);
       } else if (stages) {
@@ -3042,6 +3051,7 @@ export function hubView({
   }
 
   return {
+    openCreateIssue: openCreateIssueDialog,
     show() {
       ui.shown = true;
       document.body.classList.add("hub-mode");

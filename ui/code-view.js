@@ -12,6 +12,7 @@ import {
   el,
   isComposing,
   scrollSmoothly,
+  showError,
   showToast,
   uiIcon,
 } from "./dom.js";
@@ -149,7 +150,7 @@ export function codeView({
       // an open this one overtook may have, and returned without drawing.
       if (state.wanted === path) state.wanted = state.file?.path ?? null;
       renderCode({ force: true });
-      showToast(`Cannot open ${path}: ${error?.message ?? error}`);
+      showError(`Cannot open ${path}: ${error?.message ?? error}`);
       return "failed";
     }
     if (seq !== openSeq || state.wanted !== path) return "superseded";
@@ -1104,7 +1105,7 @@ export function codeView({
     // A newer jump, Escape, or another file opened meanwhile: the answer is not wanted.
     if (asked !== jumpAsked || (state.file?.path ?? "") !== from) return;
     if (!response.ok) {
-      showToast(await response.text());
+      showError(await response.text());
       return;
     }
     const reply = await response.json();

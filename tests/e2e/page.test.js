@@ -1333,7 +1333,7 @@ test("q on a line asks about it, read-only, and its answer becomes a note on req
 
   await dialog.getByRole("button", { name: "Open R1" }).click();
   const detail = page.locator("#run-detail");
-  await detail.locator(".run-thread-line").filter({ hasText: "It only reads" }).waitFor();
+  await detail.locator(".run-thread-line").filter({ hasText: "It only read" }).waitFor();
   for (const name of ["Apply", "Open pull request", "Review", "Changes"]) {
     assert.equal(await detail.getByRole("button", { name, exact: true }).count(), 0, name);
   }
@@ -1687,6 +1687,12 @@ test("Enter in a question's number field sends nothing: the answer goes on Cmd-E
     .waitFor();
 });
 
+// Opens Settings on its page called `name`.
+async function openSettingsPage(page, name) {
+  await page.locator("#open-settings").click();
+  await page.locator("#settings").getByRole("button", { name, exact: true }).click();
+}
+
 // Adds `name` as a reviewer in `dialog` as a user does: "+ Add reviewer", then the agent in the
 // menu it opens.
 async function addReviewer(dialog, name) {
@@ -1694,23 +1700,7 @@ async function addReviewer(dialog, name) {
   await dialog.locator(".context-menu").getByRole("menuitem", { name, exact: true }).click();
 }
 
-test("a section chosen in Settings' list stays marked where the body stops short", async (t) => {
-  const { page } = await openProject(t, "plain");
-  await page.locator("#open-settings").click();
-  const nav = page.locator("#settings .settings-nav");
-  // Autopilot sits near the end: the body scrolls to its end before Autopilot reaches its top.
-  await nav.getByRole("button", { name: "Autopilot" }).click();
-  await page.waitForTimeout(800);
-  await nav.locator('[aria-current="true"]', { hasText: "Autopilot" }).waitFor();
-  // Scrolled by hand, the list follows the body again.
-  await page.locator("#settings .settings-body").hover();
-  await page.mouse.wheel(0, -4000);
-  await nav.locator('[aria-current="true"]', { hasText: "Appearance" }).waitFor();
-});
-
-// The slow runner's case: the settings asked for as the dialog opens come back changed just
-// after the click, and the redraw replaces the body before its scroll has moved.
-test("a section chosen in Settings' list is scrolled to though the dialog is drawn again at once", async (t) => {
+test("Settings shows one page at a time, and stays on it when it is drawn again", async (t) => {
   const { page } = await openProject(t, "plain");
   let release;
   const chosen = new Promise((done) => (release = done));
@@ -1721,22 +1711,24 @@ test("a section chosen in Settings' list is scrolled to though the dialog is dra
     await route.fulfill({ response, json: { ...view, file: `${view.file}.moved` } });
   });
   await page.locator("#open-settings").click();
-  const nav = page.locator("#settings .settings-nav");
-  await nav.getByRole("button", { name: "Autopilot" }).click();
+  const settings = page.locator("#settings");
+  await settings.getByRole("heading", { name: "Look" }).waitFor();
+  const size = () => settings.evaluate((node) => [node.offsetWidth, node.offsetHeight]);
+  const before = await size();
+  await settings.getByRole("button", { name: "Autopilot" }).click();
+  await settings.getByRole("heading", { name: "Autopilot", exact: true }).waitFor();
+  // The settings asked for as the dialog opens come back changed just after the click.
   release();
-  await page.locator("#settings .settings-file", { hasText: ".moved" }).waitFor();
-  await page.waitForFunction(
-    () => document.querySelector("#settings .settings-body").scrollTop > 0,
-  );
-  await nav.locator('[aria-current="true"]', { hasText: "Autopilot" }).waitFor();
-  await page.locator("#settings .settings-body").hover();
-  await page.mouse.wheel(0, -4000);
-  await nav.locator('[aria-current="true"]', { hasText: "Appearance" }).waitFor();
+  await settings.locator('.settings-file[title$=".moved"]').waitFor();
+  await settings.getByRole("heading", { name: "Autopilot", exact: true }).waitFor();
+  await settings.locator('[aria-current="page"][aria-label="Autopilot"]').waitFor();
+  assert.equal(await settings.getByRole("radio", { name: "Dark" }).count(), 0, "one page");
+  assert.deepEqual(await size(), before, "no edge moves");
 });
 
 test("Settings lists the models the agent reports and saves one per slot", async (t) => {
   const { page, api } = await openProject(t, "plain");
-  await page.locator("#open-settings").click();
+  await openSettingsPage(page, "Agents");
   const dialog = page.locator("#settings");
 
   // The fake agent reports m, pro, fast and, in a group, deep (tests/fake-agent.mjs).
@@ -1836,7 +1828,7 @@ test("Reset leaves a settings file fixed since the dialog showed it broken", asy
 
 test("Set up a trial vault shows what quickstart printed and turns team memory on", async (t) => {
   const { page, api } = await openProject(t, "plain", "new-memory");
-  await page.locator("#open-settings").click();
+  await openSettingsPage(page, "Team memory");
   const dialog = page.locator("#settings");
 
   await dialog.getByText("Installed, not set up").waitFor();
@@ -2239,7 +2231,7 @@ async function assertSlotsAligned(dialog, keys) {
 
 test("the workflow slots line up whatever the agents' names, in Settings and the wizard", async (t) => {
   const { page } = await openLongNameProject(t);
-  await page.locator("#open-settings").click();
+  await openSettingsPage(page, "Agents");
   const settings = page.locator("#settings");
   await settings.locator('[data-key="reviewer-model-1"]').waitFor();
   // Settings has the Analyzer's row, which the wizard does not.
@@ -2250,6 +2242,7 @@ test("the workflow slots line up whatever the agents' names, in Settings and the
     "reviewer-model-1",
   ]);
 
+  await settings.getByRole("button", { name: "Look", exact: true }).click();
   await settings.locator('[data-key="run-wizard"]').click();
   const wizard = page.locator("#wizard");
   await wizard.locator('[data-key="step-workflow"]').click();
@@ -2314,24 +2307,24 @@ test("the startup wizard opens on first launch, saves settings, and stays closed
 
   const wizard = page.locator("#wizard");
   await wizard.waitFor();
-  await wizard.getByRole("heading", { name: "Connect your coding agents" }).waitFor();
+  await wizard.getByRole("heading", { name: "Who works with you?" }).waitFor();
 
   // Add a custom agent on Step 1, walk through Steps 2–4, change appearance, and Finish.
-  await wizard.getByRole("button", { name: "Add agent…" }).click();
+  await wizard.getByRole("button", { name: "Add agent" }).click();
   await wizard.locator('[data-key="form-name"]').fill("Local");
   await wizard.locator('[data-key="form-command"]').fill("local-agent --acp");
   await wizard.getByRole("button", { name: "Add", exact: true }).click();
   await wizard.getByRole("button", { name: "Next" }).click();
 
-  await wizard.getByRole("heading", { name: "Default agent and reviewers" }).waitFor();
+  await wizard.getByRole("heading", { name: "Who does what?" }).waitFor();
   assert.equal(await wizard.locator('[data-key="wizard-agent"]').inputValue(), "Local");
   await wizard.getByRole("button", { name: "Next" }).click();
 
-  await wizard.getByRole("heading", { name: "Appearance and startup" }).waitFor();
+  await wizard.getByRole("heading", { name: "How should it look?" }).waitFor();
   await wizard.getByRole("radio", { name: "Dark" }).click();
   await wizard.getByRole("button", { name: "Next" }).click();
 
-  await wizard.getByRole("heading", { name: "Ready to review" }).waitFor();
+  await wizard.getByRole("heading", { name: "All set" }).waitFor();
   await wizard.getByRole("button", { name: "Finish", exact: true }).click();
   await closedAfterFinish(wizard);
 
@@ -2369,16 +2362,16 @@ test("Skip on the first run saves the defaults with the installed agents turned 
 
   // Each row's mark says where the agent stands; a missing agent's row is dimmed.
   const row = (name) =>
-    wizard.locator(".agent-row").filter({ has: page.getByRole("switch", { name }) });
+    wizard.locator(".agent-tile").filter({ has: page.getByRole("switch", { name }) });
   const mark = (name) => row(name).locator(".agent-mark");
   assert.equal(await mark("Antigravity").getAttribute("aria-label"), "Installed");
   assert.equal(await mark("OpenCode").getAttribute("aria-label"), "Not installed");
   const opacity = (name) =>
     row(name)
-      .locator(".agent-text")
+      .locator(".tile")
       .evaluate((node) => Number(getComputedStyle(node).opacity));
   assert.equal(await opacity("Antigravity"), 1);
-  assert.ok((await opacity("OpenCode")) < 1, "a missing agent's row is dimmed");
+  assert.ok((await opacity("OpenCode")) < 1, "a missing agent is dimmed");
   // OpenCode's logo refers to a symbol the page loaded from agent-logos.svg.
   const logo = row("OpenCode").locator("svg.agent-logo");
   const symbol = await logo.locator("use").getAttribute("href");
@@ -2418,12 +2411,12 @@ test("a wizard whose save is refused starts over from the file another window wr
   await page.goto(site.href);
 
   const wizard = page.locator("#wizard");
-  await wizard.getByRole("heading", { name: "Connect your coding agents" }).waitFor();
+  await wizard.getByRole("heading", { name: "Who works with you?" }).waitFor();
   await wizard.getByRole("button", { name: "Next" }).click();
   await wizard.getByRole("button", { name: "Next" }).click();
   await wizard.getByRole("radio", { name: "Dark" }).click();
   await wizard.getByRole("button", { name: "Next" }).click();
-  await wizard.getByRole("heading", { name: "Ready to review" }).waitFor();
+  await wizard.getByRole("heading", { name: "All set" }).waitFor();
 
   // Another window creates settings.json while this wizard is open.
   const before = await (await fetch(new URL("api/settings", site))).json();
@@ -2518,10 +2511,10 @@ test("a name defined twice opens a ranked list, and a pick jumps there", async (
   await token(page, 2, "ambiguous").click({ modifiers: ["Meta"] });
 
   const dialog = page.locator("#definitions-dialog");
-  await dialog.filter({ hasText: "2 definitions · by name" }).waitFor();
-  const places = await dialog.locator(".definition-place").allTextContents();
+  await dialog.locator(".palette-row").nth(1).waitFor();
+  const places = await dialog.locator(".palette-label").allTextContents();
   assert.deepEqual(places, ["src/b.rs:3", "other/c.rs:1"], "the same folder first");
-  await dialog.locator(".definition-card").nth(1).click();
+  await dialog.locator(".palette-row").nth(1).click();
   await page.locator("#crumbs b").filter({ hasText: "c.rs" }).waitFor();
 });
 
@@ -5499,41 +5492,88 @@ test("Hub and Reader modes remember their last view and support collapsible righ
   assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
 });
 
-test("the personal Welcome screen greets the user with a quote and routes to Reader or Hub", async (t) => {
+test("the projects screen greets by name, shows the project's light, and leads back to it", async (t) => {
   const { page } = await openProject(t, "plain");
+  const quotes = ["Calm water reflects clearly.", "Small steps go far."];
   await page.route(/api\/welcome\/quote/, (route) =>
     route.fulfill({
-      json: {
-        quote: "Calm water reflects clearly.",
-        author: "Test Sage",
-        live: true,
-        userName: "Georgios",
-      },
+      json: { quote: quotes.shift(), author: "Test Sage", live: true, userName: "Georgios" },
     }),
   );
   await page.locator("#repo-name").click();
   const welcome = page.locator("#welcome");
-  await welcome.waitFor({ state: "visible" });
-  await welcome.locator("#welcome-title", { hasText: "Welcome to Postil" }).waitFor();
-  await welcome.locator("#welcome-eyebrow", { hasText: "Georgios" }).waitFor();
-  await welcome
-    .locator("#welcome-quote-text", { hasText: "Calm water reflects clearly." })
-    .waitFor();
-  await welcome.locator("#welcome-quote-badge", { hasText: "Live daily quote" }).waitFor();
+  await welcome.locator("#welcome-title", { hasText: "Where were we, Georgios?" }).waitFor();
+  const quote = welcome.locator("#welcome-quote");
+  await quote.filter({ hasText: "Calm water reflects clearly." }).waitFor();
+  await quote.click();
+  await quote.filter({ hasText: "Small steps go far." }).waitFor();
 
-  // Choosing Hub takes the user straight into the Unified Hub.
-  await welcome.locator("#welcome-go-hub").click();
+  // The open project comes first, Open last; the bar stays where it is in every view.
+  const tiles = welcome.locator(".project-tile");
+  assert.equal(await tiles.first().getAttribute("aria-current"), "true");
+  assert.equal(await tiles.last().getAttribute("id"), "open-folder");
+  const boxes = await tiles.evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().top));
+  assert.equal(new Set(boxes).size, 1, "in one row");
+  assert.equal((await page.locator(".top-bar").boundingBox()).height, 56);
+
+  // Its tile, and Code in the bar, both lead back.
+  await tiles.first().click();
   await welcome.waitFor({ state: "hidden" });
-  await page.locator("#hub").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
-
-  // Re-opening Welcome and choosing Reader returns to Code.
   await page.locator("#repo-name").click();
   await welcome.waitFor({ state: "visible" });
-  await welcome.locator("#welcome-go-reader").click();
+  await page.locator("#toggle-files").click();
   await welcome.waitFor({ state: "hidden" });
   await page.locator("#code-pane").waitFor({ state: "visible" });
   assert.equal(await page.locator("#toggle-files").getAttribute("aria-pressed"), "true");
+});
+
+test("an icon says what it does after a moment, beside it and inside the window", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const hint = page.locator("#hover-hint");
+  const button = page.locator("#open-settings");
+  const title = await button.getAttribute("title");
+  await button.hover();
+  await hint.waitFor({ state: "visible" });
+  assert.equal(await hint.locator("kbd").count(), 1, "the shortcut stands apart");
+  assert.ok((await hint.textContent()).startsWith("Settings"));
+  const box = await hint.boundingBox();
+  assert.ok(box.x + box.width <= page.viewportSize().width);
+  await page.mouse.move(400, 400);
+  await hint.waitFor({ state: "hidden" });
+  assert.equal(await button.getAttribute("title"), title, "the button keeps its title");
+});
+
+test("a new plan's sheet turns into an issue's with what was typed in it", async (t) => {
+  const { page } = await openProject(t, "plain");
+  // An issue needs a repository of the timeline, so a plan of the project open offers none.
+  let monitored = false;
+  await page.route("**/api/hub", async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    const repo = { path: "/work/lib", name: "lib", exists: true, selected: true };
+    await route.fulfill({ response, json: monitored ? { ...view, repos: [repo] } : view });
+  });
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub .hub-new-btn").click();
+  await page.getByRole("menuitem", { name: "New plan" }).click();
+  await page.locator("#form-sheet").getByRole("heading", { name: "New plan" }).waitFor();
+  assert.equal(await page.locator("#form-sheet .sheet-middle button").count(), 0);
+  monitored = true;
+  await page.reload();
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub .hub-new-btn").click();
+  await page.getByRole("menuitem", { name: "New plan" }).click();
+  const sheet = page.locator("#form-sheet");
+  await sheet.getByRole("heading", { name: "New plan" }).waitFor();
+  const size = () => sheet.evaluate((node) => [node.offsetWidth, node.offsetHeight]);
+  const before = await size();
+  await sheet.locator("input").first().fill("Keep this");
+  await sheet.locator("textarea").fill("And this");
+  await sheet.getByRole("button", { name: "Issue", exact: true }).click();
+  await sheet.getByRole("heading", { name: "New issue" }).waitFor();
+  assert.equal(await sheet.locator("input").first().inputValue(), "Keep this");
+  assert.equal(await sheet.locator("textarea").inputValue(), "And this");
+  assert.deepEqual(await size(), before, "no edge moves");
 });
 
 test("a plan is created, edited, split and held by a quit on its item", async (t) => {
@@ -5545,12 +5585,12 @@ test("a plan is created, edited, split and held by a quit on its item", async (t
   // Create a fresh planning session without auto-starting an agent.
   await page.locator("#hub .hub-new-btn").click();
   await page.getByRole("menuitem", { name: "New plan" }).click();
-  const dialog = page.locator("#plan-create-dialog");
+  const dialog = page.locator("#form-sheet");
   await dialog.waitFor({ state: "visible" });
-  await dialog.locator('input[type="text"]').first().fill("Design Planning Mode");
+  await dialog.locator("input").first().fill("Design Planning Mode");
   await dialog.locator("textarea").fill("Plan features before opening a PR");
-  await dialog.locator('.plan-auto-start-row input[type="checkbox"]').uncheck();
-  await dialog.getByRole("button", { name: "Create Plan" }).click();
+  await dialog.getByRole("button", { name: /^Draft it at once/ }).click();
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
 
   // The new plan opens at once, with its full editor.

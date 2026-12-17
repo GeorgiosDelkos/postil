@@ -1,5 +1,5 @@
-// The agents in the top bar, each in a ring of what is left of its quota, their popover, and the
-// small quota badges in the agent menus (`#agent-picker` and `+ Add reviewer`).
+// The agents in the top bar, each in a ring of what is left of its quota, which open the Usage
+// sheet, and the small quota badges in the agent menus (`#agent-picker` and `+ Add reviewer`).
 //
 // Shares the `api/usage` payload with `usage-dialog.js` and caches finished replies for 5 min so
 // window focus events and menu opens never spam provider probes.
@@ -7,16 +7,9 @@
 import { agentLogoIcon, el } from "./dom.js";
 import { fetchSettingsJson as request } from "./settings-controls.js";
 import {
-  formatCost,
-  formatCredits,
-  formatPercent,
-  formatReset,
-  formatTokens,
-  hasQuotaData,
   highestQuotaTone,
   mergeUsageView,
   quotaTone,
-  rangeLabel,
   tightestQuotaText,
   tightestQuotaWindow,
   usageUrl,
@@ -52,8 +45,7 @@ function writeCachedUsage(view, fetchedAtMs) {
   }
 }
 
-// A quota's message as a paragraph, its `code` spans drawn as code: the popover's and the
-// Usage dialog's (usage-dialog.js).
+// A quota's message as a paragraph, its `code` spans drawn as code (usage-dialog.js).
 export function noteParagraph(text, isError = false) {
   const node = el("p", `usage-note${isError ? " is-error" : ""}`);
   const parts = String(text).split(/(`[^`]+`)/g);
@@ -82,20 +74,15 @@ export function quotaTrack(usedPercent) {
   return track;
 }
 
-// An agent's credits as a row under its quota windows.
-export function creditRow(credits) {
-  const row = el("div", "quota-credit");
-  row.append(
-    el("span", "quota-label", credits.label),
-    el("span", "quota-credit-value", formatCredits(credits)),
-  );
-  return row;
-}
-
 const RING_TONE = { warn: "you", critical: "fail" };
 
+// The tone class's name (`tone-<it>`) of a quota's ring.
+export function ringTone(tone) {
+  return RING_TONE[tone] ?? "work";
+}
+
 // A ring filled to `left` percent: what is left of a quota.
-function ringSvg(left) {
+export function ringSvg(left) {
   const box = document.createElementNS(SVG, "svg");
   box.setAttribute("class", "ring");
   box.setAttribute("viewBox", "0 0 32 32");
@@ -120,7 +107,7 @@ function ringSvg(left) {
   return box;
 }
 
-export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
+export function usageBar({ stripEl, warnDotEl, openUsage }) {
   const cached = readCachedUsage();
   const ui = {
     view: cached?.view ?? null,
@@ -128,14 +115,11 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
     fetchedAtMs: cached?.fetchedAtMs ?? 0,
     lastForceAtMs: 0,
     inFlight: false,
-    refreshing: false,
-    error: null,
     pollTimer: null,
     polls: 0,
     asked: 0,
     started: false,
     stripKey: "",
-    popoverKey: "",
   };
 
   function updateWarnDot(tone) {
@@ -149,8 +133,6 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
     const merged = mergeUsageView(ui.view, view);
     ui.view = merged;
     ui.fetchedAtMs = Date.now();
-    ui.refreshing = false;
-    ui.error = null;
     writeCachedUsage(merged, ui.fetchedAtMs);
     updateWarnDot(highestQuotaTone(merged.agents));
 
@@ -172,7 +154,6 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
     }
 
     renderStrip();
-    if (!popoverEl.hidden) renderPopover();
   }
 
   document.addEventListener("visibilitychange", () => {
@@ -210,9 +191,7 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
       clearTimeout(ui.pollTimer);
       ui.pollTimer = null;
       ui.lastForceAtMs = now;
-      ui.refreshing = true;
       ui.polls = 0;
-      if (!popoverEl.hidden) renderPopover();
     }
     const base = force ? "api/usage/refresh" : "api/usage";
     const init = force ? { method: "POST" } : undefined;
@@ -221,12 +200,9 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
       if (token !== ui.asked) return;
       ui.inFlight = false;
       applyView(view);
-    } catch (error) {
+    } catch {
       if (token !== ui.asked) return;
       ui.inFlight = false;
-      ui.refreshing = false;
-      ui.error = String(error.message ?? error);
-      if (!popoverEl.hidden) renderPopover();
     }
   }
 
@@ -255,7 +231,6 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
     ui.stripKey = key;
 
     if (shouldHide) {
-      closePopover();
       stripEl.hidden = true;
       stripEl.replaceChildren();
       return;
@@ -263,7 +238,7 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
 
     const rings = active.map((agent) => {
       const tightest = tightestQuotaWindow(agent.quota);
-      const ring = el("span", `quota-ring tone-${RING_TONE[tightest?.tone] ?? "work"}`);
+      const ring = el("span", `quota-ring tone-${ringTone(tightest?.tone)}`);
       if (tightest) ring.append(ringSvg(100 - tightest.usedPercent));
       ring.append(agentLogoIcon(agent.name) ?? el("span", "", agent.name[0]));
       ring.title = `${agent.name} · ${tightestQuotaText(agent.quota)}`;
@@ -274,165 +249,7 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
     stripEl.hidden = false;
   }
 
-  // ---- Click Popover --------------------------------------------------------------------
-
-  function renderPopover({ force = false } = {}) {
-    const busy =
-      ui.refreshing || (Boolean(ui.view?.scanning || ui.view?.polling) && ui.pollTimer !== null);
-    const agents = visibleQuotaAgents(ui.view?.agents, enabledNames());
-    const key = JSON.stringify({
-      busy,
-      error: ui.error,
-      range: ui.view?.range ?? "7d",
-      summary: ui.view?.summary ?? null,
-      agents: agents.map((agent) => ({ name: agent.name, quota: agent.quota })),
-    });
-    if (!force && key === ui.popoverKey) return;
-    ui.popoverKey = key;
-
-    const hadFocus = popoverEl.contains(document.activeElement);
-    const head = el("header", "quota-popover-head");
-    head.append(el("span", "quota-popover-title", "Live Quotas"));
-    const refreshBtn = el("button", "button quota-popover-btn", busy ? "Refreshing…" : "Refresh");
-    refreshBtn.type = "button";
-    refreshBtn.disabled = busy;
-    refreshBtn.addEventListener("click", () => {
-      fetchUsage({ force: true, manual: true });
-    });
-    head.append(refreshBtn);
-
-    const list = el("div", "quota-popover-body");
-    if (ui.error) {
-      const err = el("p", "usage-note is-error", ui.error);
-      err.style.padding = "10px 12px";
-      list.append(err);
-    }
-    const nowSecs = Date.now() / 1000;
-
-    for (const agent of agents) {
-      const section = el("div", "quota-popover-agent");
-      const titleRow = el("div", "quota-popover-agent-head");
-      const nameWrap = el("span", "quota-popover-agent-name");
-      const logo = agentLogoIcon(agent.name);
-      if (logo) nameWrap.append(logo);
-      nameWrap.append(agent.name);
-      titleRow.append(nameWrap);
-      if (agent.quota?.plan) {
-        titleRow.append(el("span", "usage-pill plan", agent.quota.plan));
-      }
-      section.append(titleRow);
-
-      const quota = agent.quota;
-      if (!hasQuotaData(quota)) {
-        section.append(noQuotaNote(quota));
-      } else {
-        const rows = el("div", "quota-popover-windows");
-        for (const win of quota.windows ?? []) {
-          const wRow = el("div", "quota-popover-win");
-          const top = el("div", "quota-popover-win-top");
-          top.append(el("span", "quota-label", win.label));
-          const meta = el("span", "quota-popover-win-meta");
-          const reset = formatReset(win.resetsAt, nowSecs);
-          if (reset) meta.append(el("span", "quota-reset", reset));
-          meta.append(el("span", "quota-pct", formatPercent(win.usedPercent)));
-          top.append(meta);
-          wRow.append(top, quotaTrack(win.usedPercent));
-          rows.append(wRow);
-        }
-        if (quota.credits) rows.append(creditRow(quota.credits));
-        section.append(rows);
-        if (quota.status === "error" && quota.message) {
-          section.append(noteParagraph(quota.message, true));
-        }
-      }
-      list.append(section);
-    }
-
-    const foot = el("footer", "quota-popover-foot");
-    const period = rangeLabel(ui.view?.range ?? "7d");
-    const sum = ui.view?.summary;
-    const sumParts = [];
-    if (sum && sum.runs > 0) {
-      sumParts.push(`${sum.runs} ${sum.runs === 1 ? "run" : "runs"}`);
-      sumParts.push(`${formatTokens(sum.totalTokens)} tok`);
-      if (sum.cost) sumParts.push(formatCost(sum.cost.amount, sum.cost.currency));
-    }
-    const summaryLabel =
-      sumParts.length > 0 ? `${period} · ${sumParts.join(" · ")}` : `${period} activity`;
-    foot.append(el("span", "quota-popover-summary", summaryLabel));
-    const openBtn = el("button", "button quota-popover-btn", "Analytics ⇧⌘U");
-    openBtn.type = "button";
-    openBtn.addEventListener("click", () => {
-      closePopover();
-      openUsage?.();
-    });
-    foot.append(openBtn);
-
-    popoverEl.replaceChildren(head, list, foot);
-    if (hadFocus) popoverEl.focus();
-    positionPopover();
-  }
-
-  function positionPopover() {
-    const rect = stripEl.getBoundingClientRect();
-    const popRect = popoverEl.getBoundingClientRect();
-    const left = Math.max(8, Math.min(rect.right, innerWidth - 8) - popRect.width);
-    const top = rect.bottom + 8;
-    popoverEl.style.left = `${left}px`;
-    popoverEl.style.top = `${top}px`;
-  }
-
-  function openPopover() {
-    if (stripEl.hidden) return;
-    popoverEl.hidden = false;
-    stripEl.setAttribute("aria-expanded", "true");
-    renderPopover({ force: true });
-    popoverEl.focus();
-    fetchUsage();
-  }
-
-  function closePopover() {
-    if (popoverEl.hidden) return;
-    popoverEl.hidden = true;
-    stripEl.setAttribute("aria-expanded", "false");
-  }
-
-  stripEl.addEventListener("click", () => {
-    if (popoverEl.hidden) openPopover();
-    else closePopover();
-  });
-
-  window.addEventListener(
-    "keydown",
-    (event) => {
-      if (popoverEl.hidden || event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      closePopover();
-      stripEl.focus();
-    },
-    true,
-  );
-
-  window.addEventListener(
-    "mousedown",
-    (event) => {
-      if (popoverEl.hidden) return;
-      if (!popoverEl.contains(event.target) && !stripEl.contains(event.target)) {
-        closePopover();
-      }
-    },
-    true,
-  );
-  window.addEventListener("blur", closePopover);
-  let resizeFrame = 0;
-  window.addEventListener("resize", () => {
-    if (popoverEl.hidden || resizeFrame) return;
-    resizeFrame = requestAnimationFrame(() => {
-      resizeFrame = 0;
-      if (!popoverEl.hidden) positionPopover();
-    });
-  });
+  stripEl.addEventListener("click", () => openUsage());
 
   // ---- Inline Picker Badge --------------------------------------------------------------
 
@@ -499,12 +316,10 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
       }
       updateWarnDot(highestQuotaTone(ui.view.agents));
       renderStrip();
-      if (!popoverEl.hidden) renderPopover();
     },
     setSettings(settings) {
       ui.settings = settings;
       renderStrip();
-      if (!popoverEl.hidden) renderPopover();
       if (!ui.started || ui.inFlight || ui.pollTimer !== null) return;
       if (!ui.view) {
         fetchUsage({ force: false, allowStale: true });
@@ -517,7 +332,6 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
         fetchUsage({ force: false });
       }
     },
-    closePopover,
     quotaFor,
     inlineBadge,
   };

@@ -77,7 +77,7 @@ export function notesPanel({
   function guardEditDraft(action) {
     const holder = draftHolder();
     if (!holder) return false;
-    showToast(`Save or cancel your edit of ${holder.noteId} before ${action}.`);
+    showToast(`Save or cancel your edit of ${holder.noteId} before ${action}.`, "you");
     selectNote(holder.noteId);
     return true;
   }
@@ -318,7 +318,7 @@ export function notesPanel({
       const edit = () => {
         dropEditOfGoneNote();
         if (editing && editing.noteId !== note.id && editing.text !== editing.original) {
-          showToast(`Save or cancel your edit of ${editing.noteId} first.`);
+          showToast(`Save or cancel your edit of ${editing.noteId} first.`, "you");
           selectNote(editing.noteId);
           return;
         }
@@ -390,7 +390,7 @@ export function notesPanel({
           event.preventDefault();
           event.stopPropagation();
           if (editing.text.trim() && editing.text !== editing.original) {
-            showToast("Save or cancel your edit of this note.");
+            showToast("Save or cancel your edit of this note.", "you");
             return;
           }
           editing = null;

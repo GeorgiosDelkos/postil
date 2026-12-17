@@ -4,7 +4,7 @@
 // matches?(event), disabled?, separated? }`; `icon` is an element drawn before the label, and
 // `badge` an optional element (such as inline quota meters) drawn after it.
 
-import { el, showToast } from "./dom.js";
+import { el, showError } from "./dom.js";
 
 // `menuEl` is the menu's element. `codeEl` takes the focus back when the menu closes with the
 // focus inside it, or nowhere.
@@ -19,7 +19,7 @@ export function contextMenu({ menuEl, codeEl }) {
     try {
       await action.run();
     } catch (error) {
-      showToast(`${action.label} failed: ${error}`);
+      showError(`${action.label} failed: ${error}`);
     }
   }
 
