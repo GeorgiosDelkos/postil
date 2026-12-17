@@ -1825,16 +1825,19 @@ fn a_review_shows_the_files_a_command_wrote() {
     // The review of an issue's implementation is shown them too.
     let runs = runner.repo.runs_dir();
     fs::create_dir_all(&runs).unwrap();
-    let run = Run::create(&runs, InThread::New, None, |_| {
-        Ok(Opening {
-            agent: "Fake",
-            notes: Vec::new(),
-            prompt: "p".to_owned(),
-            origin: Origin::Notes,
-            read_only: false,
+    let opened = || {
+        Run::create(&runs, InThread::New, None, |_| {
+            Ok(Opening {
+                agent: "Fake",
+                notes: Vec::new(),
+                prompt: "p".to_owned(),
+                origin: Origin::Notes,
+                read_only: false,
+            })
         })
-    })
-    .unwrap();
+        .unwrap()
+    };
+    let run = opened();
     run.record_snapshot(Point::Before, before.clone());
     run.record_snapshot(Point::After, after.clone());
     let mut pipeline = running("R1", std::process::id());
@@ -1865,6 +1868,19 @@ fn a_review_shows_the_files_a_command_wrote() {
     runner.add_command_edits(&mut work, Some(&many), Some(&turned));
     assert_eq!(work.diffs.len(), 1);
     assert_eq!(work.unshown, ["blob", "new.py"]);
+
+    // The final review of a pipeline that changed only such a file names it too.
+    fs::write(dir.path().join("new.py"), [0xff, 0x01]).unwrap();
+    let only = runner.repo.snapshot().unwrap();
+    let run = opened();
+    run.record_snapshot(Point::Before, turned);
+    run.record_snapshot(Point::After, only);
+    pipeline.implement_run_id = Some(run.state().header.id.clone());
+    pipeline.status = PipelineStatus::Completed;
+    let inputs = runner.pipeline_review_inputs("R1", &pipeline).unwrap();
+    assert_eq!(inputs.work.diffs.len(), 0);
+    assert_eq!(inputs.work.unshown, ["new.py"]);
+    assert_eq!(inputs.files, ["new.py"]);
 
     // No snapshot after the run, or one that changed nothing: the edits alone.
     for after in [None, Some(before.as_str())] {

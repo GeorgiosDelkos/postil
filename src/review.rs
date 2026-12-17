@@ -1103,6 +1103,18 @@ mod tests {
             ..work()
         };
         assert!(propose_prompt(&empty).contains("No edit diffs were reported"));
+
+        // Files it changed that cannot be shown are still changes.
+        let unshown = Work {
+            unshown: vec!["logo.png".to_owned()],
+            ..empty
+        };
+        let prompt = propose_prompt(&unshown);
+        assert!(!prompt.contains("No edit diffs were reported"), "{prompt}");
+        assert!(
+            prompt.contains("not text (1); read the files they changed: logo.png."),
+            "{prompt}"
+        );
     }
 
     /// The reviewer checks the author's ratings: the changes it rated as needing no judgment

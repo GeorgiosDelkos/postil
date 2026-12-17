@@ -1230,3 +1230,29 @@ fn a_push_to_a_thread_s_pull_request_has_the_hub_wait_for_its_checks() {
     assert!(pushed["pullRequestWork"].is_null(), "{pushed}");
     assert!(settling());
 }
+
+#[test]
+fn a_pull_request_opened_here_is_in_the_hub_at_once_and_followed() {
+    let repo = TempRepo::new("pull-opened-followed");
+    let path = repo.root.to_string_lossy().into_owned();
+    let site = Site::new(Some(&repo.config()), None, None, no_agents(), quiet());
+    site.hub.seed_snapshot(&path, Vec::new());
+    site.on_pr_opened(
+        &repo.root,
+        &crate::run::OpenedPullRequest {
+            number: 7,
+            url: "https://github.com/owner/repo/pull/7".to_owned(),
+            title: "one".to_owned(),
+            body: String::new(),
+            head_ref: "postil/r1".to_owned(),
+            head_oid: "a".to_owned(),
+            base_ref: "trunk".to_owned(),
+            is_draft: true,
+            changed_files: 1,
+        },
+    );
+    let (_, raw) = get(&site, "postil://localhost/api/hub");
+    let hub: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(hub["items"][0]["number"], 7, "{raw}");
+    assert_eq!(hub["items"][0]["settling"], true, "{raw}");
+}
