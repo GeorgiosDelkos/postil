@@ -578,7 +578,7 @@ export function buildMergeChecklistStage(
       label: "Pull request status",
       value: isDraft ? "Draft — mark ready before merging" : "Ready for review",
       tone: isDraft ? "attention" : "done",
-      glyph: isDraft ? "!" : "✓",
+      icon: isDraft ? "alertCircle" : "check",
     },
     {
       label: "Code review",
@@ -594,8 +594,12 @@ export function buildMergeChecklistStage(
           : reviewDecision === "CHANGES_REQUESTED"
             ? "attention"
             : "neutral",
-      glyph:
-        reviewDecision === "APPROVED" ? "✓" : reviewDecision === "CHANGES_REQUESTED" ? "!" : "○",
+      icon:
+        reviewDecision === "APPROVED"
+          ? "check"
+          : reviewDecision === "CHANGES_REQUESTED"
+            ? "alertCircle"
+            : "issue",
     },
     {
       label: "CI checks",
@@ -615,7 +619,14 @@ export function buildMergeChecklistStage(
             : checks.length > 0
               ? "done"
               : "neutral",
-      glyph: failingChecks > 0 ? "✕" : pendingChecks > 0 ? "●" : checks.length > 0 ? "✓" : "○",
+      icon:
+        failingChecks > 0
+          ? "close"
+          : pendingChecks > 0
+            ? "activity"
+            : checks.length > 0
+              ? "check"
+              : "issue",
     },
     {
       label: "Branch mergeability",
@@ -625,7 +636,7 @@ export function buildMergeChecklistStage(
           ? "Merge conflicts with base branch"
           : "No merge conflicts",
       tone: !prHub ? "neutral" : conflicts ? "failed" : "done",
-      glyph: !prHub ? "○" : conflicts ? "✕" : "✓",
+      icon: !prHub ? "issue" : conflicts ? "close" : "check",
     },
   ];
   if (unpushed) {
@@ -633,22 +644,16 @@ export function buildMergeChecklistStage(
       label: "Local commits",
       value: "Unpushed commits in worktree — push before merging",
       tone: "attention",
-      glyph: "!",
+      icon: "alertCircle",
     });
   }
 
-  const MERGE_ICON = {
-    done: "check",
-    attention: "alertCircle",
-    failed: "close",
-    neutral: "issue",
-  };
   const list = el("ul", "hub-merge-checklist");
   for (const row of rows) {
     const li = el("li", `hub-merge-row tone-${row.tone}`);
     const left = el("span", "hub-merge-row-left");
     const glyph = el("span", `hub-merge-glyph tone-${row.tone}`);
-    glyph.append(uiIcon(MERGE_ICON[row.tone] ?? "issue"));
+    glyph.append(uiIcon(row.icon));
     left.append(glyph, el("span", "", row.label));
     li.append(left, el("span", `hub-merge-val tone-${row.tone}`, row.value));
     list.append(li);

@@ -5430,7 +5430,7 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
     .locator("#hub-sidebar .hub-tree-item", { hasText: "Lifecycle PR ready to merge" })
     .click();
   await page.locator('#hub .hub-timeline-card[data-stage-id="merge"]').click();
-  await page.locator("#hub").getByRole("button", { name: "Open Merge & Push Controls" }).click();
+  await page.locator("#hub").getByRole("button", { name: "Merge & Push Controls" }).click();
   const mergeBtn = view.locator('button.primary[data-focus-key="merge:R81"]');
   await mergeBtn.waitFor();
   await mergeBtn.click();

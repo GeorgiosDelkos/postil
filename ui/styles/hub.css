@@ -559,49 +559,7 @@ body.hub-mode > .divider {
   border-top: 1px solid var(--border);
 }
 
-.hub-mode-seg {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0;
-  padding: 0;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  border-radius: 0;
-  background: transparent;
-}
-
-.hub-mode-opt {
-  height: 28px;
-  padding: 0 8px;
-  margin-bottom: -1px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  text-align: center;
-  cursor: pointer;
-  transition:
-    border-bottom-color 140ms ease,
-    color 140ms ease;
-}
-
-.hub-mode-opt:hover {
-  color: var(--text-strong);
-}
-
-.hub-mode-opt.active {
-  background: transparent;
-  border-color: transparent;
-  border-bottom-color: var(--accent);
-  color: var(--text-strong);
-  font-weight: 600;
-}
-
-.hub-eval-brief {
+.hub-wb-section.hub-eval-brief {
   padding-top: 0;
   border-top: 0;
 }
@@ -660,18 +618,25 @@ body.hub-mode > .divider {
   gap: 5px;
   height: 24px;
   padding: 0 9px;
-  margin-bottom: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text-muted);
+  font: inherit;
   font-size: var(--fs-xs);
   font-weight: 550;
+  text-align: center;
+  cursor: pointer;
   transition:
     background var(--motion-fast),
     color var(--motion-fast),
     border-color var(--motion-fast),
     box-shadow var(--motion-fast);
+}
+
+.hub-mode-seg.hub-mode-pills .hub-mode-opt:disabled {
+  opacity: var(--disabled-opacity);
+  cursor: default;
 }
 
 .hub-mode-seg.hub-mode-pills .hub-mode-opt:hover:not(:disabled) {
@@ -689,7 +654,7 @@ body.hub-mode > .divider {
 
 /* Single-row playful color-coded Execution Lane segmented bar */
 .hub-lane-bar {
-  flex: 1 1 240px;
+  flex: 1 1 320px;
   min-width: 0;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -798,6 +763,11 @@ body.hub-mode > .divider {
   min-width: 0;
   color: var(--text-muted);
   font-size: var(--fs-xs);
+}
+
+.hub-stage-chain .agent-logo {
+  width: 12px;
+  height: 12px;
 }
 
 .hub-stage-chain-text {
@@ -3224,140 +3194,6 @@ button.hub-chip:hover {
   color: var(--map);
 }
 
-.hub-lane-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.hub-lane-opt {
-  text-align: left;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  padding: 8px var(--card-pad-x);
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-  transition:
-    border-color 100ms ease,
-    background-color 100ms ease;
-}
-
-.hub-lane-opt.lane-easy {
-  border-left-color: var(--added);
-}
-
-.hub-lane-opt.lane-middle {
-  border-left-color: var(--accent);
-}
-
-.hub-lane-opt.lane-hard {
-  border-left-color: var(--map);
-}
-
-.hub-lane-opt.lane-custom {
-  border-left-color: var(--note);
-}
-
-.hub-lane-opt:hover {
-  border-color: var(--border-strong);
-  background: var(--hover);
-}
-
-.hub-lane-opt.lane-easy:hover,
-.hub-lane-opt.active.lane-easy {
-  border-left-color: var(--added);
-}
-
-.hub-lane-opt.lane-middle:hover,
-.hub-lane-opt.active.lane-middle {
-  border-left-color: var(--accent);
-}
-
-.hub-lane-opt.lane-hard:hover,
-.hub-lane-opt.active.lane-hard {
-  border-left-color: var(--map);
-}
-
-.hub-lane-opt.lane-custom:hover,
-.hub-lane-opt.active.lane-custom {
-  border-left-color: var(--note);
-}
-
-.hub-lane-opt.active.lane-easy {
-  border-color: var(--added);
-  background: var(--added-wash);
-}
-
-.hub-lane-opt.active.lane-middle {
-  border-color: var(--accent);
-  background: var(--selection);
-}
-
-.hub-lane-opt.active.lane-hard {
-  border-color: var(--map);
-  background: var(--map-wash);
-}
-
-.hub-lane-opt.active.lane-custom {
-  border-color: var(--note);
-  background: var(--note-wash);
-}
-
-.hub-lane-opt-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-weight: 600;
-  font-size: var(--fs-sm);
-  color: var(--text-strong);
-}
-
-.hub-lane-opt-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.hub-lane-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--text-muted);
-}
-
-.hub-lane-dot.lane-easy {
-  background: var(--added);
-}
-
-.hub-lane-dot.lane-middle {
-  background: var(--accent);
-}
-
-.hub-lane-dot.lane-hard {
-  background: var(--map);
-}
-
-.hub-lane-dot.lane-custom {
-  background: var(--note);
-}
-
-.hub-rec-badge {
-  color: var(--accent);
-  background: var(--selection);
-}
-
-.hub-lane-opt-desc {
-  font-size: var(--fs-xs);
-  line-height: 1.3;
-  color: var(--text-muted);
-  margin-top: 1px;
-}
-
 .hub-roster-head {
   display: flex;
   align-items: center;
@@ -3802,20 +3638,6 @@ button.hub-chip:hover {
   overflow-wrap: anywhere;
 }
 
-.hub-gate-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: var(--fs-sm);
-  color: var(--text-soft);
-  padding-top: 6px;
-}
-
-.hub-gate-label {
-  min-width: 0;
-}
-
 /* Slim horizontal Decision Footer at the bottom of the Hub workbench. */
 .hub-insp-foot {
   flex: none;
@@ -3824,9 +3646,10 @@ button.hub-chip:hover {
   background: var(--surface);
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
 }
 
 .hub-foot-utils {
@@ -3856,7 +3679,9 @@ button.hub-chip:hover {
 
 .hub-foot-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
   min-width: 0;
@@ -3869,6 +3694,7 @@ button.hub-chip:hover {
   justify-content: center;
   font-weight: 600;
   font-size: var(--fs-xs);
+  text-decoration: none;
   transition:
     transform var(--motion-fast),
     box-shadow var(--motion-fast),
@@ -4201,7 +4027,7 @@ button.hub-chip:hover {
 /* Compact Icon-Led PR Decision Strip (Review, CI, Tests, E2E) */
 .hub-pr-signals {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
   gap: 6px;
 }
 
@@ -4282,11 +4108,15 @@ button.hub-chip:hover {
 }
 
 .hub-pr-signal-label {
+  min-width: 0;
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.03em;
   text-transform: uppercase;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hub-pr-signal-value {

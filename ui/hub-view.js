@@ -947,8 +947,9 @@ export function hubView({
 
   async function markHubPrReady(item, button) {
     button.disabled = true;
-    const prev = button.textContent;
-    button.textContent = "Marking ready…";
+    const labelEl = button.querySelector("span") ?? button;
+    const prev = labelEl.textContent;
+    labelEl.textContent = "Marking ready…";
     try {
       await fetchJson("api/pr/ready", {
         method: "POST",
@@ -969,7 +970,7 @@ export function hubView({
     } catch (error) {
       onError(String(error?.message ?? error));
       button.disabled = false;
-      button.textContent = prev;
+      labelEl.textContent = prev;
     }
   }
 
@@ -2984,7 +2985,7 @@ export function hubView({
       sections.push(triageEvalSection);
     }
 
-    // 3. Pipeline Status Callout (if a pipeline ran or is running for this item)
+    // 4. Pipeline Status Callout (if a pipeline ran or is running for this item)
     if (pipe && !activePipe) {
       const lastCard = el("div", `hub-last-run status-${pipe.status}`);
       const lastText = el("div", "hub-last-run-info");
@@ -3150,12 +3151,15 @@ export function hubView({
     const triageSec = el("section", "hub-wb-section hub-eval-brief");
     const evalCard = el("div", `hub-eval-card tone-${tone}`);
     const evalTop = el("div", "hub-eval-top");
+    const score = Math.max(0, Math.min(100, item.priorityScore ?? 0));
     const scoreWrap = el("span", `hub-eval-score tone-${tone}`);
+    scoreWrap.title = `Priority score: ${score}/100`;
+    scoreWrap.setAttribute("aria-label", `Priority score ${score} out of 100`);
     const scoreTrack = el("span", "hub-score-track");
     const scoreFill = el("span", `hub-score-fill tone-${tone}`);
-    scoreFill.style.width = `${Math.max(0, Math.min(100, item.priorityScore ?? 0))}%`;
+    scoreFill.style.width = `${score}%`;
     scoreTrack.append(scoreFill);
-    scoreWrap.append(scoreTrack, el("span", "", `${item.priorityScore}`));
+    scoreWrap.append(scoreTrack, el("span", "", `${score}`));
 
     const evalBtn = el("button", "icon-button hub-eval-icon-btn");
     evalBtn.type = "button";
@@ -3505,7 +3509,8 @@ export function hubView({
         }
         const stageNames = stages.map((s) => s.label).join(" → ");
         const chainText = el("span", "hub-stage-chain-text", stageNames);
-        chainText.title = `${stages.length} stages · ${uniqueAgents.join(" + ")}`;
+        const agentsSuffix = uniqueAgents.length ? ` · ${uniqueAgents.join(" + ")}` : "";
+        chainText.title = `${stageNames} (${stages.length} stages${agentsSuffix})`;
         chain.append(chainText);
         inlineBar.append(chain);
 
@@ -3633,10 +3638,13 @@ export function hubView({
 
     const footLeft = el("div", "hub-foot-utils");
     if (item.repoPath && openRepo) {
+      const repoRecord = (ui.data?.repos ?? []).find((r) => r.path === item.repoPath);
+      const repoLabel = item.repoName || item.repoPath;
       const codeBtn = el("button", "icon-button hub-foot-icon-btn");
       codeBtn.type = "button";
-      codeBtn.title = `Open ${item.repoName} in Code`;
-      codeBtn.setAttribute("aria-label", `Open ${item.repoName} in Code`);
+      codeBtn.disabled = repoRecord ? !repoRecord.exists : false;
+      codeBtn.title = `Open ${repoLabel} in Code`;
+      codeBtn.setAttribute("aria-label", `Open ${repoLabel} in Code`);
       codeBtn.append(uiIcon("code"));
       codeBtn.addEventListener("click", () => openRepo(item.repoPath));
       footLeft.append(codeBtn);
@@ -3732,8 +3740,9 @@ export function hubView({
       footRight.append(startBtn);
     }
 
-    if (footRight.childElementCount > 0) {
-      inspFoot.append(footLeft, footRight);
+    if (footLeft.childElementCount > 0 || footRight.childElementCount > 0) {
+      if (footLeft.childElementCount > 0) inspFoot.append(footLeft);
+      if (footRight.childElementCount > 0) inspFoot.append(footRight);
       inspFoot.hidden = false;
     } else {
       inspFoot.hidden = true;
