@@ -1486,13 +1486,16 @@ impl Repo {
         )?;
         let before = match parents.split_whitespace().next() {
             Some(parent) => parent.to_owned(),
-            // The empty tree, whatever the repository's hash.
-            None => git(&self.root, &["hash-object", "-t", "tree", "/dev/null"])?
-                .trim()
-                .to_owned(),
+            None => self.empty_tree()?,
         };
         let file = format!(":(literal){file}");
         page_diff(&self.root, &[&before, id, "--", &file], DiffLimits::PAGE)
+    }
+
+    /// The id of the empty tree, whatever the repository's hash.
+    fn empty_tree(&self) -> Result<String> {
+        let id = git(&self.root, &["hash-object", "-t", "tree", "/dev/null"])?;
+        Ok(id.trim().to_owned())
     }
 
     /// Pushes `commit` to `remote`'s `remote_branch` (strict fast-forward). The commit, not a
@@ -2257,13 +2260,13 @@ impl Repo {
         }
     }
 
-    /// All uncommitted changes in the working tree against `HEAD` (or the index when the
+    /// All uncommitted changes in the working tree against `HEAD` (or against nothing when the
     /// repository has no commits yet), as the page reads them ([`PageDiff`]), or only those to
-    /// `file` when given. Untracked files are not in it.
+    /// `file` when given. An untracked file that is not ignored is a new file in it.
     ///
     /// # Errors
     ///
-    /// [`Error::OutsideRepository`] as for [`Repo::read`], and the git errors.
+    /// [`Error::OutsideRepository`] as for [`Repo::read`], and those of [`Repo::snapshot`].
     pub(crate) fn working_diff(&self, file: Option<&str>) -> Result<PageDiff> {
         self.working_diff_within(file, DiffLimits::PAGE)
     }
@@ -2274,13 +2277,13 @@ impl Repo {
             self.check_path(file)?;
         }
         let file = file.map(|file| format!(":(literal){file}"));
-        // `--`: a file named `HEAD` (or `head`, the file system ignoring case) is no revision.
-        let against: &[&str] = if self.head()?.is_some() {
-            &["HEAD", "--"]
-        } else {
-            &["--"]
+        let before = match self.head()? {
+            Some(head) => head,
+            None => self.empty_tree()?,
         };
-        let against = [against, file.as_deref().as_slice()].concat();
+        let after = self.snapshot()?;
+        let between = [before.as_str(), after.as_str(), "--"];
+        let against = [&between, file.as_deref().as_slice()].concat();
         page_diff(&self.root, &against, limits)
     }
 

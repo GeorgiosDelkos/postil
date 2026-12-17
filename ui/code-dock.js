@@ -4,9 +4,10 @@
 import { iconButton } from "./cockpit-parts.js";
 import { $, keepFocus } from "./dom.js";
 
-// `view()` says what is on screen: `{ send, preview, map, mapOpen, trace, refresh, changed,
-// file }`, `map` being the map alone and `mapOpen` the map beside the code. `actions` runs the
-// tools. The Send button itself is the notes' (notes-tray.js).
+// `view()` says what is on screen: `{ send, preview, map, mapOpen, trace, refresh, changed, file,
+// beside }`, `map` being the map alone, `mapOpen` the map beside the code and `beside` whether it
+// is to stand there where there is room. `actions` runs the tools. The Send button itself is the
+// notes' (notes-tray.js).
 export function codeDock({ view, actions, findButton, nextButton, nextKey }) {
   const dockEl = $("code-dock");
   const toolsEl = $("code-dock-tools");
@@ -24,9 +25,13 @@ export function codeDock({ view, actions, findButton, nextButton, nextKey }) {
         tool("preview", "eye", "What the agent receives", { pressed: now.preview }),
       ];
     }
+    // Alone though it is to stand beside the code: the window has no room for both.
+    const tight = now.map && now.beside;
+    const besideLabel = now.map ? "Beside the code" : "The map in a view of its own";
     const beside = () =>
-      tool("beside", "panelRight", now.map ? "Beside the code" : "The map in a view of its own", {
-        pressed: !now.map,
+      tool("beside", "panelRight", tight ? "Beside the code, in a wider window" : besideLabel, {
+        pressed: now.beside,
+        disabled: tight,
       });
     if (now.map) {
       return [

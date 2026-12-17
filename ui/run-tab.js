@@ -1,4 +1,4 @@
-// The tray's Run tab, its header, and the agent status at the foot of the sidebar. The tab
+// The tray's Run tab, its header, and the light on its button. The tab
 // lists the runs, one small card each, newest first; a card opens the run's dialog
 // (run-dialog.js). What needs an answer now shows above the runs.
 

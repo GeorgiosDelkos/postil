@@ -2222,7 +2222,7 @@ body.map-alone > .divider {
 }
 
 /* The dock has these here. */
-body.map-alone .map-update,
+body.map-alone .map-tools .map-update,
 body.map-alone .map-tool-btn,
 body.map-alone .map-flow-form:not(:focus-within) .map-flow-trace:disabled {
   display: none;

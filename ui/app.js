@@ -227,7 +227,7 @@ const runs = runPanel({
   onError: showToast,
   noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
   openNote: (id) => noteDetail.open(id),
-  openFile: (path) => code.openFile(path),
+  openFile: (path) => openAtLine(path),
   reviewers: reviewerNames,
   reviewerChoices,
   openMemory: (id) => memoryDetail.open(id),
@@ -348,6 +348,7 @@ function showNoteInCode(note) {
     showFiles();
     files.showFolder(note.path);
   } else {
+    showCode();
     code.showNote(note);
   }
 }
@@ -409,12 +410,16 @@ let diffAsked = 0;
 async function openDiff(url, title, nothing) {
   if (guardDraft("showing other changes")) return;
   const mine = ++diffAsked;
+  // Another file or view opened meanwhile: the diff is not wanted over it.
+  const place = () => JSON.stringify([state.file?.path, inWorkspace(), isMapAlone()]);
+  const from = place();
+  const isLate = () => mine !== diffAsked || place() !== from;
   try {
     const response = await fetch(url);
-    if (mine !== diffAsked) return;
+    if (isLate()) return;
     if (!response.ok) throw new Error(await response.text());
     const diff = await response.json();
-    if (mine !== diffAsked) return;
+    if (isLate()) return;
     if (!diff.patch.trim()) {
       showToast(nothing);
       return;
@@ -424,7 +429,7 @@ async function openDiff(url, title, nothing) {
     showCode();
     changes.showRawDiff(title, diff);
   } catch (error) {
-    if (mine === diffAsked) showToast(String(error?.message ?? error));
+    if (!isLate()) showToast(String(error?.message ?? error));
   }
 }
 
@@ -445,6 +450,7 @@ const history = fileHistory({
       subject,
       "This commit left the file's text as it was.",
     ),
+  onError: showToast,
 });
 
 const noteDetail = noteDialog($("note-dialog"), {
@@ -565,7 +571,10 @@ const map = diagramView({
   notes: () => state.notes,
   noteCard: (note) => tray.noteCard(tray.cardOf(note), () => noteDetail.open(note.id)),
   showAnchor: (anchor) => {
+    const alone = isMapAlone();
     showCode();
+    // The map went, and the focus with it: the code has it next.
+    if (alone) codeEl.focus();
     if (anchor.target === "folder") {
       showFiles();
       files.showFolder(anchor.path);
@@ -854,6 +863,7 @@ const dock = codeDock({
     preview: Boolean(state.send?.preview),
     map: isMapAlone(),
     mapOpen: mapMode.open && !layout.isNarrow(),
+    beside: mapMode.beside,
     trace: map.canTrace(),
     refresh: map.refreshState(),
     changed: Object.keys(state.repo.fileStatus ?? {}).length > 0,
@@ -1515,7 +1525,7 @@ function followRun(run, previous, { liveEnded } = {}) {
 // ---- MRU Recent-Files Switcher (Cmd-E) ----------------------------------------------------
 const mru = createMruSwitcher({
   state,
-  openFile: (path) => code.openFile(path),
+  openFile: (path) => openAtLine(path),
   beforeOpen: () => {
     hideViews();
     welcome.hide();
@@ -1596,10 +1606,16 @@ window.addEventListener("keydown", (event) => {
     return;
   }
 
-  // Cmd-F finds in the open file (or open diff), and Cmd-G goes to one of its lines.
+  // Cmd-F finds in the open file (or open diff, or the map alone), and Cmd-G goes to a line.
   // A `keydown` a script made, not a key, has no `key`: it is no command, and must not throw.
   const find = { f: "", g: ":" }[event.key?.toLowerCase()];
-  if (event.metaKey && !event.shiftKey && find === "" && changes.isOpen() && !state.send) {
+  const prompting = Boolean(state.send?.preview);
+  if (event.metaKey && !event.shiftKey && find !== undefined && isMapAlone()) {
+    event.preventDefault();
+    if (find === "") map.openFind();
+    return;
+  }
+  if (event.metaKey && !event.shiftKey && find === "" && changes.isOpen() && !prompting) {
     event.preventDefault();
     changes.openFind();
     return;
@@ -1610,7 +1626,7 @@ window.addEventListener("keydown", (event) => {
     find !== undefined &&
     state.file &&
     !changes.isOpen() &&
-    !state.send
+    !prompting
   ) {
     event.preventDefault();
     code.openFind(find);
@@ -1633,11 +1649,13 @@ window.addEventListener("keydown", (event) => {
   // Claimed even when they do nothing, so WebKit never takes them for page history.
   if (event.metaKey && (event.key === "[" || event.key === "]")) {
     event.preventDefault();
-    if (!typing && !state.send && !changes.isOpen()) code.stepHistory(event.key === "[" ? -1 : 1);
+    if (!typing && !prompting && !changes.isOpen() && !isMapAlone())
+      code.stepHistory(event.key === "[" ? -1 : 1);
     return;
   }
   // `a`, Shift-`a` and `r` answer a permission request only while the Run tab is visible.
-  const runKeys = !typing && !state.composer && state.tab === "run" && !inFocus() && trayOpen;
+  const runKeys =
+    !typing && !state.composer && state.tab === "run" && !inFocus() && trayOpen && !isMapAlone();
   if (runKeys && runs.keydown(event)) return;
   if (event.key === "Escape") {
     if (code.closeFind() || changes.closeFind()) {
@@ -1646,6 +1664,14 @@ window.addEventListener("keydown", (event) => {
     }
     // A jump still waiting for the index is not wanted any more.
     code.cancelJump();
+    // Behind the map alone, a note being written or a diff is not closed unseen: it comes back.
+    if (isMapAlone() && !typing && !map.showsChangeMap() && (state.composer || changes.isOpen())) {
+      event.preventDefault();
+      showCode();
+      if (state.composer) state.composer.node.querySelector("textarea").focus();
+      else codeEl.focus();
+      return;
+    }
     // In another text box (the map's search) Escape is that box's: a note being written is
     // not thrown away by it. An empty composer may close from anywhere.
     const composerHeld =
@@ -1670,8 +1696,8 @@ window.addEventListener("keydown", (event) => {
     else if (action === "leave-change-map") map.leaveChangeMap();
     else if (action === "clear-selection") code.clearSelection();
     else if (action === "stop") runs.stop();
-  } else if (state.send) {
-    // The page is covered by the prompt: no key acts on what is behind it.
+  } else if (prompting || isMapAlone()) {
+    // The prompt, or the map, covers the code: no key acts on what is behind it.
   } else if (
     event.key === "c" &&
     event.metaKey &&
@@ -2004,6 +2030,7 @@ function guardDraft(action, { views = true } = {}) {
   if (!state.composer?.text.trim()) return false;
   // The note must be in view to be saved or discarded.
   uncoverWorkspace();
+  showCode();
   const label = state.composer.node.querySelector(".composer-label");
   const draft =
     state.composer.intent === "ask" ? "Ask or discard this question" : "Save or discard this note";
@@ -2372,6 +2399,8 @@ function setFilesOpen(open, { animate = true } = {}) {
 
 function showFiles() {
   leaveFocus();
+  // The files are beside the code, not beside the map alone.
+  if (isMapAlone()) showCode();
   setFilesOpen(true, { animate: false });
 }
 
@@ -2478,6 +2507,8 @@ function goToMap() {
 // Shows the map beside the code, or, in a narrow window, the one of them `mapMode.shows`.
 // Focus mode shows the code alone, whatever the window: the map waits, open, for its end.
 function drawMapMode(narrow = layout.isNarrow()) {
+  // The notes to send go out of sight with the code.
+  if (state.send && isMapAlone()) tray.closeSend();
   const open = mapMode.open && !inFocus();
   const shown = open && (!narrow || mapMode.shows === "map");
   $("map").hidden = !shown;
@@ -2569,6 +2600,8 @@ function applySettings(settings) {
   root.setProperty("--line-height", `${metrics.lineHeight}px`);
   root.setProperty("--tab-width", String(settings.tabWidth));
   code.setLineHeight(metrics.lineHeight);
+  // The notes beside the lines go with them.
+  tray.render();
   // The first settings are the ones the window started with.
   if (appliedTheme !== null && settings.theme !== appliedTheme) {
     window.ipc.postMessage(`theme:${settings.theme}`);

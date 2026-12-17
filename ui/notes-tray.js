@@ -464,11 +464,13 @@ export function notesTray({
   // Shows the prompt in place of the code, or the code again.
   function togglePreview() {
     if (!state.send) return;
+    // The prompt covers the code, and with it a note begun since.
+    if (!state.send.preview && !beforeSend()) return;
     state.send.preview = !state.send.preview;
-    if (state.send.preview) previewEl.focus();
-    else restoreHeader();
+    if (!state.send.preview) restoreHeader();
     renderSendBar();
     void showPrompt();
+    if (state.send.preview) previewEl.focus();
   }
 
   // Reads the prompt of the ticked notes, as the Rust process builds it: what it warns of
@@ -480,7 +482,10 @@ export function notesTray({
     const request = ++promptRequest;
     const { preview } = state.send;
     previewEl.hidden = !preview;
-    if (preview) holdHeader("What the agent receives");
+    if (preview) {
+      holdHeader("What the agent receives");
+      $("file-meta").textContent = "";
+    }
     if (ids.length === 0) {
       warn(null);
       previewEl.replaceChildren(el("div", "empty", "Tick the notes to send."));

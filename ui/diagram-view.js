@@ -2216,6 +2216,11 @@ export function diagramView({
     revealNode,
     followCode,
     focus,
+    // The box that finds a node (Cmd-F with the map alone in the window).
+    openFind() {
+      searchInput.focus();
+      searchInput.select();
+    },
     // Analyze deeper on a node id or a path, Trace from here at `{ of, label }`, as the file
     // list and the code's menus ask; and whether an analysis of this window is under way, when
     // Analyze Deeper waits.

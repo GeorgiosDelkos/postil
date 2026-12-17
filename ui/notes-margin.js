@@ -24,6 +24,8 @@ export function notesMargin({ notesEl, codeEl, code }) {
   // The notes drawn: `{ line, node }`, `line` 0-based.
   let cards = [];
   let on = false;
+  // While the cards are drawn anew, the focus put back on one is no move of the keyboard's.
+  let drawing = false;
 
   function follow() {
     if (!on) return;
@@ -58,7 +60,7 @@ export function notesMargin({ notesEl, codeEl, code }) {
   // A card the keyboard goes to is brought into view by the code's scroll, which the cards
   // follow, not by the panel's own.
   notesEl.addEventListener("focusin", (event) => {
-    if (!on) return;
+    if (!on || drawing) return;
     notesEl.scrollTop = 0;
     const card = cards.find(({ node }) => node.contains(event.target));
     if (!card) return;
@@ -73,10 +75,15 @@ export function notesMargin({ notesEl, codeEl, code }) {
     show(next, foot = null) {
       on = true;
       cards = next.toSorted((a, b) => a.line - b.line);
-      keepFocus(notesEl, () => {
-        track.replaceChildren(...cards.map(({ node }) => node));
-        notesEl.replaceChildren(track, ...(foot ? [foot] : []));
-      });
+      drawing = true;
+      try {
+        keepFocus(notesEl, () => {
+          track.replaceChildren(...cards.map(({ node }) => node));
+          notesEl.replaceChildren(track, ...(foot ? [foot] : []));
+        });
+      } finally {
+        drawing = false;
+      }
       place();
     },
     hide() {

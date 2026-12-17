@@ -6008,6 +6008,81 @@ test("the line over the code has a bead per commit, and one for what is not comm
   await changes.getByText("three", { exact: true }).waitFor();
 });
 
+test("the map alone fills the window, and what is behind it is not lost or acted on unseen", async (t) => {
+  const { page } = await openMapped(t, "plain", { asShipped: true });
+  await openFile(page, "src/b.rs");
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  const box = page.locator("#composer-host textarea");
+  await box.fill("A draft");
+  await page.locator("#toggle-map").click();
+  await node(page, "Parser").waitFor();
+  assert.ok(await box.isHidden());
+
+  // Escape brings the draft back rather than throwing it away unseen.
+  await page.keyboard.press("Escape");
+  await box.waitFor();
+  assert.equal(await box.inputValue(), "A draft");
+  assert.ok(await page.locator("#map").isHidden());
+
+  // What the draft holds up says so where it can be read.
+  await page.keyboard.press("Meta+3");
+  await node(page, "Parser").waitFor();
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.locator(".composer-label.failed", { hasText: "before quitting" }).waitFor();
+  await box.fill("");
+  await page.keyboard.press("Escape");
+
+  // Without the notes' pane the map has the whole width all the same.
+  await page.locator("#toggle-tray").click();
+  await page.keyboard.press("Meta+3");
+  await node(page, "Parser").waitFor();
+  const width = (await page.locator("#map").boundingBox()).width;
+  assert.ok(width > 0.9 * page.viewportSize().width, `the map is ${width} px wide`);
+
+  // What finds a file brings the files back; Cmd-F finds a node here.
+  await page.keyboard.press("Meta+f");
+  assert.ok(await page.locator(".map-search").evaluate((el) => el === document.activeElement));
+  await page.evaluate(() => window.postil.menu("go-to-file"));
+  await page.locator("#filter").waitFor();
+  assert.ok(await page.locator("#filter").evaluate((el) => el === document.activeElement));
+});
+
+test("a file not in git yet shows as new from its bead", async (t) => {
+  const { page, api } = await openProject(t, "plain", "new", { asShipped: true });
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "fresh.txt"), "brand new\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#files").getByText("fresh.txt").waitFor();
+  await openFile(page, "fresh.txt");
+  await page.locator("#file-history .file-bead[title='Not committed yet']").click();
+  await page.locator("#changes-view").getByText("brand new", { exact: true }).waitFor();
+});
+
+test("the cards drawn anew leave the code where it was scrolled", async (t) => {
+  const files = { "long.txt": "line\n".repeat(400) };
+  const { page, api } = await openProject(t, "plain", "new", { files, asShipped: true });
+  await openFile(page, "long.txt");
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  await page.locator(".composer textarea").fill("At the top.");
+  await page.keyboard.press("Meta+Enter");
+  const card = page.locator('#notes [data-focus-key^="card:"]').first();
+  await card.waitFor();
+  await card.focus();
+  const scroll = () => page.locator("#code").evaluate((el) => el.scrollTop);
+  await page.locator("#code").evaluate((el) => (el.scrollTop = 1500));
+  // Another window's note: the cards are drawn again.
+  const { snippet } = (await api("api/notes")).notes[0];
+  await api("api/notes", {
+    method: "POST",
+    body: JSON.stringify({ path: "long.txt", lines: { start: 1, end: 1 }, snippet, body: "Two." }),
+  });
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#notes").getByText("Two.").waitFor();
+  assert.equal(await scroll(), 1500);
+});
+
 test("the map is a view of its own, a node opens the code, and it can be put beside it", async (t) => {
   const { page } = await openMapped(t, "plain", { asShipped: true });
   await openFile(page, "src/b.rs");

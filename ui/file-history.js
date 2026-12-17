@@ -32,7 +32,8 @@ export function beadPlaces(times, now, width, gap = GAP) {
 
 // Draws in `hostEl`. `openCommit(path, commit)` shows what one commit changed in the file, and
 // `openUncommitted(path)` what is not committed; `isChanged(path)` says whether anything is.
-export function fileHistory({ hostEl, openCommit, openUncommitted, isChanged }) {
+// `onError(text)` is told why the commits could not be read.
+export function fileHistory({ hostEl, openCommit, openUncommitted, isChanged, onError }) {
   let path = null;
   let commits = [];
   let asked = 0;
@@ -50,13 +51,16 @@ export function fileHistory({ hostEl, openCommit, openUncommitted, isChanged }) 
     if (!path) return;
     try {
       const response = await fetch(`api/file/commits?path=${encodeURIComponent(path)}`);
-      if (!response.ok || mine !== asked) return;
+      if (!response.ok) throw new Error(await response.text());
       const reply = await response.json();
       if (mine !== asked) return;
       commits = reply.commits.toReversed();
       draw();
-    } catch {
-      // No history costs the line only.
+    } catch (error) {
+      if (mine !== asked) return;
+      commits = [];
+      draw();
+      onError(`The file's commits: ${error?.message ?? error}`);
     }
   }
 
@@ -101,5 +105,5 @@ export function fileHistory({ hostEl, openCommit, openUncommitted, isChanged }) 
 
   new ResizeObserver(draw).observe(hostEl);
 
-  return { show, redraw: draw, refresh: () => show(path) };
+  return { show };
 }

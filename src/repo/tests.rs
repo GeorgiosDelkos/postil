@@ -263,7 +263,7 @@ fn a_linked_worktree_s_head_is_read_from_the_common_git_dir() {
 }
 
 #[test]
-fn working_diff_is_against_head_or_the_index() {
+fn working_diff_is_against_head_or_nothing_and_shows_new_files() {
     let dir = TempDir::new("repo-working-diff");
     init_repo(dir.path());
     let repo = Repo::open(dir.path()).unwrap();
@@ -274,11 +274,11 @@ fn working_diff_is_against_head_or_the_index() {
     };
     fs::write(dir.path().join("a.txt"), "one\n").unwrap();
     git(dir.path(), &["add", "a.txt"]).unwrap();
-    // No commit yet: against the index, which already has a.txt.
-    assert_eq!(working_diff(), "");
-    fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+    // No commit yet: all of it is new, staged or not.
     let unborn = working_diff();
-    assert!(unborn.contains("-one\n+two\n"), "{unborn}");
+    assert!(unborn.contains("--- /dev/null\n+++ b/a.txt\n"), "{unborn}");
+    assert!(unborn.contains("+one\n"), "{unborn}");
+    fs::write(dir.path().join("a.txt"), "two\n").unwrap();
 
     repo.commit_all("first").unwrap();
     assert_eq!(working_diff(), "");
@@ -295,9 +295,16 @@ fn working_diff_is_against_head_or_the_index() {
     git(dir.path(), &["mv", "a.txt", "b.txt"]).unwrap();
     let moved = working_diff();
     assert!(!moved.contains("rename from"), "{moved}");
-    // A file named like the revision is no revision.
+    // An untracked file is new, also one named like the revision; an ignored one is not shown.
     fs::write(dir.path().join("head"), "a file\n").unwrap();
-    assert_eq!(working_diff(), moved);
+    fs::write(dir.path().join(".git/info/exclude"), "secret\n").unwrap();
+    fs::write(dir.path().join("secret"), "no\n").unwrap();
+    let new = working_diff();
+    assert!(new.contains("--- /dev/null\n+++ b/head\n"), "{new}");
+    assert!(!new.contains("secret"), "{new}");
+    let alone = repo.working_diff(Some("head")).unwrap();
+    assert!(alone.patch.contains("+a file\n"), "{alone:?}");
+    assert!(!alone.patch.contains("b.txt"), "{alone:?}");
     fs::remove_file(dir.path().join("head")).unwrap();
     assert!(moved.contains("--- a/a.txt\n+++ /dev/null\n"), "{moved}");
     assert!(moved.contains("--- /dev/null\n+++ b/b.txt\n"), "{moved}");
@@ -367,7 +374,6 @@ fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
     let index = dir.path().join(".git/index");
     for against_head in [true, false] {
         if !against_head {
-            // No commit: the diff is of the index and the working tree.
             fs::remove_dir_all(dir.path().join(".git/refs/heads")).unwrap();
             assert_eq!(repo.head().unwrap(), None);
         }
@@ -376,7 +382,8 @@ fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
         opened.set_modified(touched).unwrap();
         drop(opened);
         let before = fs::read(&index).unwrap();
-        assert_eq!(repo.working_diff(None).unwrap(), PageDiff::default());
+        let diff = repo.working_diff(None).unwrap();
+        assert_eq!(diff.patch.is_empty(), against_head, "{diff:?}");
         assert!(fs::read(&index).unwrap() == before, "the index was written");
     }
 }

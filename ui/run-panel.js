@@ -1,8 +1,7 @@
-// The run panel: the tray's Run tab and the agent status at the foot of the sidebar
-// (run-tab.js), the dialog a run's card opens (run-dialog.js), and the runs both draw
-// (run-store.js). The tab lists the runs, one small card each, newest first; a card opens the
-// run's dialog, which holds everything about it: its plan, its notes, every step, and the
-// agent's reply (docs/design.md, "The Run tab"). ui/run.js has the rules.
+// The run panel: the tray's Run tab (run-tab.js), the dialog a run's card opens (run-dialog.js),
+// and the runs both draw (run-store.js). The tab lists the runs, one small card each, newest
+// first; a card opens the run's dialog, which holds everything about it: its plan, its notes,
+// every step, and the agent's reply (docs/design.md, "The Run tab"). ui/run.js has the rules.
 //
 // The page's notes read their runs through the same store (`byId`).
 

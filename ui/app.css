@@ -1136,7 +1136,7 @@ body.files-collapsed .inbox {
 }
 
 /* Collapsible right-hand Review/Run/Memory sidebar in Code mode (⌥⌘B). */
-body.tray-collapsed:not(.hub-mode):not(.welcome-mode):not(.focus-mode) {
+body.tray-collapsed:not(.hub-mode, .welcome-mode, .focus-mode, .map-alone) {
   grid-template-columns: var(--sidebar-drawn-width, 248px) minmax(0, 1fr);
 }
 
@@ -1196,8 +1196,7 @@ body.tray-collapsed > #divider-tray {
   outline: none;
   font: var(--code-font-size) var(--font-mono);
   tab-size: var(--tab-width);
-  /* The composer sizes itself by this pane's width (`cqw`): the rows it sits in are as wide
-     as the longest line, and the window's width says nothing of the side panes'. */
+  /* The chips in its lines go when the pane is narrow, whatever the window's width. */
   container-type: inline-size;
 }
 
@@ -1491,7 +1490,7 @@ body.map-alone > .composer-host {
 }
 
 /* Its name is for VoiceOver: where it stands says the rest. */
-.composer-label:not(.failed) {
+.composer-host .composer-label:not(.failed) {
   position: absolute;
   width: 1px;
   height: 1px;
