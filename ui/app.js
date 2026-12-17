@@ -949,9 +949,8 @@ const runsMain = runsView({
   },
   onPostAndFixPr: async ({ pr, fixInstructions, headRef, baseRef }) => {
     const hubPr = state.repo?.root ? hub.findPrItem(state.repo.root, pr.number) : null;
-    const lane = pr.lane === "custom" ? "middle" : pr.lane || "easy";
     await startLaneInCurrentRepo({
-      lane,
+      lane: "easy",
       kind: "pullRequest",
       number: pr.number,
       title: hubPr?.title || pr.title,

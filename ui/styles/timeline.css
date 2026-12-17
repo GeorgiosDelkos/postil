@@ -509,30 +509,30 @@
     opacity: 1;
   }
   50% {
-    opacity: 0.36;
+    opacity: 0.42;
   }
 }
 
 @keyframes timeline-flow-down {
   0% {
-    transform: translateY(-100%);
+    transform: translateY(-95%);
     opacity: 0;
   }
-  16% {
+  12% {
     opacity: 1;
   }
-  84% {
+  88% {
     opacity: 1;
   }
   100% {
-    transform: translateY(100%);
+    transform: translateY(95%);
     opacity: 0;
   }
 }
 
 .hub-timeline-line.is-active {
   position: relative;
-  width: 16px;
+  width: 22px;
   background: transparent;
   overflow: hidden;
 }
@@ -540,7 +540,7 @@
 .hub-timeline-line.is-active::before {
   content: "";
   position: absolute;
-  inset: 0 auto 0 7px;
+  inset: 0 auto 0 10px;
   width: 2px;
   border-radius: 1px;
   background: var(--accent-border);
@@ -549,14 +549,14 @@
 .hub-timeline-line.is-active::after {
   content: "";
   position: absolute;
-  inset: 0 auto 0 7px;
-  width: 2px;
-  border-radius: var(--radius-control);
+  inset: 0 auto 0 9.5px;
+  width: 3px;
+  border-radius: 999px;
   background: var(--timeline-flow-grad);
-  background-size: 100% clamp(10px, 50%, 42px);
+  background-size: 100% 72%;
   background-repeat: no-repeat;
   background-position: center;
-  filter: drop-shadow(var(--timeline-flow-glow));
+  filter: drop-shadow(var(--timeline-flow-glow)) drop-shadow(var(--timeline-flow-glow));
   will-change: transform, opacity;
   animation: timeline-flow-down var(--timeline-cycle) ease-in-out infinite;
 }
@@ -909,7 +909,7 @@
 
 .hub-timeline-rail-connector.is-active {
   position: relative;
-  width: 16px;
+  width: 22px;
   background: transparent;
   overflow: hidden;
 }
@@ -917,7 +917,7 @@
 .hub-timeline-rail-connector.is-active::before {
   content: "";
   position: absolute;
-  inset: 0 auto 0 7px;
+  inset: 0 auto 0 10px;
   width: 2px;
   border-radius: 1px;
   background: var(--accent-border);
@@ -926,13 +926,13 @@
 .hub-timeline-rail-connector.is-active::after {
   content: "";
   position: absolute;
-  inset: 0 auto 0 7px;
-  width: 2px;
-  border-radius: var(--radius-control);
+  inset: 0 auto 0 9.5px;
+  width: 3px;
+  border-radius: 999px;
   background: var(--timeline-flow-grad);
   background-size: 100% 100%;
   background-repeat: no-repeat;
-  filter: drop-shadow(var(--timeline-flow-glow));
+  filter: drop-shadow(var(--timeline-flow-glow)) drop-shadow(var(--timeline-flow-glow));
   will-change: transform, opacity;
   animation: timeline-flow-down var(--timeline-cycle) ease-in-out infinite;
 }

@@ -321,7 +321,7 @@ test("handles non-active HubPipelineSummary, writable Fix PR permissions, and CI
   });
   assert.equal(writablePerm.stages[1].title, "Fix PR");
   assert.equal(writablePerm.stages[1].state, "attention");
-  assert.equal(writablePerm.defaultStageId, "implement");
+  assert.equal(writablePerm.defaultStageId, "fix");
   assert.equal(writablePerm.microBadge.label, "Needs you");
 
   // PR with `ACTION_REQUIRED` CI check does not fall through to ready-to-merge.
@@ -479,7 +479,7 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
       },
     },
   });
-  assert.equal(fixedAfterPost.stages.find((s) => s.id === "implement").state, "done");
+  assert.equal(fixedAfterPost.stages.find((s) => s.id === "fix").state, "done");
   assert.equal(fixedAfterPost.stages.find((s) => s.id === "review_ci").state, "done");
   assert.equal(fixedAfterPost.stages.find((s) => s.id === "merge").state, "attention");
   assert.equal(fixedAfterPost.defaultStageId, "merge");
@@ -532,7 +532,7 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
       createdAt: 100,
     },
   });
-  assert.equal(failedFix.stages.find((s) => s.id === "implement").state, "failed");
+  assert.equal(failedFix.stages.find((s) => s.id === "fix").state, "failed");
   assert.equal(failedFix.stages.find((s) => s.id === "review_ci").state, "upcoming");
   assert.equal(failedFix.stages.find((s) => s.id === "merge").state, "upcoming");
 
@@ -574,4 +574,51 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
   });
   assert.equal(staleFix.stages.find((s) => s.id === "review_ci").state, "attention");
   assert.equal(staleFix.stages.find((s) => s.id === "merge").state, "upcoming");
+
+  // Issue with linked PR running writable Fix PR shows "Fixing PR · Implementer…" and
+  // "Review: 2 findings" (never stale "Applying PR follow-up fixes…" or "Review: Not reviewed").
+  const issueFixingPr = buildItemTimeline(
+    issueItem({
+      linkedPrItem: {
+        kind: "pullRequest",
+        number: 165,
+        isDraft: true,
+        checks: [],
+        reviewDecision: null,
+      },
+      pipeline: { id: "R10", kind: "issue", number: 160, lane: "easy", status: "completed" },
+      prReviewPipeline: {
+        id: "R15",
+        kind: "pullRequest",
+        number: 165,
+        writablePr: true,
+        lane: "easy",
+        status: "running",
+        currentStage: 0,
+        stages: [
+          {
+            kind: "implement",
+            label: "Implementer",
+            agent: "Antigravity",
+            status: "running",
+            runId: "R15",
+          },
+        ],
+      },
+      submittedPrReview: { verdict: "comment", commentsCount: 2, submittedAt: 100 },
+      liveRun: { id: "R15", agent: "Antigravity", status: "running", startedAt: 100, entries: [] },
+    }),
+    129_000,
+  );
+  const reviewStage = issueFixingPr.stages.find((s) => s.id === "review_ci");
+  assert.equal(reviewStage.state, "active");
+  assert.equal(reviewStage.headline, "Fixing PR · Implementer…");
+  assert.ok(
+    reviewStage.chips.some((c) => c.label === "Review: 2 findings" && c.tone === "warn"),
+    JSON.stringify(reviewStage.chips),
+  );
+  assert.ok(
+    !reviewStage.chips.some((c) => c.label === "Review: Not reviewed"),
+    JSON.stringify(reviewStage.chips),
+  );
 });

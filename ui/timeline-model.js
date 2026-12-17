@@ -645,70 +645,17 @@ function buildIssueOpenPrStage(item, pipeline, thread, prItem, implState, postFi
   };
 }
 
-function buildReviewAndCiStage({
-  prItem,
-  prPipeline,
-  ownerPipeline,
-  submittedPrReview = null,
-  thread,
-  liveRun,
-  postFix,
-  hasPr,
-  skippedByLocalEnd,
-  nowMs,
-}) {
-  const pr = effectivePullRequest(thread, ownerPipeline);
-  const prNumber = prItem?.number ?? (pr ? Number(prNumberOf(pr.url)) || null : null);
-  const prOpen = prItem ? true : pr?.state === "open";
-  const prMerged = !prItem && pr?.state === "merged";
-  const prClosed = !prItem && pr?.state === "closed";
-  const prDraft = prItem ? Boolean(prItem.isDraft) : pr ? pr.isDraft !== false : false;
-  const threadMatchesPr =
-    pr?.state === "open" && (!prNumber || Number(prNumberOf(pr.url)) === prNumber);
-  const ahead = Boolean(
-    prOpen &&
-    ((threadMatchesPr && pr?.lastPushed && thread?.tip && pr.lastPushed !== thread.tip) ||
-      pr?.hasUnpushedCommits),
-  );
-  const readiness = prItem ? summarizePrReadiness(prItem) : null;
-  const hasConflicts = isConflictingPr(prItem);
-  const hasFailingCi =
-    prItem?.checksState === "failing" || (prItem?.checks ?? []).some(isFailingCheck);
-  const hasActionCi = (readiness?.counts.action ?? 0) > 0;
-  const hasRunningCi = prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
-  const isFollowUpLive =
-    Boolean(liveRun && isLive(liveRun)) &&
-    !postFix.live &&
-    hasPr &&
-    ownerPipeline?.status !== "running";
-  const permOrQuestion =
-    hasPr && ownerPipeline?.status !== "running" ? runAttentionReason(liveRun) : null;
-  const prReviewLive = Boolean(
-    prPipeline && (prPipeline.status === "running" || prPipeline.status === "awaitingGate"),
-  );
-  const prReviewFailed = prPipeline?.status === "failed";
-  const prReviewStopped = prPipeline?.status === "stopped";
-  const prReviewNeedsDecision = prPipeline?.status === "needsDecision";
-  const prReviewUnposted = Boolean(
-    prPipeline &&
-    prPipeline.kind !== "issue" &&
-    !prPipeline.writablePr &&
-    prPipeline.status === "completed" &&
-    !prPipeline.prReviewSubmitted,
-  );
-  const fixPipeline = ownerPipeline?.writablePr
-    ? ownerPipeline
-    : prPipeline?.writablePr
-      ? prPipeline
-      : null;
-  const reviewSubmitted =
-    submittedPrReview ?? prPipeline?.prReviewSubmitted ?? ownerPipeline?.prReviewSubmitted ?? null;
-  const fixNewerThanReview = Boolean(
-    fixPipeline &&
-    (!prPipeline ||
-      prPipeline === fixPipeline ||
-      (fixPipeline.createdAt ?? 0) >= (prPipeline.createdAt ?? 0)),
-  );
+// Evaluates whether a locally posted PR review is cleared (clean approval / zero-comment review
+// or followed by a completed, pushed Fix PR) versus still having unaddressed findings or changes
+// requested. Shared between the timeline `review_ci` stage and the Merge Readiness Checklist.
+export function evaluatePostedPrReview({
+  reviewSubmitted = null,
+  fixPipeline = null,
+  thread = null,
+  prItem = null,
+  pr = null,
+  ahead = false,
+} = {}) {
   const fixOrderValid = Boolean(
     fixPipeline &&
     reviewSubmitted &&
@@ -741,6 +688,97 @@ function buildReviewAndCiStage({
     !fixedAfterReview && !reviewClearedWithoutFix && reviewSubmitted
       ? (reviewSubmitted.commentsCount ?? 0)
       : 0;
+  const changesRequestedLocally = Boolean(
+    !fixedAfterReview && reviewSubmitted?.verdict === "requestChanges",
+  );
+  return {
+    fixedAfterReview,
+    fixSuppressesChangesRequested,
+    reviewClearedWithoutFix,
+    postedUnfixedFindingsCount,
+    changesRequestedLocally,
+  };
+}
+
+function buildReviewAndCiStage({
+  prItem,
+  prPipeline,
+  ownerPipeline,
+  submittedPrReview = null,
+  thread,
+  liveRun,
+  postFix,
+  hasPr,
+  skippedByLocalEnd,
+  nowMs,
+}) {
+  const pr = effectivePullRequest(thread, ownerPipeline);
+  const prNumber = prItem?.number ?? (pr ? Number(prNumberOf(pr.url)) || null : null);
+  const prOpen = prItem ? true : pr?.state === "open";
+  const prMerged = !prItem && pr?.state === "merged";
+  const prClosed = !prItem && pr?.state === "closed";
+  const prDraft = prItem ? Boolean(prItem.isDraft) : pr ? pr.isDraft !== false : false;
+  const threadMatchesPr =
+    pr?.state === "open" && (!prNumber || Number(prNumberOf(pr.url)) === prNumber);
+  const ahead = Boolean(
+    prOpen &&
+    ((threadMatchesPr && pr?.lastPushed && thread?.tip && pr.lastPushed !== thread.tip) ||
+      pr?.hasUnpushedCommits),
+  );
+  const readiness = prItem ? summarizePrReadiness(prItem) : null;
+  const hasConflicts = isConflictingPr(prItem);
+  const hasFailingCi =
+    prItem?.checksState === "failing" || (prItem?.checks ?? []).some(isFailingCheck);
+  const hasActionCi = (readiness?.counts.action ?? 0) > 0;
+  const hasRunningCi = prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
+  const prReviewLive = Boolean(
+    prPipeline && (prPipeline.status === "running" || prPipeline.status === "awaitingGate"),
+  );
+  const isFollowUpLive =
+    Boolean(liveRun && isLive(liveRun)) &&
+    !prReviewLive &&
+    !postFix.live &&
+    hasPr &&
+    ownerPipeline?.status !== "running";
+  const permOrQuestion =
+    hasPr && ownerPipeline?.status !== "running" ? runAttentionReason(liveRun) : null;
+  const prReviewFailed = prPipeline?.status === "failed";
+  const prReviewStopped = prPipeline?.status === "stopped";
+  const prReviewNeedsDecision = prPipeline?.status === "needsDecision";
+  const prReviewUnposted = Boolean(
+    prPipeline &&
+    prPipeline.kind !== "issue" &&
+    !prPipeline.writablePr &&
+    prPipeline.status === "completed" &&
+    !prPipeline.prReviewSubmitted,
+  );
+  const fixPipeline = ownerPipeline?.writablePr
+    ? ownerPipeline
+    : prPipeline?.writablePr
+      ? prPipeline
+      : null;
+  const reviewSubmitted =
+    submittedPrReview ?? prPipeline?.prReviewSubmitted ?? ownerPipeline?.prReviewSubmitted ?? null;
+  const fixNewerThanReview = Boolean(
+    fixPipeline &&
+    (!prPipeline ||
+      prPipeline === fixPipeline ||
+      (fixPipeline.createdAt ?? 0) >= (prPipeline.createdAt ?? 0)),
+  );
+  const {
+    fixedAfterReview,
+    fixSuppressesChangesRequested,
+    reviewClearedWithoutFix,
+    postedUnfixedFindingsCount,
+    changesRequestedLocally,
+  } = evaluatePostedPrReview({
+    reviewSubmitted,
+    fixPipeline,
+    thread,
+    prItem,
+    pr,
+    ahead,
+  });
   const ownerFixIncomplete = Boolean(
     ownerPipeline?.writablePr && ownerPipeline.status !== "completed",
   );
@@ -750,9 +788,22 @@ function buildReviewAndCiStage({
 
   const chips = [];
   if (readiness) {
+    const showPostedChip = Boolean(reviewSubmitted && readiness.review.label === "Not reviewed");
     chips.push({
-      label: `Review: ${readiness.review.label}`,
-      tone: mapReadinessTone(readiness.review.tone),
+      label: showPostedChip
+        ? fixedAfterReview
+          ? "Review: Fixes pushed"
+          : postedUnfixedFindingsCount > 0
+            ? `Review: ${postedUnfixedFindingsCount} ${postedUnfixedFindingsCount === 1 ? "finding" : "findings"}`
+            : changesRequestedLocally
+              ? "Review: Changes requested"
+              : "Review: Posted"
+        : `Review: ${readiness.review.label}`,
+      tone: showPostedChip
+        ? fixedAfterReview || reviewClearedWithoutFix
+          ? "ok"
+          : "warn"
+        : mapReadinessTone(readiness.review.tone),
     });
     chips.push({
       label: `CI: ${readiness.failures.label}`,
@@ -799,7 +850,9 @@ function buildReviewAndCiStage({
       headline =
         prPipeline.status === "awaitingGate"
           ? "Fix PR Plan Gate awaiting approval"
-          : `${stage?.label ?? "Reviewing PR"}…`;
+          : prPipeline.writablePr
+            ? `Fixing PR · ${stage?.label ?? "Implementer"}…`
+            : `${stage?.label ?? "Reviewing PR"}…`;
       subline = runAgentSubline(liveRun, stage, nowMs);
       if (state === "attention") actionHint = "Approve Plan →";
     } else if (postFix.live) {
@@ -1116,6 +1169,7 @@ function buildPrTimeline(item, nowMs) {
       postFix,
       nowMs,
     );
+    fixStage.id = "fix";
     fixStage.title = "Fix PR";
     stages.push(fixStage);
   }
@@ -1494,16 +1548,24 @@ function issueMicroBadge(stages, hubItem, pipeline, prItem) {
 function prMicroBadge(stages, prItem, reviewPipeline) {
   const failed = stages.find((s) => s.state === "failed");
   if (failed) {
-    if (failed.id === "implement") return { label: "Fix failed", tone: "failed" };
+    if (failed.id === "fix" || failed.id === "implement") {
+      return { label: "Fix failed", tone: "failed" };
+    }
     if (reviewPipeline?.status === "failed") return { label: "Review failed", tone: "failed" };
     if (isConflictingPr(prItem)) return { label: "Conflicts", tone: "failed" };
     return { label: "CI failing", tone: "failed" };
   }
   const active = stages.find((s) => s.state === "active");
-  if (active) return { label: active.id === "implement" ? "Fixing…" : "Reviewing", tone: "live" };
+  if (active) {
+    return {
+      label: active.id === "fix" || active.id === "implement" ? "Fixing…" : "Reviewing",
+      tone: "live",
+    };
+  }
   const byId = new Map(stages.map((s) => [s.id, s]));
-  if (byId.get("implement")?.state === "attention")
+  if (byId.get("fix")?.state === "attention" || byId.get("implement")?.state === "attention") {
     return { label: "Needs you", tone: "attention" };
+  }
   if (byId.get("merge")?.state === "attention") return { label: "Merge", tone: "done" };
   if (byId.get("review_ci")?.state === "attention") {
     return { label: prItem?.isDraft ? "Draft" : "Review", tone: "attention" };
