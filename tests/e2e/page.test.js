@@ -76,6 +76,11 @@ after(() => browser?.close());
 // so a wait that times out says why.
 async function newPage(t, { asShipped = false } = {}) {
   const page = await browser.newPage();
+  const waitForFunction = page.waitForFunction.bind(page);
+  page.waitForFunction = (predicate, ...rest) => {
+    assert.notEqual(predicate.constructor.name, "AsyncFunction", "wait with `until` instead");
+    return waitForFunction(predicate, ...rest);
+  };
   const said = [];
   const pageErrors = [];
   let closing = false;
@@ -154,6 +159,17 @@ function dockTool(page, name) {
   return page.locator(`#code-dock [data-focus-key="code-dock:${name}"]`);
 }
 
+// Waits until `predicate(arg)`, an async function run in `page`, resolves to something true.
+// Playwright's `waitForFunction` does not await its predicate: the promise of an async one
+// passes for true at once, so it would wait for nothing (`newPage` refuses one).
+async function until(page, predicate, arg) {
+  const deadline = Date.now() + WAIT;
+  while (!(await page.evaluate(predicate, arg))) {
+    if (Date.now() > deadline) throw new Error(`still false after ${WAIT} ms: ${predicate}`);
+    await page.waitForTimeout(50);
+  }
+}
+
 // Writes a note on the first line of src/a.rs, as the composer does, and returns it.
 async function addNote(api, body) {
   const request = { path: "src/a.rs", lines: { start: 1, end: 1 }, snippet: "one", body };
@@ -170,16 +186,20 @@ async function startRun(page, api, notes) {
   await page.locator("#run-header .stop").waitFor();
   // Wait for `flood` to finish its edit and begin streaming `part N` chunks: counting draws
   // from Stop alone can finish on startup status draws before `src/a.rs` is written.
-  await page.waitForFunction(async (expected) => {
-    const response = await fetch("api/run");
-    if (!response.ok) return false;
-    const run = await response.json();
-    return (
-      run &&
-      expected.every((id) => run.notes?.includes(id)) &&
-      run.entries.some((entry) => entry.kind === "message" && entry.text.startsWith("part "))
-    );
-  }, ids);
+  await until(
+    page,
+    async (expected) => {
+      const response = await fetch("api/run");
+      if (!response.ok) return false;
+      const run = await response.json();
+      return (
+        run &&
+        expected.every((id) => run.notes?.includes(id)) &&
+        run.entries.some((entry) => entry.kind === "message" && entry.text.startsWith("part "))
+      );
+    },
+    ids,
+  );
   await draws(page, 3);
 }
 
@@ -1564,7 +1584,7 @@ test("the Run tab lists the run of notes and leaves an analysis run out", async 
   const { run } = await api("api/analysis", { method: "POST", body });
   assert.equal(run, "R2");
   // The page reads R2, as it reads every run it lists, and draws again once it has.
-  await page.waitForFunction(async () => {
+  await until(page, async () => {
     const response = await fetch("api/run?id=R2");
     return response.ok && (await response.json()).status === "running";
   });
@@ -1683,7 +1703,7 @@ test("two threads run side by side, and each stops from its own dialog", async (
     ["R2"],
   );
   // R2 goes on: on a slow machine it may still be starting, its agent not yet answering.
-  await page.waitForFunction(async () => {
+  await until(page, async () => {
     const response = await fetch("api/run");
     return response.ok && (await response.json()).status === "running";
   });
@@ -2053,7 +2073,8 @@ test("Set up a trial vault shows what quickstart printed and turns team memory o
   );
   assert.equal(await toggle.isDisabled(), false);
   // The toggle flips optimistically while `PUT api/settings` is in flight: wait for it to land.
-  await page.waitForFunction(
+  await until(
+    page,
     async () => (await (await fetch("api/settings")).json()).settings.agentMemory === true,
   );
   assert.equal((await api("api/settings")).settings.agentMemory, true);
@@ -2100,7 +2121,7 @@ test("a run's dialog shows what the team recorded about its notes and changes", 
   const { page, api } = await openProject(t, "plain", "new-memory-server");
   const note = await addNote(api, "Rename two.");
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
-  await page.waitForFunction(async () => {
+  await until(page, async () => {
     const response = await fetch("api/run");
     return response.ok && (await response.json())?.status === "ended";
   });
@@ -2783,11 +2804,7 @@ test("Go to Definition in the right-click menu jumps, and clicks that cannot jum
 
 // Waits until the project's index has finished its first build.
 const indexBuilt = (page) =>
-  page.waitForFunction(
-    async () => (await (await fetch("api/definitions?name=x")).json()).state === "ready",
-    null,
-    { polling: 100 },
-  );
+  until(page, async () => (await (await fetch("api/definitions?name=x")).json()).state === "ready");
 
 test("while the index is building, the page asks again and then jumps", async (t) => {
   const { page, asked } = await openDefinitions(t);
@@ -2875,10 +2892,9 @@ test("a definition written on disk is found after the window regains focus", asy
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await refreshed;
   // The refresh runs on the index's own thread: this waits until it has seen the new file.
-  await page.waitForFunction(
+  await until(
+    page,
     async () => (await (await fetch("api/definitions?name=fresh")).json()).total === 1,
-    null,
-    { polling: 100 },
   );
 
   await openFile(page, "src/d.rs");
@@ -5920,7 +5936,7 @@ test("a plan is created, edited, split and held by a quit on its item", async (t
   const { page } = await openProject(t, "plain");
   // The search for `gh` ends after the page may have read the plans: once it has, they are read
   // again, as Publish needs it.
-  await page.waitForFunction(async () => {
+  await until(page, async () => {
     const response = await fetch("api/plans");
     return response.ok && (await response.json()).ghAvailable === true;
   });
@@ -5986,12 +6002,16 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   const runAndWait = async (body, expectedId) => {
     const note = await addNote(api, body);
     await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
-    await page.waitForFunction(async (id) => {
-      const res = await fetch(`api/run?id=${id}`);
-      if (!res.ok) return false;
-      const run = await res.json();
-      return run.status === "ended";
-    }, expectedId);
+    await until(
+      page,
+      async (id) => {
+        const res = await fetch(`api/run?id=${id}`);
+        if (!res.ok) return false;
+        const run = await res.json();
+        return run.status === "ended";
+      },
+      expectedId,
+    );
   };
   await runAndWait("First finished item.", "R1");
   await runAndWait("Second finished item.", "R2");
@@ -6008,7 +6028,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   await discardBtn.waitFor();
   await discardBtn.click();
   await view.locator('button[data-focus-key="discard:R2"]', { hasText: "Confirm discard" }).click();
-  await page.waitForFunction(async () => {
+  await until(page, async () => {
     const t = await fetch("api/thread?id=R2").then((res) => res.json());
     return t?.state === "discarded";
   });
