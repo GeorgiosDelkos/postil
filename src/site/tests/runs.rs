@@ -3632,4 +3632,9 @@ fn the_runs_index_summarizes_threads_follow_ups_reviews_and_unreadable_logs() {
     assert_eq!(index[4]["id"], "R1");
     assert_eq!(index[4]["status"], "ended");
     assert_eq!(index[4]["endReason"], "end_turn");
+    // The note's words, not the ones every prompt of notes opens with, in the run's view too.
+    let note = &get_json(&site, "postil://localhost/api/notes")["notes"][0];
+    assert_eq!(index[4]["title"], note["body"]);
+    let view = get_json(&site, &format!("{RUN}?id=R1"));
+    assert_eq!(view["title"], note["body"]);
 }

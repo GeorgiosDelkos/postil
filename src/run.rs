@@ -146,6 +146,10 @@ pub(crate) type PrMergedCallback =
 /// Site can immediately add it to the Hub PR list and trigger a background refresh.
 pub(crate) type PrOpenedCallback = Arc<dyn Fn(&Path, pull::OpenedPullRequest) + Send + Sync>;
 
+/// Callback invoked after [`Runner::ready_pull_request`] marks a pull request ready, so that the
+/// Hub stops showing it as a draft. Arguments: `(repo_root, pr_url)`.
+pub(crate) type PrReadyCallback = Arc<dyn Fn(&Path, &str) + Send + Sync>;
+
 /// Tells the page that something changed. In the app it wakes the event loop, which calls
 /// the page; tests count the calls.
 pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -194,6 +198,9 @@ const DISK_RUN_CACHE_CAP: usize = 8;
 
 /// Maximum number of changed file paths included in a review's memory recall queries.
 const MAX_REVIEW_QUERY_PATHS: usize = 16;
+
+/// The most files a review reads from git rather than from the agent's own edits.
+const MAX_DIFF_FILES: usize = 64;
 
 /// The newest log on disk as [`Runner::view`] last read it, and the stamps of every log from
 /// the newest down to it, which say whether a read now would find the same.
@@ -305,6 +312,8 @@ pub(crate) struct Runner {
     /// Optional Site-level callback fired after a draft PR is opened so Hub's PR list updates
     /// immediately.
     pr_opened_callback: Mutex<Option<PrOpenedCallback>>,
+    /// Optional Site-level callback fired after a thread's PR is marked ready.
+    pr_ready_callback: Mutex<Option<PrReadyCallback>>,
     /// The pipelines file's run ids, each with its pipeline's, as read at the stamp kept with
     /// them ([`Runner::thread_of_pipeline_run`]): a run of no pipeline here is looked up in
     /// the file, and is asked about on every view of its thread.
@@ -387,6 +396,7 @@ impl Runner {
             space_reclaimer: Mutex::new(None),
             pr_merged_callback: Mutex::new(None),
             pr_opened_callback: Mutex::new(None),
+            pr_ready_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
@@ -419,6 +429,19 @@ impl Runner {
     /// update the Hub PR list and trigger a background refresh.
     pub(crate) fn set_pr_opened_callback(&self, cb: PrOpenedCallback) {
         *lock(&self.pr_opened_callback) = Some(cb);
+    }
+
+    /// Wires a Site-level callback invoked after a thread's PR is marked ready.
+    pub(crate) fn set_pr_ready_callback(&self, cb: PrReadyCallback) {
+        *lock(&self.pr_ready_callback) = Some(cb);
+    }
+
+    /// Notifies Site (if wired) that the pull request at `url` is no longer a draft.
+    pub(super) fn notify_pr_ready(&self, url: &str) {
+        let cb = lock(&self.pr_ready_callback).clone();
+        if let Some(cb) = cb {
+            cb(self.repo.root(), url);
+        }
     }
 
     /// Notifies Site (if wired) that `opened` was just created in this repository.
@@ -1375,7 +1398,7 @@ impl Runner {
         }
         let ReviewInputs {
             notes,
-            work,
+            mut work,
             files,
             snapshots,
         } = if let Some(pipeline) = self.pipeline_or_on_disk(of) {
@@ -1412,6 +1435,11 @@ impl Runner {
                 snapshots,
             }
         };
+        self.add_command_edits(
+            &mut work,
+            snapshots.before.as_deref(),
+            snapshots.after.as_deref(),
+        );
         let chain = Chain {
             stage: Stage {
                 of: of.to_owned(),
@@ -1474,28 +1502,12 @@ impl Runner {
             && (after.as_deref() != impl_after.as_deref() || work.diffs.is_empty())
             && let Ok(changed) = self.repo.changed_paths(from, to)
         {
-            const MAX_DIFF_FILES: usize = 64;
             let paths: Vec<String> = changed
                 .into_iter()
                 .take(MAX_DIFF_FILES)
                 .map(|c| c.path)
                 .collect();
-            let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-            let mut before_files = self.repo.read_many_at(from, &path_refs);
-            let mut after_files = self.repo.read_many_at(to, &path_refs);
-            let mut git_diffs = Vec::new();
-            for path in &paths {
-                let prev = before_files.remove(path);
-                let next = after_files.remove(path);
-                if prev.is_none() && next.is_none() {
-                    continue;
-                }
-                git_diffs.push(review::Diff {
-                    path: path.clone(),
-                    before: prev,
-                    after: next.unwrap_or_default(),
-                });
-            }
+            let git_diffs = self.diffs_at(from, to, &paths);
             if !git_diffs.is_empty() {
                 work.diffs = git_diffs;
                 files = edited_files(&work.diffs);
@@ -1518,6 +1530,57 @@ impl Runner {
             files,
             snapshots: ReviewSnapshots { before, after },
         })
+    }
+
+    /// The files at `paths` as trees `from` and `to` hold them. One that neither holds as text
+    /// is left out, and one deleted is a diff to nothing.
+    fn diffs_at(&self, from: &str, to: &str, paths: &[String]) -> Vec<review::Diff> {
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let mut before = self.repo.read_many_at(from, &paths);
+        let mut after = self.repo.read_many_at(to, &paths);
+        paths
+            .into_iter()
+            .filter_map(|path| {
+                let (prev, next) = (before.remove(path), after.remove(path));
+                if prev.is_none() && next.is_none() {
+                    return None;
+                }
+                Some(review::Diff {
+                    path: path.to_owned(),
+                    before: prev,
+                    after: next.unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    /// Adds to `work` the files that differ between the snapshots `before` and `after` and that
+    /// none of its edits names: a file an agent wrote through a command (`cat > a.py`) reports
+    /// no edit, and a reviewer shown only the others takes it for work not done. Without both
+    /// snapshots, or when they cannot be compared, `work` stays as it was.
+    fn add_command_edits(
+        &self,
+        work: &mut review::Work,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) {
+        let (Some(before), Some(after)) = (before, after) else {
+            return;
+        };
+        if before == after {
+            return;
+        }
+        let Ok(changed) = self.repo.changed_paths(before, after) else {
+            return;
+        };
+        let named: HashSet<&str> = work.diffs.iter().map(|diff| diff.path.as_str()).collect();
+        let paths: Vec<String> = changed
+            .into_iter()
+            .map(|changed| changed.path)
+            .filter(|path| !named.contains(path.as_str()))
+            .take(MAX_DIFF_FILES)
+            .collect();
+        work.diffs.extend(self.diffs_at(before, after, &paths));
     }
 
     /// Reads only the header of run `of` (line 1 of its log), avoiding full `.jsonl` entry

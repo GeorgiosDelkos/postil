@@ -705,14 +705,16 @@ body.hub-mode > .divider {
 
 .hub-prose .md-link,
 .run-message .md-link,
-.md-inline .md-link {
+.md-inline .md-link,
+.hero-sub .md-link {
   color: var(--accent);
   text-decoration: none;
 }
 
 .hub-prose .md-link:hover,
 .run-message .md-link:hover,
-.md-inline .md-link:hover {
+.md-inline .md-link:hover,
+.hero-sub .md-link:hover {
   text-decoration: underline;
 }
 

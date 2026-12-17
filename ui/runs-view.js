@@ -42,7 +42,11 @@ import {
   statusWord,
 } from "./run.js";
 import { checkTone, pipelineStatusLabel, prNumberOf, pullWorkText } from "./runs-overview.js";
-import { buildFindingsSectionView, formatFindingsFixPrompt } from "./runs-view-findings.js";
+import {
+  buildFindingsSectionView,
+  formatFindingsFixPrompt,
+  isOpenFinding,
+} from "./runs-view-findings.js";
 import {
   buildChecksList,
   buildPlanList,
@@ -50,6 +54,7 @@ import {
   formatClearDoneToast,
   formatFreedBytes,
 } from "./runs-view-turns.js";
+import { prStanding } from "./hub.js";
 import { toggleSwitch } from "./settings-controls.js";
 import { reviewCandidates } from "./settings.js";
 import {
@@ -102,8 +107,9 @@ const isAhead = ({ pullRequest: pr, tip }) =>
   Boolean(pr?.lastPushed && tip && pr.lastPushed !== tip);
 
 // What the work of a finished run or pipeline waits for, from its thread `record`, or how it
-// ended: `{ title, tone, icon }`, null without a record.
-export function readyState(record) {
+// ended: `{ title, tone, icon }`, null without a record. `standing` is what GitHub says of merging
+// its pull request (hub.js, `prStanding`).
+export function readyState(record, standing = null) {
   if (!record) return null;
   const pr = record.pullRequest;
   const at = (title, tone, icon) => ({ title, tone, icon });
@@ -111,9 +117,13 @@ export function readyState(record) {
   if (pr?.state === "closed") return at("Pull request closed", "rest", "close");
   if (pr) {
     if (isAhead(record)) return at("New commits to push", "you", "pr");
-    return pr.isDraft === false
+    if (pr.isDraft !== false) return at("Draft pull request is open", "you", "prDraft");
+    if (standing === "conflicts") return at("Conflicts with the base", "fail", "alertCircle");
+    if (standing === "failing") return at("Checks are failing", "fail", "alertCircle");
+    if (standing === "running") return at("Waiting for its checks", "work", "activity");
+    return standing === "clear"
       ? at("Ready to merge", "you", "gitMerge")
-      : at("Draft pull request is open", "you", "prDraft");
+      : at("Pull request is open", "you", "pr");
   }
   if (record.state === "applied") return at("Applied to your files", "done", "check");
   if (record.state === "discarded") return at("Discarded", "rest", "close");
@@ -161,6 +171,8 @@ export function runsView({
   hubPrOf,
   onError,
   onListChange = () => {},
+  // Pull request `number` was pushed to, marked ready or merged from here, its last push `pushed`.
+  onPrChanged = () => {},
   onWorkDeleted = null,
 }) {
   const ui = {
@@ -995,7 +1007,8 @@ export function runsView({
     const failed = pipeline.stages?.find((stage) => stage.status === "failed");
     const liveStageRun =
       liveRun && !followUpTurns.some((t) => t.id === liveRun.id) ? liveRun : null;
-    const ended = pipeline.status === "failed" || pipeline.status === "stopped";
+    const stopped = pipeline.status === "stopped";
+    const ended = pipeline.status === "failed" || stopped;
     const inlineRun = liveStageRun ?? (ended && failed?.runId ? runs.byId(failed.runId) : null);
     const inlineScopeKey = inlineRun ? `pipeline-inline:${pipeline.id}:${inlineRun.id}` : null;
     const inlineTabs = inlineRun ? singleRunTabs(inlineRun, `pipeline:${pipeline.id}`) : null;
@@ -1030,6 +1043,7 @@ export function runsView({
           ]
         : null,
       extrasSig(pipeline.id),
+      standingOf(record),
       ui.applyConflict.get(pipeline.id) ?? null,
       ui.threadOverflowOpen.has(ui.selectedKey),
       ui.followSending.has(pipeline.id),
@@ -1103,7 +1117,14 @@ export function runsView({
         infoOnly: going,
       });
       tools.push(...thread.tools);
-      acts.push(...thread.acts);
+      if (ended) {
+        // Work that stopped halfway goes on with Retry: to merge it as it is, or to open a pull
+        // request with it, is the rarer wish, so it is not the main button beside that.
+        for (const act of thread.acts) act.classList.remove("is-main", "dock-main", "tone-cyan");
+        more.push(...thread.acts);
+      } else {
+        acts.push(...thread.acts);
+      }
       more.push(...thread.more);
     }
     if (!busy && !going) {
@@ -1121,16 +1142,20 @@ export function runsView({
       head = runHero(liveRun, { who: who.filter(Boolean).join(" · "), said: thread?.info });
     } else if (failed || ended) {
       head = hero({
-        tone: failed ? "fail" : "rest",
+        tone: failed && !stopped ? "fail" : "rest",
         icon: "alertCircle",
         agent: failed?.agent,
-        title: failed ? `${failed.label} failed` : "Stopped",
+        title: failed ? `${failed.label} ${stopped ? "stopped" : "failed"}` : "Stopped",
         sub: thread?.info,
       });
     } else {
       const state = going
         ? { title: "Starting the next stage", tone: "work", icon: "bolt" }
-        : (readyState(record) ?? { title: "Finished", tone: "done", icon: "check" });
+        : (readyState(record, standingOf(record)) ?? {
+            title: "Finished",
+            tone: "done",
+            icon: "check",
+          });
       head = hero({ ...state, sub: thread?.info, busy: going });
     }
 
@@ -1146,7 +1171,7 @@ export function runsView({
       sections.push(buildDecisionSection(pipeline.decision));
     }
     if (failed?.error) {
-      sections.push(el("div", "hub-banner tone-error", failed.error));
+      sections.push(el("div", `hub-banner${stopped ? "" : " tone-error"}`, failed.error));
     }
     if (pipeline.stages?.length > 1 || (pipeline.stages?.length && !inlineRun)) {
       sections.push(buildStageStepper(pipeline, pipeline.stages));
@@ -1402,7 +1427,7 @@ export function runsView({
     const found = pipeline.findings?.length ?? 0;
     drawFrame(
       hero({
-        tone: busy ? "work" : found > 0 ? "you" : "done",
+        tone: busy ? "work" : pipeline.findings?.some(isOpenFinding) ? "you" : "done",
         icon: "shieldCheck",
         title: found === 1 ? "1 finding" : `${found} findings`,
         sub: revStages.map((stage) => stage.agent),
@@ -1961,6 +1986,7 @@ export function runsView({
       changeMapState(),
       ui.followSending.has(root.id),
       extrasSig(root.id),
+      standingOf(record),
       ui.applyConflict.get(root.id) ?? null,
       ui.threadOverflowOpen.has(ui.selectedKey),
       ui.stepPick.get((live ?? latest).id) ?? null,
@@ -2029,7 +2055,7 @@ export function runsView({
         who: turnsOnly ? `Run · ${root.agent}` : root.agent,
         said: [root.id, ...(parts?.info ?? [])],
         review,
-        settled: wasSettled(record) ? readyState(record) : null,
+        settled: wasSettled(record) ? readyState(record, standingOf(record)) : null,
       }),
       { tools, acts, more, drawer },
     );
@@ -2153,6 +2179,12 @@ export function runsView({
     }
   }
 
+  // What GitHub says of merging the pull request of thread `record`, as the Hub last read it.
+  function standingOf(record) {
+    const pr = record?.pullRequest;
+    return pr ? prStanding(hubPrOf(Number(prNumberOf(pr.url))), pr.lastPushed) : null;
+  }
+
   function extrasSig(threadId) {
     const extras = ui.prExtras.get(threadId);
     return extras
@@ -2273,6 +2305,8 @@ export function runsView({
       }
       runs.refreshThread(threadId);
       await Promise.all([runs.sync(), pipelineGate.sync()]);
+      const pr = runs.thread(threadId)?.pullRequest;
+      onPrChanged(Number(prNumberOf(pr?.url)), pr?.lastPushed ?? null);
     });
   }
 
@@ -2381,6 +2415,8 @@ export function runsView({
       const ahead = isAhead(record);
       const isDraft = pr.isDraft !== false;
       const next = ahead ? "push" : isDraft ? "ready" : "merge";
+      // Nothing is the main thing to do while the checks run or fail; Merge stays at hand.
+      const held = ["conflicts", "failing", "running"].includes(standingOf(record));
       // New commits are reviewed before they are pushed; otherwise a review is the rarer wish.
       if (reviewControl) (ahead ? acts : more).push(reviewControl);
       const buttons = {
@@ -2408,8 +2444,8 @@ export function runsView({
             }),
           {
             key: `merge:${root.id}`,
-            main: next === "merge",
-            tone: next === "merge" ? "cyan" : null,
+            main: next === "merge" && !held,
+            tone: next === "merge" && !held ? "cyan" : null,
             disabled,
             icon: "gitMerge",
           },
@@ -2418,7 +2454,7 @@ export function runsView({
       for (const [id, button] of Object.entries(buttons)) {
         if (button && id !== next) more.push(button);
       }
-      acts.push(main(buttons[next]));
+      acts.push(next === "merge" && held ? buttons.merge : main(buttons[next]));
       tools.push(
         iconButton("shieldCheck", "Checks", () => void toggleThreadChecks(root.id, pr.url), {
           key: `checks:${root.id}`,
@@ -2679,13 +2715,14 @@ export function runsView({
     return buildTurnSection({ turn, index, summed, tab, runs, streamed: ui.streamed, bare });
   }
 
-  // The dock's box as the one to go on with: `busy` is why nothing can be sent now, or null.
+  // The dock's box as the one to go on with: `busy` is why nothing can be sent now, or null or
+  // empty (`busyThread`) when it can.
   function drawFollowUp(root, latest, busy) {
     const sending = ui.followSending.has(root.id);
     const label = `Write to ${root.agent}`;
     ui.dom.drawSay({
       key: `follow:${root.id}`,
-      placeholder: typeof busy === "string" ? busy : sending ? "Sending…" : label,
+      placeholder: busy || (sending ? "Sending…" : label),
       label,
       value: ui.followDrafts.get(root.id) ?? "",
       disabled: Boolean(busy) || sending,

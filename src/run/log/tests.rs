@@ -406,6 +406,51 @@ fn a_turn_s_cost_is_the_session_cost_less_what_earlier_turns_cost() {
     }
 }
 
+/// Claude's `/simplify` starts agents in the background, whose calls are reported while the
+/// reply streams (2026-12-17): the reviewers read "cleanup re", then "viewers".
+#[test]
+fn a_message_goes_on_across_the_calls_that_land_in_its_sentence() {
+    let dir = std::env::temp_dir()
+        .join(format!("postil-run-across-{}", std::process::id()))
+        .join("runs");
+    fs::create_dir_all(&dir).unwrap();
+    let run = create(&dir, "p");
+    let message = |text: &str, id: &str| Entry::Message {
+        text: text.to_owned(),
+        message: Some(id.to_owned()),
+    };
+    let tool = |id: &str| Entry::Tool {
+        id: id.to_owned(),
+        title: "Read".to_owned(),
+        tool: ToolKind::Read,
+        status: ToolCallStatus::Completed,
+        places: Vec::new(),
+        output: Vec::new(),
+        command: None,
+        exit: None,
+    };
+    for entry in [
+        message("Four re", "m1"),
+        tool("t1"),
+        message("viewers are", "m1"),
+        tool("t2"),
+        message(" running.", "m1"),
+        tool("t3"),
+        message(" All of them.", "m1"),
+        tool("t4"),
+        // A block of its own in the same message, after a finished sentence.
+        message("```json\n{}\n```", "m1"),
+        tool("t5"),
+        message("Next.", "m2"),
+    ] {
+        run.record(entry);
+    }
+    assert_eq!(
+        run.state().reply(),
+        "Four reviewers are running. All of them.\n\n```json\n{}\n```\n\nNext."
+    );
+}
+
 #[test]
 fn the_work_holds_each_finished_call_s_last_diffs_and_the_reply_by_message() {
     let dir = std::env::temp_dir()
@@ -597,6 +642,7 @@ fn a_finding_s_memory_is_written_when_it_has_one_and_a_log_of_another_version_is
         text: "eager".to_owned(),
         fix: None,
         memory: memory.map(str::to_owned),
+        verdict: None,
     };
     let run = create(&dir, "p");
     run.record(Entry::Findings {

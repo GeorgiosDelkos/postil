@@ -349,7 +349,16 @@ fn a_pr_judge_drops_rejected_findings_and_keeps_the_ones_it_did_not_judge() {
         fixer.writable_pr = writable;
         apply_stage_output(&mut fixer, 0, "R1", &reply(found));
         apply_stage_output(&mut fixer, 1, "R2", verdicts);
-        assert_eq!(fixer.findings.len(), 3, "{kind:?}");
+        let rulings: Vec<Option<Ruling>> = fixer
+            .findings
+            .iter()
+            .map(|f| f.verdict.as_ref().map(|verdict| verdict.word))
+            .collect();
+        assert_eq!(
+            rulings,
+            [Some(Ruling::Accepted), Some(Ruling::Rejected), None],
+            "{kind:?}"
+        );
     }
 }
 
@@ -1624,13 +1633,12 @@ fn stage_runs_lead_back_to_their_pipeline_its_thread_and_its_pull_request_text()
     });
     insert(&runner, long);
     let (title, body) = runner.pipeline_pr_text("R11").unwrap();
-    assert_eq!(
-        title.chars().count(),
-        super::super::pull::TITLE_LENGTH,
+    assert!(
+        title.chars().count() <= super::super::pull::TITLE_LENGTH,
         "{title}"
     );
     assert!(
-        title.starts_with("Split the lock") && title.ends_with("lo (#7)"),
+        title.starts_with("Split the lock") && title.ends_with(" lock… (#7)"),
         "{title}"
     );
     assert!(body.starts_with("Closes #7\n"), "{body}");
@@ -1766,6 +1774,56 @@ fn a_retried_plan_stage_plans_again_with_the_gate_s_feedback() {
     pipeline.revision_feedback = None;
     let json = serde_json::to_value(&pipeline).unwrap();
     assert!(json.get("revisionFeedback").is_none(), "{json}");
+}
+
+/// An agent wrote its new test with `cat > tests/new.py` (2026-12-17): the reviewers were shown
+/// the fix alone, as if it came without a test.
+#[test]
+fn a_review_shows_the_files_a_command_wrote() {
+    let dir = TempDir::new("pipeline-command-edits");
+    let runner = runner(&dir);
+    fs::write(dir.path().join("fix.py"), "old\n").unwrap();
+    fs::write(dir.path().join("gone.py"), "gone\n").unwrap();
+    let before = runner.repo.snapshot().unwrap();
+    fs::write(dir.path().join("fix.py"), "new\n").unwrap();
+    fs::write(dir.path().join("new.py"), "made\n").unwrap();
+    fs::remove_file(dir.path().join("gone.py")).unwrap();
+    let after = runner.repo.snapshot().unwrap();
+
+    let reported = || review::Work {
+        prompt: String::new(),
+        reply: String::new(),
+        diffs: vec![review::Diff {
+            path: "fix.py".to_owned(),
+            before: Some("old\n".to_owned()),
+            after: "new\n".to_owned(),
+        }],
+        report: None,
+        memories: review::MemoryBlock::default(),
+    };
+    let mut work = reported();
+    runner.add_command_edits(&mut work, Some(&before), Some(&after));
+    let shown: Vec<_> = work
+        .diffs
+        .iter()
+        .map(|diff| (diff.path.as_str(), diff.before.as_deref(), &*diff.after))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("fix.py", Some("old\n"), "new\n"),
+            ("gone.py", Some("gone\n"), ""),
+            ("new.py", None, "made\n"),
+        ],
+        "the agent's own edit once, then the rest"
+    );
+
+    // No snapshot after the run, or one that changed nothing: the edits alone.
+    for after in [None, Some(before.as_str())] {
+        let mut work = reported();
+        runner.add_command_edits(&mut work, Some(&before), after);
+        assert_eq!(work.diffs.len(), 1);
+    }
 }
 
 #[test]

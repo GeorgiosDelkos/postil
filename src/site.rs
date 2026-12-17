@@ -958,6 +958,10 @@ impl Site {
             self.home.clone(),
             self.usage_file.clone(),
         );
+        let hub_for_ready = self.hub.clone();
+        runner.set_pr_ready_callback(Arc::new(move |repo_root, url| {
+            hub_for_ready.mark_ready(&repo_root.to_string_lossy(), url);
+        }));
         let hub_for_open = self.hub.clone();
         if let Some(weak_site) = self.self_weak.get().cloned() {
             let weak_space = std::sync::Weak::clone(&weak_site);

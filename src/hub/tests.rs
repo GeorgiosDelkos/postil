@@ -966,3 +966,17 @@ fn record_opened_pr_preserves_existing_pr_and_unsynced_open_issue_state() {
         "existing PR checks must not be wiped by a duplicate stub insert"
     );
 }
+
+/// `bug` in the query made two memories of other repositories strong matches for an issue.
+#[test]
+fn a_recall_asks_by_the_title_and_the_labels_that_name_a_subject() {
+    let labels = |labels: &[&str]| labels.iter().map(|&l| l.to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        recall_query(
+            "Lend with no copy",
+            &labels(&["Bug", "catalog", "help wanted"])
+        ),
+        "Lend with no copy catalog"
+    );
+    assert_eq!(recall_query("Lend", &[]), "Lend");
+}

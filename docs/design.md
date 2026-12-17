@@ -71,8 +71,8 @@ edits in isolated worktrees.
    shows the exact text the agent receives.
 6. **Watch.** The tray becomes the run panel: the agent's plan, its tool calls, its messages.
    Postil allows the agent's tool calls itself; only a question the agent asks stops for the
-   engineer, answered in the note's or the run's dialog. `Esc` cancels the run when no
-   dialog is open; in a dialog it closes the dialog, and a thread's dialog has its own Stop.
+   engineer, answered in the note's or the run's dialog. `Esc` cancels the run when the Run
+   tab shows it and no dialog is open; in a dialog it closes the dialog, and a thread's dialog has its own Stop.
 7. **Verify.** The code pane switches to the changes the run made. Each note shows next to the
    lines that replaced it. Mark notes resolved, or write new notes on the changes and send them
    to the same session.
@@ -2005,8 +2005,8 @@ retired; the measured numbers above are the baseline to not regress.
    `Cmd-Shift-Enter` again sends. The tray's Run tab then lists the runs, each opening a
    dialog with its plan, notes, steps and reply (section "The Run tab"); permission requests
    are answered with `a`, `Shift-a` or `r`, and the agent's messages are drawn from a small
-   Markdown subset (built as elements, never parsed as HTML). `Esc` stops the run when no
-   dialog is open (a dialog's Escape closes it; the thread's dialog has Stop). A run
+   Markdown subset (built as elements, never parsed as HTML). `Esc` stops the run when the
+   Run tab shows it and no dialog is open (a dialog's Escape closes it; the thread's dialog has Stop). A run
    sent from the send step takes the front, and so does one that needs the engineer; a light on the Run tab and its
    hover text say the agent's state. The open file and the notes are read again when the run moves on and when
    an edit finishes. The follow-up box came in milestone 4.

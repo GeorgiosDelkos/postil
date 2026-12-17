@@ -219,13 +219,13 @@ test("uses real Note wire shape, handles RunIndexEntry safely, prevents resurrec
       { id: "R2", status: "ended", followUpOf: "R1", title: "judge #99" },
       // Branched retry: R4 also follows R1 (stays owned by R1, never leaks to localWork).
       { id: "R4", status: "ended", followUpOf: "R1", title: "retry branch" },
-      { id: "R5", status: "running", prompt: "Fix local typo" },
+      { id: "R5", status: "running", title: "Fix local typo" },
       // RunIndexEntry peer review on thread root R5 (must not crash `reviewOf`!).
       { id: "R6", status: "running", reviewOf: "R5", title: "Review R5" },
       // Ended read-only Ask thread must be retired from localWork.
-      { id: "R7", status: "ended", readOnly: true, prompt: "How does lock work?" },
+      { id: "R7", status: "ended", readOnly: true, title: "How does lock work?" },
       // Standalone thread that opened PR #200 already in hubView attaches to PR #200.
-      { id: "R8", status: "ended", prompt: "Standalone PR work" },
+      { id: "R8", status: "ended", title: "Standalone PR work" },
     ],
     threads: {
       R5: { id: "R5", state: "open", mode: "work", branch: "postil/r5", fork: "a", tip: "b" },
@@ -297,7 +297,7 @@ test("buildUnifiedHubModel never resurrects closed PRs and honours pinnedWorkKey
     id: "R32",
     status: "ended",
     readOnly: true,
-    prompt: "Explain lock order",
+    title: "Explain lock order",
     entries: [],
   };
 

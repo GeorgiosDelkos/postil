@@ -1177,3 +1177,27 @@ fn opening_a_pull_request_includes_changes_and_updates_hub_pr_list() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// The events feed does not list a draft marked ready, so a sync would keep the draft it holds:
+/// the Hub is told by the thread's own Mark ready.
+#[test]
+fn marking_a_thread_s_pull_request_ready_updates_the_hub() {
+    let (repo, site, nudges, _gh, _bare) = published("pull-ready-thread-hub");
+    let path = repo.root.to_string_lossy().into_owned();
+    site.hub.seed_snapshot(&path, Vec::new());
+    let is_draft = || {
+        let (_, raw) = get(&site, "postil://localhost/api/hub");
+        let hub: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let items = hub["items"].as_array().unwrap();
+        let pr = items.iter().find(|item| item["kind"] == "pullRequest");
+        pr.unwrap_or_else(|| panic!("the Hub has no pull request: {raw}"))["isDraft"].clone()
+    };
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+    assert_eq!(is_draft(), true);
+
+    assert_eq!(ask(&site, "pr/ready", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+    assert_eq!(is_draft(), false);
+}

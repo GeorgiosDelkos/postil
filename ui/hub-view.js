@@ -36,6 +36,8 @@ import {
   laneLabel,
   laneSummary,
   openPrInfo,
+  prQuickFixAction,
+  prStanding,
   reEvaluatedLaneState,
   resetCustomLane,
   selectLaneOption,
@@ -53,6 +55,12 @@ import { resolveInspectedStage } from "./timeline-model.js";
 const POLL_SYNC_MS = 1000;
 // How often the Hub looks again while only Autopilot launches wait to start.
 const POLL_DEFERRED_MS = 10_000;
+// How often GitHub is asked about a pull request just changed from here, until its checks end,
+// and for how long at most: the scheduler's own sync may be ten minutes away.
+const FOLLOW_PR_MS = 15_000;
+const FOLLOW_PR_FOR_MS = 10 * 60_000;
+// How long a pull request with no checks is asked about: GitHub lists them a moment after a push.
+const FOLLOW_NO_CHECKS_MS = 60_000;
 const LANE_SAYS = {
   issue: {
     easy: "One agent",
@@ -209,6 +217,9 @@ export function hubView({
     autoEvaluating: new Set(),
     launching: false,
     pollTimer: null,
+    // The pull request just changed from here, asked about until its checks end.
+    followedPr: null,
+    followTimer: null,
     // Background loads failed in a row: the poll waits longer after each.
     pollFailures: 0,
     lastAutoSyncMs: 0,
@@ -466,6 +477,41 @@ export function hubView({
     }
   }
 
+  // Asks GitHub now about pull request `number` of `repoPath`, and again while its checks run.
+  function followPr(repoPath, number, pushed) {
+    ui.followedPr = { repoPath, number, pushed, since: Date.now() };
+    askAboutFollowedPr();
+  }
+
+  function askAboutFollowedPr() {
+    clearTimeout(ui.followTimer);
+    void load({ sync: true, background: true });
+    ui.followTimer = setTimeout(() => {
+      if (isFollowedPrSettled()) ui.followedPr = null;
+      else askAboutFollowedPr();
+    }, FOLLOW_PR_MS);
+  }
+
+  function isFollowedPrSettled() {
+    const { repoPath, number, pushed, since } = ui.followedPr;
+    const waited = Date.now() - since;
+    const item = findPrItem(repoPath, number);
+    if (!item || waited > FOLLOW_PR_FOR_MS) return true;
+    if (prStanding(item, pushed) === "running") return false;
+    return item.checks?.length > 0 || waited > FOLLOW_NO_CHECKS_MS;
+  }
+
+  function findPrItem(repoPath, number) {
+    if (!repoPath || !number) return null;
+    const norm = (p) => (p ? p.replace(/^\/private(?=\/)/, "") : "");
+    const target = norm(repoPath);
+    return (
+      (ui.data?.items ?? []).find(
+        (it) => it.kind === "pullRequest" && norm(it.repoPath) === target && it.number === number,
+      ) ?? null
+    );
+  }
+
   /** Discards a pipeline's Plan Gate. Resolves to whether it was discarded. */
   async function discardGate(item, pipe) {
     try {
@@ -583,10 +629,17 @@ export function hubView({
 
   function activeUnifiedItem(model) {
     if (!model || model.flatItems.length === 0) return null;
-    if (ui.selectedId && model.flatItems.some((it) => it.id === ui.selectedId)) {
+    if (!ui.selectedId) return null;
+    if (model.flatItems.some((it) => it.id === ui.selectedId)) {
       return model.byId.get(ui.selectedId) ?? null;
     }
-    return null;
+    // A local thread whose pull request the Hub has read since is that pull request's item now
+    // (`buildUnifiedHubModel`): its page stays open.
+    return (
+      model.flatItems.find(
+        (it) => it.thread?.id && unifiedItemId("thread", it.thread.id) === ui.selectedId,
+      ) ?? null
+    );
   }
 
   function getLocalPipelineIds() {
@@ -686,7 +739,8 @@ export function hubView({
       return;
     }
     ui.choicesFor = key;
-    applyLaneState(initialLaneState(item.recommendedLane), { userEdit: true });
+    const needsFix = Boolean(prQuickFixAction(item));
+    applyLaneState(initialLaneState(item.recommendedLane, { needsFix }), { userEdit: true });
     ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
   }
 
@@ -1878,6 +1932,8 @@ export function hubView({
         resolveConflicts: fixAction.resolveConflicts,
       });
     };
+    // In Fix mode the main button is that fix already.
+    const quickFix = ui.prMode === "fix" ? null : onFixCi;
     const onSwitchRepoPipeline = (pipe) => {
       if (!pipe) return;
       goToPipeline(selected.repoPath, pipe.id, pipe.activeRunId ?? null);
@@ -2049,7 +2105,7 @@ export function hubView({
         activePipe: prActive,
         lane,
         launching: ui.launching,
-        onFixCi,
+        onFixCi: selected.kind === "pr" ? quickFix : onFixCi,
         onMarkReady: markHubPrReady,
       });
       if (selected.kind !== "pr") {
@@ -2107,7 +2163,7 @@ export function hubView({
       activePipe,
       lane,
       launching: ui.launching,
-      onFixCi,
+      onFixCi: quickFix,
       onMarkReady: markHubPrReady,
     });
     const last = buildLastRun(item, pipe, activePipe, { selected, ...options });
@@ -2778,7 +2834,13 @@ export function hubView({
         uiIcon(item.kind === "pullRequest" && ui.prMode !== "fix" ? "shieldCheck" : "play"),
         el("span", "", ui.launching ? "Starting…" : `${verb} · ${laneLabel(lane)}`),
       );
-      startBtn.addEventListener("click", () => void startSelected(item, lane));
+      // What is red is named in the prompt, as the quick Fix of the review mode names it.
+      const fix = ui.prMode === "fix" ? prQuickFixAction(item) : null;
+      if (fix) startBtn.title = fix.labelBase;
+      startBtn.addEventListener(
+        "click",
+        () => void startSelected(item, lane, fix?.extraInstructions ?? null),
+      );
       acts.push(startBtn);
     }
 
@@ -3117,17 +3179,8 @@ export function hubView({
     },
     // The Hub changed on the server: it is read again, shown or not.
     changed: refreshInBackground,
-    findPrItem(repoPath, number) {
-      if (!repoPath || !number) return null;
-      const norm = (p) => (p ? p.replace(/^\/private(?=\/)/, "") : "");
-      const target = norm(repoPath);
-      const items = ui.data?.items ?? [];
-      return (
-        items.find(
-          (it) => it.kind === "pullRequest" && norm(it.repoPath) === target && it.number === number,
-        ) ?? null
-      );
-    },
+    findPrItem,
+    followPr,
     async addMonitoredRepo(path) {
       await mutateRepo({ action: "add", path });
     },

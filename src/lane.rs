@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::AgentChoice;
 use crate::error::{Error, Result};
 use crate::report;
-use crate::review::{self, Finding, MemoryBlock};
+use crate::review::{self, Finding, MemoryBlock, Ruling, Verdict};
 use crate::settings::{CapabilityTier, Settings};
 
 /// Execution lane chosen for an issue or pull request.
@@ -1300,15 +1300,15 @@ fn unique_ids(mut proposals: Vec<PlanProposal>) -> Vec<PlanProposal> {
 }
 
 /// Parses per-finding verdicts (`F1: accepted ...` / `F2: rejected ...`) emitted by a PR
-/// Synthesis Judge. Returns a map of finding id, as findings are numbered (`f01` is `F1`), to
-/// `accepted`.
+/// Synthesis Judge or a judge that fixes. Returns a map of finding id, as findings are numbered
+/// (`f01` is `F1`), to its ruling.
 ///
 /// The markdown a judge may wrap a verdict in is read through: a list's bullet or number, a
 /// heading's `#` or a quote's `>`, bold or code around the id or the whole line (`**F1:**
 /// rejected`, `` `F2: rejected` ``), and text between the id and the colon that leads to the
 /// verdict (`F5 (a.rs:3): rejected`). A finding left without a verdict is kept, so a verdict missed
 /// here keeps a finding the judge rejected.
-pub(crate) fn parse_pr_verdicts(reply: &str) -> std::collections::HashMap<String, bool> {
+pub(crate) fn parse_verdicts(reply: &str) -> std::collections::HashMap<String, Verdict> {
     let markup = |c: char| matches!(c, '*' | '`' | '_') || c.is_whitespace();
     let mut verdicts = std::collections::HashMap::new();
     for line in reply.lines() {
@@ -1333,22 +1333,25 @@ pub(crate) fn parse_pr_verdicts(reply: &str) -> std::collections::HashMap<String
         // The verdict follows the first colon outside optional parenthesized/bracketed location
         // metadata (e.g. `F5 (a.rs:3): rejected`), never a later prose colon.
         let verdict = first_top_level_colon(rest).and_then(|at| {
-            let after = rest[at + 1..]
-                .trim_start_matches(markup)
-                .to_ascii_lowercase();
-            if after.starts_with("accepted") {
-                Some(true)
-            } else if after.starts_with("rejected") {
-                Some(false)
+            let text = rest[at + 1..].trim_start_matches(markup);
+            let lower = text.to_ascii_lowercase();
+            let word = if lower.starts_with("accepted") {
+                Ruling::Accepted
+            } else if lower.starts_with("rejected") {
+                Ruling::Rejected
             } else {
-                None
-            }
+                return None;
+            };
+            Some(Verdict {
+                word,
+                text: text.to_owned(),
+            })
         });
         // `F01` is `F1`, as the findings are numbered; a number past `u64` is no finding's.
-        if let Some(accepted) = verdict
+        if let Some(verdict) = verdict
             && let Ok(number) = id[1..].parse::<u64>()
         {
-            verdicts.insert(format!("F{number}"), accepted);
+            verdicts.insert(format!("F{number}"), verdict);
         }
     }
     verdicts

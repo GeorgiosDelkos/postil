@@ -580,7 +580,17 @@ export function buildMergeChecklistStage(
   const nodes = [lamps(items)];
   const number = prHub?.number ?? fallbackPr?.number ?? null;
   const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
-  if (url) {
+  const clear = !isDraft && !conflicts && failingChecks === 0 && pendingChecks === 0;
+  if (url && clear && !prThread) {
+    // No thread of Postil's opened it, so its controls cannot merge it.
+    const merge = el("a", "pill is-main dock-main tone-cyan");
+    merge.href = url;
+    merge.rel = "noopener noreferrer";
+    merge.dataset.focusKey = "dock-main";
+    merge.title = "Open the pull request on GitHub to merge it";
+    merge.append(uiIcon("gitMerge"), el("span", "", "Merge on GitHub"));
+    acts.push(merge);
+  } else if (url) {
     const link = el("a", "pill");
     link.href = url;
     link.rel = "noopener noreferrer";

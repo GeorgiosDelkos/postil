@@ -189,14 +189,16 @@ function repoPathOf(key) {
 // Pure Workbench lane selection state machine (`chosenLane`, `baseLane`, `laneCustomized`,
 // `baseLaneCustomized`, `customStages`, `prMode`), kept here so `node --test` tests every
 // transition directly.
-export function initialLaneState(recommendedLane) {
+// The lane choices an item starts with. A pull request that `needsFix` starts in Fix: a review
+// of red checks or a merge conflict is not what it waits for.
+export function initialLaneState(recommendedLane, { needsFix = false } = {}) {
   return {
     chosenLane: recommendedLane,
     baseLane: recommendedLane,
     laneCustomized: false,
     baseLaneCustomized: false,
     customStages: null,
-    prMode: "review",
+    prMode: needsFix ? "fix" : "review",
   };
 }
 
@@ -693,6 +695,19 @@ export function draftCloseIssueComment(item) {
 // Returns true when GitHub reports merge conflicts on `item`.
 export function isConflictingPr(item) {
   return String(item?.mergeable ?? "").toUpperCase() === "CONFLICTING";
+}
+
+// What GitHub says of merging a pull request whose last push from here was commit `pushed`, from
+// the Hub's `item` of it: "conflicts", "failing", "running" (the Hub's copy of an older commit
+// counts as that: the checks of the new one are still to come), "clear", or null when the Hub
+// has no copy.
+export function prStanding(item, pushed = null) {
+  if (!item) return null;
+  if (pushed && item.headOid && item.headOid !== pushed) return "running";
+  if (isConflictingPr(item)) return "conflicts";
+  const buckets = new Set((item.checks ?? []).map(checkBucket));
+  if (buckets.has("failed")) return "failing";
+  return buckets.has("running") ? "running" : "clear";
 }
 
 // Returns the one-click writable PR remediation action when a non-fork PR has merge conflicts

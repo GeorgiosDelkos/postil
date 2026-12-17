@@ -631,7 +631,7 @@ the session it has.
 - The switch is on and the state is not Ready, or hippius-mem was removed while Postil runs: the
   run starts without memory and without the line, and its dialog says so, the first run only
   until a check finds it Ready again or another project opens. A run that starts while a check
-  runs waits for it (as long as the check may take, 60 s, and not at all while a set up runs),
+  runs waits for it (at most 60 s, while the check may take 5 min, and not at all while a set up runs),
   and opening a project starts the first check.
 - The line goes with the server: the agent's prompt has it exactly when its session got
   hippius-mem, whatever the state was when the run was sent. So in a race, a run sent while
@@ -968,6 +968,10 @@ Postil writes outside itself.
     > lists each command you ran to verify the work, each an object with command (exactly as
     > you ran it) and result (passed or failed). Use an empty array when there is nothing to
     > list.
+
+    On 2026-12-17 it gained a sentence that has each check run as a call of its own, with
+    nothing piped or chained to it. Claude had run its checks as `test 2>&1 | tail; git diff`,
+    so every one of them showed as "not found in the log".
 
     - Claude: 10 of 10 replies ended with a block that parses with the shape above.
     - Grok: 10 of 10 replies held one. In 3, the owner's Grok stop hook made Grok work on in

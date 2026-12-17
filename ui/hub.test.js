@@ -15,6 +15,7 @@ import {
   memoryBackendSummary,
   parseIssueLabels,
   prQuickFixAction,
+  prStanding,
   reEvaluatedLaneState,
   resetCustomLane,
   selectLaneOption,
@@ -233,6 +234,11 @@ test("an uncustomized lane follows updated AI recommendations, and custom reset 
   assert.equal(state.laneCustomized, true);
   state = syncRecommendedLane(state, "easy");
   assert.equal(state.chosenLane, "hard");
+});
+
+test("a pull request that needs a fix starts in Fix, any other in Review", () => {
+  assert.equal(initialLaneState("hard").prMode, "review");
+  assert.equal(initialLaneState("hard", { needsFix: true }).prMode, "fix");
 });
 
 test("switching PR mode exits custom lane cleanly while preserving a manually chosen standard lane", () => {
@@ -749,4 +755,17 @@ test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and fork
   assert.equal(both.kind, "conflicts_and_ci");
   assert.equal(both.labelBase, "Resolve Conflicts & Fix CI");
   assert.equal(both.resolveConflicts, true);
+});
+
+test("a pull request is clear to merge only once the checks of its last push passed", () => {
+  const check = (conclusion, status = "COMPLETED") => ({ name: "unit", status, conclusion });
+  const pr = (checks, more = {}) => ({ kind: "pullRequest", headOid: "b", checks, ...more });
+  assert.equal(prStanding(null, "b"), null);
+  assert.equal(prStanding(pr([check("SUCCESS")]), "b"), "clear");
+  assert.equal(prStanding(pr([]), "b"), "clear");
+  assert.equal(prStanding(pr([check("FAILURE")]), "b"), "failing");
+  assert.equal(prStanding(pr([check(null, "IN_PROGRESS")]), "b"), "running");
+  assert.equal(prStanding(pr([check("SUCCESS")], { mergeable: "CONFLICTING" }), "b"), "conflicts");
+  // The Hub still holds the commit before the push, whose checks say nothing of this one.
+  assert.equal(prStanding(pr([check("FAILURE")]), "c"), "running");
 });

@@ -49,8 +49,6 @@ function isLiveStatus(status) {
 
 function summaryTitle(entry) {
   if (entry.title?.trim()) return entry.title.trim();
-  const promptLine = entry.prompt?.trim().split("\n")[0]?.trim();
-  if (promptLine) return promptLine;
   if (entry.notes?.length) return entry.notes.join(" · ");
   return entry.id;
 }
@@ -192,11 +190,7 @@ function normalizeRuns({ runIndex = [], knownViews = [], liveRuns = [], failure 
     map.set(view.id, {
       id: view.id,
       agent: view.agent || prev?.agent || "",
-      title:
-        view.followUp?.text?.trim().split("\n")[0]?.trim() ||
-        view.prompt?.trim().split("\n")[0]?.trim() ||
-        prev?.title ||
-        null,
+      title: view.title ?? prev?.title ?? null,
       notes: view.notes ?? prev?.notes ?? [],
       startedAt: view.startedAt ?? prev?.startedAt ?? 0,
       status: view.status,

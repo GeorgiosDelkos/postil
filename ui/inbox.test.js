@@ -13,7 +13,7 @@ const pipeline = (id, status) => ({
 });
 
 const thread = (id, { live = false, needsAttention = false } = {}) => {
-  const root = { id, agent: "claude", prompt: `Fix ${id}\nmore`, entries: [], live };
+  const root = { id, agent: "claude", title: `Fix ${id}`, entries: [], live };
   return { id, root, latest: root, live, needsAttention };
 };
 
@@ -82,8 +82,8 @@ test("a thread still loading is left out; one that could not be read says so", (
 });
 
 test("a run's title is the first line it was asked, else its notes, else its id", () => {
-  assert.equal(runTitle({ id: "r1", prompt: "  Fix the parser\nthen test" }), "Fix the parser");
-  assert.equal(runTitle({ id: "r1", prompt: "", notes: ["N1", "N2"] }), "N1 · N2");
+  assert.equal(runTitle({ id: "r1", title: "Fix the parser" }), "Fix the parser");
+  assert.equal(runTitle({ id: "r1", notes: ["N1", "N2"] }), "N1 · N2");
   assert.equal(runTitle({ id: "r1" }), "r1");
 });
 

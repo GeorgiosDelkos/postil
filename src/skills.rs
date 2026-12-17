@@ -3,7 +3,7 @@
 //! Built-in coding agents ship distinct skills and slash commands for the same workflow step
 //! (verified via ACP `available_commands_update` probes on 2026-11-29):
 //! - **Claude** (`@agentclientprotocol/claude-agent-acp`): `/code-review`, `/security-review`,
-//!   `/simplify`, `/verify`
+//!   `/simplify`
 //! - **Antigravity** (`agy acp`): `/plan` (plus any workspace/global skills advertised at runtime)
 //! - **Grok** (`grok agent stdio`): `/design`, `/implement`, `/review`, `/code-review`
 //!
@@ -80,7 +80,10 @@ fn preferred_skills(agent: &str, task: SkillTask, access: SkillAccess) -> &'stat
     match agent {
         "Claude" => match task {
             SkillTask::IssuePlan => &[],
-            SkillTask::IssueImplement | SkillTask::Implement => &["simplify", "verify"],
+            // Not `verify`: Claude Code lists it over ACP, but its Skill tool refuses it to the
+            // model, as one only the user may start (seen 2026-12-17). The standards ask for the
+            // verification itself.
+            SkillTask::IssueImplement | SkillTask::Implement => &["simplify"],
             SkillTask::PrReview => &["code-review", "security-review"],
             SkillTask::Review => &["code-review"],
         },
@@ -243,16 +246,23 @@ pub(crate) fn directive(
              terminal commands), and still end your reply with the required JSON block below."
         ),
         (SkillTask::IssueImplement | SkillTask::Implement, _) => {
+            // A prompt of notes asks for the report before this paragraph (`insertion_offset`),
+            // a pipeline's after it.
+            let place = if task == SkillTask::Implement {
+                "above"
+            } else {
+                "below"
+            };
             if agent == "Claude" {
                 format!(
-                    "Use your {list} {noun} before finalizing your implementation (cleanup and \
-                     end-to-end verification where applicable), while still ending your reply \
-                     with the required report below."
+                    "Use your {list} {noun} before finalizing your implementation (cleanup where \
+                     applicable), waiting for every agent it starts before you end your turn, \
+                     while still ending your reply with the required report {place}."
                 )
             } else {
                 format!(
                     "Load and follow your {list} {noun} for this implementation, while still \
-                     ending your reply with the required report below."
+                     ending your reply with the required report {place}."
                 )
             }
         }
@@ -335,11 +345,11 @@ pub(crate) fn apply_to_prompt(
 }
 
 /// Whether `paragraph` is one [`directive`] wrote: one line, opening with
-/// [`DIRECTIVE_PREFIX`] and closing on the format it points to ("... below."). An engineer's
-/// own text that happens to open the same way ("Agent skills: which apply?") is not.
+/// [`DIRECTIVE_PREFIX`] and closing on the format it points to ("... below." or "... above."). An
+/// engineer's own text that happens to open the same way ("Agent skills: which apply?") is not.
 fn is_directive(paragraph: &str) -> bool {
     paragraph.starts_with(DIRECTIVE_PREFIX)
-        && paragraph.ends_with(" below.")
+        && (paragraph.ends_with(" below.") || paragraph.ends_with(" above."))
         && !paragraph.contains('\n')
 }
 
@@ -500,7 +510,7 @@ mod tests {
                 SkillAccess::ReadWrite,
                 None
             ),
-            vec!["simplify", "verify"]
+            vec!["simplify"]
         );
         assert_eq!(
             resolve_skills("Claude", SkillTask::PrReview, SkillAccess::ReadOnly, None),
@@ -595,7 +605,7 @@ mod tests {
             Vec::<String>::new()
         );
 
-        // Claude session that only advertises `verify` (not `simplify`):
+        // `verify` is listed, but the model may not start it, so it is never named:
         let claude_partial = vec![cmd("verify"), cmd("compact")];
         assert_eq!(
             resolve_skills(
@@ -604,7 +614,7 @@ mod tests {
                 SkillAccess::ReadWrite,
                 Some(&claude_partial)
             ),
-            vec!["verify"]
+            Vec::<String>::new()
         );
 
         // Antigravity session with a workspace `pr-review` skill installed:
@@ -716,7 +726,8 @@ mod tests {
             directive("Claude", SkillTask::Implement, SkillAccess::ReadWrite, None).unwrap();
         let swapped = replace_directive(&with_skill, Some(&claude_dir));
         assert!(!swapped.contains("`/implement`"));
-        assert!(swapped.contains("`/simplify` and `/verify`"));
+        assert!(swapped.contains("`/simplify`"));
+        assert!(swapped.contains("with the required report above."));
         assert_eq!(swapped.matches(DIRECTIVE_PREFIX).count(), 1);
     }
 

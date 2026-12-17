@@ -20,15 +20,18 @@ export function findingVerdictTone(word) {
   return "attention";
 }
 
+// Whether a finding still waits for a fix: the judge neither fixed it nor turned it down.
+export function isOpenFinding(finding) {
+  return !finding.verdict?.word || findingVerdictTone(finding.verdict.word) === "attention";
+}
+
+// The ids of `findings` chosen to fix: the open ones, until the engineer chooses others.
 export function findingSelectionFor(selectionMap, scopeKey, findings) {
   const ids = findings.map((f) => f.id);
-  const isActionable = (f) =>
-    !f.verdict?.word || findingVerdictTone(f.verdict.word) === "attention";
-  const actionable = findings.filter(isActionable).map((f) => f.id);
-  const defaultIds = actionable.length > 0 ? actionable : ids;
   let st = selectionMap.get(scopeKey);
   if (!st) {
-    st = { known: new Set(ids), selected: new Set(defaultIds), overridden: new Set() };
+    const open = findings.filter(isOpenFinding).map((f) => f.id);
+    st = { known: new Set(ids), selected: new Set(open), overridden: new Set() };
     selectionMap.set(scopeKey, st);
     return st.selected;
   }
@@ -40,8 +43,8 @@ export function findingSelectionFor(selectionMap, scopeKey, findings) {
   for (const f of findings) {
     if (!st.known.has(f.id)) {
       st.known.add(f.id);
-      if (isActionable(f)) st.selected.add(f.id);
-    } else if (!st.overridden.has(f.id) && !isActionable(f)) {
+      if (isOpenFinding(f)) st.selected.add(f.id);
+    } else if (!st.overridden.has(f.id) && !isOpenFinding(f)) {
       // Auto-deselect findings the judge accepted/rejected unless the engineer toggled them.
       st.selected.delete(f.id);
     }

@@ -26,9 +26,32 @@ pub(super) enum SyncFetch {
     },
 }
 
-/// What `hippius-mem` is asked for an item: its title and its labels.
+/// The labels GitHub gives every new repository. They say what kind of item it is, not what it is
+/// about, and a word of them that a memory also holds (`bug`) makes a weak match a strong one:
+/// seen 2026-12-17, two memories of other repositories in each prompt of an issue's pipeline.
+const DEFAULT_LABELS: [&str; 9] = [
+    "bug",
+    "documentation",
+    "duplicate",
+    "enhancement",
+    "good first issue",
+    "help wanted",
+    "invalid",
+    "question",
+    "wontfix",
+];
+
+/// What `hippius-mem` is asked for an item: its title, and its labels that name a subject.
 pub(super) fn recall_query(title: &str, labels: &[String]) -> String {
-    format!("{title} {}", labels.join(" "))
+    let subjects = labels.iter().filter(|label| {
+        !DEFAULT_LABELS
+            .iter()
+            .any(|default| label.eq_ignore_ascii_case(default))
+    });
+    std::iter::once(title)
+        .chain(subjects.map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub(super) fn collect_recall_jobs(

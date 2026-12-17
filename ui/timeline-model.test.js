@@ -377,6 +377,33 @@ test("draft plan uses plan.live.activity, handles empty publishedIssues, and loc
   assert.equal(stoppedReviewThread.stages[1].headline, "Peer review stopped");
   assert.equal(stoppedReviewThread.defaultStageId, "peer_review");
 
+  // A reviewer at work is the Review stage's alone: the run it reviews stays done, and there is
+  // nothing to apply until the review ends.
+  const reviewing = (status) => {
+    const reviewer = { id: "R6", status, review: { of: "R5" } };
+    return buildItemTimeline({
+      id: "thread:R5",
+      kind: "thread",
+      threadId: "R5",
+      thread: { id: "R5", state: "open", mode: "work", fork: "aaa", tip: "bbb" },
+      liveRun: reviewer,
+      latestRun: { id: "R5", status: "ended", endReason: "end_turn", readOnly: false },
+      postFixReview: { findings: [], stages: [reviewer] },
+    });
+  };
+  const atWork = reviewing("running");
+  assert.deepEqual(
+    atWork.stages.map((stage) => stage.state),
+    ["done", "active", "upcoming"],
+  );
+  assert.equal(atWork.defaultStageId, "peer_review");
+  const asks = reviewing("waiting");
+  assert.deepEqual(
+    asks.stages.map((stage) => stage.state),
+    ["done", "attention", "upcoming"],
+  );
+  assert.equal(asks.stages[1].headline, "Waiting for your response");
+
   // Zero-edit standalone thread (`tip === fork`) does not show false Apply/Open PR attention.
   const noEditsThread = buildItemTimeline({
     id: "thread:R8",

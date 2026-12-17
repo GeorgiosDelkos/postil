@@ -214,6 +214,7 @@ export function codeView({
     if (!keepView) {
       codeEl.scrollTop = 0;
       held = null;
+      landed = null;
     }
     if (unchanged) {
       redecorateRows();
@@ -258,6 +259,10 @@ export function codeView({
   // types in the code: the scroll to those lines passes other nodes' lines on its way, and
   // ends with them a third of the way down, and the map must stay on the node clicked.
   let held = null;
+  // The 0-based line last gone to (a file opened at a line, a definition, a match, a note saved),
+  // or null: where the keyboard's line cursor goes on from (`cursorLine`), until a click or a
+  // key of the cursor selects lines. The old selection, which a jump keeps, is elsewhere then.
+  let landed = null;
   // The map follows the first visible line again, at once: a click or a key may move nothing
   // that would tell it.
   function release() {
@@ -268,6 +273,7 @@ export function codeView({
   for (const type of ["wheel", "pointerdown", "keydown"]) {
     codeEl.addEventListener(type, release, { passive: true });
   }
+  codeEl.addEventListener("pointerdown", () => (landed = null), { passive: true });
 
   // Brings the file at `path` into the pane: opens it, or, when it is the open file already,
   // clears what covers it (the changes view, the send step's prompt), as opening does. Resolves
@@ -289,6 +295,7 @@ export function codeView({
     if (seq !== anchorSeq) return false;
     mapped = lines && { path: anchor.path, start: lines.start - 1, end: lines.end - 1 };
     held = lines && lines.start - 1;
+    landed = held;
     redecorateRows();
     scrollSmoothly(codeEl, lines ? lineTop(lines.start - 1) - codeEl.clientHeight / 3 : 0);
     return true;
@@ -301,6 +308,7 @@ export function codeView({
     // The note's lines, not the map's node, are what the pane shows now; a pane already there
     // does not scroll, so the map is told here.
     held = null;
+    landed = onLines(note) ? note.lines.start - 1 : null;
     onActiveLine();
     // A third of the way down reads better than the very top edge.
     const top = onLines(note) ? lineTop(note.lines.start - 1) - codeEl.clientHeight / 3 : 0;
@@ -806,6 +814,8 @@ export function codeView({
 
   function clearSelection() {
     visualMode = false;
+    // The cursor stays where it was, with nothing selected.
+    landed ??= state.selection?.head ?? null;
     state.selection = null;
     redecorateRows();
   }
@@ -1166,6 +1176,7 @@ export function codeView({
     }
     // A place left before is wherever the pane was scrolled to: no line of it is marked.
     jumped = returning ? null : { path: place.path, index: place.line - 1 };
+    landed = returning ? null : place.line - 1;
     held = null;
     redecorateRows();
     if (returning) codeEl.scrollTo({ top: place.scrollTop, behavior: "auto" });
@@ -1179,6 +1190,7 @@ export function codeView({
   function showLine(line) {
     if (!state.file) return;
     jumped = { path: state.file.path, index: line - 1 };
+    landed = line - 1;
     redecorateRows();
     codeEl.scrollTo({ top: lineTop(line - 1) - codeEl.clientHeight / 3, behavior: "auto" });
   }
@@ -1203,15 +1215,28 @@ export function codeView({
   let visualMode = false;
   let lastGAt = 0;
 
+  // The line last gone to, while it is on screen: scrolled away from, it is not where the
+  // engineer reads.
+  function landedLine() {
+    if (landed === null || landed >= lineCount()) return null;
+    const top = lineTop(landed);
+    const visible =
+      top + lineHeight > codeEl.scrollTop && top < codeEl.scrollTop + codeEl.clientHeight;
+    return visible ? landed : null;
+  }
+
+  // The 0-based line the keyboard's cursor is on.
+  function cursorLine() {
+    return landedLine() ?? state.selection?.head ?? Math.max(0, (activeLine()?.line ?? 1) - 1);
+  }
+
   function moveCursor(targetLine, extend) {
     const max = lineCount() - 1;
     if (max < 0) return;
     const clamped = Math.max(0, Math.min(max, targetLine));
-    if (extend && state.selection) {
-      state.selection = { anchor: state.selection.anchor, head: clamped };
-    } else {
-      state.selection = { anchor: clamped, head: clamped };
-    }
+    const anchor = extend ? (landedLine() ?? state.selection?.anchor ?? clamped) : clamped;
+    state.selection = { anchor, head: clamped };
+    landed = null;
     jumped = null;
     const top = lineTop(clamped);
     const bottom = top + lineHeight;
@@ -1231,9 +1256,7 @@ export function codeView({
     const max = lineCount() - 1;
     if (max < 0) return;
     if (event.key !== "g" || event.shiftKey) lastGAt = 0;
-    const currentLine = state.selection
-      ? state.selection.head
-      : Math.max(0, (activeLine()?.line ?? 1) - 1);
+    const currentLine = cursorLine();
     if (event.key === "j" || event.key === "J" || event.key === "ArrowDown") {
       event.preventDefault();
       moveCursor(currentLine + 1, event.shiftKey || visualMode);
@@ -1243,7 +1266,7 @@ export function codeView({
     } else if (event.key === "v" && !event.shiftKey) {
       event.preventDefault();
       visualMode = !visualMode;
-      if (visualMode && !state.selection) {
+      if (visualMode && (!state.selection || landedLine() !== null)) {
         moveCursor(currentLine, false);
       }
     } else if (event.key === "G") {
@@ -1424,6 +1447,7 @@ export function codeView({
     if (last < 0) return;
     if (range.end > last) range = { start: Math.min(range.start, last), end: last };
     state.selection = { anchor: range.start, head: range.end };
+    landed = null;
 
     // The composer opens under the selection, so the selection must be on screen to see it.
     const top = lineTop(range.start);
@@ -1508,6 +1532,7 @@ export function codeView({
     dropComposer();
     state.selection = null;
     visualMode = false;
+    landed = composer.end;
     renderCode({ force: true });
     onActiveLine();
     onComposerClosed();

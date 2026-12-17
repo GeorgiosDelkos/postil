@@ -393,7 +393,6 @@ const changes = changesView({
     tray.render();
   },
   openMemory: (id) => memoryDetail.open(id),
-  backToRuns: () => showHub(),
 });
 
 // The code pane's header names what covers the code, `back` being the way out of it, and has no
@@ -1062,6 +1061,7 @@ const runsMain = runsView({
   onError: showError,
   onListChange: () => inbox?.render(),
   onWorkDeleted: () => hub.changed(),
+  onPrChanged: (number, pushed) => hub.followPr(state.repo?.root, number, pushed),
 });
 
 // Draws again the embedded workbench, Code Mode's Work Tree, and the Hub badge after runs,
@@ -1636,9 +1636,8 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   // `a`, Shift-`a` and `r` answer a permission request only while the Run tab is visible.
-  const runKeys =
-    !typing && !state.composer && state.tab === "run" && !inFocus() && trayOpen && !isMapAlone();
-  if (runKeys && runs.keydown(event)) return;
+  const runShown = state.tab === "run" && !inFocus() && trayOpen && !isMapAlone();
+  if (runShown && !typing && !state.composer && runs.keydown(event)) return;
   if (event.key === "Escape") {
     if (code.closeFind() || changes.closeFind()) {
       event.preventDefault();
@@ -1666,7 +1665,8 @@ window.addEventListener("keydown", (event) => {
       changes: changes.isOpen(),
       changeMap: map.showsChangeMap(),
       selection: Boolean(state.selection),
-      live: runs.live(),
+      // Only a run on screen: one that goes on behind the notes is not stopped unseen.
+      live: runShown && runs.live(),
       // A box of the changes view's own (its inline composer) is the view's: Escape there
       // closes it, as anywhere in it.
       typing: typing && !event.target.closest("#changes-view"),
