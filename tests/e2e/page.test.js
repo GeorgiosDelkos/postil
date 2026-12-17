@@ -1583,10 +1583,11 @@ test("the Run tab lists the run of notes and leaves an analysis run out", async 
   const body = JSON.stringify({ kind: "analyze" });
   const { run } = await api("api/analysis", { method: "POST", body });
   assert.equal(run, "R2");
-  // The page reads R2, as it reads every run it lists, and draws again once it has.
+  // The page reads R2, as it reads every run it lists, and draws again once it has. It may have
+  // ended already: `flood` fails at once on a prompt with no note.
   await until(page, async () => {
     const response = await fetch("api/run?id=R2");
-    return response.ok && (await response.json()).status === "running";
+    return response.ok && ["running", "failed"].includes((await response.json()).status);
   });
   await draws(page, 5);
 
