@@ -243,7 +243,7 @@
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 24px 28px 36px;
+  padding: 16px 20px 28px;
 }
 
 .plan-doc-inner {
@@ -251,7 +251,7 @@
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 14px;
 }
 
 .plan-doc-head {

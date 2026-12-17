@@ -284,22 +284,20 @@ export function buildPrReadinessSections(
   const signalSec = el("section", "hub-doc-section");
   const signalGrid = el("div", "hub-pr-signals");
   const signalDefs = [
-    { title: "Review", data: readiness.review },
-    { title: "Status", data: readiness.failures },
-    { title: "Tests", data: readiness.tests },
-    { title: "E2E Tests", data: readiness.e2e },
+    { title: "Review", icon: "shieldCheck", data: readiness.review },
+    { title: "CI", icon: "activity", data: readiness.failures },
+    { title: "Tests", icon: "check", data: readiness.tests },
+    { title: "E2E", icon: "sparkles", data: readiness.e2e },
   ];
-  for (const { title, data } of signalDefs) {
+  for (const { title, icon, data } of signalDefs) {
     const tile = el("div", `hub-pr-signal tone-${data.tone}`);
+    tile.title = `${title}: ${data.label} — ${data.detail}`;
     const top = el("div", "hub-pr-signal-top");
-    top.append(
-      el("span", "hub-pr-signal-label", title),
-      el("span", `hub-pr-signal-dot tone-${data.tone}`),
-    );
+    const iconBadge = el("span", `hub-pr-signal-icon tone-${data.tone}`);
+    iconBadge.append(uiIcon(icon));
+    top.append(iconBadge, el("span", "hub-pr-signal-label", title));
     const val = el("div", `hub-pr-signal-value tone-${data.tone}`, data.label);
-    const sub = el("div", "hub-pr-signal-detail", data.detail);
-    sub.title = data.detail;
-    tile.append(top, val, sub);
+    tile.append(top, val);
     signalGrid.append(tile);
   }
   signalSec.append(signalGrid);
@@ -312,20 +310,18 @@ export function buildPrReadinessSections(
     const ciHead = el("div", "hub-roster-head");
     const ciHeadLeft = el("div", "hub-ci-head-left");
     ciHeadLeft.append(
-      el("div", "hub-subhead", readiness.counts.total > 0 ? "CI Checks" : "Pull Request Readiness"),
+      el("div", "hub-subhead", readiness.counts.total > 0 ? "Checks" : "Readiness"),
     );
     if (readiness.counts.total > 0 || hasConflicts) {
       const pills = el("div", "hub-ci-summary-pills");
       if (hasConflicts) {
-        pills.append(el("span", "hub-ci-pill tone-failed", "Merge conflicts"));
+        pills.append(el("span", "hub-ci-pill tone-failed", "Conflicts"));
       }
       if (readiness.counts.failed > 0) {
         pills.append(el("span", "hub-ci-pill tone-failed", `${readiness.counts.failed} failed`));
       }
       if (readiness.counts.action > 0) {
-        pills.append(
-          el("span", "hub-ci-pill tone-attention", `${readiness.counts.action} action required`),
-        );
+        pills.append(el("span", "hub-ci-pill tone-attention", `${readiness.counts.action} action`));
       }
       if (readiness.counts.running > 0) {
         pills.append(
@@ -345,15 +341,21 @@ export function buildPrReadinessSections(
     const quickBar = el("div", "runs-thread-actions");
     if (fixAction && onFixCi) {
       const ciLane = lane === "custom" ? "easy" : lane;
-      const fixBtn = el("button", "button", `${fixAction.labelBase} (${laneLabel(ciLane)})`);
+      const fixBtn = el("button", "button hub-icon-btn");
       fixBtn.type = "button";
       fixBtn.disabled = launching;
+      fixBtn.title = `${fixAction.labelBase} in ${laneLabel(ciLane)} Lane`;
+      fixBtn.append(
+        uiIcon("bolt"),
+        el("span", "", `${fixAction.labelBase} (${laneLabel(ciLane)})`),
+      );
       fixBtn.addEventListener("click", () => onFixCi(prItem, ciLane, fixAction));
       quickBar.append(fixBtn);
     }
     if (prItem.isDraft && onMarkReady) {
-      const readyBtn = el("button", "button", "Mark Ready for Review");
+      const readyBtn = el("button", "button hub-icon-btn");
       readyBtn.type = "button";
+      readyBtn.append(uiIcon("check"), el("span", "", "Mark Ready for Review"));
       readyBtn.addEventListener("click", () => onMarkReady(prItem, readyBtn));
       quickBar.append(readyBtn);
     }
@@ -553,9 +555,12 @@ export function buildMergeChecklistStage(
     el("div", "hub-subhead", prNumber ? `Merge Readiness · PR #${prNumber}` : "Merge Readiness"),
   );
   if (webUrl(prUrl)) {
-    const link = el("a", "hub-gh-link", "Open on GitHub ↗");
+    const link = el("a", "icon-button hub-timeline-ext-btn");
     link.href = webUrl(prUrl);
     link.rel = "noopener noreferrer";
+    link.title = "Open PR on GitHub";
+    link.setAttribute("aria-label", "Open PR on GitHub");
+    link.append(uiIcon("externalLink"));
     head.append(link);
   }
   card.append(head);
@@ -573,7 +578,7 @@ export function buildMergeChecklistStage(
       label: "Pull request status",
       value: isDraft ? "Draft — mark ready before merging" : "Ready for review",
       tone: isDraft ? "attention" : "done",
-      glyph: isDraft ? "!" : "✓",
+      icon: isDraft ? "alertCircle" : "check",
     },
     {
       label: "Code review",
@@ -589,8 +594,12 @@ export function buildMergeChecklistStage(
           : reviewDecision === "CHANGES_REQUESTED"
             ? "attention"
             : "neutral",
-      glyph:
-        reviewDecision === "APPROVED" ? "✓" : reviewDecision === "CHANGES_REQUESTED" ? "!" : "○",
+      icon:
+        reviewDecision === "APPROVED"
+          ? "check"
+          : reviewDecision === "CHANGES_REQUESTED"
+            ? "alertCircle"
+            : "issue",
     },
     {
       label: "CI checks",
@@ -610,7 +619,14 @@ export function buildMergeChecklistStage(
             : checks.length > 0
               ? "done"
               : "neutral",
-      glyph: failingChecks > 0 ? "✕" : pendingChecks > 0 ? "●" : checks.length > 0 ? "✓" : "○",
+      icon:
+        failingChecks > 0
+          ? "close"
+          : pendingChecks > 0
+            ? "activity"
+            : checks.length > 0
+              ? "check"
+              : "issue",
     },
     {
       label: "Branch mergeability",
@@ -620,7 +636,7 @@ export function buildMergeChecklistStage(
           ? "Merge conflicts with base branch"
           : "No merge conflicts",
       tone: !prHub ? "neutral" : conflicts ? "failed" : "done",
-      glyph: !prHub ? "○" : conflicts ? "✕" : "✓",
+      icon: !prHub ? "issue" : conflicts ? "close" : "check",
     },
   ];
   if (unpushed) {
@@ -628,7 +644,7 @@ export function buildMergeChecklistStage(
       label: "Local commits",
       value: "Unpushed commits in worktree — push before merging",
       tone: "attention",
-      glyph: "!",
+      icon: "alertCircle",
     });
   }
 
@@ -636,10 +652,9 @@ export function buildMergeChecklistStage(
   for (const row of rows) {
     const li = el("li", `hub-merge-row tone-${row.tone}`);
     const left = el("span", "hub-merge-row-left");
-    left.append(
-      el("span", `hub-merge-glyph tone-${row.tone}`, row.glyph),
-      el("span", "", row.label),
-    );
+    const glyph = el("span", `hub-merge-glyph tone-${row.tone}`);
+    glyph.append(uiIcon(row.icon));
+    left.append(glyph, el("span", "", row.label));
     li.append(left, el("span", `hub-merge-val tone-${row.tone}`, row.value));
     list.append(li);
   }
@@ -647,22 +662,24 @@ export function buildMergeChecklistStage(
 
   const actions = el("div", "hub-plan-bridge-actions");
   if (isDraft && prHub && onMarkReady) {
-    const readyBtn = el("button", "button primary", "Mark Ready for Review");
+    const readyBtn = el("button", "button primary hub-icon-btn");
     readyBtn.type = "button";
+    readyBtn.append(uiIcon("check"), el("span", "", "Mark Ready for Review"));
     readyBtn.addEventListener("click", () => onMarkReady(prHub, readyBtn));
     actions.append(readyBtn);
   }
   if (conflicts && prHub && onFixConflicts) {
-    const fixBtn = el("button", "button", "Resolve Conflicts");
+    const fixBtn = el("button", "button hub-icon-btn");
     fixBtn.type = "button";
     fixBtn.disabled = launching;
+    fixBtn.append(uiIcon("bolt"), el("span", "", "Resolve Conflicts"));
     fixBtn.addEventListener("click", () => onFixConflicts(prHub));
     actions.append(fixBtn);
   }
   if (canOpenEmbedded && onOpenEmbeddedControls) {
     const ctrlBtn = el("button", isDraft ? "button hub-icon-btn" : "button primary hub-icon-btn");
     ctrlBtn.type = "button";
-    ctrlBtn.append(el("span", "", "Open Merge & Push Controls"), uiIcon("arrowRight"));
+    ctrlBtn.append(uiIcon("gitMerge"), el("span", "", "Merge & Push Controls"));
     ctrlBtn.addEventListener("click", () => onOpenEmbeddedControls());
     actions.append(ctrlBtn);
   } else if (!item.isActiveRepo && item.pipeline && onSwitchRepo) {

@@ -1938,7 +1938,8 @@ body.tray-collapsed > #divider-tray {
   .state-toggle-btn,
   .sidebar-mode-btn,
   .runs-filter-btn,
-  .hub-mode-opt
+  .hub-mode-opt,
+  .hub-lane-pill
 ):focus {
   outline: none;
 }
@@ -1955,7 +1956,8 @@ body.keyboard-input
     .state-toggle-btn,
     .sidebar-mode-btn,
     .runs-filter-btn,
-    .hub-mode-opt
+    .hub-mode-opt,
+    .hub-lane-pill
   ):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;

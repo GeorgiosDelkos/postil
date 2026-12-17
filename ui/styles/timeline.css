@@ -941,12 +941,13 @@
 .hub-merge-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin: 16px;
-  padding: 16px 18px;
+  gap: 10px;
+  margin: 14px 16px;
+  padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--raised);
+  box-shadow: var(--specular-top);
 }
 
 .hub-merge-checklist {
@@ -967,8 +968,8 @@
 .hub-stage-wb-inner {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 16px 20px 24px;
+  gap: 12px;
+  padding: 14px 18px 20px;
 }
 
 .hub-stage-wb-subtoggle {
@@ -1028,10 +1029,13 @@
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  font-size: var(--fs-xs);
-  font-weight: 700;
   color: var(--text-muted);
   background: var(--raised);
+}
+
+.hub-merge-glyph .ui-icon {
+  width: 11px;
+  height: 11px;
 }
 
 .hub-merge-glyph.tone-done {

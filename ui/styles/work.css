@@ -36,7 +36,6 @@
 .usage-pill,
 .hub-prio-badge,
 .hub-lane-chip,
-.hub-rec-badge,
 .hub-map-chip {
   flex: none;
   height: 20px;
@@ -50,10 +49,6 @@
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
-}
-
-.hub-rec-badge {
-  border-color: transparent;
 }
 
 /* A narrow code column keeps the changes view's title and controls whole: the counts give way

@@ -47,7 +47,8 @@
   .hub-tree-item:hover .hub-tree-kind-badge,
   .hub-tree-item.selected .hub-tree-kind-badge,
   .hub-timeline-medallion:hover,
-  .hub-top-primary-icon:hover:not(:disabled) {
+  .hub-top-primary-icon:hover:not(:disabled),
+  .hub-foot-primary:hover:not(:disabled) {
     transform: none;
   }
 
