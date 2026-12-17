@@ -1,33 +1,11 @@
 // The sheets over the timeline: the repositories it follows, what Autopilot did, and what
 // happened on GitHub. Each is drawn from the state given and calls back for every change.
 
+import { iconButton, pill } from "./cockpit-parts.js";
 import { actOnSecondClick, el, uiIcon } from "./dom.js";
 import { formatAge } from "./hub.js";
 import { sheetRow } from "./sheet.js";
 import { toggleSwitch } from "./settings-controls.js";
-
-function iconButton(icon, label, run, { key = null, disabled = false } = {}) {
-  const button = el("button", "icon-button");
-  button.type = "button";
-  button.title = label;
-  button.setAttribute("aria-label", label);
-  button.disabled = disabled;
-  if (key) button.dataset.focusKey = key;
-  button.append(uiIcon(icon));
-  button.addEventListener("click", run);
-  return button;
-}
-
-function pill(label, run, { main = false, key = null, disabled = false, icon = null } = {}) {
-  const button = el("button", `pill${main ? " is-main" : ""}`);
-  button.type = "button";
-  if (icon) button.append(uiIcon(icon));
-  button.append(el("span", "", label));
-  button.disabled = disabled;
-  if (key) button.dataset.focusKey = key;
-  button.addEventListener("click", run);
-  return button;
-}
 
 const dot = (tone) => el("span", `sheet-dot tone-${tone}`);
 

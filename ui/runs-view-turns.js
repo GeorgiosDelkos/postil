@@ -87,8 +87,9 @@ export function buildChecksList(turn, labelled) {
   return checksSec;
 }
 
-export function buildTurnSection({ turn, index, summed, tab, runs, streamed }) {
-  const sec = el("section", "runs-detail-section runs-turn-section");
+// `bare` leaves out the turn's name and state, for a run of one turn: the card on top has them.
+export function buildTurnSection({ turn, index, summed, tab, runs, streamed, bare = false }) {
+  const sec = el("section", `runs-detail-section runs-turn-section${bare ? " is-bare" : ""}`);
   const head = el("div", "runs-turn-head");
   head.append(
     statusIcon(iconKind(turn)),
@@ -99,7 +100,7 @@ export function buildTurnSection({ turn, index, summed, tab, runs, streamed }) {
     ),
     el("span", `run-entry-status tone-${statusLine(turn).tone}`, statusWord(turn)),
   );
-  sec.append(head);
+  if (!bare) sec.append(head);
 
   if (tab === "conversation") {
     if (turn.followUp?.text) {

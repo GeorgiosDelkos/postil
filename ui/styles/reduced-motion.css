@@ -18,18 +18,17 @@
   .ui-icon.spinning,
   .map-run-dot,
   .run-progress-segment.summary-busy,
-  .lifecycle-dot.state-active,
   .status-dot.tone-busy,
   .status-icon.starting,
   .status-icon.working,
-  .hub-run-spinner,
   .quota-popover:not([hidden]),
   .sheet[open],
   .palette[open],
   .line-span.is-live::after,
   .line-head::after,
   .spine-head::after,
-  .orb::after {
+  .orb::after,
+  .is-holding {
     animation: none;
   }
   body.panes-moving > .left-rail,

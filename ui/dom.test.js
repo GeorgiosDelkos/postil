@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   ARMED_FOR_MS,
+  HOLD_MS,
   actOnSecondClick,
   composingGate,
   isComposing,
@@ -33,6 +34,24 @@ test("the first click arms and the second acts", () => {
   assert.deepEqual(calls, ["arm"]);
   fire(button, "click");
   assert.deepEqual(calls, ["arm", "act"]);
+});
+
+test("a button held down acts once, and the click of its release counts for nothing", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { button, calls, fire } = setUp({ withArea: false });
+  const press = () => button.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0 }));
+  press();
+  t.mock.timers.tick(HOLD_MS - 1);
+  fire(button, "pointerup");
+  t.mock.timers.tick(HOLD_MS);
+  assert.deepEqual(calls, [], "let go too early");
+
+  press();
+  t.mock.timers.tick(HOLD_MS);
+  assert.deepEqual(calls, ["act"]);
+  fire(button, "pointerup");
+  fire(button, "click");
+  assert.deepEqual(calls, ["act"]);
 });
 
 test("losing the focus between the clicks starts over", () => {

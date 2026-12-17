@@ -3,7 +3,7 @@
 // warning an ask shows, a list's filter pill and search box, a CI check's row and a
 // permission request's card.
 
-import { closeButton, el, isComposing, webUrl } from "./dom.js";
+import { closeButton, el, uiIcon, webUrl } from "./dom.js";
 import { keyFor, partLines, permissionKeys } from "./run.js";
 import { checkState, checkTone } from "./runs-overview.js";
 import { pickedReviewers } from "./settings.js";
@@ -36,38 +36,6 @@ export function dialogSection(label, ...content) {
   heading.append(el("span", "", label));
   part.append(heading, ...content);
   return part;
-}
-
-// A filter's pill, in Runs and in Reviews: its label, then its count (`.runs-filter-count`,
-// which the view writes). A space between, so the name reads "Live 1/3", not "Live1/3".
-export function filterPill(label) {
-  const btn = el("button", "runs-filter-btn");
-  btn.type = "button";
-  btn.append(el("span", "", label), " ", el("span", "runs-filter-count"));
-  return btn;
-}
-
-// The box that filters a view's list, in Runs and in Reviews: `onQuery(text)` is called with
-// what it holds as it changes. Escape clears what is typed, and in an empty box lets go of
-// it, without reaching the page's own Escape.
-export function searchBox({ placeholder, label, onQuery }) {
-  const input = el("input", "field runs-search");
-  input.type = "search";
-  input.placeholder = placeholder;
-  input.setAttribute("aria-label", label);
-  input.addEventListener("input", () => onQuery(input.value));
-  input.addEventListener("keydown", (event) => {
-    if (isComposing(event) || event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (input.value) {
-      input.value = "";
-      onQuery("");
-    } else {
-      input.blur();
-    }
-  });
-  return input;
 }
 
 // One CI check of a pull request as a row, in the Hub's inspector and a thread's CI drawer:
@@ -249,6 +217,13 @@ export function reviewPicker({ candidates, pick, redraw }) {
   return part;
 }
 
+const TAB_ICON = {
+  conversation: "ask",
+  steps: "terminal",
+  checks: "shieldCheck",
+  context: "layers",
+};
+
 // Tabs over a dialog's detail, as a pull request's page has Conversation, Commits and Checks:
 // `tabs` each `{ key, label, count }`, `current` the key shown, `choose(key)` shows another.
 // The arrow keys move between them, as tabs do.
@@ -264,7 +239,12 @@ export function tabBar(tabs, current, choose) {
     const selected = tab.key === current;
     button.setAttribute("aria-selected", String(selected));
     button.tabIndex = selected ? 0 : -1;
-    button.append(el("span", "", tab.label));
+    if (TAB_ICON[tab.key]) {
+      button.title = tab.label;
+      button.append(uiIcon(TAB_ICON[tab.key]), el("span", "visually-hidden", tab.label));
+    } else {
+      button.append(el("span", "", tab.label));
+    }
     if (tab.count) button.append(el("span", "detail-tab-count", String(tab.count)));
     button.addEventListener("click", () => choose(tab.key));
     return button;
@@ -318,81 +298,6 @@ export function summaryBox({ tone, text, progress, segments, facts }, meta = nul
     const chips = el("div", "run-summary-facts");
     for (const fact of facts)
       chips.append(el("span", `run-summary-fact tone-${fact.tone}`, fact.label));
-    box.append(chips);
-  }
-  return box;
-}
-
-const STEP_GLYPHS = {
-  done: "✓",
-  active: "●",
-  attention: "!",
-  failed: "✕",
-  upcoming: "○",
-};
-
-// Visual engineering lifecycle stepper showing the exact milestone (Triage -> Implement ->
-// Open PR -> Review & CI -> Merge), a concise headline, and live activity caption.
-export function lifecycleStepper(
-  { tone, headline, activity, facts = [], steps = [] },
-  meta = null,
-) {
-  const box = el("section", `run-summary lifecycle-card summary-${tone}`);
-  const head = el("div", "run-summary-head");
-  const titleWrap = el("div", "lifecycle-head-main");
-  titleWrap.append(el("span", "run-summary-text", headline));
-  if (activity) {
-    const actEl = el("span", "lifecycle-activity", activity);
-    actEl.title = activity;
-    titleWrap.append(actEl);
-  }
-  head.append(titleWrap);
-  if (meta) head.append(meta);
-  box.append(head);
-
-  if (steps.length > 0) {
-    const track = el("ol", "lifecycle-steps lifecycle-stepper");
-    track.setAttribute("aria-label", "Engineering lifecycle progress");
-    for (const [idx, step] of steps.entries()) {
-      const li = el("li", `lifecycle-step state-${step.state}`);
-      li.setAttribute(
-        "aria-label",
-        `${step.label}: ${step.detail ? `${step.state}, ${step.detail}` : step.state}`,
-      );
-      if (step.state === "active" || step.state === "attention" || step.state === "failed") {
-        li.setAttribute("aria-current", "step");
-      }
-      const rail = el("div", "lifecycle-step-rail");
-      if (idx > 0) {
-        const prevDone = steps[idx - 1].state === "done";
-        rail.append(el("span", `lifecycle-connector${prevDone ? " is-done" : ""}`));
-      }
-      const dot = el("span", `lifecycle-dot state-${step.state}`, STEP_GLYPHS[step.state] ?? "○");
-      dot.setAttribute("aria-hidden", "true");
-      rail.append(dot);
-      if (idx < steps.length - 1) {
-        rail.append(el("span", `lifecycle-connector${step.state === "done" ? " is-done" : ""}`));
-      }
-      const labels = el("div", "lifecycle-step-labels");
-      const nameEl = el("span", "lifecycle-step-name", step.label);
-      nameEl.title = step.label;
-      labels.append(nameEl);
-      if (step.detail) {
-        const detEl = el("span", "lifecycle-step-detail", step.detail);
-        detEl.title = step.detail;
-        labels.append(detEl);
-      }
-      li.append(rail, labels);
-      track.append(li);
-    }
-    box.append(track);
-  }
-
-  if (facts.length) {
-    const chips = el("div", "run-summary-facts");
-    for (const fact of facts) {
-      chips.append(el("span", `run-summary-fact tone-${fact.tone}`, fact.label));
-    }
     box.append(chips);
   }
   return box;

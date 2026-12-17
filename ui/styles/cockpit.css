@@ -251,16 +251,14 @@
   left: 50%;
   transform: translateX(-50%);
   display: grid;
-  grid-template-columns: 112px minmax(0, 1fr) minmax(176px, auto);
+  grid-template-columns: minmax(112px, auto) minmax(0, 1fr) minmax(176px, auto);
   align-items: center;
   gap: 12px;
   width: min(880px, calc(100% - 28px));
-  height: 56px;
+  min-height: 56px;
   padding: 0 12px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--raised) 88%, transparent);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
-  backdrop-filter: blur(24px) saturate(1.4);
+  border-radius: 28px;
+  background: var(--raised);
   box-shadow:
     inset 0 0 0 1px var(--border-strong),
     var(--shadow-small);
@@ -1217,6 +1215,746 @@ button.sheet-row:hover {
   text-align: center;
 }
 
+/* ---- One item's work ------------------------------------------------------------------- */
+
+/* The card under it says the same, and more of it. */
+.hub-item.is-embedded .spine-say {
+  display: none;
+}
+
+.runs-detail-pane,
+.hub-stage-wb-embedded {
+  position: relative;
+  background: none;
+}
+
+.work-breadcrumbs {
+  padding: 0 max(28px, calc((100% - 880px) / 2)) 8px;
+  background: none;
+  border: 0;
+}
+
+.runs-detail-header {
+  display: block;
+  min-height: 0;
+  padding: 12px max(28px, calc((100% - 880px) / 2)) 0;
+  background: none;
+  border: 0;
+}
+
+.runs-detail-body {
+  gap: 16px;
+  padding: 16px 28px 104px;
+}
+
+.runs-detail-body > * {
+  max-width: 880px;
+}
+
+/* A run of one turn: the card on top says whose it is, so its reply needs no second frame. */
+.runs-turn-section.is-bare {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+/* The stages that are the Hub's own line up with the card and the dock. */
+.hub-stage-wb-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  width: min(880px, 100% - 56px);
+  margin: 0 auto;
+  padding: 12px 0 104px;
+}
+
+.hub-stage-wb-inner > * {
+  width: 100%;
+}
+
+/* The card that leads: who is on it or what it is about, and the state in a few words. */
+.hero,
+.runs-detail-title-group.hero {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  border-radius: 12px;
+  background: linear-gradient(
+    120deg,
+    color-mix(in srgb, var(--c) 12%, var(--surface)),
+    var(--surface) 60%
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 26%, transparent);
+}
+
+.hero.tone-rest {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.hero .orb .ui-icon,
+.hero .orb .agent-logo,
+.hero .orb svg {
+  width: 24px;
+  height: 24px;
+}
+
+.hero-text {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.hero .hub-pane-title {
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero-sub {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.hero-sub > * {
+  flex: none;
+}
+
+.hero-sub > code {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hero-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+.hero-end .runs-live-elapsed {
+  color: var(--c);
+  font-size: 18px;
+}
+
+/* Cards and the rows in them. */
+.row-card,
+.steps-card {
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  list-style: none;
+}
+
+.row-line {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  margin: 0;
+  padding: 12px;
+  border: 0;
+  background: none;
+}
+
+.row-line + .row-line {
+  border-top: 1px solid var(--border);
+}
+
+.row-line > .ui-icon,
+.row-number {
+  justify-self: center;
+  color: var(--text-muted);
+}
+
+.row-text {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  line-height: 20px;
+}
+
+.plan-rows .plan-path {
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sheet-row.is-link {
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.sheet-row.is-link > .ui-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--c);
+}
+
+.row-name {
+  overflow: hidden;
+  color: var(--text-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+.row-line[class*="tone-"] > .ui-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--c);
+}
+
+.check-rows .row-line {
+  height: 48px;
+  padding-block: 8px;
+}
+
+/* What must be right, a light each. */
+.lamps {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  padding: 24px 16px 16px;
+}
+
+.lamp {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  min-width: 0;
+  line-height: 20px;
+  text-align: center;
+}
+
+.lamp .orb {
+  margin-bottom: 4px;
+}
+
+.lamp .orb .ui-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.lamp-label {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.lamp-value {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--c);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lamp.tone-rest .lamp-value {
+  color: var(--text-muted);
+}
+
+/* How much care an item gets: a card per lane, its way drawn in it. */
+.lanes,
+.about {
+  display: grid;
+  gap: 16px;
+}
+
+.lane-controls {
+  display: grid;
+  gap: 16px;
+}
+
+.mode-pills {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.mode-pills .pill[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--text-strong);
+}
+
+.lane-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.lane-cards.is-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.lane-card:disabled {
+  opacity: var(--disabled-opacity);
+}
+
+.lane-card {
+  display: grid;
+  grid-template-rows: 24px 24px 20px;
+  justify-items: start;
+  gap: 8px;
+  padding: 16px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--text-muted);
+  font: inherit;
+  text-align: left;
+  transition:
+    background 160ms,
+    box-shadow 160ms;
+}
+
+.lane-card:hover {
+  background: var(--hover);
+}
+
+.lane-card[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--accent),
+    0 0 28px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.lane-path {
+  display: flex;
+  align-items: center;
+}
+
+.lane-step {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: -4px;
+  border-radius: 999px;
+  background: var(--pill-active);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.lane-step .ui-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.lane-card[aria-pressed="true"] .lane-step {
+  color: var(--accent);
+}
+
+.lane-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-strong);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.lane-rec {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+
+.lane-says {
+  line-height: 20px;
+}
+
+/* Who does it, in order. */
+.team-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 56px;
+  padding: 0 12px;
+}
+
+.team-row .beads {
+  padding: 0;
+}
+
+.team-row .bead .agent-logo {
+  width: 16px;
+  height: 16px;
+}
+
+.team-gate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 8px;
+}
+
+.runs-detail-body > .peek,
+.hub-stage-wb-inner > .peek {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+
+.about-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+.about-by {
+  margin-left: auto;
+}
+
+.about .hub-insp-desc {
+  min-height: 0;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  resize: none;
+}
+
+/* What waits behind an icon: the open one shows under the row. */
+.peeks,
+.detail-tabs {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.peeks .icon-button,
+.detail-tabs .detail-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--text-muted);
+}
+
+.peeks .icon-button:hover,
+.detail-tabs .detail-tab:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.peeks .icon-button[aria-expanded="true"],
+.detail-tabs .detail-tab[aria-selected="true"] {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  color: var(--text-strong);
+}
+
+.peeks .ui-icon,
+.detail-tabs .ui-icon,
+.steps-card .ui-icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* A run's steps as beads, the picked one over them with the lines it changed under them. */
+.steps-card {
+  overflow: hidden;
+}
+
+.steps-head {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  height: 48px;
+  padding: 0 16px;
+  color: var(--text-muted);
+}
+
+.steps-what {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-strong);
+  font: inherit;
+  text-align: left;
+}
+
+.steps-target {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.steps-what:hover .steps-target {
+  text-decoration: underline;
+}
+
+.steps-state {
+  color: var(--c, var(--text-muted));
+}
+
+.beads {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 16px 16px;
+}
+
+.bead {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  color: var(--text-muted);
+}
+
+.bead + .bead::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  width: 16px;
+  height: 1.5px;
+  background: var(--border-strong);
+}
+
+.bead:hover {
+  color: var(--text-strong);
+}
+
+.bead.tone-fail {
+  box-shadow: inset 0 0 0 1.5px var(--c);
+  color: var(--c);
+}
+
+.bead.is-running,
+.bead[aria-pressed="true"] {
+  --at: var(--c, var(--accent));
+  background: color-mix(in srgb, var(--at) 18%, var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--at),
+    0 0 18px color-mix(in srgb, var(--at) 38%, transparent);
+  color: var(--at);
+}
+
+.step-diff {
+  max-height: 360px;
+  padding: 8px 0;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  font: 12px/20px var(--font-mono);
+  tab-size: 4;
+}
+
+.step-line {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  white-space: pre;
+}
+
+.step-line.has-gap {
+  margin-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.step-mark {
+  color: var(--text-muted);
+  text-align: center;
+  user-select: none;
+}
+
+.step-line.is-add {
+  background: color-mix(in srgb, var(--added) 13%, transparent);
+}
+
+.step-line.is-add .step-mark {
+  color: var(--added);
+}
+
+.step-line.is-del {
+  background: color-mix(in srgb, var(--removed) 12%, transparent);
+}
+
+.step-line.is-del .step-mark {
+  color: var(--removed);
+}
+
+/* The dock's box to write in, and what one of its tools has open over it. */
+.dock-field {
+  min-width: 0;
+}
+
+.dock-say {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: none;
+  margin: 8px 0;
+  border-radius: 16px;
+  background: var(--canvas);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.dock-say:focus-within {
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    0 0 20px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.dock-say textarea {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  min-height: 32px;
+  max-height: 128px;
+  padding: 6px 0 6px 16px;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--text-strong);
+  font: inherit;
+  line-height: 20px;
+  resize: none;
+  scrollbar-width: none;
+}
+
+.dock-say .dictation-btn {
+  flex: none;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+
+.dock-say .dictation-btn[hidden] {
+  display: none;
+}
+
+.dock-say .dictation-btn:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.dock-say .dictation-btn.recording {
+  background: color-mix(in srgb, var(--removed) 18%, transparent);
+  color: var(--removed);
+}
+
+.dock-drawer .select,
+.peek input.field {
+  height: 32px;
+}
+
+.peeks .num {
+  font-size: 13px;
+}
+
+.dock-drawer {
+  position: absolute;
+  right: 12px;
+  bottom: calc(100% + 8px);
+  left: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--raised);
+  box-shadow:
+    inset 0 0 0 1px var(--border-strong),
+    var(--shadow-small);
+}
+
+.dock-drawer[hidden] {
+  display: none;
+}
+
+.dock-drawer .review-picker {
+  flex: 1 1 100%;
+}
+
+/* The split Review button, the one control of the dock that is two. */
+.dock .split-button .button {
+  height: 32px;
+  border: 0;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+/* Held down, a button fills from the left; asked once, it stands in red. */
+.is-holding {
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--removed) 40%, transparent),
+    color-mix(in srgb, var(--removed) 40%, transparent)
+  );
+  background-repeat: no-repeat;
+  animation: hold-fill 700ms linear both;
+}
+
+.is-armed,
+.icon-button.is-armed,
+.pill.is-armed,
+.pill.is-armed:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--removed) 18%, transparent);
+  box-shadow: inset 0 0 0 1px var(--removed);
+  color: var(--removed);
+}
+
 /* ---- Motion ---------------------------------------------------------------------------- */
 
 @keyframes line-stream {
@@ -1237,6 +1975,15 @@ button.sheet-row:hover {
   to {
     opacity: 0;
     transform: scale(1.7);
+  }
+}
+
+@keyframes hold-fill {
+  from {
+    background-size: 0 100%;
+  }
+  to {
+    background-size: 100% 100%;
   }
 }
 
