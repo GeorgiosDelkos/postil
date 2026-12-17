@@ -2,7 +2,7 @@
 // kept per Mac in layout.json (src/layout.rs); ui/panes.js has the rules. Until the kept widths
 // arrive, app.css's defaults stand.
 
-import { $, latestOnly, showToast } from "./dom.js";
+import { $, latestOnly, showError } from "./dom.js";
 import { BIG_STEP, STEP, drag, fit, reset, step } from "./panes.js";
 
 // Each divider's element, the layout key it sets, and the CSS variable that width goes to.
@@ -105,9 +105,9 @@ export function dividers({ onNarrow, mapBeside = true }) {
     // The widths still apply in this window; the toast says they will not be kept.
     try {
       const response = await fetch("api/layout", { method: "PUT", body });
-      if (!response.ok) showToast(await response.text());
+      if (!response.ok) showError(await response.text());
     } catch (error) {
-      showToast(String(error));
+      showError(error);
     }
   });
 

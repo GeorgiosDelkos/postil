@@ -1,9 +1,9 @@
 // Shared controls for the Settings dialog and the Startup Wizard: the segmented control, font
-// stepper, switch, agent rows, custom agent form, and reviewer list. Both views use the same
+// stepper, switch, agent tiles, custom agent form, and reviewer list. Both views use the same
 // markup and rules (settings.js) so settings look and behave identically in both places.
 
 import { contextMenu } from "./context-menu.js";
-import { agentLogoIcon, el, isComposing, radioArrowKeys } from "./dom.js";
+import { agentLogoIcon, el, isComposing, radioArrowKeys, uiIcon } from "./dom.js";
 import { agentState, sameJson } from "./settings.js";
 
 // How long a dialog waits before asking again while the agent scan runs. Arbitrary: short
@@ -11,9 +11,9 @@ import { agentState, sameJson } from "./settings.js";
 export const SCAN_POLL_MS = 250;
 
 export const THEMES = [
-  ["system", "System"],
-  ["light", "Light"],
-  ["dark", "Dark"],
+  ["system", "System", "monitor"],
+  ["light", "Light", "sun"],
+  ["dark", "Dark", "moon"],
 ];
 
 export async function fetchSettingsJson(route = "api/settings", init = undefined) {
@@ -30,22 +30,56 @@ export function controlButton(text, key, onClick, className = "button") {
   // the one drawn in its place (`keepFocus`).
   node.dataset.key = key;
   node.dataset.focusKey = key;
+  // WebKit's Tab skips a button that does not say so.
+  node.tabIndex = 0;
   node.addEventListener("click", onClick);
   return node;
 }
 
+// Settings that belong together, in one card; `title` heads it where a page has more than one.
 export function settingSection(title, ...children) {
   const node = el("section", "settings-section");
-  node.append(el("h3", "settings-heading", title), ...children);
+  if (title) node.append(el("h3", "settings-heading", title));
+  node.append(...children);
   return node;
 }
 
-export function settingRow(label, hint, control) {
+// Rows in one card, with a hairline between them.
+export function rowCard(...rows) {
+  const node = el("div", "row-card");
+  node.append(...rows.filter(Boolean));
+  return node;
+}
+
+// One setting: an icon, its name, and its control at the end. What it does is the row's hover
+// text, and is read out with the control's name.
+export function settingRow(label, hint, control, { icon = null } = {}) {
   const node = el("div", "settings-row");
-  const text = el("div", "settings-label");
-  text.append(el("div", "", label));
-  if (hint) text.append(el("div", "settings-hint", hint));
-  node.append(text, control);
+  if (icon) node.append(uiIcon(icon));
+  node.append(el("span", "settings-label", label), control);
+  if (hint) {
+    node.title = hint;
+    const target = control.matches("button, input, select, [role]") ? control : null;
+    target?.setAttribute("aria-description", hint);
+  }
+  return node;
+}
+
+// Choices as tiles, one of them lit: `options` are `[value, label, icon]` each.
+export function tileChoice(key, options, current, choose, { disabled = false, label } = {}) {
+  const node = el("div", "tiles");
+  node.setAttribute("role", "radiogroup");
+  if (label) node.setAttribute("aria-label", label);
+  const radios = options.map(([value, text, icon]) => {
+    const tile = controlButton("", `${key}-${value}`, () => choose(value), "tile");
+    tile.setAttribute("role", "radio");
+    tile.setAttribute("aria-checked", String(value === current));
+    tile.disabled = disabled;
+    tile.append(uiIcon(icon), el("span", "tile-name", text));
+    return tile;
+  });
+  radioArrowKeys(radios);
+  node.append(...radios);
   return node;
 }
 
@@ -70,13 +104,18 @@ export function segmented(key, options, current, choose, { disabled = false, lab
 
 export function fontStepper(size, [smallest, largest], onStep, { disabled = false } = {}) {
   const stepper = el("div", "stepper");
-  const smaller = controlButton("−", "font-smaller", () => onStep(-1), "segment");
-  const larger = controlButton("+", "font-larger", () => onStep(1), "segment");
-  smaller.setAttribute("aria-label", "Smaller");
-  larger.setAttribute("aria-label", "Larger");
+  const step = (icon, key, label, by) => {
+    const button = controlButton("", key, () => onStep(by), "icon-button");
+    button.append(uiIcon(icon));
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    return button;
+  };
+  const smaller = step("minus", "font-smaller", "Smaller", -1);
+  const larger = step("plus", "font-larger", "Larger", 1);
   smaller.disabled = disabled || size <= smallest;
   larger.disabled = disabled || size >= largest;
-  stepper.append(smaller, el("span", "stepper-value", `${size} px`), larger);
+  stepper.append(smaller, el("span", "stepper-value", String(size)), larger);
   return stepper;
 }
 
@@ -118,57 +157,75 @@ export function stateMark(state) {
   return mark;
 }
 
-// One row in the agent list: a mark for where the agent stands, its logo and name, what it is
-// used for, the command it starts with, and a switch. The state in words is the mark's label
-// and, with the full path of the program, the row's tooltip. A row whose agent is not
-// installed has its logo, name, use and command dimmed (`.agent-text`).
-export function agentListRow(
-  agent,
-  { disabled = false, formOpen = false, onToggle, onEdit, onRemove },
+// The agents as tiles, each a switch that lights up while the agent is on: its logo, its name,
+// and a mark for where it stands. The command, what it is used for and the state in words are
+// the hover text. One that is not installed is dimmed. A custom agent also has Edit and Remove;
+// the last tile adds one.
+export function agentTiles(
+  agents,
+  { disabled = false, formOpen = false, addKey, onToggle, onEdit, onRemove, onAdd },
 ) {
-  const state = agentState(agent);
-  const node = el("div", `agent-row ${state.kind}`);
-  node.title = agent.found ? `${state.label}: ${agent.found}` : state.label;
-  const mark = stateMark(state);
-
-  const text = el("div", "agent-text");
-  const name = el("span", "agent-name");
-  const logo = agentLogoIcon(agent.name);
-  if (logo) name.append(logo);
-  name.append(agent.name);
-  if (!agent.builtIn) name.append(el("span", "agent-badge", "custom"));
-  text.append(name);
-  if (agent.usage) {
-    const used = agent.usage[0].toUpperCase() + agent.usage.slice(1);
-    text.append(el("span", "agent-usage", used));
+  const node = el("div", "tiles agent-tiles");
+  for (const agent of agents) {
+    const state = agentState(agent);
+    const box = el("div", `agent-tile ${state.kind}`);
+    // Keys of per-agent controls hold a `/`, which no fixed key does, so an agent named "add"
+    // cannot take the key of the Add agent button.
+    const tile = toggleSwitch(
+      `enable/${agent.name}`,
+      agent.enabled,
+      () => onToggle(agent, !agent.enabled),
+      {
+        label: agent.name,
+        // An agent that is not installed cannot be turned on; one already on stays shown so it
+        // can be turned off.
+        disabled: disabled || (!agent.found && !agent.enabled && !agent.pendingCheck),
+      },
+    );
+    tile.className = "tile";
+    const used = agent.usage ? agent.usage[0].toUpperCase() + agent.usage.slice(1) : "";
+    box.title = [used, agent.found ? `${state.label}: ${agent.found}` : state.label, agent.command]
+      .filter(Boolean)
+      .join("\n");
+    tile.append(
+      agentLogoIcon(agent.name) ?? uiIcon("terminal"),
+      el("span", "tile-name", agent.name),
+    );
+    box.append(tile, stateMark(state));
+    if (!agent.builtIn) {
+      const action = (icon, label, key, run) => {
+        const button = controlButton("", key, run, "icon-button");
+        button.append(uiIcon(icon));
+        button.title = label;
+        button.setAttribute("aria-label", label);
+        button.disabled = disabled || formOpen;
+        button.tabIndex = 0;
+        return button;
+      };
+      const actions = el("div", "agent-tile-actions");
+      actions.append(
+        action("pencil", `Edit ${agent.name}`, `edit/${agent.name}`, () => onEdit(agent)),
+        action("trash", `Remove ${agent.name}`, `remove/${agent.name}`, () => onRemove(agent)),
+      );
+      box.append(actions);
+    }
+    node.append(box);
   }
-  text.append(el("span", "agent-command", agent.command));
-  node.append(mark, text);
-
-  if (!agent.builtIn) {
-    const actions = el("div", "agent-actions");
-    const edit = controlButton("Edit", `edit/${agent.name}`, onEdit);
-    const remove = controlButton("Remove", `remove/${agent.name}`, onRemove);
-    edit.disabled = remove.disabled = disabled || formOpen;
-    actions.append(edit, remove);
-    node.append(actions);
-  }
-
-  // Keys of per-agent controls hold a `/`, which no fixed key does, so an agent named "add"
-  // cannot take the key of the Add agent button.
-  const toggle = toggleSwitch(
-    `enable/${agent.name}`,
-    agent.enabled,
-    () => onToggle(!agent.enabled),
-    {
-      label: agent.name,
-      // An agent that is not installed cannot be turned on; one already on stays shown so it
-      // can be turned off.
-      disabled: disabled || (!agent.found && !agent.enabled && !agent.pendingCheck),
-    },
-  );
-  node.append(toggle);
+  const add = controlButton("", addKey, onAdd, "tile is-add");
+  add.append(uiIcon("plus"), el("span", "tile-name", "Add agent"));
+  add.disabled = disabled || formOpen;
+  node.append(add);
   return node;
+}
+
+// Looks for installed agents again, or says that it is looking.
+export function rescanButton(key, onRescan, { scanning, disabled = scanning }) {
+  const button = controlButton("", key, onRescan, `icon-button${scanning ? " is-busy" : ""}`);
+  button.append(uiIcon("refresh"));
+  button.title = scanning ? "Looking for installed agents…" : "Look for installed agents again";
+  button.setAttribute("aria-label", button.title);
+  button.disabled = disabled;
+  return button;
 }
 
 // The choices of a model select, as `[value, label]` pairs: "Agent default" (value "") first,
@@ -469,12 +526,18 @@ export function reviewerControls(
       (chosen) => onModel(index, chosen),
       { disabled },
     );
-    const up = controlButton("↑", `up-${index}`, () => onMove(index, -1), "icon-button");
-    const down = controlButton("↓", `down-${index}`, () => onMove(index, 1), "icon-button");
-    const remove = controlButton("×", `unreview-${index}`, () => onRemove(index), "icon-button");
-    up.setAttribute("aria-label", `Move ${name} up`);
-    down.setAttribute("aria-label", `Move ${name} down`);
-    remove.setAttribute("aria-label", `Remove ${name} as a reviewer`);
+    const action = (icon, label, key, run) => {
+      const button = controlButton("", key, run, "icon-button");
+      button.append(uiIcon(icon));
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      return button;
+    };
+    const up = action("arrowUp", `Move ${name} up`, `up-${index}`, () => onMove(index, -1));
+    const down = action("arrowDown", `Move ${name} down`, `down-${index}`, () => onMove(index, 1));
+    const remove = action("close", `Remove ${name} as a reviewer`, `unreview-${index}`, () =>
+      onRemove(index),
+    );
     // A move the row cannot make is not shown; `impossible` hides it and keeps its place, so
     // the buttons of every row stay in one column.
     const first = index === 0;
@@ -497,38 +560,7 @@ export function reviewerControls(
   const card = el("div", "slot-card");
   const adding = { disabled, menu, quotaBadge, onAdd };
   card.append(list, slotAddRow("reviewer-add", "Add reviewer", settings.enabledAgents, adding));
-  const control = el("div", "reviewers");
-  if (!settings.reviewers.length) {
-    const none = "No review: the agent's work comes straight back to you.";
-    control.append(el("p", "settings-hint", none));
-  }
-  control.append(card);
-  return control;
-}
-
-// The agents card's last row, as "+ Add reviewer" ends the reviewers' card (owner,
-// 2026-12-09): "+ Add agent…" under the status marks, Rescan under the switches, and while a
-// scan runs, a line saying so between them. Settings and the setup wizard draw it alike.
-export function agentActionsRow({
-  addKey,
-  onAdd,
-  addDisabled,
-  rescanKey,
-  onRescan,
-  scanning,
-  rescanDisabled = scanning,
-}) {
-  const row = el("div", "agent-row agent-actions");
-  const add = controlButton("", addKey, onAdd, "slot-add");
-  add.setAttribute("aria-label", "Add agent…");
-  add.append(el("span", "slot-lead", "+"), el("span", "", "Add agent…"));
-  add.disabled = addDisabled;
-  const rescan = controlButton("Rescan", rescanKey, onRescan, "button agent-rescan");
-  rescan.disabled = rescanDisabled;
-  row.append(add);
-  if (scanning) row.append(el("span", "settings-hint", "Looking for installed agents…"));
-  row.append(rescan);
-  return row;
+  return card;
 }
 
 // The last row of a slot card (the reviewers', a capability tier's): "+ `label`", which opens

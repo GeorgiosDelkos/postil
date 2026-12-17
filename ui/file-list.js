@@ -1,7 +1,7 @@
 // The file list in the sidebar: the repository's files as a tree, or, while the filter has
 // text, the best fuzzy matches. ui/tree.js and ui/fuzzy.js have the rules.
 
-import { el, icon, isComposing, latestOnly, showToast } from "./dom.js";
+import { el, icon, isComposing, latestOnly, showError } from "./dom.js";
 import { preparePaths, rank } from "./fuzzy.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { ancestors, folderCounts, visibleRows } from "./tree.js";
@@ -512,9 +512,9 @@ export function fileList({
       const response = await fetch("api/folders", { method: "PUT", body });
       if (response.ok) return;
       const why = await response.text();
-      if (response.status !== 409 || !why.startsWith(PROJECT_CHANGED)) showToast(why);
+      if (response.status !== 409 || !why.startsWith(PROJECT_CHANGED)) showError(why);
     } catch (error) {
-      showToast(String(error));
+      showError(error);
     }
   });
   // Settles once every save asked for so far is written.

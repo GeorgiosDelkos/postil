@@ -6,14 +6,13 @@
 // costs nothing noticeable, and one drawing function is easier to keep right than updates by
 // hand. The control that had the focus gets it back by its `data-key`.
 
-import { asCloseButton, composingGate, el, isComposing, showToast, uiIcon } from "./dom.js";
+import { asCloseButton, composingGate, el, isComposing, showError, uiIcon } from "./dom.js";
 import { memoryBackendSummary } from "./hub.js";
 import {
   SCAN_POLL_MS,
   THEMES,
-  agentActionsRow,
-  agentListRow,
   agentSlotControl,
+  agentTiles,
   controlButton,
   customAgentForm,
   dialogFocus,
@@ -24,7 +23,9 @@ import {
   modelSelect,
   replacePanel,
   restoreDialogFocus,
+  rescanButton,
   reviewerControls,
+  rowCard,
   segmented,
   selectBox,
   settingRow,
@@ -32,6 +33,7 @@ import {
   slotAddRow,
   slotAgentName,
   stateMark,
+  tileChoice,
   toggleSwitch,
 } from "./settings-controls.js";
 import {
@@ -83,11 +85,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   const ui = {
     // The reply of api/settings, or null before the first one.
     view: null,
-    // The section the list beside the body marks: the one scrolled to.
-    section: "appearance",
-    // A section the list was clicked to: marked until the engineer scrolls, as the body may
-    // stop short of bringing it to the top, at its end.
-    chosen: false,
+    // The page shown, kept while the window lives.
+    section: "look",
     // The custom agent form: { previous, name, command, error }, `previous` null for a new one.
     form: null,
     // A refusal or failure to show in the footer, or null.
@@ -184,7 +183,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const message = String(error.message ?? error);
     ui.error = message;
     ui.saved = false;
-    if (!dialogEl.open) showToast(message);
+    if (!dialogEl.open) showError(message);
     render();
   }
 
@@ -245,8 +244,6 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     return ui.queue;
   }
 
-  const change = (update) => () => save(update(ui.view.settings));
-
   // ---- Drawing --------------------------------------------------------------------------
 
   // Redraws the dialog where it was: same scroll position, same focused control. When that
@@ -262,118 +259,56 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const scrolled = dialogEl.querySelector(".settings-body")?.scrollTop ?? 0;
     replacePanel(dialogEl, panel(), agentMenu);
     const body = dialogEl.querySelector(".settings-body");
-    // A section chosen in the list is where the body is, or is scrolling to, and replacing
-    // the body ended that scroll: the new one is put at the section, not where the old was.
-    const chosen = ui.chosen && body.querySelector(`[data-section="${ui.section}"]`);
-    body.scrollTop = chosen ? chosen.offsetTop - body.offsetTop : scrolled;
-    // A scroll the body before this one had not yet been followed for is followed here: its
-    // own frame finds that body gone, and setting the same position again is no scroll.
-    // Not while the dialog is closed: nothing is laid out then, and nothing can be measured.
-    if (body.clientHeight > 0) followScroll(body, dialogEl.querySelector(".settings-nav"));
+    body.scrollTop = scrolled;
     restoreDialogFocus(dialogEl, focus.key, focus.selection);
   }
 
   function panel() {
     const node = el("div", "settings-panel");
+    const page = PAGES.find((each) => each.key === ui.section);
     const header = el("header", "settings-header");
-    const title = el("h2", "settings-title", "Settings");
+    const title = el("h2", "settings-title", page.label);
     title.id = "settings-title";
+    const nav = el("nav", "sheet-tabs settings-nav");
+    nav.setAttribute("aria-label", "Settings");
+    for (const { key, label, icon } of PAGES) {
+      const link = controlButton("", `section-${key}`, () => goToSection(key), "icon-button");
+      link.append(uiIcon(icon));
+      link.title = label;
+      link.setAttribute("aria-label", label);
+      if (key === page.key) link.setAttribute("aria-current", "page");
+      nav.append(link);
+    }
     const close = asCloseButton(controlButton("", "close", () => dialogEl.close(), "icon-button"));
-    header.append(title, close);
+    header.append(title, nav, close);
 
     const body = el("div", "settings-body");
-    const nav = el("nav", "settings-nav");
-    nav.setAttribute("aria-label", "Settings sections");
-    if (!ui.view) body.append(el("p", "settings-hint", "Loading…"));
+    if (!ui.view) body.append(el("p", "sheet-none", "Loading…"));
     else {
       if (ui.view.problem) body.append(problem());
-      for (const [key, label, hint, draw] of SECTIONS) {
-        const section = draw();
-        section.dataset.section = key;
-        // A section whose own hint leads it keeps that one, said once.
-        const heading = section.querySelector(".settings-heading");
-        if (!heading?.nextElementSibling?.classList.contains("settings-hint")) {
-          heading?.after(el("p", "settings-lede", hint));
-        }
-        body.append(section);
-        const link = controlButton(
-          label,
-          `section-${key}`,
-          () => goToSection(key),
-          "settings-nav-btn",
-        );
-        if (ui.section === key) link.setAttribute("aria-current", "true");
-        nav.append(link);
-      }
+      body.append(...page.draw());
     }
-    let scrollRaf = 0;
-    body.addEventListener(
-      "scroll",
-      () => {
-        if (scrollRaf) return;
-        scrollRaf = requestAnimationFrame(() => {
-          scrollRaf = 0;
-          // Drawn again since the scroll: the new body was followed as it was drawn, and
-          // this one, out of the page, measures as if every section were at its top.
-          if (body.isConnected) followScroll(body, nav);
-        });
-      },
-      { passive: true },
-    );
-    const scrolledByHand = () => (ui.chosen = false);
-    for (const kind of ["wheel", "touchmove", "keydown", "pointerdown"]) {
-      body.addEventListener(kind, scrolledByHand, { passive: true });
-    }
-    const columns = el("div", "settings-columns");
-    columns.append(nav, body);
-    node.append(header, columns, footer());
+    node.append(header, body, footer());
     return node;
   }
 
-  // The sections, in order, as the list beside them names them (the Dusk board).
-  const SECTIONS = [
-    ["appearance", "Appearance", "How the window and the code look.", appearance],
-    ["startup", "Startup", "What Postil shows when it opens.", startup],
-    ["agents", "Agents", "Coding agents Postil can start over ACP.", agents],
-    ["tiers", "Model tiers", "Lanes pick models for each stage from these.", capabilityTiers],
-    ["lanes", "Lanes & Hub", "How pipelines run.", executionLanes],
-    ["autopilot", "Autopilot", "What Postil does without being asked.", autopilotSection],
-    ["memory", "Team memory", "hippius-mem: notes the team's agents share.", teamMemory],
+  // The pages, in order: one shows at a time.
+  const PAGES = [
+    { key: "look", label: "Look", icon: "sun", draw: () => [appearance()] },
+    { key: "agents", label: "Agents", icon: "users", draw: () => agents() },
+    { key: "models", label: "Models", icon: "layers", draw: () => [capabilityTiers()] },
+    { key: "autopilot", label: "Autopilot", icon: "pilot", draw: () => autopilotSection() },
+    { key: "memory", label: "Team memory", icon: "database", draw: () => [teamMemory()] },
   ];
 
-  // Scrolls the body to a section, its heading at the top.
   function goToSection(key) {
-    const body = dialogEl.querySelector(".settings-body");
-    const section = body?.querySelector(`[data-section="${key}"]`);
-    if (!section) return;
+    if (!PAGES.some((page) => page.key === key)) return;
+    if (key === ui.section) return;
+    // A form begun on a page waits there, with what was typed in it.
     ui.section = key;
-    ui.chosen = true;
-    body.scrollTo({ top: section.offsetTop - body.offsetTop, behavior: "smooth" });
-    markSection(dialogEl.querySelector(".settings-nav"), key);
-  }
-
-  // The list marks the section at the top of the body as it scrolls.
-  function followScroll(body, nav) {
-    if (ui.chosen) return;
-    const top = body.scrollTop + body.offsetTop + 24;
-    let current = SECTIONS[0][0];
-    for (const section of body.querySelectorAll("[data-section]")) {
-      if (section.offsetTop <= top) current = section.dataset.section;
-    }
-    // Scrolled to the end, the last section is the one read, however short it is.
-    if (body.scrollTop + body.clientHeight >= body.scrollHeight - 2) {
-      current = SECTIONS[SECTIONS.length - 1][0];
-    }
-    if (current === ui.section) return;
-    ui.section = current;
-    markSection(nav, current);
-  }
-
-  function markSection(nav, key) {
-    for (const link of nav?.children ?? []) {
-      if (link.dataset.key === `section-${key}`) link.setAttribute("aria-current", "true");
-      else link.removeAttribute("aria-current");
-    }
+    ui.focusNext = `section-${key}`;
+    render();
+    dialogEl.querySelector(".settings-body").scrollTop = 0;
   }
 
   function problem() {
@@ -421,111 +356,79 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
   const locked = () => Boolean(ui.view?.problem);
 
   function appearance() {
-    const settings = ui.view.settings;
+    const { settings } = ui.view;
     const size = settings.codeFontSize;
-    const stepper = fontStepper(
-      size,
-      ui.view.fontSizes,
-      (step) => change((s) => ({ settings: { ...s, codeFontSize: size + step } }))(),
-      { disabled: locked() },
-    );
     const tabs = ui.view.tabWidths.map((width) => [width, String(width)]);
-    return settingSection(
-      "Appearance",
+    const on = settings.reopenLastProject;
+    const set = (patch) => save({ settings: { ...ui.view.settings, ...patch } });
+    const rows = [
       settingRow(
-        "Theme",
-        null,
-        segmented(
-          "theme",
-          THEMES,
-          settings.theme,
-          (theme) => change((s) => ({ settings: { ...s, theme } }))(),
-          { disabled: locked() },
-        ),
+        "Code size",
+        "The size of the code, in pixels",
+        fontStepper(size, ui.view.fontSizes, (step) => set({ codeFontSize: size + step }), {
+          disabled: locked(),
+        }),
+        { icon: "code" },
       ),
-      settingRow("Code font size", null, stepper),
       settingRow(
         "Tab width",
         "Columns per tab character",
-        segmented(
-          "tab",
-          tabs,
-          settings.tabWidth,
-          (tabWidth) => change((s) => ({ settings: { ...s, tabWidth } }))(),
-          { disabled: locked() },
-        ),
+        segmented("tab", tabs, settings.tabWidth, (tabWidth) => set({ tabWidth }), {
+          disabled: locked(),
+          label: "Tab width",
+        }),
+        { icon: "arrowRight" },
       ),
-    );
-  }
-
-  function startup() {
-    const on = ui.view.settings.reopenLastProject;
-    const flip = change((s) => ({ settings: { ...s, reopenLastProject: !on } }));
-    const control = toggleSwitch("reopen", on, flip, {
-      label: "Reopen the last project",
-      disabled: locked(),
-    });
-    const rows = [
       settingRow(
-        "Reopen the last project",
-        "Instead of the welcome screen, when Postil starts without a folder",
-        control,
+        "Reopen last project",
+        "Instead of the projects, when Postil starts without a folder",
+        toggleSwitch("reopen", on, () => set({ reopenLastProject: !on }), {
+          label: "Reopen last project",
+          disabled: locked(),
+        }),
+        { icon: "folder" },
       ),
     ];
     if (openWizard) {
-      const launch = controlButton("Run Setup Wizard…", "run-wizard", () => {
+      const launch = controlButton("Start", "run-wizard", () => {
         dialogEl.close();
         openWizard();
       });
       launch.disabled = locked();
       rows.push(
-        settingRow("Setup wizard", "Walk through agents, appearance and startup settings", launch),
-      );
-    }
-    return settingSection("Startup", ...rows);
-  }
-
-  function agents() {
-    const node = settingSection(
-      "Agents",
-      el(
-        "p",
-        "settings-hint",
-        "Turn on the agents Postil may use. Notes go to one agent; reviewers then check its " +
-          "work, one after another.",
-      ),
-    );
-    // Only before the first scan finished is there no list to show.
-    if (ui.view.agents === null) {
-      node.append(el("p", "settings-hint scanning", "Looking for installed agents…"));
-      return node;
-    }
-    const list = el("div", "agent-list");
-    for (const agent of agentRows(ui.view.agents, ui.view.settings)) {
-      list.append(
-        agentListRow(agent, {
-          disabled: locked(),
-          formOpen: ui.form !== null,
-          onToggle: (checked) => save(setEnabled(ui.view.settings, agent.name, checked)),
-          onEdit: () =>
-            openForm({ previous: agent.name, name: agent.name, command: agent.command }),
-          onRemove: () => save(removeCustomAgent(ui.view.settings, agent.name)),
+        settingRow("Setup", "Walk through agents, look and checks again", launch, {
+          icon: "rocket",
         }),
       );
     }
-    list.append(
-      agentActionsRow({
-        addKey: "agent-add",
-        onAdd: () => openForm({ previous: null, name: "", command: "" }),
-        addDisabled: locked() || ui.form !== null,
-        rescanKey: "rescan",
-        onRescan: rescanAgents,
-        scanning: ui.scanning,
+    return settingSection(
+      null,
+      tileChoice("theme", THEMES, settings.theme, (theme) => set({ theme }), {
+        disabled: locked(),
+        label: "Theme",
       }),
+      rowCard(...rows),
     );
-    node.append(list);
+  }
+
+  function agents() {
+    // Only before the first scan finished is there no list to show.
+    if (ui.view.agents === null) {
+      return [el("p", "sheet-none scanning", "Looking for installed agents…")];
+    }
+    const parts = [
+      agentTiles(agentRows(ui.view.agents, ui.view.settings), {
+        disabled: locked(),
+        formOpen: ui.form !== null,
+        addKey: "agent-add",
+        onToggle: (agent, on) => save(setEnabled(ui.view.settings, agent.name, on)),
+        onEdit: ({ name, command }) => openForm({ previous: name, name, command }),
+        onRemove: ({ name }) => save(removeCustomAgent(ui.view.settings, name)),
+        onAdd: () => openForm({ previous: null, name: "", command: "" }),
+      }),
+    ];
     if (ui.form) {
-      node.append(
+      parts.push(
         customAgentForm(ui.form, {
           onSubmit: submitAgentForm,
           onCancel: () => {
@@ -535,8 +438,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         }),
       );
     }
-    node.append(chosenAgent(), analyzer(), reviewers());
-    return node;
+    parts.push(chosenAgent(), reviewers(), analyzer());
+    return parts;
   }
 
   // One scan at a time: every click would start another login shell. Each Rescan button is
@@ -596,37 +499,32 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     }
   }
 
+  // A card of slots under its name, what they are for as the name's hover text.
+  function slotSection(label, hint, card) {
+    const node = settingSection(label, card);
+    node.firstChild.title = hint;
+    return node;
+  }
+
   function chosenAgent() {
     const control = agentSlotControl("agent", ui.view.settings, models.models, {
       disabled: locked(),
       onAgent: (name) => save(setAgent(ui.view.settings, name)),
       onModel: (model) => save(setAgentModel(ui.view.settings, model)),
     });
-    const node = settingRow(
-      "Send notes to",
-      "The agent that works on the notes, and its model",
-      control,
-    );
-    node.classList.add("stacked");
-    return node;
+    return slotSection("Builds", "The agent your notes go to, and its model", control);
   }
 
   function analyzer() {
     const control = agentSlotControl("analyzer", ui.view.settings, models.models, {
       slot: ui.view.settings.analyzer,
       label: "Analyzer",
-      emptyLabel: "Same as Send notes to",
+      emptyLabel: "Same as Builds",
       disabled: locked(),
       onAgent: (name) => save(setAnalyzer(ui.view.settings, name)),
       onModel: (model) => save(setAnalyzerModel(ui.view.settings, model)),
     });
-    const node = settingRow(
-      "Analyzer",
-      "The agent that draws the map of the repository, read-only, and its model",
-      control,
-    );
-    node.classList.add("stacked");
-    return node;
+    return slotSection("Draws the map", "Reads the repository and changes nothing", control);
   }
 
   function reviewers() {
@@ -643,27 +541,13 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       onAdd: (name) => save(addReviewer(ui.view.settings, name)),
       onModel: (index, model) => save(setReviewerModel(ui.view.settings, index, model)),
     });
-    const node = settingRow(
-      "Reviewers",
-      "Each one reviews the agent's work, in this order",
-      control,
-    );
-    node.classList.add("stacked");
-    return node;
+    return slotSection("Reviews", "Each one checks the agent's work, in this order", control);
   }
 
   function capabilityTiers() {
     const settings = ui.view.settings;
     const tiers = tiersOf(settings);
-    const node = settingSection(
-      "Model capability tiers",
-      el(
-        "p",
-        "settings-hint",
-        "Group your enabled (Agent, Model) pairs into Fast, Standard, and Frontier tiers. " +
-          "Add two Frontier models so Hard Lane plans and judges across independent models.",
-      ),
-    );
+    const node = el("div", "settings-sections");
     for (const [tierKey, label, hint] of CAPABILITY_TIERS) {
       const slots = tiers[tierKey] ?? [];
       const card = el("div", "slot-card");
@@ -701,32 +585,30 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         onAdd: (name) => save(addTierSlot(ui.view.settings, tierKey, name)),
       });
       card.append(list, addRow);
-      const row = settingRow(label, hint, card);
-      row.classList.add("stacked");
-      node.append(row);
+      node.append(slotSection(label, hint, card));
     }
     return node;
   }
 
-  function executionLanes() {
+  function laneRows() {
     const lanes = lanesOf(ui.view.settings);
     const gate = toggleSwitch(
       "hard-human-gate",
       lanes.hardHumanGate,
       () => save(setHardHumanGate(ui.view.settings, !lanes.hardHumanGate)),
-      { label: "Pause Hard Lane after Plan Judge", disabled: locked() },
+      { label: "Ask me before building", disabled: locked() },
     );
     const triage = toggleSwitch(
       "auto-triage",
       lanes.autoTriage,
       () => save(setAutoTriage(ui.view.settings, !lanes.autoTriage)),
-      { label: "Auto-triage Hub queue", disabled: locked() },
+      { label: "Sort open issues", disabled: locked() },
     );
     const evalInterval = selectBox(
       "issue-eval-interval",
       "Issue re-evaluation interval",
       [
-        ["1", "Every 1 hour"],
+        ["1", "Every hour"],
         ["6", "Every 6 hours"],
         ["12", "Every 12 hours"],
         ["24", "Every 24 hours"],
@@ -737,30 +619,26 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       (value) => save(setIssueEvalIntervalHours(ui.view.settings, Number(value) || 24)),
       { disabled: locked() || !lanes.autoTriage },
     );
-    return settingSection(
-      "Execution lanes & Hub",
-      el(
-        "p",
-        "settings-hint",
-        "Easy: 1 agent, no review · Middle: 1 agent + independent review · Hard: 2 Frontier " +
-          "models plan & judge + implementation + 2 independent reviews + final judge.",
-      ),
+    return [
       settingRow(
-        "Pause Hard Lane at Plan Gate",
-        "Let you approve or toggle Plan Judge proposals before implementation begins",
+        "Ask me before building",
+        "A Hard lane stops after its plans are judged, until you approve one",
         gate,
+        { icon: "shieldCheck" },
       ),
       settingRow(
-        "Automatic Hub priority triage",
-        "Continuously evaluate open issues in the background with a read-only agent (runs even with Autopilot off)",
+        "Sort open issues",
+        "A read-only agent rates the open issues in the background, also with Autopilot off",
         triage,
+        { icon: "layers" },
       ),
       settingRow(
-        "Issue re-evaluation interval",
-        "Refresh an open issue's AI evaluation after this time (or sooner if new commits land)",
+        "Sort again",
+        "Rates an issue again after this long, or sooner when new commits land",
         evalInterval,
+        { icon: "refresh" },
       ),
-    );
+    ];
   }
 
   function autopilotSection() {
@@ -771,7 +649,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       "autopilot-enabled",
       ap.enabled,
       () => patch({ enabled: !ap.enabled }),
-      { label: "Enable Autopilot rules", disabled: locked() },
+      { label: "Autopilot", disabled: locked() },
     );
 
     const syncSelect = selectBox(
@@ -784,7 +662,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         ["600", "Every 10 min"],
         ["900", "Every 15 min"],
         ["1800", "Every 30 min"],
-        ["3600", "Every 60 min"],
+        ["3600", "Every hour"],
       ],
       String(ap.syncIntervalSecs),
       (value) => patch({ syncIntervalSecs: Number(value) || 600 }),
@@ -796,8 +674,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       "Desktop notifications",
       [
         ["off", "Off"],
-        ["highSignal", "High signal (P0/P1, CI fail)"],
-        ["all", "All Hub events"],
+        ["highSignal", "Urgent only"],
+        ["all", "Everything"],
       ],
       ap.notifications,
       (value) => patch({ notifications: value }),
@@ -826,26 +704,27 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       "autopilot-review-prs",
       ap.autoReviewPrs,
       () => patch({ autoReviewPrs: !ap.autoReviewPrs }),
-      { label: "Auto-review ready PRs", disabled: locked() || !ap.enabled },
+      { label: "Review ready pull requests", disabled: locked() || !ap.enabled },
     );
     const planToggle = toggleSwitch(
       "autopilot-plan-issues",
       ap.autoPlanHighPriorityIssues,
       () => patch({ autoPlanHighPriorityIssues: !ap.autoPlanHighPriorityIssues }),
-      { label: "Auto-plan P0/P1 issues", disabled: locked() || !ap.enabled },
+      { label: "Plan urgent issues", disabled: locked() || !ap.enabled },
     );
     const fixCiToggle = toggleSwitch(
       "autopilot-fix-ci",
       ap.autoFixMyFailingCi,
       () => patch({ autoFixMyFailingCi: !ap.autoFixMyFailingCi }),
-      { label: "Auto-fix failing CI on my PRs", disabled: locked() || !ap.enabled },
+      { label: "Fix my failing checks", disabled: locked() || !ap.enabled },
     );
 
     const implLabelInput = el("input", "field");
     implLabelInput.type = "text";
     implLabelInput.dataset.key = "autopilot-impl-label";
+    implLabelInput.setAttribute("aria-label", "Build issues labelled");
     implLabelInput.value = ui.implLabelDraft ?? ap.autoImplementLabel ?? "";
-    implLabelInput.placeholder = "e.g. postil:auto (empty = off)";
+    implLabelInput.placeholder = "postil:auto";
     implLabelInput.disabled = locked() || !ap.enabled;
     implLabelInput.addEventListener("input", () => {
       ui.implLabelDraft = implLabelInput.value;
@@ -867,57 +746,77 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       if (event.key === "Enter" && !isComposing(event)) commitLabel();
     });
 
-    return settingSection(
-      "Proactive Hub & Autopilot",
-      el(
-        "p",
-        "settings-hint",
-        "Background sync runs continuously in Rust across monitored repos. Enable Autopilot rules " +
-          "to automatically prepare reviews, plans, or guarded fixes with concurrency and quota limits. " +
-          "Autopilot never merges PRs or branches — everything stays open for you to review and merge.",
+    return [
+      settingSection(
+        null,
+        rowCard(
+          settingRow(
+            "Autopilot",
+            "Starts work on its own when something happens on GitHub. It never merges.",
+            masterToggle,
+            { icon: "pilot" },
+          ),
+          settingRow(
+            "Review ready pull requests",
+            "Read-only: when one opens, and when it gets new commits",
+            reviewToggle,
+            { icon: "eye" },
+          ),
+          settingRow(
+            "Plan urgent issues",
+            "Plans P0 and P1 issues, then waits for your approval",
+            planToggle,
+            { icon: "note" },
+          ),
+          settingRow(
+            "Fix my failing checks",
+            "Writes code: a fix in its own worktree when CI fails on your pull request",
+            fixCiToggle,
+            { icon: "bolt" },
+          ),
+          settingRow(
+            "Build issues labelled",
+            "Writes code: builds Easy issues that carry this label. Empty is off.",
+            implLabelInput,
+            { icon: "tag" },
+          ),
+        ),
       ),
-      settingRow(
-        "Background sync interval",
-        "How often Postil polls GitHub in the background",
-        syncSelect,
+      settingSection(
+        "Limits",
+        rowCard(
+          settingRow(
+            "Runs at once",
+            "Across every project, and one for each project at most",
+            concSelect,
+            { icon: "play" },
+          ),
+          settingRow(
+            "Pause when used",
+            "Starts nothing more once an agent has used this much of its quota",
+            quotaSelect,
+            { icon: "activity" },
+          ),
+        ),
       ),
-      settingRow("Desktop notifications", "Native alerts when monitored repos change", notifSelect),
-      settingRow(
-        "Enable Autopilot",
-        "Allow automatic pipeline launches from Hub events",
-        masterToggle,
+      settingSection(
+        "Always on",
+        rowCard(
+          ...laneRows(),
+          settingRow(
+            "Check GitHub",
+            "How often Postil reads the projects from GitHub",
+            syncSelect,
+            {
+              icon: "clock",
+            },
+          ),
+          settingRow("Notify me", "Notifications of macOS when a project changes", notifSelect, {
+            icon: "bell",
+          }),
+        ),
       ),
-      settingRow(
-        "Max concurrent pipelines",
-        "Global cap across all repos (max 1 per repo)",
-        concSelect,
-      ),
-      settingRow(
-        "Quota pause threshold",
-        "Defer autopilot launches when provider quota reaches this %",
-        quotaSelect,
-      ),
-      settingRow(
-        "Auto-review ready PRs (read-only)",
-        "Run PR review when a non-draft PR opens or receives new commits",
-        reviewToggle,
-      ),
-      settingRow(
-        "Auto-plan P0/P1 issues (Plan Gate)",
-        "Run Hard-lane planning and pause at the Human Plan Gate for approval",
-        planToggle,
-      ),
-      settingRow(
-        "Auto-fix failing CI on my PRs (write)",
-        "Launch a fix pipeline in a worktree when CI fails on your PR",
-        fixCiToggle,
-      ),
-      settingRow(
-        "Auto-implement Easy issues with label (write)",
-        "Automatically implement Easy-lane issues carrying this label",
-        implLabelInput,
-      ),
-    );
+    ];
   }
 
   // hippius-mem: where it stands, what to do next, the output of the last set up as it printed
@@ -927,33 +826,40 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const memory = ui.view.memory;
     const state = memory.state;
     const on = ui.view.settings.agentMemory;
-    const node = settingSection(
-      "Team memory",
-      el(
-        "p",
-        "settings-hint",
-        "hippius-mem keeps the team's decisions and gotchas, for agents to recall before they " +
-          "change code.",
-      ),
-    );
+    const node = el("div", "settings-section");
 
     const shown = memoryState(memory, on);
     const backend = memoryBackendSummary(memory);
-    const row = el("div", `agent-row ${shown.kind}`);
-    const text = el("div", "agent-text");
     const statusText =
       state?.kind === "ready" && backend.storage !== "unknown"
         ? `${shown.label} · ${backend.detail}`
         : shown.label;
-    text.append(el("span", "agent-name", "hippius-mem"), el("span", "agent-usage", statusText));
-    if (state?.path) {
-      text.append(el("span", "agent-command", state.path));
-      row.title = `${shown.label}: ${state.path}`;
+    const said = el("span", "memory-state");
+    said.append(el("span", "agent-usage", statusText), stateMark(shown));
+    const row = settingRow(
+      "hippius-mem",
+      [shown.label, state?.path].filter(Boolean).join(": "),
+      said,
+      { icon: "database" },
+    );
+    row.classList.add("agent-row", shown.kind);
+    const rows = [row];
+    if (state?.kind === "ready" || on) {
+      const flip = () => save(setAgentMemory(ui.view.settings, !on, state));
+      const control = toggleSwitch("agent-memory", on, flip, {
+        label: "Give agents team memory",
+        disabled: locked() || (!on && state?.kind !== "ready"),
+      });
+      rows.push(
+        settingRow(
+          "Give agents team memory",
+          "Agents recall the team's decisions and gotchas before they change code",
+          control,
+          { icon: "users" },
+        ),
+      );
     }
-    row.append(stateMark(shown), text);
-    const card = el("div", "agent-list");
-    card.append(row);
-    node.append(card);
+    node.append(rowCard(...rows));
 
     // doctor's own message, as it printed it, over several lines.
     if (state?.problem) node.append(el("pre", "memory-output failed", state.problem));
@@ -972,9 +878,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         el(
           "p",
           "settings-hint",
-          "Set up runs hippius-mem quickstart --no-wire: it writes hippius-mem's configuration " +
-            "and a local trial vault in your home folder, and prints where. It changes no " +
-            "other tool's settings.",
+          "Set up writes hippius-mem's configuration and a vault in your home folder. It " +
+            "changes no other tool.",
         ),
       );
     } else if (state?.kind === "unconfigured") {
@@ -997,16 +902,6 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
     node.append(memoryActions(state, setup?.status === "running"));
     if (ui.memoryForm) node.append(memoryBackendForm(ui.memoryForm));
-    if (state?.kind === "ready" || on) {
-      const flip = () => save(setAgentMemory(ui.view.settings, !on, state));
-      const control = toggleSwitch("agent-memory", on, flip, {
-        label: "Give agents team memory",
-        disabled: locked() || (!on && state?.kind !== "ready"),
-      });
-      node.append(
-        settingRow("Give agents team memory", "hippius-mem joins every agent's session", control),
-      );
-    }
     return node;
   }
 
@@ -1031,14 +926,14 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     check.disabled = state === null || settingUp;
     actions.append(check);
     if (canSetUp(state)) {
-      const setUp = controlButton("Set up local trial vault", "memory-setup", () =>
+      const setUp = controlButton("Set up", "memory-setup", () =>
         memoryJob("api/memory/setup", { setUp: true }),
       );
       setUp.disabled = settingUp;
       actions.append(setUp);
     }
     if (state && state.kind !== "missing") {
-      const s3 = controlButton("Upgrade to Remote S3…", "memory-s3", () => {
+      const s3 = controlButton("Move to S3…", "memory-s3", () => {
         ui.memoryForm = {
           kind: "s3",
           bucket: "",
@@ -1050,7 +945,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         render();
       });
       s3.disabled = settingUp;
-      const join = controlButton("Join Team Vault…", "memory-join", () => {
+      const join = controlButton("Join a team…", "memory-join", () => {
         ui.memoryForm = { kind: "join", bundle: "" };
         render();
       });
@@ -1132,7 +1027,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const submit = el(
       "button",
       "button primary",
-      form.submitting ? "Working…" : form.kind === "s3" ? "Upgrade to S3" : "Join Vault",
+      form.submitting ? "Working…" : form.kind === "s3" ? "Move" : "Join",
     );
     submit.type = "submit";
     // A key, as the custom agent form's has: the redraw that follows a click on it finds no
@@ -1203,15 +1098,21 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
   function footer() {
     const node = el("footer", "settings-footer");
-    // The path is laid out right to left so that a cut keeps its end, the file name; the
-    // marks keep its own characters left to right, or the leading `/` would move to the end.
-    const path = ui.view?.file ? `\u200E${ui.view.file}\u200E` : "";
-    const file = el("span", "settings-file", path);
-    file.title = ui.view?.file ?? "";
+    const file = el("span", "settings-file");
+    if (ui.view?.file) {
+      file.append(uiIcon("file"));
+      file.title = ui.view.file;
+      file.setAttribute("role", "img");
+      file.setAttribute("aria-label", `Settings file: ${ui.view.file}`);
+    }
     const said = ui.error ?? (ui.saved ? "Saved" : "");
     const status = el("span", `settings-status${ui.error ? " failed" : ""}`, said);
     status.setAttribute("role", "status");
     node.append(file, status);
+    if (ui.section === "agents" && ui.view?.agents) {
+      node.append(rescanButton("rescan", rescanAgents, { scanning: ui.scanning }));
+    }
+    node.append(controlButton("Done", "done", () => dialogEl.close(), "button primary"));
     return node;
   }
 
@@ -1257,19 +1158,14 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       }
       ui.error = null;
       ui.saved = false;
-      if (section) {
-        ui.section = section;
-        ui.chosen = true;
-      }
+      if (section) ui.section = section;
       render();
       dialogEl.showModal();
       // `showModal` focuses the first control, the close button, which then shows a focus
       // ring no one asked for. The dialog itself takes the focus instead; Tab still reaches
       // every control, and Escape still closes it.
       dialogEl.focus();
-      if (section) goToSection(section);
       await refresh().catch(fail);
-      if (section && dialogEl.open) goToSection(section);
     },
     close() {
       if (dialogEl.open) dialogEl.close();

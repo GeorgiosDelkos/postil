@@ -112,6 +112,13 @@ test("replyProblem names both versions and the missing tools", () => {
 
 // ---- The views, on a few fake DOM nodes ------------------------------------------------------
 
+// The icons' shapes are not read here, so their parser finds none.
+globalThis.DOMParser = class {
+  parseFromString() {
+    return { documentElement: { childNodes: [] } };
+  }
+};
+
 class FakeElement extends EventTarget {
   constructor(tag) {
     super();
@@ -138,6 +145,10 @@ class FakeElement extends EventTarget {
 
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
+  }
+
+  cloneNode() {
+    return new FakeElement(this.tagName);
   }
 
   // As the DOM's: text nodes are among them here too.
@@ -212,6 +223,7 @@ async function withPage(answer, run) {
   const byId = new Map();
   globalThis.document = {
     createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
     getElementById: (id) => {
       if (!byId.has(id)) byId.set(id, new FakeElement("div"));
       return byId.get(id);
@@ -770,11 +782,11 @@ test("a Save still pending when its dialog closes goes on, and says how it went"
         await settle();
         if (expected === "saved") {
           assert.deepEqual(told.saved, [outcome], "the tab is told, as after a Save in view");
-          assert.equal(toast.textContent, "Saved to team memory.");
+          assert.equal(one(toast, "toast-text").textContent, "Saved to team memory.");
           outcome = { state: "failed", error: "vault locked" };
         } else {
           assert.deepEqual(told.saved, []);
-          assert.equal(toast.textContent, "Memory not saved: vault locked");
+          assert.equal(one(toast, "toast-text").textContent, "Memory not saved: vault locked");
         }
       }
       assert.equal(asked.filter((line) => line === "POST api/memory/remember").length, 4);

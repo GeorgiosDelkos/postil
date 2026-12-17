@@ -7,7 +7,7 @@
 
 import { askWarning, dialogHeader, dialogSection } from "./dialog-parts.js";
 import { attachDictation } from "./dictation.js";
-import { el, icon, isComposing, showToast } from "./dom.js";
+import { el, icon, isComposing, showError } from "./dom.js";
 import { fileIcon, folderIcon } from "./icons.js";
 
 // `dialogEl` is the `<dialog>`. The callbacks:
@@ -17,7 +17,7 @@ import { fileIcon, folderIcon } from "./icons.js";
 //   (`GET api/run/uncommitted`), or null when they cannot be read;
 // - `openSend()` opens the tray's send step when `Cmd-Shift-Enter` is pressed with no draft;
 // - `report(text)` tells a refusal that came back once the dialog was closed (a toast).
-export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, report = showToast }) {
+export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, report = showError }) {
   // The path, kind ("file" or "folder") and intent ("change" or "ask") of the note being
   // written, while the dialog is open.
   let writing = null;

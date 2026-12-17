@@ -1,7 +1,7 @@
-// Recent-files MRU tracker and `⌘E` quick switcher dialog for the Reader workspace.
+// The files opened last, and the box that goes back to one of them (`⌘E`).
 
-import { dialogHeader } from "./dialog-parts.js";
-import { el, isComposing, showToast } from "./dom.js";
+import { showError, showToast } from "./dom.js";
+import { palette } from "./palette.js";
 
 const MAX_RECENT_FILES = 30;
 const MRU_STORAGE_KEY = "postil.mru.v1";
@@ -26,10 +26,30 @@ function saveStoredMru(byRepo) {
   }
 }
 
-export function createMruSwitcher({ state, openFile, beforeOpen }) {
+export function createMruSwitcher({ dialogEl, state, openFile, beforeOpen }) {
   // Key MRU history per repository root so switching projects never leaks file paths across repos.
   const byRepo = loadStoredMru();
-  let mruDialog = null;
+  let shown = [];
+  const list = palette({
+    dialogEl,
+    label: "Recent files",
+    limit: MAX_RECENT_FILES,
+    onError: showError,
+    entries: () =>
+      shown.map((path) => {
+        const slash = path.lastIndexOf("/");
+        return {
+          id: path,
+          icon: "file",
+          label: path.slice(slash + 1),
+          tag: slash === -1 ? "" : path.slice(0, slash),
+          run() {
+            beforeOpen?.();
+            return openFile(path);
+          },
+        };
+      }),
+  });
 
   function repoKey() {
     return state.repo?.root ?? "";
@@ -48,90 +68,13 @@ export function createMruSwitcher({ state, openFile, beforeOpen }) {
     const key = repoKey();
     const known = new Set(state.repo?.files ?? []);
     const recentFiles = byRepo.get(key) ?? [];
-    const items = recentFiles.filter((p) => known.has(p));
-    if (items.length === 0) {
-      showToast("No recently opened files yet.");
+    shown = recentFiles.filter((path) => known.has(path));
+    if (shown.length === 0) {
+      showToast("No file opened yet.");
       return;
     }
-    if (!mruDialog) {
-      mruDialog = el("dialog", "note-dialog definitions-dialog");
-      mruDialog.id = "mru-dialog";
-      mruDialog.setAttribute("aria-labelledby", "mru-dialog-title");
-      document.body.append(mruDialog);
-      mruDialog.addEventListener("mousedown", (event) => {
-        if (event.target === mruDialog) mruDialog.close();
-      });
-    }
-    mruDialog.replaceChildren();
-    const head = dialogHeader({
-      title: "Recent files",
-      titleId: "mru-dialog-title",
-      onClose: () => mruDialog.close(),
-    });
-    const filterWrap = el("div", "mru-filter");
-    const filter = el("input", "field");
-    filter.type = "text";
-    filter.placeholder = "Filter recent files…";
-    filterWrap.append(filter);
-    const list = el("div", "definitions-list");
-    let shown = items;
-    let active = items.length > 1 ? 1 : 0;
-
-    function pick(path) {
-      mruDialog.close();
-      beforeOpen?.();
-      void openFile(path);
-    }
-
-    function render() {
-      list.replaceChildren();
-      if (shown.length === 0) {
-        list.append(el("div", "empty", "No matching recent files."));
-        return;
-      }
-      shown.forEach((path, idx) => {
-        const btn = el("button", "definition-card");
-        btn.type = "button";
-        btn.classList.toggle("active", idx === active);
-        const slash = path.lastIndexOf("/");
-        const base = slash === -1 ? path : path.slice(slash + 1);
-        const dir = slash === -1 ? "" : path.slice(0, slash);
-        btn.append(el("span", "definition-place", base), el("span", "definition-kind", dir));
-        btn.addEventListener("click", () => pick(path));
-        list.append(btn);
-      });
-      list.children[active]?.scrollIntoView({ block: "nearest" });
-    }
-
-    filter.addEventListener("input", () => {
-      const q = filter.value.trim().toLowerCase();
-      shown = q ? items.filter((p) => p.toLowerCase().includes(q)) : items;
-      active = 0;
-      render();
-    });
-    filter.addEventListener("keydown", (event) => {
-      if (isComposing(event)) return;
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        if (shown.length) active = (active + 1) % shown.length;
-        render();
-      } else if (event.key === "ArrowUp") {
-        event.preventDefault();
-        if (shown.length) active = (active - 1 + shown.length) % shown.length;
-        render();
-      } else if (event.key === "Enter") {
-        event.preventDefault();
-        if (shown[active]) pick(shown[active]);
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        mruDialog.close();
-      }
-    });
-
-    mruDialog.append(head, filterWrap, list);
-    render();
-    mruDialog.showModal();
-    filter.focus();
+    // The first is the file that is open: the one before it is marked.
+    list.open({ first: 1 });
   }
 
   return { record, open };

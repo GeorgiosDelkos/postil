@@ -130,28 +130,6 @@ export const CURATED_QUOTES = [
   },
 ];
 
-export function greetingForHour(hour, userName = null) {
-  let base;
-  if (hour >= 5 && hour < 12) base = "Good morning";
-  else if (hour >= 12 && hour < 17) base = "Good afternoon";
-  else if (hour >= 17 && hour < 22) base = "Good evening";
-  else base = "Quiet hours";
-  const clean = typeof userName === "string" ? userName.trim() : "";
-  return clean ? `${base}, ${clean}` : base;
-}
-
-export function formatToday(date = new Date()) {
-  try {
-    return new Intl.DateTimeFormat(undefined, {
-      weekday: "long",
-      month: "long",
-      day: "numeric",
-    }).format(date);
-  } catch {
-    return date.toDateString();
-  }
-}
-
 export function dailyFallbackQuote(date = new Date()) {
   const start = new Date(date.getFullYear(), 0, 0);
   const diff = date - start;

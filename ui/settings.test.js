@@ -334,7 +334,7 @@ test("Set up is offered only when doctor found no configuration, whatever its ex
 test("capability tier slots validate enabled agents, block disabling, and support lane toggles", () => {
   const added = addTierSlot(settings(), "frontier", "Claude", "opus-4.5").settings;
   assert.deepEqual(added.modelTiers.frontier, [slot("Claude", "opus-4.5")]);
-  assert.match(setEnabled(added, "Claude", false).error, /Tier 3 \(Frontier\)/);
+  assert.match(setEnabled(added, "Claude", false).error, /one of the Frontier models/);
   assert.match(addTierSlot(settings(), "fast", "Antigravity").error, /Turn Antigravity on first/);
 
   const updated = setTierSlotModel(added, "frontier", 0, "opus-5").settings;
@@ -480,6 +480,13 @@ test("pendingImplLabelSave returns a full settings update on dialog close when c
 
 // As much of an element as the settings dialog draws with: its children, its listeners, and
 // the two lookups the dialog makes, by class and by `data-key`.
+// The icons' shapes are not read here, so their parser finds none.
+globalThis.DOMParser = class {
+  parseFromString() {
+    return { documentElement: { childNodes: [] } };
+  }
+};
+
 class FakeNode {
   constructor() {
     this.className = "";
@@ -494,6 +501,10 @@ class FakeNode {
 
   setAttribute() {}
 
+  cloneNode() {
+    return new FakeNode();
+  }
+
   append(...items) {
     this.children.push(...items.filter((item) => item instanceof FakeNode));
   }
@@ -504,6 +515,10 @@ class FakeNode {
   }
 
   after() {}
+
+  matches() {
+    return false;
+  }
 
   contains() {
     return false;
@@ -565,7 +580,10 @@ async function withSettingsPage(run) {
     file: "/settings.json",
   };
   const asked = [];
-  globalThis.document = { createElement: () => new FakeNode() };
+  globalThis.document = {
+    createElement: () => new FakeNode(),
+    createElementNS: () => new FakeNode(),
+  };
   globalThis.window = { addEventListener() {} };
   globalThis.HTMLTextAreaElement = globalThis.HTMLInputElement = class {};
   globalThis.fetch = async (route, init) => {

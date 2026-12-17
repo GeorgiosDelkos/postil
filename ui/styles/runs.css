@@ -345,7 +345,7 @@
   color: var(--accent);
 }
 
-/* Where the thread's work is and what Apply and the pull request do with it, under the bar. */
+/* Where the thread's work is, under the bar. */
 .run-thread-line {
   display: flex;
   flex-direction: column;
@@ -1148,19 +1148,6 @@ body.resizing * {
 
 .note-item.confirming .note-send {
   display: none;
-}
-
-.note-dialog {
-  width: min(var(--dialog-wide), 100vw - 48px);
-}
-
-.note-dialog[open] {
-  display: flex;
-  flex-direction: column;
-}
-
-.note-dialog::backdrop {
-  background: var(--scrim);
 }
 
 .note-dialog-header .status-icon {

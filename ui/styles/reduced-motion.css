@@ -1,17 +1,10 @@
 /* Reduced-motion overrides loaded last in ui/index.html so they override animations and
    transitions declared in app.css and every ui/styles/*.css partial. */
 @media (prefers-reduced-motion: reduce) {
-  :root {
-    --motion-fast: 0ms;
-  }
-
   .composer,
   .note-dialog[open],
   .settings[open],
   .wizard[open],
-  .note-dialog[open]::backdrop,
-  .settings[open]::backdrop,
-  .wizard[open]::backdrop,
   .toast:not([hidden]),
   .changes-view:not([hidden]),
   .prompt-preview:not([hidden]),
@@ -20,14 +13,16 @@
   .run-progress-segment.summary-busy,
   .status-icon.starting,
   .status-icon.working,
-  .quota-popover:not([hidden]),
   .sheet[open],
   .palette[open],
   .line-span.is-live::after,
   .line-head::after,
+  .line-ruler.is-reading::after,
   .spine-head::after,
   .orb::after,
-  .is-holding {
+  .is-holding,
+  .hover-hint:popover-open,
+  .icon-button.is-busy .ui-icon {
     animation: none;
   }
   body.panes-moving > .left-rail,
@@ -40,6 +35,11 @@
   .line-lane,
   .switch,
   .switch::after,
+  .tile,
+  .agent-tile-actions,
+  .wizard-step,
+  .wizard-step::before,
+  .inbox-disclosure,
   .map-edge,
   .map-edge-line,
   .map-node,

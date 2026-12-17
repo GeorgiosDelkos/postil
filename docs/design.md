@@ -35,15 +35,15 @@ edits in isolated worktrees.
 
 ## The loop
 
-1. **Open.** `postil .` in a repository; or `postil` alone, which shows the welcome screen:
-   Open Folder (`Cmd-O`, the native dialog), the recent projects, or a folder dropped on the
-   window. A folder outside any repository gets an offer to make it one (`git init`). One
+1. **Open.** `postil .` in a repository; or `postil` alone, which shows the projects: a tile
+   for each, the open one lit by how it stands, and Open (`Cmd-O`, the native dialog). A folder
+   dropped on the window opens too. A folder outside any repository gets an offer to make it one (`git init`). One
    window shows one project; opening another replaces it, and the project name in the top bar
-   leads back to the welcome screen. The file list comes from `git ls-files` plus untracked
+   leads back to the projects. The file list comes from `git ls-files` plus untracked
    files that are not ignored.
 2. **Read.** A file tree on the left, a fuzzy finder on `Cmd-P`, one code pane with syntax colors.
-   Diff in the dock shows every uncommitted change against `HEAD` (the index before the first
-   commit) in the Changes view, from `GET /api/working-diff`, or with `?path=` those of one
+   Diff in the dock shows every uncommitted change against `HEAD` (against nothing before the first
+   commit), new files included, in the Changes view, from `GET /api/working-diff`, or with `?path=` those of one
    file, read and bounded as a run's diff is (section "The changes view"). The line over the
    code has a bead for each of the last 24 commits that touched the file
    (`GET /api/file/commits?path=`) and an amber one at its end for what is not committed; a
@@ -102,15 +102,24 @@ Rules for this app:
   link shown in the code").
 - **Cards on a canvas.** Three rounded panes with hairline borders and 8 px gaps. No toolbars, no
   icon rows, no status bar full of counters.
-- **One scale, one size per kind of thing** (asked for by the owner on 2026-11-28). The top of
-  `ui/app.css` declares the scale every rule draws from: text at 11, 12, 13 and 14 px; radii of
-  8 (badges), 12 (fields and rows; buttons are pills), 14 (cards) and 18 px (panes, dialogs,
-  menus); every button, field,
-  select and segmented control 28 px tall (24 px inside a card's row, 36 px for the send bar's
-  main action); every pane header 40 px with a 12 px inset that the lists and cards below it
-  share; every dialog one of three widths (520, 640, 760 px) with a 48 px header, a 20 px inset,
-  a 52 px footer and the same close button. Section labels are one style of small capitals and
-  badges one shape.
+- **One scale, one size per kind of thing** (asked for by the owner on 2026-11-28, set again on
+  2026-12-17). The top of `ui/app.css` declares the scale every rule draws from: text at 12
+  (what is around the work), 13 (the work), 16 (a sheet's title), 20 (an item's) and 24 px (the
+  one line of a whole screen); radii of 12 px (rows, fields, cards and panes) and 24 px (sheets),
+  and round buttons; controls 32 px tall (28 px in a pane, 24 px inside a row), rows and pane
+  headers 48 px, the top bar 56 px. Labels are in sentence case.
+- **One sheet.** Every dialog is the same frame: 640 px wide (880 px for what holds code: a
+  note, a run, a node of the map), a 56 px header with its title, what there is to choose in the
+  middle and the close button, a body with a 24 px inset, and a 64 px footer with its main action
+  at the right. Settings, Usage and the setup wizard keep one height, so that going from page to
+  page moves no edge. Writing an issue or a plan is one sheet with its fields alone
+  (`ui/new-sheet.js`); the project, the labels and drafting at once are icons at its foot.
+- **Few words; the rest on request.** A setting is an icon, a name and its control, a tile a
+  logo and a name. What a thing does, its path, its shortcut and its details are its hover text,
+  drawn by the page 350 ms after the pointer rests on it (`ui/hints.js`).
+- **A signal, not a message box.** What has no better place to show is a pill over the dock, in
+  the colour of what it means, with an icon and a close button (`showToast`, `ui/dom.js`). Work
+  goes by itself after 5 s, what went wrong after 9.
 - **A cockpit around one timeline** (asked for by the owner on 2026-12-17). One top bar, 56 px
   tall in every view, so switching views moves no edge: the project and branch (a click
   switches project), the three views in the middle (Timeline, Code, Map), and at the right a
@@ -264,7 +273,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), using the shared watchdog budget. |
 | `ui/index.html`, `ui/app.css`, `ui/styles/*.css`, `ui/app.js`, `ui/app-mru.js` | The page. `app.css` holds the two palettes and base chrome; `ui/styles/` holds feature partials with `reduced-motion.css` loaded last; `app.js` wires the views and `app-mru.js` drives the `⌘E` recent-files switcher. |
 | `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/notes-margin.js`, `ui/file-history.js`, `ui/code-dock.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the notes level with their lines and the file's commits (both tested with `node --test`), the dock of Code and Map, the right-click menu, the welcome screen and daily quotes, the pane dividers. |
-| `ui/dom.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the toast and two-click delete; the parts both dialogs draw; the question form. |
+| `ui/dom.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the signal pill and two-click delete; the parts both dialogs draw; the question form. |
 | `ui/settings.js`, `ui/settings-controls.js`, `ui/settings-dialog.js` | The settings dialog: its rules (tested with `node --test`), shared controls, and drawing. |
 | `ui/wizard.js`, `ui/wizard-dialog.js` | The first-run startup wizard: its rules (tested with `node --test`) and 4-step dialog. |
 | `ui/run.js`, `ui/run-panel.js` | The send step's and the run panel's rules (tested with `node --test`), and the run panel: `run-store.js` reads the runs, `run-tab.js` and `run-dialog.js` draw them. |
@@ -289,22 +298,24 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `src/usage.rs`, `src/usage/scanner.rs`, `src/usage/scanner/parsers.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, cached across restarts in `usage-scan-cache.json`. |
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
-| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), New Issue modal, and the item opened from the timeline with its lane picker. |
+| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, and the item opened from the timeline with its lane picker. |
+| `ui/form-sheet.js`, `ui/new-sheet.js` | The sheet that writes something, and the one for a new issue or plan. |
+| `ui/hints.js` | What a button does, beside it: the hover text, its place and its shortcut (tested with `node --test`). |
 | `ui/line-model.js`, `ui/line-view.js`, `ui/spine-view.js` | The timeline: which lanes there are and where their stages fall (tested with `node --test`), the lanes drawn, and the row of stages over an opened item. |
 | `ui/palette.js`, `ui/sheet.js`, `ui/hub-sheets.js` | Find or do anything (`Cmd-K`), the frame every sheet shares, and the repositories, Autopilot and activity sheets. |
 | `ui/cockpit-parts.js`, `ui/item-frame.js` | What an item's page is made of: the state card, lamps, beads, icons that open what is behind them, pills and buttons that are held to confirm; and the page's frame with its dock and the box to write in. |
-| `ui/plan-helpers.js`, `ui/plan-dialogs.js`, `ui/plan-view.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), the New Plan dialog, and the plan with its editor, judge, sub-issues and the talk with the planner. |
+| `ui/plan-helpers.js`, `ui/plan-view.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
 | `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-turns.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
-| `ui/inbox.js` | The rail's inbox: the runs and pipelines as Needs you, Working and Done. |
+| `ui/inbox.js` | The work in the rail in place of the files: the runs and pipelines as You, Agents and Done. |
 | `ui/changes-view.js`, `ui/diff-parts.js`, `ui/patch.js` | The changes view ("The changes view"), shared syntax-highlighted diff line rendering, and the unified diff parser with intraline pairs (tested with `node --test`). |
 | `ui/tree.js`, `ui/icons.js`, `ui/fuzzy.js` | The file tree's rows, the icon a row shows, and the fuzzy finder's ranking (tested with `node --test`). |
 | `ui/note-place.js`, `ui/path-note-dialog.js` | What a note is on and how the page names it; the dialog that writes a note on a file or folder. |
 | `ui/question.js` | An agent's question as a form: its fields, and the reply from what was chosen (tested with `node --test`). |
 | `ui/mermaid.js` | Mermaid flowcharts, sequence and state diagrams in a reply, drawn as SVG (tested with `node --test`). |
 | `ui/dictation.js`, `ui/voice.js` | Dictation on the page, and the voice commands' grammar (tested with `node --test`). |
-| `ui/usage-bar.js` | The quota rings in the top bar, their popover, and the quota badges in agent menus. |
+| `ui/usage-bar.js` | The quota rings in the top bar, and the quota badges in agent menus. |
 | `ui/bench.js` | The benchmark the app runs with `--bench FILE`. |
 
 ### Data structures
@@ -1702,9 +1713,9 @@ engineer turns on one by one.
 ### Settings
 
 `~/.config/postil/settings.json` (`src/settings.rs`), edited in the settings dialog: the Settings
-button in the top bar, `Cmd-,`, or Postil > Settings. The dialog lists its sections
-on the left (Appearance, Startup, Agents, Model tiers, Lanes & Hub, Autopilot, Team memory); a
-click scrolls to one, and the list marks the one scrolled to. Every change saves at once. The
+button in the top bar, `Cmd-,`, or Postil > Settings. The dialog has five pages, each an icon in its header
+(Look, Agents, Models, Autopilot, Team memory), and shows one at a time. Every change saves at
+once. The
 settings are the theme (system, light, dark), the code font size (11 to 20 px; the line
 height keeps the 22:13 proportion), the tab width (2, 4, 8), whether a start without a folder
 reopens the last project, the agents above, and whether agents get team memory
@@ -1735,7 +1746,7 @@ When `~/.config/postil/settings.json` does not exist yet (first launch, outside 
 a modal startup wizard (`ui/wizard.js`, `ui/wizard-dialog.js`) opens over the window and walks
 through installed agents, the default agent and optional reviewers with their models,
 appearance (with a live code preview) and startup behavior, and a readiness summary (`git`,
-`npx`, `gh`). It is drawn as the main window's panes are (section "Look and feel"). Completing or
+`npx`, `gh`). Its four steps are dots in the sheet's foot (section "Look and feel"). Completing or
 skipping the wizard writes `settings.json` in one save (Skip writes the defaults with the
 installed built-in agents turned on, and team memory when hippius-mem is ready; it waits,
 disabled, until the scan has found the agents, as before that it would turn none on);
@@ -1745,12 +1756,12 @@ from Settings.
 
 ### Usage
 
-The Usage view — the quota rings in the top bar and their popover (`ui/usage-bar.js`),
+The Usage view — the quota rings in the top bar (`ui/usage-bar.js`),
 the mini quota bars inside the agent picker, and the full Usage dialog (the Usage button beside
 Settings, View > Usage, `Shift-Cmd-U`) — shows, per agent, the provider account's live quota and
 combined Postil + local CLI session activity. The strip shows a ring per
-agent with what is left of its tightest window, the picker a bar; the popover lists every
-window.
+agent with what is left of its tightest window, the picker a bar; a click on the rings
+opens the dialog, which has a ring per agent, and every window of the one clicked.
 `GET /api/usage?scope=project|all&range=24h|7d|30d|all` answers it, and
 `POST /api/usage/refresh` probes quotas and rescans changed transcripts (a refresh while a
 scan runs has that scan go again when it ends). The ranges roll back from now: the process has

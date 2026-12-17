@@ -698,11 +698,11 @@ export function runDialog({
         return line;
       }
       end.append(discardButton(root, isLive(store.byId(latest.id) ?? latest)));
-      line.append("It only reads: it changed no file. Discard ends it and frees its worktree.");
+      line.append("It only read: no file changed.");
       return line;
     }
     if (record.state === "applied") {
-      line.append("Applied to your working tree, uncommitted, from ", branch(), ".");
+      line.append("Applied to your working tree, from", branch());
       return line;
     }
     if (record.state === "discarded") {
@@ -722,15 +722,13 @@ export function runDialog({
     apply.addEventListener("click", () => endWith(root, "apply", [apply, discard]));
     end.append(pullRequestButton(root, record, busy), discard, apply);
 
-    line.append("Its work is on ", branch(), ", in a worktree of its own. ");
-    if (pull?.state === "open") {
-      line.append("Its pull request is open on GitHub. Apply brings the changes into your tree.");
-    } else if (pull) {
-      const how = pull.state === "merged" ? "Merged" : "Closed";
-      line.append(`${how} on GitHub: Discard ends the thread and frees its worktree.`);
-    } else {
+    // The branch alone; what the buttons do is their hover text, and where it is, its own.
+    const on = branch();
+    on.title = "The thread's branch, in a worktree of its own";
+    line.append(on);
+    if (pull && pull.state !== "open") {
       line.append(
-        "Apply writes it into your working tree, uncommitted; Open pull request pushes it and opens a draft.",
+        el("div", "muted", pull.state === "merged" ? "Merged on GitHub" : "Closed on GitHub"),
       );
     }
     const notes = [];

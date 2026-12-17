@@ -7,7 +7,7 @@ import { agentLogoIcon, el, keepFocus, postilCheckbox, uiIcon, webUrl } from "./
 import { formatAge, laneLabel, parseIssueLabels } from "./hub.js";
 import { itemFrame, linksKey } from "./item-frame.js";
 import { fillMarkdown, markdownView } from "./markdown-view.js";
-import { openCreatePlanModal } from "./plan-dialogs.js";
+import { openNewSheet } from "./new-sheet.js";
 import {
   PLAN_QUICK_ACTIONS,
   formatStepsForEditor,
@@ -51,6 +51,9 @@ export function planView({
   findButton,
   onActiveChange,
   onPlanCreated = null,
+  // Writes it as an issue instead, with what was typed.
+  newIssue = null,
+  canCreateIssue = () => false,
   onOpenHubIssue,
   onLaunchLane,
   onError,
@@ -1177,12 +1180,12 @@ export function planView({
     renderMain();
   }
 
-  async function openCreateDialog({ repoPath = null, title = "", goal = "", labels = [] } = {}) {
-    if (!createDialogEl || createDialogEl.open || ui.openingCreate) return;
+  // `typed` is what the new issue's sheet held, when the engineer changed their mind there.
+  async function openCreateDialog(typed = {}) {
+    if (!createDialogEl || ui.openingCreate) return;
     ui.openingCreate = true;
     try {
       await ensureMonitoredRepos?.();
-      if (createDialogEl.open) return;
       const repos = (getMonitoredRepos?.() ?? []).filter((r) => r.exists !== false);
       if (!repos.length) {
         onError?.("Add at least one monitored repository in Hub before starting a plan.");
@@ -1190,24 +1193,34 @@ export function planView({
       }
       const currentRoot = getCurrentRepoRoot?.();
       const initialRepo =
-        (repoPath && repos.find((r) => r.path === repoPath)?.path) ||
+        repos.find((r) => r.path === typed.repo)?.path ||
         (currentRoot && repos.find((r) => r.path === currentRoot)?.path) ||
         repos[0].path;
-      openCreatePlanModal({
+      openNewSheet({
         dialog: createDialogEl,
+        kind: "plan",
         repos,
-        initialRepo,
-        title,
-        goal,
-        labels,
-        fetchJson,
-        onCreated(created, initialPrompt) {
+        ...typed,
+        repo: initialRepo,
+        switchKind: canCreateIssue() ? newIssue : null,
+        async create({ repo, title, body, labels, start }) {
+          const goal = body.trim();
+          const created = await fetchJson("api/plans", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              repoPath: repo,
+              repoName: repos.find((r) => r.path === repo)?.name ?? "",
+              title,
+              goal,
+              labels,
+            }),
+          });
           upsertPlan(created);
           onPlanCreated?.(created);
           render();
-          if (initialPrompt) {
-            void sendTurn(created, initialPrompt);
-          }
+          const { prompt } = PLAN_QUICK_ACTIONS[0];
+          if (start) void sendTurn(created, goal ? `${goal}\n\n${prompt}` : prompt);
         },
       });
     } finally {

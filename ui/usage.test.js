@@ -87,16 +87,17 @@ test("highestQuotaTone flags >=90% as warn and >=95% as critical", () => {
 });
 
 test("summaryItems, usageUrl, and tokenBreakdownTitle format view metadata", () => {
-  const items = summaryItems(
-    { runs: 1, totalTokens: 160, cost: { amount: 0.02, currency: "USD" }, durationSecs: 12 },
-    2,
-  );
+  const items = summaryItems({
+    runs: 1,
+    totalTokens: 160,
+    cost: { amount: 0.02, currency: "USD" },
+    durationSecs: 12,
+  });
   assert.deepEqual(items, [
     { label: "run", value: "1" },
     { label: "tokens", value: "160" },
     { label: "reported", value: "$0.02" },
     { label: "active", value: "12s" },
-    { label: "agents", value: "2" },
   ]);
   assert.equal(usageUrl("api/usage", "project", "7d"), "api/usage?scope=project&range=7d");
   assert.ok(tokenBreakdownTitle({ inputTokens: 120, outputTokens: 30 }).includes("Input:"));

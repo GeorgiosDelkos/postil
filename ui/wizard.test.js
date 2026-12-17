@@ -222,20 +222,20 @@ test("wizardSummary and readinessItems describe the chosen settings and tools", 
   assert.deepEqual(
     wizardSummary(draft, models).map((item) => [item.label, item.value]),
     [
-      ["Enabled agents", "Claude, Antigravity"],
-      ["Send notes to", "Claude · Opus 5.5"],
-      ["Reviewers", "Antigravity · gemini-4-neon → Claude"],
-      ["Appearance", "Dark · 15 px · 2-space tabs"],
-      ["Startup", "Reopen the last project"],
+      ["Agents", "Claude, Antigravity"],
+      ["Builds", "Claude · Opus 5.5"],
+      ["Reviews", "Antigravity · gemini-4-neon → Claude"],
+      ["Look", "Dark · 15 px · 2-space tabs"],
+      ["Starts with", "The last project"],
     ],
   );
   const unset = wizardSummary(defaults(), {});
   assert.deepEqual(
     unset.filter((item) => item.muted).map((item) => [item.label, item.value]),
     [
-      ["Enabled agents", "None"],
-      ["Send notes to", "Not chosen yet"],
-      ["Reviewers", "None (review changes yourself)"],
+      ["Agents", "None"],
+      ["Builds", "Not chosen yet"],
+      ["Reviews", "You"],
     ],
   );
 

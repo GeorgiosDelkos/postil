@@ -12,19 +12,6 @@
   color: var(--removed);
 }
 
-.plan-create-dialog {
-  width: min(var(--dialog-standard), calc(100vw - 32px));
-}
-
-.plan-auto-start-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--fs-xs);
-  color: var(--text-soft);
-  cursor: pointer;
-}
-
 /* What waits behind the icons of a plan. */
 .plan-issues,
 .plan-judge,

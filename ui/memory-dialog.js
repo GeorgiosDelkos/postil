@@ -10,7 +10,7 @@
 import { dialogHeader, dialogSection as section } from "./dialog-parts.js";
 import { fillMarkdown } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
-import { el, isComposing, showToast } from "./dom.js";
+import { el, isComposing, showError, showToast } from "./dom.js";
 import {
   MEMORY_BODY_LIMIT,
   MEMORY_POLL_MS,
@@ -402,7 +402,7 @@ export function rememberDialog(dialogEl, { memoryRepo, openMemory, onDraftStarte
             showToast("Saved to team memory.");
             onSaved(reply);
           } else {
-            showToast(`Memory not saved: ${replyProblem(reply)}`);
+            showError(`Memory not saved: ${replyProblem(reply)}`);
           }
           return;
         }
