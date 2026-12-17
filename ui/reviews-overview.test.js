@@ -253,6 +253,8 @@ test("noteDetailDigest changes with what the detail shows of the run, not with e
 
 test("autoPrVerdict, verdictMeta, and formatPrReviewFixInstructions handle findings and clean PRs", () => {
   assert.equal(autoPrVerdict("running", 2), "comment");
+  assert.equal(autoPrVerdict("failed", 0), "comment");
+  assert.equal(autoPrVerdict("stopped", 0), "comment");
   assert.equal(autoPrVerdict("completed", 2), "requestChanges");
   assert.equal(autoPrVerdict("completed", 0), "approve");
 

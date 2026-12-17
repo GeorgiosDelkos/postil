@@ -435,7 +435,7 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
   assert.equal(unreviewedPr.stages.find((s) => s.id === "merge").state, "upcoming");
 
   // After Post Review & Fix completes and pushes, Review & CI is done and Merge is the final step,
-  // even if GitHub still reports CHANGES_REQUESTED from the posted review.
+  // even if GitHub still reports CHANGES_REQUESTED from our posted requestChanges review.
   const fixedAfterPost = buildItemTimeline({
     id: "pr:/repo::7",
     kind: "pr",
@@ -464,7 +464,7 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
       kind: "pullRequest",
       writablePr: false,
       status: "completed",
-      prReviewSubmitted: { verdict: "comment", commentsCount: 1, submittedAt: 150 },
+      prReviewSubmitted: { verdict: "requestChanges", commentsCount: 1, submittedAt: 150 },
       createdAt: 100,
     },
     thread: {
@@ -483,4 +483,95 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
   assert.equal(fixedAfterPost.stages.find((s) => s.id === "review_ci").state, "done");
   assert.equal(fixedAfterPost.stages.find((s) => s.id === "merge").state, "attention");
   assert.equal(fixedAfterPost.defaultStageId, "merge");
+
+  // Post Only with findings on own PR (downgraded to comment with commentsCount > 0) does NOT
+  // falsely mark Review & CI approved or advance to Merge.
+  const postOnlyFindings = buildItemTimeline({
+    id: "pr:/repo::8",
+    kind: "pr",
+    repoPath: "/repo",
+    number: 8,
+    title: "Own PR with findings",
+    hubItem: { kind: "pullRequest", number: 8, isDraft: false, checks: [], reviewDecision: null },
+    pipeline: {
+      id: "R23",
+      kind: "pullRequest",
+      writablePr: false,
+      status: "completed",
+      prReviewSubmitted: { verdict: "comment", commentsCount: 2, submittedAt: 150 },
+      createdAt: 100,
+    },
+  });
+  assert.equal(postOnlyFindings.stages.find((s) => s.id === "review_ci").state, "attention");
+  assert.equal(postOnlyFindings.stages.find((s) => s.id === "merge").state, "upcoming");
+  assert.equal(postOnlyFindings.defaultStageId, "review_ci");
+
+  // Failed writable Fix PR keeps Review & CI upcoming instead of jumping to Merge.
+  const failedFix = buildItemTimeline({
+    id: "pr:/repo::9",
+    kind: "pr",
+    repoPath: "/repo",
+    number: 9,
+    title: "Failed fix",
+    hubItem: { kind: "pullRequest", number: 9, isDraft: false, checks: [], reviewDecision: null },
+    pipeline: {
+      id: "R25",
+      kind: "pullRequest",
+      writablePr: true,
+      status: "failed",
+      currentStage: 0,
+      stages: [{ kind: "implement", label: "Fixer", status: "failed", error: "test failed" }],
+      createdAt: 200,
+    },
+    prReviewPipeline: {
+      id: "R24",
+      kind: "pullRequest",
+      writablePr: false,
+      status: "completed",
+      prReviewSubmitted: { verdict: "comment", commentsCount: 1, submittedAt: 150 },
+      createdAt: 100,
+    },
+  });
+  assert.equal(failedFix.stages.find((s) => s.id === "implement").state, "failed");
+  assert.equal(failedFix.stages.find((s) => s.id === "review_ci").state, "upcoming");
+  assert.equal(failedFix.stages.find((s) => s.id === "merge").state, "upcoming");
+
+  // An older fix (createdAt < submittedAt) or one with zero commits does not satisfy a newer
+  // review.
+  const staleFix = buildItemTimeline({
+    id: "pr:/repo::10",
+    kind: "pr",
+    repoPath: "/repo",
+    number: 10,
+    title: "Stale fix",
+    hubItem: { kind: "pullRequest", number: 10, isDraft: false, checks: [], reviewDecision: null },
+    pipeline: {
+      id: "R27",
+      kind: "pullRequest",
+      writablePr: true,
+      status: "completed",
+      createdAt: 100,
+    },
+    prReviewPipeline: {
+      id: "R26",
+      kind: "pullRequest",
+      writablePr: false,
+      status: "completed",
+      prReviewSubmitted: { verdict: "comment", commentsCount: 1, submittedAt: 200 },
+      createdAt: 150,
+    },
+    thread: {
+      state: "open",
+      fork: "aaa",
+      tip: "bbb",
+      pullRequest: {
+        url: "https://github.com/o/r/pull/10",
+        state: "open",
+        isDraft: false,
+        lastPushed: "bbb",
+      },
+    },
+  });
+  assert.equal(staleFix.stages.find((s) => s.id === "review_ci").state, "attention");
+  assert.equal(staleFix.stages.find((s) => s.id === "merge").state, "upcoming");
 });

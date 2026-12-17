@@ -964,7 +964,7 @@ const runsMain = runsView({
       humanGate: false,
       memories: hubPr?.memories ?? [],
       writablePr: true,
-      resolveConflicts: hubPr?.mergeable === "CONFLICTING",
+      resolveConflicts: String(hubPr?.mergeable ?? "").toUpperCase() === "CONFLICTING",
       isDraft: hubPr ? Boolean(hubPr.isDraft) : null,
       extraInstructions: fixInstructions,
     });

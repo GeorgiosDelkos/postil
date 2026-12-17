@@ -4088,13 +4088,13 @@ export function hubView({
     },
     findPrItem(repoPath, number) {
       if (!repoPath || !number) return null;
+      const norm = (p) => (p ? p.replace(/^\/private(?=\/)/, "") : "");
+      const target = norm(repoPath);
       const items = ui.data?.items ?? [];
       return (
         items.find(
-          (it) => it.kind === "pullRequest" && it.repoPath === repoPath && it.number === number,
-        ) ??
-        items.find((it) => it.kind === "pullRequest" && it.number === number) ??
-        null
+          (it) => it.kind === "pullRequest" && norm(it.repoPath) === target && it.number === number,
+        ) ?? null
       );
     },
     async addMonitoredRepo(path) {

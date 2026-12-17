@@ -114,10 +114,11 @@ export function collectPrPipelines(pipelines = []) {
 }
 
 // Automatically derives the GitHub review verdict from the pipeline status and validated item
-// count so engineers never have to pick a verdict manually. GitHub self-PR rejections are
-// downgraded to `comment` automatically by the backend (`src/github/reviews.rs`).
+// count so engineers never have to pick a verdict manually. Only completed pipelines can produce
+// `approve` or `requestChanges` (running, failed, or stopped reviews default to `comment`).
+// GitHub self-PR rejections are downgraded to `comment` automatically (`src/github/reviews.rs`).
 export function autoPrVerdict(prStatus, totalComments) {
-  if (prStatus === "running") return "comment";
+  if (prStatus !== "completed") return "comment";
   return totalComments > 0 ? "requestChanges" : "approve";
 }
 

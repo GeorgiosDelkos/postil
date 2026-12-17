@@ -105,7 +105,7 @@ fn submit_pr_review_once(
             submit_body_only_review(program, dir, search_path, review, &combined_body),
             landing.as_ref(),
             verdict,
-            posted_body(verdict, &combined_body),
+            &combined_body,
         )?;
         return Ok(outcome(0));
     }

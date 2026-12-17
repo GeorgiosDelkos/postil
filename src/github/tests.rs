@@ -1191,6 +1191,58 @@ exit 0
 }
 
 #[test]
+fn own_pr_inline_downgrade_folds_into_body_on_inline_422() {
+    let dir = crate::testing::TempDir::new("gh-own-pr-inline-422");
+    let program = dir.path().join("gh");
+    let script = r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
+  printf 'https://github.com/o/r\n'
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "repos/o/r/pulls/9/reviews" ]; then
+  body=$(cat)
+  case "$body" in
+    *'"event":"REQUEST_CHANGES"'*)
+      printf 'gh: Review Can not request changes on your own pull request (HTTP 422)\n' >&2
+      exit 1
+      ;;
+  esac
+  printf 'gh: Unprocessable Entity (HTTP 422)\n' >&2
+  exit 1
+fi
+if [ "$1" = "pr" ] && [ "$2" = "review" ]; then
+  printf '%s\n' "$*" > "$dir/last-cli-args"
+  cat > "$dir/last-cli-body"
+  exit 0
+fi
+printf '[]\n'
+exit 0
+"#;
+    std::fs::write(&program, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let comments = [comment("src/a.rs", 2, "inline")];
+    let inline_review = PrReviewSubmission {
+        number: 9,
+        verdict: PrReviewVerdict::RequestChanges,
+        body: "Summary",
+        comments: &comments,
+        commit_id: Some("abc"),
+        diff: Some(ONE_HUNK),
+    };
+    let outcome = submit_pr_review(&program, dir.path(), search(), &inline_review).unwrap();
+    assert_eq!(outcome.inline_posted, 0);
+    assert_eq!(outcome.folded_into_body, 1);
+    assert_eq!(outcome.effective_verdict, Some(PrReviewVerdict::Comment));
+    let cli_args = std::fs::read_to_string(dir.path().join("last-cli-args")).unwrap();
+    assert!(cli_args.contains("--comment"), "{cli_args}");
+}
+
+#[test]
 fn a_review_whose_body_has_no_room_tells_which_comments_were_left_out() {
     let gh = FakeGh::new("gh-review-left-out");
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);

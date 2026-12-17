@@ -90,13 +90,28 @@ function collectPipelineRunIds(pipeline, childrenByParent) {
   return ids;
 }
 
+// Picks the most relevant read-only PR review alongside a newer writable Fix PR: prefers the
+// newest submitted review (so an older failed review never hides a posted review), else the
+// newest read-only review by creation time.
+function pickLatestReadOnlyPrReview(list) {
+  const readOnly = (list ?? []).filter((p) => !p.writablePr);
+  if (readOnly.length === 0) return null;
+  const submitted = readOnly.filter((p) => Boolean(p.prReviewSubmitted));
+  if (submitted.length > 0) {
+    return [...submitted].sort(
+      (a, b) =>
+        (b.prReviewSubmitted?.submittedAt ?? 0) - (a.prReviewSubmitted?.submittedAt ?? 0) ||
+        (b.createdAt ?? 0) - (a.createdAt ?? 0),
+    )[0];
+  }
+  return [...readOnly].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
+}
 // Picks the best matching pipeline for a Hub item (active > awaitingGate/needsDecision > newest).
 function pickBestPipeline(list) {
   if (!list || list.length === 0) return null;
   const rank = (p) => {
     if (isPipelineActive(p)) return 3;
     if (p.status === "awaitingGate" || p.status === "needsDecision") return 2;
-    if (p.status === "failed") return 1;
     return 0;
   };
   return [...list].sort((a, b) => rank(b) - rank(a) || (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
@@ -394,7 +409,7 @@ export function buildUnifiedHubModel({
       const localPipeline = pickBestPipeline(localList);
       const readOnlyPrReview =
         kind === "pr" && localPipeline?.writablePr && localList?.length
-          ? pickBestPipeline(localList.filter((p) => !p.writablePr))
+          ? pickLatestReadOnlyPrReview(localList)
           : null;
       const pipeline = localPipeline ?? hubItem.pipeline ?? null;
       const thread = isActiveRepo && pipeline?.id ? (threads?.[pipeline.id] ?? null) : null;
@@ -449,6 +464,10 @@ export function buildUnifiedHubModel({
         parent.linkedPrItem = primaryPr.hubItem;
         parent.prReviewPipeline = primaryPr.pipeline;
         parent.submittedPrReview = primaryPr.submittedPrReview ?? null;
+        if (primaryPr.pipeline?.writablePr) {
+          if (primaryPr.thread) parent.prThread = primaryPr.thread;
+          if (primaryPr.postFixReview) parent.prPostFixReview = primaryPr.postFixReview;
+        }
         if (!parent.thread && primaryPr.thread) parent.thread = primaryPr.thread;
         if (!parent.liveRun && primaryPr.liveRun) {
           parent.liveRun = primaryPr.liveRun;

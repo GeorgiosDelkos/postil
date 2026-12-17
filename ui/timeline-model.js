@@ -703,8 +703,49 @@ function buildReviewAndCiStage({
       : null;
   const reviewSubmitted =
     submittedPrReview ?? prPipeline?.prReviewSubmitted ?? ownerPipeline?.prReviewSubmitted ?? null;
+  const fixNewerThanReview = Boolean(
+    fixPipeline &&
+    (!prPipeline ||
+      prPipeline === fixPipeline ||
+      (fixPipeline.createdAt ?? 0) >= (prPipeline.createdAt ?? 0)),
+  );
+  const fixOrderValid = Boolean(
+    fixPipeline &&
+    reviewSubmitted &&
+    (typeof fixPipeline.createdAt !== "number" ||
+      typeof reviewSubmitted.submittedAt !== "number" ||
+      fixPipeline.createdAt >= reviewSubmitted.submittedAt),
+  );
+  const fixCommitsPushed = Boolean(
+    !ahead &&
+    thread &&
+    thread.state !== "discarded" &&
+    thread.tip &&
+    thread.fork &&
+    thread.tip !== thread.fork &&
+    pr?.lastPushed === thread.tip &&
+    (!prItem?.headOid || prItem.headOid === pr.lastPushed),
+  );
   const fixedAfterReview = Boolean(
-    fixPipeline && fixPipeline.status === "completed" && !ahead && reviewSubmitted,
+    fixPipeline && fixPipeline.status === "completed" && fixOrderValid && fixCommitsPushed,
+  );
+  const fixSuppressesChangesRequested = Boolean(
+    fixedAfterReview && reviewSubmitted?.verdict === "requestChanges",
+  );
+  const reviewClearedWithoutFix = Boolean(
+    reviewSubmitted === true ||
+    reviewSubmitted?.verdict === "approve" ||
+    (reviewSubmitted?.verdict === "comment" && (reviewSubmitted.commentsCount ?? 0) === 0),
+  );
+  const postedUnfixedFindingsCount =
+    !fixedAfterReview && !reviewClearedWithoutFix && reviewSubmitted
+      ? (reviewSubmitted.commentsCount ?? 0)
+      : 0;
+  const ownerFixIncomplete = Boolean(
+    ownerPipeline?.writablePr && ownerPipeline.status !== "completed",
+  );
+  const olderReadOnlyReview = Boolean(
+    ownerPipeline?.writablePr && prPipeline && !prPipeline.writablePr && fixNewerThanReview,
   );
 
   const chips = [];
@@ -765,18 +806,28 @@ function buildReviewAndCiStage({
       state = "active";
       headline = "Running final pre-push review…";
       subline = runAgentSubline(liveRun, null, nowMs);
-    } else if (prReviewFailed) {
+    } else if (ownerFixIncomplete) {
+      state = "upcoming";
+      headline =
+        ownerPipeline.status === "running"
+          ? "Waiting for fixes to finish"
+          : "Fix PR needs attention";
+    } else if (ahead && olderReadOnlyReview) {
+      state = "attention";
+      headline = "Unpushed fixes ready to push";
+      actionHint = "Review & Push Updates →";
+    } else if (prReviewFailed && !olderReadOnlyReview) {
       const failed = prPipeline.stages?.find((st) => st.status === "failed");
       state = "failed";
       headline = `${failed?.label ?? "PR review"} failed`;
       preview = truncateText(failed?.error ?? "Retry PR review", 140);
       actionHint = "Retry Review →";
-    } else if (prReviewNeedsDecision) {
+    } else if (prReviewNeedsDecision && !olderReadOnlyReview) {
       state = "attention";
       headline = "PR review needs your decision";
       preview = truncateText(prPipeline.decision?.reason ?? "", 140);
       actionHint = "Answer Decision →";
-    } else if (prReviewStopped) {
+    } else if (prReviewStopped && !olderReadOnlyReview) {
       state = "attention";
       headline = "PR review stopped";
       actionHint = "Retry Review →";
@@ -792,7 +843,7 @@ function buildReviewAndCiStage({
       state = "attention";
       headline = `Final review found ${postFix.findings} ${postFix.findings === 1 ? "issue" : "issues"}`;
       actionHint = "Fix Findings →";
-    } else if (prReviewUnposted) {
+    } else if (prReviewUnposted && !olderReadOnlyReview) {
       const n = prPipeline.findings?.length ?? 0;
       state = "attention";
       headline =
@@ -804,9 +855,6 @@ function buildReviewAndCiStage({
       state = "attention";
       headline = "Unpushed fixes ready to push";
       actionHint = "Review & Push Updates →";
-    } else if (ownerPipeline?.writablePr && ownerPipeline.status === "running") {
-      state = "upcoming";
-      headline = "Waiting for fixes to finish";
     } else if (hasConflicts && hasFailingCi) {
       state = "failed";
       headline = "Merge conflicts & failing CI";
@@ -825,10 +873,14 @@ function buildReviewAndCiStage({
       state = "attention";
       headline = `CI requires action (${readiness?.failures.detail || "approval needed"})`;
       actionHint = "Inspect CI Checks →";
-    } else if (prItem?.reviewDecision === "CHANGES_REQUESTED" && !fixedAfterReview) {
+    } else if (prItem?.reviewDecision === "CHANGES_REQUESTED" && !fixSuppressesChangesRequested) {
       state = "attention";
       headline = "Changes requested on GitHub";
       actionHint = "Address PR Comments →";
+    } else if (postedUnfixedFindingsCount > 0) {
+      state = "attention";
+      headline = `Review posted · ${postedUnfixedFindingsCount} ${postedUnfixedFindingsCount === 1 ? "finding" : "findings"} to address`;
+      actionHint = "Fix PR →";
     } else if (prDraft) {
       state = "attention";
       headline = "Draft PR open · review before triggering CI";
@@ -841,7 +893,8 @@ function buildReviewAndCiStage({
       prOpen &&
       ((readiness?.counts.passed ?? 0) > 0 ||
         prItem?.reviewDecision === "APPROVED" ||
-        Boolean(reviewSubmitted))
+        fixedAfterReview ||
+        reviewClearedWithoutFix)
     ) {
       state = "done";
       headline = fixedAfterReview
@@ -976,14 +1029,16 @@ function buildIssueTimeline(item, nowMs) {
     postFix,
     nowMs,
   );
+  const prThread = item.prThread ?? thread;
+  const prPostFix = item.prPostFixReview ? summarizePostFixReview(item.prPostFixReview) : postFix;
   const reviewCi = buildReviewAndCiStage({
     prItem,
     prPipeline,
     ownerPipeline: pipeline,
     submittedPrReview: item.submittedPrReview ?? null,
-    thread,
+    thread: prThread,
     liveRun,
-    postFix,
+    postFix: prPostFix,
     hasPr,
     skippedByLocalEnd,
     nowMs,
@@ -991,7 +1046,7 @@ function buildIssueTimeline(item, nowMs) {
   const merge = buildMergeStage({
     prItem,
     ownerPipeline: pipeline,
-    thread,
+    thread: prThread,
     reviewCiState: reviewCi.state,
     hasPr,
     skippedByLocalEnd,

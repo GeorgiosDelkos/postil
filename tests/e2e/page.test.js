@@ -4966,6 +4966,7 @@ test("PR review uses automatic verdict and Post Review & Fix launches scoped fix
   };
   const postedReviews = [];
   const startedLanes = [];
+  let failFirstFixStart = true;
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [twoFindingsPr] }));
   await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
   await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
@@ -4976,6 +4977,10 @@ test("PR review uses automatic verdict and Post Review & Fix launches scoped fix
     });
   });
   await page.route("**/api/lane/start", (route) => {
+    if (failFirstFixStart) {
+      failFirstFixStart = false;
+      return route.fulfill({ status: 409, contentType: "text/plain", body: "busy right now" });
+    }
     const body = JSON.parse(route.request().postData());
     startedLanes.push(body);
     return route.fulfill({
@@ -5004,7 +5009,13 @@ test("PR review uses automatic verdict and Post Review & Fix launches scoped fix
   await view.getByText("Auto verdict: Request Changes").waitFor();
   await view.getByRole("button", { name: "Post Review & Fix PR #7" }).click();
 
-  await page.waitForFunction(() => true);
+  // First fix launch fails after review was posted: UI offers Retry Fix without double-posting.
+  await view.getByText(/Review posted to PR #7, but could not start fix/).waitFor();
+  const retryBtn = view.getByRole("button", { name: "Retry Fix PR #7" });
+  await retryBtn.waitFor();
+  assert.equal(postedReviews.length, 1);
+
+  await retryBtn.click();
   const deadline = Date.now() + 4000;
   while (startedLanes.length === 0 && Date.now() < deadline) {
     await page.waitForTimeout(50);
