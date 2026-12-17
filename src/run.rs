@@ -654,7 +654,10 @@ impl Runner {
     ///
     /// [`Error::NoCommit`], [`Error::NoHome`], or errors from launching the agent.
     pub(crate) fn start_plan_run(self: &Arc<Self>, req: PlanRunRequest) -> Result<String> {
-        let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
+        let fork = self
+            .repo
+            .newest_base(&self.agents.wait())?
+            .ok_or(Error::NoCommit)?;
         self.home.as_deref().ok_or(Error::NoHome)?;
         thread::all(&self.repo)?;
         let new = NewRun {

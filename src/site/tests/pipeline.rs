@@ -399,6 +399,34 @@ fn stopping_a_pipeline_s_run_stops_the_pipeline_and_a_retry_runs_the_stage_again
     assert_eq!(pipeline(&site, &id)["status"], "stopped");
 }
 
+/// Postil merges on GitHub and leaves the engineer's branch where it is: the next issue's
+/// pipeline works on what was merged all the same, and their checkout stays as it was.
+#[test]
+fn an_issue_pipeline_starts_from_what_was_merged_since_the_last_pull() {
+    let repo = TempRepo::new("lane-issue-merged");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let branch = git_out(&repo.root, &["branch", "--show-current"]);
+    let remote = repo.home().join("remote.git");
+    let url = remote.to_str().unwrap();
+    git_out(&repo.root, &["init", "--quiet", "--bare", url]);
+    git_out(&repo.root, &["remote", "add", "origin", url]);
+    repo.write("merged.txt", "merged\n");
+    repo.commit();
+    let merged = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    git_out(&repo.root, &["push", "--quiet", "origin", &branch]);
+    git_out(&repo.root, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    let pulled = git_out(&repo.root, &["rev-parse", "HEAD"]);
+
+    let id = start(&site, &issue("hard", 35, true));
+    wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
+    let threads = crate::thread::all(&Repo::open(&repo.root).unwrap()).unwrap();
+    assert_eq!(threads.len(), 1, "{threads:?}");
+    assert_eq!(threads[0].fork, merged);
+    assert_eq!(git_out(&repo.root, &["rev-parse", "HEAD"]), pulled);
+    site.shutdown();
+}
+
 /// The Hub's head is older than the pull request's (pushed to since the sync): the review is
 /// of the head fetched as the diff is, not of the one the Hub had.
 #[test]

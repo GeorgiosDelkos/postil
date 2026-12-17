@@ -250,11 +250,25 @@ const GIT_LIMITS: child::Limits = child::Limits {
 /// Runs `command`, a [`git_command`] given its `args`, writing `input` to its standard input
 /// when given (empty otherwise), and returns what it printed.
 pub(super) fn output_of(
-    mut command: Command,
+    command: Command,
     args: &[&OsStr],
     input: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
-    let outcome = child::run(&mut command, input, &GIT_LIMITS, None);
+    output_within(command, args, input, GIT_LIMITS.timeout)
+}
+
+/// As [`output_of`], for at most `timeout`.
+pub(super) fn output_within(
+    mut command: Command,
+    args: &[&OsStr],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
+    let limits = child::Limits {
+        timeout,
+        ..GIT_LIMITS
+    };
+    let outcome = child::run(&mut command, input, &limits, None);
     let label = || {
         args.iter()
             .map(|arg| arg.to_string_lossy())
@@ -265,7 +279,7 @@ pub(super) fn output_of(
         child::Outcome::NotStarted(err) => Err(Error::SpawnGit(err)),
         child::Outcome::TimedOut => Err(Error::Git {
             command: label(),
-            stderr: format!("timed out after {}s", GIT_LIMITS.timeout.as_secs()),
+            stderr: format!("timed out after {}s", timeout.as_secs()),
         }),
         child::Outcome::Exited(exit) => {
             if !exit.status.is_some_and(|s| s.success()) {

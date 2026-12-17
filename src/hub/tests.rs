@@ -1052,7 +1052,11 @@ fn a_followed_repository_is_synced_every_few_seconds_but_still_backs_off() {
     let mut pr = evaluate_issue(&path, "o/r", sample_issue(7, "t", &[]), vec![], &[]);
     pr.kind = WorkKind::PullRequest;
     pr.head_oid = Some("a".to_owned());
-    manager.seed_snapshot(&path, vec![pr]);
+    // Read first, so that the head compared is that of the number followed.
+    let mut other = pr.clone();
+    other.number = 8;
+    other.head_oid = Some("z".to_owned());
+    manager.seed_snapshot(&path, vec![other, pr]);
     manager.take_wake();
     assert!(manager.next_due_wait(600).as_secs() > follow::FOLLOW_SECS);
 

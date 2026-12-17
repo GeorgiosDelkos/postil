@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::error::{Error, Result};
 use crate::sync::lock;
@@ -81,6 +81,10 @@ impl DiffLimits {
 
 /// How many of a file's commits the page shows above its code.
 const FILE_COMMITS: usize = 24;
+
+/// How long [`Repo::newest_base`] waits for the remote: a run that starts without it only
+/// starts from older code.
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A commit that touched a file ([`Repo::file_commits`]).
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -1657,6 +1661,57 @@ impl Repo {
         })
     }
 
+    /// The commit a thread with no notes starts from: the checked-out branch as its remote has
+    /// it now, when that only adds commits to `HEAD`, else `HEAD`. Postil merges on GitHub and
+    /// leaves the engineer's branch alone, so `HEAD` lacks what was merged since they last
+    /// pulled. `HEAD` too with no branch checked out, with no upstream, and when the remote
+    /// does not answer within [`UPSTREAM_TIMEOUT`]. The fetch moves the remote-tracking branch,
+    /// as the engineer's own would: opening a pull request compares with it.
+    ///
+    /// `None` when the repository has no commit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repo::head`].
+    pub(crate) fn newest_base(&self, search_path: &OsStr) -> Result<Option<String>> {
+        let Some(head) = self.head()? else {
+            return Ok(None);
+        };
+        let ahead = self
+            .fetch_upstream(search_path)
+            .ok()
+            .flatten()
+            .filter(|upstream| self.is_ancestor(&head, upstream).unwrap_or(false));
+        Ok(Some(ahead.unwrap_or(head)))
+    }
+
+    /// Fetches the branch the checked-out one tracks into its remote-tracking branch and
+    /// returns its commit, or `None` when no branch is checked out or it tracks none.
+    fn fetch_upstream(&self, search_path: &OsStr) -> Result<Option<String>> {
+        let local = self.branch()?;
+        if local.is_empty() {
+            return Ok(None);
+        }
+        let Some(Upstream { remote, branch }) = self.upstream(&local)? else {
+            return Ok(None);
+        };
+        let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+        let args = [
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--quiet",
+            "--",
+            remote.as_str(),
+            refspec.as_str(),
+        ]
+        .map(OsStr::new);
+        let mut command = git_command(&self.root, Search::Here);
+        command.args(args).env("PATH", search_path);
+        drop(output_within(command, &args, None, UPSTREAM_TIMEOUT)?);
+        self.remote_branch_commit(&remote, &branch)
+    }
+
     /// Whether a merge is currently in progress in this worktree (`MERGE_HEAD` exists).
     ///
     /// # Errors
@@ -2785,9 +2840,9 @@ mod git;
 use diff::{DIFF_CHUNK, DiffFilter};
 use diff::{page_diff, read_stderr};
 use git::{
-    RemovedOnDrop, Search, git, git_command, output_of, parse_grep_line, read_bounded_line,
-    rev_parse_path, rev_parse_root_and_git_dir, run_git, run_git_bytes, run_git_with, status_code,
-    status_entries,
+    RemovedOnDrop, Search, git, git_command, output_of, output_within, parse_grep_line,
+    read_bounded_line, rev_parse_path, rev_parse_root_and_git_dir, run_git, run_git_bytes,
+    run_git_with, status_code, status_entries,
 };
 
 #[cfg(test)]

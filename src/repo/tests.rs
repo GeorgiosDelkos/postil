@@ -1365,3 +1365,66 @@ fn fetch_pr_base_fetches_remote_branch_into_scoped_ref_and_rejects_bad_names() {
         Err(Error::BadRequest(_))
     ));
 }
+
+#[test]
+fn newest_base_is_the_upstream_only_when_it_adds_to_head() {
+    let dir = TempDir::new("repo-newest-base");
+    let remote_dir = dir.path().join("remote.git");
+    let mine = dir.path().join("mine");
+    let theirs = dir.path().join("theirs");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let run = |at: &Path, args: &[&str]| git(at, args).unwrap();
+    run(
+        dir.path(),
+        &["init", "--bare", "--quiet", remote_dir.to_str().unwrap()],
+    );
+    for at in [&mine, &theirs] {
+        fs::create_dir_all(at).unwrap();
+        run(at, &["init", "--quiet", "-b", "main"]);
+        run(at, &["config", "user.name", "Postil Test"]);
+        run(at, &["config", "user.email", "postil-test@example.invalid"]);
+    }
+    let repo = Repo::open(&mine).unwrap();
+    assert_eq!(repo.newest_base(&path).unwrap(), None, "no commit yet");
+    fs::write(mine.join("a.txt"), "one\n").unwrap();
+    let first = repo.commit_all("first").unwrap();
+    assert_eq!(
+        repo.newest_base(&path).unwrap(),
+        Some(first.clone()),
+        "no remote"
+    );
+    let url = remote_dir.to_str().unwrap();
+    run(&mine, &["remote", "add", "origin", url]);
+    run(&mine, &["push", "--quiet", "origin", "main"]);
+
+    // Someone else's merge lands on the remote.
+    run(&theirs, &["pull", "--quiet", url, "main"]);
+    fs::write(theirs.join("b.txt"), "two\n").unwrap();
+    let merged = Repo::open(&theirs).unwrap().commit_all("second").unwrap();
+    run(&theirs, &["push", "--quiet", url, "main"]);
+    assert_eq!(repo.newest_base(&path).unwrap(), Some(merged.clone()));
+    assert_eq!(repo.head().unwrap(), Some(first.clone()), "HEAD stays");
+    assert_eq!(
+        repo.remote_branch_commit("origin", "main").unwrap(),
+        Some(merged),
+        "what a pull request is compared with"
+    );
+
+    run(&mine, &["checkout", "--quiet", "--detach"]);
+    assert_eq!(repo.newest_base(&path).unwrap(), Some(first), "detached");
+    run(&mine, &["checkout", "--quiet", "main"]);
+
+    // With a commit of the engineer's own the two have parted.
+    fs::write(mine.join("c.txt"), "mine\n").unwrap();
+    let own = repo.commit_all("own").unwrap();
+    assert_eq!(repo.newest_base(&path).unwrap(), Some(own.clone()));
+
+    run(&mine, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    let back = repo.head().unwrap();
+    fs::remove_dir_all(&remote_dir).unwrap();
+    assert_eq!(
+        repo.newest_base(&path).unwrap(),
+        back,
+        "the remote does not answer"
+    );
+}
