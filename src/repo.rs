@@ -82,8 +82,8 @@ impl DiffLimits {
 /// How many of a file's commits the page shows above its code.
 const FILE_COMMITS: usize = 24;
 
-/// How long [`Repo::newest_base`] waits for the remote: a run that starts without it only
-/// starts from older code.
+/// How long [`Repo::newest_base`] waits for the remote: without its answer a run only starts
+/// from older code.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A commit that touched a file ([`Repo::file_commits`]).
@@ -1662,37 +1662,45 @@ impl Repo {
     }
 
     /// The commit a thread with no notes starts from: the checked-out branch as its remote has
-    /// it now, when that only adds commits to `HEAD`, else `HEAD`. Postil merges on GitHub and
+    /// it, when that only adds commits to `HEAD`, else `HEAD`. Postil merges on GitHub and
     /// leaves the engineer's branch alone, so `HEAD` lacks what was merged since they last
-    /// pulled. `HEAD` too with no branch checked out, with no upstream, and when the remote
-    /// does not answer within [`UPSTREAM_TIMEOUT`]. The fetch moves the remote-tracking branch,
-    /// as the engineer's own would: opening a pull request compares with it.
+    /// pulled. `HEAD` too with no branch checked out and with no upstream.
+    ///
+    /// The remote is asked first, for [`UPSTREAM_TIMEOUT`] at most; when it does not answer,
+    /// what this repository last fetched of it counts. The fetch moves the remote-tracking
+    /// branch, as the engineer's own would: opening a pull request compares with it.
     ///
     /// `None` when the repository has no commit.
     ///
     /// # Errors
     ///
-    /// As [`Repo::head`].
+    /// As [`Repo::head`] and [`Repo::branch`].
     pub(crate) fn newest_base(&self, search_path: &OsStr) -> Result<Option<String>> {
-        let Some(head) = self.head()? else {
+        let (Some(head), branch) = (self.head()?, self.branch()?) else {
             return Ok(None);
         };
         let ahead = self
-            .fetch_upstream(search_path)
+            .fetched_upstream(&branch, search_path)
             .ok()
             .flatten()
             .filter(|upstream| self.is_ancestor(&head, upstream).unwrap_or(false));
+        // The engineer may have switched branches or committed during the fetch: the thread's
+        // pull request goes to the branch checked out once this returns.
+        let now = self.head()?;
+        if now.as_ref() != Some(&head) || self.branch()? != branch {
+            return Ok(now);
+        }
         Ok(Some(ahead.unwrap_or(head)))
     }
 
-    /// Fetches the branch the checked-out one tracks into its remote-tracking branch and
-    /// returns its commit, or `None` when no branch is checked out or it tracks none.
-    fn fetch_upstream(&self, search_path: &OsStr) -> Result<Option<String>> {
-        let local = self.branch()?;
+    /// Fetches the branch that local branch `local` tracks into its remote-tracking branch and
+    /// returns the commit that one then names, the fetch done or not. `None` when `local` is
+    /// empty or tracks none, or nothing of it was ever fetched.
+    fn fetched_upstream(&self, local: &str, search_path: &OsStr) -> Result<Option<String>> {
         if local.is_empty() {
             return Ok(None);
         }
-        let Some(Upstream { remote, branch }) = self.upstream(&local)? else {
+        let Some(Upstream { remote, branch }) = self.upstream(local)? else {
             return Ok(None);
         };
         let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
@@ -1700,6 +1708,8 @@ impl Repo {
             "fetch",
             "--no-tags",
             "--no-write-fetch-head",
+            // Another's repository that cannot be reached would fail this one's fetch.
+            "--no-recurse-submodules",
             "--quiet",
             "--",
             remote.as_str(),
@@ -1708,7 +1718,8 @@ impl Repo {
         .map(OsStr::new);
         let mut command = git_command(&self.root, Search::Here);
         command.args(args).env("PATH", search_path);
-        drop(output_within(command, &args, None, UPSTREAM_TIMEOUT)?);
+        // It may fail with no network, or lose the ref's lock to another start's fetch.
+        drop(output_within(command, &args, None, UPSTREAM_TIMEOUT));
         self.remote_branch_commit(&remote, &branch)
     }
 

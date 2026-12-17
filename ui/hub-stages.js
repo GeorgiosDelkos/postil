@@ -301,12 +301,11 @@ export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) 
 }
 
 // Which side of the Review stage opens: "embedded", the work, or "ci", the checks, whose Fix is
-// what a pull request in conflict or with a red check waits for.
+// what a pull request in conflict or with a red check waits for. One that a run of Postil's
+// failed keeps the run in view, with its error and Retry.
 export function reviewSubModeFor(item, stage) {
   const pr = item.kind === "pr" ? item.hubItem : item.linkedPrItem;
-  return stage?.id === "review_ci" && stage.state === "failed" && prQuickFixAction(pr)
-    ? "ci"
-    : "embedded";
+  return stage?.id === "review_ci" && stage.byChecks && prQuickFixAction(pr) ? "ci" : "embedded";
 }
 
 // Whether an active-repo PR pipeline or thread exists that can be toggled into embedded view

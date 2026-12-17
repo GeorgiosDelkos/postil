@@ -662,11 +662,67 @@ test("a follow-up sent from the Hub with the caret in its box leaves the box emp
   await page.waitForFunction(
     () => document.querySelector("#hub .runs-followup-input")?.value === "",
   );
-  await page.waitForFunction(() => {
-    const turns = [...document.querySelectorAll("#hub .runs-turn-section")];
-    const top = turns.at(-1)?.getBoundingClientRect().top;
-    return turns.length > 1 && top > 0 && top < innerHeight / 2;
+  await inView(page, "R2");
+});
+
+// Waits until the turn of run `id` is drawn at the top of its item.
+async function inView(page, id) {
+  await page.waitForFunction((run) => {
+    const turn = document.querySelector(`#hub .runs-turn-section[data-run="${run}"]`);
+    const top = turn?.getBoundingClientRect().top ?? -1;
+    return top > 0 && top < innerHeight / 2;
+  }, id);
+}
+
+// A lane draws its findings first and the messages after them in turn: the one sent was below
+// what is in view, and nothing showed that it was.
+test("a message to a lane's thread is brought into view, under its findings", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const done = {
+    ...GATE,
+    id: "R1",
+    status: "completed",
+    title: "Tidy the slot lock",
+    stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: "R1" }],
+    implementRunId: "R1",
+    currentStage: 0,
+  };
+  const run = (id, more) => ({
+    id,
+    agent: "Fake",
+    notes: [],
+    prompt: "",
+    title: id,
+    startedAt: 1,
+    endedAt: 2,
+    status: "ended",
+    entries: [{ kind: "ended", reason: "end_turn" }],
+    total: 1,
+    ...more,
   });
+  const runs = { R1: run("R1"), R2: run("R2", { followUp: { of: "R1", text: "One." } }) };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done] }));
+  await page.route(/\/api\/runs$/, (route) => route.fulfill({ json: Object.keys(runs).reverse() }));
+  await page.route(/\/api\/run\?id=/, (route) => {
+    const found = runs[new URL(route.request().url()).searchParams.get("id")];
+    return found ? route.fulfill({ json: found }) : route.fulfill({ status: 400, body: "none" });
+  });
+  await page.route(/api\/thread\?id=R1/, (route) =>
+    route.fulfill({ json: { state: "open", mode: "write", branch: "postil/r1", tip: "abc" } }),
+  );
+  await page.route("**/api/run/follow", (route) => {
+    runs.R3 = run("R3", { followUp: { of: "R2", text: "Two." } });
+    return route.fulfill({ json: {} });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await page.addStyleTag({ content: ".runs-turn-section { min-height: 1500px; }" });
+  await openWorkView(page);
+  await openLane(page, { hasText: "Tidy the slot lock" });
+  const box = page.locator("#hub .runs-followup-input:enabled");
+  await box.fill("Two.");
+  await page.keyboard.press("Meta+Enter");
+  await inView(page, "R3");
 });
 
 // The timeline mounts the plan again with each redraw, every second while an agent works: that

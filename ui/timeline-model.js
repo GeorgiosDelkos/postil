@@ -795,6 +795,8 @@ function buildReviewAndCiStage({
   let subline = "";
   let preview = "";
   let actionHint = "";
+  // Failed for what GitHub says of the pull request, not for a run of Postil's.
+  let byChecks = false;
 
   if (skippedByLocalEnd && !hasPr) {
     state = "skipped";
@@ -881,15 +883,18 @@ function buildReviewAndCiStage({
       actionHint = "Review & Push Updates →";
     } else if (hasConflicts && hasFailingCi) {
       state = "failed";
+      byChecks = true;
       headline = "Merge conflicts & failing CI";
       preview = truncateText(prItem?.ciFailureExcerpt ?? "", 140);
       actionHint = "Resolve Conflicts & Fix CI →";
     } else if (hasConflicts) {
       state = "failed";
+      byChecks = true;
       headline = "Merge conflicts with base branch";
       actionHint = "Resolve Conflicts →";
     } else if (hasFailingCi) {
       state = "failed";
+      byChecks = true;
       headline = `CI failing (${readiness?.failures.detail || "check logs"})`;
       preview = truncateText(prItem?.ciFailureExcerpt ?? "", 140);
       actionHint = "Fix Failing CI →";
@@ -939,6 +944,7 @@ function buildReviewAndCiStage({
     id: "review_ci",
     title: "Review & CI",
     state,
+    byChecks,
     headline,
     subline,
     chips,

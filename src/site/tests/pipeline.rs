@@ -400,9 +400,10 @@ fn stopping_a_pipeline_s_run_stops_the_pipeline_and_a_retry_runs_the_stage_again
 }
 
 /// Postil merges on GitHub and leaves the engineer's branch where it is: the next issue's
-/// pipeline works on what was merged all the same, and their checkout stays as it was.
+/// pipeline and the next plan work on what was merged all the same, and their checkout stays as
+/// it was.
 #[test]
-fn an_issue_pipeline_starts_from_what_was_merged_since_the_last_pull() {
+fn a_pipeline_and_a_plan_start_from_what_was_merged_since_the_last_pull() {
     let repo = TempRepo::new("lane-issue-merged");
     repo.write("a.txt", "a\n");
     let (site, nudges) = run_site(&repo, "pipeline");
@@ -423,6 +424,19 @@ fn an_issue_pipeline_starts_from_what_was_merged_since_the_last_pull() {
     let threads = crate::thread::all(&Repo::open(&repo.root).unwrap()).unwrap();
     assert_eq!(threads.len(), 1, "{threads:?}");
     assert_eq!(threads[0].fork, merged);
+
+    let plan = serde_json::json!({
+        "repoPath": repo.root, "repoName": "repo", "title": "Next", "goal": "What comes next"
+    });
+    let (status, body) = post(&site, "postil://localhost/api/plans", &plan.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let plan: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let turn = serde_json::json!({ "id": plan["id"], "prompt": "Draft it" }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/plans/turn", &turn);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let threads = crate::thread::all(&Repo::open(&repo.root).unwrap()).unwrap();
+    assert_eq!(threads.len(), 2, "{threads:?}");
+    assert!(threads.iter().all(|thread| thread.fork == merged));
     assert_eq!(git_out(&repo.root, &["rev-parse", "HEAD"]), pulled);
     site.shutdown();
 }

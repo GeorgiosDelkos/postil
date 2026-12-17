@@ -90,6 +90,13 @@ fn an_apply_that_does_not_fit_changes_nothing_and_discard_ends_the_thread() {
         body.contains("do not fit your working tree") && body.contains("a.txt"),
         "{body}"
     );
+    assert!(body.contains("commit or stash"), "{body}");
+    // On a branch without the commit the thread starts from, as one behind its remote is.
+    repo.git(&["checkout", "--quiet", "--orphan", "behind"]);
+    repo.git(&["commit", "--quiet", "--all", "--message", "mine"]);
+    let (status, body) = end(&site, "apply", "R1");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("pull, then apply again"), "{body}");
     // All or nothing: the new file, which would fit, was not written either.
     assert_eq!(
         fs::read_to_string(repo.root.join("a.txt")).unwrap(),

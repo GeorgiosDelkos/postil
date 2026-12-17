@@ -1406,12 +1406,16 @@ fn newest_base_is_the_upstream_only_when_it_adds_to_head() {
     assert_eq!(repo.head().unwrap(), Some(first.clone()), "HEAD stays");
     assert_eq!(
         repo.remote_branch_commit("origin", "main").unwrap(),
-        Some(merged),
+        Some(merged.clone()),
         "what a pull request is compared with"
     );
 
     run(&mine, &["checkout", "--quiet", "--detach"]);
-    assert_eq!(repo.newest_base(&path).unwrap(), Some(first), "detached");
+    assert_eq!(
+        repo.newest_base(&path).unwrap(),
+        Some(first.clone()),
+        "detached"
+    );
     run(&mine, &["checkout", "--quiet", "main"]);
 
     // With a commit of the engineer's own the two have parted.
@@ -1420,11 +1424,16 @@ fn newest_base_is_the_upstream_only_when_it_adds_to_head() {
     assert_eq!(repo.newest_base(&path).unwrap(), Some(own.clone()));
 
     run(&mine, &["reset", "--quiet", "--hard", "HEAD~1"]);
-    let back = repo.head().unwrap();
     fs::remove_dir_all(&remote_dir).unwrap();
     assert_eq!(
         repo.newest_base(&path).unwrap(),
-        back,
-        "the remote does not answer"
+        Some(merged),
+        "the remote does not answer: as last fetched"
+    );
+    run(&mine, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    assert_eq!(
+        repo.newest_base(&path).unwrap(),
+        Some(first),
+        "never fetched"
     );
 }

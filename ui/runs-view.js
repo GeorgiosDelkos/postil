@@ -473,8 +473,12 @@ export function runsView({
       ui.followSent = null;
       return;
     }
-    const turn = [...ui.dom.detailBody.querySelectorAll(".runs-turn-section")].at(-1);
-    if (!turn || turn.dataset.run === sent.after) return;
+    // By its number: a thread draws its newest turn first, and a lane its own last.
+    const numberOf = (id) => Number(id.slice(1));
+    const turn = [...ui.dom.detailBody.querySelectorAll(".runs-turn-section")].find(
+      (section) => numberOf(section.dataset.run) > numberOf(sent.after),
+    );
+    if (!turn) return;
     ui.followSent = null;
     turn.scrollIntoView({ block: "start" });
   }
@@ -896,6 +900,7 @@ export function runsView({
     return [
       tabBar(tabs, ui.detailTab.key, (key) => {
         ui.detailTab.key = key;
+        ui.followSent = null;
         redrawDetail();
       }),
       panel,
@@ -2747,11 +2752,12 @@ export function runsView({
         async run(text) {
           if (ui.followSending.has(root.id)) return;
           ui.followSending.add(root.id);
+          const key = ui.selectedKey;
           redrawDetail();
           try {
             await runs.post("api/run/follow", { of: latest.id, text });
             ui.followDrafts.delete(root.id);
-            ui.followSent = { key: ui.selectedKey, after: latest.id };
+            ui.followSent = { key, after: latest.id };
           } catch (error) {
             onError(String(error?.message ?? error));
           } finally {

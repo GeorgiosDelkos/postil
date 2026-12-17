@@ -9,6 +9,8 @@ const DELAY_MS = 350;
 const WATCH_MS = 250;
 // The room kept to the element and to the window's edges, in px.
 const GAP = 8;
+// How far a hand at rest lets the pointer drift, in px.
+const REST = 4;
 
 const KEY = /^(?:[⌘⇧⌥⌃]+.{1,2}|Esc|Space|↵|[A-Z0-9?/])$/u;
 
@@ -102,7 +104,9 @@ export function hints({ root, hintEl }) {
   }
 
   root.addEventListener("pointerover", (event) => {
-    if (pressedAt?.x !== event.clientX || pressedAt.y !== event.clientY) pressedAt = null;
+    if (pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) > REST) {
+      pressedAt = null;
+    }
     if (event.pointerType !== "mouse" || held?.target.contains(event.target)) {
       const inner = event.target.closest?.("[title]");
       if (!inner || !held || !held.target.contains(inner)) return;

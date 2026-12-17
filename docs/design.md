@@ -936,8 +936,9 @@ patterns.
   send. An issue's pipeline and a plan's turn have no noted lines to match, and Postil merges on
   GitHub without moving the engineer's branch, so they start from that branch as its remote has
   it now when that only adds commits to `HEAD` (`Repo::newest_base`): the fetch moves the
-  remote-tracking branch alone, and with no answer in 20 s, or commits of the engineer's own
-  that were not pushed, they start from `HEAD`. When the checkout has uncommitted changes, the send step says the thread starts from
+  remote-tracking branch alone. With no answer in 20 s what was last fetched counts, and with
+  commits of the engineer's own that were not pushed they start from `HEAD`. Applying such a
+  thread to a checkout that is behind may not fit: the refusal then says to pull first. When the checkout has uncommitted changes, the send step says the thread starts from
   the last commit and does not see them; when a noted file is among them, it adds that the
   note's lines may not match, or that the agent may not have the file. The preview reply
   carries both: the count of entries `git status` lists (an untracked folder is one entry,

@@ -105,7 +105,10 @@ impl Runner {
                 self.repo.apply(&patch)
             };
             apply_res.map_err(|error| match error {
-                Error::Git { stderr, .. } => Error::ApplyConflict { stderr },
+                Error::Git { stderr, .. } => Error::ApplyConflict {
+                    stderr,
+                    behind: !self.repo.is_ancestor(&thread.fork, "HEAD").unwrap_or(true),
+                },
                 error => error,
             })?;
         }

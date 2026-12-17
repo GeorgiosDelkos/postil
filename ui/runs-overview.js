@@ -312,6 +312,10 @@ export function runWork(view, pipelines) {
   for (const pipeline of pipelines) {
     const stage = pipeline.stages?.find((one) => one.runId === view.id);
     if (stage) return `#${pipeline.number} ${stage.label}`;
+    // One a retry or a plan asked for again took the place of.
+    if (pipeline.id === view.id || pipeline.historyRunIds?.includes(view.id)) {
+      return `#${pipeline.number}`;
+    }
   }
   return "";
 }

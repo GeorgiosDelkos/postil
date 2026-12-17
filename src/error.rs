@@ -460,6 +460,8 @@ pub enum Error {
     ApplyConflict {
         /// What `git apply` said, naming the files.
         stderr: String,
+        /// Whether the thread starts from commits the engineer's branch lacks.
+        behind: bool,
     },
 }
 
@@ -846,11 +848,15 @@ impl fmt::Display for Error {
                  thread's path in threads.json, or delete the folder yourself)",
                 path.display()
             ),
-            Self::ApplyConflict { stderr } => write!(
+            Self::ApplyConflict { stderr, behind } => write!(
                 f,
-                "the thread's changes do not fit your working tree, so none were applied: {} \
-                 (commit or stash your changes to those files, then apply again)",
-                stderr.trim()
+                "the thread's changes do not fit your working tree, so none were applied: {} ({})",
+                stderr.trim(),
+                if *behind {
+                    "they start from commits your branch does not have yet: pull, then apply again"
+                } else {
+                    "commit or stash your changes to those files, then apply again"
+                }
             ),
         }
     }
