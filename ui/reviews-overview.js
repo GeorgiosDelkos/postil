@@ -124,12 +124,12 @@ export function autoPrVerdict(prStatus, totalComments) {
 
 export function verdictMeta(verdict) {
   if (verdict === "requestChanges") {
-    return { label: "Auto verdict: Request Changes", tone: "attention" };
+    return { label: "Request changes", tone: "attention" };
   }
   if (verdict === "approve") {
-    return { label: "Auto verdict: Approve", tone: "done" };
+    return { label: "Approve", tone: "done" };
   }
-  return { label: "Auto verdict: Comment", tone: "muted" };
+  return { label: "Comment", tone: "muted" };
 }
 
 // Formats only the engineer-validated PR findings and manual diff comments into scoped fix

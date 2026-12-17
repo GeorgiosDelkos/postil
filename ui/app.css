@@ -1634,13 +1634,8 @@ body.tray-collapsed > #divider-tray {
   .menu-item,
   .switch,
   .select,
-  .hub-autopilot-pill,
   .state-toggle-btn,
-  .sidebar-mode-btn,
-  .runs-filter-btn,
-  .hub-mode-opt,
-  .hub-lane-pill
-):focus {
+  .sidebar-mode-btn):focus {
   outline: none;
 }
 
@@ -1652,13 +1647,8 @@ body.keyboard-input
     .segment,
     .switch,
     .select,
-    .hub-autopilot-pill,
     .state-toggle-btn,
-    .sidebar-mode-btn,
-    .runs-filter-btn,
-    .hub-mode-opt,
-    .hub-lane-pill
-  ):focus-visible {
+    .sidebar-mode-btn):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -1929,9 +1919,7 @@ body.welcome-mode {
 body.welcome-mode > .top-bar,
 body.welcome-mode > .left-rail,
 body.welcome-mode > .pane,
-body.welcome-mode > .hub,
-body.welcome-mode > .plan-view,
-body.welcome-mode > .runs-view {
+body.welcome-mode > .hub {
   display: none;
 }
 

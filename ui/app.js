@@ -698,8 +698,6 @@ async function launchLaneForRepo(payload) {
 }
 
 const plan = planView({
-  viewEl: $("plan-view"),
-  sidebarEl: null,
   createDialogEl: $("plan-create-dialog"),
   getSettingsView: () => settings.view(),
   getMonitoredRepos: () => {
@@ -712,8 +710,10 @@ const plan = planView({
   },
   ensureMonitoredRepos: () => hub.ensureLoaded(),
   getCurrentRepoRoot: () => (state.projectOpen ? (state.repo?.root ?? null) : null),
-  onActiveChange: (active, attention = false) => {
-    planActivity = { active: Boolean(active), attention: Boolean(attention) };
+  dockLinks: () => hub.dockLinks(),
+  findButton: () => hub.findButton(),
+  onActiveChange: (active) => {
+    planActivity = { active: Boolean(active), attention: false };
     if (typeof runsMain !== "undefined") updateHubActivityDot();
     welcome.refreshHubSummary();
     if (typeof hub !== "undefined") hub.onLiveWorkChange();
@@ -940,7 +940,6 @@ async function fixFindingsWithNewRun(findings) {
 }
 
 const runsMain = runsView({
-  viewEl: $("runs-view"),
   state,
   runs,
   tray,
@@ -1010,9 +1009,11 @@ const runsMain = runsView({
       extraInstructions: fixInstructions,
     });
   },
-  openHub: () => showHub(),
-  openWorkspace: () => hideViews(),
   repoRoot: () => state.repo?.root ?? null,
+  dockLinks: () => hub.dockLinks(),
+  findButton: () => hub.findButton(),
+  nextButton: () => hub.nextButton(),
+  nextKey: () => hub.nextKey(),
   hubPrOf: (prNumber) =>
     state.repo?.root && prNumber ? hub.findPrItem(state.repo.root, prNumber) : null,
   onError: showToast,

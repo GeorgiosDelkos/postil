@@ -3,10 +3,10 @@
 // PR Readiness & CI Checks, Plan summaries, Merge Readiness Checklists, upcoming/cross-repo
 // stage bridges, and deterministic embedded `runsView` routing.
 
+import { hero, lamps, pill } from "./cockpit-parts.js";
 import { el, uiIcon, webUrl } from "./dom.js";
 import {
   checkBucket,
-  classifyCheck,
   isConflictingPr,
   laneLabel,
   openPrInfo,
@@ -340,260 +340,154 @@ export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = n
   return null;
 }
 
-// Builds the PR Readiness Signal Strip (Review / Status / Tests / E2E Tests) and CI Checks
-// breakdown card for a GitHub Pull Request item.
-export function buildPrReadinessSections(
+// Every builder below returns `{ nodes, acts }`: what the stage shows, and the dock's actions
+// for it with the main one last.
+
+// How ready a pull request is: a light each for its review, checks, tests and E2E tests, then
+// a row per check.
+export function buildPrReadiness(
   prItem,
   { activePipe = false, lane = "easy", launching = false, onFixCi, onMarkReady },
 ) {
-  const sections = [];
-  if (!prItem || prItem.kind !== "pullRequest") return sections;
-
+  if (!prItem || prItem.kind !== "pullRequest") return { nodes: [], acts: [] };
   const readiness = summarizePrReadiness(prItem);
-  const signalSec = el("section", "hub-doc-section");
-  const signalGrid = el("div", "hub-pr-signals");
-  const signalDefs = [
-    { title: "Review", icon: "shieldCheck", data: readiness.review },
-    { title: "CI", icon: "activity", data: readiness.failures },
-    { title: "Tests", icon: "check", data: readiness.tests },
-    { title: "E2E", icon: "sparkles", data: readiness.e2e },
-  ];
-  for (const { title, icon, data } of signalDefs) {
-    const tile = el("div", `hub-pr-signal tone-${data.tone}`);
-    tile.title = `${title}: ${data.label} — ${data.detail}`;
-    const top = el("div", "hub-pr-signal-top");
-    const iconBadge = el("span", `hub-pr-signal-icon tone-${data.tone}`);
-    iconBadge.append(uiIcon(icon));
-    top.append(iconBadge, el("span", "hub-pr-signal-label", title));
-    const val = el("div", `hub-pr-signal-value tone-${data.tone}`, data.label);
-    tile.append(top, val);
-    signalGrid.append(tile);
-  }
-  signalSec.append(signalGrid);
-  sections.push(signalSec);
-
   const hasConflicts = isConflictingPr(prItem);
+  const lamp = (label, icon, { label: value, detail, tone }) => ({
+    label,
+    icon,
+    value,
+    tone,
+    title: [value, detail].filter(Boolean).join(", "),
+  });
+  const nodes = [
+    lamps([
+      lamp("Review", "shieldCheck", readiness.review),
+      lamp("Checks", "activity", readiness.failures),
+      lamp("Tests", "check", readiness.tests),
+      lamp("E2E", "sparkles", readiness.e2e),
+    ]),
+  ];
+
+  const acts = [];
   const fixAction = !activePipe ? prQuickFixAction(prItem) : null;
-  if (readiness.counts.total > 0 || prItem.isDraft || hasConflicts) {
-    const ciSec = el("section", "hub-doc-section");
-    const ciHead = el("div", "hub-roster-head");
-    const ciHeadLeft = el("div", "hub-ci-head-left");
-    ciHeadLeft.append(
-      el("div", "hub-subhead", readiness.counts.total > 0 ? "Checks" : "Readiness"),
-    );
-    if (readiness.counts.total > 0 || hasConflicts) {
-      const pills = el("div", "hub-ci-summary-pills");
-      if (hasConflicts) {
-        pills.append(el("span", "hub-ci-pill tone-failed", "Conflicts"));
-      }
-      if (readiness.counts.failed > 0) {
-        pills.append(el("span", "hub-ci-pill tone-failed", `${readiness.counts.failed} failed`));
-      }
-      if (readiness.counts.action > 0) {
-        pills.append(el("span", "hub-ci-pill tone-attention", `${readiness.counts.action} action`));
-      }
-      if (readiness.counts.running > 0) {
-        pills.append(
-          el("span", "hub-ci-pill tone-attention", `${readiness.counts.running} running`),
-        );
-      }
-      if (readiness.counts.passed > 0) {
-        pills.append(el("span", "hub-ci-pill tone-done", `${readiness.counts.passed} passed`));
-      }
-      if (readiness.counts.skipped > 0) {
-        pills.append(el("span", "hub-ci-pill tone-muted", `${readiness.counts.skipped} skipped`));
-      }
-      ciHeadLeft.append(pills);
-    }
-    ciHead.append(ciHeadLeft);
-
-    const quickBar = el("div", "runs-thread-actions");
-    if (fixAction && onFixCi) {
-      const ciLane = lane === "custom" ? "easy" : lane;
-      const fixBtn = el("button", "button hub-icon-btn");
-      fixBtn.type = "button";
-      fixBtn.disabled = launching;
-      fixBtn.title = `${fixAction.labelBase} in ${laneLabel(ciLane)} Lane`;
-      fixBtn.append(
-        uiIcon("bolt"),
-        el("span", "", `${fixAction.labelBase} (${laneLabel(ciLane)})`),
-      );
-      fixBtn.addEventListener("click", () => onFixCi(prItem, ciLane, fixAction));
-      quickBar.append(fixBtn);
-    }
-    if (prItem.isDraft && onMarkReady) {
-      const readyBtn = el("button", "button hub-icon-btn");
-      readyBtn.type = "button";
-      readyBtn.append(uiIcon("check"), el("span", "", "Mark Ready for Review"));
-      readyBtn.addEventListener("click", () => onMarkReady(prItem, readyBtn));
-      quickBar.append(readyBtn);
-    }
-    if (quickBar.childElementCount > 0) ciHead.append(quickBar);
-    ciSec.append(ciHead);
-
-    if (readiness.counts.total > 0) {
-      const ciCard = el("div", "hub-ci-card");
-      const bar = el("div", "hub-ci-bar");
-      const total = readiness.counts.total;
-      const segs = [
-        ["failed", readiness.counts.failed],
-        ["action", readiness.counts.action],
-        ["running", readiness.counts.running],
-        ["passed", readiness.counts.passed],
-        ["skipped", readiness.counts.skipped],
-      ];
-      for (const [kind, count] of segs) {
-        if (count <= 0) continue;
-        const seg = el("span", `hub-ci-bar-seg seg-${kind}`);
-        seg.style.width = `${(count / total) * 100}%`;
-        bar.append(seg);
-      }
-      ciCard.append(bar);
-
-      const rows = el("div", "hub-ci-rows");
-      const catLabels = { e2e: "E2E", test: "Tests", lint: "Lint" };
-      const bucketGlyph = { failed: "✕", action: "!", running: "●", passed: "✓", skipped: "–" };
-      for (const chk of readiness.sortedChecks) {
-        const bucket = checkBucket(chk);
-        const cat = classifyCheck(chk);
-        const row = el("div", `hub-ci-row bucket-${bucket}`);
-        const badge = el("span", `hub-ci-glyph bucket-${bucket}`, bucketGlyph[bucket]);
-        const main = el("div", "hub-ci-row-main");
-        main.append(el("span", "hub-ci-row-name", chk.name));
-        if (chk.workflowName) {
-          main.append(el("span", "hub-ci-row-wf", chk.workflowName));
-        }
-        const right = el("div", "hub-ci-row-right");
-        if (cat && catLabels[cat]) {
-          right.append(el("span", `hub-ci-cat cat-${cat}`, catLabels[cat]));
-        }
-        if (webUrl(chk.detailsUrl)) {
-          const link = el("a", "md-link hub-ci-log-link", "Log ↗");
-          link.href = webUrl(chk.detailsUrl);
-          link.rel = "noopener noreferrer";
-          right.append(link);
-        }
-        row.append(badge, main, right);
-        rows.append(row);
-      }
-      ciCard.append(rows);
-      ciSec.append(ciCard);
-    }
-    if (prItem.ciFailureExcerpt) {
-      ciSec.append(el("pre", "hub-ci-excerpt", prItem.ciFailureExcerpt));
-    }
-    sections.push(ciSec);
+  if (fixAction && onFixCi) {
+    const ciLane = lane === "custom" ? "easy" : lane;
+    const fix = pill("Fix", () => onFixCi(prItem, ciLane, fixAction), {
+      icon: "bolt",
+      disabled: launching,
+      key: "fix-ci",
+    });
+    fix.title = `${fixAction.labelBase} in ${laneLabel(ciLane)} Lane`;
+    acts.push(fix);
+  }
+  if (prItem.isDraft && onMarkReady) {
+    const ready = pill("Mark ready", () => onMarkReady(prItem, ready), {
+      icon: "check",
+      key: "mark-ready",
+    });
+    ready.title = "Mark the pull request ready for review";
+    acts.push(ready);
   }
 
-  return sections;
+  if (readiness.counts.total > 0 || hasConflicts) {
+    const rows = el("div", "row-card check-rows");
+    const row = (bucket, name, detail, end = []) => {
+      const line = el("div", `row-line tone-${CHECK_TONE[bucket]}`);
+      line.title = [name, detail, bucket].filter(Boolean).join(" · ");
+      const right = el("span", "row-end");
+      right.append(...end);
+      line.append(uiIcon(CHECK_ICON[bucket]), el("span", "row-name", name), right);
+      rows.append(line);
+    };
+    if (hasConflicts) row("failed", "Merge conflicts", "with the base branch");
+    for (const chk of readiness.sortedChecks) {
+      const end = [];
+      if (webUrl(chk.detailsUrl)) {
+        const log = el("a", "icon-button");
+        log.href = webUrl(chk.detailsUrl);
+        log.rel = "noopener noreferrer";
+        log.title = "Open the log on GitHub";
+        log.setAttribute("aria-label", `Open the log of ${chk.name}`);
+        log.append(uiIcon("externalLink"));
+        end.push(log);
+      }
+      row(checkBucket(chk), chk.name, chk.workflowName, end);
+    }
+    nodes.push(rows);
+  }
+  if (prItem.ciFailureExcerpt) {
+    nodes.push(el("pre", "hub-ci-excerpt", prItem.ciFailureExcerpt));
+  }
+  return { nodes, acts };
 }
 
-// Builds a clean Plan summary & handoff card for Draft Plans and Issue Plan stages (while full
-// inline Plan editing arrives in PR 3).
+const CHECK_TONE = {
+  failed: "fail",
+  action: "you",
+  running: "work",
+  passed: "done",
+  skipped: "rest",
+};
+
+const CHECK_ICON = {
+  failed: "close",
+  action: "alertCircle",
+  running: "activity",
+  passed: "check",
+  skipped: "arrowRight",
+};
+
+// An attached plan to open, a Plan Gate in another repository, or the offer to make a plan.
 export function buildPlanBridgeStage(
   item,
   stage,
   { hasOpenPr = false, onOpenPlanSession, onPlanIssue, onSwitchRepo },
 ) {
-  const wrap = el("div", "hub-plan-bridge-card");
   const plan = item.plan;
-
   if (plan) {
-    const head = el("div", "hub-roster-head");
-    head.append(
-      el("div", "hub-subhead", `Plan ${plan.id}`),
-      el("span", "hub-timeline-chip tone-info", stage?.headline || plan.status || "Draft"),
-    );
-    wrap.append(head);
-    wrap.append(el("h3", "hub-plan-bridge-title", plan.title || item.title));
-    if (plan.document?.goal) {
-      wrap.append(el("p", "hub-plan-bridge-desc", plan.document.goal));
-    }
-    const meta = el("div", "hub-timeline-chips");
-    const stepsCount = plan.document?.steps?.length ?? 0;
-    if (stepsCount > 0) {
-      meta.append(el("span", "hub-timeline-chip tone-neutral", `${stepsCount} steps`));
-    }
-    if (plan.judge?.verdict) {
-      const tone =
-        plan.judge.verdict === "approve"
-          ? "done"
-          : plan.judge.verdict === "reject"
-            ? "failed"
-            : "attention";
-      meta.append(el("span", `hub-timeline-chip tone-${tone}`, `Judge: ${plan.judge.verdict}`));
-    }
-    const subCount = plan.subIssues?.length ?? 0;
-    if (subCount > 0) {
-      meta.append(el("span", "hub-timeline-chip tone-neutral", `${subCount} sub-issues`));
-    }
-    if (meta.childElementCount > 0) wrap.append(meta);
-
-    if (stage?.id === "judge" && plan.judge?.summary) {
-      wrap.append(el("p", "hub-plan-bridge-desc", plan.judge.summary));
-    }
-    if (plan.lastError) {
-      wrap.append(el("div", "hub-roster-error", plan.lastError));
-    }
-
-    const actions = el("div", "hub-plan-bridge-actions");
-    if (onOpenPlanSession) {
-      const openBtn = el("button", "button primary hub-icon-btn");
-      openBtn.type = "button";
-      openBtn.append(el("span", "", "Open Plan Workspace"), uiIcon("arrowRight"));
-      openBtn.addEventListener("click", () => onOpenPlanSession(plan.id));
-      actions.append(openBtn);
-    }
-    wrap.append(actions);
-    return wrap;
+    const count = (n, word) => (n > 0 ? `${n} ${word}${n === 1 ? "" : "s"}` : null);
+    const said = stage?.id === "judge" ? plan.judge?.summary : plan.document?.goal;
+    const head = hero({
+      tone: plan.lastError ? "fail" : "you",
+      icon: "plan",
+      title: plan.title || item.title,
+      sub: [
+        plan.id,
+        stage?.headline || plan.status || "Draft",
+        count(plan.document?.steps?.length ?? 0, "step"),
+        count(plan.subIssues?.length ?? 0, "sub-issue"),
+        plan.judge?.verdict ? `Judge: ${plan.judge.verdict}` : null,
+      ],
+    });
+    if (said) head.title = said;
+    const nodes = [head];
+    if (plan.lastError) nodes.push(el("div", "hub-banner tone-error", plan.lastError));
+    const acts = onOpenPlanSession
+      ? [mainPill("Open the plan", "plan", () => onOpenPlanSession(plan.id))]
+      : [];
+    return { nodes, acts };
   }
-
-  // Non-active-repo Hard-lane Plan Gate
   if (item.pipeline && !item.isActiveRepo) {
-    wrap.append(
-      el("h3", "hub-plan-bridge-title", `Plan Gate in ${item.repoName}`),
-      el(
-        "p",
-        "hub-plan-bridge-desc",
-        `Pipeline ${item.pipeline.id} is running in ${item.repoName}. Switch to that repository to review and approve its plan gate inline.`,
-      ),
-    );
-    const actions = el("div", "hub-plan-bridge-actions");
-    if (onSwitchRepo) {
-      const btn = el("button", "button primary hub-icon-btn");
-      btn.type = "button";
-      btn.append(el("span", "", `Switch to ${item.repoName}`), uiIcon("arrowRight"));
-      btn.addEventListener("click", () => onSwitchRepo());
-      actions.append(btn);
-    }
-    wrap.append(actions);
-    return wrap;
+    return buildStageFallbackCard({
+      title: `The plan waits in ${item.repoName}`,
+      hint: `Pipeline ${item.pipeline.id} runs there. Switch to it to read and approve the plan.`,
+      primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
+      onPrimary: onSwitchRepo,
+    });
   }
-
-  // Optional Plan stage on an Issue with no plan yet
-  wrap.append(
-    el("h3", "hub-plan-bridge-title", "Optional Architecture Plan"),
-    el(
-      "p",
-      "hub-plan-bridge-desc",
-      hasOpenPr
-        ? "A pull request is already open for this issue, so starting a new plan is paused."
-        : "Draft a structured spec with a Planner & Judge before launching an implementation lane, or skip straight to Triage & Launch.",
-    ),
-  );
-  if (!hasOpenPr && item.hubItem && onPlanIssue) {
-    const actions = el("div", "hub-plan-bridge-actions");
-    const btn = el("button", "button primary hub-icon-btn");
-    btn.type = "button";
-    btn.append(el("span", "", "Start Planning Session"), uiIcon("arrowRight"));
-    btn.addEventListener("click", () => onPlanIssue(item.hubItem));
-    actions.append(btn);
-    wrap.append(actions);
-  }
-  return wrap;
+  const canPlan = !hasOpenPr && item.hubItem && onPlanIssue;
+  return buildStageFallbackCard({
+    icon: "plan",
+    title: "No plan",
+    hint: hasOpenPr
+      ? "A pull request is open for this issue, so a plan comes too late."
+      : "A planner and a judge can write one before the work starts.",
+    primaryLabel: canPlan ? "Make a plan" : null,
+    onPrimary: () => onPlanIssue(item.hubItem),
+  });
 }
 
-// Builds the Merge Readiness Checklist card for the final `merge` timeline stage.
+// What must be right before a merge, a light each.
 export function buildMergeChecklistStage(
   item,
   {
@@ -608,31 +502,14 @@ export function buildMergeChecklistStage(
   const prHub = item.kind === "pr" ? item.hubItem : item.linkedPrItem;
   const fallbackPr = item.kind === "issue" && item.hubItem ? openPrInfo(item.hubItem) : null;
   const prThread = effectiveStagePr(item, item.pipeline);
-  const prUrl = prHub?.url ?? fallbackPr?.url ?? prThread?.url ?? null;
-  const prNumber = prHub?.number ?? fallbackPr?.number ?? null;
 
   if (!prHub && !fallbackPr && !prThread) {
     return buildStageFallbackCard({
-      title: "Pull Request not open yet",
-      hint: "Finish implementation and open a Pull Request first. Once open, its merge readiness checklist appears here.",
+      icon: "gitMerge",
+      title: "No pull request yet",
+      hint: "Once one is open, what it still needs before the merge shows here.",
     });
   }
-
-  const card = el("div", "hub-merge-card");
-  const head = el("div", "hub-roster-head");
-  head.append(
-    el("div", "hub-subhead", prNumber ? `Merge Readiness · PR #${prNumber}` : "Merge Readiness"),
-  );
-  if (webUrl(prUrl)) {
-    const link = el("a", "icon-button hub-timeline-ext-btn");
-    link.href = webUrl(prUrl);
-    link.rel = "noopener noreferrer";
-    link.title = "Open PR on GitHub";
-    link.setAttribute("aria-label", "Open PR on GitHub");
-    link.append(uiIcon("externalLink"));
-    head.append(link);
-  }
-  card.append(head);
 
   const isDraft = Boolean(prHub?.isDraft ?? fallbackPr?.isDraft ?? prThread?.isDraft);
   const checks = prHub?.checks ?? [];
@@ -642,111 +519,90 @@ export function buildMergeChecklistStage(
   const unpushed = hasUnpushedStageCommits(item, prThread);
   const codeReviewRow = summarizeMergeCodeReview(item, { prHub, prThread, unpushed });
 
-  const rows = [
+  const some = (n, word) => `${n} ${word}`;
+  const checksLamp =
+    failingChecks > 0
+      ? [some(failingChecks, "failing"), "failed"]
+      : pendingChecks > 0
+        ? [some(pendingChecks, "running"), "live"]
+        : checks.length > 0
+          ? [`${checks.length} pass`, "done"]
+          : ["None", "neutral"];
+  const items = [
     {
-      label: "Pull request status",
-      value: isDraft ? "Draft — mark ready before merging" : "Ready for review",
+      label: "Pull request",
+      icon: isDraft ? "prDraft" : "pr",
+      value: isDraft ? "Draft" : "Ready",
       tone: isDraft ? "attention" : "done",
-      icon: isDraft ? "alertCircle" : "check",
+      title: isDraft ? "a draft, to be marked ready before the merge" : "ready for review",
     },
+    { label: "Review", ...codeReviewRow, icon: "shieldCheck" },
+    { label: "Checks", icon: "activity", value: checksLamp[0], tone: checksLamp[1] },
     {
-      label: "Code review",
-      ...codeReviewRow,
-    },
-    {
-      label: "CI checks",
-      value:
-        checks.length === 0
-          ? "No checks reported"
-          : failingChecks > 0
-            ? `${failingChecks} failing check${failingChecks === 1 ? "" : "s"}`
-            : pendingChecks > 0
-              ? `${pendingChecks} check${pendingChecks === 1 ? "" : "s"} running`
-              : `All ${checks.length} checks passing`,
-      tone:
-        failingChecks > 0
-          ? "failed"
-          : pendingChecks > 0
-            ? "attention"
-            : checks.length > 0
-              ? "done"
-              : "neutral",
-      icon:
-        failingChecks > 0
-          ? "close"
-          : pendingChecks > 0
-            ? "activity"
-            : checks.length > 0
-              ? "check"
-              : "issue",
-    },
-    {
-      label: "Branch mergeability",
-      value: !prHub
-        ? "Checking mergeability"
-        : conflicts
-          ? "Merge conflicts with base branch"
-          : "No merge conflicts",
+      label: "Merge",
+      icon: "gitMerge",
+      value: !prHub ? "Checking" : conflicts ? "Conflicts" : "No conflicts",
       tone: !prHub ? "neutral" : conflicts ? "failed" : "done",
-      icon: !prHub ? "issue" : conflicts ? "close" : "check",
+      title: conflicts ? "conflicts with the base branch" : undefined,
     },
   ];
   if (unpushed) {
-    rows.push({
-      label: "Local commits",
-      value: "Unpushed commits in worktree — push before merging",
+    items.push({
+      label: "Commits",
+      icon: "cloud",
+      value: "Not pushed",
       tone: "attention",
-      icon: "alertCircle",
+      title: "commits in the worktree are to be pushed before the merge",
     });
   }
 
-  const list = el("ul", "hub-merge-checklist");
-  for (const row of rows) {
-    const li = el("li", `hub-merge-row tone-${row.tone}`);
-    const left = el("span", "hub-merge-row-left");
-    const glyph = el("span", `hub-merge-glyph tone-${row.tone}`);
-    glyph.append(uiIcon(row.icon));
-    left.append(glyph, el("span", "", row.label));
-    li.append(left, el("span", `hub-merge-val tone-${row.tone}`, row.value));
-    list.append(li);
-  }
-  card.append(list);
-
-  const actions = el("div", "hub-plan-bridge-actions");
-  if (isDraft && prHub && onMarkReady) {
-    const readyBtn = el("button", "button primary hub-icon-btn");
-    readyBtn.type = "button";
-    readyBtn.append(uiIcon("check"), el("span", "", "Mark Ready for Review"));
-    readyBtn.addEventListener("click", () => onMarkReady(prHub, readyBtn));
-    actions.append(readyBtn);
-  }
+  const acts = [];
   if (conflicts && prHub && onFixConflicts) {
-    const fixBtn = el("button", "button hub-icon-btn");
-    fixBtn.type = "button";
-    fixBtn.disabled = launching;
-    fixBtn.append(uiIcon("bolt"), el("span", "", "Resolve Conflicts"));
-    fixBtn.addEventListener("click", () => onFixConflicts(prHub));
-    actions.append(fixBtn);
+    const fix = pill("Fix conflicts", () => onFixConflicts(prHub), {
+      icon: "bolt",
+      disabled: launching,
+      key: "fix-conflicts",
+    });
+    acts.push(fix);
   }
+  const ready =
+    isDraft && prHub && onMarkReady
+      ? mainPill("Mark ready", "check", () => onMarkReady(prHub, ready))
+      : null;
   if (canOpenEmbedded && onOpenEmbeddedControls) {
-    const ctrlBtn = el("button", isDraft ? "button hub-icon-btn" : "button primary hub-icon-btn");
-    ctrlBtn.type = "button";
-    ctrlBtn.append(uiIcon("gitMerge"), el("span", "", "Merge & Push Controls"));
-    ctrlBtn.addEventListener("click", () => onOpenEmbeddedControls());
-    actions.append(ctrlBtn);
+    const open = mainPill("Merge or push", "gitMerge", () => onOpenEmbeddedControls());
+    if (ready) open.classList.remove("is-main", "dock-main");
+    acts.push(open);
   } else if (!item.isActiveRepo && item.pipeline && onSwitchRepo) {
-    const switchBtn = el("button", "button hub-icon-btn");
-    switchBtn.type = "button";
-    switchBtn.append(el("span", "", `Switch to ${item.repoName}`), uiIcon("arrowRight"));
-    switchBtn.addEventListener("click", () => onSwitchRepo());
-    actions.append(switchBtn);
+    acts.push(pill(`Switch to ${item.repoName}`, () => onSwitchRepo(), { icon: "arrowRight" }));
   }
-  if (actions.childElementCount > 0) card.append(actions);
-  return card;
+  if (ready) acts.push(ready);
+  const nodes = [lamps(items)];
+  const number = prHub?.number ?? fallbackPr?.number ?? null;
+  const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
+  if (url) {
+    const link = el("a", "pill");
+    link.href = url;
+    link.rel = "noopener noreferrer";
+    link.title = "Open the pull request on GitHub";
+    link.append(uiIcon("externalLink"), el("span", "", number ? `PR #${number}` : "Pull request"));
+    const row = el("div", "peeks");
+    row.append(link);
+    nodes.push(row);
+  }
+  return { nodes, acts };
 }
 
-// Generic calm bridge card for upcoming stages or pipelines in a non-active repository.
+function mainPill(label, icon, run) {
+  const button = pill(label, run, { main: true, icon, key: "dock-main" });
+  button.classList.add("dock-main");
+  return button;
+}
+
+// A stage with nothing of its own yet: what it is in a few words, the rest as hover text, and
+// where to go from here.
 export function buildStageFallbackCard({
+  icon = "compass",
   title,
   hint,
   primaryLabel = null,
@@ -754,25 +610,10 @@ export function buildStageFallbackCard({
   secondaryLabel = null,
   onSecondary = null,
 }) {
-  const card = el("div", "hub-plan-bridge-card");
-  card.append(el("h3", "hub-plan-bridge-title", title));
-  if (hint) card.append(el("p", "hub-plan-bridge-desc", hint));
-  if (primaryLabel || secondaryLabel) {
-    const actions = el("div", "hub-plan-bridge-actions");
-    if (primaryLabel && onPrimary) {
-      const btn = el("button", "button primary hub-icon-btn");
-      btn.type = "button";
-      btn.append(el("span", "", primaryLabel), uiIcon("arrowRight"));
-      btn.addEventListener("click", onPrimary);
-      actions.append(btn);
-    }
-    if (secondaryLabel && onSecondary) {
-      const btn = el("button", "button", secondaryLabel);
-      btn.type = "button";
-      btn.addEventListener("click", onSecondary);
-      actions.append(btn);
-    }
-    card.append(actions);
-  }
-  return card;
+  const head = hero({ tone: "rest", icon, title });
+  if (hint) head.title = hint;
+  const acts = [];
+  if (secondaryLabel && onSecondary) acts.push(pill(secondaryLabel, onSecondary));
+  if (primaryLabel && onPrimary) acts.push(mainPill(primaryLabel, "arrowRight", onPrimary));
+  return { nodes: [head], acts };
 }

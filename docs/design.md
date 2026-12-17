@@ -113,6 +113,12 @@ Rules for this app:
   four groups: You, Agents, Up next and Done. Left of the Now line is when each stage ran, right of
   it the stages to come. A lane opens into the item: its stages in one row
   (`ui/spine-view.js`) over the chosen stage's content.
+- **An item is one column of 880 px, and says its state first.** A card on top has a light in
+  the state's colour and the state in a few words; under it stand the run's steps as beads, the
+  pull request's checks as lamps, or the lanes as cards. Everything longer (the plan's text, the
+  judge, the talk, the risks) waits behind one icon each, and one of them is open at a time.
+  Runs, gates, reviews, notes, plans and the Hub's own stages share the parts in
+  `ui/cockpit-parts.js` and the frame in `ui/item-frame.js`, so their edges and sizes agree.
 - **Glow means state, and only state.** Amber waits for the engineer, sage is work under way,
   green is done, red has failed, and what rests does not glow. The tones are classes that set
   `--c` (`ui/styles/cockpit.css`), so a lane, its button, the Now line and the dock agree.
@@ -279,7 +285,8 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), New Issue modal, and the item opened from the timeline with its lane picker. |
 | `ui/line-model.js`, `ui/line-view.js`, `ui/spine-view.js` | The timeline: which lanes there are and where their stages fall (tested with `node --test`), the lanes drawn, and the row of stages over an opened item. |
 | `ui/palette.js`, `ui/sheet.js`, `ui/hub-sheets.js` | Find or do anything (`Cmd-K`), the frame every sheet shares, and the repositories, Autopilot and activity sheets. |
-| `ui/plan-helpers.js`, `ui/plan-dialogs.js`, `ui/plan-view.js` | Hub Planning Mode UI: pure Markdown/filtering helpers (tested with `node --test`), New Plan modal, structured document preview/editor, sub-issue split controls, and collapsible Planner Thread. |
+| `ui/cockpit-parts.js`, `ui/item-frame.js` | What an item's page is made of: the state card, lamps, beads, icons that open what is behind them, pills and buttons that are held to confirm; and the page's frame with its dock and the box to write in. |
+| `ui/plan-helpers.js`, `ui/plan-dialogs.js`, `ui/plan-view.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), the New Plan dialog, and the plan with its editor, judge, sub-issues and the talk with the planner. |
 | `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-turns.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |

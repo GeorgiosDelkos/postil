@@ -174,6 +174,16 @@ const UI_ICON_PATHS = {
     '<circle cx="11.5" cy="6" r="1.5"/>',
     '<path d="M5 5.5v5M11.5 7.5a3 3 0 0 1-3 3H5"/>',
   ],
+  arrowUp: ['<path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7"/>'],
+  more: [
+    '<circle cx="3.5" cy="8" r="1.1" fill="currentColor" stroke="none"/>',
+    '<circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none"/>',
+    '<circle cx="12.5" cy="8" r="1.1" fill="currentColor" stroke="none"/>',
+  ],
+  diff: ['<path d="M8 2.75v6M5 5.75h6M5 12.75h6"/>'],
+  ask: [
+    '<path d="M3.5 3h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7.25L4.5 13.25V11h-1a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/>',
+  ],
   arrowRight: ['<path d="M3.5 8h9M9 4.5 12.5 8 9 11.5"/>'],
   chevronDown: ['<path d="M4 6l4 4 4-4"/>'],
   chevronLeft: ['<path d="M10 4 6 8l4 4"/>'],
@@ -365,17 +375,31 @@ export function icon(id) {
 // it may never see the blur that would disarm it.
 export const ARMED_FOR_MS = 5000;
 
-// Makes `button` act on its second click only, as deleting what the engineer wrote does. The
-// first click calls `arm()`, which shows that the next click acts; the second calls `act()`
+// How long a button that cannot be taken back is held down to act at once.
+export const HOLD_MS = 700;
+
+// Makes `button` act once it is held down for [`HOLD_MS`], or on its second click, as deleting
+// what the engineer wrote does: a hold is one gesture, two clicks do for the keyboard and
+// VoiceOver. While it is held it has the class `is-holding`, which fills it. The first click
+// calls `arm()`, which shows that the next click acts; the second calls `act()`
 // and starts over. The button losing the focus, the pointer leaving `area` when one is given,
 // or [`ARMED_FOR_MS`] passing calls `disarm()` and starts over.
 export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
   let armed = false;
   let timer = null;
+  let holding = null;
+  // Set by a hold that acted: the click its release sends is not one of the two.
+  let held = false;
   const stop = () => {
     armed = false;
     clearTimeout(timer);
     timer = null;
+  };
+  const letGo = () => {
+    clearTimeout(holding);
+    holding = null;
+    globalThis.window?.removeEventListener("blur", letGo);
+    button.classList?.remove("is-holding");
   };
   const reset = () => {
     if (!armed) return;
@@ -383,7 +407,28 @@ export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
     if (button.isConnected === false) return;
     disarm();
   };
+  button.addEventListener("pointerdown", (event) => {
+    held = false;
+    // Ctrl-click is a right click: its menu takes the release, and nothing would let go.
+    if (event.button !== 0 || event.ctrlKey || button.disabled) return;
+    globalThis.window?.addEventListener("blur", letGo);
+    button.classList?.add("is-holding");
+    holding = setTimeout(() => {
+      letGo();
+      if (button.isConnected === false || button.disabled) return;
+      held = true;
+      stop();
+      act();
+    }, HOLD_MS);
+  });
+  for (const end of ["pointerup", "pointerleave", "pointercancel", "contextmenu"]) {
+    button.addEventListener(end, letGo);
+  }
   button.addEventListener("click", () => {
+    if (held) {
+      held = false;
+      return;
+    }
     if (armed) {
       stop();
       act();

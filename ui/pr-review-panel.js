@@ -3,16 +3,8 @@
 // automatic GitHub verdict, one-click Post Review & Fix, audit log tab, and review submission.
 
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
-import {
-  el,
-  focusUnlessTyping,
-  isComposing,
-  postilCheckbox,
-  showToast,
-  uiIcon,
-  webUrl,
-} from "./dom.js";
-import { laneLabel } from "./hub.js";
+import { hero, iconButton, pill } from "./cockpit-parts.js";
+import { el, focusUnlessTyping, isComposing, postilCheckbox, showToast } from "./dom.js";
 import { markdownView } from "./markdown-view.js";
 import { parsePatch } from "./patch.js";
 import {
@@ -998,10 +990,7 @@ export function prReviewPanel({
     openFileAtLine(path, line ?? null);
   }
 
-  function build(
-    pr,
-    { activeTab = "review", onTabChange = null, auditSections = [], extraActions = [] } = {},
-  ) {
+  function build(pr, { activeTab = "review", onTabChange, auditSections = [] } = {}) {
     const draft = prDraftFor(pr);
     const diffState = prDiffStateFor(pr.number);
     const diffView = diffViewOf(diffState, pr.id);
@@ -1024,71 +1013,31 @@ export function prReviewPanel({
       queueMicrotask(() => void loadPrDiffAndDrafts(pr));
     }
 
-    const titleGroup = el("div", "runs-detail-title-group");
-    titleGroup.append(
-      el("span", `hub-lane-chip lane-${pr.lane}`, `${laneLabel(pr.lane)} Lane`),
-      uiIcon("pr", "hub-meta-icon"),
-      el("span", "hub-pane-title", `PR #${pr.number}: ${pr.title}`),
+    const audit = activeTab === "audit";
+    const tools = [
+      iconButton("activity", "Reviewers", () => onTabChange(audit ? "review" : "audit"), {
+        key: `pr-audit:${pr.id}`,
+        pressed: audit,
+      }),
+    ];
+    const reviewing = pr.status === "running";
+    const agents = [...new Set((pr.stages ?? []).map((stage) => stage.agent))];
+    if (audit) {
+      const tone = { running: "work", failed: "fail", completed: "done" }[pr.status] ?? "rest";
+      const title = reviewing ? "Reviewing" : pr.status === "completed" ? "Reviewed" : "Stopped";
+      const head = hero({ tone, icon: "shieldCheck", title, sub: agents, busy: reviewing });
+      return { head, tools, acts: [], more: [], sections: auditSections };
+    }
+    tools.push(
+      iconButton("diff", "The diff", () => void togglePrDiff(pr), {
+        key: `pr-diff:${pr.id}`,
+        pressed: diffView.open,
+      }),
     );
-
-    const actions = el("div", "runs-detail-actions");
-    if (onTabChange) {
-      const tabBar = el("div", "pr-mode-tabs");
-      tabBar.setAttribute("role", "tablist");
-      const tabs = [
-        ["review", "Review & Diff"],
-        ["audit", `Audit Log (${pr.stages?.length ?? 0})`],
-      ];
-      for (const [id, label] of tabs) {
-        const btn = el("button", `pr-mode-tab${activeTab === id ? " active" : ""}`, label);
-        btn.type = "button";
-        btn.setAttribute("role", "tab");
-        btn.setAttribute("aria-selected", String(activeTab === id));
-        btn.addEventListener("click", () => onTabChange(id));
-        tabBar.append(btn);
-      }
-      actions.append(tabBar);
-    }
-    if (activeTab === "review") {
-      const diffOpen = diffView.open;
-      const diffBtn = el("button", "state-toggle-btn", diffOpen ? "Hide Diff" : "Show Diff");
-      diffBtn.type = "button";
-      diffBtn.setAttribute("aria-pressed", String(diffOpen));
-      diffBtn.addEventListener("click", () => void togglePrDiff(pr));
-      actions.append(diffBtn);
-    }
-    if (webUrl(pr.url)) {
-      const ghLink = el("a", "button", "GitHub ↗");
-      ghLink.href = webUrl(pr.url);
-      ghLink.rel = "noopener noreferrer";
-      actions.append(ghLink);
-    }
-    for (const act of extraActions) actions.append(act);
-
-    if (activeTab === "audit") {
-      return { titleGroup, actions, sections: auditSections };
-    }
 
     const sections = [];
     let diffSectionEl = null;
-    if (pr.status === "running") {
-      sections.push(
-        el(
-          "div",
-          "hub-banner",
-          "This PR review pipeline is still running. Wait for all stages to finish before approving, or post a comment now.",
-        ),
-      );
-    }
-    if (pr.prReviewSubmitted) {
-      sections.push(
-        el(
-          "div",
-          "hub-banner tone-done",
-          `Previously submitted (${pr.prReviewSubmitted.verdict}, ${pr.prReviewSubmitted.commentsCount} comments).`,
-        ),
-      );
-    }
+    if (submitError) sections.push(el("div", "hub-banner tone-error", submitError));
     if (diffView.open) {
       diffSectionEl = renderPrDiffSection(pr, diffState);
       sections.push(diffSectionEl);
@@ -1098,8 +1047,16 @@ export function prReviewPanel({
     const includedFindingsCount = () => findings.filter((f) => draft.included.has(f.id)).length;
     const totalToPostCount = () => includedFindingsCount() + diffState.draftComments.length;
 
-    const postCountPill = el("span", "work-count-pill");
-    const autoVerdictPill = el("span", "work-verdict-pill tone-muted");
+    const countEl = el("span", "num");
+    const past = pr.prReviewSubmitted;
+    const posted = past ? `posted before: ${past.verdict}, ${past.commentsCount}` : null;
+    const head = hero({
+      tone: "you",
+      icon: "shieldCheck",
+      title: "Review",
+      sub: [reviewing ? "Agents are still reading" : null, countEl, posted],
+      busy: reviewing,
+    });
     const includedFindingsPill = el("span", "work-verdict-pill tone-muted");
     let toggleAllBtn = null;
     let postOnlyBtnEl = null;
@@ -1109,7 +1066,7 @@ export function prReviewPanel({
       const nFind = includedFindingsCount();
       includedFindingsPill.textContent = `${nFind} of ${findings.length} included`;
       const total = totalToPostCount();
-      postCountPill.textContent = total === 1 ? "1 comment included" : `${total} comments included`;
+      countEl.textContent = total === 1 ? "1 comment" : `${total} comments`;
       if (toggleAllBtn) {
         toggleAllBtn.textContent = nFind === findings.length ? "Deselect all" : "Select all";
       }
@@ -1118,47 +1075,45 @@ export function prReviewPanel({
       const vMeta = pendingFix
         ? { label: "Review posted · Fix pending", tone: "attention" }
         : verdictMeta(draft.verdict);
-      autoVerdictPill.textContent = vMeta.label;
-      autoVerdictPill.className = `work-verdict-pill tone-${vMeta.tone}`;
-      const posted = prPostedUnrecorded.has(pr.id);
+      const verdictEl = head.querySelector(".hub-pane-title");
+      verdictEl.textContent = vMeta.label;
+      verdictEl.title = vMeta.label;
+      head.className = `${head.className.replace(/tone-\S+/, "")} tone-${reviewing ? "work" : "you"}`;
+      const unrecorded = prPostedUnrecorded.has(pr.id);
       const alreadySubmitted = Boolean(pr.prReviewSubmitted);
-      const showFixOnly = !pendingFix && alreadySubmitted && canFixPr && total > 0 && !posted;
-      const showPostAndFix = !pendingFix && !alreadySubmitted && canFixPr && total > 0 && !posted;
+      const showFixOnly = !pendingFix && alreadySubmitted && canFixPr && total > 0 && !unrecorded;
+      const showPostAndFix =
+        !pendingFix && !alreadySubmitted && canFixPr && total > 0 && !unrecorded;
       const draftsBusy = diffState.draftsLoading;
       if (postOnlyBtnEl) {
         postOnlyBtnEl.hidden = !(showPostAndFix || showFixOnly);
-        postOnlyBtnEl.textContent = showFixOnly ? "Post Again" : "Post Only";
-        postOnlyBtnEl.disabled = submitting || posted || draftsBusy;
+        postOnlyBtnEl.lastChild.textContent = showFixOnly ? "Post again" : "Post only";
+        postOnlyBtnEl.disabled = submitting || unrecorded || draftsBusy;
       }
       if (postBtnEl && postBtnLabelEl) {
         const emptyNonCompleted =
           !pendingFix && pr.status !== "completed" && total === 0 && !draft.summary.trim();
-        let postLabel = `Post Review to PR #${pr.number}`;
+        let postLabel = "Post";
         if (submitting) {
-          postLabel =
-            submitMode === "retryFix"
-              ? "Starting Fix…"
-              : submitMode === "fix"
-                ? "Posting & Starting Fix…"
-                : "Posting…";
+          postLabel = submitMode === "retryFix" ? "Starting…" : "Posting…";
         } else if (pendingFix) {
-          postLabel = `Retry Fix PR #${pr.number}`;
-        } else if (posted) {
-          postLabel = `Posted to PR #${pr.number}`;
+          postLabel = "Retry the fix";
+        } else if (unrecorded) {
+          postLabel = "Posted";
         } else if (showFixOnly) {
-          postLabel = `Fix PR #${pr.number}`;
+          postLabel = "Fix";
         } else if (showPostAndFix) {
-          postLabel = `Post Review & Fix PR #${pr.number}`;
+          postLabel = "Post and fix";
         } else if (pr.status === "completed" && total === 0) {
-          postLabel = "Approve & Continue to Merge";
+          postLabel = "Approve";
         }
         postBtnLabelEl.textContent = postLabel;
-        postBtnEl.disabled = submitting || posted || draftsBusy || emptyNonCompleted;
+        postBtnEl.disabled = submitting || unrecorded || draftsBusy || emptyNonCompleted;
         postBtnEl.title = draftsBusy
           ? "Loading saved PR comments…"
           : emptyNonCompleted
-            ? "Include at least one comment or write a summary before posting."
-            : "";
+            ? "Keep at least one comment or write a summary before posting."
+            : `${postLabel}: review of #${pr.number} on GitHub`;
       }
     };
 
@@ -1339,43 +1294,12 @@ export function prReviewPanel({
     const manualSec = renderManualCommentsSection(pr, diffState, submitting, submitError);
     if (manualSec) sections.push(manualSec);
 
-    const submitSec = el("section", "runs-detail-section work-pr-submit-card");
-    const submitHead = el("div", "work-section-head");
-    const submitTitleGroup = el("div", "work-section-title-group");
-    submitTitleGroup.append(
-      el("div", "hub-subhead", "Submit GitHub Review"),
-      postCountPill,
-      autoVerdictPill,
-    );
-    submitHead.append(submitTitleGroup);
-
-    const sumLabel = el("label", "plan-gate-field");
-    sumLabel.append(el("span", "work-field-label", "Overall review summary"));
-    const sumArea = el("textarea", "field");
-    sumArea.dataset.focusKey = `pr-summary:${pr.number}`;
-    sumArea.rows = 3;
-    sumArea.value = draft.summary;
-    sumArea.disabled = submitting;
-    sumArea.placeholder = "Optional overall summary posted with the review…";
-    sumArea.addEventListener("input", () => {
-      draft.summary = sumArea.value;
-      syncSubmitState();
+    postOnlyBtnEl = pill("Post only", () => void submitPrReview(pr, { fixAfter: false }), {
+      key: `pr-post-only:${pr.id}`,
     });
-    sumLabel.append(sumArea);
-
-    const foot = el("div", "work-pr-submit-foot");
-    if (submitError) {
-      foot.append(el("span", "settings-status failed", submitError));
-    }
-    postOnlyBtnEl = el("button", "button", "Post Only");
-    postOnlyBtnEl.type = "button";
-    postOnlyBtnEl.addEventListener("click", () => void submitPrReview(pr, { fixAfter: false }));
-    foot.append(postOnlyBtnEl);
-
-    postBtnEl = el("button", "button primary hub-icon-btn");
-    postBtnEl.type = "button";
-    postBtnLabelEl = el("span", "");
-    postBtnEl.append(postBtnLabelEl, uiIcon("arrowRight"));
+    postBtnEl = pill("Post", null, { main: true, icon: "arrowUp", key: `pr-post:${pr.id}` });
+    postBtnEl.classList.add("dock-main");
+    postBtnLabelEl = postBtnEl.lastChild;
     postBtnEl.addEventListener("click", () => {
       if (prPendingFix.has(pr.id)) {
         void retryPendingFix(pr);
@@ -1392,13 +1316,22 @@ export function prReviewPanel({
         baseRef: effectiveBaseRef,
       });
     });
-    foot.append(postBtnEl);
 
     syncSubmitState();
-    submitSec.append(submitHead, sumLabel, foot);
-    sections.push(submitSec);
-
-    return { titleGroup, actions, sections };
+    const say = {
+      key: `pr-summary:${pr.id}`,
+      focusKey: `pr-summary:${pr.number}`,
+      placeholder: "Say something with the review",
+      label: "Overall review summary",
+      value: draft.summary,
+      disabled: submitting,
+      write(text) {
+        draft.summary = text;
+        syncSubmitState();
+      },
+      send: null,
+    };
+    return { head, tools, acts: [postOnlyBtnEl, postBtnEl], more: [], say, sections };
   }
 
   return {

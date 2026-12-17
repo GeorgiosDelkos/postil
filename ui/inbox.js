@@ -127,21 +127,11 @@ export function inboxView({
   // User expand/collapse overrides keyed by `node.key` (`Map<string, boolean>`).
   const expandedMap = new Map();
   let treeBody = null;
-  let mountedControls = null;
 
-  function ensureStructure(controlsEl) {
-    if (!treeBody) {
-      treeBody = el("div", "inbox-tree-body");
-      listEl.replaceChildren(treeBody);
-    }
-    if (controlsEl && controlsEl !== mountedControls) {
-      mountedControls?.remove();
-      mountedControls = controlsEl;
-      listEl.prepend(controlsEl);
-    } else if (!controlsEl && mountedControls) {
-      mountedControls.remove();
-      mountedControls = null;
-    }
+  function ensureStructure() {
+    if (treeBody) return;
+    treeBody = el("div", "inbox-tree-body");
+    listEl.replaceChildren(treeBody);
   }
 
   summaryEl.addEventListener("click", () => {
@@ -369,9 +359,9 @@ export function inboxView({
 
   function render() {
     const given = data();
-    const { tree, selectedKey = null, everything = false, controls = null } = given;
+    const { tree, selectedKey = null, everything = false } = given;
     if (!tree) return;
-    ensureStructure(everything ? controls : null);
+    ensureStructure();
     lastTree = tree;
     lastSelectedKey = selectedKey;
 

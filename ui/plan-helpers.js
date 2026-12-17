@@ -1,12 +1,4 @@
-// Pure helpers for Hub Planning Mode: filtering, repo grouping, Markdown preview formatting,
-// and sub-issue handoff summaries.
-
-export const PLAN_STATUS_TABS = [
-  ["all", "All"],
-  ["drafting", "Drafting"],
-  ["ready", "Ready"],
-  ["published", "Published"],
-];
+// Pure helpers for plans: their Markdown, the editor's lists, and what there is to publish.
 
 export const PLAN_QUICK_ACTIONS = [
   {
@@ -52,19 +44,6 @@ export function planStatusLabel(status) {
   }
 }
 
-export function planStatusTone(status) {
-  switch (status) {
-    case "running":
-      return "tone-live";
-    case "ready":
-      return "tone-accent";
-    case "published":
-      return "tone-added";
-    default:
-      return "tone-muted";
-  }
-}
-
 export function hasActivePlanRun(plans) {
   return (plans ?? []).some((p) => Boolean(p.activeRunId) || p.status === "running");
 }
@@ -78,60 +57,6 @@ export function isPlanReadyToPublish(plan) {
   const hasSummary = Boolean(String(doc.summary ?? "").trim());
   const hasDetail = Boolean(String(doc.approach ?? "").trim()) || (doc.steps?.length ?? 0) > 0;
   return hasSummary && hasDetail;
-}
-
-export function countPlansByStatus(plans) {
-  const counts = { all: 0, drafting: 0, ready: 0, published: 0 };
-  for (const plan of plans ?? []) {
-    counts.all += 1;
-    if (plan.status === "published") counts.published += 1;
-    else if (plan.status === "ready") counts.ready += 1;
-    else counts.drafting += 1;
-  }
-  return counts;
-}
-
-export function filterPlans(plans, { status = "all", query = "" } = {}) {
-  const needle = String(query ?? "")
-    .trim()
-    .toLowerCase();
-  return (plans ?? []).filter((plan) => {
-    if (status === "drafting" && plan.status !== "drafting" && plan.status !== "running") {
-      return false;
-    }
-    if (status === "ready" && plan.status !== "ready") return false;
-    if (status === "published" && plan.status !== "published") return false;
-    if (!needle) return true;
-    const hay = [
-      plan.id,
-      plan.title,
-      plan.repoName,
-      plan.goal,
-      plan.sourceIssue ? `#${plan.sourceIssue.number}` : "",
-      ...(plan.labels ?? []),
-    ]
-      .join(" ")
-      .toLowerCase();
-    return hay.includes(needle);
-  });
-}
-
-export function groupPlansByRepo(plans) {
-  const map = new Map();
-  for (const plan of plans ?? []) {
-    const key = plan.repoPath || plan.repoName || "Repository";
-    let group = map.get(key);
-    if (!group) {
-      group = {
-        repoPath: plan.repoPath,
-        repoName: plan.repoName || "Repository",
-        plans: [],
-      };
-      map.set(key, group);
-    }
-    group.plans.push(plan);
-  }
-  return [...map.values()].sort((a, b) => a.repoName.localeCompare(b.repoName));
 }
 
 export function selectedUnpublishedSubIssues(plan) {

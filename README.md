@@ -176,7 +176,7 @@ own: if a run fails at start, run the agent's command in a terminal once.
 | `Cmd-K`              | Find or do anything: work, files and commands                                  |
 | `Space`              | On the timeline, open the next item that waits for you                         |
 | `Cmd-O` / `Cmd-Shift-O`   | Open a folder / Switch project                                            |
-| `Cmd-B` / `Opt-Cmd-B`     | Toggle the Files sidebar / Toggle the right-hand panel (Notes, Workbench, Planner Thread) |
+| `Cmd-B` / `Opt-Cmd-B`     | Toggle the Files sidebar / Toggle the right-hand panel (Notes, Workbench) |
 | `Cmd-P` / `Cmd-E`    | Find a file (`file:line`) / Recent files (MRU) switcher                        |
 | `Cmd-F` / `Cmd-G`    | Find in current file or Changes diff (`Aa` / `.*`) / Go to line (`:line`)      |
 | `Cmd-Shift-F`        | Search across the repository (`git grep`)                                      |

@@ -2,10 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  countPlansByStatus,
-  filterPlans,
   formatStepsForEditor,
-  groupPlansByRepo,
   hasActivePlanRun,
   isPlanReadyToPublish,
   parseLinesList,
@@ -15,49 +12,9 @@ import {
   selectedUnpublishedSubIssues,
 } from "./plan-helpers.js";
 
-test("filters and counts plans by status and query", () => {
-  const plans = [
-    { id: "P1", title: "OAuth refresh", repoName: "api", status: "drafting", labels: ["auth"] },
-    { id: "P2", title: "Planning mode", repoName: "postil", status: "ready", labels: ["ui"] },
-    {
-      id: "P3",
-      title: "Fix crash",
-      repoName: "postil",
-      status: "published",
-      sourceIssue: { number: 80 },
-    },
-    { id: "P4", title: "Streaming plan", repoName: "api", status: "running", activeRunId: "R5" },
-  ];
-
-  assert.deepEqual(countPlansByStatus(plans), { all: 4, drafting: 2, ready: 1, published: 1 });
-  assert.equal(hasActivePlanRun(plans), true);
-  assert.deepEqual(
-    filterPlans(plans, { status: "drafting" }).map((p) => p.id),
-    ["P1", "P4"],
-  );
-  assert.deepEqual(
-    filterPlans(plans, { status: "all", query: "#80" }).map((p) => p.id),
-    ["P3"],
-  );
-  assert.deepEqual(
-    filterPlans(plans, { status: "all", query: "auth" }).map((p) => p.id),
-    ["P1"],
-  );
-});
-
-test("groups plans by repository alphabetically", () => {
-  const groups = groupPlansByRepo([
-    { id: "P1", repoPath: "/z", repoName: "zeta" },
-    { id: "P2", repoPath: "/a", repoName: "alpha" },
-    { id: "P3", repoPath: "/z", repoName: "zeta" },
-  ]);
-  assert.deepEqual(
-    groups.map((g) => [g.repoName, g.plans.length]),
-    [
-      ["alpha", 1],
-      ["zeta", 2],
-    ],
-  );
+test("hasActivePlanRun tells whether any plan has an agent at it", () => {
+  assert.equal(hasActivePlanRun([{ id: "P1", status: "ready" }]), false);
+  assert.equal(hasActivePlanRun([{ id: "P4", status: "running", activeRunId: "R5" }]), true);
 });
 
 test("formats PlanDocument to Markdown with GitHub alerts and parses editor steps", () => {

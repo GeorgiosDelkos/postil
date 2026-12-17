@@ -276,13 +276,10 @@ test("the Hub workbench detail has header, body, and bottom follow-up composer",
     "runs-detail-footer",
   ]);
   const body = view.locator(".runs-detail-body");
-  await body.locator(":scope > .run-summary").waitFor();
-  assert.equal(
-    await body.evaluate((node) => node.firstElementChild.classList.contains("run-summary")),
-    true,
-  );
-  // Review leads the thread's actions; Steps holds the tools, Conversation does not.
-  await body.locator(".runs-thread-actions > .split-button").waitFor();
+  // The card on top says the state, and Review is in the dock; Steps holds the tools,
+  // Conversation does not.
+  await view.locator(".runs-detail-header .hero").waitFor();
+  await view.locator(".dock-acts .split-button").waitFor();
   assert.equal(await body.locator(".runs-tool-row").count(), 0);
   await showTab(view, "Steps");
   await body.locator(".runs-tool-row").first().waitFor();
@@ -580,7 +577,7 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await openHubView(page);
   const hub = page.locator("#hub");
   await openLane(page, "pr:/r::7");
-  const ready = hub.getByRole("button", { name: "Mark Ready for Review" });
+  const ready = hub.getByRole("button", { name: "Mark ready" });
   await ready.click();
   await ready.waitFor({ state: "detached" });
 
@@ -593,7 +590,7 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   assert.equal(await ready.count(), 0, "drawn ready, not as a draft to mark again");
 
   // A mode chosen with the keyboard draws the inspector anew; the focus stays on the mode.
-  await hub.getByRole("button", { name: "Fix PR" }).focus();
+  await hub.locator('[data-focus-key="pr-mode:fix"]').focus();
   await page.keyboard.press("Enter");
   await hub.locator('[data-focus-key="pr-mode:fix"][aria-pressed="true"]').waitFor();
   const focused = await page.evaluate(() => document.activeElement?.dataset?.focusKey ?? null);
@@ -4704,10 +4701,10 @@ test("a review the server posted but could not record is not offered to be poste
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
   const view = page.locator("#hub .hub-stage-wb-embedded");
-  const post = view.locator("button", { hasText: "Post Review to PR #7" });
+  const post = view.locator("button", { hasText: /^Post$/ });
   await post.click();
 
-  const posted = view.locator("button", { hasText: "Posted to PR #7" });
+  const posted = view.locator("button", { hasText: /^Posted$/ });
   await posted.waitFor();
   assert.equal(await posted.isDisabled(), true);
   await view.getByText("do not send it again").waitFor();
@@ -4744,11 +4741,11 @@ test("saved diff comments that cannot be read stop the review from being posted 
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
   const view = page.locator("#hub .hub-stage-wb-embedded");
-  await view.locator("button", { hasText: "Post Review to PR #7" }).click();
+  await view.locator("button", { hasText: /^Post$/ }).click();
   await view.getByText("The saved diff comments could not be read: disk on fire").waitFor();
   assert.equal(posts, 0);
   // Post is offered again: nothing went to GitHub.
-  await view.locator("button", { hasText: "Post Review to PR #7" }).waitFor();
+  await view.locator("button", { hasText: /^Post$/ }).waitFor();
 });
 
 // The diff of PR_REVIEW's pull request, as `api/pr/diff` answers it.
@@ -4789,7 +4786,7 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   assert.equal(await box.getAttribute("placeholder"), "Comment on src/a.rs:1 (New line)…");
 
   // Hidden with its diff, it still holds a quit, and the quit shows it again.
-  await view.getByRole("button", { name: "Hide Diff" }).click();
+  await view.getByRole("button", { name: "The diff" }).click();
   await box.waitFor({ state: "detached" });
   await page.evaluate(() => window.postil.menu("quit"));
   await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
@@ -4913,7 +4910,7 @@ test("PR diff stays highlighted without flashing while a PR review streams and f
   await page.evaluate(() => {
     const sec = document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section");
     if (sec) sec.__stableDiffTag = "keep";
-    const submit = document.querySelector("#hub .hub-stage-wb-embedded .work-pr-submit-card");
+    const submit = document.querySelector("#hub .hub-stage-wb-embedded .dock-say");
     if (submit) submit.__stableSubmitTag = "keep";
   });
 
@@ -4936,8 +4933,7 @@ test("PR diff stays highlighted without flashing while a PR review streams and f
     await page.evaluate(() => ({
       diff: document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section")
         ?.__stableDiffTag,
-      submit: document.querySelector("#hub .hub-stage-wb-embedded .work-pr-submit-card")
-        ?.__stableSubmitTag,
+      submit: document.querySelector("#hub .hub-stage-wb-embedded .dock-say")?.__stableSubmitTag,
     })),
     { diff: "keep", submit: "keep" },
   );
@@ -4952,10 +4948,9 @@ test("PR diff stays highlighted without flashing while a PR review streams and f
     await page.evaluate(() => ({
       diff: document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section")
         ?.__stableDiffTag,
-      submit: document.querySelector("#hub .hub-stage-wb-embedded .work-pr-submit-card")
-        ?.__stableSubmitTag,
+      submit: document.querySelector("#hub .hub-stage-wb-embedded .dock-say")?.__stableSubmitTag,
     })),
-    { diff: "keep", submit: undefined },
+    { diff: "keep", submit: "keep" },
   );
 });
 
@@ -4999,23 +4994,23 @@ test("PR review uses automatic verdict and Post Review & Fix launches scoped fix
   await openLane(page, { hasText: "Make a say b" });
 
   // No manual verdict dropdown; auto verdict pill reflects validated findings.
-  await view.getByText("Auto verdict: Request Changes").waitFor();
+  await view.getByText("Request changes").waitFor();
   assert.equal(await view.locator("select.pr-verdict-select").count(), 0);
 
   // Uncheck both findings: auto verdict flips to Approve and primary button offers Approve & Merge.
   await view.locator('input[aria-label="Include finding F1"]').uncheck();
   await view.locator('input[aria-label="Include finding F2"]').uncheck();
-  await view.getByText("Auto verdict: Approve").waitFor();
-  await view.getByRole("button", { name: "Approve & Continue to Merge" }).waitFor();
+  await view.locator(".hero", { hasText: "Approve" }).waitFor();
+  await view.getByRole("button", { name: "Approve", exact: true }).waitFor();
 
-  // Re-check only F1 (valid finding), leave F2 unchecked, then click Post Review & Fix.
+  // Re-check only F1 (valid finding), leave F2 unchecked, then click Post and fix.
   await view.locator('input[aria-label="Include finding F1"]').check();
-  await view.getByText("Auto verdict: Request Changes").waitFor();
-  await view.getByRole("button", { name: "Post Review & Fix PR #7" }).click();
+  await view.getByText("Request changes").waitFor();
+  await view.getByRole("button", { name: "Post and fix" }).click();
 
   // First fix launch fails after review was posted: UI offers Retry Fix without double-posting.
   await view.getByText(/Review posted to PR #7, but could not start fix/).waitFor();
-  const retryBtn = view.getByRole("button", { name: "Retry Fix PR #7" });
+  const retryBtn = view.getByRole("button", { name: "Retry the fix" });
   await retryBtn.waitFor();
   assert.equal(postedReviews.length, 1);
 
@@ -5116,7 +5111,7 @@ test("live Fix PR in Hub hides duplicate horizontal stepper and preserves timeli
   await openLane(page, { hasText: "Fix PR #7 findings" });
 
   const view = page.locator("#hub .hub-stage-wb-embedded");
-  await view.locator(".runs-stage-pill").first().waitFor();
+  await view.locator("button.stop").waitFor();
   await view.getByText("Applying validated fix…").waitFor();
   assert.equal(await view.locator(".lifecycle-stepper").count(), 0);
   assert.equal(await view.locator('button[data-focus-key="ready:R15"]').count(), 0);
@@ -5132,7 +5127,7 @@ test("live Fix PR in Hub hides duplicate horizontal stepper and preserves timeli
   for (let i = 0; i < 3; i += 1) {
     tick += 1;
     await page.evaluate(() => window.postil.runChanged());
-    await page.locator("#hub .spine-say", { hasText: `Check step ${tick}` }).waitFor();
+    await view.locator(".hero", { hasText: `Check step ${tick}` }).waitFor();
   }
 
   assert.deepEqual(
@@ -5181,9 +5176,7 @@ test("posted diff comments are let go of in turn, and a clear that fails is said
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
   await openLane(page, { hasText: "Make a say b" });
-  await page
-    .locator("#hub .hub-stage-wb-embedded button", { hasText: "Post Review to PR #7" })
-    .click();
+  await page.locator("#hub .hub-stage-wb-embedded button", { hasText: /^Post$/ }).click();
   await page.getByText("The draft comments on PR #7 were not saved: disk on fire").waitFor();
   assert.deepEqual(deletes, ["DELETE"]);
 });
@@ -5460,7 +5453,7 @@ test("a Plan Gate approved with instructions sends them, and its box no longer h
   await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
   assert.deepEqual(await page.evaluate(() => window.posted), []);
 
-  await view.getByRole("button", { name: /Approve Plan/ }).click();
+  await view.getByRole("button", { name: /^Approve/ }).click();
   await view.locator('[data-focus-key="gate-extra:R-gate"]').waitFor({ state: "detached" });
   assert.equal(approved.length, 1);
   assert.equal(approved[0].extraInstructions, "Keep the old lock for reads.");
@@ -5535,7 +5528,7 @@ test("the personal Welcome screen greets the user with a quote and routes to Rea
   assert.equal(await page.locator("#toggle-files").getAttribute("aria-pressed"), "true");
 });
 
-test("Hub Planning Mode creates, edits, splits sub-issues, and collapses the planner thread", async (t) => {
+test("a plan is created, edited, split and held by a quit on its item", async (t) => {
   const { page } = await openProject(t, "plain");
   await page.locator("#toggle-hub").click();
   await page.locator("#hub").waitFor({ state: "visible" });
@@ -5554,45 +5547,43 @@ test("Hub Planning Mode creates, edits, splits sub-issues, and collapses the pla
 
   // The new plan opens at once, with its full editor.
   const embedded = page.locator("#hub .hub-stage-wb-embedded");
-  await embedded.locator(".plan-doc-title", { hasText: "Design Planning Mode" }).waitFor();
+  await page.locator("#hub .item-head", { hasText: "Design Planning Mode" }).waitFor();
+  await embedded.locator(".hero", { hasText: "No plan yet" }).waitFor();
 
-  // Before a complete plan document exists, Publish and Publish & Launch MUST stay disabled.
-  assert.equal(
-    await embedded.locator(".plan-handoff-btn", { hasText: "Publish Issue" }).isDisabled(),
-    true,
-  );
-  assert.equal(
-    await embedded.locator(".plan-handoff-btn", { hasText: "Publish & Launch →" }).isDisabled(),
-    true,
-  );
+  // Nothing to publish before there is a plan.
+  const start = embedded.getByRole("button", { name: "Publish and start" });
+  await embedded.locator(".dock-main", { hasText: "Draft it" }).waitFor();
+  assert.equal(await start.count(), 0);
 
-  // Switch to Edit mode, save a structured Plan Document, and verify Preview renders alerts.
-  await embedded.locator(".plan-mode-tab", { hasText: "Edit" }).click();
+  // A summary alone is not enough to publish either.
+  await embedded.getByRole("button", { name: "Edit the plan" }).click();
   await embedded.locator('[data-focus-key$=":summary"]').fill("Add Planning Mode to Hub.");
+  await embedded.getByRole("button", { name: "Save", exact: true }).click();
+  await embedded.locator(".plan-preview", { hasText: "Add Planning Mode to Hub." }).waitFor();
+  assert.equal(await start.isDisabled(), true);
+
+  await embedded.getByRole("button", { name: "Edit the plan" }).click();
   await embedded.locator('[data-focus-key$=":steps"]').fill("src/plans.rs — Persist sessions");
   await embedded.locator('[data-focus-key$=":invariants"]').fill("Read-only exploration");
-  await embedded.getByRole("button", { name: "Save Changes" }).click();
-  await embedded.locator(".plan-preview-card", { hasText: "Add Planning Mode to Hub." }).waitFor();
-  await embedded.locator(".plan-preview-card", { hasText: "Read-only exploration" }).waitFor();
+  await embedded.getByRole("button", { name: "Save", exact: true }).click();
+  await embedded.locator(".plan-preview", { hasText: "Read-only exploration" }).waitFor();
+  await embedded.locator(".hero", { hasText: "The plan is ready" }).waitFor();
+  assert.equal(await start.isDisabled(), false);
 
-  // Once a complete plan is saved, Publish & Launch unlocks.
-  assert.equal(
-    await embedded.locator(".plan-handoff-btn", { hasText: "Publish & Launch →" }).isDisabled(),
-    false,
-  );
-
-  // Add an optional sub-issue and verify handoff button switches to multi-issue publish.
-  await embedded.getByRole("button", { name: "+ Add Sub-Issue" }).click();
+  // With a sub-issue, two are published: it and the one that holds it.
+  await embedded.getByRole("button", { name: "Issues" }).click();
+  await embedded.getByRole("button", { name: "Add one" }).click();
   await embedded.locator(".plan-subissue-row").waitFor();
-  await embedded.locator(".plan-handoff-btn", { hasText: "Publish 2 Issues" }).waitFor();
+  await embedded.getByRole("button", { name: "Publish 2 issues" }).waitFor();
 
-  // Toggle the collapsible right-hand Planner Thread rail inline inside the Hub.
-  await embedded.locator("#plan-toggle-thread").click();
-  assert.equal(await embedded.locator("#plan-toggle-thread").getAttribute("aria-pressed"), "false");
-  assert.equal(await embedded.locator(".plan-thread-rail").isVisible(), false);
-  await embedded.locator("#plan-toggle-thread").click();
-  assert.equal(await embedded.locator("#plan-toggle-thread").getAttribute("aria-pressed"), "true");
-  assert.equal(await embedded.locator(".plan-thread-rail").isVisible(), true);
+  // What is open closes with a second click, and an edit not saved holds a quit.
+  await embedded.getByRole("button", { name: "Edit the plan" }).click();
+  await embedded.locator('[data-focus-key$=":goal"]').fill("Plan first");
+  await embedded.getByRole("button", { name: "Edit the plan" }).click();
+  await embedded.locator(".plan-edit-card").waitFor({ state: "detached" });
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
+  await embedded.locator(".plan-edit-card").waitFor();
 });
 
 test("Hub deletes a Done item and Work Tree clears safe Done items from UI and disk", async (t) => {
@@ -5617,10 +5608,11 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   // Discard R2 through the Hub workbench once its thread settles so it is safe for bulk Clear Done.
   await openLane(page, "thread:R2");
   const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator(".runs-more-btn").click();
   const discardBtn = view.locator('button[data-focus-key="discard:R2"]:not(:disabled)');
   await discardBtn.waitFor();
   await discardBtn.click();
-  await view.locator('button[data-focus-key="discard:R2"]', { hasText: "Confirm Discard" }).click();
+  await view.locator('button[data-focus-key="discard:R2"]', { hasText: "Confirm discard" }).click();
   await page.waitForFunction(async () => {
     const t = await fetch("api/thread?id=R2").then((res) => res.json());
     return t?.state === "discarded";
@@ -5633,7 +5625,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   const deleteBtn = view.locator('.runs-delete-btn[data-delete-work-id="R1"]');
   await deleteBtn.waitFor();
   await deleteBtn.click();
-  assert.equal((await deleteBtn.textContent()).trim(), "Confirm Delete");
+  assert.equal(await deleteBtn.getAttribute("aria-label"), "Confirm Delete");
   await deleteBtn.click();
   // With nothing left of it to show, the timeline is back, without it.
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
@@ -5757,23 +5749,21 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   const view = page.locator("#hub .hub-stage-wb-embedded");
   await stageOf(page, "open_pr").waitFor();
   assert.equal(await view.locator(".lifecycle-stepper").count(), 0);
-  await view.locator('button.primary[data-focus-key="pr:R80"]', { hasText: "Open PR" }).waitFor();
+  await view.locator('button.is-main[data-focus-key="pr:R80"]', { hasText: "Open PR" }).waitFor();
   assert.equal(await view.locator('button[data-focus-key="apply:R80"]').count(), 0);
-  // Apply Locally is tucked inside More ▾.
-  await view.locator('button[data-focus-key="more:R80"]').click();
-  await view
-    .locator('button[data-focus-key="apply-local:R80"]', { hasText: "Apply Locally" })
-    .waitFor();
+  // Applying it here is behind More.
+  await view.locator(".runs-more-btn").click();
+  await view.locator('button[data-focus-key="apply-local:R80"]', { hasText: "Apply" }).waitFor();
 
   // Pushed open PR opens its Merge stage, mounts Merge controls, merges with merge commit, and
   // retires from the timeline with no ghost lane.
   await openLane(page, { hasText: "Lifecycle PR ready to merge" });
   await stageOf(page, "merge").click();
-  await page.locator("#hub").getByRole("button", { name: "Merge & Push Controls" }).click();
-  const mergeBtn = view.locator('button.primary[data-focus-key="merge:R81"]');
+  await page.locator("#hub").getByRole("button", { name: "Merge or push" }).click();
+  const mergeBtn = view.locator('button.is-main[data-focus-key="merge:R81"]');
   await mergeBtn.waitFor();
   await mergeBtn.click();
-  assert.equal((await mergeBtn.textContent()).trim(), "Confirm Merge");
+  assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
   await mergeBtn.click();
   await page.evaluate(() => window.postil.runChanged());
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
