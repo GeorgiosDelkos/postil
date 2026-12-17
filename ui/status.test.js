@@ -17,6 +17,7 @@ import {
   noteStatus,
   pipelineSummary,
   planProgress,
+  prLiveRunKey,
   runSummary,
   runStatus,
   replyText,
@@ -1043,4 +1044,81 @@ test("lifecycleSummary maps Issue and PR pipelines onto accurate engineering mil
   assert.equal(s8.steps[1].state, "done");
   assert.equal(s8.steps[3].state, "active");
   assert.match(s8.headline, /Running final review/i);
+});
+
+test("prLiveRunKey ignores streaming chunks on Review tab and reacts to stop/attention/audit", () => {
+  assert.equal(prLiveRunKey(null), null);
+
+  const base = {
+    id: "R9",
+    status: "running",
+    entries: [{ kind: "thought", text: "Reading diff…", at: 1 }],
+  };
+  const withToolsAndText = {
+    id: "R9",
+    status: "running",
+    entries: [
+      { kind: "thought", text: "Reading diff…", at: 1 },
+      {
+        kind: "tool",
+        id: "t1",
+        title: "Read src/a.rs",
+        tool: "read",
+        status: "in_progress",
+        places: [],
+        output: [],
+        at: 2,
+      },
+      { kind: "toolUpdate", id: "t1", status: "completed", at: 3 },
+      { kind: "message", text: "Checking edge cases…", at: 4 },
+      { kind: "plan", steps: [{ content: "Inspect patch", status: "in_progress" }], at: 5 },
+    ],
+  };
+
+  // Review & Diff tab (`includeActivity: false`) stays stable across streaming chunks/tools/plans.
+  assert.deepEqual(
+    prLiveRunKey(base, { includeActivity: false }),
+    prLiveRunKey(withToolsAndText, { includeActivity: false }),
+  );
+
+  // Audit Log tab (`includeActivity: true`) updates when the active tool/step summary changes.
+  assert.notDeepEqual(
+    prLiveRunKey(base, { includeActivity: true }),
+    prLiveRunKey(withToolsAndText, { includeActivity: true }),
+  );
+
+  // Stopping state and forceIn update on Review tab so the Stop button refreshes.
+  const cancelling = { ...withToolsAndText, status: "cancelling", forceIn: 3000 };
+  assert.notDeepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(cancelling));
+
+  // Open permission and question cards invalidate the Review tab immediately.
+  const withPerm = {
+    ...withToolsAndText,
+    entries: [
+      ...withToolsAndText.entries,
+      { kind: "permission", request: 1, toolCall: "t1", title: "Run git diff", options: [], at: 6 },
+    ],
+  };
+  assert.notDeepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(withPerm));
+
+  const permAnswered = {
+    ...withPerm,
+    entries: [...withPerm.entries, { kind: "answer", request: 1, option: "allow", at: 7 }],
+  };
+  assert.deepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(permAnswered));
+
+  const withQuestion = {
+    ...withToolsAndText,
+    entries: [
+      ...withToolsAndText.entries,
+      { kind: "question", request: 2, message: "Focus on perf?", fields: [], at: 8 },
+    ],
+  };
+  assert.notDeepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(withQuestion));
+
+  const questionReplied = {
+    ...withQuestion,
+    entries: [...withQuestion.entries, { kind: "reply", request: 2, content: "Yes", at: 9 }],
+  };
+  assert.deepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(questionReplied));
 });

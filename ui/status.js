@@ -12,6 +12,7 @@ import {
   isLive,
   isOpen,
   isResolved,
+  openPermission,
   openQuestion,
   sentIn,
   statusLine,
@@ -554,6 +555,23 @@ export function freshAgent(turn) {
 // Review keep their clicks and its follow-up box keeps the focus.
 export function threadKey(thread) {
   return `[${thread.map(shownOnce).join(",")}]`;
+}
+
+// Narrow digest of a live run shown alongside a read-only PR review detail. On the Review & Diff
+// tab, streaming tool calls and agent text are not rendered, so only stop-button state and open
+// permission/question prompts should invalidate the view. On the Audit Log tab, `includeActivity`
+// also tracks the lifecycle stepper's activity line.
+export function prLiveRunKey(liveRun, { includeActivity = false } = {}) {
+  if (!liveRun) return null;
+  const items = isLive(liveRun) ? foldRun(liveRun.entries).items : null;
+  return [
+    liveRun.id,
+    liveRun.status,
+    liveRun.status === "cancelling" ? (liveRun.forceIn ?? null) : null,
+    items ? (openPermission(items)?.request ?? null) : null,
+    items ? (openQuestion(items)?.request ?? null) : null,
+    includeActivity ? liveRunActivity(liveRun) : null,
+  ];
 }
 
 // A turn's part of the key, as JSON. A turn is a view of the run the store never changes: a

@@ -63,10 +63,47 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     let view = st.views.get(id);
     if (!view) {
       // Diff-first: open by default so engineers evaluate findings directly against the code.
-      view = { open: true, loading: false, error: null, detail: null, expandedFiles: new Set() };
+      view = {
+        open: true,
+        loading: false,
+        error: null,
+        detail: null,
+        expandedFiles: new Set(),
+        cachedEl: null,
+        cachedDetail: null,
+        cachedLoading: null,
+        cachedError: null,
+        highlighted: false,
+        highlightPending: 0,
+      };
       st.views.set(id, view);
     }
     return view;
+  }
+
+  function clearCachedDiff(view) {
+    view.cachedEl = null;
+    view.cachedDetail = null;
+    view.cachedLoading = null;
+    view.cachedError = null;
+    view.highlighted = false;
+  }
+
+  function highlightDiffView(view, container, rootEl) {
+    const unhighlightedSel = '.changes-text[data-lang]:not([data-highlighted="1"])';
+    if (!container.querySelector(unhighlightedSel)) {
+      if (!rootEl.querySelector(unhighlightedSel)) view.highlighted = true;
+      return;
+    }
+    view.highlightPending += 1;
+    void highlightDiffContainer(container, {
+      isStale: () => !container.isConnected,
+      onDone: () => {
+        if (!rootEl.querySelector(unhighlightedSel)) view.highlighted = true;
+      },
+    }).finally(() => {
+      view.highlightPending = Math.max(0, view.highlightPending - 1);
+    });
   }
 
   function forgetGonePrs(prPipelines) {
@@ -177,6 +214,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     const st = diffViewOf(drafts, pr.id);
     if (st.open) {
       st.open = false;
+      clearCachedDiff(st);
       onRedraw();
       return;
     }
@@ -370,6 +408,25 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
 
   function renderPrDiffSection(pr, diffState) {
     const view = diffViewOf(diffState, pr.id);
+    const wantComposer = diffState.composer?.pipeline === pr.id ? diffState.composer : null;
+    const wantComposerKey = wantComposer
+      ? `diff-comment:${pr.id}:${wantComposer.path}:${wantComposer.line}:${wantComposer.side}`
+      : null;
+    const haveComposerKey =
+      view.cachedEl?.querySelector(".reviews-pr-diff-composer textarea")?.dataset.focusKey ?? null;
+    if (
+      view.cachedEl &&
+      view.cachedLoading === view.loading &&
+      view.cachedError === view.error &&
+      view.cachedDetail === view.detail &&
+      wantComposerKey === haveComposerKey
+    ) {
+      if (!view.highlighted && view.highlightPending === 0) {
+        highlightDiffView(view, view.cachedEl, view.cachedEl);
+      }
+      return view.cachedEl;
+    }
+
     const sec = el("section", "runs-detail-section work-diff-section");
     const head = el("div", "hub-roster-head");
     head.append(el("div", "hub-subhead", `PR #${pr.number} Diff`));
@@ -378,12 +435,22 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     }
     sec.append(head);
 
+    const cacheSection = (highlighted) => {
+      view.cachedEl = sec;
+      view.cachedDetail = view.detail;
+      view.cachedLoading = view.loading;
+      view.cachedError = view.error;
+      view.highlighted = highlighted;
+    };
+
     if (view.loading) {
       sec.append(el("p", "hub-insp-hint", "Loading PR diff from GitHub…"));
+      cacheSection(true);
       return sec;
     }
     if (view.error) {
       sec.append(el("div", "hub-banner tone-error", `Could not load PR diff: ${view.error}`));
+      cacheSection(true);
       return sec;
     }
     const moved = movedSinceReview(view.detail);
@@ -391,6 +458,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     const files = parsedDiffFor(view.detail);
     if (files.length === 0) {
       sec.append(el("p", "hub-insp-hint", "No changed files in this PR diff."));
+      cacheSection(true);
       return sec;
     }
 
@@ -558,7 +626,8 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
           view.expandedFiles.add(file.path);
           moreBtn.remove();
           appendHunks(fileBox, file, idx, Number.POSITIVE_INFINITY);
-          highlightDiffContainer(fileBox);
+          view.highlighted = false;
+          highlightDiffView(view, fileBox, sec);
         });
         fileBox.append(moreBtn);
       }
@@ -617,7 +686,8 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
             view.expandedFiles.add(file.path);
             expandBtn.remove();
             appendHunks(fileBox, file, 0, Number.POSITIVE_INFINITY);
-            highlightDiffContainer(fileBox);
+            view.highlighted = false;
+            highlightDiffView(view, fileBox, sec);
           });
           fileBox.append(expandBtn);
         } else {
@@ -627,7 +697,8 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
       }
       sec.append(fileBox);
     }
-    highlightDiffContainer(sec);
+    cacheSection(false);
+    highlightDiffView(view, sec, sec);
     return sec;
   }
 
@@ -773,7 +844,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
       pr.id,
       activeTab,
       pr.status,
-      pr.stages,
+      activeTab === "audit" ? pr.stages : (pr.stages?.length ?? 0),
       pr.findings,
       pr.prReviewSubmitted,
       draft.editingFinding,
