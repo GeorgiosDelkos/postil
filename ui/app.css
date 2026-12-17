@@ -108,10 +108,11 @@
   --timeline-flow-grad: linear-gradient(
     180deg,
     rgb(156 196 178 / 0%) 0%,
-    rgb(156 196 178 / 95%) 55%,
+    rgb(156 196 178 / 65%) 40%,
+    rgb(224 250 238 / 100%) 72%,
     rgb(156 196 178 / 0%) 100%
   );
-  --timeline-flow-glow: 0 0 5px rgb(156 196 178 / 80%);
+  --timeline-flow-glow: 0 0 4px rgb(156 196 178 / 95%);
   --motion-fast: 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 
   --syntax-keyword: #c5a3d9;
@@ -271,10 +272,11 @@
     --timeline-flow-grad: linear-gradient(
       180deg,
       rgb(61 122 98 / 0%) 0%,
-      rgb(61 122 98 / 90%) 55%,
+      rgb(61 122 98 / 60%) 40%,
+      rgb(28 110 80 / 100%) 72%,
       rgb(61 122 98 / 0%) 100%
     );
-    --timeline-flow-glow: 0 0 4px rgb(61 122 98 / 55%);
+    --timeline-flow-glow: 0 0 4px rgb(61 122 98 / 75%);
 
     --syntax-keyword: #7d4e9e;
     --syntax-function: #3c5f9c;

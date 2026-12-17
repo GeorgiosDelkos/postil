@@ -676,16 +676,17 @@ function buildReviewAndCiStage({
     prItem?.checksState === "failing" || (prItem?.checks ?? []).some(isFailingCheck);
   const hasActionCi = (readiness?.counts.action ?? 0) > 0;
   const hasRunningCi = prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
+  const prReviewLive = Boolean(
+    prPipeline && (prPipeline.status === "running" || prPipeline.status === "awaitingGate"),
+  );
   const isFollowUpLive =
     Boolean(liveRun && isLive(liveRun)) &&
+    !prReviewLive &&
     !postFix.live &&
     hasPr &&
     ownerPipeline?.status !== "running";
   const permOrQuestion =
     hasPr && ownerPipeline?.status !== "running" ? runAttentionReason(liveRun) : null;
-  const prReviewLive = Boolean(
-    prPipeline && (prPipeline.status === "running" || prPipeline.status === "awaitingGate"),
-  );
   const prReviewFailed = prPipeline?.status === "failed";
   const prReviewStopped = prPipeline?.status === "stopped";
   const prReviewNeedsDecision = prPipeline?.status === "needsDecision";
@@ -750,9 +751,10 @@ function buildReviewAndCiStage({
 
   const chips = [];
   if (readiness) {
+    const showPostedChip = Boolean(reviewSubmitted && readiness.review.label === "Not reviewed");
     chips.push({
-      label: `Review: ${readiness.review.label}`,
-      tone: mapReadinessTone(readiness.review.tone),
+      label: showPostedChip ? "Review: Posted" : `Review: ${readiness.review.label}`,
+      tone: showPostedChip ? "ok" : mapReadinessTone(readiness.review.tone),
     });
     chips.push({
       label: `CI: ${readiness.failures.label}`,
@@ -799,7 +801,9 @@ function buildReviewAndCiStage({
       headline =
         prPipeline.status === "awaitingGate"
           ? "Fix PR Plan Gate awaiting approval"
-          : `${stage?.label ?? "Reviewing PR"}…`;
+          : prPipeline.writablePr
+            ? `Fixing PR · ${stage?.label ?? "Implementer"}…`
+            : `${stage?.label ?? "Reviewing PR"}…`;
       subline = runAgentSubline(liveRun, stage, nowMs);
       if (state === "attention") actionHint = "Approve Plan →";
     } else if (postFix.live) {
@@ -1116,6 +1120,7 @@ function buildPrTimeline(item, nowMs) {
       postFix,
       nowMs,
     );
+    fixStage.id = "fix";
     fixStage.title = "Fix PR";
     stages.push(fixStage);
   }
@@ -1494,16 +1499,24 @@ function issueMicroBadge(stages, hubItem, pipeline, prItem) {
 function prMicroBadge(stages, prItem, reviewPipeline) {
   const failed = stages.find((s) => s.state === "failed");
   if (failed) {
-    if (failed.id === "implement") return { label: "Fix failed", tone: "failed" };
+    if (failed.id === "fix" || failed.id === "implement") {
+      return { label: "Fix failed", tone: "failed" };
+    }
     if (reviewPipeline?.status === "failed") return { label: "Review failed", tone: "failed" };
     if (isConflictingPr(prItem)) return { label: "Conflicts", tone: "failed" };
     return { label: "CI failing", tone: "failed" };
   }
   const active = stages.find((s) => s.state === "active");
-  if (active) return { label: active.id === "implement" ? "Fixing…" : "Reviewing", tone: "live" };
+  if (active) {
+    return {
+      label: active.id === "fix" || active.id === "implement" ? "Fixing…" : "Reviewing",
+      tone: "live",
+    };
+  }
   const byId = new Map(stages.map((s) => [s.id, s]));
-  if (byId.get("implement")?.state === "attention")
+  if (byId.get("fix")?.state === "attention" || byId.get("implement")?.state === "attention") {
     return { label: "Needs you", tone: "attention" };
+  }
   if (byId.get("merge")?.state === "attention") return { label: "Merge", tone: "done" };
   if (byId.get("review_ci")?.state === "attention") {
     return { label: prItem?.isDraft ? "Draft" : "Review", tone: "attention" };

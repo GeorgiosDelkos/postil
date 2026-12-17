@@ -5026,10 +5026,127 @@ test("PR review uses automatic verdict and Post Review & Fix launches scoped fix
   assert.match(postedReviews[0].comments[0].body, /Fix null check/);
 
   assert.equal(startedLanes.length, 1);
+  assert.equal(startedLanes[0].lane, "easy");
   assert.equal(startedLanes[0].writablePr, true);
   assert.equal(startedLanes[0].headBranch, "split-lock");
   assert.match(startedLanes[0].extraInstructions, /Fix null check/);
   assert.doesNotMatch(startedLanes[0].extraInstructions, /Nitpick style/);
+});
+
+test("live Fix PR in Hub hides duplicate horizontal stepper and preserves timeline animation DOM", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let tick = 1;
+  const fixPipe = {
+    id: "R15",
+    kind: "pullRequest",
+    number: 7,
+    lane: "easy",
+    writablePr: true,
+    title: "Fix PR #7 findings",
+    status: "running",
+    currentStage: 0,
+    stages: [
+      {
+        index: 0,
+        kind: "implement",
+        label: "Implementer",
+        agent: "claude",
+        status: "running",
+        runId: "R15",
+      },
+    ],
+    implementRunId: "R15",
+    createdAt: 200,
+  };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [fixPipe] }));
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({
+      json: {
+        runs: ["R15"],
+        live: [{ id: "R15", thread: "R15" }],
+        index: [
+          {
+            id: "R15",
+            agent: "claude",
+            status: "running",
+            startedAt: Date.now() / 1000 - 10,
+            notes: [],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(/\/api\/run(\?|$)/, (route) => {
+    const url = new URL(route.request().url());
+    const after = Number(url.searchParams.get("after") ?? "0");
+    const entries = [
+      { kind: "message", text: "Applying validated fix…", at: 1 },
+      ...Array.from({ length: tick }, (_, i) => ({
+        kind: "tool",
+        id: `t${i + 1}`,
+        title: `Check step ${i + 1}`,
+        tool: "execute",
+        status: i + 1 === tick ? "in_progress" : "completed",
+        places: [],
+        output: [],
+        at: i + 2,
+      })),
+    ];
+    return route.fulfill({
+      json: {
+        id: "R15",
+        agent: "claude",
+        status: "running",
+        startedAt: Date.now() / 1000 - 10 - tick,
+        notes: [],
+        prompt: "Fix PR #7",
+        total: entries.length,
+        entries: entries.slice(after),
+      },
+    });
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await page
+    .locator("#hub-sidebar .hub-tree-item", { hasText: "Fix PR #7 findings" })
+    .first()
+    .click();
+
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator(".runs-stage-pill").first().waitFor();
+  await view.getByText("Applying validated fix…").waitFor();
+  assert.equal(await view.locator(".lifecycle-stepper").count(), 0);
+  assert.equal(await view.locator('button[data-focus-key="ready:R15"]').count(), 0);
+
+  // Tag the active timeline icon and glowing connector line; both must survive live ticks.
+  await page.locator("#hub .hub-timeline-line.is-active").waitFor();
+  await page.evaluate(() => {
+    const icon = document.querySelector(
+      "#hub .hub-timeline-dot.state-active .hub-timeline-dot-icon",
+    );
+    const line = document.querySelector("#hub .hub-timeline-line.is-active");
+    if (icon) icon.__keepIcon = "stable";
+    if (line) line.__keepLine = "stable";
+  });
+
+  for (let i = 0; i < 3; i += 1) {
+    tick += 1;
+    await page.evaluate(() => window.postil.runChanged());
+    await page
+      .locator("#hub .hub-timeline-card-subline", { hasText: `Check step ${tick}` })
+      .waitFor();
+  }
+
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      icon: document.querySelector("#hub .hub-timeline-dot.state-active .hub-timeline-dot-icon")
+        ?.__keepIcon,
+      line: document.querySelector("#hub .hub-timeline-line.is-active")?.__keepLine,
+    })),
+    { icon: "stable", line: "stable" },
+  );
 });
 
 test("a review's summary does not hold the send step", async (t) => {
@@ -5645,14 +5762,14 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
 
-  // Issue pipeline without PR shows lifecycle stepper + Open PR (primary), without top-level Apply.
+  // Issue pipeline without PR shows Open PR (primary) without duplicating the horizontal
+  // lifecycle stepper inside the Unified Hub workbench (the vertical timeline owns lifecycle).
   await page
     .locator("#hub-sidebar .hub-tree-item", { hasText: "Lifecycle issue ready for PR" })
     .click();
   const view = page.locator("#hub .hub-stage-wb-embedded");
-  await view.locator(".lifecycle-card").waitFor();
-  await view.locator(".lifecycle-stepper").waitFor();
-  assert.equal(await view.locator(".lifecycle-step").count(), 5);
+  await page.locator("#hub .hub-timeline-list .hub-timeline-step").first().waitFor();
+  assert.equal(await view.locator(".lifecycle-stepper").count(), 0);
   await view.locator('button.primary[data-focus-key="pr:R80"]', { hasText: "Open PR" }).waitFor();
   assert.equal(await view.locator('button[data-focus-key="apply:R80"]').count(), 0);
   // Apply Locally is tucked inside More ▾.

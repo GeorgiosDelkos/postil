@@ -936,12 +936,14 @@ export function runsView({
     const prRecord = isAuditTab ? runs.thread(pipeline.id) : null;
     const hubCtx = isAuditTab ? lifecycleHubContext(pipeline, prRecord) : null;
     const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
+    const isEmbedded = Boolean(ui.embeddedHost);
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
-      prLiveRunKey(liveRun, { includeActivity: isAuditTab }),
-      prRecord,
-      hubCtx,
+      prLiveRunKey(liveRun, { includeActivity: isAuditTab && !isEmbedded }),
+      isEmbedded ? null : prRecord,
+      isEmbedded ? null : hubCtx,
       busy,
+      isEmbedded,
     ]);
     if (sig === ui.detailDigest) return;
     ui.detailDigest = sig;
@@ -981,11 +983,15 @@ export function runsView({
     if (isAuditTab) {
       const failed = pipeline.stages?.find((stage) => stage.status === "failed");
       if (liveRun) appendAttentionCards(auditSections, liveRun);
-      const summary = lifecycleStepper(
-        lifecycleSummary(pipeline, { thread: prRecord, liveRun, hubItem: hubCtx }),
-      );
-      if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
-      auditSections.push(summary);
+      if (!isEmbedded) {
+        const summary = lifecycleStepper(
+          lifecycleSummary(pipeline, { thread: prRecord, liveRun, hubItem: hubCtx }),
+        );
+        if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
+        auditSections.push(summary);
+      } else if (failed?.error) {
+        auditSections.push(el("div", "hub-banner tone-error", failed.error));
+      }
       const stagesSec = el("section", "runs-detail-section");
       stagesSec.append(
         el("div", "hub-subhead", `Audit Stages (${pipeline.stages?.length ?? 0})`),
@@ -1040,9 +1046,30 @@ export function runsView({
     };
     const latest = tailChain.at(-1) ?? runs.byId(tailId) ?? root;
     const postFixReview = reviewOf(root.id, knownViews);
-    const hubCtx = lifecycleHubContext(pipeline, record);
+    const isEmbedded = Boolean(ui.embeddedHost);
+    const hubCtx = isEmbedded ? null : lifecycleHubContext(pipeline, record);
+    const failed = pipeline.stages?.find((stage) => stage.status === "failed");
+    const inlineRun =
+      isEmbedded && liveRun
+        ? liveRun
+        : isEmbedded &&
+            (pipeline.status === "failed" || pipeline.status === "stopped") &&
+            failed?.runId
+          ? runs.byId(failed.runId)
+          : null;
+    const inlineScopeKey = inlineRun ? `pipeline-inline:${pipeline.id}:${inlineRun.id}` : null;
+    const inlineTabs = inlineRun ? singleRunTabs(inlineRun, `pipeline:${pipeline.id}`) : null;
+    if (inlineScopeKey && inlineTabs) {
+      if (ui.detailTab.scope !== inlineScopeKey) {
+        ui.detailTab = { scope: inlineScopeKey, key: "conversation" };
+      }
+      if (!inlineTabs.some((t) => t.key === ui.detailTab.key)) {
+        ui.detailTab.key = "conversation";
+      }
+    }
     const sig = JSON.stringify([
       "pipeline",
+      isEmbedded,
       pipeline.id,
       pipeline.status,
       pipeline.stages,
@@ -1056,6 +1083,8 @@ export function runsView({
       hubCtx,
       busyReason,
       liveRun ? threadKey([liveRun]) : null,
+      inlineRun ? threadKey([inlineRun]) : null,
+      inlineScopeKey ? ui.detailTab.key : null,
       latest?.id ?? null,
       followUpTurns.length ? threadKey(followUpTurns) : null,
       reviewKey(postFixReview),
@@ -1141,8 +1170,6 @@ export function runsView({
     const sections = [];
     if (liveRun) appendAttentionCards(sections, liveRun);
 
-    const failed = pipeline.stages?.find((stage) => stage.status === "failed");
-
     if (pipeline.status === "awaitingGate") {
       // Surface the Plan Approval Gate immediately above the fold, with a compact 1-line
       // stage stepper and ZERO git/apply buttons on the pre-code worktree.
@@ -1158,11 +1185,24 @@ export function runsView({
       sections.push(buildDecisionSection(pipeline.decision));
     }
 
-    const summary = lifecycleStepper(
-      lifecycleSummary(pipeline, { thread: record, liveRun, postFixReview, hubItem: hubCtx }),
-    );
-    if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
-    sections.push(summary);
+    // When embedded inside the Unified Hub, the vertical timeline column already communicates
+    // lifecycle progress — never render a duplicate horizontal lifecycle stepper inside the
+    // right workbench.
+    if (!isEmbedded) {
+      const summary = lifecycleStepper(
+        lifecycleSummary(pipeline, { thread: record, liveRun, postFixReview, hubItem: hubCtx }),
+      );
+      if (failed?.error) summary.append(el("div", "hub-roster-error", failed.error));
+      sections.push(summary);
+    } else if (failed?.error) {
+      sections.push(el("div", "hub-banner tone-error", failed.error));
+    }
+
+    if (isEmbedded && pipeline.stages?.length) {
+      const stagesSec = el("section", "runs-detail-section");
+      stagesSec.append(buildStageStepper(pipeline, pipeline.stages));
+      sections.push(stagesSec);
+    }
 
     if (record && record.mode !== "read" && pipeline.implementRunId) {
       const canFinalReview =
@@ -1193,6 +1233,7 @@ export function runsView({
         renderThreadBar({ ...root, readOnly: record.mode === "read" }, latest, record, busy, {
           reviewControl,
           isIssuePipeline: pipeline.kind === "issue",
+          compactInfoOnly: isEmbedded && pipeline.status === "running",
         }),
       );
       if (reviewPickerOpts && ui.reviewPick.open) sections.push(reviewPicker(reviewPickerOpts));
@@ -1217,10 +1258,24 @@ export function runsView({
       }
     }
 
-    if (pipeline.stages?.length) {
+    if (!isEmbedded && pipeline.stages?.length) {
       const stagesSec = el("section", "runs-detail-section");
       stagesSec.append(buildStageStepper(pipeline, pipeline.stages));
       sections.push(stagesSec);
+    }
+
+    if (inlineRun && inlineTabs) {
+      const panel = el("div", "detail-tab-panel");
+      panel.setAttribute("role", "tabpanel");
+      panel.append(...inlineTabs.find((t) => t.key === ui.detailTab.key).draw());
+      sections.push(
+        tabBar(inlineTabs, ui.detailTab.key, (tabKey) => {
+          ui.detailTab.key = tabKey;
+          ui.detailDigest = null;
+          render();
+        }),
+        panel,
+      );
     }
 
     if (pipeline.findings?.length) {
@@ -2458,7 +2513,7 @@ export function runsView({
     latest,
     record,
     busy,
-    { reviewControl = null, isIssuePipeline = false } = {},
+    { reviewControl = null, isIssuePipeline = false, compactInfoOnly = false } = {},
   ) {
     const wrap = el("section", "runs-detail-section");
     const bar = el("div", "runs-thread-bar");
@@ -2484,6 +2539,11 @@ export function runsView({
       link.href = safePrUrl;
       link.rel = "noopener noreferrer";
       info.append(link);
+    }
+    if (compactInfoOnly) {
+      bar.append(info);
+      wrap.append(bar);
+      return wrap;
     }
 
     const btns = el("div", "runs-thread-actions");

@@ -19,7 +19,11 @@ import { isFailingCheck } from "./runs-overview.js";
 // `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.
 export function effectiveStagePr(item, pipe = null) {
   return (
-    item?.thread?.pullRequest ?? pipe?.pullRequest ?? item?.hubItem?.pipeline?.pullRequest ?? null
+    item?.prThread?.pullRequest ??
+    item?.thread?.pullRequest ??
+    pipe?.pullRequest ??
+    item?.hubItem?.pipeline?.pullRequest ??
+    null
   );
 }
 
@@ -28,7 +32,8 @@ export function hasUnpushedStageCommits(item, pr = null) {
   const effective = pr ?? effectiveStagePr(item, item?.pipeline);
   if (!effective) return false;
   if (effective.hasUnpushedCommits) return true;
-  const tip = item?.thread?.tip ?? null;
+  const activeThread = item?.prThread ?? item?.thread;
+  const tip = activeThread?.tip ?? null;
   const lastPushed = effective.lastPushed ?? null;
   return Boolean(tip && lastPushed && tip !== lastPushed);
 }
@@ -571,6 +576,11 @@ export function buildMergeChecklistStage(
   const pendingChecks = checks.filter((c) => checkBucket(c) === "running").length;
   const conflicts = Boolean(prHub && isConflictingPr(prHub));
   const reviewDecision = prHub?.reviewDecision ?? null;
+  const submittedReview =
+    item.submittedPrReview ??
+    item.prReviewPipeline?.prReviewSubmitted ??
+    item.pipeline?.prReviewSubmitted ??
+    null;
   const unpushed = hasUnpushedStageCommits(item, prThread);
 
   const rows = [
@@ -587,19 +597,25 @@ export function buildMergeChecklistStage(
           ? "Approved"
           : reviewDecision === "CHANGES_REQUESTED"
             ? "Changes requested"
-            : "Awaiting review",
+            : submittedReview
+              ? "Review posted"
+              : "Awaiting review",
       tone:
         reviewDecision === "APPROVED"
           ? "done"
           : reviewDecision === "CHANGES_REQUESTED"
             ? "attention"
-            : "neutral",
+            : submittedReview
+              ? "done"
+              : "neutral",
       icon:
         reviewDecision === "APPROVED"
           ? "check"
           : reviewDecision === "CHANGES_REQUESTED"
             ? "alertCircle"
-            : "issue",
+            : submittedReview
+              ? "check"
+              : "issue",
     },
     {
       label: "CI checks",
