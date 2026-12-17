@@ -1051,6 +1051,7 @@
 .sheet[open] {
   display: grid;
   grid-template-rows: 56px minmax(0, 1fr) 64px;
+  grid-template-columns: minmax(0, 1fr);
   animation: sheet-rise 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
@@ -1166,7 +1167,8 @@ button.sheet-row:hover {
 .sheet-form {
   display: grid;
   grid-row: 2 / -1;
-  grid-template-rows: minmax(0, 1fr) 64px;
+  grid-template-rows: minmax(0, 1fr) auto 64px;
+  grid-template-columns: minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -1196,8 +1198,16 @@ button.sheet-row:hover {
   resize: none;
 }
 
+.sheet-form > .sheet-foot {
+  grid-row: 3;
+}
+
 .sheet-error {
+  max-height: 96px;
   margin: 0;
+  padding: 0 24px 16px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   color: var(--removed);
 }
 
@@ -2473,6 +2483,11 @@ body.welcome-mode > .hub {
   transform: translateX(-50%);
 }
 
+/* Under a dialog's foot, not over it. */
+body:has(dialog:modal) .toast {
+  bottom: 24px;
+}
+
 .toast[hidden] {
   display: none;
 }
@@ -2527,6 +2542,14 @@ body.welcome-mode > .hub {
   align-items: center;
   gap: 8px;
   animation: fade-in 120ms ease-out;
+}
+
+/* A whole text as a title (a plan's goal, a finding) shows its first lines. */
+.hover-hint-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 12;
 }
 
 .hover-hint kbd {

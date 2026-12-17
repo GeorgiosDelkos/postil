@@ -20,4 +20,6 @@ test("a hint stands over its element, under it at the top, and inside the window
   assert.deepEqual(hintPlace(at(400, 12), size, view), { left: 366, top: 52 });
   assert.equal(hintPlace(at(0, 300), size, view).left, 8);
   assert.equal(hintPlace(at(780, 300), size, view).left, 692);
+  // One with room on neither side stays inside, over its element.
+  assert.equal(hintPlace(at(400, 300), { width: 100, height: 400 }, view).top, 192);
 });

@@ -196,7 +196,8 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
       return node;
     }
 
-    const cards = el("div", "tiles usage-tiles");
+    const many = ui.view.agents.length > 3;
+    const cards = el("div", `tiles usage-tiles${many ? " is-many" : ""}`);
     for (const agent of ui.view.agents) cards.append(agentCard(agent));
     node.append(cards);
     const open = ui.view.agents.find((agent) => agent.name === ui.open);
@@ -230,6 +231,10 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
       () => {
         ui.open = ui.open === agent.name ? null : agent.name;
         render();
+        // With many agents what was asked for may be under the fold.
+        dialogEl.querySelector(".usage-tiles")?.nextElementSibling?.scrollIntoView({
+          block: "nearest",
+        });
       },
       `tile usage-card tone-${win ? ringTone(win.tone) : "rest"}`,
     );

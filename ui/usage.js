@@ -230,7 +230,7 @@ export function mergeUsageView(previousView, nextView) {
   return { ...nextView, agents };
 }
 
-// Built-in agents to show in the sidebar quota strip and popover: enabled built-in agents when
+// Built-in agents to show in the top bar: enabled built-in agents when
 // any are enabled, else installed built-in agents.
 export function visibleQuotaAgents(agents, enabledNames) {
   if (!Array.isArray(agents)) return [];

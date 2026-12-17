@@ -116,8 +116,7 @@ Rules for this app:
   (`ui/new-sheet.js`); the project, the labels and drafting at once are icons at its foot.
 - **Few words; the rest on request.** A setting is an icon, a name and its control, a tile a
   logo and a name. What a thing does, its path, its shortcut and its details are its hover text,
-  drawn by the page 350 ms after the pointer rests on it (`ui/hints.js`), and at once as the
-  pointer goes on to the next.
+  drawn by the page 350 ms after the pointer rests on it (`ui/hints.js`).
 - **A signal, not a message box.** What has no better place to show is a pill over the dock, in
   the colour of what it means, with an icon and a close button (`showToast`, `ui/dom.js`). Work
   goes by itself after 5 s, what went wrong after 9.

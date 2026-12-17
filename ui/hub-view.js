@@ -2600,7 +2600,7 @@ export function hubView({
       if (ui.stagePreviewError && !ui.customStages) {
         const errWrap = el("div", "row-card team-row");
         errWrap.append(el("span", "hub-roster-error", ui.stagePreviewError));
-        const cfg = el("button", "button", "Model Tiers…");
+        const cfg = el("button", "button", "Models…");
         cfg.type = "button";
         cfg.addEventListener("click", () => openSettings("models"));
         errWrap.append(cfg);

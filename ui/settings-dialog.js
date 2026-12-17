@@ -303,9 +303,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
 
   function goToSection(key) {
     if (!PAGES.some((page) => page.key === key)) return;
+    if (key === ui.section) return;
+    // A form begun on a page waits there, with what was typed in it.
     ui.section = key;
-    ui.form = null;
-    ui.memoryForm = null;
     ui.focusNext = `section-${key}`;
     render();
     dialogEl.querySelector(".settings-body").scrollTop = 0;
@@ -519,7 +519,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const control = agentSlotControl("analyzer", ui.view.settings, models.models, {
       slot: ui.view.settings.analyzer,
       label: "Analyzer",
-      emptyLabel: "Same as Send notes to",
+      emptyLabel: "Same as Builds",
       disabled: locked(),
       onAgent: (name) => save(setAnalyzer(ui.view.settings, name)),
       onModel: (model) => save(setAnalyzerModel(ui.view.settings, model)),

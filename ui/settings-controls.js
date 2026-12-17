@@ -30,6 +30,8 @@ export function controlButton(text, key, onClick, className = "button") {
   // the one drawn in its place (`keepFocus`).
   node.dataset.key = key;
   node.dataset.focusKey = key;
+  // WebKit's Tab skips a button that does not say so.
+  node.tabIndex = 0;
   node.addEventListener("click", onClick);
   return node;
 }

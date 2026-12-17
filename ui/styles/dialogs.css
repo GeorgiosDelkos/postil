@@ -374,6 +374,23 @@
   gap: 16px;
 }
 
+/* More than three stay in one row, so that what one opens is in view. */
+.usage-tiles.is-many {
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 8px;
+}
+
+.is-many .tile.usage-card {
+  height: 144px;
+  gap: 12px;
+  padding: 8px;
+}
+
+.is-many .gauge {
+  width: 64px;
+  height: 64px;
+}
+
 .gauge {
   position: relative;
   display: grid;
@@ -756,16 +773,16 @@
    as the agent list is. The rows read as text, not as form fields: the agent and the model are
    pickers drawn as their value and a chevron (`.picker`). Both cards share the columns (a lead
    glyph or the reviewer's number, the agent, its model, the reviewer's buttons), so agents and
-   models start at one x in every row. The cards sit under their labels
-   (`.settings-row.stacked`) and fill the row, so model names as long as real ones (about 160
+   models start at one x in every row. The cards fill the
+   sheet's body, so model names as long as real ones (about 160
    to 245 px in the rows' 13 px text) show whole at the dialogs' standard width. */
 .slot-row {
   display: grid;
   /* Lead: "→", "+" or "9." in tabular digits. Agent: a logo and about eighteen characters of
      name; 148 px holds "Turn on an agent first" whole with the picker's chevron, which 140 px
-     cut by 4 px (WebKit, 2026-11-26). Model: the rest, 314 px in a dialog at its standard
-     640 px (its 20 px inset, the card's border and the row's 12 px inset taken off), of which
-     about 300 px are left for text beside the chevron: enough for the 229 px model name of the
+     cut by 4 px (WebKit, 2026-11-26). Model: the rest, 306 px in a dialog at its standard
+     640 px (its 24 px inset, the card's border and the row's 12 px inset taken off), of which
+     about 292 px are left for text beside the chevron: enough for the 229 px model name of the
      page's end-to-end test.
      Actions: three 24 px buttons. The send-to row has no buttons, so its model runs to the
      card's edge. */

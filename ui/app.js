@@ -33,6 +33,7 @@ import {
   loadIcons,
   showError,
   showToast,
+  toastOverDialogs,
 } from "./dom.js";
 import { fileHistory } from "./file-history.js";
 import { fileList } from "./file-list.js";
@@ -1495,6 +1496,7 @@ const mru = createMruSwitcher({
   },
 });
 
+toastOverDialogs();
 hints({ root: document.body, hintEl: $("hover-hint") });
 
 // ---- Input --------------------------------------------------------------------------------

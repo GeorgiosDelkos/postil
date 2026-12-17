@@ -5543,6 +5543,63 @@ test("an icon says what it does after a moment, beside it and inside the window"
   assert.equal(await button.getAttribute("title"), title, "the button keeps its title");
 });
 
+test("a signal over a dialog is dismissed by its button and leaves the dialog open", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.locator("#open-settings").click();
+  const settings = page.locator("#settings");
+  await settings.getByRole("heading", { name: "Look" }).waitFor();
+  const toast = page.locator("#toast");
+  await page.evaluate(() => import("./dom.js").then((dom) => dom.showError("It went wrong")));
+  await toast.evaluate((node) =>
+    Promise.allSettled(node.getAnimations().map((each) => each.finished)),
+  );
+  // Escape closes what is open, or stops a run: it is not the signal's key.
+  assert.equal(await toast.locator("button").getAttribute("title"), "Dismiss");
+  const press = async (selector) => {
+    const box = await toast.locator(selector).boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  };
+  await press(".toast-text");
+  assert.ok(await toast.isVisible(), "a press on its words does nothing");
+  await press("button");
+  await toast.waitFor({ state: "hidden" });
+  assert.ok(await settings.isVisible(), "the dialog under it stays");
+});
+
+test("an agent half written waits while Settings shows another page", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await openSettingsPage(page, "Agents");
+  const settings = page.locator("#settings");
+  await settings.getByRole("button", { name: "Add agent" }).click();
+  const name = settings.locator('[data-key="form-name"]');
+  await name.fill("Half");
+  await settings.getByRole("button", { name: "Agents", exact: true }).click();
+  assert.equal(await name.inputValue(), "Half");
+  await settings.getByRole("button", { name: "Look", exact: true }).click();
+  await settings.getByRole("heading", { name: "Look" }).waitFor();
+  await settings.getByRole("button", { name: "Agents", exact: true }).click();
+  assert.equal(await name.inputValue(), "Half");
+});
+
+test("a sheet's warning shows with every field open, and the second Escape closes it", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub .hub-new-btn").click();
+  await page.getByRole("menuitem", { name: "New plan" }).click();
+  const sheet = page.locator("#form-sheet");
+  await sheet.getByRole("button", { name: "Labels" }).click();
+  await sheet.locator("input").first().fill("Keep this");
+  await page.keyboard.press("Escape");
+  const inside = await sheet.locator(".sheet-error").evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const foot = node.parentElement.querySelector(".sheet-foot").getBoundingClientRect();
+    return box.height > 0 && box.bottom <= foot.top + 1 && foot.bottom <= innerHeight;
+  });
+  assert.ok(inside, "the warning stands over the foot");
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
+});
+
 test("a new plan's sheet turns into an issue's with what was typed in it", async (t) => {
   const { page } = await openProject(t, "plain");
   // An issue needs a repository of the timeline, so a plan of the project open offers none.

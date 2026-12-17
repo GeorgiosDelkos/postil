@@ -334,7 +334,7 @@ test("Set up is offered only when doctor found no configuration, whatever its ex
 test("capability tier slots validate enabled agents, block disabling, and support lane toggles", () => {
   const added = addTierSlot(settings(), "frontier", "Claude", "opus-4.5").settings;
   assert.deepEqual(added.modelTiers.frontier, [slot("Claude", "opus-4.5")]);
-  assert.match(setEnabled(added, "Claude", false).error, /Tier 3 \(Frontier\)/);
+  assert.match(setEnabled(added, "Claude", false).error, /one of the Frontier models/);
   assert.match(addTierSlot(settings(), "fast", "Antigravity").error, /Turn Antigravity on first/);
 
   const updated = setTierSlotModel(added, "frontier", 0, "opus-5").settings;

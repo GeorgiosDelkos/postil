@@ -5,6 +5,8 @@
 import { el } from "./dom.js";
 
 const DELAY_MS = 350;
+// How often a hint shown looks whether its element still is.
+const WATCH_MS = 250;
 // The room kept to the element and to the window's edges, in px.
 const GAP = 8;
 
@@ -23,7 +25,9 @@ export function hintPlace(box, size, view) {
   const middle = box.left + box.width / 2 - size.width / 2;
   const left = Math.max(GAP, Math.min(view.width - size.width - GAP, middle));
   const over = box.top - size.height - GAP;
-  return { left, top: over >= GAP ? over : box.top + box.height + GAP };
+  if (over >= GAP) return { left, top: over };
+  const lowest = Math.max(GAP, view.height - size.height - GAP);
+  return { left, top: Math.min(box.top + box.height + GAP, lowest) };
 }
 
 // Draws the hints of `root`'s elements in `hintEl`, a manual popover.
@@ -32,10 +36,13 @@ export function hints({ root, hintEl }) {
   // the system does not show it too; it gets the title back as the pointer leaves.
   let held = null;
   let timer = null;
+  let watch = null;
   const titled = new MutationObserver(() => {
     if (!held?.target.hasAttribute("title")) return;
     // The page named it anew under the pointer.
-    const { target } = held;
+    const { target, title, label } = held;
+    // The name it was lent is of its old title.
+    if (label && target.getAttribute("aria-label") === title) target.removeAttribute("aria-label");
     const shown = hintEl.matches(":popover-open");
     take(target);
     if (shown) show(target, held.title);
@@ -66,7 +73,10 @@ export function hints({ root, hintEl }) {
   function show(target, title) {
     if (!target.isConnected || !title.trim()) return;
     const { text, key } = splitHint(title);
-    hintEl.replaceChildren(el("span", "", text), ...(key ? [el("kbd", "", key)] : []));
+    hintEl.replaceChildren(
+      el("span", "hover-hint-text", text),
+      ...(key ? [el("kbd", "", key)] : []),
+    );
     // Shown again, it is the last one in the top layer: over an open dialog too.
     if (hintEl.matches(":popover-open")) hintEl.hidePopover();
     hintEl.showPopover();
@@ -75,10 +85,16 @@ export function hints({ root, hintEl }) {
     const { left, top } = hintPlace(target.getBoundingClientRect(), size, view);
     hintEl.style.left = `${Math.round(left)}px`;
     hintEl.style.top = `${Math.round(top)}px`;
+    // An element taken away under a pointer at rest sends no event.
+    clearInterval(watch);
+    watch = setInterval(() => {
+      if (!target.isConnected || !target.checkVisibility()) hide();
+    }, WATCH_MS);
   }
 
   function hide() {
     clearTimeout(timer);
+    clearInterval(watch);
     if (hintEl.matches(":popover-open")) hintEl.hidePopover();
   }
 

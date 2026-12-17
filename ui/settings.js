@@ -82,12 +82,12 @@ export function usage(settings, name) {
   if (settings.reviewers.some((slot) => slot.name === name)) return "it reviews the agent's work";
   const tiers = tiersOf(settings);
   for (const [tier, label] of [
-    ["frontier", "Tier 3 (Frontier)"],
-    ["standard", "Tier 2 (Standard)"],
-    ["fast", "Tier 1 (Fast)"],
+    ["frontier", "Frontier"],
+    ["standard", "Standard"],
+    ["fast", "Fast"],
   ]) {
     if ((tiers[tier] ?? []).some((slot) => slot.name === name)) {
-      return `it is in ${label}`;
+      return `it is one of the ${label} models`;
     }
   }
   return null;

@@ -33,7 +33,7 @@ export function openFormSheet({
   const error = el("p", "sheet-error");
   error.setAttribute("role", "alert");
   error.hidden = true;
-  body.append(...fields, error);
+  body.append(...fields);
   const go = pill(action, null, { main: true });
   go.type = "submit";
   go.title = `${action} (⌘↵)`;
@@ -41,7 +41,8 @@ export function openFormSheet({
   const left = el("div", "sheet-tools");
   left.append(...tools);
   foot.append(left, go);
-  form.append(body, foot);
+  // Between the two, so that it shows wherever the fields are scrolled.
+  form.append(body, error, foot);
 
   const say = (text) => {
     error.textContent = text;

@@ -13,6 +13,8 @@ export function iconButton(icon, label, run, { key = null, disabled = false, pre
   button.title = label;
   button.setAttribute("aria-label", label);
   button.disabled = disabled;
+  // WebKit's Tab skips a button that does not say so.
+  button.tabIndex = 0;
   if (key) button.dataset.focusKey = key;
   if (pressed !== undefined) button.setAttribute("aria-pressed", String(pressed));
   button.append(uiIcon(icon));

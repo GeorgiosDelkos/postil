@@ -561,8 +561,11 @@ export function showToast(text, tone = "work") {
     }
   };
   const said = el("span", "toast-text", text);
+  // No key closes it: Escape stops a run, or closes the dialog under it.
+  const dismiss = closeButton(close, "Dismiss");
+  dismiss.title = "Dismiss";
   toast.className = `toast tone-${tone}`;
-  toast.replaceChildren(uiIcon(SIGNAL_ICON[tone]), said, closeButton(close, "Dismiss"));
+  toast.replaceChildren(uiIcon(SIGNAL_ICON[tone]), said, dismiss);
   toast.hidden = false;
   // Over the dialogs too, which are in the top layer: shown again, it is the last one there.
   if (toast.hidePopover && toast.isConnected) {
@@ -571,6 +574,34 @@ export function showToast(text, tone = "work") {
   }
   clearTimeout(showToast.timer);
   showToast.timer = setTimeout(close, SIGNAL_MS[tone]);
+}
+
+// Lets a signal be pressed while a dialog is open. What is outside a modal dialog is inert, the
+// signal too, though it is drawn over it: a press on it lands on the dialog, which takes it for
+// one outside its box and closes. It cannot stand inside the dialog instead, as a dialog drawn
+// again, or closed, would take it along.
+export function toastOverDialogs() {
+  const within = (event, node) => {
+    const box = node.getBoundingClientRect();
+    const { clientX: x, clientY: y } = event;
+    return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+  };
+  for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+    document.addEventListener(
+      type,
+      (event) => {
+        const toast = $("toast");
+        // A key's click has no place (`detail` 0), and is on what has the focus.
+        if (toast.hidden || (type === "click" && event.detail === 0)) return;
+        if (!document.querySelector("dialog:modal") || !within(event, toast)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const dismiss = toast.querySelector(".dialog-close");
+        if (type === "click" && within(event, dismiss)) dismiss.click();
+      },
+      { capture: true },
+    );
+  }
 }
 
 // A signal for what went wrong.
