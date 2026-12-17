@@ -774,6 +774,7 @@ const hub = hubView({
   getRuns: () => runs.knownViews(),
   getRunIndex: () => runs.index(),
   getPlans: () => plan.sessions(),
+  getDraftPlanIds: () => plan.draftPlanIds(),
   getNotes: () => state.notes ?? [],
   requestThread: (id) => runs.thread(id),
   getRunsMain: () => runsMain,

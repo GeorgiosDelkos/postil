@@ -1410,6 +1410,21 @@ fn newest_base_is_the_upstream_only_when_it_adds_to_head() {
         "what a pull request is compared with"
     );
 
+    // The engineer switches to a branch at the same commit while the remote is asked.
+    run(&mine, &["branch", "other"]);
+    let switch = format!(
+        "git -C '{}' checkout --quiet other; git-upload-pack",
+        mine.display()
+    );
+    run(&mine, &["config", "remote.origin.uploadpack", &switch]);
+    assert_eq!(
+        repo.newest_base(&path).unwrap(),
+        Some(first.clone()),
+        "switched"
+    );
+    assert_eq!(repo.branch().unwrap(), "other", "the fetch ran the switch");
+    run(&mine, &["config", "--unset", "remote.origin.uploadpack"]);
+
     run(&mine, &["checkout", "--quiet", "--detach"]);
     assert_eq!(
         repo.newest_base(&path).unwrap(),
@@ -1435,5 +1450,18 @@ fn newest_base_is_the_upstream_only_when_it_adds_to_head() {
         repo.newest_base(&path).unwrap(),
         Some(first),
         "never fetched"
+    );
+}
+
+#[test]
+fn output_within_ends_git_at_the_time_given() {
+    let dir = TempDir::new("repo-output-within");
+    let args = ["-c", "alias.wait=!sleep 3", "wait"].map(OsStr::new);
+    let mut command = git::git_command(dir.path(), git::Search::Here);
+    command.args(args);
+    let ended = git::output_within(command, &args, None, Duration::from_millis(200));
+    assert!(
+        matches!(&ended, Err(Error::Git { stderr, .. }) if stderr.contains("timed out")),
+        "{ended:?}"
     );
 }

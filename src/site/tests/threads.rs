@@ -96,7 +96,10 @@ fn an_apply_that_does_not_fit_changes_nothing_and_discard_ends_the_thread() {
     repo.git(&["commit", "--quiet", "--all", "--message", "mine"]);
     let (status, body) = end(&site, "apply", "R1");
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(body.contains("pull, then apply again"), "{body}");
+    assert!(
+        body.contains("commits your branch does not have: pull"),
+        "{body}"
+    );
     // All or nothing: the new file, which would fit, was not written either.
     assert_eq!(
         fs::read_to_string(repo.root.join("a.txt")).unwrap(),

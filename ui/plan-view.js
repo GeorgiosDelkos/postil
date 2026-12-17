@@ -1323,15 +1323,15 @@ export function planView({
     ui.pollTimer = null;
   }
 
-  // The plan with something written and not saved, and the sub-issue when its title is it.
-  function draftTarget() {
+  // Each plan with something written and not saved, and the sub-issue when its title is it.
+  function* draftTargets() {
     for (const [planId, draft] of ui.editDrafts) {
       const known = ui.plans.some((p) => p.id === planId);
-      if (known && isEditDraftDirty(draft)) return { planId, part: "edit" };
+      if (known && isEditDraftDirty(draft)) yield { planId, part: "edit" };
     }
     for (const [planId, text] of ui.promptDrafts) {
       if (String(text ?? "").trim() && ui.plans.some((p) => p.id === planId)) {
-        return { planId, part: null };
+        yield { planId, part: null };
       }
     }
     for (const [key, text] of ui.subTitleDrafts) {
@@ -1340,10 +1340,11 @@ export function planView({
       const planId = key.slice(0, sep);
       const subId = key.slice(sep + 1);
       const sub = ui.plans.find((p) => p.id === planId)?.subIssues?.find((s) => s.id === subId);
-      if (sub && String(text ?? "").trim() !== sub.title) return { planId, part: "issues", subId };
+      if (sub && String(text ?? "").trim() !== sub.title) yield { planId, part: "issues", subId };
     }
-    return null;
   }
+
+  const draftTarget = () => draftTargets().next().value ?? null;
 
   const draftTargetPlanId = () => draftTarget()?.planId ?? null;
 
@@ -1359,6 +1360,7 @@ export function planView({
       return true;
     },
     draftTargetPlanId,
+    draftPlanIds: () => [...draftTargets()].map(({ planId }) => planId),
     openCreateDialog,
     openForIssue,
     sessions: () => ui.plans,

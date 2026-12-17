@@ -148,6 +148,7 @@ export function hubView({
   getRuns = () => [],
   getRunIndex = () => [],
   getPlans = () => [],
+  getDraftPlanIds = () => [],
   getNotes = () => [],
   requestThread = null,
   getRunsMain = () => null,
@@ -564,7 +565,8 @@ export function hubView({
   }
 
   function collectPinnedWorkKeys(threads) {
-    const pinned = new Set();
+    // A finished plan with unsaved text stays: the text holds Quit, and is cleared on its page.
+    const pinned = new Set(getDraftPlanIds().map((id) => `plan:${id}`));
     const runsMain = getRunsMain?.();
     if (runsMain?.hasDraft?.()) {
       const holder = runsMain.draftHolderInfo?.();

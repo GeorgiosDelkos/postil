@@ -853,7 +853,8 @@ impl fmt::Display for Error {
                 "the thread's changes do not fit your working tree, so none were applied: {} ({})",
                 stderr.trim(),
                 if *behind {
-                    "they start from commits your branch does not have yet: pull, then apply again"
+                    "they start from commits your branch does not have: pull, or switch to \
+                     the branch they started from, then apply again"
                 } else {
                     "commit or stash your changes to those files, then apply again"
                 }

@@ -488,16 +488,18 @@ test("a plan leaves with the issue it was published as, once that is read as clo
     publishedIssues: [{ number: 10, role: "issue" }],
     updatedAt: 1000,
   };
-  const plansShown = (over, lastSynced = 2000, items = []) => {
+  const plansShown = (over, lastSynced = 2000, items = [], pinnedWorkKeys = []) => {
     const repos = [{ path: "/r", name: "r", selected: true, lastSynced }];
     const model = buildUnifiedHubModel({
       hubView: { repos, items, events: [] },
       plans: [{ ...plan, ...over }],
       activeRepoPath: "/r",
+      pinnedWorkKeys,
     });
     return model.draftPlans.length;
   };
   assert.equal(plansShown({}), 0, "closed");
+  assert.equal(plansShown({}, 2000, [], ["plan:P1"]), 1, "text in it is not saved");
   assert.equal(plansShown({}, 1030), 1, "GitHub may not list it yet");
   assert.equal(plansShown({}, null), 1, "never read");
   assert.equal(plansShown({ publishedIssues: [] }), 1, "a draft");

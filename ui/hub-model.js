@@ -281,6 +281,7 @@ export function buildUnifiedHubModel({
 } = {}) {
   const pinnedPipelineIds = new Set();
   const pinnedThreadIds = new Set();
+  const pinnedPlanIds = new Set();
   for (const key of pinnedWorkKeys ?? []) {
     if (typeof key !== "string") continue;
     if (key.startsWith("pipeline:")) {
@@ -289,6 +290,8 @@ export function buildUnifiedHubModel({
     } else if (key.startsWith("thread:")) {
       const tid = key.split(":")[1];
       if (tid) pinnedThreadIds.add(tid);
+    } else if (key.startsWith("plan:")) {
+      pinnedPlanIds.add(key.slice("plan:".length));
     }
   }
   const allRuns = runs ?? [];
@@ -509,7 +512,8 @@ export function buildUnifiedHubModel({
       }
       continue;
     }
-    if (!plan.activeRunId && planIsOver(plan, repoMap.get(plan.repoPath))) continue;
+    const kept = plan.activeRunId || pinnedPlanIds.has(plan.id);
+    if (!kept && planIsOver(plan, repoMap.get(plan.repoPath))) continue;
     const unified = {
       id: unifiedItemId("plan", plan.id),
       kind: "plan",

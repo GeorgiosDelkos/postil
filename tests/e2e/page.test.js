@@ -702,10 +702,14 @@ test("a message to a lane's thread is brought into view, under its findings", as
   });
   const runs = { R1: run("R1"), R2: run("R2", { followUp: { of: "R1", text: "One." } }) };
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done] }));
-  await page.route(/\/api\/runs$/, (route) => route.fulfill({ json: Object.keys(runs).reverse() }));
-  await page.route(/\/api\/run\?id=/, (route) => {
-    const found = runs[new URL(route.request().url()).searchParams.get("id")];
-    return found ? route.fulfill({ json: found }) : route.fulfill({ status: 400, body: "none" });
+  await page.route(/\/api\/runs$/, (route) =>
+    route.fulfill({ json: { runs: Object.keys(runs).reverse(), live: [], index: [] } }),
+  );
+  await page.route(/\/api\/run(\?|$)/, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const found = runs[query.get("id") ?? Object.keys(runs).at(-1)];
+    const entries = found.entries.slice(Number(query.get("after") ?? 0));
+    return route.fulfill({ json: { ...found, entries } });
   });
   await page.route(/api\/thread\?id=R1/, (route) =>
     route.fulfill({ json: { state: "open", mode: "write", branch: "postil/r1", tip: "abc" } }),
@@ -721,7 +725,10 @@ test("a message to a lane's thread is brought into view, under its findings", as
   await openLane(page, { hasText: "Tidy the slot lock" });
   const box = page.locator("#hub .runs-followup-input:enabled");
   await box.fill("Two.");
+  const sent = page.waitForResponse("**/api/run/follow");
   await page.keyboard.press("Meta+Enter");
+  await sent;
+  await page.evaluate(() => window.postil.runChanged());
   await inView(page, "R3");
 });
 
@@ -833,6 +840,48 @@ test("a plan's page stays open as its issue's once it is published", async (t) =
   const item = page.locator("#hub .hub-item");
   await item.getByText("#12").first().waitFor();
   await item.getByText("Faster start").first().waitFor();
+});
+
+// Its issue closed, a published plan leaves the timeline, but not with text of the engineer's in
+// it: that holds Quit, and could then be neither read nor cleared.
+test("a plan over with unsaved text in it stays until that is cleared", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: repo.root, repoName: "repo", title: "Faster start" }),
+  });
+  let over = false;
+  await page.route(/\/api\/plans$/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (over) for (const plan of body.plans) plan.publishedIssues = [{ number: 12, title: "x" }];
+    await route.fulfill({ response, json: body });
+  });
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const of = { path: repo.root, name: "repo", selected: true, exists: true, lastSynced: 9e9 };
+    await route.fulfill({ response, json: { ...(await response.json()), repos: [of], items: [] } });
+  });
+  await page.reload();
+  await page.evaluate(() => {
+    window.posted = [];
+    window.ipc.postMessage = (message) => window.posted.push(message);
+  });
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  const box = page.locator('#hub .hub-item [data-focus-key^="plan-prompt:"]');
+  await box.fill("And the cache?");
+  over = true;
+  const read = page.waitForResponse(/\/api\/plans$/);
+  await page.evaluate(() => window.postil.hubChanged());
+  await (await read).finished();
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
+  assert.equal(await box.inputValue(), "And the cache?");
+  await box.fill("");
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.waitForFunction(() => window.posted.includes("quit"));
 });
 
 test("the judge and publishing wait for a plan's edits to be saved", async (t) => {
