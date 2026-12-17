@@ -573,6 +573,8 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
             "/api/hub"
                 | "/api/search"
                 | "/api/working-diff"
+                | "/api/file/commits"
+                | "/api/file/commit"
                 | "/api/welcome/quote"
                 | "/api/run/changes"
                 | "/api/run/preview"

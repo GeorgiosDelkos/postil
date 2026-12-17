@@ -369,6 +369,13 @@ pub(super) fn bad_request(problem: &'static str) -> Reply {
     reply(StatusCode::BAD_REQUEST, "text/plain", problem.as_bytes())
 }
 
+/// The value of `key` in `query`, which the route cannot do without.
+pub(super) fn required(query: &str, key: &str) -> Result<String> {
+    query_param(query, key)?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::BadRequest(format!("expected ?{key}=<percent-encoded>")))
+}
+
 /// [`query_value`], with a value given but not percent-encoded UTF-8 an error, not as if
 /// it were not given.
 pub(super) fn query_param(query: &str, key: &str) -> Result<Option<String>> {

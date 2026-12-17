@@ -303,6 +303,48 @@ fn working_diff_is_against_head_or_the_index() {
     assert!(moved.contains("--- /dev/null\n+++ b/b.txt\n"), "{moved}");
 }
 
+#[test]
+fn a_file_s_commits_are_its_own_and_each_shows_what_it_changed() {
+    let dir = TempDir::new("repo-file-commits");
+    init_repo(dir.path());
+    let repo = Repo::open(dir.path()).unwrap();
+    let write = |file: &str, text: &str| fs::write(dir.path().join(file), text).unwrap();
+    write("a[1].txt", "one\n");
+    assert_eq!(repo.file_commits("a[1].txt").unwrap(), []);
+    repo.commit_all("first").unwrap();
+    // `a[1].txt` as a pattern names this file.
+    write("a1.txt", "other\n");
+    repo.commit_all("another file").unwrap();
+    write("a[1].txt", "two\n");
+    write("a1.txt", "more\n");
+    repo.commit_all("second").unwrap();
+
+    let commits = repo.file_commits("a[1].txt").unwrap();
+    let subjects: Vec<&str> = commits.iter().map(|commit| &*commit.subject).collect();
+    assert_eq!(subjects, ["second", "first"]);
+    assert_eq!(commits[0].id.len(), 40);
+    assert!(commits[0].at.contains('T'), "{}", commits[0].at);
+
+    let second = repo.file_commit_diff("a[1].txt", &commits[0].id).unwrap();
+    assert!(second.patch.contains("-one\n+two\n"), "{}", second.patch);
+    assert!(!second.patch.contains("a1.txt"), "{}", second.patch);
+    // The first commit has no parent: the file is new in it.
+    let first = repo.file_commit_diff("a[1].txt", &commits[1].id).unwrap();
+    assert!(
+        first.patch.contains("--- /dev/null\n+++ b/a[1].txt\n"),
+        "{}",
+        first.patch
+    );
+    assert!(matches!(
+        repo.file_commit_diff("a[1].txt", "--output=x"),
+        Err(Error::BadRequest(_))
+    ));
+    assert!(matches!(
+        repo.file_commits("../a.txt"),
+        Err(Error::OutsideRepository { .. })
+    ));
+}
+
 /// A tracked file saved again with the same text has new stat data and no change. `git
 /// diff` would by default write the stat data to the index, under the index's lock, which
 /// the engineer's or an agent's own `git add` at that moment then fails on.

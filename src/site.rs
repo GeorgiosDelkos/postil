@@ -33,7 +33,7 @@ use self::cache::{
 pub(crate) use self::http::{Reply, page_asset, reply};
 use self::http::{
     again, bad_request, json_or_error, not_allowed, not_found, on, parse_body, query_param,
-    query_value, to_json,
+    query_value, required, to_json,
 };
 use self::hub_routes::triages_with_memory;
 use self::views::{
@@ -1205,6 +1205,12 @@ impl Site {
                 },
                 _ => not_allowed("GET"),
             },
+            "/api/file/commits" => on(method, &Method::GET, "GET ?path=<path>", || {
+                self.file_commits(query)
+            }),
+            "/api/file/commit" => on(method, &Method::GET, "GET ?path=<path>&id=<commit>", || {
+                self.file_commit(query)
+            }),
             path if path == "/api/definitions" || path.starts_with("/api/definitions/") => {
                 self.respond_definitions(path, method, query)
             }
@@ -1349,6 +1355,20 @@ impl Site {
         let repo = self.repo()?;
         let matches = repo.grep(&q, case_sensitive, regex, path_glob.as_deref())?;
         Ok(to_json(&serde_json::json!({ "matches": matches })))
+    }
+
+    /// The commits that touched the file the query names ([`Repo::file_commits`]).
+    fn file_commits(&self, query: &str) -> Result<Vec<u8>> {
+        let path = required(query, "path")?;
+        let commits = self.repo()?.file_commits(&path)?;
+        Ok(to_json(&serde_json::json!({ "commits": commits })))
+    }
+
+    /// What one of them changed in it ([`Repo::file_commit_diff`]).
+    fn file_commit(&self, query: &str) -> Result<Vec<u8>> {
+        let path = required(query, "path")?;
+        let id = required(query, "id")?;
+        Ok(to_json(&self.repo()?.file_commit_diff(&path, &id)?))
     }
 
     fn working_diff(&self) -> Result<Vec<u8>> {

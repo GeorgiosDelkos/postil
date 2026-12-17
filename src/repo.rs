@@ -79,6 +79,19 @@ impl DiffLimits {
     };
 }
 
+/// How many of a file's commits the page shows above its code.
+const FILE_COMMITS: usize = 24;
+
+/// A commit that touched a file ([`Repo::file_commits`]).
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct FileCommit {
+    pub(crate) id: String,
+    pub(crate) author: String,
+    /// When it was committed, in ISO 8601 with its offset.
+    pub(crate) at: String,
+    pub(crate) subject: String,
+}
+
 /// A diff as the page reads it (`ui/patch.js`), in the format [`PAGE_DIFF`] fixes and within
 /// the page's bounds. Every changed file is in `patch` with its header lines (`diff --git`
 /// to `+++`, or `Binary files ... differ`); the files in `too_large` have no hunks after
@@ -1414,6 +1427,73 @@ impl Repo {
         let log = ["log", "--no-show-signature", &count, "--format=%h %s"];
         let log = git(&self.root, &[&log[..], &[&range, "--"]].concat())?;
         Ok(log.lines().map(str::to_owned).collect())
+    }
+
+    /// The last [`FILE_COMMITS`] commits that touched `file`, newest first. Empty for a file
+    /// with no commit yet, and in a repository with none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutsideRepository`] as for [`Repo::read`], and the git errors.
+    pub(crate) fn file_commits(&self, file: &str) -> Result<Vec<FileCommit>> {
+        self.check_path(file)?;
+        if self.head()?.is_none() {
+            return Ok(Vec::new());
+        }
+        let count = format!("--max-count={FILE_COMMITS}");
+        // NUL between the fields and after each commit: no name or subject holds one.
+        let format = "--format=%H%x00%an%x00%cI%x00%s%x00";
+        let log = [
+            // A name such as `a[1].txt` is that file, not a pattern.
+            "--literal-pathspecs",
+            "log",
+            "--no-show-signature",
+            "--no-color",
+            &count,
+            format,
+            "HEAD",
+            "--",
+            file,
+        ];
+        let log = git(&self.root, &log)?;
+        let fields: Vec<&str> = log.split('\0').collect();
+        Ok(fields
+            .chunks_exact(4)
+            .filter_map(|commit| match commit {
+                [id, author, at, subject] => Some(FileCommit {
+                    id: id.trim_start().to_owned(),
+                    author: (*author).to_owned(),
+                    at: (*at).to_owned(),
+                    subject: (*subject).to_owned(),
+                }),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// What commit `id` changed in `file`, against its first parent; the whole file for a
+    /// commit with none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `id` is not a hexadecimal object id, and the errors of
+    /// [`Repo::file_commits`].
+    pub(crate) fn file_commit_diff(&self, file: &str, id: &str) -> Result<PageDiff> {
+        check_object_id("commit", id)?;
+        self.check_path(file)?;
+        let parents = git(
+            &self.root,
+            &["log", "--no-show-signature", "-1", "--format=%P", id, "--"],
+        )?;
+        let before = match parents.split_whitespace().next() {
+            Some(parent) => parent.to_owned(),
+            // The empty tree, whatever the repository's hash.
+            None => git(&self.root, &["hash-object", "-t", "tree", "/dev/null"])?
+                .trim()
+                .to_owned(),
+        };
+        let file = format!(":(literal){file}");
+        page_diff(&self.root, &[&before, id, "--", &file], DiffLimits::PAGE)
     }
 
     /// Pushes `commit` to `remote`'s `remote_branch` (strict fast-forward). The commit, not a
