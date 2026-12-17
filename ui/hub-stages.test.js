@@ -6,6 +6,7 @@ import {
   hasDualPlanModes,
   hasUnpushedStageCommits,
   resolveEmbeddedTarget,
+  summarizeMergeCodeReview,
 } from "./hub-stages.js";
 
 test("resolveEmbeddedTarget routes local open-notes, plans, and thread stages cleanly", () => {
@@ -217,4 +218,111 @@ test("resolveEmbeddedTarget handles real active-repo PipelineRun (PR on thread) 
     ),
     "thread:R88",
   );
+});
+
+test("hasUnpushedStageCommits pairs tip with the thread that owns pullRequest and ignores discarded threads", () => {
+  const mismatchedPrThread = {
+    thread: {
+      id: "R1",
+      state: "open",
+      tip: "same-sha",
+      pullRequest: { url: "https://github.com/o/r/pull/1", state: "open", lastPushed: "same-sha" },
+    },
+    prThread: {
+      id: "R2",
+      state: "open",
+      tip: "unrelated-review-sha",
+    },
+  };
+  assert.equal(hasUnpushedStageCommits(mismatchedPrThread), false);
+
+  const discardedPrThread = {
+    prThread: {
+      id: "R3",
+      state: "discarded",
+      tip: "new-local-sha",
+      pullRequest: { url: "https://github.com/o/r/pull/1", state: "open", lastPushed: "old-sha" },
+    },
+  };
+  assert.equal(hasUnpushedStageCommits(discardedPrThread), false);
+
+  const activePrThread = {
+    prThread: {
+      id: "R4",
+      state: "open",
+      tip: "new-local-sha",
+      pullRequest: { url: "https://github.com/o/r/pull/1", state: "open", lastPushed: "old-sha" },
+    },
+  };
+  assert.equal(hasUnpushedStageCommits(activePrThread), true);
+});
+
+test("summarizeMergeCodeReview requires clean or pushed-fix review before marking green", () => {
+  const prHub = { kind: "pullRequest", number: 42, reviewDecision: null, headOid: "sha-2" };
+  const prThread = { url: "https://github.com/o/r/pull/42", state: "open", lastPushed: "sha-2" };
+
+  // Post Only with 2 findings (no fix yet) stays attention, never green.
+  const postedFindings = summarizeMergeCodeReview(
+    {
+      submittedPrReview: { verdict: "comment", commentsCount: 2, submittedAt: 100 },
+    },
+    { prHub, prThread, unpushed: false },
+  );
+  assert.deepEqual(postedFindings, {
+    value: "Review posted · 2 findings",
+    tone: "attention",
+    icon: "alertCircle",
+  });
+
+  // Locally requested changes without a pushed fix stays attention.
+  const localRequestChanges = summarizeMergeCodeReview(
+    {
+      submittedPrReview: { verdict: "requestChanges", commentsCount: 1, submittedAt: 100 },
+    },
+    { prHub, prThread, unpushed: false },
+  );
+  assert.deepEqual(localRequestChanges, {
+    value: "Changes requested",
+    tone: "attention",
+    icon: "alertCircle",
+  });
+
+  // Clean zero-finding comment review or approve marks done.
+  assert.deepEqual(
+    summarizeMergeCodeReview(
+      { submittedPrReview: { verdict: "comment", commentsCount: 0, submittedAt: 100 } },
+      { prHub, prThread, unpushed: false },
+    ),
+    { value: "Review posted", tone: "done", icon: "check" },
+  );
+
+  // Completed & pushed Fix PR after posted review clears findings to done.
+  const fixedAndPushed = summarizeMergeCodeReview(
+    {
+      submittedPrReview: { verdict: "comment", commentsCount: 2, submittedAt: 100 },
+      pipeline: { id: "R5", writablePr: true, status: "completed", createdAt: 150 },
+      thread: { id: "R5", state: "open", fork: "sha-1", tip: "sha-2", pullRequest: prThread },
+    },
+    { prHub, prThread, unpushed: false },
+  );
+  assert.deepEqual(fixedAndPushed, {
+    value: "Review posted & fixes pushed",
+    tone: "done",
+    icon: "check",
+  });
+
+  // Running Fix PR still holds attention until completed and pushed.
+  const stillFixing = summarizeMergeCodeReview(
+    {
+      submittedPrReview: { verdict: "comment", commentsCount: 2, submittedAt: 100 },
+      pipeline: { id: "R5", writablePr: true, status: "running", createdAt: 150 },
+      thread: { id: "R5", state: "open", fork: "sha-1", tip: "sha-1", pullRequest: prThread },
+    },
+    { prHub, prThread, unpushed: false },
+  );
+  assert.deepEqual(stillFixing, {
+    value: "Review posted · 2 findings",
+    tone: "attention",
+    icon: "alertCircle",
+  });
 });

@@ -576,7 +576,7 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
   assert.equal(staleFix.stages.find((s) => s.id === "merge").state, "upcoming");
 
   // Issue with linked PR running writable Fix PR shows "Fixing PR · Implementer…" and
-  // "Review: Posted" (never stale "Applying PR follow-up fixes…" or "Review: Not reviewed").
+  // "Review: 2 findings" (never stale "Applying PR follow-up fixes…" or "Review: Not reviewed").
   const issueFixingPr = buildItemTimeline(
     issueItem({
       linkedPrItem: {
@@ -614,7 +614,7 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
   assert.equal(reviewStage.state, "active");
   assert.equal(reviewStage.headline, "Fixing PR · Implementer…");
   assert.ok(
-    reviewStage.chips.some((c) => c.label === "Review: Posted" && c.tone === "ok"),
+    reviewStage.chips.some((c) => c.label === "Review: 2 findings" && c.tone === "warn"),
     JSON.stringify(reviewStage.chips),
   );
   assert.ok(

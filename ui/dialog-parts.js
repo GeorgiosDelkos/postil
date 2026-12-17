@@ -260,6 +260,7 @@ export function tabBar(tabs, current, choose) {
     button.type = "button";
     button.setAttribute("role", "tab");
     button.dataset.tab = tab.key;
+    button.dataset.focusKey = `detail-tab:${tab.key}`;
     const selected = tab.key === current;
     button.setAttribute("aria-selected", String(selected));
     button.tabIndex = selected ? 0 : -1;

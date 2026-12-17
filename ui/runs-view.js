@@ -933,10 +933,10 @@ export function runsView({
     const isAuditTab = activeTab === "audit";
     const liveRun = activeLiveRunForPipeline(pipeline);
     ui.activePermissionRunId = liveRun?.id ?? null;
-    const prRecord = isAuditTab ? runs.thread(pipeline.id) : null;
-    const hubCtx = isAuditTab ? lifecycleHubContext(pipeline, prRecord) : null;
-    const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
     const isEmbedded = Boolean(ui.embeddedHost);
+    const prRecord = isAuditTab && !isEmbedded ? runs.thread(pipeline.id) : null;
+    const hubCtx = isAuditTab && !isEmbedded ? lifecycleHubContext(pipeline, prRecord) : null;
+    const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
       prLiveRunKey(liveRun, { includeActivity: isAuditTab && !isEmbedded }),
@@ -1049,9 +1049,11 @@ export function runsView({
     const isEmbedded = Boolean(ui.embeddedHost);
     const hubCtx = isEmbedded ? null : lifecycleHubContext(pipeline, record);
     const failed = pipeline.stages?.find((stage) => stage.status === "failed");
+    const liveStageRun =
+      liveRun && !followUpTurns.some((t) => t.id === liveRun.id) ? liveRun : null;
     const inlineRun =
-      isEmbedded && liveRun
-        ? liveRun
+      isEmbedded && liveStageRun
+        ? liveStageRun
         : isEmbedded &&
             (pipeline.status === "failed" || pipeline.status === "stopped") &&
             failed?.runId

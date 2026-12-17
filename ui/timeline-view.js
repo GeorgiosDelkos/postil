@@ -123,7 +123,8 @@ function cardContentDigest(stage, isExpanded) {
   ]);
 }
 
-function patchCollapsedRail(mount, { timeline, selectedId }) {
+function patchCollapsedRail(mount, { item, timeline, selectedId }) {
+  mount.rootEl.setAttribute("aria-label", `${item.title} lifecycle milestones`);
   timeline.stages.forEach((stage, idx) => {
     const row = mount.rows[idx];
     const isSelected = stage.id === selectedId;
@@ -148,8 +149,35 @@ function patchCollapsedRail(mount, { timeline, selectedId }) {
   });
 }
 
+function syncJumpHost(mount, { timeline, isManual }) {
+  const activeObj = isManual ? timeline.stages.find((s) => s.id === timeline.defaultStageId) : null;
+  const jumpKey = isManual ? (activeObj?.title ?? "Current stage") : "";
+  if (jumpKey === mount.jumpKey) return;
+  mount.jumpKey = jumpKey;
+  if (isManual) {
+    const jumpBtn = el("button", "button hub-timeline-jump-btn");
+    jumpBtn.type = "button";
+    jumpBtn.dataset.focusKey = "timeline-jump";
+    jumpBtn.append(uiIcon("arrowRight", "hub-jump-icon"), el("span", "", jumpKey));
+    jumpBtn.title = `Jump back to active stage: ${jumpKey}`;
+    jumpBtn.addEventListener("click", () => mount.handlers.onJumpActive?.());
+    mount.jumpHost.replaceChildren(jumpBtn);
+    mount.jumpHost.hidden = false;
+  } else {
+    mount.jumpHost.replaceChildren();
+    mount.jumpHost.hidden = true;
+  }
+}
+
 function patchExpandedTimeline(mount, { item, timeline, selectedId, isManual }) {
-  const titleText = item.title || heroKindMeta(item).label;
+  const meta = heroKindMeta(item);
+  const kindMetaKey = `${meta.cls}|${meta.icon}|${meta.label}`;
+  if (kindMetaKey !== mount.kindMetaKey) {
+    mount.kindMetaKey = kindMetaKey;
+    mount.kindBadge.className = `hub-kind-pill ${meta.cls}`;
+    mount.kindBadge.replaceChildren(uiIcon(meta.icon, "hub-meta-icon"), el("span", "", meta.label));
+  }
+  const titleText = item.title || meta.label;
   if (mount.heroTitle.textContent !== titleText) mount.heroTitle.textContent = titleText;
   const ghUrl = webUrl(item.hubItem?.url || item.linkedPrItem?.url || "");
   if (ghUrl !== mount.ghUrl) {
@@ -173,24 +201,7 @@ function patchExpandedTimeline(mount, { item, timeline, selectedId, isManual }) 
     mount.heroStatusText.textContent = timeline.headline;
   }
 
-  const activeObj = isManual ? timeline.stages.find((s) => s.id === timeline.defaultStageId) : null;
-  const jumpKey = isManual ? (activeObj?.title ?? "Current stage") : "";
-  if (jumpKey !== mount.jumpKey) {
-    mount.jumpKey = jumpKey;
-    if (isManual) {
-      const jumpBtn = el("button", "button hub-timeline-jump-btn");
-      jumpBtn.type = "button";
-      jumpBtn.dataset.focusKey = "timeline-jump";
-      jumpBtn.append(uiIcon("arrowRight", "hub-jump-icon"), el("span", "", jumpKey));
-      jumpBtn.title = `Jump back to active stage: ${jumpKey}`;
-      jumpBtn.addEventListener("click", () => mount.handlers.onJumpActive?.());
-      mount.jumpHost.replaceChildren(jumpBtn);
-      mount.jumpHost.hidden = false;
-    } else {
-      mount.jumpHost.replaceChildren();
-      mount.jumpHost.hidden = true;
-    }
-  }
+  syncJumpHost(mount, { timeline, isManual });
 
   timeline.stages.forEach((stage, idx) => {
     const row = mount.rows[idx];
@@ -272,7 +283,7 @@ export function renderTimelineColumn(
   ) {
     existing.handlers = { onSelectStage, onJumpActive, onToggleCollapse };
     if (collapsed) {
-      patchCollapsedRail(existing, { timeline, selectedId });
+      patchCollapsedRail(existing, { item, timeline, selectedId });
     } else {
       patchExpandedTimeline(existing, { item, timeline, selectedId, isManual });
     }
@@ -400,6 +411,8 @@ export function renderTimelineColumn(
     stageKey,
     rootEl: list,
     handlers,
+    kindBadge,
+    kindMetaKey: `${meta.cls}|${meta.icon}|${meta.label}`,
     heroActions,
     ghUrl,
     heroTitle,
@@ -478,7 +491,7 @@ export function renderTimelineColumn(
   });
 
   if (isManual) {
-    patchExpandedTimeline(mount, { item, timeline, selectedId, isManual });
+    syncJumpHost(mount, { timeline, isManual });
   }
 
   const body = el("div", "hub-timeline-scroll");

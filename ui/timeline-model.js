@@ -645,6 +645,61 @@ function buildIssueOpenPrStage(item, pipeline, thread, prItem, implState, postFi
   };
 }
 
+// Evaluates whether a locally posted PR review is cleared (clean approval / zero-comment review
+// or followed by a completed, pushed Fix PR) versus still having unaddressed findings or changes
+// requested. Shared between the timeline `review_ci` stage and the Merge Readiness Checklist.
+export function evaluatePostedPrReview({
+  reviewSubmitted = null,
+  fixPipeline = null,
+  thread = null,
+  prItem = null,
+  pr = null,
+  ahead = false,
+} = {}) {
+  const fixOrderValid = Boolean(
+    fixPipeline &&
+    reviewSubmitted &&
+    (typeof fixPipeline.createdAt !== "number" ||
+      typeof reviewSubmitted.submittedAt !== "number" ||
+      fixPipeline.createdAt >= reviewSubmitted.submittedAt),
+  );
+  const fixCommitsPushed = Boolean(
+    !ahead &&
+    thread &&
+    thread.state !== "discarded" &&
+    thread.tip &&
+    thread.fork &&
+    thread.tip !== thread.fork &&
+    pr?.lastPushed === thread.tip &&
+    (!prItem?.headOid || prItem.headOid === pr.lastPushed),
+  );
+  const fixedAfterReview = Boolean(
+    fixPipeline && fixPipeline.status === "completed" && fixOrderValid && fixCommitsPushed,
+  );
+  const fixSuppressesChangesRequested = Boolean(
+    fixedAfterReview && reviewSubmitted?.verdict === "requestChanges",
+  );
+  const reviewClearedWithoutFix = Boolean(
+    reviewSubmitted === true ||
+    reviewSubmitted?.verdict === "approve" ||
+    (reviewSubmitted?.verdict === "comment" && (reviewSubmitted.commentsCount ?? 0) === 0),
+  );
+  const postedUnfixedFindingsCount =
+    !fixedAfterReview && !reviewClearedWithoutFix && reviewSubmitted
+      ? (reviewSubmitted.commentsCount ?? 0)
+      : 0;
+  const changesRequestedLocally = Boolean(
+    !fixedAfterReview && reviewSubmitted?.verdict === "requestChanges",
+  );
+  return {
+    fixedAfterReview,
+    fixSuppressesChangesRequested,
+    reviewClearedWithoutFix,
+    postedUnfixedFindingsCount,
+    changesRequestedLocally,
+  };
+}
+
 function buildReviewAndCiStage({
   prItem,
   prPipeline,
@@ -710,38 +765,20 @@ function buildReviewAndCiStage({
       prPipeline === fixPipeline ||
       (fixPipeline.createdAt ?? 0) >= (prPipeline.createdAt ?? 0)),
   );
-  const fixOrderValid = Boolean(
-    fixPipeline &&
-    reviewSubmitted &&
-    (typeof fixPipeline.createdAt !== "number" ||
-      typeof reviewSubmitted.submittedAt !== "number" ||
-      fixPipeline.createdAt >= reviewSubmitted.submittedAt),
-  );
-  const fixCommitsPushed = Boolean(
-    !ahead &&
-    thread &&
-    thread.state !== "discarded" &&
-    thread.tip &&
-    thread.fork &&
-    thread.tip !== thread.fork &&
-    pr?.lastPushed === thread.tip &&
-    (!prItem?.headOid || prItem.headOid === pr.lastPushed),
-  );
-  const fixedAfterReview = Boolean(
-    fixPipeline && fixPipeline.status === "completed" && fixOrderValid && fixCommitsPushed,
-  );
-  const fixSuppressesChangesRequested = Boolean(
-    fixedAfterReview && reviewSubmitted?.verdict === "requestChanges",
-  );
-  const reviewClearedWithoutFix = Boolean(
-    reviewSubmitted === true ||
-    reviewSubmitted?.verdict === "approve" ||
-    (reviewSubmitted?.verdict === "comment" && (reviewSubmitted.commentsCount ?? 0) === 0),
-  );
-  const postedUnfixedFindingsCount =
-    !fixedAfterReview && !reviewClearedWithoutFix && reviewSubmitted
-      ? (reviewSubmitted.commentsCount ?? 0)
-      : 0;
+  const {
+    fixedAfterReview,
+    fixSuppressesChangesRequested,
+    reviewClearedWithoutFix,
+    postedUnfixedFindingsCount,
+    changesRequestedLocally,
+  } = evaluatePostedPrReview({
+    reviewSubmitted,
+    fixPipeline,
+    thread,
+    prItem,
+    pr,
+    ahead,
+  });
   const ownerFixIncomplete = Boolean(
     ownerPipeline?.writablePr && ownerPipeline.status !== "completed",
   );
@@ -753,8 +790,20 @@ function buildReviewAndCiStage({
   if (readiness) {
     const showPostedChip = Boolean(reviewSubmitted && readiness.review.label === "Not reviewed");
     chips.push({
-      label: showPostedChip ? "Review: Posted" : `Review: ${readiness.review.label}`,
-      tone: showPostedChip ? "ok" : mapReadinessTone(readiness.review.tone),
+      label: showPostedChip
+        ? fixedAfterReview
+          ? "Review: Fixes pushed"
+          : postedUnfixedFindingsCount > 0
+            ? `Review: ${postedUnfixedFindingsCount} ${postedUnfixedFindingsCount === 1 ? "finding" : "findings"}`
+            : changesRequestedLocally
+              ? "Review: Changes requested"
+              : "Review: Posted"
+        : `Review: ${readiness.review.label}`,
+      tone: showPostedChip
+        ? fixedAfterReview || reviewClearedWithoutFix
+          ? "ok"
+          : "warn"
+        : mapReadinessTone(readiness.review.tone),
     });
     chips.push({
       label: `CI: ${readiness.failures.label}`,

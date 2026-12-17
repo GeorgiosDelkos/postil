@@ -14,6 +14,7 @@ import {
   summarizePrReadiness,
 } from "./hub.js";
 import { isFailingCheck } from "./runs-overview.js";
+import { evaluatePostedPrReview } from "./timeline-model.js";
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
 // `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.
@@ -32,10 +33,73 @@ export function hasUnpushedStageCommits(item, pr = null) {
   const effective = pr ?? effectiveStagePr(item, item?.pipeline);
   if (!effective) return false;
   if (effective.hasUnpushedCommits) return true;
-  const activeThread = item?.prThread ?? item?.thread;
+  const activeThread = item?.prThread?.pullRequest ? item.prThread : item?.thread;
+  if (activeThread?.state === "discarded") return false;
   const tip = activeThread?.tip ?? null;
   const lastPushed = effective.lastPushed ?? null;
   return Boolean(tip && lastPushed && tip !== lastPushed);
+}
+
+// Summarizes the Code Review row of the Merge Readiness Checklist consistently with
+// `evaluatePostedPrReview`: only marks a locally posted review green when it was clean or
+// followed by a completed, pushed Fix PR.
+export function summarizeMergeCodeReview(
+  item,
+  { prHub = null, prThread = null, unpushed = false } = {},
+) {
+  const reviewDecision = prHub?.reviewDecision ?? null;
+  const submittedReview =
+    item?.submittedPrReview ??
+    item?.prReviewPipeline?.prReviewSubmitted ??
+    item?.pipeline?.prReviewSubmitted ??
+    null;
+  const fixPipeline = item?.pipeline?.writablePr
+    ? item.pipeline
+    : item?.prReviewPipeline?.writablePr
+      ? item.prReviewPipeline
+      : null;
+  const activeThread = item?.prThread?.pullRequest ? item.prThread : (item?.thread ?? null);
+  const {
+    fixedAfterReview,
+    fixSuppressesChangesRequested,
+    reviewClearedWithoutFix,
+    postedUnfixedFindingsCount,
+    changesRequestedLocally,
+  } = evaluatePostedPrReview({
+    reviewSubmitted: submittedReview,
+    fixPipeline,
+    thread: activeThread,
+    prItem: prHub,
+    pr: prThread,
+    ahead: unpushed,
+  });
+
+  if (reviewDecision === "APPROVED") {
+    return { value: "Approved", tone: "done", icon: "check" };
+  }
+  if (reviewDecision === "CHANGES_REQUESTED" && !fixSuppressesChangesRequested) {
+    return { value: "Changes requested", tone: "attention", icon: "alertCircle" };
+  }
+  if (fixedAfterReview) {
+    return { value: "Review posted & fixes pushed", tone: "done", icon: "check" };
+  }
+  if (reviewClearedWithoutFix) {
+    return { value: "Review posted", tone: "done", icon: "check" };
+  }
+  if (changesRequestedLocally) {
+    return { value: "Changes requested", tone: "attention", icon: "alertCircle" };
+  }
+  if (postedUnfixedFindingsCount > 0) {
+    return {
+      value: `Review posted · ${postedUnfixedFindingsCount} ${postedUnfixedFindingsCount === 1 ? "finding" : "findings"}`,
+      tone: "attention",
+      icon: "alertCircle",
+    };
+  }
+  if (submittedReview) {
+    return { value: "Review posted", tone: "attention", icon: "alertCircle" };
+  }
+  return { value: "Awaiting review", tone: "neutral", icon: "issue" };
 }
 
 function isEmbeddablePipeline(pipe, localPipelineIds = null) {
@@ -575,13 +639,8 @@ export function buildMergeChecklistStage(
   const failingChecks = checks.filter(isFailingCheck).length;
   const pendingChecks = checks.filter((c) => checkBucket(c) === "running").length;
   const conflicts = Boolean(prHub && isConflictingPr(prHub));
-  const reviewDecision = prHub?.reviewDecision ?? null;
-  const submittedReview =
-    item.submittedPrReview ??
-    item.prReviewPipeline?.prReviewSubmitted ??
-    item.pipeline?.prReviewSubmitted ??
-    null;
   const unpushed = hasUnpushedStageCommits(item, prThread);
+  const codeReviewRow = summarizeMergeCodeReview(item, { prHub, prThread, unpushed });
 
   const rows = [
     {
@@ -592,30 +651,7 @@ export function buildMergeChecklistStage(
     },
     {
       label: "Code review",
-      value:
-        reviewDecision === "APPROVED"
-          ? "Approved"
-          : reviewDecision === "CHANGES_REQUESTED"
-            ? "Changes requested"
-            : submittedReview
-              ? "Review posted"
-              : "Awaiting review",
-      tone:
-        reviewDecision === "APPROVED"
-          ? "done"
-          : reviewDecision === "CHANGES_REQUESTED"
-            ? "attention"
-            : submittedReview
-              ? "done"
-              : "neutral",
-      icon:
-        reviewDecision === "APPROVED"
-          ? "check"
-          : reviewDecision === "CHANGES_REQUESTED"
-            ? "alertCircle"
-            : submittedReview
-              ? "check"
-              : "issue",
+      ...codeReviewRow,
     },
     {
       label: "CI checks",
