@@ -141,7 +141,7 @@ export function buildTurnSection({ turn, index, summed, tab, runs, streamed, bar
     } else if (turn.problem && !summed) {
       sec.append(el("div", "hub-roster-error", turn.problem));
     } else if (live) {
-      const waiting = el("div", "meta", "Working: Steps shows what it does.");
+      const waiting = el("p", "empty", "No reply yet.");
       registerStream(waiting, true);
       sec.append(waiting);
     }

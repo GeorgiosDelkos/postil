@@ -99,7 +99,7 @@ use crate::analysis::{self, AnalysisJob, CommitId, Plan, Planned};
 use crate::error::{Error, Result, error_chain};
 use crate::memory::Memory;
 use crate::notes::{self, NewNote, Prompt, Review};
-use crate::repo::Repo;
+use crate::repo::{Change, ChangedPath, Repo};
 use crate::report;
 #[cfg(test)]
 use crate::review::Work;
@@ -145,6 +145,19 @@ pub(crate) type PrMergedCallback =
 /// Callback invoked after a draft pull request is opened via [`Runner::open_pull_request`] so
 /// Site can immediately add it to the Hub PR list and trigger a background refresh.
 pub(crate) type PrOpenedCallback = Arc<dyn Fn(&Path, pull::OpenedPullRequest) + Send + Sync>;
+
+/// What Postil did to an open pull request of a thread on GitHub.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PrChange<'a> {
+    /// Marked it ready for review.
+    Ready,
+    /// Pushed this commit to it.
+    Pushed(&'a str),
+}
+
+/// Callback invoked once GitHub took a change of a thread's pull request, so that the Hub shows
+/// it and follows its checks. Arguments: `(repo_root, pr_url, change)`.
+pub(crate) type PrChangedCallback = Arc<dyn Fn(&Path, &str, PrChange<'_>) + Send + Sync>;
 
 /// Tells the page that something changed. In the app it wakes the event loop, which calls
 /// the page; tests count the calls.
@@ -194,6 +207,9 @@ const DISK_RUN_CACHE_CAP: usize = 8;
 
 /// Maximum number of changed file paths included in a review's memory recall queries.
 const MAX_REVIEW_QUERY_PATHS: usize = 16;
+
+/// The most files a review reads from git rather than from the agent's own edits.
+const MAX_DIFF_FILES: usize = 64;
 
 /// The newest log on disk as [`Runner::view`] last read it, and the stamps of every log from
 /// the newest down to it, which say whether a read now would find the same.
@@ -305,6 +321,8 @@ pub(crate) struct Runner {
     /// Optional Site-level callback fired after a draft PR is opened so Hub's PR list updates
     /// immediately.
     pr_opened_callback: Mutex<Option<PrOpenedCallback>>,
+    /// Optional Site-level callback fired after a thread's PR is pushed to or marked ready.
+    pr_changed_callback: Mutex<Option<PrChangedCallback>>,
     /// The pipelines file's run ids, each with its pipeline's, as read at the stamp kept with
     /// them ([`Runner::thread_of_pipeline_run`]): a run of no pipeline here is looked up in
     /// the file, and is asked about on every view of its thread.
@@ -387,6 +405,7 @@ impl Runner {
             space_reclaimer: Mutex::new(None),
             pr_merged_callback: Mutex::new(None),
             pr_opened_callback: Mutex::new(None),
+            pr_changed_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
@@ -419,6 +438,19 @@ impl Runner {
     /// update the Hub PR list and trigger a background refresh.
     pub(crate) fn set_pr_opened_callback(&self, cb: PrOpenedCallback) {
         *lock(&self.pr_opened_callback) = Some(cb);
+    }
+
+    /// Wires a Site-level callback invoked after a thread's PR is pushed to or marked ready.
+    pub(crate) fn set_pr_changed_callback(&self, cb: PrChangedCallback) {
+        *lock(&self.pr_changed_callback) = Some(cb);
+    }
+
+    /// Notifies Site (if wired) that GitHub took `change` of the pull request at `url`.
+    pub(super) fn notify_pr_changed(&self, url: &str, change: PrChange<'_>) {
+        let cb = lock(&self.pr_changed_callback).clone();
+        if let Some(cb) = cb {
+            cb(self.repo.root(), url, change);
+        }
     }
 
     /// Notifies Site (if wired) that `opened` was just created in this repository.
@@ -1375,7 +1407,7 @@ impl Runner {
         }
         let ReviewInputs {
             notes,
-            work,
+            mut work,
             files,
             snapshots,
         } = if let Some(pipeline) = self.pipeline_or_on_disk(of) {
@@ -1412,6 +1444,11 @@ impl Runner {
                 snapshots,
             }
         };
+        self.add_command_edits(
+            &mut work,
+            snapshots.before.as_deref(),
+            snapshots.after.as_deref(),
+        );
         let chain = Chain {
             stage: Stage {
                 of: of.to_owned(),
@@ -1474,34 +1511,14 @@ impl Runner {
             && (after.as_deref() != impl_after.as_deref() || work.diffs.is_empty())
             && let Ok(changed) = self.repo.changed_paths(from, to)
         {
-            const MAX_DIFF_FILES: usize = 64;
-            let paths: Vec<String> = changed
-                .into_iter()
-                .take(MAX_DIFF_FILES)
-                .map(|c| c.path)
-                .collect();
-            let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-            let mut before_files = self.repo.read_many_at(from, &path_refs);
-            let mut after_files = self.repo.read_many_at(to, &path_refs);
-            let mut git_diffs = Vec::new();
-            for path in &paths {
-                let prev = before_files.remove(path);
-                let next = after_files.remove(path);
-                if prev.is_none() && next.is_none() {
-                    continue;
-                }
-                git_diffs.push(review::Diff {
-                    path: path.clone(),
-                    before: prev,
-                    after: next.unwrap_or_default(),
-                });
-            }
-            if !git_diffs.is_empty() {
-                work.diffs = git_diffs;
+            let (diffs, unshown) = self.diffs_at(from, to, changed);
+            if !diffs.is_empty() {
+                work.diffs = diffs;
                 files = edited_files(&work.diffs);
-            } else if !paths.is_empty() {
-                files = paths;
+            } else if !unshown.is_empty() {
+                files = unshown.iter().take(MAX_DIFF_FILES).cloned().collect();
             }
+            work.unshown = unshown;
         }
         if let Some(latest_id) = pipeline.history_run_ids.last()
             && latest_id != impl_id
@@ -1518,6 +1535,69 @@ impl Runner {
             files,
             snapshots: ReviewSnapshots { before, after },
         })
+    }
+
+    /// The files of `changed` as trees `from` and `to` hold them, one deleted as a diff to
+    /// nothing, and the paths of those not shown: past [`MAX_DIFF_FILES`], or with a side that
+    /// is not text or too large, whose diff would read as a file emptied, or made anew.
+    fn diffs_at(
+        &self,
+        from: &str,
+        to: &str,
+        mut changed: Vec<ChangedPath>,
+    ) -> (Vec<review::Diff>, Vec<String>) {
+        let past = changed.split_off(changed.len().min(MAX_DIFF_FILES));
+        let paths: Vec<&str> = changed
+            .iter()
+            .map(|changed| changed.path.as_str())
+            .collect();
+        let mut before = self.repo.read_many_at(from, &paths);
+        let mut after = self.repo.read_many_at(to, &paths);
+        let mut diffs = Vec::new();
+        let mut unshown = Vec::new();
+        for ChangedPath { change, path } in changed {
+            let (prev, next) = (before.remove(&path), after.remove(&path));
+            let whole = (prev.is_some() || change == Change::Added)
+                && (next.is_some() || change == Change::Deleted);
+            if whole {
+                diffs.push(review::Diff {
+                    path,
+                    before: prev,
+                    after: next.unwrap_or_default(),
+                });
+            } else {
+                unshown.push(path);
+            }
+        }
+        unshown.extend(past.into_iter().map(|changed| changed.path));
+        (diffs, unshown)
+    }
+
+    /// Adds to `work` the files that differ between the snapshots `before` and `after` and that
+    /// none of its edits names: a file an agent wrote through a command (`cat > a.py`) reports
+    /// no edit, and a reviewer shown only the others takes it for work not done. Without both
+    /// snapshots, or when they cannot be compared, `work` stays as it was.
+    fn add_command_edits(
+        &self,
+        work: &mut review::Work,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) {
+        let (Some(before), Some(after)) = (before, after) else {
+            return;
+        };
+        if before == after {
+            return;
+        }
+        let Ok(mut changed) = self.repo.changed_paths(before, after) else {
+            return;
+        };
+        let named: HashSet<&str> = work.diffs.iter().map(|diff| diff.path.as_str()).collect();
+        changed.retain(|changed| !named.contains(changed.path.as_str()));
+        let (diffs, unshown) = self.diffs_at(before, after, changed);
+        work.diffs.extend(diffs);
+        // Not added to: a pipeline's work may have been through here before.
+        work.unshown = unshown;
     }
 
     /// Reads only the header of run `of` (line 1 of its log), avoiding full `.jsonl` entry

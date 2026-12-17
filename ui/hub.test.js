@@ -15,6 +15,7 @@ import {
   memoryBackendSummary,
   parseIssueLabels,
   prQuickFixAction,
+  prStanding,
   reEvaluatedLaneState,
   resetCustomLane,
   selectLaneOption,
@@ -233,6 +234,11 @@ test("an uncustomized lane follows updated AI recommendations, and custom reset 
   assert.equal(state.laneCustomized, true);
   state = syncRecommendedLane(state, "easy");
   assert.equal(state.chosenLane, "hard");
+});
+
+test("a pull request that needs a fix starts in Fix, any other in Review", () => {
+  assert.equal(initialLaneState("hard").prMode, "review");
+  assert.equal(initialLaneState("hard", { needsFix: true }).prMode, "fix");
 });
 
 test("switching PR mode exits custom lane cleanly while preserving a manually chosen standard lane", () => {
@@ -700,6 +706,9 @@ test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and fork
   const passingCheck = { name: "ci / test", status: "COMPLETED", conclusion: "SUCCESS" };
 
   assert.equal(prQuickFixAction({ kind: "issue", number: 1, mergeable: "CONFLICTING" }), null);
+  // Just pushed to: what was red or in conflict may be what the push fixed.
+  const pushed = { kind: "pullRequest", number: 1, mergeable: "CONFLICTING", settling: true };
+  assert.equal(prQuickFixAction(pushed), null);
   assert.equal(
     prQuickFixAction({
       kind: "pullRequest",
@@ -749,4 +758,19 @@ test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and fork
   assert.equal(both.kind, "conflicts_and_ci");
   assert.equal(both.labelBase, "Resolve Conflicts & Fix CI");
   assert.equal(both.resolveConflicts, true);
+});
+
+test("a pull request is clear to merge only once the checks of its last push passed", () => {
+  const check = (conclusion, status = "COMPLETED") => ({ name: "unit", status, conclusion });
+  const pr = (checks, more = {}) => ({ kind: "pullRequest", checks, ...more });
+  assert.equal(prStanding(null), null);
+  assert.equal(prStanding(pr([check("SUCCESS")])), "clear");
+  assert.equal(prStanding(pr([])), "clear", "a repository with no checks");
+  assert.equal(prStanding(pr([check("FAILURE")])), "failing");
+  assert.equal(prStanding(pr([check(null, "IN_PROGRESS")])), "running");
+  assert.equal(prStanding(pr([check("ACTION_REQUIRED")])), "action");
+  assert.equal(prStanding(pr([check("SUCCESS")], { mergeable: "CONFLICTING" })), "conflicts");
+  assert.equal(prStanding(pr([check("SUCCESS")], { mergeable: "UNKNOWN" })), "unknown");
+  // Just pushed to: what the Hub holds says nothing of the new commit.
+  assert.equal(prStanding(pr([check("FAILURE")], { settling: true })), "running");
 });

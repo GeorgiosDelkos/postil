@@ -79,8 +79,7 @@ function runNumber(id) {
 }
 
 export function runTitle(root) {
-  const line = root.prompt?.trim().split("\n")[0]?.trim();
-  if (line) return line;
+  if (root.title?.trim()) return root.title.trim();
   if (root.notes?.length) return root.notes.join(" · ");
   return root.id;
 }

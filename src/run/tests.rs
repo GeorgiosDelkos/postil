@@ -15,6 +15,7 @@ fn a_chain_s_debug_output_counts_its_findings_and_never_shows_their_text() {
             prompt: "secret note".to_owned(),
             reply: "secret reply".to_owned(),
             diffs: Vec::new(),
+            unshown: Vec::new(),
             report: None,
             memories: review::MemoryBlock::new(vec![review::MemoryNote {
                 id: "mem_01A".to_owned(),
@@ -34,6 +35,7 @@ fn a_chain_s_debug_output_counts_its_findings_and_never_shows_their_text() {
             text: "secret finding".to_owned(),
             fix: Some("secret fix".to_owned()),
             memory: Some("mem_01A".to_owned()),
+            verdict: None,
         }],
         memory: TeamMemory::Off,
     };

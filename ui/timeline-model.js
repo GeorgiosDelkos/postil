@@ -695,10 +695,13 @@ function buildReviewAndCiStage({
   );
   const readiness = prItem ? summarizePrReadiness(prItem) : null;
   const hasConflicts = isConflictingPr(prItem);
+  // Just pushed to or marked ready: the checks the Hub holds are of before.
+  const settling = Boolean(prItem?.settling);
   const hasFailingCi =
-    prItem?.checksState === "failing" || (prItem?.checks ?? []).some(isFailingCheck);
-  const hasActionCi = (readiness?.counts.action ?? 0) > 0;
-  const hasRunningCi = prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
+    !settling && (prItem?.checksState === "failing" || (prItem?.checks ?? []).some(isFailingCheck));
+  const hasActionCi = !settling && (readiness?.counts.action ?? 0) > 0;
+  const hasRunningCi =
+    settling || prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
   const prReviewLive = Boolean(
     prPipeline && (prPipeline.status === "running" || prPipeline.status === "awaitingGate"),
   );
@@ -909,7 +912,9 @@ function buildReviewAndCiStage({
       actionHint = "Review or Mark Ready →";
     } else if (hasRunningCi) {
       state = "active";
-      headline = `CI checks running (${readiness?.failures.detail || "in progress"})`;
+      headline = settling
+        ? "Waiting for its CI checks"
+        : `CI checks running (${readiness?.failures.detail || "in progress"})`;
     } else if (
       prOpen &&
       ((readiness?.counts.passed ?? 0) > 0 ||
@@ -990,7 +995,11 @@ function buildMergeStage({
   } else if (hasPr && reviewCiState === "done" && prOpen) {
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`.trim();
-    subline = "Regular merge commit · deletes branch & retires item";
+    // Postil merges only what a thread of its own opened (docs/design.md, "A pull request's
+    // later actions").
+    subline = pr
+      ? "Regular merge commit · deletes the local branch & retires item"
+      : "Merge it on GitHub";
     actionHint = "Merge PR →";
   }
 
@@ -1291,9 +1300,15 @@ function buildPlanTimeline(item) {
 // ---------------------------------------------------------------------------
 
 function buildThreadTimeline(item, nowMs) {
-  const run = item.liveRun ?? item.latestRun ?? null;
   const thread = item.thread ?? null;
   const review = summarizePostFixReview(item.postFixReview);
+  // A reviewer at work is the Review stage's, not the run it reviews come alive again.
+  const reviewer =
+    item.postFixReview?.stages?.some((stage) => stage.id === item.liveRun?.id) && item.latestRun
+      ? item.liveRun
+      : null;
+  const run = (reviewer ? null : item.liveRun) ?? item.latestRun ?? null;
+  const reviewerWaits = runAttentionReason(reviewer);
   const pr = thread?.pullRequest ?? null;
   const isLiveRun = Boolean(run && isLive(run));
   const permOrQuestion = runAttentionReason(run);
@@ -1352,7 +1367,11 @@ function buildThreadTimeline(item, nowMs) {
   let peerState = "upcoming";
   let peerHeadline = "Optional peer review";
   let peerHint = "";
-  if (review.live) {
+  if (reviewerWaits) {
+    peerState = "attention";
+    peerHeadline = reviewerWaits;
+    peerHint = "Respond Now →";
+  } else if (review.live) {
     peerState = "active";
     peerHeadline = "Peer reviewers auditing changes…";
   } else if (review.failed) {
@@ -1405,7 +1424,7 @@ function buildThreadTimeline(item, nowMs) {
   } else if (thread?.state === "discarded") {
     finishState = "skipped";
     finishHeadline = "Discarded";
-  } else if (runState === "done") {
+  } else if (runState === "done" && !reviewer) {
     if (hasChanges) {
       finishState = "attention";
       finishHeadline = "Ready to apply or open PR";

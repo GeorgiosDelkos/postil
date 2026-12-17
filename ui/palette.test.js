@@ -26,3 +26,13 @@ test("two entries of one name are both found", () => {
   const entries = [entry("a", "Same"), entry("b", "Same"), entry("c", "Same")];
   assert.deepEqual(ids(matchEntries("same", entries)).toSorted(), ["a", "b", "c"]);
 });
+
+test("extra words match as typed, not as letters scattered over them", () => {
+  const entries = [
+    entry("file", "shelf/catalog.py"),
+    entry("search", "Search is case sensitive", { words: "postil-playground bug" }),
+    entry("catalog", "Lend", { words: "Catalog" }),
+  ];
+  assert.deepEqual(ids(matchEntries("catal", entries)), ["file", "catalog"]);
+  assert.deepEqual(ids(matchEntries("playground", entries)), ["search"]);
+});

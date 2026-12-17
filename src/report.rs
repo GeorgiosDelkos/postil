@@ -19,7 +19,10 @@ use crate::review::last_json_block_and_span;
 /// What the prompt of notes asks of the agent's last words (`notes::prompt`). In words, never
 /// as an example block, which a reply quoting the prompt would hand back as a report. Tried
 /// on Claude and Grok, 10 runs each, on 2026-11-25: every reply held a report that reads
-/// (docs/review-assist.md, "Open questions", 11). Reviewers are shown a run's prompt without
+/// (docs/review-assist.md, "Open questions", 11). The sentence on running each check as a call
+/// of its own came on 2026-12-17: Claude chained its checks (`test 2>&1 | tail; git diff`), so
+/// the page's `evidence` (ui/run.js), which takes only the same command, found none of them.
+/// Reviewers are shown a run's prompt without
 /// it (`review.rs`, `context`), found by this exact text: a run logged before a change to it
 /// keeps the old ask in what its reviewers read.
 pub(crate) const ASK: &str = "Then end your reply with a report for the engineer who reviews \
@@ -30,8 +33,10 @@ pub(crate) const ASK: &str = "Then end your reply with a report for the engineer
      diff, as an array of two numbers), why (one line) and risk (eyes when the change needs \
      the engineer's judgment, routine, or mechanical for a rename, formatting or generated \
      code). Its field checks lists each command you ran to verify the work, each an object \
-     with command (exactly as you ran it) and result (passed or failed). Use an empty array \
-     when there is nothing to list.\n";
+     with command (exactly as you ran it) and result (passed or failed). Run each such command \
+     as a call of its own, with nothing piped or chained to it: the engineer sees a check as \
+     proven only when the log holds that exact command with its exit status. Use an empty \
+     array when there is nothing to list.\n";
 
 /// The line a kept agent's follow-up prompt ends with (`run.rs`, `follow_up`), whose prompt
 /// is otherwise the engineer's words alone; and a fresh agent's, when the thread's first prompt

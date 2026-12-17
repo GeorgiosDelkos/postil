@@ -127,10 +127,20 @@ function emptyFold() {
     // Item indices: of each tool call by id, and of each permission request and question by
     // request number.
     tools: new Map(),
+    // Item index of each message by the agent's message id.
+    messages: new Map(),
     permissions: new Map(),
     // A cancel can log a request's answer before the request itself (src/run/log.rs).
     early: new Map(),
   };
+}
+
+// Whether `part`, a later part of the message `open` with steps drawn between the two, goes on
+// in its sentence rather than starting a new block: the agent's parts keep their own spaces, so
+// text that follows a finished sentence with none is a block of its own. So is a fenced one, which
+// is read only where it starts a line. src/run/log.rs (`carries_on`) has the same rule.
+function carriesOn(open, part) {
+  return !part.startsWith("```") && (!/[.:!?`]$/.test(open) || /^\s/.test(part));
 }
 
 // Folds the entries of `entries` after those of `base` into a copy of `base`'s items. The
@@ -138,7 +148,7 @@ function emptyFold() {
 // are not: one is copied before it changes, as a fold already returned must stay as it was
 // (`followRun` in app.js compares the fold before an update with the one after).
 function foldMore(base, entries) {
-  const { tools, permissions, early } = base;
+  const { tools, messages, permissions, early } = base;
   const shared = base.items.length;
   const items = base.items.slice();
   const copied = new Set();
@@ -153,11 +163,23 @@ function foldMore(base, entries) {
   let completedEdits = base.completedEdits;
 
   // A part joins the item before it when both are of one type and one message: the agent's
-  // message id when it sends one, else parts in a row are one message.
+  // message id when it sends one, else parts in a row are one message. A part with the id of
+  // an earlier message joins that one across the steps between them, when it carries on
+  // mid-sentence: the calls of agents that run in the background land there.
   const append = (type, text, message) => {
     const last = items.at(-1);
-    if (last?.type === type && last.message === message) own(items.length - 1).text += text;
-    else items.push({ type, text, message });
+    let open = last?.type === type && last.message === message ? items.length - 1 : undefined;
+    if (open === undefined && message) {
+      const earlier = messages.get(message);
+      if (earlier !== undefined && carriesOn(items[earlier].text, text)) open = earlier;
+    }
+    if (open === undefined) {
+      open = items.length;
+      items.push({ type, text, message });
+    } else {
+      own(open).text += text;
+    }
+    if (message) messages.set(message, open);
   };
 
   // A tool call's final status ends it; `endedAt` is the index of the entry that said so. The
@@ -286,7 +308,7 @@ function foldMore(base, entries) {
         break;
     }
   }
-  return { entries, plan, items, completedEdits, tools, permissions, early };
+  return { entries, plan, items, completedEdits, tools, messages, permissions, early };
 }
 
 // The open question, if any: the one the engineer is asked to answer.

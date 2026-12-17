@@ -213,8 +213,6 @@ function itemMatchesFilter(item, filter, priority) {
 
 function standaloneThreadTitle(run) {
   if (run.title?.trim()) return run.title.trim();
-  const firstLine = run.prompt?.trim().split("\n")[0]?.trim();
-  if (firstLine) return firstLine;
   if (run.notes?.length) return run.notes.join(" · ");
   return run.id;
 }

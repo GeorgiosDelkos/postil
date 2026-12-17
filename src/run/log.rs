@@ -43,6 +43,7 @@ use crate::acp::{
 };
 use crate::analysis::AnalysisRun;
 use crate::error::{Error, Result};
+use crate::notes;
 use crate::report::Report;
 use crate::review::{Diff, Finding, MemoryBlock, Stage, Work};
 use crate::run::FORCE_AFTER;
@@ -587,6 +588,8 @@ pub(crate) struct RunView {
     notes: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt: Option<String>,
+    /// What the page calls the run ([`summary_title`]).
+    title: Option<String>,
     started_at: u64,
     /// When the run ended ([`RunState::ended_at`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1172,6 +1175,7 @@ impl Run {
             agent: state.header.agent.clone(),
             notes: whole.then(|| state.header.notes.clone()),
             prompt: whole.then(|| state.header.prompt.clone()),
+            title: summary_title(&state.header),
             started_at: state.header.started_at,
             ended_at: state.ended_at,
             status: state.status(),
@@ -1210,12 +1214,18 @@ fn first_line(text: &str, max_chars: usize) -> Option<String> {
     Some(out)
 }
 
-/// Title of a run from its header: follow-up text for follow-ups, else the prompt's first line.
+/// Title of a run from its header: the follow-up's words, else the first note's, else the
+/// prompt's first line. A prompt of notes opens with words of Postil's own, the same in each.
 fn summary_title(header: &Header) -> Option<String> {
     if let Some(follow) = &header.follow_up {
         return first_line(&follow.text, 160);
     }
-    first_line(&header.prompt, 160)
+    header
+        .notes
+        .first()
+        .and_then(|id| notes::words_in(&header.prompt, id))
+        .and_then(|words| first_line(words, 160))
+        .or_else(|| first_line(&header.prompt, 160))
 }
 
 /// Accumulates lightweight summary fields from run entries for both in-memory and on-disk reads.
@@ -1564,6 +1574,9 @@ impl RunState {
     /// Folded as the page folds it (`ui/run.js`, `foldRun`; `ui/status.js`, `replyText`), so
     /// the two read the same text: a part joins the message before it when it has the same
     /// message id (or none) and no step was drawn between them, and each message is trimmed.
+    /// A part with the id of an earlier message joins that one across the steps between them,
+    /// when it carries on mid-sentence ([`carries_on`]): the calls of agents that run in the
+    /// background land in the middle of a sentence.
     /// A step drawn is a thought, a request, an unreadable message, a failure, or a tool call
     /// the run has not seen before; a repeated report of a known call changes its step in
     /// place. Without this, an agent with no message ids would run a report's fence on from the
@@ -1571,18 +1584,33 @@ impl RunState {
     /// keeps would not be found in the page's text.
     pub(super) fn reply(&self) -> String {
         let mut messages: Vec<String> = Vec::new();
-        // The id of the last thing drawn, when it is a message.
-        let mut last: Option<&Option<String>> = None;
+        // The last thing drawn, when it is a message: where it is, and its id.
+        let mut last: Option<(usize, Option<&str>)> = None;
+        let mut by_id: HashMap<&str, usize> = HashMap::new();
         let mut calls: HashSet<&str> = HashSet::new();
         for entry in &self.entries {
             match entry {
-                Entry::Message { text, message } => match messages.last_mut() {
-                    Some(open) if last == Some(message) => open.push_str(text),
-                    _ => {
+                Entry::Message { text, message } => {
+                    let id = message.as_deref();
+                    let open = last
+                        .filter(|(_, open)| *open == id)
+                        .map(|(at, _)| at)
+                        .or_else(|| {
+                            let at = *by_id.get(id?)?;
+                            carries_on(&messages[at], text).then_some(at)
+                        });
+                    let at = if let Some(at) = open {
+                        messages[at].push_str(text);
+                        at
+                    } else {
                         messages.push(text.clone());
-                        last = Some(message);
+                        messages.len() - 1
+                    };
+                    if let Some(id) = id {
+                        by_id.insert(id, at);
                     }
-                },
+                    last = Some((at, id));
+                }
                 Entry::Tool { id, .. } | Entry::ToolUpdate { id, .. } => {
                     if calls.insert(id) {
                         last = None;
@@ -1800,6 +1828,7 @@ impl RunState {
             prompt: self.header.prompt.clone(),
             reply: self.reply(),
             diffs,
+            unshown: Vec::new(),
             report,
             memories: MemoryBlock::default(),
         }
@@ -2269,6 +2298,15 @@ use storage::{MAX_OUTPUT, capped, capped_diff, outputs};
 pub(super) use storage::{
     held_threads, hold_thread_lock, read_header, remove_thread_lock, run_number, run_numbers,
 };
+
+/// Whether `part`, a later part of the message `open` with steps drawn between the two, goes on
+/// in its sentence rather than starting a new block: the agent's parts keep their own spaces, so
+/// text that follows a finished sentence with none is a block of its own. So is a fenced one,
+/// which is read only where it starts a line. `ui/run.js` has the same rule.
+fn carries_on(open: &str, part: &str) -> bool {
+    !part.starts_with("```")
+        && (!open.ends_with(['.', ':', '!', '?', '`']) || part.starts_with(char::is_whitespace))
+}
 
 #[cfg(test)]
 mod tests;

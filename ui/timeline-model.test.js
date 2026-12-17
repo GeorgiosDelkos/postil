@@ -377,6 +377,33 @@ test("draft plan uses plan.live.activity, handles empty publishedIssues, and loc
   assert.equal(stoppedReviewThread.stages[1].headline, "Peer review stopped");
   assert.equal(stoppedReviewThread.defaultStageId, "peer_review");
 
+  // A reviewer at work is the Review stage's alone: the run it reviews stays done, and there is
+  // nothing to apply until the review ends.
+  const reviewing = (status) => {
+    const reviewer = { id: "R6", status, review: { of: "R5" } };
+    return buildItemTimeline({
+      id: "thread:R5",
+      kind: "thread",
+      threadId: "R5",
+      thread: { id: "R5", state: "open", mode: "work", fork: "aaa", tip: "bbb" },
+      liveRun: reviewer,
+      latestRun: { id: "R5", status: "ended", endReason: "end_turn", readOnly: false },
+      postFixReview: { findings: [], stages: [reviewer] },
+    });
+  };
+  const atWork = reviewing("running");
+  assert.deepEqual(
+    atWork.stages.map((stage) => stage.state),
+    ["done", "active", "upcoming"],
+  );
+  assert.equal(atWork.defaultStageId, "peer_review");
+  const asks = reviewing("waiting");
+  assert.deepEqual(
+    asks.stages.map((stage) => stage.state),
+    ["done", "attention", "upcoming"],
+  );
+  assert.equal(asks.stages[1].headline, "Waiting for your response");
+
   // Zero-edit standalone thread (`tip === fork`) does not show false Apply/Open PR attention.
   const noEditsThread = buildItemTimeline({
     id: "thread:R8",
@@ -609,4 +636,30 @@ test("defaultStageForTimeline advances to the next upcoming stage, and elapsed t
     !reviewStage.chips.some((c) => c.label === "Review: Not reviewed"),
     JSON.stringify(reviewStage.chips),
   );
+});
+
+test("a pull request Postil just changed waits for its checks, whatever the Hub holds", () => {
+  const stage = (conclusion, settling, mergeable = "MERGEABLE") =>
+    buildItemTimeline({
+      id: "pr:/repo::7",
+      kind: "pr",
+      repoPath: "/repo",
+      number: 7,
+      title: "A fix",
+      hubItem: {
+        kind: "pullRequest",
+        number: 7,
+        isDraft: false,
+        checks: [{ name: "unit", status: "COMPLETED", conclusion }],
+        mergeable,
+        settling,
+      },
+    }).stages.find((s) => s.id === "review_ci");
+  assert.equal(stage("SUCCESS", false).state, "done");
+  for (const before of ["SUCCESS", "FAILURE", "ACTION_REQUIRED"]) {
+    for (const mergeable of ["MERGEABLE", "CONFLICTING"]) {
+      const { state, headline } = stage(before, true, mergeable);
+      assert.deepEqual([state, headline], ["active", "Waiting for its CI checks"]);
+    }
+  }
 });

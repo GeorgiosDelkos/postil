@@ -156,9 +156,15 @@ use crate::sync::lock;
 /// The program's name on the search path.
 pub(crate) const PROGRAM: &str = "hippius-mem";
 
-/// How long `doctor` may take. A large production vault (~10k ops) with live S3 encryption and
-/// key-check probes was measured at ~18.6 s on 2026-11-29; 60 s gives headroom without hanging.
-const DOCTOR_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long `doctor` may take. It grows with the vault: ~18.6 s for ~10k ops on 2026-11-29, and
+/// 90 s and 118 s for ~16k ops on 2026-12-17, when the limit of 60 s set from the first read as
+/// a doctor that did not pass, and kept team memory off in every project. No one waits this
+/// long: see [`CHECK_WAIT`].
+const DOCTOR_TIMEOUT: Duration = Duration::from_mins(5);
+
+/// The longest a run's start or a recall waits for a check under way. Arbitrary: a slow doctor
+/// costs the first run its team memory, and the notice says so, rather than minutes.
+const CHECK_WAIT: Duration = Duration::from_secs(60);
 
 /// How long `quickstart` may take. Arbitrary: its first run downloads a 129 MB embedding model
 /// (bge-small-en-v1.5, spike S3), which takes a minute on a slow link; `doctor`'s limit would
@@ -930,13 +936,13 @@ impl Memory {
         }
     }
 
-    /// [`Memory::status`]'s state, once a check under way found one: waited for up to the
-    /// doctor's limit, and not at all while a set up runs, whose `quickstart` may take minutes
+    /// [`Memory::status`]'s state, once a check under way found one: waited for up to
+    /// [`CHECK_WAIT`], and not at all while a set up runs, whose `quickstart` may take minutes
     /// ([`SETUP_TIMEOUT`]) and drops the check's result. `None` when it is still unknown.
     fn checked_state(&self) -> Option<State> {
         // Trigger the initial check when `job == 0` before waiting on `changed`.
         drop(self.state());
-        let deadline = Instant::now() + self.doctor_timeout;
+        let deadline = Instant::now() + self.doctor_timeout.min(CHECK_WAIT);
         let mut inner = self.lock();
         // Wait for both initial checks (`state.is_none()`) and quiet project-switch checks
         // (`done_job != job` when `clear_state: false` kept the previous project's state).

@@ -242,3 +242,26 @@ fn the_file_is_pretty_json_ending_in_a_newline_byte_for_byte() {
     assert_eq!(fs::read_to_string(&file).unwrap(), expected);
     drop(fs::remove_dir_all(&dir));
 }
+
+#[test]
+fn the_engineer_s_words_start_after_what_postil_adds_above_them() {
+    let prompt = "Do these.\n\n[N1] a.rs:2\n> let a;\n\nRename it.\nAll of it.";
+    assert_eq!(words_in(prompt, "N1"), Some("Rename it.\nAll of it."));
+    for added in [
+        "(These lines are no longer in the file; they were:)\n> let a;",
+        "(This file is no longer in the repository.)",
+        "",
+    ] {
+        let prompt = format!("Do these.\n\n[N1] a.rs:2\n{added}\nRename it.\nAll of it.");
+        assert_eq!(words_in(&prompt, "N1"), Some("Rename it.\nAll of it."));
+    }
+    // Their own words may start as Postil's do.
+    let own = "Do these.\n\n[N1] a.rs\n(This is odd.)\nRename it.";
+    assert_eq!(words_in(own, "N1"), Some("(This is odd.)\nRename it."));
+    let own = "Do these.\n\n[N1] a.rs\nIt is no longer in the repository.)\nSo?";
+    assert_eq!(
+        words_in(own, "N1"),
+        Some("It is no longer in the repository.)\nSo?")
+    );
+    assert_eq!(words_in(prompt, "N2"), None);
+}

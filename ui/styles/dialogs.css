@@ -506,6 +506,12 @@
     color 80ms linear;
 }
 
+/* A link has no centring of its own, as a button has. */
+a.icon-button {
+  display: grid;
+  align-items: center;
+}
+
 .icon-button:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text-strong);

@@ -104,6 +104,45 @@ const tool = (id, fields = {}) => ({
   ...fields,
 });
 
+test("a message goes on across the calls that land in its sentence", () => {
+  const part = (text, message) => ({ kind: "message", text, message });
+  const call = (id) => ({
+    kind: "tool",
+    id,
+    title: "Read",
+    tool: "read",
+    status: "completed",
+    places: [],
+    output: [],
+  });
+  const { items } = foldRun([
+    part("Four re", "m1"),
+    call("t1"),
+    part("viewers are running.", "m1"),
+    call("t2"),
+    part(" All of them.", "m1"),
+    call("t3"),
+    part("A block of its own.", "m1"),
+    call("t4"),
+    part("**Done**", "m2"),
+    call("t5"),
+    part("```json\n[]\n```", "m2"),
+  ]);
+  assert.deepEqual(
+    items.filter((item) => item.type === "message").map((item) => item.text),
+    [
+      "Four reviewers are running. All of them.",
+      "A block of its own.",
+      "**Done**",
+      "```json\n[]\n```",
+    ],
+  );
+  assert.deepEqual(
+    items.map((item) => item.type),
+    ["message", "tool", "tool", "tool", "message", "tool", "message", "tool", "message"],
+  );
+});
+
 test("a tool call's changes apply to it in place, and only the fields they set", () => {
   const diff = { type: "diff", path: "src/a.rs", oldText: "a\n", newText: "b\n" };
   const { items } = foldRun([

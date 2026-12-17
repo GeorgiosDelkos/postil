@@ -5,7 +5,8 @@ use super::*;
 use crate::agents::Scanner;
 use crate::memory::Memory;
 use crate::repo::Repo;
-use crate::run::Signals;
+use crate::run::log::{InThread, Opening, Origin, Run};
+use crate::run::{MAX_DIFF_FILES, Point, Signals};
 use crate::testing::TempDir;
 
 /// A pipeline `id` for `kind` #7 in `status`, with a stage of each of `stages`, the first
@@ -349,7 +350,16 @@ fn a_pr_judge_drops_rejected_findings_and_keeps_the_ones_it_did_not_judge() {
         fixer.writable_pr = writable;
         apply_stage_output(&mut fixer, 0, "R1", &reply(found));
         apply_stage_output(&mut fixer, 1, "R2", verdicts);
-        assert_eq!(fixer.findings.len(), 3, "{kind:?}");
+        let rulings: Vec<Option<Ruling>> = fixer
+            .findings
+            .iter()
+            .map(|f| f.verdict.as_ref().map(|verdict| verdict.word))
+            .collect();
+        assert_eq!(
+            rulings,
+            [Some(Ruling::Accepted), Some(Ruling::Rejected), None],
+            "{kind:?}"
+        );
     }
 }
 
@@ -1624,13 +1634,12 @@ fn stage_runs_lead_back_to_their_pipeline_its_thread_and_its_pull_request_text()
     });
     insert(&runner, long);
     let (title, body) = runner.pipeline_pr_text("R11").unwrap();
-    assert_eq!(
-        title.chars().count(),
-        super::super::pull::TITLE_LENGTH,
+    assert!(
+        title.chars().count() <= super::super::pull::TITLE_LENGTH,
         "{title}"
     );
     assert!(
-        title.starts_with("Split the lock") && title.ends_with("lo (#7)"),
+        title.starts_with("Split the lock") && title.ends_with(" lock… (#7)"),
         "{title}"
     );
     assert!(body.starts_with("Closes #7\n"), "{body}");
@@ -1766,6 +1775,119 @@ fn a_retried_plan_stage_plans_again_with_the_gate_s_feedback() {
     pipeline.revision_feedback = None;
     let json = serde_json::to_value(&pipeline).unwrap();
     assert!(json.get("revisionFeedback").is_none(), "{json}");
+}
+
+/// An agent wrote its new test with `cat > tests/new.py` (2026-12-17): the reviewers were shown
+/// the fix alone, as if it came without a test.
+#[test]
+fn a_review_shows_the_files_a_command_wrote() {
+    let dir = TempDir::new("pipeline-command-edits");
+    let runner = runner(&dir);
+    fs::write(dir.path().join("fix.py"), "old\n").unwrap();
+    fs::write(dir.path().join("gone.py"), "gone\n").unwrap();
+    let before = runner.repo.snapshot().unwrap();
+    fs::write(dir.path().join("fix.py"), "new\n").unwrap();
+    fs::write(dir.path().join("new.py"), "made\n").unwrap();
+    fs::remove_file(dir.path().join("gone.py")).unwrap();
+    let after = runner.repo.snapshot().unwrap();
+
+    let reported = || review::Work {
+        prompt: String::new(),
+        reply: String::new(),
+        diffs: vec![review::Diff {
+            path: "fix.py".to_owned(),
+            before: Some("old\n".to_owned()),
+            after: "new\n".to_owned(),
+        }],
+        unshown: Vec::new(),
+        report: None,
+        memories: review::MemoryBlock::default(),
+    };
+    let mut work = reported();
+    runner.add_command_edits(&mut work, Some(&before), Some(&after));
+    let shown: Vec<_> = work
+        .diffs
+        .iter()
+        .map(|diff| (diff.path.as_str(), diff.before.as_deref(), &*diff.after))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("fix.py", Some("old\n"), "new\n"),
+            ("gone.py", Some("gone\n"), ""),
+            ("new.py", None, "made\n"),
+        ],
+        "the agent's own edit once, then the rest"
+    );
+
+    assert_eq!(work.unshown, Vec::<String>::new());
+
+    // The review of an issue's implementation is shown them too.
+    let runs = runner.repo.runs_dir();
+    fs::create_dir_all(&runs).unwrap();
+    let opened = || {
+        Run::create(&runs, InThread::New, None, |_| {
+            Ok(Opening {
+                agent: "Fake",
+                notes: Vec::new(),
+                prompt: "p".to_owned(),
+                origin: Origin::Notes,
+                read_only: false,
+            })
+        })
+        .unwrap()
+    };
+    let run = opened();
+    run.record_snapshot(Point::Before, before.clone());
+    run.record_snapshot(Point::After, after.clone());
+    let mut pipeline = running("R1", std::process::id());
+    pipeline.implement_run_id = Some(run.state().header.id.clone());
+    let reviewed = runner.work_for_issue_review(&pipeline, pipeline.memory_block());
+    assert_eq!(reviewed.diffs.len(), 3);
+
+    // What has no text to show, or is past the most shown, is named.
+    fs::write(dir.path().join("blob"), [0xff, 0x00]).unwrap();
+    for n in 0..MAX_DIFF_FILES {
+        fs::write(dir.path().join(format!("many{n:02}")), "x").unwrap();
+    }
+    let many = runner.repo.snapshot().unwrap();
+    let mut work = reported();
+    runner.add_command_edits(&mut work, Some(&after), Some(&many));
+    assert_eq!(work.diffs.len(), 1 + MAX_DIFF_FILES - 1);
+    assert_eq!(work.unshown, ["blob", "many63"]);
+    // Once more, as a pipeline's final review has it: what is shown by now is not named.
+    runner.add_command_edits(&mut work, Some(&after), Some(&many));
+    assert_eq!(work.diffs.len(), 1 + MAX_DIFF_FILES);
+    assert_eq!(work.unshown, ["blob"]);
+
+    // A file that stops being text, or starts to, is not one emptied or made.
+    fs::write(dir.path().join("new.py"), [0xff, 0x00]).unwrap();
+    fs::write(dir.path().join("blob"), "text\n").unwrap();
+    let turned = runner.repo.snapshot().unwrap();
+    let mut work = reported();
+    runner.add_command_edits(&mut work, Some(&many), Some(&turned));
+    assert_eq!(work.diffs.len(), 1);
+    assert_eq!(work.unshown, ["blob", "new.py"]);
+
+    // The final review of a pipeline that changed only such a file names it too.
+    fs::write(dir.path().join("new.py"), [0xff, 0x01]).unwrap();
+    let only = runner.repo.snapshot().unwrap();
+    let run = opened();
+    run.record_snapshot(Point::Before, turned);
+    run.record_snapshot(Point::After, only);
+    pipeline.implement_run_id = Some(run.state().header.id.clone());
+    pipeline.status = PipelineStatus::Completed;
+    let inputs = runner.pipeline_review_inputs("R1", &pipeline).unwrap();
+    assert_eq!(inputs.work.diffs.len(), 0);
+    assert_eq!(inputs.work.unshown, ["new.py"]);
+    assert_eq!(inputs.files, ["new.py"]);
+
+    // No snapshot after the run, or one that changed nothing: the edits alone.
+    for after in [None, Some(before.as_str())] {
+        let mut work = reported();
+        runner.add_command_edits(&mut work, Some(&before), after);
+        assert_eq!(work.diffs.len(), 1);
+    }
 }
 
 #[test]

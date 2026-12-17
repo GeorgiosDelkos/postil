@@ -831,6 +831,25 @@ fn quoted_in(note: &Note, prompt: &str) -> bool {
     })
 }
 
+/// What the engineer wrote in note `id`, as `prompt` quotes it ([`Note::quote`]): the prompt's
+/// text from the first line of the note's body on. `None` when the prompt does not hold it.
+pub(crate) fn words_in<'a>(prompt: &'a str, id: &str) -> Option<&'a str> {
+    let head = format!("\n[{id}] ");
+    let at = prompt.find(&head)? + head.len();
+    let (_, mut rest) = prompt[at..].split_once('\n')?;
+    while let Some((line, after)) = rest.split_once('\n') {
+        let postils = line.starts_with("> ")
+            || line == "(These lines are no longer in the file; they were:)"
+            || (line.starts_with("(This ") && line.ends_with(" is no longer in the repository.)"))
+            || line.trim().is_empty();
+        if !postils {
+            break;
+        }
+        rest = after;
+    }
+    Some(rest)
+}
+
 /// Whether `text`, what follows a line note's heading in a prompt, starts with `snippet`
 /// quoted as [`Note::quote`] quotes it, after the line it adds for lost lines.
 fn quotes_snippet(text: &str, snippet: &str) -> bool {

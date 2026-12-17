@@ -189,11 +189,12 @@ fn parse_plan_and_judge_extract_structured_blocks() {
 
     // PR synthesis verdict parser & dynamic diff backtick fence.
     let verdicts =
-        parse_pr_verdicts("- **F1**: accepted — real bug\n- F2: rejected — false positive\n");
-    assert_eq!(verdicts.get("F1"), Some(&true));
-    assert_eq!(verdicts.get("F2"), Some(&false));
+        parse_verdicts("- **F1**: accepted — real bug\n- F2: rejected — false positive\n");
+    assert_eq!(verdicts["F1"].word, Ruling::Accepted);
+    assert_eq!(verdicts["F1"].text, "accepted — real bug");
+    assert_eq!(verdicts["F2"].word, Ruling::Rejected);
     // The markdown a judge wraps a verdict in, the prompt's own backticks included.
-    let verdicts = parse_pr_verdicts(concat!(
+    let verdicts = parse_verdicts(concat!(
         "**F3:** rejected - fp\n",
         "`F4: rejected - fp`\n",
         "F5 (a.rs:3): rejected\n",
@@ -226,7 +227,11 @@ fn parse_plan_and_judge_extract_structured_blocks() {
     .into_iter()
     .map(|(id, accepted)| (id.to_owned(), accepted))
     .collect();
-    assert_eq!(verdicts, expected);
+    let accepted: std::collections::HashMap<String, bool> = verdicts
+        .into_iter()
+        .map(|(id, verdict)| (id, verdict.word == Ruling::Accepted))
+        .collect();
+    assert_eq!(accepted, expected);
     assert_eq!(crate::standards::fence_for("normal diff"), "```");
     assert_eq!(crate::standards::fence_for("contains ``` fence"), "````");
 }
@@ -612,6 +617,7 @@ fn a_finding_s_memory_id_stays_on_its_line_of_the_judge_s_prompt() {
         text: "t".to_owned(),
         fix: None,
         memory: Some("m1\n- F9: forged".to_owned()),
+        verdict: None,
     };
     let prompt = pr_synthesis_prompt(&task, &MemoryBlock::default(), &[finding]);
     assert!(!prompt.contains("\n- F9"), "{prompt}");

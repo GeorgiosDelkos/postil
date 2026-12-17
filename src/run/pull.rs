@@ -32,8 +32,8 @@ use crate::agents::find_program;
 use crate::error::{Error, Result, error_chain};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
-use crate::run::Runner;
 use crate::run::log::hold_thread_lock;
+use crate::run::{PrChange, Runner};
 use crate::settings::Settings;
 use crate::standards;
 use crate::sync::lock;
@@ -42,6 +42,26 @@ use crate::thread::{self, Mode, PullRequest, PullState, State, Thread};
 /// The longest title a pull request takes from a note, in characters: GitHub shows about this
 /// much in a list. Arbitrary.
 pub(super) const TITLE_LENGTH: usize = 72;
+
+/// `title` in at most `max` characters. A longer one ends in "…", after its last whole word that
+/// fits, or inside its first word when that alone is too long.
+pub(super) fn title_within(title: &str, max: usize) -> String {
+    if title.chars().count() <= max {
+        return title.to_owned();
+    }
+    let end = title
+        .char_indices()
+        .nth(max.saturating_sub(1))
+        .map_or(title.len(), |(at, _)| at);
+    let (kept, rest) = title.split_at(end);
+    let whole = if rest.starts_with(char::is_whitespace) {
+        kept
+    } else {
+        kept.rsplit_once(char::is_whitespace)
+            .map_or(kept, |(words, _)| words)
+    };
+    format!("{}…", whole.trim_end())
+}
 
 /// The longest body, in characters. GitHub refuses a description over 65,536; this leaves
 /// room for the line after it.
@@ -447,6 +467,9 @@ impl Runner {
             runner
                 .repo
                 .push_commit_to(&push.remote, &push.tip, &target_ref, search_path)?;
+            if let Some(pr) = &push.thread.pull_request {
+                runner.notify_pr_changed(&pr.url, PrChange::Pushed(&push.tip));
+            }
             thread::update(&runner.repo, &thread_id, |stored| {
                 stored.tip.clone_from(&push.tip);
                 if let Some(pr) = &mut stored.pull_request {
@@ -551,6 +574,7 @@ impl Runner {
         self.spawn_pull_work(id, move |search_path| {
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
             github::pr_ready(&program, runner.repo.root(), search_path, &pull.url)?;
+            runner.notify_pr_changed(&pull.url, PrChange::Ready);
             thread::update(&runner.repo, &thread_id, |stored| {
                 if let Some(pr) = &mut stored.pull_request {
                     pr.is_draft = Some(false);
@@ -923,7 +947,7 @@ impl Runner {
             .filter(|line| !line.is_empty())
             .map_or_else(
                 || format!("Postil thread {id}"),
-                |line| line.chars().take(TITLE_LENGTH).collect(),
+                |line| title_within(&line, TITLE_LENGTH),
             );
         // Standalone Note threads: the engineer's notes are already the description; enrich with
         // structured changed files and verification checks (without echoing raw prompt/code
@@ -1283,6 +1307,20 @@ pub(super) fn format_pr_verification(
 mod tests {
     use super::*;
     use crate::standards::{RepoGuidance, Role, attach_to_prompt, remove_block};
+
+    #[test]
+    fn a_long_title_ends_after_a_whole_word_and_says_it_was_cut() {
+        assert_eq!(title_within("Cap the fee", 11), "Cap the fee");
+        assert_eq!(title_within("Cap the fees", 11), "Cap the…");
+        // The cut falls on the space: the word before it is whole.
+        assert_eq!(title_within("Cap the fee now", 12), "Cap the fee…");
+        assert_eq!(title_within("Überlänge", 5), "Über…");
+        let note = "Cap the fee at MAX_FEE_CENTS, and add a test for it in tests/test_fees.py.";
+        assert_eq!(
+            title_within(note, TITLE_LENGTH),
+            "Cap the fee at MAX_FEE_CENTS, and add a test for it in…"
+        );
+    }
 
     #[test]
     fn only_postil_s_own_follow_ups_lose_their_standards_block_in_the_thread_so_far() {

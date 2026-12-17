@@ -22,7 +22,7 @@ use crate::lane::{
 };
 use crate::memory::{HubMemoryHit, HubRecallRequest};
 use crate::notes::Prompt;
-use crate::review::{self, Finding, MemoryBlock, MemoryNote, Work};
+use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
 use crate::run::log::{Origin, Run};
 use crate::run::{Content, Conversation, NewRun, Place, Runner};
 use crate::settings::{CapabilityTier, Settings, TeamMemory};
@@ -544,7 +544,7 @@ fn evaluate_stage_turn(
     if is_read_only
         && pipeline.stages[current].kind == StageKind::ReviewJudge
         && let Some(denied) = denied
-        && lane::parse_pr_verdicts(reply_text).is_empty()
+        && lane::parse_verdicts(reply_text).is_empty()
     {
         // A read-only Synthesis Judge that emitted a short preamble before calling a blocked tool
         // and then aborted without verdicts must fail instead of silently completing the PR review.
@@ -637,15 +637,19 @@ fn apply_stage_output(
                 pipeline.stages[current].error = Some(problem);
                 return StageOutcome::Failed;
             }
+            let mut verdicts = lane::parse_verdicts(reply_text);
             if pipeline.kind == WorkKind::PullRequest && !pipeline.writable_pr {
-                let verdicts = lane::parse_pr_verdicts(reply_text);
-                if !verdicts.is_empty() {
-                    pipeline.findings.retain(|f| {
-                        verdicts
-                            .get(&f.id.to_ascii_uppercase())
-                            .copied()
-                            .unwrap_or(true)
-                    });
+                // A judge that only reads: what it rejected is not worth posting.
+                pipeline.findings.retain(|finding| {
+                    verdicts
+                        .get(&finding.id.to_ascii_uppercase())
+                        .is_none_or(|verdict| verdict.word == Ruling::Accepted)
+                });
+            } else {
+                // A judge that fixes: each finding keeps its ruling, so the page does not offer
+                // to fix again what the judge already fixed or turned down.
+                for finding in &mut pipeline.findings {
+                    finding.verdict = verdicts.remove(&finding.id.to_ascii_uppercase());
                 }
             }
             StageOutcome::Continue
@@ -677,7 +681,7 @@ fn unjudged(findings: &[Finding], reply: &str) -> Option<String> {
 
 /// Whether a line of `reply` gives finding `id` (`F1`) a verdict: names it, as a word of its
 /// own, and says accepted or rejected. Looser than the `F1: accepted` the judge is asked for,
-/// which [`lane::parse_pr_verdicts`] reads: a judge that did the work and wrote its verdicts as
+/// which [`lane::parse_verdicts`] reads: a judge that did the work and wrote its verdicts as
 /// a table (`| F1 | accepted |`) or with a dash (`F1 — rejected`) judged them, and its stage
 /// must not fail for the format.
 fn judges(reply: &str, id: &str) -> bool {
@@ -2694,12 +2698,21 @@ impl Runner {
             if work.memories.is_empty() && !memories.is_empty() {
                 work.memories = memories;
             }
+            let (before, after) = {
+                let state = run.state();
+                (
+                    state.snapshot(super::Point::Before).map(str::to_owned),
+                    state.snapshot(super::Point::After).map(str::to_owned),
+                )
+            };
+            self.add_command_edits(&mut work, before.as_deref(), after.as_deref());
             return work;
         }
         Work {
             prompt: task,
             reply: String::new(),
             diffs: Vec::new(),
+            unshown: Vec::new(),
             report: None,
             memories,
         }
@@ -2724,11 +2737,11 @@ impl Runner {
             return None;
         }
         let number = format!(" (#{})", pipeline.number);
-        let title: String = crate::review::one_line(&pipeline.title)
-            .chars()
-            .take(super::pull::TITLE_LENGTH.saturating_sub(number.chars().count()))
-            .collect();
-        let title = format!("{}{number}", title.trim_end());
+        let title = super::pull::title_within(
+            crate::review::one_line(&pipeline.title).trim_end(),
+            super::pull::TITLE_LENGTH.saturating_sub(number.chars().count()),
+        );
+        let title = format!("{title}{number}");
 
         // Resolve the Implement stage run strictly (never fall back to a Plan stage run) and look
         // up only the latest completed writable follow-up *after* `impl_id` (skipping revised

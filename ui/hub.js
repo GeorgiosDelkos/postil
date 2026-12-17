@@ -189,14 +189,16 @@ function repoPathOf(key) {
 // Pure Workbench lane selection state machine (`chosenLane`, `baseLane`, `laneCustomized`,
 // `baseLaneCustomized`, `customStages`, `prMode`), kept here so `node --test` tests every
 // transition directly.
-export function initialLaneState(recommendedLane) {
+// The lane choices an item starts with. A pull request that `needsFix` starts in Fix: a review
+// of red checks or a merge conflict is not what it waits for.
+export function initialLaneState(recommendedLane, { needsFix = false } = {}) {
   return {
     chosenLane: recommendedLane,
     baseLane: recommendedLane,
     laneCustomized: false,
     baseLaneCustomized: false,
     customStages: null,
-    prMode: "review",
+    prMode: needsFix ? "fix" : "review",
   };
 }
 
@@ -690,15 +692,31 @@ export function draftCloseIssueComment(item) {
   return { reason, comment: parts.join("\n\n") };
 }
 
-// Returns true when GitHub reports merge conflicts on `item`.
+// Returns true when GitHub reports merge conflicts on `item`. Not while it is settling: those are
+// of before Postil's push, which may have resolved them.
 export function isConflictingPr(item) {
-  return String(item?.mergeable ?? "").toUpperCase() === "CONFLICTING";
+  return !item?.settling && String(item?.mergeable ?? "").toUpperCase() === "CONFLICTING";
+}
+
+// What GitHub says of merging a pull request, from the Hub's `item` of it: "conflicts", "failing",
+// "action" (a check waits for someone), "running" (so does one Postil just changed count, whose
+// checks are still to be told: `settling`), "unknown" while GitHub works out whether it merges,
+// "clear", or null when the Hub has no copy.
+export function prStanding(item) {
+  if (!item) return null;
+  if (item.settling) return "running";
+  if (isConflictingPr(item)) return "conflicts";
+  const buckets = new Set((item.checks ?? []).map(checkBucket));
+  if (buckets.has("failed")) return "failing";
+  if (buckets.has("action")) return "action";
+  if (buckets.has("running")) return "running";
+  return String(item.mergeable ?? "").toUpperCase() === "UNKNOWN" ? "unknown" : "clear";
 }
 
 // Returns the one-click writable PR remediation action when a non-fork PR has merge conflicts
 // and/or failing CI checks, or `null` when no fix action applies.
 export function prQuickFixAction(item) {
-  if (item?.kind !== "pullRequest" || item.isFork) return null;
+  if (item?.kind !== "pullRequest" || item.isFork || item.settling) return null;
   const hasConflicts = isConflictingPr(item);
   const hasFailingCi = (item.checks ?? []).some(isFailingCheck);
   if (!hasConflicts && !hasFailingCi) return null;

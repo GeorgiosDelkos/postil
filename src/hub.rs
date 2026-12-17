@@ -182,6 +182,14 @@ pub(crate) struct HubItem {
     /// Last failure reason from an AI evaluation attempt for this item (never persisted).
     #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
     pub(crate) ai_eval_error: Option<String>,
+    /// Whether Postil just changed this pull request on GitHub, whose checks are still to be
+    /// told: what `checks` says is of before. Never persisted.
+    #[serde(
+        skip_deserializing,
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) settling: bool,
 }
 
 impl HubItem {
@@ -532,6 +540,8 @@ struct RepoSyncState {
     /// already syncing asked for one. Taken when a fetch starts, and set again by a sync that
     /// fails, whose fetch never landed.
     full_fetch_wanted: bool,
+    /// The pull requests Postil changed lately, whose checks are waited for ([`follow`]).
+    followed: Vec<follow::Followed>,
     /// The fetch under way took `full_fetch_wanted`: a sync that fails owes it still.
     full_fetch_taken: bool,
     /// The repository was not selected at some point since its snapshot was taken: what
@@ -573,7 +583,7 @@ impl RepoSyncState {
             && !self.in_backoff(now)
             && self
                 .last_synced
-                .is_none_or(|ts| ts > now || now - ts >= interval_secs)
+                .is_none_or(|ts| ts > now || now - ts >= self.interval(now, interval_secs))
     }
 
     /// Whether a failed sync's backoff still holds at `now`. A retry time further ahead than
@@ -612,6 +622,7 @@ impl RepoSyncState {
             .last_full_fetch
             .is_some_and(|ts| ts <= now && now - ts < FULL_REFRESH_SECS);
         fresh
+            && !self.is_following(now)
             && !self.items.iter().any(|item| {
                 item.kind == WorkKind::PullRequest
                     && ((item.checks_state.as_deref() == Some("pending")
@@ -920,7 +931,7 @@ impl HubManager {
                 Some(s) if s.is_due(now, interval_secs) => now,
                 Some(s) => s
                     .last_synced
-                    .map_or(now, |ts| ts.saturating_add(interval_secs)),
+                    .map_or(now, |ts| ts.saturating_add(s.interval(now, interval_secs))),
                 None => now,
             };
             let remaining = due_at.saturating_sub(now);
@@ -1024,8 +1035,11 @@ impl HubManager {
     /// new keeps the items it holds, and would keep showing a draft, with Mark ready, until the
     /// next full fetch. A later fetch says what GitHub holds, a draft again included.
     pub(crate) fn mark_ready(&self, repo_path: &str, target: &str) {
-        let canonical = canonical_or_raw(repo_path);
         let number = pr_number_of_target(target);
+        // A full fetch under way read the draft before GitHub took the change, and its items
+        // would replace these: the next sync reads GitHub again rather than trust the events feed,
+        // which does not list the change. And marked ready, its checks may start only now.
+        self.follow(repo_path, target, None);
         self.change_item(
             repo_path,
             |i| {
@@ -1042,15 +1056,6 @@ impl HubManager {
                 }
             },
         );
-        // A full fetch under way read the draft before GitHub took the change, and its items
-        // replace these: the next sync reads GitHub again rather than trust the events feed,
-        // which does not list the change.
-        let mut inner = lock(&self.inner);
-        if let Some(key) = inner.state_key(&canonical, repo_path)
-            && let Some(state) = inner.by_path.get_mut(key)
-        {
-            state.full_fetch_wanted = true;
-        }
     }
 
     /// Applies `change` to the first item of `repo_path` that `find` matches, caches the items
@@ -2203,7 +2208,7 @@ impl HubManager {
                         open_issues: count(WorkKind::Issue),
                         open_prs: count(WorkKind::PullRequest),
                         items: if entry.selected {
-                            all.to_vec()
+                            sync.map_or_default(|s| s.shown_items(now_secs()))
                         } else {
                             Vec::new()
                         },
@@ -3036,6 +3041,7 @@ fn pr_number_of_target(target: &str) -> Option<u64> {
 }
 
 mod cache;
+mod follow;
 #[cfg(test)]
 use cache::cache_path;
 use cache::{

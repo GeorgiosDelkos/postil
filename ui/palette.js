@@ -14,11 +14,19 @@ export function matchEntries(query, entries, limit = SHOWN) {
   for (const entry of entries) {
     // A name shared by two entries keeps both: the second is told apart by a trailing space,
     // which no query contains once `rank` has dropped its spaces.
-    let text = [entry.label, entry.tag, entry.words].filter(Boolean).join(" ");
+    let text = [entry.label, entry.tag].filter(Boolean).join(" ");
     while (byText.has(text)) text += " ";
     byText.set(text, entry);
   }
-  return rank(query, [...byText.keys()], limit).map((match) => byText.get(match.path));
+  const found = rank(query, [...byText.keys()], limit).map((match) => byText.get(match.path));
+  // The extra words are not on screen, so letters scattered over them would read as a mistake:
+  // they match as typed, after every name.
+  const typed = query.trim().toLowerCase();
+  const named = new Set(found);
+  const worded = entries.filter(
+    (entry) => !named.has(entry) && entry.words?.toLowerCase().includes(typed),
+  );
+  return [...found, ...worded].slice(0, limit);
 }
 
 // `entries()` returns what can be found now, of which `limit` show. An entry's `pick` runs as it

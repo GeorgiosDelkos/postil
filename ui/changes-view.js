@@ -55,7 +55,7 @@ function readDiff({ patch, tooLarge, cutShort, newFilesLeftOut }) {
 // `saveInlineNote({ path, line, snippet, body })` saves a note written in the diff and resolves to
 // null, or why it was refused; `onError(text)` shows a failure; `onClose()` runs when the view
 // closes, to give the pane back to the file; `openMemory(id)` opens the team memory a finding
-// names; `backToRuns()` shows the runs list, for the header's way back.
+// names.
 export function changesView({
   viewEl,
   setHeader,
@@ -66,7 +66,6 @@ export function changesView({
   onError,
   onClose,
   openMemory,
-  backToRuns,
 }) {
   // What is shown: `{ from, to, run, rawTitle }`, or null while the view is closed.
   let shown = null;
@@ -419,14 +418,6 @@ export function changesView({
       choose((value) => (diffMode = value)),
     );
     items.push(modeControl);
-    if (backToRuns && !shown.rawTitle) {
-      const runsBtn = el("button", "button", "Back to Work");
-      runsBtn.type = "button";
-      runsBtn.addEventListener("click", () => {
-        if (close()) backToRuns();
-      });
-      items.push(runsBtn);
-    }
     return items;
   }
 
