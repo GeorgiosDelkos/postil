@@ -203,6 +203,9 @@ export function runsView({
     stepPick: new Map(),
     followDrafts: new Map(),
     followSending: new Set(),
+    // The message just sent, `{ key, after }`: the item it is of and the turn it answers. Its
+    // own turn is brought into view once drawn: a review's findings may stand over it.
+    followSent: null,
     forceAtByRun: new Map(),
     gateState: new Map(),
     gateBusy: false,
@@ -459,7 +462,21 @@ export function runsView({
       renderDetailPane(tree, pipelines, liveRuns, knownViews, notes),
     );
     if (moved) ui.dom.detailBody.scrollTop = 0;
+    showSentTurn();
     syncClock(liveRuns.length > 0);
+  }
+
+  function showSentTurn() {
+    const sent = ui.followSent;
+    if (!sent) return;
+    if (sent.key !== ui.selectedKey) {
+      ui.followSent = null;
+      return;
+    }
+    const turn = [...ui.dom.detailBody.querySelectorAll(".runs-turn-section")].at(-1);
+    if (!turn || turn.dataset.run === sent.after) return;
+    ui.followSent = null;
+    turn.scrollIntoView({ block: "start" });
   }
 
   function syncClock(hasLive) {
@@ -2734,6 +2751,7 @@ export function runsView({
           try {
             await runs.post("api/run/follow", { of: latest.id, text });
             ui.followDrafts.delete(root.id);
+            ui.followSent = { key: ui.selectedKey, after: latest.id };
           } catch (error) {
             onError(String(error?.message ?? error));
           } finally {
@@ -2845,6 +2863,14 @@ export function runsView({
     mountEmbedded,
     unmountEmbedded,
     isEmbedded: () => ui.embeddedHost !== null,
+    // Closes what is open over the dock, and whether anything was.
+    closeDrawer() {
+      if (!ui.embeddedHost || !ui.dom || ui.dom.drawer.hidden) return false;
+      ui.threadOverflowOpen.delete(ui.selectedKey);
+      ui.reviewPick.open = false;
+      redrawDetail();
+      return true;
+    },
     inboxData,
     selectKey,
     selectNode(node) {

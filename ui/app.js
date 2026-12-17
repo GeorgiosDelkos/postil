@@ -240,6 +240,7 @@ const runs = runPanel({
     showMap();
     map.showChangeMap(from, to);
   },
+  pipelines: () => pipelineGate.pipelines(),
   activePermissionRunId: () => runsMain?.activePermissionRunId?.(),
 });
 
@@ -1103,6 +1104,8 @@ pipelineGate.onChange((_list, { removed = [] } = {}) => {
     runs.markListStale();
     void runs.sync();
   }
+  // Its cards name the stages.
+  runs.drawTab();
   drawViews();
 });
 
@@ -1578,7 +1581,7 @@ window.addEventListener("keydown", (event) => {
       return;
     }
     if (runsMain.isEmbedded() && runs.keydown(event)) return;
-    if (event.key === "Escape" && hub.back()) {
+    if (event.key === "Escape" && (plan.closeDrawer() || runsMain.closeDrawer() || hub.back())) {
       event.preventDefault();
     } else if (event.key === " " && !event.target.closest("button, a, summary, [role]")) {
       event.preventDefault();

@@ -90,6 +90,7 @@ export function buildChecksList(turn, labelled) {
 // `bare` leaves out the turn's name and state, for a run of one turn: the card on top has them.
 export function buildTurnSection({ turn, index, summed, tab, runs, streamed, bare = false }) {
   const sec = el("section", `runs-detail-section runs-turn-section${bare ? " is-bare" : ""}`);
+  sec.dataset.run = turn.id;
   const head = el("div", "runs-turn-head");
   head.append(
     statusIcon(iconKind(turn)),

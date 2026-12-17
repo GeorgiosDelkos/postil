@@ -6,6 +6,7 @@ import {
   hasDualPlanModes,
   hasUnpushedStageCommits,
   resolveEmbeddedTarget,
+  reviewSubModeFor,
   summarizeMergeCodeReview,
 } from "./hub-stages.js";
 
@@ -325,4 +326,17 @@ test("summarizeMergeCodeReview requires clean or pushed-fix review before markin
     tone: "attention",
     icon: "alertCircle",
   });
+});
+
+test("the Review stage opens on the checks when they hold something to fix", () => {
+  const failed = { id: "review_ci", state: "failed" };
+  const pr = { kind: "pullRequest", number: 7, mergeable: "CONFLICTING", headRefName: "topic" };
+  assert.equal(reviewSubModeFor({ kind: "issue", linkedPrItem: pr }, failed), "ci");
+  assert.equal(reviewSubModeFor({ kind: "pr", hubItem: pr }, failed), "ci");
+  const clear = { ...pr, mergeable: "MERGEABLE" };
+  assert.equal(reviewSubModeFor({ kind: "pr", hubItem: clear }, failed), "embedded");
+  assert.equal(reviewSubModeFor({ kind: "issue", linkedPrItem: null }, failed), "embedded");
+  const running = { ...failed, state: "active" };
+  assert.equal(reviewSubModeFor({ kind: "pr", hubItem: pr }, running), "embedded");
+  assert.equal(reviewSubModeFor({ kind: "pr", hubItem: pr }, undefined), "embedded");
 });

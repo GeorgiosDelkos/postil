@@ -18,10 +18,12 @@ import {
   hasDualPlanModes,
   hasUnpushedStageCommits,
   resolveEmbeddedTarget,
+  reviewSubModeFor,
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { actOnSecondClick, agentLogoIcon, el, keepFocus, uiIcon, webUrl } from "./dom.js";
 import {
+  filesLabel,
   LANES,
   PRIORITY_META,
   editCustomStage,
@@ -599,11 +601,13 @@ export function hubView({
     if (model.flatItems.some((it) => it.id === ui.selectedId)) {
       return model.byId.get(ui.selectedId) ?? null;
     }
-    // A local thread whose pull request the Hub has read since is that pull request's item now
-    // (`buildUnifiedHubModel`): its page stays open.
+    // A local thread whose pull request the Hub has read since is that pull request's item now,
+    // and a plan just published its issue's (`buildUnifiedHubModel`): its page stays open.
     return (
       model.flatItems.find(
-        (it) => it.thread?.id && unifiedItemId("thread", it.thread.id) === ui.selectedId,
+        (it) =>
+          (it.thread?.id && unifiedItemId("thread", it.thread.id) === ui.selectedId) ||
+          (it.plan?.id && unifiedItemId("plan", it.plan.id) === ui.selectedId),
       ) ?? null
     );
   }
@@ -1675,7 +1679,8 @@ export function hubView({
     dom.spine.render(selected.id, timeline, activeStage);
 
     const planSubMode = ui.planSubModeByItem.get(selected.id) ?? "gate";
-    const reviewSubMode = ui.reviewSubModeByItem.get(selected.id) ?? "embedded";
+    const reviewSubMode =
+      ui.reviewSubModeByItem.get(selected.id) ?? reviewSubModeFor(selected, activeStage);
     const mergeSubMode = ui.mergeSubModeByItem.get(selected.id) ?? "checklist";
     const embeddedTarget = resolveEmbeddedTarget(selected, activeStage, {
       planSubMode,
@@ -2016,7 +2021,7 @@ export function hubView({
               ? `PR #${prMeta.number} is open${prMeta.isDraft ? ", a draft" : ""}`
               : "A pull request is open",
             hint: prHub
-              ? `${prHub.headRef || "branch"} → ${prHub.baseRef || "main"} · +${prHub.additions} −${prHub.deletions} (${prHub.changedFiles} files)`
+              ? `${prHub.headRef || "branch"} → ${prHub.baseRef || "main"} · +${prHub.additions} −${prHub.deletions} (${filesLabel(prHub.changedFiles)})`
               : "Its checks and its review are in the next stage.",
             primaryLabel: "Review and CI",
             onPrimary: () => jumpToStage("review_ci"),
@@ -2072,17 +2077,20 @@ export function hubView({
         lane,
         launching: ui.launching,
         onFixCi: selected.kind === "pr" ? quickFix : onFixCi,
+        fixIsMain: selected.kind !== "pr",
         onMarkReady: markHubPrReady,
       });
       if (selected.kind !== "pr") {
+        const fixes = readiness.acts.some((act) => act.classList.contains("dock-main"));
         const open = pill(`Open PR #${prHub.number}`, () => revealItem(prHub), {
-          main: true,
-          tone: "cyan",
+          main: !fixes,
+          tone: fixes ? null : "cyan",
           icon: "pr",
-          key: "dock-main",
+          key: fixes ? "open-pr" : "dock-main",
         });
-        open.classList.add("dock-main");
-        show({ nodes: readiness.nodes, acts: [...readiness.acts, open] });
+        if (!fixes) open.classList.add("dock-main");
+        const acts = fixes ? [open, ...readiness.acts] : [...readiness.acts, open];
+        show({ nodes: readiness.nodes, acts });
         return;
       }
       const options = { onJumpToStage: jumpToStage, isActiveRepo: selected.isActiveRepo };
@@ -2205,7 +2213,7 @@ export function hubView({
         open.title = issue.title;
         facts.append(open);
       }
-      const size = `+${item.additions} −${item.deletions} · ${item.changedFiles} files`;
+      const size = `+${item.additions} −${item.deletions} · ${filesLabel(item.changedFiles)}`;
       const branches = [item.headRef || "head", item.baseRef || "base"].join(" → ");
       facts.append(el("span", "num", size), el("code", "", branches));
     }

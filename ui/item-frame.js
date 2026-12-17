@@ -54,7 +54,7 @@ export function itemFrame(host, { findButton }) {
       const sync = () => {
         // One line until there is more to show, up to what a short note takes.
         area.style.height = "";
-        if (area.scrollHeight > area.clientHeight) {
+        if (area.value && area.scrollHeight > area.clientHeight) {
           area.style.height = `${Math.min(area.scrollHeight, 128)}px`;
         }
         submit.disabled = !box.send || box.send.busy || area.disabled || !area.value.trim();
@@ -84,6 +84,8 @@ export function itemFrame(host, { findButton }) {
     box.write = write;
     box.send = send;
     box.area.placeholder = placeholder;
+    // The box is one line while it is empty, which may cut why it waits.
+    box.area.title = disabled ? placeholder : "";
     box.area.setAttribute("aria-label", label ?? placeholder);
     box.area.disabled = disabled;
     box.dictation.button.hidden = disabled;

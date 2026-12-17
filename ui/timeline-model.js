@@ -4,7 +4,7 @@
 // telemetry chips, previews, action hints, and deterministic auto-stage focus.
 // Kept completely free of DOM globals so `node --test` tests every state directly.
 
-import { formatAge, isConflictingPr, laneLabel, summarizePrReadiness } from "./hub.js";
+import { filesLabel, formatAge, isConflictingPr, laneLabel, summarizePrReadiness } from "./hub.js";
 import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
 import { foldRun, isLive, openPermission, openQuestion } from "./run.js";
 import { isFailingCheck, prNumberOf } from "./runs-overview.js";
@@ -542,7 +542,7 @@ function buildIssueOpenPrStage(item, pipeline, thread, prItem, implState, postFi
     });
   }
   if (prItem?.changedFiles > 0) {
-    chips.push({ label: `${prItem.changedFiles} files`, tone: "neutral" });
+    chips.push({ label: filesLabel(prItem.changedFiles), tone: "neutral" });
   }
   if (prItem && (prItem.additions > 0 || prItem.deletions > 0)) {
     chips.push({ label: `+${prItem.additions} -${prItem.deletions}`, tone: "neutral" });
@@ -1116,7 +1116,7 @@ function buildPrTimeline(item, nowMs) {
   if (prItem?.isFork) contextChips.push({ label: "Fork PR", tone: "warn" });
   if (prItem?.changedFiles > 0) {
     contextChips.push({
-      label: `${prItem.changedFiles} files · +${prItem.additions ?? 0} -${prItem.deletions ?? 0}`,
+      label: `${filesLabel(prItem.changedFiles)} · +${prItem.additions ?? 0} -${prItem.deletions ?? 0}`,
       tone: "neutral",
     });
   }

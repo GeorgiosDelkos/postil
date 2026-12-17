@@ -1302,7 +1302,9 @@ export function planView({
     if (!ui.loaded || ui.dirtyWhenHidden) {
       ui.dirtyWhenHidden = false;
       void load({ background: ui.loaded });
-    } else {
+    } else if (ui.pollTimer === null) {
+      // Not one that waits already: the Hub mounts this again with each of its redraws, every
+      // second while an agent works, and a poll put off each time would never come.
       syncPoll();
     }
   }
@@ -1349,6 +1351,13 @@ export function planView({
     mountEmbedded,
     unmountEmbedded,
     isEmbedded: () => ui.embeddedHost !== null,
+    // Closes what is open over the dock, and whether anything was.
+    closeDrawer() {
+      if (!ui.dom || ui.dom.drawer.hidden) return false;
+      ui.drawerFor = null;
+      render();
+      return true;
+    },
     draftTargetPlanId,
     openCreateDialog,
     openForIssue,

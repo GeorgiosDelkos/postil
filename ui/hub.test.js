@@ -14,6 +14,7 @@ import {
   laneSummary,
   memoryBackendSummary,
   parseIssueLabels,
+  filesLabel,
   prQuickFixAction,
   prStanding,
   reEvaluatedLaneState,
@@ -773,4 +774,8 @@ test("a pull request is clear to merge only once the checks of its last push pas
   assert.equal(prStanding(pr([check("SUCCESS")], { mergeable: "UNKNOWN" })), "unknown");
   // Just pushed to: what the Hub holds says nothing of the new commit.
   assert.equal(prStanding(pr([check("FAILURE")], { settling: true })), "running");
+});
+
+test("one file is no plural", () => {
+  assert.deepEqual([0, 1, 2].map(filesLabel), ["0 files", "1 file", "2 files"]);
 });

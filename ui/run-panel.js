@@ -39,6 +39,7 @@ export function runPanel({
   openMemory,
   changeMapState,
   showChangeMap,
+  pipelines,
   activePermissionRunId = () => null,
 }) {
   // `tab` is built below: the store draws only after a fetch, never while it is built.
@@ -66,7 +67,7 @@ export function runPanel({
     showChangeMap,
     onError,
   });
-  const tab = runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl });
+  const tab = runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelines });
 
   // `a`, Shift-`a` and `r` answer the open permission request (`permissionKey`). Returns
   // whether the key was used.
@@ -130,6 +131,8 @@ export function runPanel({
     // Draws the open dialog again when what it shows changed: an analysis read since changes
     // its Change map.
     drawDialog: dialog.draw,
+    // Draws the list of runs again, for lanes read since.
+    drawTab: tab.render,
     // Stops a run by its id: the map's analysis run.
     stopRun: store.stop,
     // Read-only accessors, actions, and render subscription for the unified Work view.
