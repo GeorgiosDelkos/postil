@@ -1053,6 +1053,7 @@ fn a_review_posts_inline_what_the_diff_holds_and_folds_the_rest() {
             folded_into_body: 1,
             left_out: Vec::new(),
             not_recorded: None,
+            effective_verdict: None,
         }
     );
     let sent: Value = serde_json::from_str(&gh.stdin("api-repos_o_r_pulls_9_reviews")).unwrap();
@@ -1107,6 +1108,138 @@ fn a_review_posts_inline_what_the_diff_holds_and_folds_the_rest() {
         submit_pr_review(&gh.program(), gh.dir(), search(), &review),
         Err(Error::BadRequest(_))
     ));
+}
+
+#[test]
+fn own_pr_verdict_rejection_retries_as_comment_preserving_inline_comments() {
+    let dir = crate::testing::TempDir::new("gh-own-pr-review");
+    let program = dir.path().join("gh");
+    let script = r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/calls"
+if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
+  printf 'https://github.com/o/r\n'
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "repos/o/r/pulls/9/reviews" ]; then
+  body=$(cat)
+  printf '%s' "$body" > "$dir/last-api-body"
+  case "$body" in
+    *'"event":"REQUEST_CHANGES"'*|*'"event":"APPROVE"'*)
+      printf 'gh: Review Can not request changes on your own pull request (HTTP 422)\n' >&2
+      exit 1
+      ;;
+  esac
+  printf '{}\n'
+  exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "review" ]; then
+  body=$(cat)
+  printf '%s' "$body" > "$dir/last-cli-body"
+  case " $* " in
+    *" --approve "*|*" --request-changes "*)
+      printf 'failed to create review: GraphQL: Can not approve your own pull request (addPullRequestReview)\n' >&2
+      exit 1
+      ;;
+  esac
+  exit 0
+fi
+printf '[]\n'
+exit 0
+"#;
+    std::fs::write(&program, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // 1. Inline REQUEST_CHANGES on own PR retries as COMMENT and keeps inline placement.
+    let comments = [comment("src/a.rs", 2, "inline")];
+    let inline_review = PrReviewSubmission {
+        number: 9,
+        verdict: PrReviewVerdict::RequestChanges,
+        body: "Summary",
+        comments: &comments,
+        commit_id: Some("abc"),
+        diff: Some(ONE_HUNK),
+    };
+    let outcome = submit_pr_review(&program, dir.path(), search(), &inline_review).unwrap();
+    assert_eq!(outcome.inline_posted, 1);
+    assert_eq!(outcome.folded_into_body, 0);
+    assert_eq!(outcome.effective_verdict, Some(PrReviewVerdict::Comment));
+    let sent: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("last-api-body")).unwrap())
+            .unwrap();
+    assert_eq!(sent["event"], "COMMENT");
+    assert_eq!(sent["comments"].as_array().unwrap().len(), 1);
+
+    // 2. Body-only APPROVE on own PR retries with `--comment` and records Comment verdict.
+    let approve_only = PrReviewSubmission {
+        number: 9,
+        verdict: PrReviewVerdict::Approve,
+        body: "",
+        comments: &[],
+        commit_id: Some("abc"),
+        diff: Some(ONE_HUNK),
+    };
+    let outcome = submit_pr_review(&program, dir.path(), search(), &approve_only).unwrap();
+    assert_eq!(outcome.inline_posted, 0);
+    assert_eq!(outcome.effective_verdict, Some(PrReviewVerdict::Comment));
+    let cli_body = std::fs::read_to_string(dir.path().join("last-cli-body")).unwrap();
+    assert_eq!(cli_body, "Reviewed via Postil.");
+}
+
+#[test]
+fn own_pr_inline_downgrade_folds_into_body_on_inline_422() {
+    let dir = crate::testing::TempDir::new("gh-own-pr-inline-422");
+    let program = dir.path().join("gh");
+    let script = r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
+  printf 'https://github.com/o/r\n'
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "repos/o/r/pulls/9/reviews" ]; then
+  body=$(cat)
+  case "$body" in
+    *'"event":"REQUEST_CHANGES"'*)
+      printf 'gh: Review Can not request changes on your own pull request (HTTP 422)\n' >&2
+      exit 1
+      ;;
+  esac
+  printf 'gh: Unprocessable Entity (HTTP 422)\n' >&2
+  exit 1
+fi
+if [ "$1" = "pr" ] && [ "$2" = "review" ]; then
+  printf '%s\n' "$*" > "$dir/last-cli-args"
+  cat > "$dir/last-cli-body"
+  exit 0
+fi
+printf '[]\n'
+exit 0
+"#;
+    std::fs::write(&program, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let comments = [comment("src/a.rs", 2, "inline")];
+    let inline_review = PrReviewSubmission {
+        number: 9,
+        verdict: PrReviewVerdict::RequestChanges,
+        body: "Summary",
+        comments: &comments,
+        commit_id: Some("abc"),
+        diff: Some(ONE_HUNK),
+    };
+    let outcome = submit_pr_review(&program, dir.path(), search(), &inline_review).unwrap();
+    assert_eq!(outcome.inline_posted, 0);
+    assert_eq!(outcome.folded_into_body, 1);
+    assert_eq!(outcome.effective_verdict, Some(PrReviewVerdict::Comment));
+    let cli_args = std::fs::read_to_string(dir.path().join("last-cli-args")).unwrap();
+    assert!(cli_args.contains("--comment"), "{cli_args}");
 }
 
 #[test]

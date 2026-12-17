@@ -4955,6 +4955,83 @@ test("PR diff stays highlighted without flashing while a PR review streams and f
   );
 });
 
+test("PR review uses automatic verdict and Post Review & Fix launches scoped fixes", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const twoFindingsPr = {
+    ...PR_REVIEW,
+    findings: [
+      { id: "F1", severity: "high", text: "Fix null check.", path: "src/a.rs", line: 1 },
+      { id: "F2", severity: "low", text: "Nitpick style.", path: "src/a.rs", line: 2 },
+    ],
+  };
+  const postedReviews = [];
+  const startedLanes = [];
+  let failFirstFixStart = true;
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [twoFindingsPr] }));
+  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
+  await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/pr/submit-review", (route) => {
+    postedReviews.push(JSON.parse(route.request().postData()));
+    return route.fulfill({
+      json: { inlinePosted: 1, foldedIntoBody: 0, effectiveVerdict: "comment" },
+    });
+  });
+  await page.route("**/api/lane/start", (route) => {
+    if (failFirstFixStart) {
+      failFirstFixStart = false;
+      return route.fulfill({ status: 409, contentType: "text/plain", body: "busy right now" });
+    }
+    const body = JSON.parse(route.request().postData());
+    startedLanes.push(body);
+    return route.fulfill({
+      json: { id: "R-fix", lane: body.lane, number: body.number, kind: body.kind },
+    });
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await page.locator("#hub-sidebar .hub-tree-item", { hasText: "Make a say b" }).first().click();
+
+  // No manual verdict dropdown; auto verdict pill reflects validated findings.
+  await view.getByText("Auto verdict: Request Changes").waitFor();
+  assert.equal(await view.locator("select.pr-verdict-select").count(), 0);
+
+  // Uncheck both findings: auto verdict flips to Approve and primary button offers Approve & Merge.
+  await view.locator('input[aria-label="Include finding F1"]').uncheck();
+  await view.locator('input[aria-label="Include finding F2"]').uncheck();
+  await view.getByText("Auto verdict: Approve").waitFor();
+  await view.getByRole("button", { name: "Approve & Continue to Merge" }).waitFor();
+
+  // Re-check only F1 (valid finding), leave F2 unchecked, then click Post Review & Fix.
+  await view.locator('input[aria-label="Include finding F1"]').check();
+  await view.getByText("Auto verdict: Request Changes").waitFor();
+  await view.getByRole("button", { name: "Post Review & Fix PR #7" }).click();
+
+  // First fix launch fails after review was posted: UI offers Retry Fix without double-posting.
+  await view.getByText(/Review posted to PR #7, but could not start fix/).waitFor();
+  const retryBtn = view.getByRole("button", { name: "Retry Fix PR #7" });
+  await retryBtn.waitFor();
+  assert.equal(postedReviews.length, 1);
+
+  await retryBtn.click();
+  const deadline = Date.now() + 4000;
+  while (startedLanes.length === 0 && Date.now() < deadline) {
+    await page.waitForTimeout(50);
+  }
+  assert.equal(postedReviews.length, 1);
+  assert.equal(postedReviews[0].verdict, "requestChanges");
+  assert.equal(postedReviews[0].comments.length, 1);
+  assert.match(postedReviews[0].comments[0].body, /Fix null check/);
+
+  assert.equal(startedLanes.length, 1);
+  assert.equal(startedLanes[0].writablePr, true);
+  assert.equal(startedLanes[0].headBranch, "split-lock");
+  assert.match(startedLanes[0].extraInstructions, /Fix null check/);
+  assert.doesNotMatch(startedLanes[0].extraInstructions, /Nitpick style/);
+});
+
 test("a review's summary does not hold the send step", async (t) => {
   const { page, api } = await openProject(t, "plain");
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));

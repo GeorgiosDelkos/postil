@@ -947,6 +947,28 @@ const runsMain = runsView({
     void pipelineGate.sync();
     hub.changed();
   },
+  onPostAndFixPr: async ({ pr, fixInstructions, headRef, baseRef }) => {
+    const hubPr = state.repo?.root ? hub.findPrItem(state.repo.root, pr.number) : null;
+    const lane = pr.lane === "custom" ? "middle" : pr.lane || "easy";
+    await startLaneInCurrentRepo({
+      lane,
+      kind: "pullRequest",
+      number: pr.number,
+      title: hubPr?.title || pr.title,
+      body: hubPr?.body ?? pr.body ?? "",
+      url: hubPr?.url ?? pr.url ?? "",
+      labels: hubPr?.labels ?? pr.labels ?? [],
+      baseBranch: baseRef || hubPr?.baseRef || pr.baseBranch || null,
+      headBranch: headRef || hubPr?.headRef || pr.headBranch || null,
+      headOid: hubPr?.headOid ?? pr.headOid ?? null,
+      humanGate: false,
+      memories: hubPr?.memories ?? [],
+      writablePr: true,
+      resolveConflicts: String(hubPr?.mergeable ?? "").toUpperCase() === "CONFLICTING",
+      isDraft: hubPr ? Boolean(hubPr.isDraft) : null,
+      extraInstructions: fixInstructions,
+    });
+  },
   openHub: () => showHub(),
   openWorkspace: () => hideViews(),
   repoRoot: () => state.repo?.root ?? null,

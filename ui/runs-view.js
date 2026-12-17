@@ -119,6 +119,7 @@ export function runsView({
   sendNoteAlone,
   openSendInWorkspace,
   onPrSubmitted,
+  onPostAndFixPr = null,
   openHub,
   openWorkspace,
   repoRoot,
@@ -258,6 +259,8 @@ export function runsView({
     state,
     openFileAtLine: openFile,
     onPrSubmitted,
+    onPostAndFixPr,
+    hubPrOf,
     onRedraw: redrawDetail,
   });
 

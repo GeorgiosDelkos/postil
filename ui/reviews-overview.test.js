@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   REVIEWS_PANE_DEFAULTS,
   REVIEWS_PANE_LIMITS,
+  autoPrVerdict,
   collectPrPipelines,
   collectReviewRuns,
   collectReviewSummary,
@@ -10,6 +11,7 @@ import {
   draftsLeftAfterPost,
   filterReviews,
   fitReviewsPanes,
+  formatPrReviewFixInstructions,
   pruneStale,
   resetReviewsPane,
   stepReviewsPane,
@@ -17,6 +19,7 @@ import {
   draftsLeftOut,
   noteDetailDigest,
   shownCommit,
+  verdictMeta,
 } from "./reviews-overview.js";
 
 const makeNote = (id, overrides = {}) => ({
@@ -246,4 +249,32 @@ test("noteDetailDigest changes with what the detail shows of the run, not with e
     saving: true,
   });
   assert.notEqual(edit2, editSaving);
+});
+
+test("autoPrVerdict, verdictMeta, and formatPrReviewFixInstructions handle findings and clean PRs", () => {
+  assert.equal(autoPrVerdict("running", 2), "comment");
+  assert.equal(autoPrVerdict("failed", 0), "comment");
+  assert.equal(autoPrVerdict("stopped", 0), "comment");
+  assert.equal(autoPrVerdict("completed", 2), "requestChanges");
+  assert.equal(autoPrVerdict("completed", 0), "approve");
+
+  assert.equal(verdictMeta("requestChanges").tone, "attention");
+  assert.equal(verdictMeta("approve").tone, "done");
+  assert.equal(verdictMeta("comment").tone, "muted");
+
+  const instructions = formatPrReviewFixInstructions(
+    { number: 42 },
+    {
+      findings: [{ id: "F1", path: "src/a.rs", line: 12, body: "Avoid unwrap here." }],
+      manualComments: [{ path: "src/b.rs", line: 4, side: "LEFT", body: "Restore old guard." }],
+      summary: "Please cover with a unit test.",
+    },
+  );
+  assert.match(instructions, /PR #42/);
+  assert.match(instructions, /1\. \[F1\] src\/a\.rs:12 — Avoid unwrap here\./);
+  assert.match(
+    instructions,
+    /2\. \[Manual comment\] src\/b\.rs:4 \(Old line\) — Restore old guard\./,
+  );
+  assert.match(instructions, /Reviewer notes: Please cover with a unit test\./);
 });

@@ -330,3 +330,151 @@ test("buildUnifiedHubModel never resurrects closed PRs and honours pinnedWorkKey
   assert.ok(pinned.byId.get("issue:/repo::31"));
   assert.ok(pinned.byId.get("thread:R32"));
 });
+
+test("buildUnifiedHubModel preserves submitted read-only PR review alongside writable Fix PR and advances to Merge", () => {
+  const olderFailedReview = {
+    id: "R39",
+    kind: "pullRequest",
+    number: 18,
+    lane: "easy",
+    writablePr: false,
+    status: "failed",
+    title: "Fix lock order",
+    createdAt: 50,
+  };
+  const submittedReview = {
+    id: "R40",
+    kind: "pullRequest",
+    number: 18,
+    lane: "easy",
+    writablePr: false,
+    status: "completed",
+    title: "Fix lock order",
+    prReviewSubmitted: { verdict: "requestChanges", commentsCount: 2, submittedAt: 150 },
+    createdAt: 100,
+  };
+  const writableFix = {
+    id: "R41",
+    kind: "pullRequest",
+    number: 18,
+    lane: "easy",
+    writablePr: true,
+    status: "completed",
+    title: "Fix lock order",
+    createdAt: 200,
+  };
+  const model = buildUnifiedHubModel({
+    hubView: {
+      repos: [{ path: "/repo", name: "repo", selected: true }],
+      items: [
+        {
+          repoPath: "/repo",
+          repoName: "repo",
+          kind: "pullRequest",
+          number: 18,
+          title: "Fix lock order",
+          isDraft: false,
+          reviewDecision: "CHANGES_REQUESTED",
+          checks: [],
+        },
+      ],
+    },
+    pipelines: [olderFailedReview, submittedReview, writableFix],
+    threads: {
+      R41: {
+        id: "R41",
+        state: "open",
+        fork: "aaa",
+        tip: "bbb",
+        pullRequest: {
+          url: "https://github.com/o/r/pull/18",
+          state: "open",
+          isDraft: false,
+          lastPushed: "bbb",
+        },
+      },
+    },
+    activeRepoPath: "/repo",
+  });
+  const pr = model.byId.get("pr:/repo::18");
+  assert.equal(pr.pipeline.id, "R41");
+  assert.equal(pr.prReviewPipeline.id, "R40");
+  assert.equal(pr.submittedPrReview.submittedAt, 150);
+  assert.equal(pr.timeline.defaultStageId, "merge");
+  assert.equal(pr.timeline.stages.find((s) => s.id === "review_ci").state, "done");
+  assert.equal(pr.timeline.stages.find((s) => s.id === "merge").state, "attention");
+
+  // Issue with linked PR whose writable Fix PR has unpushed commits surfaces ahead on Review & CI
+  // instead of reading the parent Issue's already-pushed thread and jumping to Merge.
+  const issueModel = buildUnifiedHubModel({
+    hubView: {
+      repos: [{ path: "/repo", name: "repo", selected: true }],
+      items: [
+        {
+          repoPath: "/repo",
+          repoName: "repo",
+          kind: "issue",
+          number: 10,
+          title: "Parent issue",
+          checks: [],
+        },
+        {
+          repoPath: "/repo",
+          repoName: "repo",
+          kind: "pullRequest",
+          number: 18,
+          title: "Fix lock order",
+          isDraft: false,
+          linkedIssues: [10],
+          checks: [],
+        },
+      ],
+    },
+    pipelines: [
+      {
+        id: "R10",
+        kind: "issue",
+        number: 10,
+        lane: "easy",
+        status: "completed",
+        title: "Parent issue",
+        createdAt: 10,
+      },
+      submittedReview,
+      writableFix,
+    ],
+    threads: {
+      R10: {
+        id: "R10",
+        state: "open",
+        fork: "aaa",
+        tip: "bbb",
+        pullRequest: {
+          url: "https://github.com/o/r/pull/18",
+          state: "open",
+          isDraft: false,
+          lastPushed: "bbb",
+        },
+      },
+      R41: {
+        id: "R41",
+        state: "open",
+        fork: "bbb",
+        tip: "ccc",
+        pullRequest: {
+          url: "https://github.com/o/r/pull/18",
+          state: "open",
+          isDraft: false,
+          lastPushed: "bbb",
+        },
+      },
+    },
+    activeRepoPath: "/repo",
+  });
+  const issue = issueModel.byId.get("issue:/repo::10");
+  assert.equal(issue.prThread.id, "R41");
+  assert.equal(issue.timeline.defaultStageId, "review_ci");
+  assert.equal(issue.timeline.stages.find((s) => s.id === "review_ci").state, "attention");
+  assert.match(issue.timeline.stages.find((s) => s.id === "review_ci").headline, /Unpushed fixes/);
+  assert.equal(issue.timeline.stages.find((s) => s.id === "merge").state, "upcoming");
+});
