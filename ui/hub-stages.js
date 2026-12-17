@@ -577,7 +577,20 @@ export function buildMergeChecklistStage(
     acts.push(pill(`Switch to ${item.repoName}`, () => onSwitchRepo(), { icon: "arrowRight" }));
   }
   if (ready) acts.push(ready);
-  return { nodes: [lamps(items)], acts };
+  const nodes = [lamps(items)];
+  const number = prHub?.number ?? fallbackPr?.number ?? null;
+  const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
+  if (url) {
+    const link = el("a", "pill");
+    link.href = url;
+    link.rel = "noopener noreferrer";
+    link.title = "Open the pull request on GitHub";
+    link.append(uiIcon("externalLink"), el("span", "", number ? `PR #${number}` : "Pull request"));
+    const row = el("div", "peeks");
+    row.append(link);
+    nodes.push(row);
+  }
+  return { nodes, acts };
 }
 
 function mainPill(label, icon, run) {

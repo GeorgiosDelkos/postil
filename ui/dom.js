@@ -398,6 +398,7 @@ export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
   const letGo = () => {
     clearTimeout(holding);
     holding = null;
+    globalThis.window?.removeEventListener("blur", letGo);
     button.classList?.remove("is-holding");
   };
   const reset = () => {
@@ -408,7 +409,9 @@ export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
   };
   button.addEventListener("pointerdown", (event) => {
     held = false;
-    if (event.button !== 0 || button.disabled) return;
+    // Ctrl-click is a right click: its menu takes the release, and nothing would let go.
+    if (event.button !== 0 || event.ctrlKey || button.disabled) return;
+    globalThis.window?.addEventListener("blur", letGo);
     button.classList?.add("is-holding");
     holding = setTimeout(() => {
       letGo();
@@ -418,7 +421,7 @@ export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
       act();
     }, HOLD_MS);
   });
-  for (const end of ["pointerup", "pointerleave", "pointercancel"]) {
+  for (const end of ["pointerup", "pointerleave", "pointercancel", "contextmenu"]) {
     button.addEventListener(end, letGo);
   }
   button.addEventListener("click", () => {

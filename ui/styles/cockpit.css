@@ -1319,18 +1319,19 @@ button.sheet-row:hover {
   white-space: nowrap;
 }
 
+/* The parts of the quiet line wrap: what is last may be the way to the pull request. */
 .hero-sub {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 0 8px;
   min-width: 0;
-  overflow: hidden;
   color: var(--text-muted);
   line-height: 20px;
-  white-space: nowrap;
 }
 
 .hero-sub > * {
   flex: none;
+  max-width: 100%;
 }
 
 .hero-sub > code {

@@ -1049,7 +1049,7 @@ export function prReviewPanel({
 
     const countEl = el("span", "num");
     const past = pr.prReviewSubmitted;
-    const posted = past ? `posted before with ${past.commentsCount}` : null;
+    const posted = past ? `posted before: ${past.verdict}, ${past.commentsCount}` : null;
     const head = hero({
       tone: "you",
       icon: "shieldCheck",

@@ -27,7 +27,7 @@ import {
 import { fillInlineMarkdown, fillMarkdown, markdownView } from "./markdown-view.js";
 import { shortPlace } from "./note-place.js";
 import { notesPanel } from "./notes-panel.js";
-import { itemFrame } from "./item-frame.js";
+import { itemFrame, linksKey } from "./item-frame.js";
 import { prReviewPanel } from "./pr-review-panel.js";
 import { keptQuestion } from "./question-form.js";
 import { collectPrPipelines } from "./reviews-overview.js";
@@ -121,6 +121,10 @@ export function readyState(record) {
   return at("Ready for you", "you", "check");
 }
 
+// Whether the work of thread `record` is past its run: applied, dropped, or a pull request.
+const wasSettled = (record) =>
+  Boolean(record?.pullRequest) || record?.state === "applied" || record?.state === "discarded";
+
 export function runsView({
   state,
   runs,
@@ -176,6 +180,8 @@ export function runsView({
     streamed: [],
     dom: null,
     detailDigest: null,
+    // What the dock's way to GitHub and to Code was drawn from (item-frame.js, `linksKey`).
+    links: null,
     detailTab: { scope: null, key: "conversation" },
     reviewPick: { root: null, open: false, picked: new Set() },
     clock: null,
@@ -538,6 +544,11 @@ export function runsView({
     if (ui.next !== null && JSON.stringify(ui.next) !== JSON.stringify(nextKey())) {
       ui.detailDigest = null;
     }
+    const links = linksKey(dockLinks());
+    if (ui.links !== links) {
+      ui.links = links;
+      ui.detailDigest = null;
+    }
     const key = ui.selectedKey;
     renderBreadcrumbs(tree, key);
 
@@ -637,10 +648,12 @@ export function runsView({
     ui.detailDigest = loadSig;
     ui.streamed = [];
     const tone = failure ? "fail" : "rest";
-    const sub = failure ? `Could not read the run: ${failure}` : "Loading…";
+    const sub = failure ? "Could not read the run" : "Loading…";
     drawFrame(hero({ tone, icon: failure ? "alertCircle" : "activity", title: runId, sub }));
     ui.dom.drawFind();
-    ui.dom.detailBody.replaceChildren();
+    ui.dom.detailBody.replaceChildren(
+      ...(failure ? [el("div", "hub-banner tone-error", failure)] : []),
+    );
   }
 
   // ---- Pipeline Inspectors -------------------------------------------------------------------
@@ -807,20 +820,26 @@ export function runsView({
   }
 
   // The card of run `view`: what it does now while it goes, how it ended after. `who` names its
-  // part in the work, `said` what else the quiet line says.
-  function runHero(view, { who = view.agent, said = [], review = null } = {}) {
-    const { tone } = statusLine(view);
+  // part in the work, `said` what else the quiet line says, and `settled` what became of the work
+  // of a run that ended (`readyState`).
+  function runHero(view, { who = view.agent, said = [], review = null, settled = null } = {}) {
+    const { tone, text } = statusLine(view);
     const live = isLive(view);
     const facts = runSummary(view, review).facts.map((fact) => fact.label);
-    return hero({
-      tone: toneOf(tone),
+    const word = statusWord(view);
+    const ended = !live && tone !== "failed" ? settled : null;
+    const head = hero({
+      tone: ended?.tone ?? toneOf(tone),
       icon: "activity",
       agent: view.agent,
-      title: live ? liveRunActivity(view) : statusWord(view),
+      title: ended?.title ?? (live ? liveRunActivity(view) : word),
       sub: [who, ...(live ? [] : facts), ...said],
       end: liveClock(view),
       busy: tone === "busy",
     });
+    // Why, where the word alone leaves it open: a run cut off says what may have done it.
+    if (!live && !ended && text !== word) head.title = text;
+    return head;
   }
 
   // The steps of run `view` as beads, the picked one open under them. Null before its first.
@@ -1106,7 +1125,7 @@ export function runsView({
         icon: "alertCircle",
         agent: failed?.agent,
         title: failed ? `${failed.label} failed` : "Stopped",
-        sub: [failed?.error ? firstLine(failed.error) : null, ...(thread?.info ?? [])],
+        sub: thread?.info,
       });
     } else {
       const state = going
@@ -1126,7 +1145,7 @@ export function runsView({
     if (pipeline.status === "needsDecision" && pipeline.decision) {
       sections.push(buildDecisionSection(pipeline.decision));
     }
-    if (failed?.error && failed.error.trim() !== firstLine(failed.error)) {
+    if (failed?.error) {
       sections.push(el("div", "hub-banner tone-error", failed.error));
     }
     if (pipeline.stages?.length > 1 || (pipeline.stages?.length && !inlineRun)) {
@@ -1545,7 +1564,15 @@ export function runsView({
       },
     });
 
+    const prose = (text) => markdownView(text, "hub-prose");
     const sections = [];
+    // The card on top holds one line of it, and what is approved is read whole.
+    const summary = plan?.summary?.trim() ?? "";
+    if (summary.length > 72 || summary.includes("\n")) {
+      const card = el("div", "work-prose-card");
+      card.append(prose(summary));
+      sections.push(card);
+    }
     if (steps.length > 0) {
       const list = el("ol", "row-card plan-rows");
       steps.forEach((step, index) => {
@@ -1586,7 +1613,6 @@ export function runsView({
       sections.push(list);
     }
 
-    const prose = (text) => markdownView(text, "hub-prose");
     const bullets = (items) => prose(items.map((item) => `- ${item}`).join("\n"));
     const peek = (key, icon, label, draw) => ({ key, icon, label, draw });
     const peeks = [
@@ -1606,6 +1632,8 @@ export function runsView({
         }),
       );
     }
+    const ran = (pipeline.stages ?? []).filter((stage) => stage.runId);
+    if (ran.length > 0) sections.push(buildStageStepper(pipeline, ran));
     ui.dom.detailBody.replaceChildren(...sections);
   }
 
@@ -2001,6 +2029,7 @@ export function runsView({
         who: turnsOnly ? `Run · ${root.agent}` : root.agent,
         said: [root.id, ...(parts?.info ?? [])],
         review,
+        settled: wasSettled(record) ? readyState(record) : null,
       }),
       { tools, acts, more, drawer },
     );

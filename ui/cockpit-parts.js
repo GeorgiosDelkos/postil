@@ -136,7 +136,10 @@ export function peekRow(peeks, open, choose) {
       key: `peek:${key}`,
     });
     button.setAttribute("aria-expanded", String(open === key));
-    if (count > 0) button.append(el("span", "num", String(count)));
+    if (count > 0) {
+      button.append(el("span", "num", String(count)));
+      button.setAttribute("aria-label", `${label}, ${count}`);
+    }
     row.append(button);
   }
   const shown = peeks.find(({ key }) => key === open);

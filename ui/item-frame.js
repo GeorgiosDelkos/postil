@@ -6,6 +6,11 @@ import { iconButton } from "./cockpit-parts.js";
 import { attachDictation } from "./dictation.js";
 import { el, isComposing } from "./dom.js";
 
+// What the links `nodes` of a dock say, to tell when they are to be drawn again: the Hub learns
+// of an item's issue or pull request only at its next sync.
+export const linksKey = (nodes) =>
+  nodes.map((node) => [node.title, node.href ?? "", Boolean(node.disabled)].join(" ")).join("\n");
+
 // The frame, put in `host`. `findButton()` makes the way to anything, which stands in the dock
 // while it has no box to write in.
 export function itemFrame(host, { findButton }) {

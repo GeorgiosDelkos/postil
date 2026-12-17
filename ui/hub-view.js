@@ -2478,7 +2478,8 @@ export function hubView({
         });
         button.classList.add(`tone-${toneName ?? "rest"}`);
         button.disabled = !stage.runId;
-        button.title = `${stage.label}: ${stage.agent}, ${stage.model || "default model"}`;
+        button.title = `${stage.label}: ${stage.agent}, ${stage.model || "default model"}, ${stage.status}`;
+        button.setAttribute("aria-label", `${stage.label}, ${stage.status}`);
         const logo = agentLogoIcon(stage.agent);
         if (logo) button.prepend(logo);
         stages.append(button);

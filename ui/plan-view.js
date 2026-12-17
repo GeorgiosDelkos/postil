@@ -5,7 +5,7 @@
 import { confirmPill, hero, iconButton, peekRow, pill } from "./cockpit-parts.js";
 import { agentLogoIcon, el, keepFocus, postilCheckbox, uiIcon, webUrl } from "./dom.js";
 import { formatAge, laneLabel, parseIssueLabels } from "./hub.js";
-import { itemFrame } from "./item-frame.js";
+import { itemFrame, linksKey } from "./item-frame.js";
 import { fillMarkdown, markdownView } from "./markdown-view.js";
 import { openCreatePlanModal } from "./plan-dialogs.js";
 import {
@@ -92,6 +92,9 @@ export function planView({
     modelsSeq: 0,
     lastJson: null,
     mainDigest: null,
+    // What each plan was before its last turn (`turnState`), and the talk last scrolled to.
+    turnFrom: new Map(),
+    talkAt: null,
     liveRefs: null,
     dom: null,
   };
@@ -198,7 +201,27 @@ export function planView({
     const chosen = ui.parts.get(plan.id);
     if (chosen !== undefined) return chosen;
     if (plan.activeRunId) return "talk";
+    // What the last turn came back with: an answer stays to be read, a change is shown.
+    const before = ui.turnFrom.get(plan.id);
+    if (before && !ui.startingTurn.has(plan.id)) {
+      const now = turnState(plan);
+      if (now.judge !== before.judge) return "judge";
+      if (now.document !== before.document) return "plan";
+      return now.subIssues !== before.subIssues ? "issues" : "talk";
+    }
     return plan.document || !plan.turns?.length ? "plan" : "talk";
+  }
+
+  const turnState = (plan) => ({
+    document: JSON.stringify(plan.document ?? null),
+    subIssues: JSON.stringify(plan.subIssues ?? []),
+    judge: JSON.stringify(plan.judge ?? null),
+  });
+
+  // Whether the judge's word is still the last one: a plan written again since has no verdict.
+  function isJudged(plan) {
+    const last = (plan.turns ?? []).findLast((turn) => turn.role !== "user" && !turn.error);
+    return Boolean(plan.judge) && last?.role !== "planner";
   }
 
   function showPart(plan, key) {
@@ -351,6 +374,7 @@ export function planView({
     }
     ui.lastRunKind.set(plan.id, split ? "split" : "turn");
     ui.startingTurn.add(plan.id);
+    ui.turnFrom.set(plan.id, turnState(plan));
     ui.parts.delete(plan.id);
     renderMain();
     try {
@@ -365,11 +389,13 @@ export function planView({
           split,
         }),
       });
-      ui.promptDrafts.set(plan.id, "");
+      // A button beside the box sends its own words: what is written there stays.
+      if ((ui.promptDrafts.get(plan.id) ?? "").trim() === text) ui.promptDrafts.set(plan.id, "");
       ui.editDrafts.delete(plan.id);
       upsertPlan(updated);
       render();
     } catch (error) {
+      ui.turnFrom.delete(plan.id);
       onError?.(String(error?.message ?? error));
     } finally {
       ui.startingTurn.delete(plan.id);
@@ -385,6 +411,7 @@ export function planView({
     if (plan.activeRunId || ui.startingTurn.has(plan.id)) return;
     ui.lastRunKind.set(plan.id, "judge");
     ui.startingTurn.add(plan.id);
+    ui.turnFrom.set(plan.id, turnState(plan));
     ui.parts.delete(plan.id);
     renderMain();
     try {
@@ -397,6 +424,7 @@ export function planView({
       upsertPlan(updated);
       render();
     } catch (error) {
+      ui.turnFrom.delete(plan.id);
       onError?.(String(error?.message ?? error));
     } finally {
       ui.startingTurn.delete(plan.id);
@@ -799,6 +827,21 @@ export function planView({
       box.append(replyEl);
       ui.liveRefs.replyEl = replyEl;
     }
+    if (plan.document && !plan.activeRunId && !ui.startingTurn.has(plan.id)) {
+      const asks = el("div", "plan-tools");
+      for (const [index, label, icon] of [
+        [1, "Ask me first", "ask"],
+        [3, "Tighten the tests", "check"],
+        [0, "Draft it again", "sparkles"],
+      ]) {
+        const { prompt } = PLAN_QUICK_ACTIONS[index];
+        const key = `plan-ask:${index}`;
+        const button = pill(label, () => void sendTurn(plan, prompt), { icon, key });
+        button.title = prompt;
+        asks.append(button);
+      }
+      box.append(asks);
+    }
     if (!box.firstChild) box.append(el("p", "hub-doc-empty", "Nothing said yet."));
     return box;
   }
@@ -844,7 +887,7 @@ export function planView({
     const sub = [
       plan.id,
       steps > 0 && `${steps} step${steps === 1 ? "" : "s"}`,
-      source && `for #${source.number}`,
+      source && sourceLink(source),
       ...(plan.labels ?? []).slice(0, 3),
     ];
     const state = plan.activeRunId
@@ -853,7 +896,7 @@ export function planView({
         ? { tone: "fail", icon: "alertCircle", title: "The planner stopped" }
         : plan.publishedIssues?.length
           ? { tone: "done", title: `Published as #${primaryPublishedIssue(plan)?.number ?? ""}` }
-          : plan.judge && plan.judge.verdict !== "approve"
+          : isJudged(plan) && plan.judge.verdict !== "approve"
             ? { tone: "you", icon: "scale", title: "The judge asks for changes" }
             : isPlanReadyToPublish(plan)
               ? { tone: "you", title: "The plan is ready" }
@@ -875,6 +918,16 @@ export function planView({
     head.classList.add("runs-detail-title-group");
     if (plan.goal) head.title = plan.goal;
     return head;
+  }
+
+  function sourceLink(source) {
+    const words = `for #${source.number}`;
+    if (!webUrl(source.url)) return words;
+    const link = el("a", "md-link", words);
+    link.href = webUrl(source.url);
+    link.rel = "noopener noreferrer";
+    link.title = `${source.title ?? words} · open on GitHub`;
+    return link;
   }
 
   const liveTitle = (plan) =>
@@ -1073,6 +1126,7 @@ export function planView({
     const digest = JSON.stringify([
       structuralPlan,
       partOf(plan),
+      linksKey(dockLinks()),
       ui.drawerFor,
       ui.launchLane,
       ui.ghAvailable,
@@ -1111,6 +1165,12 @@ export function planView({
       drawDock(plan);
     });
     dom.detailBody.scrollTop = scroll;
+    // The talk goes on at its end: a new turn is brought into view.
+    const talk = partOf(plan) === "talk" ? `${plan.id}:${plan.turns?.length ?? 0}` : null;
+    if (talk && talk !== ui.talkAt) {
+      dom.detailBody.querySelector(".plan-turn:last-of-type")?.scrollIntoView({ block: "start" });
+    }
+    ui.talkAt = talk;
   }
 
   function render() {
@@ -1227,6 +1287,8 @@ export function planView({
 
   function unmountEmbedded() {
     if (!ui.embeddedHost) return;
+    // Read and left: the plan opens on itself the next time.
+    for (const plan of ui.plans) if (!plan.activeRunId) ui.turnFrom.delete(plan.id);
     ui.embeddedHost = null;
     ui.embeddedPlanId = null;
     ui.mainDigest = null;
@@ -1237,13 +1299,16 @@ export function planView({
     ui.pollTimer = null;
   }
 
-  function draftTargetPlanId() {
+  // The plan with something written and not saved, and the sub-issue when its title is it.
+  function draftTarget() {
     for (const [planId, draft] of ui.editDrafts) {
       const plan = ui.plans.find((p) => p.id === planId);
-      if (isEditDraftDirty(plan, draft)) return planId;
+      if (isEditDraftDirty(plan, draft)) return { planId, part: "edit" };
     }
     for (const [planId, text] of ui.promptDrafts) {
-      if (String(text ?? "").trim() && ui.plans.some((p) => p.id === planId)) return planId;
+      if (String(text ?? "").trim() && ui.plans.some((p) => p.id === planId)) {
+        return { planId, part: null };
+      }
     }
     for (const [key, text] of ui.subTitleDrafts) {
       const sep = key.indexOf(":");
@@ -1251,10 +1316,12 @@ export function planView({
       const planId = key.slice(0, sep);
       const subId = key.slice(sep + 1);
       const sub = ui.plans.find((p) => p.id === planId)?.subIssues?.find((s) => s.id === subId);
-      if (sub && String(text ?? "").trim() !== sub.title) return planId;
+      if (sub && String(text ?? "").trim() !== sub.title) return { planId, part: "issues", subId };
     }
     return null;
   }
+
+  const draftTargetPlanId = () => draftTarget()?.planId ?? null;
 
   return {
     mountEmbedded,
@@ -1291,20 +1358,18 @@ export function planView({
     hasDraft: () => draftTargetPlanId() !== null,
     // Brings what is written and not saved in view, the cursor in it. The Hub has its plan open.
     revealDraft() {
-      const planId = draftTargetPlanId();
-      const plan = ui.plans.find((each) => each.id === planId);
-      if (!plan || !ui.dom) return;
-      let find = ".plan-edit-card input, .plan-edit-card textarea";
-      if (isEditDraftDirty(plan, ui.editDrafts.get(planId))) {
-        showPart(plan, "edit");
-      } else if (String(ui.promptDrafts.get(planId) ?? "").trim()) {
-        render();
-        find = ".dock-say textarea";
-      } else {
-        showPart(plan, "issues");
-        find = ".plan-subissue-title-input";
-      }
-      ui.dom.shell.querySelector(find)?.focus();
+      const target = draftTarget();
+      if (!target) return;
+      const { planId, part, subId } = target;
+      // Chosen first: a plan not on screen yet opens on it.
+      if (part) ui.parts.set(planId, part);
+      if (!ui.dom) return;
+      render();
+      const find = {
+        edit: ".plan-edit-card input, .plan-edit-card textarea",
+        issues: `[data-focus-key="${CSS.escape(`plan-sub-title:${planId}:${subId}`)}"]`,
+      };
+      ui.dom.shell.querySelector(find[part] ?? ".dock-say textarea")?.focus();
     },
   };
 }

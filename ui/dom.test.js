@@ -54,6 +54,19 @@ test("a button held down acts once, and the click of its release counts for noth
   assert.deepEqual(calls, ["act"]);
 });
 
+test("a right click, with Ctrl or after the press, holds nothing down", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { button, calls, fire } = setUp({ withArea: false });
+  const press = (init) =>
+    button.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0, ...init }));
+  press({ ctrlKey: true });
+  t.mock.timers.tick(HOLD_MS);
+  press();
+  fire(button, "contextmenu");
+  t.mock.timers.tick(HOLD_MS);
+  assert.deepEqual(calls, []);
+});
+
 test("losing the focus between the clicks starts over", () => {
   const { button, calls, fire } = setUp({ withArea: false });
   fire(button, "click");
