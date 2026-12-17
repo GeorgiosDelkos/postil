@@ -1297,6 +1297,8 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
         fs::create_dir_all(path("ro")).unwrap();
         fs::write(path(name), text).unwrap();
     }
+    fs::create_dir_all(path("old/in")).unwrap();
+    fs::write(path("old/in/one.txt"), text).unwrap();
     std::os::unix::fs::symlink("a.txt", path("link")).unwrap();
     let repo = Repo::open(root).unwrap();
     let fork = repo.commit_all("first").unwrap();
@@ -1306,8 +1308,12 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
     fs::remove_file(path("gone.txt")).unwrap();
     fs::remove_file(path("link")).unwrap();
     std::os::unix::fs::symlink("z.txt", path("link")).unwrap();
-    fs::create_dir(path("made")).unwrap();
-    fs::write(path("made/new.txt"), "new\n").unwrap();
+    fs::remove_dir_all(path("old")).unwrap();
+    fs::write(path("old"), "a file now\n").unwrap();
+    for folder in ["made/deep", "empty"] {
+        fs::create_dir_all(path(folder)).unwrap();
+        fs::write(path(folder).join("new.txt"), "new\n").unwrap();
+    }
     fs::write(path("ro/new.txt"), "new\n").unwrap();
     let tip = repo.commit_all("second").unwrap();
     git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
@@ -1315,6 +1321,7 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
     let mine = text.replace("a\n", "mine\n");
     fs::write(path("a.txt"), &mine).unwrap();
     fs::write(path("z.txt"), &mine).unwrap();
+    fs::create_dir(path("empty")).unwrap();
     fs::set_permissions(path("z.txt"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(path("ro"), fs::Permissions::from_mode(0o555)).unwrap();
     let results = [
@@ -1335,10 +1342,30 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
     assert_eq!(mode & 0o777, 0o755);
     assert_eq!(fs::read_to_string(path("gone.txt")).unwrap(), text);
     assert_eq!(fs::read_link(path("link")).unwrap(), Path::new("a.txt"));
+    assert_eq!(fs::read_to_string(path("old/in/one.txt")).unwrap(), text);
     assert!(!path("made").exists());
+    assert_eq!(fs::read_dir(path("empty")).unwrap().count(), 0);
     let scratch = repo.postil_dir().join("apply");
     let left: Vec<_> = fs::read_dir(scratch).unwrap().collect();
     assert_eq!(left.len(), 0, "{left:?}");
+
+    // A file locked in the Finder cannot be removed, but its copy can.
+    #[cfg(target_os = "macos")]
+    {
+        let lock = |flag: &str| {
+            let mut chflags = std::process::Command::new("chflags");
+            let status = chflags.arg(flag).arg(path("a.txt")).status().unwrap();
+            assert!(status.success());
+        };
+        lock("uchg");
+        let refused = repo.apply(&fork, &tip);
+        lock("nouchg");
+        assert!(matches!(refused, Err(Error::Git { .. })), "{refused:?}");
+        assert_eq!(fs::read_to_string(path("a.txt")).unwrap(), mine);
+        assert_eq!(fs::read_to_string(path("z.txt")).unwrap(), mine);
+        let left = fs::read_dir(repo.postil_dir().join("apply")).unwrap();
+        assert_eq!(left.count(), 0);
+    }
 
     // What stood in the way gone, it applies, and leaves no copies either.
     repo.apply(&fork, &tip).unwrap();

@@ -3,9 +3,9 @@
 //! folder it cannot write to, a locked file or a full disk leaves the engineer without files
 //! whose edits are nowhere else.
 
-use std::fs::{self, Metadata};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
-use std::os::unix::fs::{MetadataExt as _, symlink};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
@@ -19,20 +19,19 @@ pub(super) struct Kept {
 
 struct KeptFile {
     path: PathBuf,
-    /// What was there, or `None` when nothing was.
-    was: Option<Was>,
+    was: Was,
 }
 
-struct Was {
-    stamp: Stamp,
-    content: Content,
-}
-
-enum Content {
+/// What was at a path.
+enum Was {
+    /// Nothing, with the folders that were missing too, the deepest first.
+    Nothing(Vec<PathBuf>),
+    /// A folder, as one whose files make way for a file of its name, or a submodule's.
+    Folder,
     /// A file, with its copy.
-    File(PathBuf),
+    File(PathBuf, Stamp),
     /// A symbolic link, with its target.
-    Link(PathBuf),
+    Link(PathBuf, Stamp),
 }
 
 /// What tells whether a file was written since: its inode, size and change time.
@@ -43,8 +42,7 @@ fn stamp(found: &Metadata) -> Stamp {
 }
 
 impl Kept {
-    /// Copies what is at each of `paths` into `dir`, a folder of its own. A folder at one, as a
-    /// submodule's, is left out: git writes no file there.
+    /// Copies what is at each of `paths` into `dir`, a folder of its own.
     ///
     /// # Errors
     ///
@@ -67,18 +65,14 @@ impl Kept {
 
     fn add(&mut self, path: &Path) -> io::Result<()> {
         let was = match fs::symlink_metadata(path) {
-            Ok(found) if found.is_dir() => return Ok(()),
-            Ok(found) => Some(Was {
-                stamp: stamp(&found),
-                content: if found.is_symlink() {
-                    Content::Link(fs::read_link(path)?)
-                } else {
-                    fs::create_dir_all(&self.dir)?;
-                    let copy = self.dir.join(self.files.len().to_string());
-                    fs::copy(path, &copy)?;
-                    Content::File(copy)
-                },
-            }),
+            Ok(found) if found.is_dir() => Was::Folder,
+            Ok(found) if found.is_symlink() => Was::Link(fs::read_link(path)?, stamp(&found)),
+            Ok(found) => {
+                fs::create_dir_all(&self.dir)?;
+                let copy = self.dir.join(self.files.len().to_string());
+                copy_file(path, &copy)?;
+                Was::File(copy, stamp(&found))
+            }
             // A file where one of its folders goes: nothing is at the path itself.
             Err(error)
                 if matches!(
@@ -86,7 +80,11 @@ impl Kept {
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 ) =>
             {
-                None
+                let folders = path.ancestors().skip(1);
+                let missing = folders.take_while(|folder| {
+                    !fs::symlink_metadata(folder).is_ok_and(|found| !found.is_file())
+                });
+                Was::Nothing(missing.map(Path::to_owned).collect())
             }
             Err(error) => return Err(error),
         };
@@ -105,25 +103,30 @@ impl Kept {
     /// Puts every file back as it was: those git made go, and those it removed or wrote return.
     /// Says in `error`, why git failed, which could not be, and where their copies stay.
     pub(super) fn restore(self, error: Error) -> Error {
-        for made in self.files.iter().filter(|file| file.was.is_none()) {
-            if fs::remove_file(&made.path).is_ok() {
-                // The folders made for it, or it would stand where a file returns.
-                for folder in made.path.ancestors().skip(1) {
-                    if fs::remove_dir(folder).is_err() {
-                        break;
-                    }
+        // First what git made, or it would stand where a file returns.
+        for file in &self.files {
+            if let Was::Nothing(folders) = &file.was {
+                drop(fs::remove_file(&file.path));
+                for folder in folders {
+                    drop(fs::remove_dir(folder));
                 }
             }
         }
-        let lost: Vec<String> = self
+        // Then the folders, for the files in them.
+        let (folders, files): (Vec<_>, Vec<_>) = self
             .files
             .iter()
+            .partition(|file| matches!(file.was, Was::Folder));
+        let lost: Vec<String> = folders
+            .into_iter()
+            .chain(files)
             .filter_map(|file| {
-                let was = file.was.as_ref()?;
-                let error = put_back(&file.path, was).err()?;
-                let was = match &was.content {
-                    Content::File(copy) => format!("its copy is {}", copy.display()),
-                    Content::Link(target) => format!("it was a link to {}", target.display()),
+                let error = put_back(&file.path, &file.was).err()?;
+                let was = match &file.was {
+                    Was::Nothing(_) => return None,
+                    Was::Folder => "it was a folder".to_owned(),
+                    Was::File(copy, _) => format!("its copy is {}", copy.display()),
+                    Was::Link(target, _) => format!("it was a link to {}", target.display()),
                 };
                 let path = file.path.display();
                 Some(format!("{path} could not be put back ({error}): {was}"))
@@ -145,7 +148,15 @@ impl Kept {
 
 /// Writes what `was` at `path` there again, unless it still is.
 fn put_back(path: &Path, was: &Was) -> io::Result<()> {
-    if fs::symlink_metadata(path).is_ok_and(|found| stamp(&found) == was.stamp) {
+    let there = fs::symlink_metadata(path).ok();
+    let still = match was {
+        Was::Nothing(_) => true,
+        Was::Folder => there.is_some_and(|found| found.is_dir()),
+        Was::File(_, before) | Was::Link(_, before) => {
+            there.is_some_and(|found| stamp(&found) == *before)
+        }
+    };
+    if still {
         return Ok(());
     }
     if let Some(folder) = path.parent() {
@@ -155,8 +166,23 @@ fn put_back(path: &Path, was: &Was) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    match &was.content {
-        Content::File(copy) => fs::copy(copy, path).map(drop),
-        Content::Link(target) => symlink(target, path),
+    match was {
+        Was::Nothing(_) => Ok(()),
+        Was::Folder => fs::create_dir(path),
+        Was::File(copy, _) => copy_file(copy, path),
+        Was::Link(target, _) => symlink(target, path),
     }
+}
+
+/// Copies the text and permissions of `from` to `to`, a new file. [`fs::copy`] takes the lock
+/// the Finder sets along on macOS, and then the copy cannot be deleted.
+fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = File::open(from)?;
+    let mut copy = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
+    io::copy(&mut source, &mut copy)?;
+    copy.set_permissions(source.metadata()?.permissions())
 }
