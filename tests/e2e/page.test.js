@@ -5894,10 +5894,17 @@ test("a lane opens its item at the stage that waits, the stages step by click an
   // Escape goes back to the timeline, onto the lane left; Space opens the next that waits.
   await page.keyboard.press("Escape");
   await hub.locator(".hub-home").waitFor({ state: "visible" });
-  await page.waitForFunction(() => document.activeElement?.classList.contains("line-title"));
-  await page.evaluate(() => document.activeElement.blur());
+  await page.waitForFunction(() => document.activeElement?.classList.contains("line-lane"));
   await page.keyboard.press("Space");
-  await hub.locator(".item-title", { hasText: "Unify timeline workbench" }).waitFor();
+  const unify = hub.locator(".item-title", { hasText: "Unify timeline workbench" });
+  await unify.waitFor();
+
+  // Space again opens the one after it, and the Timeline button leaves any item.
+  await page.keyboard.press("Space");
+  await unify.waitFor({ state: "detached" });
+  await hub.locator(".item-title").waitFor();
+  await page.locator("#toggle-hub").click();
+  await hub.locator(".hub-home").waitFor({ state: "visible" });
 
   // The open notes' lane shows the notes inline, and
   // drilling into a note keeps its breadcrumb visible and survives live run updates.

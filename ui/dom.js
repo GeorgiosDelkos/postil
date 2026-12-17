@@ -469,9 +469,17 @@ export function showToast(text) {
   const toast = $("toast");
   toast.textContent = text;
   toast.hidden = false;
+  // Over the dialogs too, which are in the top layer: shown again, it is the last one there.
+  if (toast.hidePopover && toast.isConnected) {
+    if (toast.matches(":popover-open")) toast.hidePopover();
+    toast.showPopover();
+  }
   clearTimeout(showToast.timer);
   showToast.timer = setTimeout(() => {
     toast.hidden = true;
+    if (toast.hidePopover && toast.isConnected && toast.matches(":popover-open")) {
+      toast.hidePopover();
+    }
   }, 5000);
 }
 

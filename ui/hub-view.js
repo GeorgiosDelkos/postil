@@ -42,7 +42,7 @@ import {
 } from "./hub.js";
 import { isPipelineActive, pipelineStatusLabel, prNumberOf } from "./runs-overview.js";
 import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
-import { laneTag, lanesOf } from "./line-model.js";
+import { laneOf, laneTag, lanesOf } from "./line-model.js";
 import { lineView } from "./line-view.js";
 import { sheet } from "./sheet.js";
 import { spineView } from "./spine-view.js";
@@ -213,6 +213,9 @@ export function hubView({
     topBarDigest: null,
     headDigest: null,
     wbDigest: null,
+    // Why the Hub could not be read, while nothing of it is drawn yet.
+    loadError: null,
+    doneCount: 0,
     embeddedSelectionKey: null,
     lastStageKey: null,
     // The minute the inspector's ages were drawn in: see `render`.
@@ -302,6 +305,7 @@ export function hubView({
       }
       const hub = JSON.parse(hubText);
       setHub(hub, hubText);
+      ui.loadError = null;
       flushPendingSelections();
       ui.recent = recent;
       // The text is kept only with the state it was parsed into: kept for a state a pause or
@@ -322,6 +326,7 @@ export function hubView({
       syncPoll();
       render();
     } catch (error) {
+      ui.loadError = String(error?.message ?? error);
       // A sync the engineer asked for says why it failed, even once newer state is drawn.
       if (!background) onError(String(error.message ?? error));
       // A newer load replaced this one: its own end schedules the next poll.
@@ -330,6 +335,7 @@ export function hubView({
       // often each time it fails, or one failure would leave "Syncing…" up for good.
       ui.pollFailures += 1;
       syncPoll();
+      if (!ui.data) render();
     }
   }
 
@@ -571,7 +577,8 @@ export function hubView({
     return pinned;
   }
 
-  function buildModel(nowMs = Date.now()) {
+  // `opened` are work keys whose items are in the model though they are finished.
+  function buildModel(nowMs = Date.now(), opened = []) {
     const threads = getThreads?.() ?? {};
     return buildUnifiedHubModel({
       hubView: ui.data,
@@ -581,7 +588,7 @@ export function hubView({
       runs: gatherRunsForModel(),
       plans: getPlans?.() ?? [],
       notes: getNotes?.() ?? [],
-      pinnedWorkKeys: collectPinnedWorkKeys(threads),
+      pinnedWorkKeys: [...collectPinnedWorkKeys(threads), ...opened],
       nowMs,
     });
   }
@@ -1036,6 +1043,9 @@ export function hubView({
     syncBtn.classList.add("hub-sync-btn");
     const reposBtn = iconButton("layers", "Repositories", () => openSheet("repos"));
     reposBtn.classList.add("hub-repos-btn");
+    const reposDot = el("span", "top-dot is-critical");
+    reposDot.hidden = true;
+    reposBtn.append(reposDot);
     line.toolsEl.append(syncBtn, reposBtn);
     const homeDock = el("footer", "dock");
     home.append(homeDock);
@@ -1068,6 +1078,8 @@ export function hubView({
       line,
       homeDock,
       syncBtn,
+      reposBtn,
+      reposDot,
       itemView,
       head,
       spine,
@@ -1165,6 +1177,7 @@ export function hubView({
     syncTimelineClock(Boolean(selected?.timeline?.isActive));
 
     const minuteBucket = Math.floor(nowMs / 60_000);
+    ui.lanes = currentLanes(model, nowMs);
     renderTopBar(dom);
     dom.home.hidden = Boolean(selected);
     dom.itemView.hidden = !selected;
@@ -1173,7 +1186,7 @@ export function hubView({
       renderItem(dom, selected, settingsView, minuteBucket, localPipelineIds);
     } else {
       clearEmbeddedWork();
-      renderHome(dom, model, nowMs);
+      renderHome(dom);
     }
   }
 
@@ -1294,7 +1307,7 @@ export function hubView({
       open === "repos" ? [ui.data?.repos, ui.recent, ui.data?.items?.length] : null,
       open === "autopilot" ? [ui.autopilot, ui.autopilotBusy] : null,
       open === "events" ? ui.data?.events : null,
-      (ui.data?.repos ?? []).length,
+      (ui.data?.repos ?? []).map((repo) => [repo.name, repo.selected, repo.error]),
     ]);
     if (digest === ui.topBarDigest) return;
     ui.topBarDigest = digest;
@@ -1303,6 +1316,12 @@ export function hubView({
     dom.syncBtn.disabled = syncing || (ui.data?.repos?.length ?? 0) === 0;
     dom.syncBtn.title = syncing ? "Syncing" : last ? `Sync · last ${last}` : "Sync";
     dom.syncBtn.firstElementChild.classList.toggle("spinning", syncing);
+
+    const failed = (ui.data?.repos ?? []).filter((repo) => repo.selected && repo.error);
+    const named = failed.map((repo) => repo.name).join(", ");
+    dom.reposDot.hidden = failed.length === 0;
+    dom.reposBtn.title = named ? `Repositories · could not read ${named}` : "Repositories";
+    dom.reposBtn.setAttribute("aria-label", dom.reposBtn.title);
 
     const missing = ui.data && !ui.data.ghAvailable && !ui.data.ghScanning;
     dom.ghBanner.hidden = !ui.data?.listNotSaved && !missing;
@@ -1316,11 +1335,12 @@ export function hubView({
 
   // ---- The timeline --------------------------------------------------------------------------
 
+  // Focus goes to the item's name and not to a button, so Space still opens the next one.
   function openLane(lane) {
     eased(() => {
       if (lane.item) selectUnifiedItem(lane.item, { fromUser: true });
       else selectWorkKeyInternal(lane.node.key, { pin: true });
-      ui.dom.head.querySelector(".item-back")?.focus({ preventScroll: true });
+      ui.dom.head.querySelector(".item-title")?.focus({ preventScroll: true });
     });
   }
 
@@ -1337,7 +1357,7 @@ export function hubView({
       const lane = [...hubEl.querySelectorAll("[data-unified-id]")].find(
         (node) => node.dataset.unifiedId === left,
       );
-      lane?.querySelector(".line-title")?.focus({ preventScroll: true });
+      lane?.focus({ preventScroll: true });
     });
   }
 
@@ -1349,56 +1369,117 @@ export function hubView({
   }
 
   function wireClear(button, lane) {
+    const name = (text) => {
+      button.title = text;
+      button.setAttribute("aria-label", `${text}: ${lane.title}`);
+    };
+    const disarm = () => {
+      button.classList.remove("armed");
+      name("Delete it and its logs from disk (click twice)");
+    };
+    disarm();
     actOnSecondClick(button, {
-      arm: () => button.classList.add("armed"),
-      disarm: () => button.classList.remove("armed"),
-      act() {
+      arm() {
+        button.classList.add("armed");
+        name("Click again to delete");
+      },
+      disarm,
+      async act() {
+        disarm();
         button.disabled = true;
-        void clearDone(lane.node.meta?.pipelineId ?? lane.node.meta?.threadId, lane.title);
+        try {
+          await clearDone(lane.node.meta?.pipelineId ?? lane.node.meta?.threadId, lane.title);
+        } finally {
+          // Gone with its lane if it worked; to be tried again if not.
+          button.disabled = false;
+        }
       },
     });
   }
 
   function currentLanes(model, nowMs) {
     const runById = new Map(gatherRunsForModel().map((run) => [run?.id, run]));
-    const done = getActiveRepoPath?.() ? (getRunsMain?.()?.inboxData?.().tree.done ?? []) : [];
+    const tree = getActiveRepoPath?.() ? getRunsMain?.()?.inboxData?.().tree : null;
+    const done = tree?.done ?? [];
     const shown = new Set(
       model.flatItems.flatMap((item) => [item.pipeline?.id, item.threadId]).filter(Boolean),
     );
-    const finished = done.filter(
-      (node) => !shown.has(node.meta?.pipelineId ?? node.meta?.threadId ?? node.key.split(":")[1]),
-    );
+    const idOf = (node) => node.meta?.pipelineId ?? node.meta?.threadId ?? node.key.split(":")[1];
+    let finished = done.filter((node) => !shown.has(idOf(node)));
+    if (finished.length > 0) {
+      // One that could not be opened has no lane: its project's items are not shown, or a newer
+      // try at the same item took its place.
+      const all = buildModel(
+        nowMs,
+        finished.map((node) => node.key),
+      );
+      const opens = new Set(
+        all.flatItems.flatMap((item) => [
+          item.pipeline?.id,
+          item.prReviewPipeline?.id,
+          item.threadId,
+        ]),
+      );
+      finished = finished.filter((node) => opens.has(idOf(node)));
+    }
+    // What the tree left out of `done` for being older than the latest few.
+    ui.doneCount = finished.length + Math.max(0, (tree?.doneCount ?? 0) - done.length);
     return lanesOf(model, { done: finished, runById, nowMs });
+  }
+
+  // How it is with the timeline when nothing on it waits: only GitHub read without an error
+  // says that all is clear. `act` is what helps, or null.
+  function lineState() {
+    const repos = ui.data?.repos ?? [];
+    const broken = repos.find((repo) => repo.selected && repo.error);
+    const say = (tone, icon, title, text = "", act = null) => ({ tone, icon, title, text, act });
+    const choose = () => openSheet("repos");
+    if (!ui.data && ui.loadError) {
+      const again = { icon: "refresh", label: "Try again", run: () => void load() };
+      return say("fail", "alertCircle", "Could not read the Hub", ui.loadError, again);
+    }
+    if (!ui.data || ui.data.syncing) {
+      return say("work", "refresh", "Reading GitHub…");
+    }
+    if (repos.length === 0) {
+      const add = { icon: "plus", label: "Add repository", run: () => chooseFolderForHub() };
+      const text = "Its issues and pull requests appear here.";
+      return say("work", "layers", "Add a repository", text, add);
+    }
+    if (!repos.some((repo) => repo.selected)) {
+      const pick = { icon: "layers", label: "Repositories", run: choose };
+      return say("work", "layers", "No repository is shown", "", pick);
+    }
+    if (broken) {
+      const look = { icon: "layers", label: "Repositories", run: choose };
+      return say("fail", "alertCircle", `Could not read ${broken.name}`, broken.error, look);
+    }
+    if (!ui.data.ghAvailable && !ui.data.ghScanning) {
+      return say("fail", "alertCircle", "GitHub could not be read");
+    }
+    return say("work", "check", "All clear");
   }
 
   // What the timeline shows when there is nothing on it, or null.
   function emptyLine(lanes) {
     if (lanes.length > 0) return null;
-    const none = (ui.data?.repos?.length ?? 0) === 0;
-    const reading = !ui.data || ui.data.syncing;
+    const state = lineState();
     const node = el("div", "line-all-clear");
-    node.dataset.digest = `${none}:${reading}`;
-    const orb = el("span", `orb tone-work${reading ? " is-busy" : ""}`);
-    orb.append(uiIcon(none && !reading ? "layers" : reading ? "refresh" : "check"));
-    const title = reading ? "Reading GitHub…" : none ? "Add a repository" : "All clear";
-    const text = reading
-      ? ""
-      : none
-        ? "Its issues and pull requests appear here."
-        : "Nothing open.";
-    node.append(orb, el("strong", "", title), el("span", "", text));
-    if (none && !reading) {
-      const add = el("button", "pill is-main");
-      add.type = "button";
-      add.append(uiIcon("plus"), el("span", "", "Add repository"));
-      add.addEventListener("click", () => chooseFolderForHub());
-      node.append(add);
+    node.dataset.digest = JSON.stringify([state.title, state.text]);
+    const orb = el("span", `orb tone-${state.tone}${state.icon === "refresh" ? " is-busy" : ""}`);
+    orb.append(uiIcon(state.icon));
+    node.append(orb, el("strong", "", state.title), el("span", "", state.text));
+    if (state.act) {
+      const button = el("button", "pill is-main");
+      button.type = "button";
+      button.append(uiIcon(state.act.icon), el("span", "", state.act.label));
+      button.addEventListener("click", state.act.run);
+      node.append(button);
     }
     return node;
   }
 
-  function renderHome(dom, model, nowMs) {
-    ui.lanes = currentLanes(model, nowMs);
+  function renderHome(dom) {
     ui.headDigest = null;
     ui.wbDigest = null;
     ui.lastStageKey = null;
@@ -1407,6 +1488,7 @@ export function hubView({
       onlyMine: ui.onlyMine,
       manyRepos: (ui.data?.repos ?? []).filter((repo) => repo.selected).length > 1,
       empty: emptyLine(ui.lanes),
+      doneCount: ui.doneCount,
     });
     renderHomeDock(dom);
   }
@@ -1439,13 +1521,17 @@ export function hubView({
     return button;
   }
 
+  // What the dock's way to the next lane shows of it, for a digest.
+  function nextKey() {
+    const next = nextLane();
+    return next ? [next.id, next.ask, next.tone, next.title] : lineState().title;
+  }
+
   function renderHomeDock(dom) {
     const ap = ui.autopilot;
-    const waiting = ui.lanes.filter((lane) => lane.group === "you");
-    const next = waiting[0] ?? null;
     const apState = !ap?.enabled ? "off" : ap.paused ? "paused" : "active";
     const apCount = (ap?.activeCount ?? 0) + (ap?.pendingCount ?? 0);
-    const digest = JSON.stringify([ui.onlyMine, apState, apCount, next?.id, next?.ask, next?.tone]);
+    const digest = JSON.stringify([ui.onlyMine, apState, apCount, nextKey()]);
     if (digest === dom.homeDock.dataset.digest) return;
     dom.homeDock.dataset.digest = digest;
 
@@ -1490,27 +1576,44 @@ export function hubView({
       go.title = `${next.title} (space)`;
       go.addEventListener("click", () => openLane(next));
     } else {
+      // The item on screen may be the one thing that waits.
+      const state = next ? null : lineState();
       go.classList.add("is-calm");
-      go.disabled = true;
-      go.append(uiIcon("check"), el("span", "", "All clear"));
+      go.disabled = !state?.act;
+      go.title = state?.text ?? "";
+      if (state) go.append(uiIcon(state.act?.icon ?? state.icon));
+      go.append(el("span", "", state?.act?.label ?? state?.title ?? "Nothing else"));
+      if (state?.act) go.addEventListener("click", state.act.run);
     }
     return go;
   }
 
+  // What else a lane is found by.
+  function searchWords({ item, repoName }) {
+    const words = [repoName, item?.hubItem?.priority, ...(item?.hubItem?.labels ?? [])];
+    words.push(item?.hubItem?.headRef, item?.hubItem?.author, item?.plan?.document?.goal);
+    for (const note of item?.openNotes ?? []) words.push(note.path, note.text);
+    return words.filter((word) => typeof word === "string").join(" ");
+  }
+
   // What the palette finds in the Hub: the work first, then what can be done.
   function paletteEntries() {
-    const lanes = currentLanes(buildModel(), Date.now());
+    const model = buildModel();
+    const lanes = currentLanes(model, Date.now());
     const icons = { pr: "pr", plan: "plan", thread: "terminal", "open-notes": "note" };
     const run = (action) => () => {
       if (!ui.shown) showSelf();
       action();
     };
+    // A pull request its issue speaks for has no lane, and is found by its own name.
+    const held = new Set(lanes.map((lane) => lane.id));
+    for (const item of model.flatItems) if (!held.has(item.id)) lanes.push(laneOf(item));
     const work = lanes.map((lane, index) => ({
       id: lane.id,
       icon: icons[lane.kind] ?? "issue",
       label: lane.title,
       tag: laneTag(lane),
-      words: lane.repoName,
+      words: searchWords(lane),
       quiet: index >= 4,
       run: run(() => openLane(lane)),
     }));
@@ -1630,6 +1733,7 @@ export function hubView({
     const stageKey = `${selected.id}::${activeStage?.id ?? ""}`;
     const wbDigest = JSON.stringify([
       stageKey,
+      nextKey(),
       reviewSubMode,
       mergeSubMode,
       ui.chosenLane,
@@ -1740,6 +1844,8 @@ export function hubView({
     back.dataset.focusKey = "item-back";
     const title = el("h1", "item-title", selected.title);
     title.title = selected.title;
+    title.tabIndex = -1;
+    title.dataset.focusKey = "item-title";
     const end = el("div", "item-end");
     if (modes.length > 0) {
       const group = el("div", "segmented");

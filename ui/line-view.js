@@ -29,7 +29,8 @@ const STEP = 48;
 const onAxis = (place) => `calc((100% - var(--line-future)) * ${place.toFixed(4)})`;
 
 export function headIconName(lane) {
-  if (lane.group === "done") return "check";
+  if (lane.group === "done" && lane.tone !== "fail")
+    return lane.tone === "rest" ? "close" : "check";
   if (lane.tone === "fail") return "alertCircle";
   if (lane.ask === "Answer") return "note";
   return STAGE_ICON[lane.stage] ?? "issue";
@@ -149,12 +150,12 @@ export function lineView({ host, onOpen, onClear, onRange }) {
   function actNode(lane, nowSecs) {
     const act = el("div", "line-act");
     if (lane.group === "work") {
-      const clock = el("span", "line-clock num");
+      // Checks on GitHub and an evaluation are work whose start is not known.
       if (lane.liveFrom !== null) {
+        const clock = el("span", "line-clock num", clockText(nowSecs - lane.liveFrom));
         clock.dataset.from = String(lane.liveFrom);
-        clock.textContent = clockText(nowSecs - lane.liveFrom);
+        act.append(clock);
       }
-      act.append(clock);
       const logo = agentLogoIcon(lane.agent);
       if (logo) act.append(logo);
       act.title = lane.agent ? `${lane.agent} is on it` : "Under way";
@@ -167,8 +168,6 @@ export function lineView({ host, onOpen, onClear, onRange }) {
       if (onClear) {
         const clear = el("button", "icon-button line-clear");
         clear.type = "button";
-        clear.setAttribute("aria-label", `Clear ${lane.title}`);
-        clear.title = "Clear (click twice)";
         clear.append(uiIcon("trash"));
         onClear(clear, lane);
         act.append(clear);
@@ -191,6 +190,15 @@ export function lineView({ host, onOpen, onClear, onRange }) {
     const kind = KIND[lane.kind] ?? KIND.thread;
     const node = el("div", `line-lane group-${lane.group}`);
     node.dataset.unifiedId = lane.id;
+    // Coming back to the timeline focuses the lane itself, not a button, so Space still goes to
+    // the next thing that waits; Enter opens it.
+    node.tabIndex = -1;
+    node.dataset.focusKey = `row:${lane.id}`;
+    node.addEventListener("keydown", (event) => {
+      if (event.target !== node || event.key !== "Enter") return;
+      event.preventDefault();
+      onOpen(lane);
+    });
     const who = el("div", "line-who");
     const icon = el("span", "line-kind");
     icon.title = kind.label;
@@ -216,18 +224,23 @@ export function lineView({ host, onOpen, onClear, onRange }) {
   }
 
   // `empty` is what stands in for lanes there are none of, a node or null.
-  function render(lanes, { rangeId, onlyMine = false, manyRepos = false, empty = null }) {
+  // `doneCount` is how many are finished, of which `lanes` may hold the latest alone.
+  function render(
+    lanes,
+    { rangeId, onlyMine = false, manyRepos = false, empty = null, doneCount = 0 },
+  ) {
     const nowMs = Date.now();
     const range = rangeOf(rangeId);
     const digest = JSON.stringify([
       range.id,
       onlyMine,
       manyRepos,
+      doneCount,
       Math.floor(nowMs / 60_000),
       empty?.dataset.digest ?? null,
       lanes.map(({ item, node, ...lane }) => [lane, item?.hubItem?.isDraft, node?.key]),
     ]);
-    syncClock(lanes.some((lane) => lane.group === "work"));
+    syncClock(lanes.some((lane) => lane.liveFrom !== null));
     if (digest === ui.digest) return;
     ui.digest = digest;
     ui.lanes = lanes;
@@ -243,7 +256,10 @@ export function lineView({ host, onOpen, onClear, onRange }) {
         continue;
       }
       const head = el("h2", `line-group tone-${group.tone}`, group.label);
-      head.append(el("span", "num", String(mine.length)));
+      const more = group.id === "done" && doneCount > mine.length;
+      const count = el("span", "num", more ? `${mine.length} of ${doneCount}` : `${mine.length}`);
+      if (more) count.title = `The latest ${mine.length}`;
+      head.append(count);
       parts.push(head, ...mine.map((lane) => laneNode(lane, nowMs / 1000, manyRepos)));
     }
     if (empty) parts.push(empty);

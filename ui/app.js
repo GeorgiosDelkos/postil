@@ -812,7 +812,7 @@ const finder = palette({
   onError: showToast,
   entries() {
     const go = [
-      { id: "timeline", icon: "activity", label: "Timeline", key: "⌘1", run: () => showHub() },
+      { id: "timeline", icon: "activity", label: "Timeline", key: "⌘1", run: goToTimeline },
       { id: "code", icon: "code", label: "Code", key: "⌘2", run: () => goToCode() },
       { id: "map", icon: "layers", label: "Map", key: "⇧⌘M", run: () => toggleMap() },
       { id: "settings", icon: "sliders", label: "Settings", key: "⌘,", run: () => settings.open() },
@@ -1148,9 +1148,14 @@ async function openWorkspaceFromHub({ openMap = false } = {}) {
   }
 }
 
-$("toggle-hub").addEventListener("click", () => {
-  if (!hub.isShown()) showHub();
-});
+// The Timeline button, Cmd-1 and its palette entry. From Code the Hub is as it was left, a draft
+// in an item included; in the Hub already, they leave the item for the timeline.
+function goToTimeline() {
+  if (hub.isShown()) hub.back();
+  else showHub();
+}
+
+$("toggle-hub").addEventListener("click", goToTimeline);
 
 // ---- Notes --------------------------------------------------------------------------------
 
@@ -1446,7 +1451,7 @@ window.addEventListener("keydown", (event) => {
   if (document.querySelector("dialog[open]")) return;
   if (event.metaKey && event.key === "1") {
     event.preventDefault();
-    showHub();
+    goToTimeline();
     return;
   }
   if (event.metaKey && event.key === "2") {

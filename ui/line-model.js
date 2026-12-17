@@ -236,6 +236,9 @@ export function doneLaneOf(node, runById = new Map()) {
   const run = runById.get(id);
   const runs = [run, ...(node.children ?? []).map((child) => runById.get(child.meta?.runId))];
   const ended = Math.max(0, ...runs.map((each) => each?.endedAt ?? each?.startedAt ?? 0));
+  // "Issue #12 · Discarded": the kind shows as the lane's icon, so the outcome alone is said.
+  const why = (node.sub ?? "").split(" · ").slice(1).join(" · ") || node.sub || "Done";
+  const tone = node.tone === "failed" ? "fail" : /discarded|closed/i.test(why) ? "rest" : "done";
   return {
     id: `done:${node.key}`,
     item: null,
@@ -245,10 +248,10 @@ export function doneLaneOf(node, runById = new Map()) {
     title: node.label ?? id,
     repoName: "",
     group: "done",
-    tone: "done",
+    tone,
     stage: "merge",
     stageTitle: "Done",
-    why: node.statusText ?? "Done",
+    why,
     ask: "Open",
     agent: run?.agent ?? "",
     past: [],
@@ -277,14 +280,18 @@ export function orderLanes(lanes) {
 }
 
 // The lanes of a Hub model. A pull request that its issue's lane already speaks for (it is the
-// issue's own, and both are in the same group) has no lane of its own.
+// issue's own, and both are in the same group or an agent is on the issue) has no lane of its
+// own: what waits on the pull request is what the agent is at.
 export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.now() } = {}) {
   const lanes = new Map();
   for (const item of model?.flatItems ?? []) lanes.set(item.id, laneOf(item, { nowMs, runById }));
   for (const item of model?.flatItems ?? []) {
     const parent = item.parentIssueId ? lanes.get(item.parentIssueId) : null;
     const spoken = parent?.item.linkedPrItem?.number === item.number;
-    if (parent && spoken && parent.group === lanes.get(item.id).group) lanes.delete(item.id);
+    if (!parent || !spoken) continue;
+    if (parent.group === "work" || parent.group === lanes.get(item.id).group) {
+      lanes.delete(item.id);
+    }
   }
   return orderLanes([...lanes.values(), ...done.map((node) => doneLaneOf(node, runById))]);
 }

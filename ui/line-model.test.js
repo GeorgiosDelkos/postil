@@ -151,7 +151,7 @@ test("lanes come broken first, then waiting, at work, next, and done newest firs
   assert.equal(moodOf(lanes.slice(2)), "work");
 });
 
-test("a pull request its issue speaks for has no lane, unless it is in another group", () => {
+test("a pull request its issue speaks for has no lane, unless the two are in other groups", () => {
   const pr = (state) =>
     item(7, [stage("review_ci", state)], {
       id: "pr:/r::7",
@@ -161,6 +161,13 @@ test("a pull request its issue speaks for has no lane, unless it is in another g
   const issue = item(1, [stage("review_ci", "attention")], { linkedPrItem: { number: 7 } });
   assert.equal(lanesOf({ flatItems: [issue, pr("attention")] }, { nowMs }).length, 1);
   assert.equal(lanesOf({ flatItems: [issue, pr("active")] }, { nowMs }).length, 2);
+  // An agent fixes the pull request under its issue: what it waits for is in hand.
+  const busy = item(1, [stage("review_ci", "active")], { linkedPrItem: { number: 7 } });
+  const lanes = lanesOf({ flatItems: [busy, pr("failed")] }, { nowMs });
+  assert.deepEqual(
+    lanes.map((lane) => [lane.id, lane.group]),
+    [["issue:/r::1", "work"]],
+  );
 });
 
 test("a finished pipeline ended when the last of its runs did", () => {
@@ -176,4 +183,20 @@ test("a finished pipeline ended when the last of its runs did", () => {
   ]);
   assert.equal(doneLaneOf(node, runById).ended, 300);
   assert.equal(doneLaneOf(node).ended, null, "unknown runs have no time");
+});
+
+test("finished work says how it ended", () => {
+  const lane = (sub, tone) => doneLaneOf({ key: "thread:R1", kind: "thread", sub, tone });
+  const said = [
+    lane("Issue #4 · PR merged", "done"),
+    lane("Issue #4 · Discarded", "done"),
+    lane("Issue #4 · Failed", "failed"),
+    lane(undefined, undefined),
+  ].map(({ why, tone }) => [why, tone]);
+  assert.deepEqual(said, [
+    ["PR merged", "done"],
+    ["Discarded", "rest"],
+    ["Failed", "fail"],
+    ["Done", "done"],
+  ]);
 });

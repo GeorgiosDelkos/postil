@@ -110,7 +110,7 @@ Rules for this app:
   switches project), the three views in the middle (Timeline, Code, Map), and at the right a
   ring per agent with what is left of its quota, the activity bell, Usage and Settings. The
   timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
-  three groups: You, Agents and Up next. Left of the Now line is when each stage ran, right of
+  four groups: You, Agents, Up next and Done. Left of the Now line is when each stage ran, right of
   it the stages to come. A lane opens into the item: its stages in one row
   (`ui/spine-view.js`) over the chosen stage's content.
 - **Glow means state, and only state.** Amber waits for the engineer, sage is work under way,
@@ -279,7 +279,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), New Issue modal, and the item opened from the timeline with its lane picker. |
 | `ui/line-model.js`, `ui/line-view.js`, `ui/spine-view.js` | The timeline: which lanes there are and where their stages fall (tested with `node --test`), the lanes drawn, and the row of stages over an opened item. |
 | `ui/palette.js`, `ui/sheet.js`, `ui/hub-sheets.js` | Find or do anything (`Cmd-K`), the frame every sheet shares, and the repositories, Autopilot and activity sheets. |
-| `ui/plan-helpers.js`, `ui/plan-dialogs.js`, `ui/plan-view.js` | Hub Planning Mode UI: pure Markdown/filtering helpers (tested with `node --test`), New Plan modal, left-rail plans list (`#plan-sidebar`), structured document preview/editor, sub-issue split controls, and collapsible Planner Thread. |
+| `ui/plan-helpers.js`, `ui/plan-dialogs.js`, `ui/plan-view.js` | Hub Planning Mode UI: pure Markdown/filtering helpers (tested with `node --test`), New Plan modal, structured document preview/editor, sub-issue split controls, and collapsible Planner Thread. |
 | `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-turns.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
@@ -1362,14 +1362,17 @@ engineer turns on one by one.
 
 - **The Hub's page** (`ui/hub-view.js`) is the timeline and, once a lane is opened, its item.
   The lanes come from `ui/line-model.js`, which puts each item in You, Agents or Up next by
-  its current stage and places its past stages on a scale of 1 hour, 1 day or 1 week that
-  gives recent time more room. The dock holds New, Repositories, Autopilot, the find field and
-  the next thing that waits for the engineer. The Repositories sheet chooses which
+  its current stage (finished local work goes to Done, the latest few) and places its past stages on a scale of 1 hour, 1 day or 1 week that
+  gives recent time more room. The dock holds New, Only what needs you, Autopilot, the find field and the
+  next thing that waits for the engineer. The ruler holds Sync and Repositories, which is
+  marked when one could not be read. There is no filter by priority, kind or repository: the
+  lanes are ranked by priority, and the find field finds an item by its priority, labels,
+  branch or repository (decided in the redesign of 2026-12-17). The Repositories sheet chooses which
   repositories are listed, adds one and opens one in Code; the Autopilot sheet turns it on and
   lists what it did; the bell in the top bar opens the events.
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. Only a selected repository has its items listed and is synced on the interval; an
-  unselected one shows its counts and is synced only by Sync all. Creating an issue from the
+  unselected one shows no items and is synced only by Sync all. Creating an issue from the
   Hub selects its repository if it is not.
 - **Two windows share `hub.json`.** Every change is made under the file's lock (`hub.lock`,
   waited on for at most 2 s) to the list as the file holds it, so neither window loses the

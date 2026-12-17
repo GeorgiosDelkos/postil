@@ -397,6 +397,17 @@
   gap: 16px;
 }
 
+.line-lane:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -4px;
+  border-radius: 12px;
+}
+
+/* Focused for a reader when its item opens; the page itself shows which item it is. */
+.item-title:focus {
+  outline: none;
+}
+
 .line-ruler {
   position: relative;
   z-index: 2;
@@ -716,7 +727,8 @@
   inset: 0;
   border-radius: 999px;
   box-shadow: 0 0 0 1.5px var(--c);
-  animation: line-call 2.4s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+  /* Three times, then its glow stands: a window left alone draws nothing. */
+  animation: line-call 2.4s cubic-bezier(0.2, 0.8, 0.2, 1) 3 both;
   pointer-events: none;
 }
 
