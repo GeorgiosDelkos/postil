@@ -752,6 +752,11 @@ fn a_patch_holds_a_submodule_s_move_whatever_the_config() {
         patch.contains(&format!("+Subproject commit {second}")),
         "{patch}"
     );
+    // Its folder, with its files, is no file's place taken.
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("sub/in.txt"), "in\n").unwrap();
+    let changes = repo.file_changes(&first, &moved).unwrap();
+    repo.check_room(&changes).unwrap();
 }
 
 /// With `diff.context` set to 0 a patch's hunks have no line around them, and `git apply`
@@ -1183,7 +1188,8 @@ fn a_three_way_apply_keeps_the_engineer_s_where_nothing_can_be_merged() {
 
     fs::write(root.join("link"), "mine\n").unwrap();
     let refused = repo.apply_three_way(&tip, &linked);
-    assert!(matches!(refused, Err(Error::Git { .. })), "{refused:?}");
+    let link = |refused: &Result<Clashes>| matches!(refused, Err(Error::Git { stderr, .. }) if stderr.contains("symbolic link"));
+    assert!(link(&refused), "{refused:?}");
     assert_eq!(fs::read_to_string(root.join("link")).unwrap(), "mine\n");
 
     git(root, &["reset", "--hard", "--quiet", &linked]).unwrap();
@@ -1193,7 +1199,7 @@ fn a_three_way_apply_keeps_the_engineer_s_where_nothing_can_be_merged() {
     fs::write(root.join("moved"), "mine\n").unwrap();
     git(root, &["add", "moved"]).unwrap();
     let refused = repo.apply_three_way(&linked, &moved);
-    assert!(matches!(refused, Err(Error::Git { .. })), "{refused:?}");
+    assert!(link(&refused), "{refused:?}");
     assert_eq!(fs::read_to_string(root.join("moved")).unwrap(), "mine\n");
 }
 
@@ -1219,12 +1225,15 @@ fn an_apply_into_a_folder_s_or_a_file_s_place_is_refused_before_anything_is_writ
         tip
     };
     let mine = text.replace("a\n", "mine\n");
-    let refused = |tip: &str| {
+    let refused = |tip: &str, why: &str| {
         for result in [
             repo.apply(&fork, tip),
             repo.apply_three_way(&fork, tip).map(drop),
         ] {
-            assert!(matches!(result, Err(Error::Git { .. })), "{result:?}");
+            assert!(
+                matches!(&result, Err(Error::Git { stderr, .. }) if stderr.contains(why)),
+                "{result:?}"
+            );
             assert_eq!(fs::read_to_string(root.join("z.txt")).unwrap(), mine);
         }
     };
@@ -1235,7 +1244,7 @@ fn an_apply_into_a_folder_s_or_a_file_s_place_is_refused_before_anything_is_writ
     });
     fs::write(root.join("z.txt"), &mine).unwrap();
     fs::write(root.join("n"), "mine\n").unwrap();
-    refused(&into);
+    refused(&into, "needs a folder");
     assert_eq!(fs::read_to_string(root.join("n")).unwrap(), "mine\n");
     fs::remove_file(root.join("n")).unwrap();
 
@@ -1243,7 +1252,7 @@ fn an_apply_into_a_folder_s_or_a_file_s_place_is_refused_before_anything_is_writ
     fs::write(root.join("z.txt"), &mine).unwrap();
     fs::create_dir(root.join("n")).unwrap();
     fs::write(root.join("n/y.txt"), "mine\n").unwrap();
-    refused(&onto);
+    refused(&onto, "is a folder here");
     assert_eq!(fs::read_to_string(root.join("n/y.txt")).unwrap(), "mine\n");
     fs::remove_dir_all(root.join("n")).unwrap();
 
@@ -1256,11 +1265,11 @@ fn an_apply_into_a_folder_s_or_a_file_s_place_is_refused_before_anything_is_writ
     for more in ["old/in/two.txt", "old/empty/"] {
         if let Some(empty) = more.strip_suffix('/') {
             fs::create_dir(root.join(empty)).unwrap();
-            refused(&instead);
+            refused(&instead, "is a folder here");
             fs::remove_dir(root.join(empty)).unwrap();
         } else {
             fs::write(root.join(more), "mine\n").unwrap();
-            refused(&instead);
+            refused(&instead, "is a folder here");
             fs::remove_file(root.join(more)).unwrap();
         }
     }
@@ -1278,6 +1287,24 @@ fn an_apply_into_a_folder_s_or_a_file_s_place_is_refused_before_anything_is_writ
         fs::read_to_string(root.join("z.txt/in.txt")).unwrap(),
         "in\n"
     );
+}
+
+/// No copy is made of a pipe, which would be read until someone writes to it.
+#[test]
+fn an_apply_over_a_pipe_is_refused() {
+    let dir = TempDir::new("repo-apply-pipe");
+    let root = dir.path();
+    init_repo(root);
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    fs::write(root.join("a.txt"), "two\n").unwrap();
+    let tip = repo.commit_all("second").unwrap();
+    fs::remove_file(root.join("a.txt")).unwrap();
+    let mut mkfifo = std::process::Command::new("mkfifo");
+    assert!(mkfifo.arg(root.join("a.txt")).status().unwrap().success());
+    let piped = repo.keep(&repo.file_changes(&fork, &tip).unwrap());
+    assert!(matches!(piped, Err(Error::ReadWorkingTree { .. })));
 }
 
 /// git removes the files it changes before it writes any. One it cannot write stops it halfway,
@@ -1323,31 +1350,33 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
     fs::write(path("z.txt"), &mine).unwrap();
     fs::create_dir(path("empty")).unwrap();
     fs::set_permissions(path("z.txt"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(path("ro"), fs::Permissions::from_mode(0o555)).unwrap();
-    let results = [
-        repo.apply(&fork, &tip),
-        repo.apply_three_way(&fork, &tip).map(drop),
-    ];
-    fs::set_permissions(path("ro"), fs::Permissions::from_mode(0o755)).unwrap();
-    for result in results {
+    // Each on its own: a second failure would clear what the first left.
+    for three_way in [false, true] {
+        fs::set_permissions(path("ro"), fs::Permissions::from_mode(0o555)).unwrap();
+        let result = if three_way {
+            repo.apply_three_way(&fork, &tip).map(drop)
+        } else {
+            repo.apply(&fork, &tip)
+        };
+        fs::set_permissions(path("ro"), fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
             matches!(&result, Err(Error::Git { stderr, .. }) if stderr.contains("ro/new.txt")),
             "{result:?}"
         );
+        for name in ["a.txt", "z.txt"] {
+            assert_eq!(fs::read_to_string(path(name)).unwrap(), mine, "{name}");
+        }
+        let mode = fs::metadata(path("z.txt")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        assert_eq!(fs::read_to_string(path("gone.txt")).unwrap(), text);
+        assert_eq!(fs::read_link(path("link")).unwrap(), Path::new("a.txt"));
+        assert_eq!(fs::read_to_string(path("old/in/one.txt")).unwrap(), text);
+        assert!(!path("made").exists());
+        assert_eq!(fs::read_dir(path("empty")).unwrap().count(), 0);
+        let scratch = repo.postil_dir().join("apply");
+        let left: Vec<_> = fs::read_dir(scratch).unwrap().collect();
+        assert_eq!(left.len(), 0, "{left:?}");
     }
-    for name in ["a.txt", "z.txt"] {
-        assert_eq!(fs::read_to_string(path(name)).unwrap(), mine, "{name}");
-    }
-    let mode = fs::metadata(path("z.txt")).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o755);
-    assert_eq!(fs::read_to_string(path("gone.txt")).unwrap(), text);
-    assert_eq!(fs::read_link(path("link")).unwrap(), Path::new("a.txt"));
-    assert_eq!(fs::read_to_string(path("old/in/one.txt")).unwrap(), text);
-    assert!(!path("made").exists());
-    assert_eq!(fs::read_dir(path("empty")).unwrap().count(), 0);
-    let scratch = repo.postil_dir().join("apply");
-    let left: Vec<_> = fs::read_dir(scratch).unwrap().collect();
-    assert_eq!(left.len(), 0, "{left:?}");
 
     // A file locked in the Finder cannot be removed, but its copy can.
     #[cfg(target_os = "macos")]
@@ -1366,18 +1395,6 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
         let left = fs::read_dir(repo.postil_dir().join("apply")).unwrap();
         assert_eq!(left.count(), 0);
     }
-
-    // Reading a pipe would never end.
-    fs::remove_file(path("a.txt")).unwrap();
-    let made = std::process::Command::new("mkfifo")
-        .arg(path("a.txt"))
-        .status()
-        .unwrap();
-    assert!(made.success());
-    let piped = repo.keep(&repo.file_changes(&fork, &tip).unwrap());
-    assert!(matches!(piped, Err(Error::ReadWorkingTree { .. })));
-    fs::remove_file(path("a.txt")).unwrap();
-    fs::write(path("a.txt"), &mine).unwrap();
 
     // What stood in the way gone, it applies, and leaves no copies either.
     repo.apply(&fork, &tip).unwrap();
