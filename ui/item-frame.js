@@ -49,7 +49,8 @@ export function itemFrame(host, { findButton }) {
       const dictation = attachDictation(area);
       const submit = iconButton("arrowUp", "Send");
       submit.type = "submit";
-      const box = { key, form, area, dictation, submit, write, send };
+      // `known` is the draft as the box last had it, to tell when someone else changed it.
+      const box = { key, form, area, dictation, submit, write, send, known: value };
       const sync = () => {
         // One line until there is more to show, up to what a short note takes.
         area.style.height = "";
@@ -60,6 +61,7 @@ export function itemFrame(host, { findButton }) {
       };
       box.sync = sync;
       area.addEventListener("input", () => {
+        box.known = area.value;
         box.write(area.value);
         sync();
       });
@@ -85,7 +87,11 @@ export function itemFrame(host, { findButton }) {
     box.area.setAttribute("aria-label", label ?? placeholder);
     box.area.disabled = disabled;
     box.dictation.button.hidden = disabled;
-    if (document.activeElement !== box.area && box.area.value !== value) box.area.value = value;
+    // Also while it has the focus: a message sent leaves its box empty.
+    if (box.known !== value) {
+      box.known = value;
+      box.area.value = value;
+    }
     box.submit.hidden = !send;
     if (send) {
       box.submit.title = `${send.label} (⌘↩)`;

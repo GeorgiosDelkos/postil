@@ -43,6 +43,8 @@ export function createMruSwitcher({ dialogEl, state, openFile, beforeOpen }) {
           icon: "file",
           label: path.slice(slash + 1),
           tag: slash === -1 ? "" : path.slice(0, slash),
+          // A path is typed folder first.
+          words: path,
           run() {
             beforeOpen?.();
             return openFile(path);

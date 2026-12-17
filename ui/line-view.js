@@ -223,12 +223,9 @@ export function lineView({ host, onOpen, onClear, onRange }) {
     return node;
   }
 
-  // `empty` is what stands in for lanes there are none of, a node or null.
+  // `calm` is the node that stands where what waits would, when nothing does.
   // `doneCount` is how many are finished, of which `lanes` may hold the latest alone.
-  function render(
-    lanes,
-    { rangeId, onlyMine = false, manyRepos = false, empty = null, doneCount = 0 },
-  ) {
+  function render(lanes, { rangeId, onlyMine = false, manyRepos = false, calm, doneCount = 0 }) {
     const nowMs = Date.now();
     const range = rangeOf(rangeId);
     const digest = JSON.stringify([
@@ -237,7 +234,7 @@ export function lineView({ host, onOpen, onClear, onRange }) {
       manyRepos,
       doneCount,
       Math.floor(nowMs / 60_000),
-      empty?.dataset.digest ?? null,
+      calm.dataset.digest,
       lanes.map(({ item, node, ...lane }) => [lane, item?.hubItem?.isDraft, node?.key]),
     ]);
     syncClock(lanes.some((lane) => lane.liveFrom !== null));
@@ -252,7 +249,7 @@ export function lineView({ host, onOpen, onClear, onRange }) {
       if (onlyMine && group.id !== "you") continue;
       const mine = lanes.filter((lane) => lane.group === group.id);
       if (mine.length === 0) {
-        if (group.id === "you" && !empty) parts.push(allClear());
+        if (group.id === "you") parts.push(calm);
         continue;
       }
       const head = el("h2", `line-group tone-${group.tone}`, group.label);
@@ -262,7 +259,6 @@ export function lineView({ host, onOpen, onClear, onRange }) {
       head.append(count);
       parts.push(head, ...mine.map((lane) => laneNode(lane, nowMs / 1000, manyRepos)));
     }
-    if (empty) parts.push(empty);
     const scroll = lanesEl.scrollTop;
     keepFocus(lanesEl, () => lanesEl.replaceChildren(...parts));
     lanesEl.scrollTop = scroll;
@@ -274,12 +270,4 @@ export function lineView({ host, onOpen, onClear, onRange }) {
     render,
     stop: () => syncClock(false),
   };
-}
-
-function allClear() {
-  const clear = el("div", "line-all-clear");
-  const orb = el("span", "orb tone-work");
-  orb.append(uiIcon("check"));
-  clear.append(orb, el("strong", "", "All clear"), el("span", "", "Nothing needs you."));
-  return clear;
 }

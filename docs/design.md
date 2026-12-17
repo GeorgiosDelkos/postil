@@ -43,7 +43,8 @@ edits in isolated worktrees.
    files that are not ignored.
 2. **Read.** A file tree on the left, a fuzzy finder on `Cmd-P`, one code pane with syntax colors.
    Diff in the dock shows every uncommitted change against `HEAD` (against nothing before the first
-   commit), new files included, in the Changes view, from `GET /api/working-diff`, or with `?path=` those of one
+   commit), new files included unless git cannot read them all, which the view then says, in the
+   Changes view, from `GET /api/working-diff`, or with `?path=` those of one
    file, read and bounded as a run's diff is (section "The changes view"). The line over the
    code has a bead for each of the last 24 commits that touched the file
    (`GET /api/file/commits?path=`) and an amber one at its end for what is not committed; a
@@ -703,8 +704,8 @@ Built in `src/run.rs` (with `src/run/ending.rs` and `src/run/prompts.rs`) and
   pending, since an agent streams its reply in many small parts. The Hub's changes (a sync
   ended, an event raised or read, Autopilot launched or paused, a pipeline of any project
   this app has open moved on) come by a call of their own,
-  `window.postil.hubChanged()`, coalesced the same way: the page then reads the Hub again, or
-  only its badge's count while the Hub is hidden, and reads neither for a run's chunk. A
+  `window.postil.hubChanged()`, coalesced the same way: the page then reads the Hub again,
+  hidden or not, as the dock of Code and Map says what waits, and does not for a run's chunk. A
   pipeline another Postil process runs tells this one nothing: while the Hub shows one
   (`runsElsewhere` on its item's pipeline) the page reads the Hub again every 1.5 s.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`

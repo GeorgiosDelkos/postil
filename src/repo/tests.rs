@@ -388,6 +388,38 @@ fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
     }
 }
 
+/// Git refuses to add a nested repository with no commit, and so to snapshot the working tree.
+#[test]
+fn working_diff_shows_the_tracked_changes_beside_what_git_cannot_add() {
+    let dir = TempDir::new("repo-working-diff-unaddable");
+    init_repo(dir.path());
+    let repo = Repo::open(dir.path()).unwrap();
+    fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    repo.commit_all("first").unwrap();
+    fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+    let nested = dir.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "--quiet"]).unwrap();
+    fs::write(nested.join("b.txt"), "b\n").unwrap();
+    assert!(matches!(repo.snapshot(), Err(Error::Git { .. })));
+
+    for file in [None, Some("a.txt")] {
+        let diff = repo.working_diff(file).unwrap();
+        assert!(diff.patch.contains("-one\n+two\n"), "{diff:?}");
+        assert_eq!(diff.new_files_left_out, file.is_none());
+    }
+    // A new file asked for by name is not said to be committed.
+    fs::write(dir.path().join("new.txt"), "new\n").unwrap();
+    let diff = repo.working_diff(Some("new.txt")).unwrap();
+    assert_eq!(diff.patch, "");
+    assert!(diff.new_files_left_out);
+    // Once git can read it all again, so are the new files.
+    fs::remove_dir_all(nested.join(".git")).unwrap();
+    let diff = repo.working_diff(None).unwrap();
+    assert!(diff.patch.contains("+++ b/nested/b.txt\n"), "{diff:?}");
+    assert!(!diff.new_files_left_out);
+}
+
 /// A repository whose working tree changes `small.txt` (one line), `large.txt` (400
 /// lines of 100 bytes added, 2 removed), `tiny.txt` (one line), a binary file, and renames
 /// `old.txt` to `new.txt`: the diffs the bounded reader's tests read.

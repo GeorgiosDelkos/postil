@@ -108,6 +108,9 @@ pub(crate) struct PageDiff {
     /// Whether the diff went on past what is read of one: the files after the last in
     /// `patch` are not in it, and that last one's counts stop where the reading did.
     pub(crate) cut_short: bool,
+    /// Whether new files may be missing from it: git could not read all of the working tree, so
+    /// only the changes to tracked files are in `patch` ([`Repo::working_diff`]).
+    pub(crate) new_files_left_out: bool,
 }
 
 /// A file of a [`PageDiff`] whose diff is too large to show, with the line counts its hunks
@@ -2262,11 +2265,13 @@ impl Repo {
 
     /// All uncommitted changes in the working tree against `HEAD` (or against nothing when the
     /// repository has no commits yet), as the page reads them ([`PageDiff`]), or only those to
-    /// `file` when given. An untracked file that is not ignored is a new file in it.
+    /// `file` when given. An untracked file that is not ignored is a new file in it, unless git
+    /// cannot snapshot the working tree: then only the changes to tracked files are, and the
+    /// reply says so.
     ///
     /// # Errors
     ///
-    /// [`Error::OutsideRepository`] as for [`Repo::read`], and those of [`Repo::snapshot`].
+    /// [`Error::OutsideRepository`] as for [`Repo::read`], and the git errors.
     pub(crate) fn working_diff(&self, file: Option<&str>) -> Result<PageDiff> {
         self.working_diff_within(file, DiffLimits::PAGE)
     }
@@ -2281,10 +2286,28 @@ impl Repo {
             Some(head) => head,
             None => self.empty_tree()?,
         };
-        let after = self.snapshot()?;
-        let between = [before.as_str(), after.as_str(), "--"];
-        let against = [&between, file.as_deref().as_slice()].concat();
-        page_diff(&self.root, &against, limits)
+        let mut against = vec![before.as_str()];
+        let after = match self.snapshot() {
+            Ok(tree) => Some(tree),
+            // One untracked item git cannot add (a file it may not read, a repository with no
+            // commit) must not hide every other change: the files as they are, without it.
+            Err(Error::Git { .. }) => None,
+            Err(error) => return Err(error),
+        };
+        against.extend(after.as_deref());
+        against.push("--");
+        against.extend(file.as_deref());
+        let diff = page_diff(&self.root, &against, limits)?;
+        // The diff of one file git tracks is whole without the new ones.
+        let new_files_left_out = after.is_none()
+            && match file.as_deref() {
+                Some(file) => git(&self.root, &["ls-files", "--", file])?.is_empty(),
+                None => true,
+            };
+        Ok(PageDiff {
+            new_files_left_out,
+            ..diff
+        })
     }
 
     /// The ignored folders of the working tree that are on disk, such as `target`,

@@ -8,7 +8,7 @@
 
 import { createMruSwitcher } from "./app-mru.js";
 import { runBench } from "./bench.js";
-import { changesView } from "./changes-view.js";
+import { NEW_FILES_LEFT_OUT, changesView } from "./changes-view.js";
 import { codeDock } from "./code-dock.js";
 import { codeView } from "./code-view.js";
 import { contextMenu } from "./context-menu.js";
@@ -274,6 +274,7 @@ setFileLinks({
 // Shows what runs `from` to `to` changed in the code pane, scrolled to the first hunk
 // `match(file, hunk)` holds when given (changes-view.js, `show`).
 function showChangesAt(from, to, match) {
+  if (composerHolds("showing the changes")) return;
   tray.closeSend();
   // A window too narrow for both panes gives this one to the code, where the changes show.
   showCode();
@@ -424,10 +425,11 @@ async function openDiff(url, title, nothing) {
     const diff = await response.json();
     if (isLate()) return;
     if (!diff.patch.trim()) {
-      showToast(nothing);
+      if (diff.newFilesLeftOut) showError(NEW_FILES_LEFT_OUT);
+      else showToast(nothing);
       return;
     }
-    if (guardDraft("showing other changes")) return;
+    if (guardDraft("showing other changes") || composerHolds("showing other changes")) return;
     tray.closeSend();
     showCode();
     changes.showRawDiff(title, diff);
@@ -754,6 +756,7 @@ const hub = hubView({
   showSelf: () => showHub(),
   clearDone: (id, label) => runsMain.deleteWorkItem(id, label),
   onBadgeChange: updateHubBadge,
+  onHiddenChange: () => dock.draw(),
   getSettingsView: () => settings.view(),
   setAutopilotEnabled: (enabled) => settings.setAutopilotEnabled(enabled),
   openSettings: (section) => settings.open(section),
@@ -783,6 +786,7 @@ const hub = hubView({
     if (state.projectOpen && state.repo?.root === path) {
       hideHub();
       setFilesOpen(true);
+      showCode();
       return;
     }
     if (guardDraft("opening another project")) return;
@@ -1166,6 +1170,15 @@ function hideHub({ persist = true } = {}) {
   pressWorkspace({ persist });
 }
 
+// The changes cover the code, and with it a note being written on it: an empty one is closed,
+// and one with text holds them back. Returns whether it does.
+function composerHolds(action) {
+  if (!state.composer) return false;
+  if (state.composer.text.trim()) return guardDraft(action, { views: false });
+  void code.closeComposer({ save: false });
+  return false;
+}
+
 // Hides the full-canvas Hub covering the Code workspace.
 function hideViews({ persist = true } = {}) {
   hideHub({ persist });
@@ -1179,7 +1192,10 @@ async function openWorkspaceFromHub({ openMap = false } = {}) {
     hideHub({ persist: false });
     pressWorkspace({ persist: true });
     if (openMap) setMapOpen(true);
-    else setFilesOpen(true);
+    else {
+      setFilesOpen(true);
+      showCode();
+    }
     return;
   }
   let repoPath = hub.preferredRepoPath();

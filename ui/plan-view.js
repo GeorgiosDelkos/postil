@@ -255,18 +255,20 @@ export function planView({
   }
 
   function editDraftFor(plan) {
-    let draft = ui.editDrafts.get(plan.id);
-    if (!draft) {
-      draft = initialEditDraft(plan);
-      ui.editDrafts.set(plan.id, draft);
-    }
+    const now = initialEditDraft(plan);
+    const kept = ui.editDrafts.get(plan.id);
+    // One nothing was typed in follows the plan, which the planner may have changed since.
+    if (kept && (isEditDraftDirty(kept) || !differs(kept.base, now))) return kept;
+    // `base` is the plan as it was when the draft was begun.
+    const draft = { ...now, base: now };
+    ui.editDrafts.set(plan.id, draft);
     return draft;
   }
 
-  function isEditDraftDirty(plan, draft) {
-    if (!plan || !draft) return false;
-    const base = initialEditDraft(plan);
-    return Object.keys(base).some((key) => draft[key] !== base[key]);
+  const differs = (base, draft) => Object.keys(base).some((key) => draft[key] !== base[key]);
+
+  function isEditDraftDirty(draft) {
+    return Boolean(draft) && differs(draft.base, draft);
   }
 
   function proposalSetFor(plan) {
@@ -368,13 +370,17 @@ export function planView({
     return next;
   }
 
+  // Whether `plan` has edits not saved yet, which what is asked of it would leave out; says so.
+  function editsHold(plan) {
+    if (!isEditDraftDirty(ui.editDrafts.get(plan.id))) return false;
+    onError?.("Save or cancel your edits of the plan first.");
+    return true;
+  }
+
   async function sendTurn(plan, promptText, { split = false } = {}) {
     const text = String(promptText ?? "").trim();
     if (!text || ui.startingTurn.has(plan.id) || plan.activeRunId) return;
-    if (isEditDraftDirty(plan, ui.editDrafts.get(plan.id))) {
-      onError?.("Save or cancel your edits of the plan first.");
-      return;
-    }
+    if (editsHold(plan)) return;
     ui.lastRunKind.set(plan.id, split ? "split" : "turn");
     ui.startingTurn.add(plan.id);
     ui.turnFrom.set(plan.id, turnState(plan));
@@ -411,7 +417,7 @@ export function planView({
       onError?.("Draft a plan before requesting a Plan Judge critique.");
       return;
     }
-    if (plan.activeRunId || ui.startingTurn.has(plan.id)) return;
+    if (plan.activeRunId || ui.startingTurn.has(plan.id) || editsHold(plan)) return;
     ui.lastRunKind.set(plan.id, "judge");
     ui.startingTurn.add(plan.id);
     ui.turnFrom.set(plan.id, turnState(plan));
@@ -476,7 +482,7 @@ export function planView({
     ) {
       return;
     }
-    if (isEditDraftDirty(plan, ui.editDrafts.get(plan.id))) {
+    if (isEditDraftDirty(ui.editDrafts.get(plan.id))) {
       onError?.("Save your plan edits before exporting to docs/plans/.");
       return;
     }
@@ -502,6 +508,7 @@ export function planView({
     { publishSubIssues = false, createNew = false, launch = false } = {},
   ) {
     if (ui.publishing.has(plan.id) || ui.launching.has(plan.id) || plan.activeRunId) return;
+    if (editsHold(plan)) return;
     ui.publishing.add(plan.id);
     renderMain();
     try {
@@ -540,7 +547,7 @@ export function planView({
   }
 
   async function launchIssueLane(plan, issue) {
-    if (!onLaunchLane || ui.launching.has(plan.id)) return;
+    if (!onLaunchLane || ui.launching.has(plan.id) || editsHold(plan)) return;
     ui.launching.add(plan.id);
     renderMain();
     try {
@@ -1317,8 +1324,8 @@ export function planView({
   // The plan with something written and not saved, and the sub-issue when its title is it.
   function draftTarget() {
     for (const [planId, draft] of ui.editDrafts) {
-      const plan = ui.plans.find((p) => p.id === planId);
-      if (isEditDraftDirty(plan, draft)) return { planId, part: "edit" };
+      const known = ui.plans.some((p) => p.id === planId);
+      if (known && isEditDraftDirty(draft)) return { planId, part: "edit" };
     }
     for (const [planId, text] of ui.promptDrafts) {
       if (String(text ?? "").trim() && ui.plans.some((p) => p.id === planId)) {
