@@ -13,6 +13,7 @@ use serde::Serialize;
 use crate::analysis;
 use crate::error::{Error, Result, error_chain};
 use crate::notes;
+use crate::repo::Clashes;
 use crate::run::log::{
     Run, held_threads, hold_thread_lock, read_header, remove_thread_lock, run_number, run_numbers,
 };
@@ -60,7 +61,7 @@ impl Runner {
     /// thread then stays open, and the error ([`Error::AppliedNotRecorded`]) says the changes were
     /// applied, and why.
     ///
-    /// Returns the files left with conflict markers, which only [`Ending::ApplyThreeWay`] does.
+    /// Returns the files that clash, which only [`Ending::ApplyThreeWay`] leaves.
     ///
     /// # Errors
     ///
@@ -71,7 +72,7 @@ impl Runner {
     /// only reads; [`Error::ThreadChanged`] when the check fails; [`Error::ApplyConflict`] when
     /// the changes do not fit the working tree, which then stays as it was; as
     /// [`thread::update`]; and as [`thread::free`], once the thread is marked ended.
-    pub(crate) fn end_thread(&self, id: &str, ending: Ending) -> Result<Vec<String>> {
+    pub(crate) fn end_thread(&self, id: &str, ending: Ending) -> Result<Clashes> {
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
         // While the thread is busy in this window, its run holds the thread's lock, or a
         // review between two stages is about to take it from the reader thread: either would
@@ -99,13 +100,13 @@ impl Runner {
         }
         thread::check_place(&self.repo, home, &thread)?;
         let tip = thread::check(&self.repo, home, &thread)?;
-        let mut clashed = Vec::new();
+        let mut clashed = Clashes::default();
         if applying {
-            let patch = self.repo.patch(&thread.fork, &tip)?;
             let apply_res = if ending == Ending::ApplyThreeWay {
-                self.repo.apply_three_way(&patch)
+                self.repo.apply_three_way(&thread.fork, &tip)
             } else {
-                self.repo.apply(&patch).map(|()| Vec::new())
+                let patch = self.repo.patch(&thread.fork, &tip)?;
+                self.repo.apply(&patch).map(|()| Clashes::default())
             };
             clashed = apply_res.map_err(|error| match error {
                 Error::Git { stderr, .. } => Error::ApplyConflict {

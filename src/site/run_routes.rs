@@ -324,8 +324,9 @@ impl Site {
         } else {
             Ending::Apply
         };
-        let conflicts = self.runner()?.end_thread(&request.thread, ending)?;
-        Ok(to_json(&serde_json::json!({ "conflicts": conflicts })))
+        Ok(to_json(
+            &self.runner()?.end_thread(&request.thread, ending)?,
+        ))
     }
 
     /// The reply to the `POST` routes under `/api/thread` whose body is the thread alone

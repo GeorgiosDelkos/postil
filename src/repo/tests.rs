@@ -1034,19 +1034,18 @@ fn a_three_way_apply_that_cannot_read_the_working_tree_says_so_apart_from_a_conf
     fs::write(root.join("a.txt"), "two\n").unwrap();
     repo.commit_all("second").unwrap();
     let tip = repo.head().unwrap().unwrap();
-    let patch = repo.patch(&fork, &tip).unwrap();
     git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
 
     // A tracked file changed and then made unreadable.
     fs::write(root.join("secret.txt"), "changed\n").unwrap();
     fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
-    let refused = repo.apply_three_way(&patch);
+    let refused = repo.apply_three_way(&fork, &tip);
     fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o644)).unwrap();
     let error = refused.unwrap_err();
     assert!(matches!(error, Error::ReadWorkingTree { .. }), "{error:?}");
     assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "one\n");
 
-    repo.apply_three_way(&patch).unwrap();
+    repo.apply_three_way(&fork, &tip).unwrap();
     assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
 }
 
@@ -1065,13 +1064,14 @@ fn a_three_way_apply_merges_with_an_untracked_file() {
     fs::write(root.join("tests/new é.txt"), "theirs\n").unwrap();
     fs::write(root.join("tests/other.txt"), "other\n").unwrap();
     let tip = repo.commit_all("second").unwrap();
-    let patch = repo.patch(&fork, &tip).unwrap();
     git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
 
     fs::create_dir_all(root.join("tests")).unwrap();
     let new = root.join("tests/new é.txt");
     fs::write(&new, "mine\n").unwrap();
-    assert_eq!(repo.apply_three_way(&patch).unwrap(), ["tests/new é.txt"]);
+    let clashes = repo.apply_three_way(&fork, &tip).unwrap();
+    assert_eq!(clashes.conflicts, ["tests/new é.txt"]);
+    assert_eq!(clashes.kept, [""; 0]);
     let merged = fs::read_to_string(&new).unwrap();
     assert!(
         merged.contains("<<<<<<<") && merged.contains("mine\n") && merged.contains("theirs\n"),
@@ -1086,8 +1086,98 @@ fn a_three_way_apply_merges_with_an_untracked_file() {
     // The same text on both sides is no conflict.
     fs::write(root.join("a.txt"), "one\n").unwrap();
     fs::write(&new, "theirs\n").unwrap();
-    assert_eq!(repo.apply_three_way(&patch).unwrap(), [""; 0]);
+    assert_eq!(
+        repo.apply_three_way(&fork, &tip).unwrap(),
+        Clashes::default()
+    );
     assert_eq!(fs::read_to_string(&new).unwrap(), "theirs\n");
+}
+
+/// git writes a rename over a file that has its new name, and says it applied cleanly: the
+/// engineer's file is merged with instead, whether they added it or not.
+#[test]
+fn a_three_way_apply_renames_nothing_over_the_engineer_s_file() {
+    let dir = TempDir::new("repo-apply-rename");
+    let root = dir.path();
+    init_repo(root);
+    let text = "a\nb\nc\nd\ne\nf\ng\nh\n";
+    fs::write(root.join("old.txt"), text).unwrap();
+    let repo = Repo::open(root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    git(root, &["mv", "old.txt", "new.txt"]).unwrap();
+    fs::write(root.join("new.txt"), text.replace("h\n", "thread\n")).unwrap();
+    let tip = repo.commit_all("second").unwrap();
+
+    for tracked in [false, true] {
+        git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+        fs::write(root.join("new.txt"), "mine\n").unwrap();
+        if tracked {
+            git(root, &["add", "new.txt"]).unwrap();
+        }
+        let clashes = repo.apply_three_way(&fork, &tip).unwrap();
+        assert_eq!(clashes.conflicts, ["new.txt"], "tracked: {tracked}");
+        let merged = fs::read_to_string(root.join("new.txt")).unwrap();
+        assert!(
+            merged.contains("mine\n") && merged.contains("thread\n"),
+            "{merged}"
+        );
+        assert!(!root.join("old.txt").exists());
+        fs::remove_file(root.join("new.txt")).unwrap();
+    }
+
+    // With nothing in its way it is a rename, which takes the engineer's edits along.
+    git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+    fs::write(root.join("old.txt"), text.replace("a\n", "mine\n")).unwrap();
+    let clashes = repo.apply_three_way(&fork, &tip).unwrap();
+    assert_eq!(clashes, Clashes::default());
+    let merged = fs::read_to_string(root.join("new.txt")).unwrap();
+    assert_eq!(
+        merged,
+        text.replace("a\n", "mine\n").replace("h\n", "thread\n")
+    );
+
+    // A new case is a name that is taken, on a disk that ignores case.
+    git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+    drop(fs::remove_file(root.join("new.txt")));
+    git(root, &["mv", "old.txt", "Old.txt"]).unwrap();
+    let cased = repo.commit_all("cased").unwrap();
+    git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+    let clashes = repo.apply_three_way(&fork, &cased).unwrap();
+    assert_eq!(clashes, Clashes::default());
+    let names: Vec<_> = fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".txt"))
+        .collect();
+    assert_eq!(names, ["Old.txt"]);
+    assert_eq!(fs::read_to_string(root.join("Old.txt")).unwrap(), text);
+}
+
+/// git cannot mark a conflict in a binary file, nor merge one with a symbolic link.
+#[test]
+fn a_three_way_apply_keeps_the_engineer_s_where_nothing_can_be_merged() {
+    let dir = TempDir::new("repo-apply-binary");
+    let root = dir.path();
+    init_repo(root);
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    fs::write(root.join("new.png"), b"\0theirs").unwrap();
+    let tip = repo.commit_all("second").unwrap();
+    std::os::unix::fs::symlink("a.txt", root.join("link")).unwrap();
+    let linked = repo.commit_all("third").unwrap();
+    git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+
+    fs::write(root.join("new.png"), b"\0mine").unwrap();
+    let clashes = repo.apply_three_way(&fork, &tip).unwrap();
+    assert_eq!(clashes.kept, ["new.png"]);
+    assert_eq!(clashes.conflicts, [""; 0]);
+    assert_eq!(fs::read(root.join("new.png")).unwrap(), b"\0mine");
+
+    fs::write(root.join("link"), "mine\n").unwrap();
+    let refused = repo.apply_three_way(&tip, &linked);
+    assert!(matches!(refused, Err(Error::Git { .. })), "{refused:?}");
+    assert_eq!(fs::read_to_string(root.join("link")).unwrap(), "mine\n");
 }
 
 #[test]

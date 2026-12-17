@@ -1321,6 +1321,9 @@ function buildThreadTimeline(item, nowMs) {
   const cancelledOrUnfinished =
     run &&
     !isLiveRun &&
+    // The thread went on since: its pull request, or what was applied, has the next step.
+    !pr &&
+    thread?.state !== "applied" &&
     (run.status === "unfinished" ||
       (run.status === "ended" && (endReason(run) ?? "end_turn") !== "end_turn"));
 
