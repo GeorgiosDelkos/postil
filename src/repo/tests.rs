@@ -1367,6 +1367,18 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
         assert_eq!(left.count(), 0);
     }
 
+    // Reading a pipe would never end.
+    fs::remove_file(path("a.txt")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(path("a.txt"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let piped = repo.keep(&repo.file_changes(&fork, &tip).unwrap());
+    assert!(matches!(piped, Err(Error::ReadWorkingTree { .. })));
+    fs::remove_file(path("a.txt")).unwrap();
+    fs::write(path("a.txt"), &mine).unwrap();
+
     // What stood in the way gone, it applies, and leaves no copies either.
     repo.apply(&fork, &tip).unwrap();
     assert_eq!(

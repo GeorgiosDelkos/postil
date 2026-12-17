@@ -67,6 +67,10 @@ impl Kept {
         let was = match fs::symlink_metadata(path) {
             Ok(found) if found.is_dir() => Was::Folder,
             Ok(found) if found.is_symlink() => Was::Link(fs::read_link(path)?, stamp(&found)),
+            // To read a pipe would wait for a writer.
+            Ok(found) if !found.is_file() => {
+                return Err(io::Error::other("it is neither a file nor a folder"));
+            }
             Ok(found) => {
                 fs::create_dir_all(&self.dir)?;
                 let copy = self.dir.join(self.files.len().to_string());

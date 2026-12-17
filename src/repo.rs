@@ -2217,11 +2217,17 @@ impl Repo {
     /// A name no other Apply uses, in this window or another, for what one needs on the disk.
     fn apply_scratch(&self, what: &str) -> PathBuf {
         static APPLIES: AtomicU64 = AtomicU64::new(0);
-        self.postil_dir().join("apply").join(format!(
-            "{}.{}.{what}",
-            std::process::id(),
-            APPLIES.fetch_add(1, Ordering::Relaxed)
-        ))
+        loop {
+            let path = self.postil_dir().join("apply").join(format!(
+                "{}.{}.{what}",
+                std::process::id(),
+                APPLIES.fetch_add(1, Ordering::Relaxed)
+            ));
+            // Copies an earlier process could not put back stay, also when its number is reused.
+            if !path.exists() {
+                return path;
+            }
+        }
     }
 
     /// Copies of the files `changes` writes or removes.
