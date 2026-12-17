@@ -23,9 +23,9 @@ const isFinal = (view) => view.status === "ended" || view.status === "failed";
 // `render()` is called after anything the store holds changed; `onChange(run, previous,
 // { liveEnded })` after every fetch that changed the latest run, `liveEnded` whether a live run
 // other than the latest ended in it (an analysis, or a run that frees one of the 3 places);
-// `onLoaded()` after an older run was read; `onApplied({ conflicts, kept })` after an Apply, which may
-// have written the working tree, with the files that clash (`Clashes` in src/repo.rs); `onError(text)` with the
-// reason a request failed.
+// `onLoaded()` after an older run was read; `onApplied({ conflicts, kept })` after an Apply,
+// which may have written the working tree, with the files that clash (`Clashes`, src/repo.rs);
+// `onError(text)` with the reason a request failed.
 export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   // The latest run, followed as it changes.
   let run = null;

@@ -1068,7 +1068,9 @@ Three things end a thread, each one of the engineer's clicks:
   the engineer's git config, piped to `git apply --whitespace=nowarn`. Plain `git apply`
   changes files only and is atomic ("fails the whole patch and does not touch the working
   tree when some of the hunks do not apply", `git help apply`), so a patch that does not fit
-  is refused (409) with the files that clash, and the thread stays open. **3-Way Apply**
+  is refused (409) with the files that clash, and the thread stays open. One thing git finds
+  too late, when it has removed files it was to write again: a folder where a file goes, or a
+  file where a folder does. Postil refuses those first (`Repo::check_room`). **3-Way Apply**
   (`threeWay` on `/api/thread/apply`) merges instead, with `git apply --3way`: a hunk that
   overlaps the engineer's own edits is merged into them, with conflict markers where the two
   clash, and the thread ends applied; the page names the files that have them, and those

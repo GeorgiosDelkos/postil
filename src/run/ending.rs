@@ -105,8 +105,9 @@ impl Runner {
             let apply_res = if ending == Ending::ApplyThreeWay {
                 self.repo.apply_three_way(&thread.fork, &tip)
             } else {
-                let patch = self.repo.patch(&thread.fork, &tip)?;
-                self.repo.apply(&patch).map(|()| Clashes::default())
+                self.repo
+                    .apply(&thread.fork, &tip)
+                    .map(|()| Clashes::default())
             };
             clashed = apply_res.map_err(|error| match error {
                 Error::Git { stderr, .. } => Error::ApplyConflict {
