@@ -32,8 +32,8 @@ use crate::agents::find_program;
 use crate::error::{Error, Result, error_chain};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
-use crate::run::Runner;
 use crate::run::log::hold_thread_lock;
+use crate::run::{PrChange, Runner};
 use crate::settings::Settings;
 use crate::standards;
 use crate::sync::lock;
@@ -467,6 +467,9 @@ impl Runner {
             runner
                 .repo
                 .push_commit_to(&push.remote, &push.tip, &target_ref, search_path)?;
+            if let Some(pr) = &push.thread.pull_request {
+                runner.notify_pr_changed(&pr.url, PrChange::Pushed(&push.tip));
+            }
             thread::update(&runner.repo, &thread_id, |stored| {
                 stored.tip.clone_from(&push.tip);
                 if let Some(pr) = &mut stored.pull_request {
@@ -571,7 +574,7 @@ impl Runner {
         self.spawn_pull_work(id, move |search_path| {
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
             github::pr_ready(&program, runner.repo.root(), search_path, &pull.url)?;
-            runner.notify_pr_ready(&pull.url);
+            runner.notify_pr_changed(&pull.url, PrChange::Ready);
             thread::update(&runner.repo, &thread_id, |stored| {
                 if let Some(pr) = &mut stored.pull_request {
                     pr.is_draft = Some(false);

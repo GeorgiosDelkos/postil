@@ -441,13 +441,16 @@ fn a_message_goes_on_across_the_calls_that_land_in_its_sentence() {
         // A block of its own in the same message, after a finished sentence.
         message("```json\n{}\n```", "m1"),
         tool("t5"),
-        message("Next.", "m2"),
+        message("**Done**", "m2"),
+        tool("t6"),
+        // Nor is a fence glued to a line that ends in no full stop: it would not be read.
+        message("```json\n[]\n```", "m2"),
     ] {
         run.record(entry);
     }
     assert_eq!(
         run.state().reply(),
-        "Four reviewers are running. All of them.\n\n```json\n{}\n```\n\nNext."
+        "Four reviewers are running. All of them.\n\n```json\n{}\n```\n\n**Done**\n\n```json\n[]\n```"
     );
 }
 

@@ -5,7 +5,8 @@ use super::*;
 use crate::agents::Scanner;
 use crate::memory::Memory;
 use crate::repo::Repo;
-use crate::run::Signals;
+use crate::run::log::{InThread, Opening, Origin, Run};
+use crate::run::{MAX_DIFF_FILES, Point, Signals};
 use crate::testing::TempDir;
 
 /// A pipeline `id` for `kind` #7 in `status`, with a stage of each of `stages`, the first
@@ -1798,6 +1799,7 @@ fn a_review_shows_the_files_a_command_wrote() {
             before: Some("old\n".to_owned()),
             after: "new\n".to_owned(),
         }],
+        unshown: Vec::new(),
         report: None,
         memories: review::MemoryBlock::default(),
     };
@@ -1817,6 +1819,39 @@ fn a_review_shows_the_files_a_command_wrote() {
         ],
         "the agent's own edit once, then the rest"
     );
+
+    assert_eq!(work.unshown, Vec::<String>::new());
+
+    // The review of an issue's implementation is shown them too.
+    let runs = runner.repo.runs_dir();
+    fs::create_dir_all(&runs).unwrap();
+    let run = Run::create(&runs, InThread::New, None, |_| {
+        Ok(Opening {
+            agent: "Fake",
+            notes: Vec::new(),
+            prompt: "p".to_owned(),
+            origin: Origin::Notes,
+            read_only: false,
+        })
+    })
+    .unwrap();
+    run.record_snapshot(Point::Before, before.clone());
+    run.record_snapshot(Point::After, after.clone());
+    let mut pipeline = running("R1", std::process::id());
+    pipeline.implement_run_id = Some(run.state().header.id.clone());
+    let reviewed = runner.work_for_issue_review(&pipeline, pipeline.memory_block());
+    assert_eq!(reviewed.diffs.len(), 3);
+
+    // What has no text to show, or is past the most shown, is named.
+    fs::write(dir.path().join("blob"), [0xff, 0x00]).unwrap();
+    for n in 0..MAX_DIFF_FILES {
+        fs::write(dir.path().join(format!("many{n:02}")), "x").unwrap();
+    }
+    let many = runner.repo.snapshot().unwrap();
+    let mut work = reported();
+    runner.add_command_edits(&mut work, Some(&after), Some(&many));
+    assert_eq!(work.diffs.len(), 1 + MAX_DIFF_FILES - 1);
+    assert_eq!(work.unshown, ["blob", "many63"]);
 
     // No snapshot after the run, or one that changed nothing: the edits alone.
     for after in [None, Some(before.as_str())] {

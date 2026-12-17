@@ -137,10 +137,10 @@ function emptyFold() {
 
 // Whether `part`, a later part of the message `open` with steps drawn between the two, goes on
 // in its sentence rather than starting a new block: the agent's parts keep their own spaces, so
-// text that follows a finished sentence with none is a block of its own. src/run/log.rs
-// (`carries_on`) has the same rule.
+// text that follows a finished sentence with none is a block of its own. So is a fenced one, which
+// is read only where it starts a line. src/run/log.rs (`carries_on`) has the same rule.
 function carriesOn(open, part) {
-  return !/[.:!?`]$/.test(open) || /^\s/.test(part);
+  return !part.startsWith("```") && (!/[.:!?`]$/.test(open) || /^\s/.test(part));
 }
 
 // Folds the entries of `entries` after those of `base` into a copy of `base`'s items. The

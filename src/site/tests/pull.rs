@@ -6,6 +6,7 @@
 //! fails while a `fail` file is there, and says a pull request exists while `exists` is. A
 //! run's failed log is its `log` file.
 
+use super::hub::sample_auto_issue;
 use super::threads::{end, thread};
 use super::*;
 use crate::agents::find_program;
@@ -1185,19 +1186,47 @@ fn marking_a_thread_s_pull_request_ready_updates_the_hub() {
     let (repo, site, nudges, _gh, _bare) = published("pull-ready-thread-hub");
     let path = repo.root.to_string_lossy().into_owned();
     site.hub.seed_snapshot(&path, Vec::new());
-    let is_draft = || {
+    let hub_pr = || {
         let (_, raw) = get(&site, "postil://localhost/api/hub");
         let hub: serde_json::Value = serde_json::from_str(&raw).unwrap();
         let items = hub["items"].as_array().unwrap();
         let pr = items.iter().find(|item| item["kind"] == "pullRequest");
-        pr.unwrap_or_else(|| panic!("the Hub has no pull request: {raw}"))["isDraft"].clone()
+        pr.unwrap_or_else(|| panic!("the Hub has no pull request: {raw}"))
+            .clone()
     };
     sent(&site, &nudges, "one");
     assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
     settled(&site, &nudges, "R1");
-    assert_eq!(is_draft(), true);
+    assert_eq!(hub_pr()["isDraft"], true);
 
     assert_eq!(ask(&site, "pr/ready", "R1").0, StatusCode::OK);
     settled(&site, &nudges, "R1");
-    assert_eq!(is_draft(), false);
+    let ready = hub_pr();
+    assert_eq!(ready["isDraft"], false);
+    assert_eq!(ready["settling"], true, "its checks start only now");
+}
+
+#[test]
+fn a_push_to_a_thread_s_pull_request_has_the_hub_wait_for_its_checks() {
+    let (repo, site, nudges, _gh, _bare) = published("pull-push-hub");
+    let path = repo.root.to_string_lossy().into_owned();
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    let mut pr = sample_auto_issue(&path, 7, "one");
+    pr.kind = WorkKind::PullRequest;
+    pr.head_oid = opened["pullRequest"]["lastPushed"]
+        .as_str()
+        .map(str::to_owned);
+    site.hub.seed_snapshot(&path, vec![pr]);
+    let settling = || {
+        let (_, raw) = get(&site, "postil://localhost/api/hub");
+        let hub: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        hub["items"][0]["settling"].as_bool().unwrap_or(false)
+    };
+    assert!(!settling());
+    assert_eq!(ask(&site, "pr/push", "R1").0, StatusCode::OK);
+    let pushed = settled(&site, &nudges, "R1");
+    assert!(pushed["pullRequestWork"].is_null(), "{pushed}");
+    assert!(settling());
 }

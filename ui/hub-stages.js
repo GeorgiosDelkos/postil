@@ -520,8 +520,11 @@ export function buildMergeChecklistStage(
   const codeReviewRow = summarizeMergeCodeReview(item, { prHub, prThread, unpushed });
 
   const some = (n, word) => `${n} ${word}`;
-  const checksLamp =
-    failingChecks > 0
+  // Just pushed to or marked ready: the checks the Hub holds are of before.
+  const settling = Boolean(prHub?.settling);
+  const checksLamp = settling
+    ? ["Waiting", "live"]
+    : failingChecks > 0
       ? [some(failingChecks, "failing"), "failed"]
       : pendingChecks > 0
         ? [some(pendingChecks, "running"), "live"]
@@ -580,7 +583,7 @@ export function buildMergeChecklistStage(
   const nodes = [lamps(items)];
   const number = prHub?.number ?? fallbackPr?.number ?? null;
   const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
-  const clear = !isDraft && !conflicts && failingChecks === 0 && pendingChecks === 0;
+  const clear = !isDraft && !conflicts && !settling && failingChecks === 0 && pendingChecks === 0;
   if (url && clear && !prThread) {
     // No thread of Postil's opened it, so its controls cannot merge it.
     const merge = el("a", "pill is-main dock-main tone-cyan");

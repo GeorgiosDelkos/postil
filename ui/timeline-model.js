@@ -695,10 +695,13 @@ function buildReviewAndCiStage({
   );
   const readiness = prItem ? summarizePrReadiness(prItem) : null;
   const hasConflicts = isConflictingPr(prItem);
+  // Just pushed to or marked ready: the checks the Hub holds are of before.
+  const settling = Boolean(prItem?.settling);
   const hasFailingCi =
-    prItem?.checksState === "failing" || (prItem?.checks ?? []).some(isFailingCheck);
+    !settling && (prItem?.checksState === "failing" || (prItem?.checks ?? []).some(isFailingCheck));
   const hasActionCi = (readiness?.counts.action ?? 0) > 0;
-  const hasRunningCi = prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
+  const hasRunningCi =
+    settling || prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
   const prReviewLive = Boolean(
     prPipeline && (prPipeline.status === "running" || prPipeline.status === "awaitingGate"),
   );
@@ -909,7 +912,9 @@ function buildReviewAndCiStage({
       actionHint = "Review or Mark Ready →";
     } else if (hasRunningCi) {
       state = "active";
-      headline = `CI checks running (${readiness?.failures.detail || "in progress"})`;
+      headline = settling
+        ? "Waiting for its CI checks"
+        : `CI checks running (${readiness?.failures.detail || "in progress"})`;
     } else if (
       prOpen &&
       ((readiness?.counts.passed ?? 0) > 0 ||

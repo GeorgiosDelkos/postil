@@ -146,9 +146,18 @@ pub(crate) type PrMergedCallback =
 /// Site can immediately add it to the Hub PR list and trigger a background refresh.
 pub(crate) type PrOpenedCallback = Arc<dyn Fn(&Path, pull::OpenedPullRequest) + Send + Sync>;
 
-/// Callback invoked after [`Runner::ready_pull_request`] marks a pull request ready, so that the
-/// Hub stops showing it as a draft. Arguments: `(repo_root, pr_url)`.
-pub(crate) type PrReadyCallback = Arc<dyn Fn(&Path, &str) + Send + Sync>;
+/// What Postil did to an open pull request of a thread on GitHub.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PrChange<'a> {
+    /// Marked it ready for review.
+    Ready,
+    /// Pushed this commit to it.
+    Pushed(&'a str),
+}
+
+/// Callback invoked once GitHub took a change of a thread's pull request, so that the Hub shows
+/// it and follows its checks. Arguments: `(repo_root, pr_url, change)`.
+pub(crate) type PrChangedCallback = Arc<dyn Fn(&Path, &str, PrChange<'_>) + Send + Sync>;
 
 /// Tells the page that something changed. In the app it wakes the event loop, which calls
 /// the page; tests count the calls.
@@ -312,8 +321,8 @@ pub(crate) struct Runner {
     /// Optional Site-level callback fired after a draft PR is opened so Hub's PR list updates
     /// immediately.
     pr_opened_callback: Mutex<Option<PrOpenedCallback>>,
-    /// Optional Site-level callback fired after a thread's PR is marked ready.
-    pr_ready_callback: Mutex<Option<PrReadyCallback>>,
+    /// Optional Site-level callback fired after a thread's PR is pushed to or marked ready.
+    pr_changed_callback: Mutex<Option<PrChangedCallback>>,
     /// The pipelines file's run ids, each with its pipeline's, as read at the stamp kept with
     /// them ([`Runner::thread_of_pipeline_run`]): a run of no pipeline here is looked up in
     /// the file, and is asked about on every view of its thread.
@@ -396,7 +405,7 @@ impl Runner {
             space_reclaimer: Mutex::new(None),
             pr_merged_callback: Mutex::new(None),
             pr_opened_callback: Mutex::new(None),
-            pr_ready_callback: Mutex::new(None),
+            pr_changed_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
@@ -431,16 +440,16 @@ impl Runner {
         *lock(&self.pr_opened_callback) = Some(cb);
     }
 
-    /// Wires a Site-level callback invoked after a thread's PR is marked ready.
-    pub(crate) fn set_pr_ready_callback(&self, cb: PrReadyCallback) {
-        *lock(&self.pr_ready_callback) = Some(cb);
+    /// Wires a Site-level callback invoked after a thread's PR is pushed to or marked ready.
+    pub(crate) fn set_pr_changed_callback(&self, cb: PrChangedCallback) {
+        *lock(&self.pr_changed_callback) = Some(cb);
     }
 
-    /// Notifies Site (if wired) that the pull request at `url` is no longer a draft.
-    pub(super) fn notify_pr_ready(&self, url: &str) {
-        let cb = lock(&self.pr_ready_callback).clone();
+    /// Notifies Site (if wired) that GitHub took `change` of the pull request at `url`.
+    pub(super) fn notify_pr_changed(&self, url: &str, change: PrChange<'_>) {
+        let cb = lock(&self.pr_changed_callback).clone();
         if let Some(cb) = cb {
-            cb(self.repo.root(), url);
+            cb(self.repo.root(), url, change);
         }
     }
 
@@ -1574,13 +1583,17 @@ impl Runner {
             return;
         };
         let named: HashSet<&str> = work.diffs.iter().map(|diff| diff.path.as_str()).collect();
-        let paths: Vec<String> = changed
+        let mut paths: Vec<String> = changed
             .into_iter()
             .map(|changed| changed.path)
             .filter(|path| !named.contains(path.as_str()))
-            .take(MAX_DIFF_FILES)
             .collect();
-        work.diffs.extend(self.diffs_at(before, after, &paths));
+        let past = paths.split_off(paths.len().min(MAX_DIFF_FILES));
+        let diffs = self.diffs_at(before, after, &paths);
+        // Git has no text of these: binary, or too large.
+        paths.retain(|path| !diffs.iter().any(|diff| diff.path == *path));
+        work.diffs.extend(diffs);
+        work.unshown.extend(paths.into_iter().chain(past));
     }
 
     /// Reads only the header of run `of` (line 1 of its log), avoiding full `.jsonl` entry

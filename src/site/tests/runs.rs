@@ -892,6 +892,29 @@ fn a_reviewer_sees_the_reviewed_run_s_edits() {
     );
 }
 
+/// `writes` changes its files without reporting an edit, as a command does.
+#[test]
+fn a_reviewer_sees_the_files_the_reviewed_run_s_commands_wrote() {
+    let repo = TempRepo::new("run-review-command-edits");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "writes");
+    post_note(&site, "a.txt", 1, 1, "write it");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    set_reviewers(&site, "writes", &[("Reviewer", "reviewer")]);
+    let body = serde_json::json!({ "of": "R1" }).to_string();
+    assert_eq!(
+        post(&site, &format!("{RUN}/review"), &body).0,
+        StatusCode::OK
+    );
+    let review = wait_for_run(&site, &nudges, "R2");
+    let prompt = review["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("a.txt:\n```diff\n") && prompt.contains("new.txt (a new file):"),
+        "{prompt}"
+    );
+}
+
 /// The reviewed run's report reaches its reviewer: the changes it rated as needing no judgment
 /// are named for the reviewer to check, and the author's ask for a report is not passed on.
 #[test]

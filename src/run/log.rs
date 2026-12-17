@@ -1828,6 +1828,7 @@ impl RunState {
             prompt: self.header.prompt.clone(),
             reply: self.reply(),
             diffs,
+            unshown: Vec::new(),
             report,
             memories: MemoryBlock::default(),
         }
@@ -2300,10 +2301,11 @@ pub(super) use storage::{
 
 /// Whether `part`, a later part of the message `open` with steps drawn between the two, goes on
 /// in its sentence rather than starting a new block: the agent's parts keep their own spaces, so
-/// text that follows a finished sentence with none is a block of its own. `ui/run.js` has the
-/// same rule.
+/// text that follows a finished sentence with none is a block of its own. So is a fenced one,
+/// which is read only where it starts a line. `ui/run.js` has the same rule.
 fn carries_on(open: &str, part: &str) -> bool {
-    !open.ends_with(['.', ':', '!', '?', '`']) || part.starts_with(char::is_whitespace)
+    !part.starts_with("```")
+        && (!open.ends_with(['.', ':', '!', '?', '`']) || part.starts_with(char::is_whitespace))
 }
 
 #[cfg(test)]

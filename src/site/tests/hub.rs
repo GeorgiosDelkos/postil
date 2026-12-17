@@ -670,7 +670,7 @@ fn hub_badge_and_events_mark_read_round_trip() {
     );
 }
 
-fn sample_auto_issue(repo_path: &str, number: u64, title: &str) -> crate::hub::HubItem {
+pub(super) fn sample_auto_issue(repo_path: &str, number: u64, title: &str) -> crate::hub::HubItem {
     crate::hub::evaluate_issue(
         repo_path,
         "bg-b",

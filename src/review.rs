@@ -99,6 +99,8 @@ pub(crate) struct Work {
     pub(crate) prompt: String,
     pub(crate) reply: String,
     pub(crate) diffs: Vec<Diff>,
+    /// The files it changed that `diffs` does not show: not text, too large, or too many.
+    pub(crate) unshown: Vec<String>,
     pub(crate) report: Option<Report>,
     pub(crate) memories: MemoryBlock,
 }
@@ -116,6 +118,7 @@ impl fmt::Debug for Work {
         f.debug_struct("Work")
             .field("prompt_len", &self.prompt.len())
             .field("reply_len", &self.reply.len())
+            .field("unshown", &self.unshown)
             .field(
                 "diffs",
                 &self.diffs.iter().map(|diff| &diff.path).collect::<Vec<_>>(),
@@ -431,7 +434,7 @@ fn context(text: &mut String, work: &Work) {
         notes.trim_end(),
     )
     .expect("writing to a String cannot fail");
-    if work.diffs.is_empty() {
+    if work.diffs.is_empty() && work.unshown.is_empty() {
         // Edits made through a command report no diff, so "no file changed" could be false.
         text.push_str("No edit diffs were reported; read the files to see their state.\n\n");
     } else {
@@ -442,7 +445,7 @@ fn context(text: &mut String, work: &Work) {
         );
     }
     let mut left = DIFF_BUDGET;
-    let mut left_out: Vec<String> = Vec::new();
+    let mut left_out: Vec<String> = work.unshown.iter().map(|path| one_line(path)).collect();
     for diff in &work.diffs {
         let path = one_line(&diff.path);
         let new_file = if diff.before.is_none() {
@@ -486,7 +489,7 @@ fn context(text: &mut String, work: &Work) {
         let more = files.len() - named.len();
         write!(
             text,
-            "Edits left out for length ({edits}); read the files they changed: {}",
+            "Edits left out, for length or as not text ({edits}); read the files they changed: {}",
             named.join(", ")
         )
         .expect("writing to a String cannot fail");
@@ -657,6 +660,7 @@ mod tests {
                 before: Some("    one();\n".to_owned()),
                 after: "    two();\n".to_owned(),
             }],
+            unshown: Vec::new(),
             report: Some(Report {
                 steps: vec![
                     step("src/a.rs", Some((2, 2)), Risk::Mechanical),
@@ -1027,7 +1031,7 @@ mod tests {
         assert!(prompt.contains("+let edited_2107 = 2107;\n"), "{prompt}");
         assert!(
             prompt.contains(
-                "Edits left out for length (1); read the files they changed: src/huge.rs (a new \
+                "Edits left out, for length or as not text (1); read the files they changed: src/huge.rs (a new \
                  file).\n"
             ),
             "{prompt}"

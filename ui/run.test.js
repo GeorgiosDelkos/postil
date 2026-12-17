@@ -123,14 +123,23 @@ test("a message goes on across the calls that land in its sentence", () => {
     part(" All of them.", "m1"),
     call("t3"),
     part("A block of its own.", "m1"),
+    call("t4"),
+    part("**Done**", "m2"),
+    call("t5"),
+    part("```json\n[]\n```", "m2"),
   ]);
   assert.deepEqual(
     items.filter((item) => item.type === "message").map((item) => item.text),
-    ["Four reviewers are running. All of them.", "A block of its own."],
+    [
+      "Four reviewers are running. All of them.",
+      "A block of its own.",
+      "**Done**",
+      "```json\n[]\n```",
+    ],
   );
   assert.deepEqual(
     items.map((item) => item.type),
-    ["message", "tool", "tool", "tool", "message"],
+    ["message", "tool", "tool", "tool", "message", "tool", "message", "tool", "message"],
   );
 });
 

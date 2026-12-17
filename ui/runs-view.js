@@ -120,6 +120,7 @@ export function readyState(record, standing = null) {
     if (pr.isDraft !== false) return at("Draft pull request is open", "you", "prDraft");
     if (standing === "conflicts") return at("Conflicts with the base", "fail", "alertCircle");
     if (standing === "failing") return at("Checks are failing", "fail", "alertCircle");
+    if (standing === "action") return at("A check waits for someone", "you", "alertCircle");
     if (standing === "running") return at("Waiting for its checks", "work", "activity");
     return standing === "clear"
       ? at("Ready to merge", "you", "gitMerge")
@@ -172,7 +173,6 @@ export function runsView({
   onError,
   onListChange = () => {},
   // Pull request `number` was pushed to, marked ready or merged from here, its last push `pushed`.
-  onPrChanged = () => {},
   onWorkDeleted = null,
 }) {
   const ui = {
@@ -2182,7 +2182,7 @@ export function runsView({
   // What GitHub says of merging the pull request of thread `record`, as the Hub last read it.
   function standingOf(record) {
     const pr = record?.pullRequest;
-    return pr ? prStanding(hubPrOf(Number(prNumberOf(pr.url))), pr.lastPushed) : null;
+    return pr ? prStanding(hubPrOf(Number(prNumberOf(pr.url)))) : null;
   }
 
   function extrasSig(threadId) {
@@ -2305,8 +2305,6 @@ export function runsView({
       }
       runs.refreshThread(threadId);
       await Promise.all([runs.sync(), pipelineGate.sync()]);
-      const pr = runs.thread(threadId)?.pullRequest;
-      onPrChanged(Number(prNumberOf(pr?.url)), pr?.lastPushed ?? null);
     });
   }
 
@@ -2416,7 +2414,7 @@ export function runsView({
       const isDraft = pr.isDraft !== false;
       const next = ahead ? "push" : isDraft ? "ready" : "merge";
       // Nothing is the main thing to do while the checks run or fail; Merge stays at hand.
-      const held = ["conflicts", "failing", "running"].includes(standingOf(record));
+      const held = !["clear", null].includes(standingOf(record));
       // New commits are reviewed before they are pushed; otherwise a review is the rarer wish.
       if (reviewControl) (ahead ? acts : more).push(reviewControl);
       const buttons = {

@@ -697,17 +697,19 @@ export function isConflictingPr(item) {
   return String(item?.mergeable ?? "").toUpperCase() === "CONFLICTING";
 }
 
-// What GitHub says of merging a pull request whose last push from here was commit `pushed`, from
-// the Hub's `item` of it: "conflicts", "failing", "running" (the Hub's copy of an older commit
-// counts as that: the checks of the new one are still to come), "clear", or null when the Hub
-// has no copy.
-export function prStanding(item, pushed = null) {
+// What GitHub says of merging a pull request, from the Hub's `item` of it: "conflicts", "failing",
+// "action" (a check waits for someone), "running" (so does one Postil just changed count, whose
+// checks are still to be told: `settling`), "unknown" while GitHub works out whether it merges,
+// "clear", or null when the Hub has no copy.
+export function prStanding(item) {
   if (!item) return null;
-  if (pushed && item.headOid && item.headOid !== pushed) return "running";
+  if (item.settling) return "running";
   if (isConflictingPr(item)) return "conflicts";
   const buckets = new Set((item.checks ?? []).map(checkBucket));
   if (buckets.has("failed")) return "failing";
-  return buckets.has("running") ? "running" : "clear";
+  if (buckets.has("action")) return "action";
+  if (buckets.has("running")) return "running";
+  return String(item.mergeable ?? "").toUpperCase() === "UNKNOWN" ? "unknown" : "clear";
 }
 
 // Returns the one-click writable PR remediation action when a non-fork PR has merge conflicts

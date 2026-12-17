@@ -57,7 +57,7 @@ use crate::notes::{self, NewNote, Review};
 use crate::plans::PlanManager;
 use crate::recent;
 use crate::repo::{FileStamp, Repo};
-use crate::run::{Runner, Signals, StartedUpdate};
+use crate::run::{PrChange, Runner, Signals, StartedUpdate};
 #[cfg(test)]
 use crate::settings::RawSettings;
 use crate::settings::{self, Settings, TeamMemory};
@@ -570,6 +570,7 @@ impl Site {
         if let Some(key) = self.hub.record_opened_pr(repo_root, opened) {
             let use_memory = triages_with_memory(&self.current_settings(), self.memory.is_ready());
             self.hub.sync_repo(&key, use_memory);
+            self.hub.follow_pr(&key, &opened.number.to_string(), None);
         }
     }
 
@@ -958,9 +959,13 @@ impl Site {
             self.home.clone(),
             self.usage_file.clone(),
         );
-        let hub_for_ready = self.hub.clone();
-        runner.set_pr_ready_callback(Arc::new(move |repo_root, url| {
-            hub_for_ready.mark_ready(&repo_root.to_string_lossy(), url);
+        let hub_for_change = self.hub.clone();
+        runner.set_pr_changed_callback(Arc::new(move |repo_root, url, change| {
+            let root = repo_root.to_string_lossy();
+            match change {
+                PrChange::Ready => hub_for_change.mark_ready(&root, url),
+                PrChange::Pushed(commit) => hub_for_change.follow_pr(&root, url, Some(commit)),
+            }
         }));
         let hub_for_open = self.hub.clone();
         if let Some(weak_site) = self.self_weak.get().cloned() {

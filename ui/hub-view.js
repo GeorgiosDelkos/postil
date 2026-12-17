@@ -37,7 +37,6 @@ import {
   laneSummary,
   openPrInfo,
   prQuickFixAction,
-  prStanding,
   reEvaluatedLaneState,
   resetCustomLane,
   selectLaneOption,
@@ -55,12 +54,6 @@ import { resolveInspectedStage } from "./timeline-model.js";
 const POLL_SYNC_MS = 1000;
 // How often the Hub looks again while only Autopilot launches wait to start.
 const POLL_DEFERRED_MS = 10_000;
-// How often GitHub is asked about a pull request just changed from here, until its checks end,
-// and for how long at most: the scheduler's own sync may be ten minutes away.
-const FOLLOW_PR_MS = 15_000;
-const FOLLOW_PR_FOR_MS = 10 * 60_000;
-// How long a pull request with no checks is asked about: GitHub lists them a moment after a push.
-const FOLLOW_NO_CHECKS_MS = 60_000;
 const LANE_SAYS = {
   issue: {
     easy: "One agent",
@@ -217,9 +210,6 @@ export function hubView({
     autoEvaluating: new Set(),
     launching: false,
     pollTimer: null,
-    // The pull request just changed from here, asked about until its checks end.
-    followedPr: null,
-    followTimer: null,
     // Background loads failed in a row: the poll waits longer after each.
     pollFailures: 0,
     lastAutoSyncMs: 0,
@@ -475,30 +465,6 @@ export function hubView({
         void load({ background: true });
       }, delay);
     }
-  }
-
-  // Asks GitHub now about pull request `number` of `repoPath`, and again while its checks run.
-  function followPr(repoPath, number, pushed) {
-    ui.followedPr = { repoPath, number, pushed, since: Date.now() };
-    askAboutFollowedPr();
-  }
-
-  function askAboutFollowedPr() {
-    clearTimeout(ui.followTimer);
-    void load({ sync: true, background: true });
-    ui.followTimer = setTimeout(() => {
-      if (isFollowedPrSettled()) ui.followedPr = null;
-      else askAboutFollowedPr();
-    }, FOLLOW_PR_MS);
-  }
-
-  function isFollowedPrSettled() {
-    const { repoPath, number, pushed, since } = ui.followedPr;
-    const waited = Date.now() - since;
-    const item = findPrItem(repoPath, number);
-    if (!item || waited > FOLLOW_PR_FOR_MS) return true;
-    if (prStanding(item, pushed) === "running") return false;
-    return item.checks?.length > 0 || waited > FOLLOW_NO_CHECKS_MS;
   }
 
   function findPrItem(repoPath, number) {
@@ -3180,7 +3146,6 @@ export function hubView({
     // The Hub changed on the server: it is read again, shown or not.
     changed: refreshInBackground,
     findPrItem,
-    followPr,
     async addMonitoredRepo(path) {
       await mutateRepo({ action: "add", path });
     },

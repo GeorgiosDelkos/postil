@@ -759,13 +759,15 @@ test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and fork
 
 test("a pull request is clear to merge only once the checks of its last push passed", () => {
   const check = (conclusion, status = "COMPLETED") => ({ name: "unit", status, conclusion });
-  const pr = (checks, more = {}) => ({ kind: "pullRequest", headOid: "b", checks, ...more });
-  assert.equal(prStanding(null, "b"), null);
-  assert.equal(prStanding(pr([check("SUCCESS")]), "b"), "clear");
-  assert.equal(prStanding(pr([]), "b"), "clear");
-  assert.equal(prStanding(pr([check("FAILURE")]), "b"), "failing");
-  assert.equal(prStanding(pr([check(null, "IN_PROGRESS")]), "b"), "running");
-  assert.equal(prStanding(pr([check("SUCCESS")], { mergeable: "CONFLICTING" }), "b"), "conflicts");
-  // The Hub still holds the commit before the push, whose checks say nothing of this one.
-  assert.equal(prStanding(pr([check("FAILURE")]), "c"), "running");
+  const pr = (checks, more = {}) => ({ kind: "pullRequest", checks, ...more });
+  assert.equal(prStanding(null), null);
+  assert.equal(prStanding(pr([check("SUCCESS")])), "clear");
+  assert.equal(prStanding(pr([])), "clear", "a repository with no checks");
+  assert.equal(prStanding(pr([check("FAILURE")])), "failing");
+  assert.equal(prStanding(pr([check(null, "IN_PROGRESS")])), "running");
+  assert.equal(prStanding(pr([check("ACTION_REQUIRED")])), "action");
+  assert.equal(prStanding(pr([check("SUCCESS")], { mergeable: "CONFLICTING" })), "conflicts");
+  assert.equal(prStanding(pr([check("SUCCESS")], { mergeable: "UNKNOWN" })), "unknown");
+  // Just pushed to: what the Hub holds says nothing of the new commit.
+  assert.equal(prStanding(pr([check("FAILURE")], { settling: true })), "running");
 });

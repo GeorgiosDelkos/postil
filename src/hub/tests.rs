@@ -980,3 +980,119 @@ fn a_recall_asks_by_the_title_and_the_labels_that_name_a_subject() {
     );
     assert_eq!(recall_query("Lend", &[]), "Lend");
 }
+
+/// A draft marked ready (2026-12-17) kept the checks CI had skipped for it, and a push those of
+/// the commit before: "Ready to merge", while the real ones were about to start.
+#[test]
+fn a_pull_request_postil_changed_is_settling_until_its_checks_are_told_and_followed_until_they_end()
+{
+    let now = 100_000;
+    let pr = |head: &str, checks: Option<&str>| {
+        let mut item = evaluate_issue("/r", "o/r", sample_issue(7, "t", &[]), vec![], &[]);
+        item.kind = WorkKind::PullRequest;
+        item.head_oid = Some(head.to_owned());
+        item.checks_state = checks.map(str::to_owned);
+        item
+    };
+    let state = |item: HubItem, full_fetch: u64, stale_head: Option<&str>| RepoSyncState {
+        items: vec![item],
+        last_full_fetch: Some(full_fetch),
+        followed: vec![follow::Followed {
+            number: 7,
+            since: now,
+            stale_head: stale_head.map(str::to_owned),
+        }],
+        ..synced_state(now)
+    };
+    let told = now + follow::CHECKS_GRACE_SECS;
+    let says = |state: &RepoSyncState, at: u64| {
+        (
+            state.is_settling(&state.items[0], at),
+            state.is_following(at),
+        )
+    };
+
+    let early = state(pr("a", Some("success")), told - 1, None);
+    assert_eq!(says(&early, told), (true, true), "fetched too soon");
+    assert!(!early.etag_shortcut_allowed(told));
+    let done = state(pr("a", Some("success")), told, None);
+    assert_eq!(says(&done, told), (false, false));
+    assert!(done.etag_shortcut_allowed(told));
+    let runs = state(pr("a", Some("pending")), told, None);
+    assert_eq!(says(&runs, told), (false, true), "its checks run");
+    let mut unknown = state(pr("a", Some("success")), told, None);
+    unknown.items[0].mergeable = Some("UNKNOWN".to_owned());
+    assert_eq!(says(&unknown, told), (false, true));
+
+    let old = state(pr("a", Some("success")), told, Some("a"));
+    assert_eq!(says(&old, told), (true, true), "the commit before the push");
+    // Whoever pushed it: the checks are those of what would be merged.
+    let newer = state(pr("c", Some("success")), told, Some("a"));
+    assert_eq!(says(&newer, told), (false, false));
+
+    let end = now + follow::FOLLOW_FOR_SECS;
+    assert_eq!(says(&old, end - 1), (true, true));
+    assert_eq!(says(&old, end), (false, false), "not for ever");
+    assert_eq!(says(&old, now - 1), (false, false), "the clock went back");
+
+    // Another pull request's, and an issue's, are as they were.
+    let mut other = state(pr("a", Some("pending")), told - 1, None);
+    other.items[0].number = 8;
+    assert_eq!(says(&other, told), (false, false));
+    let mut issue = state(pr("a", Some("pending")), told - 1, None);
+    issue.items[0].kind = WorkKind::Issue;
+    assert_eq!(says(&issue, told), (false, false));
+}
+
+#[test]
+fn a_followed_repository_is_synced_every_few_seconds_but_still_backs_off() {
+    let manager = test_manager();
+    let repo = crate::testing::TempDir::new("hub-follow");
+    let path = canonical_or_raw(&repo.path().to_string_lossy());
+    let mut pr = evaluate_issue(&path, "o/r", sample_issue(7, "t", &[]), vec![], &[]);
+    pr.kind = WorkKind::PullRequest;
+    pr.head_oid = Some("a".to_owned());
+    manager.seed_snapshot(&path, vec![pr]);
+    manager.take_wake();
+    assert!(manager.next_due_wait(600).as_secs() > follow::FOLLOW_SECS);
+
+    let url = "https://github.com/o/r/pull/7";
+    manager.follow_pr(&path, url, Some("b"));
+    assert!(
+        manager.take_wake(),
+        "read at once, not at the next interval"
+    );
+    assert!(manager.next_due_wait(600).as_secs() <= follow::FOLLOW_SECS);
+    {
+        let mut inner = lock(&manager.inner);
+        let state = inner.by_path.get_mut(&path).unwrap();
+        assert_eq!(state.followed[0].stale_head.as_deref(), Some("a"));
+        assert!(state.full_fetch_wanted);
+        let synced = now_secs();
+        state.last_synced = Some(synced);
+        assert!(!state.is_due(synced + follow::FOLLOW_SECS - 1, 600));
+        assert!(state.is_due(synced + follow::FOLLOW_SECS, 600));
+        state.next_retry_at = synced + 120;
+        assert!(!state.is_due(synced + follow::FOLLOW_SECS, 600));
+        state.next_retry_at = 0;
+    }
+
+    // The Hub read the pushed commit already: nothing it holds is of before. Once per number.
+    manager.follow_pr(&path, "7", Some("a"));
+    {
+        let inner = lock(&manager.inner);
+        let followed = &inner.by_path[&path].followed;
+        assert_eq!(followed.len(), 1);
+        assert_eq!(followed[0].stale_head, None);
+    }
+
+    // Not a repository the scheduler leaves alone: its wait would never end.
+    lock(&manager.inner)
+        .by_path
+        .get_mut(&path)
+        .unwrap()
+        .followed = Vec::new();
+    lock(&manager.inner).repos[0].selected = false;
+    manager.follow_pr(&path, "7", None);
+    assert_eq!(lock(&manager.inner).by_path[&path].followed, Vec::new());
+}

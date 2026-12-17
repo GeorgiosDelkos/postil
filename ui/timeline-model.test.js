@@ -637,3 +637,26 @@ test("defaultStageForTimeline advances to the next upcoming stage, and elapsed t
     JSON.stringify(reviewStage.chips),
   );
 });
+
+test("a pull request Postil just changed waits for its checks, whatever the Hub holds", () => {
+  const stage = (conclusion, settling) =>
+    buildItemTimeline({
+      id: "pr:/repo::7",
+      kind: "pr",
+      repoPath: "/repo",
+      number: 7,
+      title: "A fix",
+      hubItem: {
+        kind: "pullRequest",
+        number: 7,
+        isDraft: false,
+        checks: [{ name: "unit", status: "COMPLETED", conclusion }],
+        settling,
+      },
+    }).stages.find((s) => s.id === "review_ci");
+  assert.equal(stage("SUCCESS", false).state, "done");
+  for (const before of ["SUCCESS", "FAILURE"]) {
+    assert.equal(stage(before, true).state, "active");
+    assert.equal(stage(before, true).headline, "Waiting for its CI checks");
+  }
+});

@@ -2712,6 +2712,7 @@ impl Runner {
             prompt: task,
             reply: String::new(),
             diffs: Vec::new(),
+            unshown: Vec::new(),
             report: None,
             memories,
         }

@@ -291,7 +291,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/review.rs`, `src/report.rs` | Reviews: the reviewer chain's prompts and the findings read from a reply ("Reviews"); the author's report read from a run's reply. |
 | `src/run/pull.rs`, `src/github.rs`, `src/github/reviews.rs` | A thread's pull request: opening, pushing, readying and merging it, fixing its CI and answering its review comments, through `gh`. |
 | `src/run/pipeline.rs`, `src/lane.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
-| `src/hub.rs`, `src/hub/{cache,events}.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, persistent cache, sync scheduler, events, and the rules that launch pipelines. |
+| `src/hub.rs`, `src/hub/{cache,events,follow}.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, persistent cache, sync scheduler, events, and the rules that launch pipelines. |
 | `src/plans.rs`, `src/site/plan_routes.rs` | Hub Planning Mode: read-only planning sessions, structured plan/sub-issue parsing, Judge review, GitHub issue publishing, and `/api/plans*` routes. |
 | `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named from the commands the agent lists whose names are
 letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name, or from the built-in agent's own profile when it lists none within 150 ms of its session opening. |
@@ -747,8 +747,9 @@ One source of run state, the log, so the Rust process has no second summary to k
 
 A Review button in a run's dialog, and in the dialog of each of its notes, sends the run's
 work to the settings' reviewers in order (`src/review.rs`, `POST /api/run/review {of}`). The
-work is the run's prompt, its reply, and the diffs its finished edits made. Decided with the
-owner on 2026-11-23:
+work is the run's prompt, its reply, the diffs its finished edits made, and those of the files
+no edit named that differ between its snapshots: a command wrote them, and reports no edit. What
+has no text to show, or is past the 64 shown, is named. Decided with the owner on 2026-11-23:
 
 - **Every reviewer but the last proposes, read-only.** Postil rejects its tool calls but reads,
   searches, fetches and thinking, and its prompt says not to change files. That stops only
@@ -1431,6 +1432,11 @@ engineer turns on one by one.
   counted across the scheduler's syncs, Sync all and the sync a newly added repository starts.
   A sync holds its place only while it fetches and stores: it gives the place back and tells
   the page before its events are handled (the CI log read, notifications, Autopilot).
+  A repository with a pull request Postil just pushed to, opened or marked ready is synced every
+  15 seconds, in full, until that one's checks end, for 10 minutes at most
+  (`src/hub/follow.rs`). GitHub lists the checks a change starts a moment after it, so for a
+  minute, and while the Hub holds the head from before a push, the page reads its checks as still
+  to come (`settling`) and does not call it ready to merge.
   It sleeps until the next repository is due; while a sync runs it looks again every 5
   seconds, and while Autopilot's plans wait, every 30 seconds at most. It wakes early when a
   repository is added or selected, the settings are saved, a plan is queued, or Autopilot is
@@ -1443,6 +1449,7 @@ engineer turns on one by one.
   - by Sync all or the sync an add starts, which always fetch in full, nor by the next sync
     of a repository Sync all found already syncing;
   - with no full fetch in the last 15 minutes, or none since the start;
+  - while a pull request Postil just changed is followed (above);
   - while a pull request's checks are pending or its mergeability is unknown, which change
     without an event. Checks that wait only on a deployment's approval (which can take days)
     do not count, nor do checks still pending on a pull request untouched for an hour (a run
@@ -1455,8 +1462,8 @@ engineer turns on one by one.
   for weeks, which would end the shortcut for good: it is seen at the next full fetch, within
   15 minutes, and its review waits until then. One marked ready from the Hub is drawn ready at
   once, in the cache too (`HubManager::mark_ready`), so Mark ready does not come back in the
-  meantime, and the next sync fetches in full, so a fetch that read the draft before GitHub
-  took the change is corrected. A Re-evaluate that ends while a sync fetches keeps its
+  meantime, and it is followed as above, so a fetch that read the draft before GitHub
+  took the change is corrected. So is one marked ready from its thread. A Re-evaluate that ends while a sync fetches keeps its
   memories and score through that sync when the item's revision is the same
   (`carry_sync_state`); one that finds a newer revision keeps the item's own memories and
   leaves it to be asked again. The events check sends its `ETag` whether or not the shortcut
