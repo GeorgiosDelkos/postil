@@ -992,7 +992,7 @@
 }
 
 .run-progress-segment.summary-busy {
-  animation: pulse 1.2s ease-in-out infinite;
+  animation: pulse 3.6s ease-in-out infinite;
 }
 
 .run-summary-facts {
@@ -1098,7 +1098,7 @@
   border-color: var(--accent);
   background: var(--selection);
   color: var(--accent);
-  animation: pulse 1.2s ease-in-out infinite;
+  animation: pulse 3.6s ease-in-out infinite;
 }
 
 .lifecycle-dot.state-attention {
@@ -1211,7 +1211,7 @@
 
 .status-dot.tone-busy {
   color: var(--accent);
-  animation: pulse 1.2s ease-in-out infinite;
+  animation: pulse 3.6s ease-in-out infinite;
 }
 
 @keyframes pulse {

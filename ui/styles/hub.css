@@ -223,7 +223,7 @@ body.hub-mode > .divider {
 
 .hub-autopilot-pill[data-state="active"] .hub-autopilot-dot {
   background: var(--accent);
-  animation: pulse 1.6s ease-in-out infinite;
+  animation: pulse 3.6s ease-in-out infinite;
 }
 
 .hub-autopilot-pill[data-state="active"]:hover:not(:disabled) {

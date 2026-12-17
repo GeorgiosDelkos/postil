@@ -212,6 +212,7 @@
 }
 
 .hub-timeline-col {
+  --timeline-cycle: 3.6s;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -340,7 +341,7 @@
 
 .hub-timeline-status.tone-busy .hub-timeline-status-dot {
   background: var(--accent);
-  animation: pulse 1.2s ease-in-out infinite;
+  animation: timeline-icon-breathe var(--timeline-cycle) ease-in-out infinite;
 }
 
 .hub-timeline-status.tone-attention {
@@ -468,7 +469,10 @@
   background: var(--selection);
   color: var(--accent);
   box-shadow: var(--glow-accent);
-  animation: pulse 1.3s ease-in-out infinite;
+}
+
+.hub-timeline-dot.state-active .hub-timeline-dot-icon {
+  animation: timeline-icon-breathe var(--timeline-cycle) ease-in-out infinite;
 }
 
 .hub-timeline-dot.state-attention {
@@ -499,19 +503,62 @@
   opacity: 0.65;
 }
 
-@keyframes timeline-flow {
+@keyframes timeline-icon-breathe {
   0%,
   100% {
-    opacity: 0.35;
+    opacity: 1;
   }
   50% {
+    opacity: 0.36;
+  }
+}
+
+@keyframes timeline-flow-down {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  16% {
     opacity: 1;
+  }
+  84% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(100%);
+    opacity: 0;
   }
 }
 
 .hub-timeline-line.is-active {
-  background: var(--accent);
-  animation: timeline-flow 1.4s ease-in-out infinite;
+  position: relative;
+  width: 16px;
+  background: transparent;
+  overflow: hidden;
+}
+
+.hub-timeline-line.is-active::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 7px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent-border);
+}
+
+.hub-timeline-line.is-active::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 7px;
+  width: 2px;
+  border-radius: var(--radius-control);
+  background: var(--timeline-flow-grad);
+  background-size: 100% clamp(10px, 50%, 42px);
+  background-repeat: no-repeat;
+  background-position: center;
+  filter: drop-shadow(var(--timeline-flow-glow));
+  will-change: transform, opacity;
+  animation: timeline-flow-down var(--timeline-cycle) ease-in-out infinite;
 }
 
 /* Compact 1-row milestone (done / upcoming / skipped when not selected). */
@@ -808,7 +855,10 @@
   background: var(--selection);
   color: var(--accent);
   box-shadow: var(--glow-accent);
-  animation: pulse 1.3s ease-in-out infinite;
+}
+
+.hub-timeline-medallion.state-active .hub-timeline-icon {
+  animation: timeline-icon-breathe var(--timeline-cycle) ease-in-out infinite;
 }
 
 .hub-timeline-medallion.state-attention {
@@ -858,8 +908,33 @@
 }
 
 .hub-timeline-rail-connector.is-active {
-  background: var(--accent);
-  animation: timeline-flow 1.4s ease-in-out infinite;
+  position: relative;
+  width: 16px;
+  background: transparent;
+  overflow: hidden;
+}
+
+.hub-timeline-rail-connector.is-active::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 7px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent-border);
+}
+
+.hub-timeline-rail-connector.is-active::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 7px;
+  width: 2px;
+  border-radius: var(--radius-control);
+  background: var(--timeline-flow-grad);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  filter: drop-shadow(var(--timeline-flow-glow));
+  will-change: transform, opacity;
+  animation: timeline-flow-down var(--timeline-cycle) ease-in-out infinite;
 }
 
 /* ---- Right Column: Contextual Action Workbench Host ----------------------------------------- */
@@ -1204,12 +1279,21 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hub-timeline-dot.state-active,
-  .hub-timeline-medallion.state-active,
+  .hub-timeline-dot.state-active .hub-timeline-dot-icon,
+  .hub-timeline-medallion.state-active .hub-timeline-icon,
   .hub-timeline-status.tone-busy .hub-timeline-status-dot,
-  .hub-timeline-line.is-active,
-  .hub-timeline-rail-connector.is-active,
   .hub-autopilot-pill[data-state="active"] .hub-autopilot-dot {
+    animation: none;
+  }
+
+  .hub-timeline-line.is-active::before,
+  .hub-timeline-rail-connector.is-active::before {
+    background: var(--accent);
+  }
+
+  .hub-timeline-line.is-active::after,
+  .hub-timeline-rail-connector.is-active::after {
+    display: none;
     animation: none;
   }
 }
