@@ -1136,8 +1136,7 @@ impl Run {
             started_at: state.header.started_at,
             ended_at: state
                 .ended_at
-                .unwrap_or_else(now_secs)
-                .max(state.header.started_at),
+                .unwrap_or_else(|| now_secs().max(state.header.started_at)),
             tokens: state.usage.tokens.unwrap_or_default(),
             context_used: state.usage.context_used,
             context_size: state.usage.context_size,
@@ -1903,7 +1902,8 @@ impl RunState {
     /// Returns how the run ended when `entry` ended it.
     fn apply(&mut self, entry: &Entry, at: Option<u64>) -> Option<RunOutcome> {
         if matches!(entry, Entry::Ended { .. } | Entry::Failed { .. }) {
-            self.ended_at = at;
+            // Not before its start, should the clock have been set back since.
+            self.ended_at = at.map(|at| at.max(self.header.started_at));
         }
         match entry {
             Entry::Started => self.started = true,

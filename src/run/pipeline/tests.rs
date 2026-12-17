@@ -165,6 +165,23 @@ fn a_stage_s_times_follow_its_status() {
         (None, None),
         "one with no start invents none"
     );
+
+    // Postil died in this one at 80: it failed at a time nobody knows, and a retry a day later
+    // is not a day old.
+    pipeline.begin_stage(0);
+    pipeline.stamp_stages(80);
+    pipeline.stop("interrupted when Postil closed");
+    pipeline.begin_stage(0);
+    pipeline.stamp_stages(86_480);
+    assert_eq!(times(&pipeline, 0), (Some(86_480), None));
+
+    pipeline.stages[0].status = StageStatus::Completed;
+    pipeline.stamp_stages(86_000);
+    assert_eq!(
+        times(&pipeline, 0),
+        (Some(86_480), Some(86_480)),
+        "a clock set back ends no stage before its start"
+    );
 }
 
 /// A runner on a new repository in `dir`, with no home folder: every launch fails, as

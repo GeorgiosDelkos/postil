@@ -245,6 +245,17 @@ impl PipelineRun {
         }
     }
 
+    /// Makes stage `index` the current one, about to run. It loses the times of an earlier try,
+    /// which may have a start and no end: one Postil died in has none, as nobody knows it.
+    fn begin_stage(&mut self, index: usize) {
+        self.current_stage = index;
+        let stage = &mut self.stages[index];
+        stage.status = StageStatus::Running;
+        stage.error = None;
+        stage.started_at = None;
+        stage.ended_at = None;
+    }
+
     /// Brings the stages' times in line with their statuses at `now`: a stage now running that
     /// has no start, or an end from its last try, begins; one that began and is now over ends;
     /// one that waits has neither. Run as the pipelines are saved, which every change of a
@@ -260,8 +271,9 @@ impl PipelineRun {
                     }
                 }
                 StageStatus::Completed | StageStatus::Failed => {
-                    if stage.started_at.is_some() {
-                        stage.ended_at.get_or_insert(now);
+                    // Not before its start, should the clock have been set back since.
+                    if let Some(began) = stage.started_at {
+                        stage.ended_at.get_or_insert(now.max(began));
                     }
                 }
                 StageStatus::Pending | StageStatus::Skipped => {
@@ -285,14 +297,13 @@ impl PipelineRun {
             judge.status = StageStatus::Skipped;
             next += 1;
         }
-        let Some(stage) = self.stages.get_mut(next) else {
+        if next >= self.stages.len() {
             self.status = PipelineStatus::Completed;
             return Step::Done {
                 read_only: self.stages.iter().all(|s| s.read_only),
             };
-        };
-        stage.status = StageStatus::Running;
-        self.current_stage = next;
+        }
+        self.begin_stage(next);
         Step::Launch(next)
     }
 
@@ -1532,6 +1543,7 @@ impl Runner {
             if draft.stages[0].kind == StageKind::Implement {
                 draft.implement_run_id = Some(root_id.clone());
             }
+            draft.stamp_stages(now_secs());
             // Saved here, under `runs/active.lock`, before the run's log is made: another
             // window's sweep of logs without notes (`pipeline_run_ids`) then never finds the
             // log before the file names it, at the cost of a run start in another window
@@ -1626,8 +1638,7 @@ impl Runner {
                 self.pipeline_changed();
                 return Ok(snapshot);
             }
-            pipeline.current_stage = next;
-            pipeline.stages[next].status = StageStatus::Running;
+            pipeline.begin_stage(next);
             self.persist_pipelines(&mut map);
             (prior, next)
         };
@@ -1654,26 +1665,22 @@ impl Runner {
             let mut map = lock(&self.pipelines);
             let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE, refreshed)?;
             let prior = self.claim(pipeline)?;
-            pipeline.current_stage = 0;
             pipeline.plan = None;
             pipeline.plan_reply = None;
             pipeline.plan_judge = None;
             pipeline.accepted_proposals.clear();
             pipeline.revision_feedback = Some(request.feedback.clone());
             pipeline.findings.clear();
-            for (idx, stage) in pipeline.stages.iter_mut().enumerate() {
+            for stage in &mut pipeline.stages {
                 if let Some(old_run) = stage.run_id.take()
                     && !pipeline.history_run_ids.contains(&old_run)
                 {
                     pipeline.history_run_ids.push(old_run);
                 }
-                stage.status = if idx == 0 {
-                    StageStatus::Running
-                } else {
-                    StageStatus::Pending
-                };
+                stage.status = StageStatus::Pending;
                 stage.error = None;
             }
+            pipeline.begin_stage(0);
             self.persist_pipelines(&mut map);
             prior
         };
@@ -1732,9 +1739,7 @@ impl Runner {
             {
                 pipeline.history_run_ids.push(old_run);
             }
-            pipeline.stages[stage_idx].status = StageStatus::Running;
-            pipeline.stages[stage_idx].error = None;
-            pipeline.current_stage = stage_idx;
+            pipeline.begin_stage(stage_idx);
             self.persist_pipelines(&mut map);
             (prior, stage_idx)
         };
