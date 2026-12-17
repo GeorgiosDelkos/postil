@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -138,6 +139,44 @@ pub(crate) enum Checkout<'a> {
     New { branch: &'a str, fork: &'a str },
     /// A branch that exists, checked out nowhere else.
     Existing { branch: &'a str },
+}
+
+/// The files of a three-way apply in which the two sides clash ([`Repo::apply_three_way`]).
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Clashes {
+    /// Those with conflict markers.
+    pub(crate) conflicts: Vec<String>,
+    /// Those that take none, such as an image: the engineer's was kept.
+    pub(crate) kept: Vec<String>,
+}
+
+/// What becomes of the files that differ between two commits ([`Repo::file_changes`]).
+#[derive(Debug, Default)]
+struct FileChanges {
+    /// Those there after them.
+    written: Vec<Written>,
+    /// The names gone after them: files deleted, and the old names of those renamed.
+    removed: HashSet<PathBuf>,
+}
+
+/// A file there after a change.
+#[derive(Debug)]
+struct Written {
+    path: PathBuf,
+    kind: FileKind,
+    /// Whether no file had its name before.
+    added: bool,
+    /// What it was called before, when it was renamed.
+    from: Option<PathBuf>,
+    /// Whether its text differs from that of the file it was.
+    edited: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileKind {
+    Regular,
+    Link,
+    Submodule,
 }
 
 /// A local branch's branch on a remote ([`Repo::upstream`]).
@@ -2113,6 +2152,12 @@ impl Repo {
     /// [`Error::BadRequest`] when `from` or `to` is not a hexadecimal object id, and the git
     /// errors, such as an id that names no commit.
     pub(crate) fn patch(&self, from: &str, to: &str) -> Result<Vec<u8>> {
+        self.patch_with(from, to, "--find-renames")
+    }
+
+    /// [`Repo::patch`], with `renames` either `--find-renames` or `--no-renames`, which makes a
+    /// rename a file deleted and one added.
+    fn patch_with(&self, from: &str, to: &str, renames: &str) -> Result<Vec<u8>> {
         check_object_id("commit", from)?;
         check_object_id("commit", to)?;
         run_git_bytes(
@@ -2126,7 +2171,7 @@ impl Repo {
                 "--no-ext-diff",
                 "--no-textconv",
                 "--binary",
-                "--find-renames",
+                renames,
                 // Whatever `diff.context` says: `git apply` refuses a hunk that removes a line
                 // with no line around it, and places by the lines around.
                 "--unified=3",
@@ -2143,47 +2188,89 @@ impl Repo {
         )
     }
 
-    /// Applies `patch` ([`Repo::patch`]) to the working tree's files, leaving the index
-    /// alone. All or nothing: git refuses the whole patch when any part of it does not fit,
+    /// Applies the changes from commit `from` to commit `to` ([`Repo::patch`]) to the working
+    /// tree's files, leaving the index alone. All or nothing: git refuses the whole patch when
+    /// any part of it does not fit, and [`Repo::check_room`] what git would find out too late,
     /// and then nothing changes. An empty patch changes nothing.
     ///
     /// # Errors
     ///
-    /// The git error, naming each file that does not fit.
-    pub(crate) fn apply(&self, patch: &[u8]) -> Result<()> {
+    /// As [`Repo::patch`]; the git error, naming each file that does not fit.
+    pub(crate) fn apply(&self, from: &str, to: &str) -> Result<()> {
+        let changes = self.file_changes(from, to)?;
+        self.check_room(&changes)?;
+        let patch = self.patch(from, to)?;
         if patch.is_empty() {
             return Ok(());
         }
         let args = ["apply", "--whitespace=nowarn", "-"].map(OsStr::new);
-        run_git_with(&self.root, Search::Here, None, &args, Some(patch)).map(drop)
+        let kept = self.keep(&changes)?;
+        match run_git_with(&self.root, Search::Here, None, &args, Some(&patch)) {
+            Ok(_) => {
+                kept.forget();
+                Ok(())
+            }
+            Err(error) => Err(kept.restore(error)),
+        }
     }
 
-    /// Applies `patch` with `git apply --3way`, so a hunk that overlaps the engineer's own
-    /// edits is merged, with conflict markers where it clashes, instead of refusing the whole
-    /// patch. Returns `Ok(())` both when the patch applies cleanly and when git writes conflict
-    /// markers into the working tree; `Err` only when git applied nothing.
+    /// A name no other Apply uses, in this window or another, for what one needs on the disk.
+    fn apply_scratch(&self, what: &str) -> PathBuf {
+        static APPLIES: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = self.postil_dir().join("apply").join(format!(
+                "{}.{}.{what}",
+                std::process::id(),
+                APPLIES.fetch_add(1, Ordering::Relaxed)
+            ));
+            // Copies an earlier process could not put back stay, also when its number is reused.
+            if !path.exists() {
+                return path;
+            }
+        }
+    }
+
+    /// Copies of the files `changes` writes or removes.
+    fn keep(&self, changes: &FileChanges) -> Result<kept::Kept> {
+        let written = changes.written.iter().map(|file| &file.path);
+        let paths = written.chain(&changes.removed);
+        kept::Kept::copy(
+            self.apply_scratch("kept"),
+            paths.map(|path| self.root.join(path)),
+        )
+    }
+
+    /// Applies the changes from commit `from` to commit `to` with `git apply --3way`, so a hunk
+    /// that overlaps the engineer's own edits is merged, with conflict markers where it clashes,
+    /// instead of refusing the whole patch. Returns the files that clash, none when the patch
+    /// applies cleanly; `Err` only when git applied nothing.
     ///
     /// `--3way` stages what it applies, and wants each file it patches to match the index: it
     /// runs through an index of Postil's own instead, the engineer's with every tracked change
-    /// of the working tree added, which is deleted after. The engineer's index is left as it
-    /// was, and unstaged edits are what the patch merges into.
+    /// of the working tree added, and each untracked file the patch writes, which is deleted
+    /// after. The engineer's index is left as it was, and unstaged edits are what the patch
+    /// merges into. A rename onto a file that is there is applied as a new file, which merges
+    /// with that one: git writes a rename over it, without a word.
     ///
     /// # Errors
     ///
-    /// [`Error::CopyIndex`] when the index cannot be copied; [`Error::ReadWorkingTree`] when
-    /// the working tree's tracked changes cannot be added to it; the git error when git cannot
-    /// apply or 3-way merge the patch.
-    pub(crate) fn apply_three_way(&self, patch: &[u8]) -> Result<()> {
-        // A unique name only: two windows may apply at once.
-        static APPLIES: AtomicU64 = AtomicU64::new(0);
+    /// As [`Repo::patch`]; [`Error::CopyIndex`] when the index cannot be copied;
+    /// [`Error::ReadWorkingTree`] when the working tree's tracked changes cannot be added to it;
+    /// the git error when git cannot apply or 3-way merge the patch, as [`Repo::check_room`].
+    pub(crate) fn apply_three_way(&self, from: &str, to: &str) -> Result<Clashes> {
+        let changes = self.file_changes(from, to)?;
+        self.check_room(&changes)?;
+        let written = &changes.written;
+        let renames = if written.iter().any(|file| self.renamed_onto(file)) {
+            "--no-renames"
+        } else {
+            "--find-renames"
+        };
+        let patch = self.patch_with(from, to, renames)?;
         if patch.is_empty() {
-            return Ok(());
+            return Ok(Clashes::default());
         }
-        let index = self.postil_dir().join("apply").join(format!(
-            "{}.{}.index",
-            std::process::id(),
-            APPLIES.fetch_add(1, Ordering::Relaxed)
-        ));
+        let index = self.apply_scratch("index");
         let _removed = RemovedOnDrop(index.clone());
         self.copy_index(&index)?;
         // Told apart from the apply's own failure: a tracked file git cannot read here is no
@@ -2194,8 +2281,11 @@ impl Repo {
             Error::Git { stderr, .. } => Error::ReadWorkingTree { stderr },
             error => error,
         })?;
-        let unmerged_before =
-            run_git(&self.root, Some(&index), &["ls-files", "--unmerged"]).unwrap_or_default();
+        self.add_untracked(written, &index)?;
+        let unmerged = || {
+            run_git(&self.root, Some(&index), &["ls-files", "--unmerged", "-z"]).unwrap_or_default()
+        };
+        let before = unmerged();
         let args = [
             "-c",
             "core.hooksPath=/dev/null",
@@ -2205,24 +2295,208 @@ impl Repo {
             "-",
         ]
         .map(OsStr::new);
-        match run_git_with(&self.root, Search::Here, Some(&index), &args, Some(patch)) {
-            Ok(_) => Ok(()),
-            Err(error) if matches!(&error, Error::Git { stderr, .. } if stderr.contains("with conflicts")) =>
-            {
+        let kept = self.keep(&changes)?;
+        match run_git_with(&self.root, Search::Here, Some(&index), &args, Some(&patch)) {
+            Ok(_) => {
+                kept.forget();
+                Ok(Clashes::default())
+            }
+            Err(error) => {
                 // Only treat a failed `git apply --3way` as applied-with-conflicts when git
                 // actually wrote new unmerged conflict entries into Postil's temp index. When a
                 // later file in a multi-file patch fails `check_patch_list`, git aborts before
                 // writing anything to disk even though stderr still mentions "with conflicts".
-                let unmerged_after = run_git(&self.root, Some(&index), &["ls-files", "--unmerged"])
-                    .unwrap_or_default();
-                if !unmerged_after.is_empty() && unmerged_after != unmerged_before {
-                    Ok(())
-                } else {
-                    Err(error)
+                let before: HashSet<&str> = before.split('\0').collect();
+                // Each `<mode> <object> <stage>\t<path>`, a path's stages one after the other.
+                let mut clashed: Vec<String> = unmerged()
+                    .split('\0')
+                    .filter(|entry| !before.contains(entry))
+                    .filter_map(|entry| Some(entry.split_once('\t')?.1.to_owned()))
+                    .collect();
+                clashed.dedup();
+                let says = matches!(&error, Error::Git { stderr, .. }
+                    if stderr.contains("with conflicts"));
+                if !says || clashed.is_empty() {
+                    return Err(kept.restore(error));
+                }
+                kept.forget();
+                Ok(self.clashes(clashed))
+            }
+        }
+    }
+
+    /// What the changes from commit `from` to commit `to` do to each file.
+    fn file_changes(&self, from: &str, to: &str) -> Result<FileChanges> {
+        check_object_id("commit", from)?;
+        check_object_id("commit", to)?;
+        let args = [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--find-renames",
+            from,
+            to,
+            "--",
+        ];
+        let raw = run_git_bytes(&self.root, None, &args)?;
+        let path = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
+        // Each `:<old mode> <new mode> <old id> <new id> <status>`, then its path, or for a
+        // rename the old one and the new one.
+        let mut fields = raw.split(|&byte| byte == 0);
+        let mut changes = FileChanges::default();
+        while let (Some(head), Some(first)) = (fields.next(), fields.next()) {
+            let words: Vec<&[u8]> = head.split(|&byte| byte == b' ').collect();
+            let [_, mode, old, new, status] = words[..] else {
+                break;
+            };
+            if status == b"D" {
+                changes.removed.insert(path(first));
+                continue;
+            }
+            let renamed = if status.starts_with(b"R") {
+                changes.removed.insert(path(first));
+                fields.next()
+            } else {
+                None
+            };
+            changes.written.push(Written {
+                path: path(renamed.unwrap_or(first)),
+                kind: match mode {
+                    b"120000" => FileKind::Link,
+                    b"160000" => FileKind::Submodule,
+                    _ => FileKind::Regular,
+                },
+                added: status == b"A",
+                from: renamed.map(|_| path(first)),
+                edited: old != new,
+            });
+        }
+        Ok(changes)
+    }
+
+    /// Refuses `changes` that write a file where the working tree has a folder, or into a
+    /// folder where it has a file. git finds that out only as it writes, and says it less well:
+    /// what it did by then is undone ([`kept::Kept`]). Refuses too a new
+    /// file where there is a symbolic link, or the other way round: the two would be merged into
+    /// the link's target.
+    fn check_room(&self, changes: &FileChanges) -> Result<()> {
+        let found = |path: &Path| fs::symlink_metadata(self.root.join(path)).ok();
+        let refused = |what: String| Error::Git {
+            command: "apply".to_owned(),
+            stderr: what,
+        };
+        for file in &changes.written {
+            let path = &file.path;
+            for folder in path.ancestors().skip(1) {
+                let taken = found(folder).is_some_and(|there| !there.is_dir());
+                if taken && !changes.removed.contains(folder) {
+                    let (folder, path) = (folder.display(), path.display());
+                    return Err(refused(format!(
+                        "{folder} is a file here, and {path} needs a folder of that name"
+                    )));
                 }
             }
-            Err(error) => Err(error),
+            let Some(there) = found(path) else {
+                continue;
+            };
+            let name = path.display();
+            if there.is_dir() {
+                let goes = file.kind == FileKind::Submodule || self.goes(path, &changes.removed);
+                if !goes {
+                    return Err(refused(format!(
+                        "{name} is a folder here, and a file there"
+                    )));
+                }
+            } else if !self.itself(file) && there.is_symlink() != (file.kind == FileKind::Link) {
+                return Err(refused(format!(
+                    "{name} is a symbolic link on one side, and a file on the other"
+                )));
+            }
         }
+        Ok(())
+    }
+
+    /// Whether nothing is left of folder `dir` once the files `removed` are: git can then write
+    /// a file of its name. One that cannot be read is said to stay.
+    fn goes(&self, dir: &Path, removed: &HashSet<PathBuf>) -> bool {
+        let Ok(mut entries) = fs::read_dir(self.root.join(dir)) else {
+            return false;
+        };
+        entries.all(|entry| {
+            entry.is_ok_and(|entry| {
+                let path = dir.join(entry.file_name());
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    // git removes a folder with the last file it removes from it, never one that
+                    // was empty.
+                    fs::read_dir(entry.path()).is_ok_and(|mut inner| inner.next().is_some())
+                        && self.goes(&path, removed)
+                } else {
+                    removed.contains(&path)
+                }
+            })
+        })
+    }
+
+    /// Whether `file` is renamed to a name that is taken in the working tree by another file.
+    /// On a disk that ignores case it may be its own, of which git refuses a plain rename, but
+    /// not one that edits the file as well.
+    fn renamed_onto(&self, file: &Written) -> bool {
+        let taken = fs::symlink_metadata(self.root.join(&file.path)).is_ok();
+        file.from.is_some() && taken && !(file.edited && self.itself(file))
+    }
+
+    /// Whether what is at the name of `file` in the working tree is the file it was before the
+    /// change: not one added, nor one renamed, unless the disk ignores case and only that changed.
+    fn itself(&self, file: &Written) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        let place = |path: &Path| {
+            let found = fs::symlink_metadata(self.root.join(path)).ok()?;
+            Some((found.dev(), found.ino()))
+        };
+        match &file.from {
+            Some(from) => place(from).is_some_and(|there| place(&file.path) == Some(there)),
+            None => !file.added,
+        }
+    }
+
+    /// Adds to `index` each of the `written` files that is in the working tree and not in
+    /// `index`: one the engineer has not added yet, as a file an earlier apply made.
+    /// `git apply --3way` refuses the whole patch over it otherwise, when two threads each add
+    /// the same file.
+    fn add_untracked(&self, written: &[Written], index: &Path) -> Result<()> {
+        let tracked = run_git_bytes(&self.root, Some(index), &["ls-files", "-z"])?;
+        let tracked: HashSet<&[u8]> = tracked.split(|&byte| byte == 0).collect();
+        let mut add = Vec::new();
+        for file in written.iter().filter(|file| file.kind == FileKind::Regular) {
+            let name = file.path.as_os_str().as_bytes();
+            let found = fs::symlink_metadata(self.root.join(&file.path));
+            if !tracked.contains(name) && found.is_ok_and(|found| found.is_file()) {
+                add.extend_from_slice(name);
+                add.push(0);
+            }
+        }
+        if add.is_empty() {
+            return Ok(());
+        }
+        let args = ["update-index", "--add", "-z", "--stdin"].map(OsStr::new);
+        run_git_with(&self.root, Search::Here, Some(index), &args, Some(&add))
+            .map(drop)
+            .map_err(|error| match error {
+                Error::Git { stderr, .. } => Error::ReadWorkingTree { stderr },
+                error => error,
+            })
+    }
+
+    /// The files that `clashed`, told apart by whether git marked the conflict in them. It
+    /// cannot in a binary one, and leaves the engineer's as it was.
+    fn clashes(&self, clashed: Vec<String>) -> Clashes {
+        let marked = |line: &[u8]| line.starts_with(b"<<<<<<< ");
+        let (conflicts, kept) = clashed.into_iter().partition(|path| {
+            fs::read(self.root.join(path))
+                .is_ok_and(|text| text.split(|&byte| byte == b'\n').any(marked))
+        });
+        Clashes { conflicts, kept }
     }
 
     /// Searches tracked files in the repository with `git grep`, returning up to
@@ -2847,6 +3121,7 @@ fn check_object_id(kind: &str, id: &str) -> Result<()> {
 
 mod diff;
 mod git;
+mod kept;
 #[cfg(test)]
 use diff::{DIFF_CHUNK, DiffFilter};
 use diff::{page_diff, read_stderr};

@@ -29,6 +29,7 @@ export function runPanel({
   detailEl,
   onChange,
   onLoaded,
+  onApplied,
   onError,
   noteOf,
   openNote,
@@ -51,6 +52,7 @@ export function runPanel({
     },
     onChange,
     onLoaded,
+    onApplied,
     onError,
   });
   const dialog = runDialog({

@@ -5,6 +5,12 @@
 
 import { prNumberOf } from "./runs-overview.js";
 
+// A title without the marks of its inline code, for where Markdown is not drawn. A note's first
+// line is its work's title, and an issue's may name code as well.
+export function plainTitle(title) {
+  return String(title ?? "").replace(/(`+)([^`]+)\1(?!`)/g, (_, _ticks, code) => code.trim());
+}
+
 // The spans the axis can show, in minutes, with the ages its ticks name.
 export const LINE_RANGES = [
   { id: "1h", label: "Last hour", minutes: 60, ticks: [60, 30, 10] },
@@ -207,7 +213,7 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
     item,
     kind: item.kind,
     number: item.number ?? null,
-    title: item.title ?? "",
+    title: plainTitle(item.title),
     repoName: item.repoName ?? "",
     group,
     tone,
@@ -245,7 +251,7 @@ export function doneLaneOf(node, runById = new Map()) {
     node,
     kind: node.kind === "pipeline" ? "issue" : "thread",
     number: null,
-    title: node.label ?? id,
+    title: plainTitle(node.label ?? id),
     repoName: "",
     group: "done",
     tone,

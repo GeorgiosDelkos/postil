@@ -46,7 +46,7 @@ impl Site {
             "/api/thread/apply" => on(method, &Method::POST, "POST", || self.apply_thread(body)),
             "/api/thread/discard" => on(method, &Method::POST, "POST", || {
                 self.on_thread(body, |runner, thread| {
-                    runner.end_thread(thread, Ending::Discard)
+                    runner.end_thread(thread, Ending::Discard).map(drop)
                 })
             }),
             "/api/thread/pr" => on(method, &Method::POST, "POST", || {
@@ -324,8 +324,9 @@ impl Site {
         } else {
             Ending::Apply
         };
-        self.runner()?.end_thread(&request.thread, ending)?;
-        Ok(b"{}".to_vec())
+        Ok(to_json(
+            &self.runner()?.end_thread(&request.thread, ending)?,
+        ))
     }
 
     /// The reply to the `POST` routes under `/api/thread` whose body is the thread alone

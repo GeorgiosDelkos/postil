@@ -78,8 +78,10 @@ export function runStatus(note, run) {
   }
 }
 
-function endReason(run) {
-  return run.entries.findLast((entry) => entry.kind === "ended")?.reason ?? null;
+// Why `run` ended, or null: a summary of the run list names it, a run read whole has it in its
+// last entry.
+export function endReason(run) {
+  return run.endReason ?? run.entries?.findLast((entry) => entry.kind === "ended")?.reason ?? null;
 }
 
 // What the agent said about note `id`: the last line of its messages that starts with the id,

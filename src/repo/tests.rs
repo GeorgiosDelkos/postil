@@ -752,6 +752,11 @@ fn a_patch_holds_a_submodule_s_move_whatever_the_config() {
         patch.contains(&format!("+Subproject commit {second}")),
         "{patch}"
     );
+    // Its folder, with its files, is no file's place taken.
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("sub/in.txt"), "in\n").unwrap();
+    let changes = repo.file_changes(&first, &moved).unwrap();
+    repo.check_room(&changes).unwrap();
 }
 
 /// With `diff.context` set to 0 a patch's hunks have no line around them, and `git apply`
@@ -768,9 +773,8 @@ fn a_patch_applies_whatever_context_the_config_asks_for() {
     fs::write(root.join("a.txt"), changed).unwrap();
     let tip = repo.commit_all("second").unwrap();
     git(root, &["config", "diff.context", "0"]).unwrap();
-    let patch = repo.patch(&fork, &tip).unwrap();
     git(root, &["checkout", "--quiet", &fork, "--", "a.txt"]).unwrap();
-    repo.apply(&patch).unwrap();
+    repo.apply(&fork, &tip).unwrap();
     assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), changed);
 }
 
@@ -1034,20 +1038,376 @@ fn a_three_way_apply_that_cannot_read_the_working_tree_says_so_apart_from_a_conf
     fs::write(root.join("a.txt"), "two\n").unwrap();
     repo.commit_all("second").unwrap();
     let tip = repo.head().unwrap().unwrap();
-    let patch = repo.patch(&fork, &tip).unwrap();
     git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
 
     // A tracked file changed and then made unreadable.
     fs::write(root.join("secret.txt"), "changed\n").unwrap();
     fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
-    let refused = repo.apply_three_way(&patch);
+    let refused = repo.apply_three_way(&fork, &tip);
     fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o644)).unwrap();
     let error = refused.unwrap_err();
     assert!(matches!(error, Error::ReadWorkingTree { .. }), "{error:?}");
     assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "one\n");
 
-    repo.apply_three_way(&patch).unwrap();
+    repo.apply_three_way(&fork, &tip).unwrap();
     assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+}
+
+/// The file an earlier apply made is untracked until the engineer adds it: another thread that
+/// adds the same one merges with it, and does not refuse the whole patch.
+#[test]
+fn a_three_way_apply_merges_with_an_untracked_file() {
+    let dir = TempDir::new("repo-apply-untracked");
+    let root = dir.path();
+    init_repo(root);
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    fs::write(root.join("a.txt"), "two\n").unwrap();
+    fs::create_dir(root.join("tests")).unwrap();
+    fs::write(root.join("tests/new é.txt"), "theirs\n").unwrap();
+    fs::write(root.join("tests/other.txt"), "other\n").unwrap();
+    let tip = repo.commit_all("second").unwrap();
+    git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+
+    fs::create_dir_all(root.join("tests")).unwrap();
+    let new = root.join("tests/new é.txt");
+    fs::write(&new, "mine\n").unwrap();
+    let clashes = repo.apply_three_way(&fork, &tip).unwrap();
+    assert_eq!(clashes.conflicts, ["tests/new é.txt"]);
+    assert_eq!(clashes.kept, [""; 0]);
+    let merged = fs::read_to_string(&new).unwrap();
+    assert!(
+        merged.contains("<<<<<<<") && merged.contains("mine\n") && merged.contains("theirs\n"),
+        "{merged}"
+    );
+    let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    assert_eq!(read("a.txt"), "two\n");
+    assert_eq!(read("tests/other.txt"), "other\n");
+    let staged = git(root, &["diff", "--cached", "--name-only"]).unwrap();
+    assert_eq!(staged, "", "the engineer's index stays");
+
+    // The same text on both sides is no conflict.
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    fs::write(&new, "theirs\n").unwrap();
+    assert_eq!(
+        repo.apply_three_way(&fork, &tip).unwrap(),
+        Clashes::default()
+    );
+    assert_eq!(fs::read_to_string(&new).unwrap(), "theirs\n");
+}
+
+/// git writes a rename over a file that has its new name, and says it applied cleanly: the
+/// engineer's file is merged with instead, whether they added it or not.
+#[test]
+fn a_three_way_apply_renames_nothing_over_the_engineer_s_file() {
+    let dir = TempDir::new("repo-apply-rename");
+    let root = dir.path();
+    init_repo(root);
+    let text = "a\nb\nc\nd\ne\nf\ng\nh\n";
+    fs::write(root.join("old.txt"), text).unwrap();
+    let repo = Repo::open(root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    git(root, &["mv", "old.txt", "new.txt"]).unwrap();
+    fs::write(root.join("new.txt"), text.replace("h\n", "thread\n")).unwrap();
+    let tip = repo.commit_all("second").unwrap();
+
+    for tracked in [false, true] {
+        git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+        fs::write(root.join("new.txt"), "mine\n").unwrap();
+        if tracked {
+            git(root, &["add", "new.txt"]).unwrap();
+        }
+        let clashes = repo.apply_three_way(&fork, &tip).unwrap();
+        assert_eq!(clashes.conflicts, ["new.txt"], "tracked: {tracked}");
+        let merged = fs::read_to_string(root.join("new.txt")).unwrap();
+        assert!(
+            merged.contains("mine\n") && merged.contains("thread\n"),
+            "{merged}"
+        );
+        assert!(!root.join("old.txt").exists());
+        fs::remove_file(root.join("new.txt")).unwrap();
+    }
+
+    // With nothing in its way it is a rename, which takes the engineer's edits along.
+    git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+    fs::write(root.join("old.txt"), text.replace("a\n", "mine\n")).unwrap();
+    let clashes = repo.apply_three_way(&fork, &tip).unwrap();
+    assert_eq!(clashes, Clashes::default());
+    let merged = fs::read_to_string(root.join("new.txt")).unwrap();
+    assert_eq!(
+        merged,
+        text.replace("a\n", "mine\n").replace("h\n", "thread\n")
+    );
+
+    // A new case is a name that is taken, on a disk that ignores case, whether the thread
+    // edited the file as well or not.
+    for (edit, mine) in [("h\n", "a\n"), ("thread\n", "a\n"), ("thread\n", "mine\n")] {
+        git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+        drop(fs::remove_file(root.join("new.txt")));
+        git(root, &["mv", "old.txt", "Old.txt"]).unwrap();
+        fs::write(root.join("Old.txt"), text.replace("h\n", edit)).unwrap();
+        let cased = repo.commit_all("cased").unwrap();
+        git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+        fs::write(root.join("old.txt"), text.replace("a\n", mine)).unwrap();
+        let clashes = repo.apply_three_way(&fork, &cased).unwrap();
+        assert_eq!(clashes, Clashes::default(), "{edit}{mine}");
+        let found: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.eq_ignore_ascii_case("old.txt"))
+            .collect();
+        assert_eq!(found, ["Old.txt"]);
+        assert_eq!(
+            fs::read_to_string(root.join("Old.txt")).unwrap(),
+            text.replace("h\n", edit).replace("a\n", mine)
+        );
+    }
+}
+
+/// git cannot mark a conflict in a binary file, nor merge one with a symbolic link.
+#[test]
+fn a_three_way_apply_keeps_the_engineer_s_where_nothing_can_be_merged() {
+    let dir = TempDir::new("repo-apply-binary");
+    let root = dir.path();
+    init_repo(root);
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    fs::write(root.join("new.png"), b"\0theirs").unwrap();
+    let tip = repo.commit_all("second").unwrap();
+    std::os::unix::fs::symlink("a.txt", root.join("link")).unwrap();
+    let linked = repo.commit_all("third").unwrap();
+    git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+
+    fs::write(root.join("new.png"), b"\0mine").unwrap();
+    let clashes = repo.apply_three_way(&fork, &tip).unwrap();
+    assert_eq!(clashes.kept, ["new.png"]);
+    assert_eq!(clashes.conflicts, [""; 0]);
+    assert_eq!(fs::read(root.join("new.png")).unwrap(), b"\0mine");
+
+    fs::write(root.join("link"), "mine\n").unwrap();
+    let refused = repo.apply_three_way(&tip, &linked);
+    let link = |refused: &Result<Clashes>| matches!(refused, Err(Error::Git { stderr, .. }) if stderr.contains("symbolic link"));
+    assert!(link(&refused), "{refused:?}");
+    assert_eq!(fs::read_to_string(root.join("link")).unwrap(), "mine\n");
+
+    git(root, &["reset", "--hard", "--quiet", &linked]).unwrap();
+    git(root, &["mv", "link", "moved"]).unwrap();
+    let moved = repo.commit_all("fourth").unwrap();
+    git(root, &["reset", "--hard", "--quiet", &linked]).unwrap();
+    fs::write(root.join("moved"), "mine\n").unwrap();
+    git(root, &["add", "moved"]).unwrap();
+    let refused = repo.apply_three_way(&linked, &moved);
+    assert!(link(&refused), "{refused:?}");
+    assert_eq!(fs::read_to_string(root.join("moved")).unwrap(), "mine\n");
+}
+
+/// git removes the files it changes before it writes any, and only then finds a folder where a
+/// file goes: the engineer's edits would go with them. Both ways to apply refuse first.
+#[test]
+fn an_apply_into_a_folder_s_or_a_file_s_place_is_refused_before_anything_is_written() {
+    let dir = TempDir::new("repo-apply-room");
+    let root = dir.path();
+    init_repo(root);
+    let text = "a\nb\nc\nd\ne\nf\ng\nh\n";
+    fs::write(root.join("z.txt"), text).unwrap();
+    fs::create_dir_all(root.join("old/in")).unwrap();
+    fs::write(root.join("old/in/one.txt"), "one\n").unwrap();
+    let repo = Repo::open(root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    let commit = |write: &dyn Fn()| {
+        git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+        fs::write(root.join("z.txt"), text.replace("h\n", "thread\n")).unwrap();
+        write();
+        let tip = repo.commit_all("tip").unwrap();
+        git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+        tip
+    };
+    let mine = text.replace("a\n", "mine\n");
+    let refused = |tip: &str, why: &str| {
+        for result in [
+            repo.apply(&fork, tip),
+            repo.apply_three_way(&fork, tip).map(drop),
+        ] {
+            assert!(
+                matches!(&result, Err(Error::Git { stderr, .. }) if stderr.contains(why)),
+                "{result:?}"
+            );
+            assert_eq!(fs::read_to_string(root.join("z.txt")).unwrap(), mine);
+        }
+    };
+
+    let into = commit(&|| {
+        fs::create_dir(root.join("n")).unwrap();
+        fs::write(root.join("n/x.txt"), "x\n").unwrap();
+    });
+    fs::write(root.join("z.txt"), &mine).unwrap();
+    fs::write(root.join("n"), "mine\n").unwrap();
+    refused(&into, "needs a folder");
+    assert_eq!(fs::read_to_string(root.join("n")).unwrap(), "mine\n");
+    fs::remove_file(root.join("n")).unwrap();
+
+    let onto = commit(&|| fs::write(root.join("n"), "n\n").unwrap());
+    fs::write(root.join("z.txt"), &mine).unwrap();
+    fs::create_dir(root.join("n")).unwrap();
+    fs::write(root.join("n/y.txt"), "mine\n").unwrap();
+    refused(&onto, "is a folder here");
+    assert_eq!(fs::read_to_string(root.join("n/y.txt")).unwrap(), "mine\n");
+    fs::remove_dir_all(root.join("n")).unwrap();
+
+    // The thread's own file in place of a folder it removes fits, unless more is in it.
+    let instead = commit(&|| {
+        fs::remove_dir_all(root.join("old")).unwrap();
+        fs::write(root.join("old"), "file\n").unwrap();
+    });
+    fs::write(root.join("z.txt"), &mine).unwrap();
+    for more in ["old/in/two.txt", "old/empty/"] {
+        if let Some(empty) = more.strip_suffix('/') {
+            fs::create_dir(root.join(empty)).unwrap();
+            refused(&instead, "is a folder here");
+            fs::remove_dir(root.join(empty)).unwrap();
+        } else {
+            fs::write(root.join(more), "mine\n").unwrap();
+            refused(&instead, "is a folder here");
+            fs::remove_file(root.join(more)).unwrap();
+        }
+    }
+    repo.apply(&fork, &instead).unwrap();
+    assert_eq!(fs::read_to_string(root.join("old")).unwrap(), "file\n");
+
+    // And the other way round, a folder in place of a file it removes.
+    let back = commit(&|| {
+        fs::remove_file(root.join("z.txt")).unwrap();
+        fs::create_dir(root.join("z.txt")).unwrap();
+        fs::write(root.join("z.txt/in.txt"), "in\n").unwrap();
+    });
+    repo.apply(&fork, &back).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("z.txt/in.txt")).unwrap(),
+        "in\n"
+    );
+}
+
+/// No copy is made of a pipe, which would be read until someone writes to it.
+#[test]
+fn an_apply_over_a_pipe_is_refused() {
+    let dir = TempDir::new("repo-apply-pipe");
+    let root = dir.path();
+    init_repo(root);
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    fs::write(root.join("a.txt"), "two\n").unwrap();
+    let tip = repo.commit_all("second").unwrap();
+    fs::remove_file(root.join("a.txt")).unwrap();
+    let mut mkfifo = std::process::Command::new("mkfifo");
+    assert!(mkfifo.arg(root.join("a.txt")).status().unwrap().success());
+    let piped = repo.keep(&repo.file_changes(&fork, &tip).unwrap());
+    assert!(matches!(piped, Err(Error::ReadWorkingTree { .. })));
+}
+
+/// git removes the files it changes before it writes any. One it cannot write stops it halfway,
+/// and then all are as they were, with the engineer's edits.
+#[test]
+fn an_apply_git_fails_halfway_puts_every_file_back() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if crate::testing::skip_as_root() {
+        return;
+    }
+    let dir = TempDir::new("repo-apply-undo");
+    let root = dir.path();
+    init_repo(root);
+    let text = "a\nb\nc\nd\ne\nf\ng\nh\n";
+    let path = |name: &str| root.join(name);
+    for name in ["a.txt", "gone.txt", "z.txt", "ro/in.txt"] {
+        fs::create_dir_all(path("ro")).unwrap();
+        fs::write(path(name), text).unwrap();
+    }
+    fs::create_dir_all(path("old/in")).unwrap();
+    fs::write(path("old/in/one.txt"), text).unwrap();
+    std::os::unix::fs::symlink("a.txt", path("link")).unwrap();
+    let repo = Repo::open(root).unwrap();
+    let fork = repo.commit_all("first").unwrap();
+    let edited = text.replace("h\n", "thread\n");
+    fs::write(path("a.txt"), &edited).unwrap();
+    fs::write(path("z.txt"), &edited).unwrap();
+    fs::remove_file(path("gone.txt")).unwrap();
+    fs::remove_file(path("link")).unwrap();
+    std::os::unix::fs::symlink("z.txt", path("link")).unwrap();
+    fs::remove_dir_all(path("old")).unwrap();
+    fs::write(path("old"), "a file now\n").unwrap();
+    for folder in ["made/deep", "empty"] {
+        fs::create_dir_all(path(folder)).unwrap();
+        fs::write(path(folder).join("new.txt"), "new\n").unwrap();
+    }
+    fs::write(path("ro/new.txt"), "new\n").unwrap();
+    let tip = repo.commit_all("second").unwrap();
+    git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+
+    let mine = text.replace("a\n", "mine\n");
+    fs::write(path("a.txt"), &mine).unwrap();
+    fs::write(path("z.txt"), &mine).unwrap();
+    fs::create_dir(path("empty")).unwrap();
+    fs::set_permissions(path("z.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+    // Each on its own: a second failure would clear what the first left.
+    for three_way in [false, true] {
+        fs::set_permissions(path("ro"), fs::Permissions::from_mode(0o555)).unwrap();
+        let result = if three_way {
+            repo.apply_three_way(&fork, &tip).map(drop)
+        } else {
+            repo.apply(&fork, &tip)
+        };
+        fs::set_permissions(path("ro"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            matches!(&result, Err(Error::Git { stderr, .. }) if stderr.contains("ro/new.txt")),
+            "{result:?}"
+        );
+        for name in ["a.txt", "z.txt"] {
+            assert_eq!(fs::read_to_string(path(name)).unwrap(), mine, "{name}");
+        }
+        let mode = fs::metadata(path("z.txt")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        assert_eq!(fs::read_to_string(path("gone.txt")).unwrap(), text);
+        assert_eq!(fs::read_link(path("link")).unwrap(), Path::new("a.txt"));
+        assert_eq!(fs::read_to_string(path("old/in/one.txt")).unwrap(), text);
+        assert!(!path("made").exists());
+        assert_eq!(fs::read_dir(path("empty")).unwrap().count(), 0);
+        let scratch = repo.postil_dir().join("apply");
+        let left: Vec<_> = fs::read_dir(scratch).unwrap().collect();
+        assert_eq!(left.len(), 0, "{left:?}");
+    }
+
+    // A file locked in the Finder cannot be removed, but its copy can.
+    #[cfg(target_os = "macos")]
+    {
+        let lock = |flag: &str| {
+            let mut chflags = std::process::Command::new("chflags");
+            let status = chflags.arg(flag).arg(path("a.txt")).status().unwrap();
+            assert!(status.success());
+        };
+        lock("uchg");
+        let refused = repo.apply(&fork, &tip);
+        lock("nouchg");
+        assert!(matches!(refused, Err(Error::Git { .. })), "{refused:?}");
+        assert_eq!(fs::read_to_string(path("a.txt")).unwrap(), mine);
+        assert_eq!(fs::read_to_string(path("z.txt")).unwrap(), mine);
+        let left = fs::read_dir(repo.postil_dir().join("apply")).unwrap();
+        assert_eq!(left.count(), 0);
+    }
+
+    // What stood in the way gone, it applies, and leaves no copies either.
+    repo.apply(&fork, &tip).unwrap();
+    assert_eq!(
+        fs::read_to_string(path("z.txt")).unwrap(),
+        mine.replace("h\n", "thread\n")
+    );
+    assert_eq!(
+        fs::read_dir(repo.postil_dir().join("apply"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 #[test]

@@ -414,6 +414,30 @@ test("draft plan uses plan.live.activity, handles empty publishedIssues, and loc
   });
   assert.equal(noEditsThread.stages[2].state, "upcoming");
   assert.match(noEditsThread.stages[2].headline, /No committed changes/);
+
+  // A run stopped is not one that finished, read whole or from the run list alone.
+  for (const ended of [
+    { endReason: "cancelled" },
+    { entries: [{ kind: "ended", reason: "cancelled" }] },
+  ]) {
+    const stopped = buildItemTimeline({
+      id: "thread:R8",
+      kind: "thread",
+      threadId: "R8",
+      thread: { id: "R8", state: "open", mode: "work", fork: "aaa", tip: "bbb" },
+      latestRun: { id: "R8", status: "ended", readOnly: false, ...ended },
+    });
+    assert.equal(stopped.stages[0].state, "attention");
+    assert.equal(stopped.stages[0].headline, "Run stopped");
+    const opened = buildItemTimeline({
+      id: "thread:R8",
+      kind: "thread",
+      threadId: "R8",
+      thread: { id: "R8", state: "open", mode: "work", pullRequest: { state: "open" } },
+      latestRun: { id: "R8", status: "ended", readOnly: false, ...ended },
+    });
+    assert.equal(opened.stages[0].state, "done", "its pull request is what is next");
+  }
 });
 
 test("defaultStageForTimeline advances to the next upcoming stage, and elapsed times read short", () => {

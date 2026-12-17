@@ -81,8 +81,23 @@ export function fillRepos(sheet, { repos, recent, items, openRepo, mutate, choos
   sheet.foot.replaceChildren(add);
 }
 
-// `ap` is `api/autopilot`'s state, or null before it is read.
-export function fillAutopilot(sheet, { ap, busy, change, openRules }) {
+// What the sheet says when Autopilot has done nothing: on with no rule it never will, and with
+// one it waits for news, since it leaves alone what was there before.
+export function autopilotIdle(ap, rules) {
+  if (!ap) return "Reading…";
+  if (!ap.enabled || !rules) return "Nothing done yet";
+  const ruled =
+    rules.autoReviewPrs ||
+    rules.autoPlanHighPriorityIssues ||
+    rules.autoFixMyFailingCi ||
+    rules.autoImplementLabel;
+  return ruled
+    ? "Nothing done yet. It acts on what is new on GitHub from now on."
+    : "No rule is on, so it does nothing. Turn one on under Rules.";
+}
+
+// `ap` is `api/autopilot`'s state, or null before it is read; `rules` the settings' own part.
+export function fillAutopilot(sheet, { ap, rules, busy, change, openRules }) {
   sheet.heading.textContent = !ap
     ? "Autopilot"
     : !ap.enabled
@@ -107,7 +122,7 @@ export function fillAutopilot(sheet, { ap, busy, change, openRules }) {
     });
   });
   if (entries.length === 0) {
-    entries.push(el("p", "sheet-none", ap ? "Nothing done yet" : "Reading…"));
+    entries.push(el("p", "sheet-none", autopilotIdle(ap, rules)));
   }
   sheet.body.replaceChildren(...entries);
   const actions = [pill("Rules", openRules, { key: "ap-rules", icon: "sliders" })];

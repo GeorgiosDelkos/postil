@@ -5,6 +5,7 @@ import {
   clockText,
   doneLaneOf,
   laneOf,
+  plainTitle,
   laneTag,
   lanesOf,
   moodOf,
@@ -199,4 +200,10 @@ test("finished work says how it ended", () => {
     ["Failed", "fail"],
     ["Done", "done"],
   ]);
+});
+
+test("a title shows its code without the marks", () => {
+  assert.equal(plainTitle("`<` should be ``a`` in `b c`"), "< should be a in b c");
+  assert.equal(plainTitle("a ` left open"), "a ` left open");
+  assert.equal(plainTitle(undefined), "");
 });

@@ -227,6 +227,14 @@ const runs = runPanel({
     tray.render();
     map.runChanged();
   },
+  // Postil wrote the files, and the window did not lose the focus for it.
+  onApplied: ({ conflicts = [], kept = [] }) => {
+    refresh().catch((error) => showError(error));
+    const say = [];
+    if (conflicts.length) say.push(`Conflict markers to resolve in ${conflicts.join(", ")}.`);
+    if (kept.length) say.push(`Your own was kept, as it cannot be merged: ${kept.join(", ")}.`);
+    if (say.length) showToast(say.join(" "), "you");
+  },
   onError: showError,
   noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
   openNote: (id) => noteDetail.open(id),

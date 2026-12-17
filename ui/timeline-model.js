@@ -8,7 +8,7 @@ import { filesLabel, formatAge, isConflictingPr, laneLabel, summarizePrReadiness
 import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
 import { foldRun, isLive, openPermission, openQuestion } from "./run.js";
 import { isFailingCheck, prNumberOf } from "./runs-overview.js";
-import { liveRunActivity, reviewOutcome, runFailure } from "./status.js";
+import { endReason, liveRunActivity, reviewOutcome, runFailure } from "./status.js";
 
 // Formats an elapsed duration in seconds into a compact human string ("42s", "3m 12s", "1h 04m").
 export function formatElapsed(startedAtSecs, nowMs = Date.now()) {
@@ -1321,8 +1321,11 @@ function buildThreadTimeline(item, nowMs) {
   const cancelledOrUnfinished =
     run &&
     !isLiveRun &&
+    // The thread went on since: its pull request, or what was applied, has the next step.
+    !pr &&
+    thread?.state !== "applied" &&
     (run.status === "unfinished" ||
-      (run.status === "ended" && run.endReason && run.endReason !== "end_turn"));
+      (run.status === "ended" && (endReason(run) ?? "end_turn") !== "end_turn"));
 
   let runState = "done";
   let runHeadline = run?.readOnly ? "Read-only ask answered" : "Changes ready in worktree";

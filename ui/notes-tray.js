@@ -391,10 +391,17 @@ export function notesTray({
     return state.notes.filter((note) => state.send.ticked.has(note.id)).map((note) => note.id);
   }
 
+  // How many notes wait to be sent. One whose run has just started is still open (`inLiveRun`),
+  // and waits for nothing more.
+  function waiting() {
+    const liveIds = liveNoteIds(runs.liveRuns());
+    return state.notes.filter((note) => waitsToSend(note) && !inLiveRun(note, liveIds)).length;
+  }
+
   let lastSendWords = null;
   function renderSendBar() {
     renderFocusPill();
-    const open = state.notes.filter(waitsToSend).length;
+    const open = waiting();
     const shown = state.projectOpen && !runs.full() && (state.send !== null || open > 0);
     sendBarEl.hidden = !shown;
     onSendChange();
@@ -425,7 +432,7 @@ export function notesTray({
   let lastPillKey = null;
   function renderFocusPill() {
     const pill = $("focus-pill");
-    const open = state.notes.filter(waitsToSend).length;
+    const open = waiting();
     const full = runs.full();
     const key = `${open}|${full}`;
     if (key === lastPillKey) return;

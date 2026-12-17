@@ -153,7 +153,10 @@ export function fileList({
     if (modeChangedBtn) {
       const label = changedCount > 0 ? `Changed (${changedCount})` : "Changed";
       modeChangedBtn.setAttribute("aria-label", label);
-      modeChangedBtn.title = changedCount > 0 ? `${changedCount} changed files` : "Changed files";
+      modeChangedBtn.title =
+        changedCount > 0
+          ? `${changedCount} changed file${changedCount > 1 ? "s" : ""}`
+          : "Changed files";
       document.getElementById("changed-dot").hidden = changedCount === 0;
     }
 
