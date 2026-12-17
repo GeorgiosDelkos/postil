@@ -1233,7 +1233,7 @@ export function hubView({
     newIssueBtn.append(uiIcon("plus"));
     newIssueBtn.addEventListener("click", () => openCreateIssueDialog());
 
-    const wbToggleBtn = el("button", "icon-button hub-top-icon-btn pane-toggle-btn");
+    const wbToggleBtn = el("button", "icon-button hub-top-icon-btn");
     wbToggleBtn.id = "hub-toggle-workbench";
     wbToggleBtn.type = "button";
     wbToggleBtn.title = "Toggle timeline rail / expand workbench (⌥⌘B)";
@@ -1588,14 +1588,17 @@ export function hubView({
       dom.autopilotLabel.textContent = "";
       dom.autopilotLabel.hidden = true;
       dom.autopilotBtn.title = "Autopilot: Off — click to configure";
+      dom.autopilotBtn.setAttribute("aria-label", "Autopilot: Off");
     } else if (ap.paused) {
       dom.autopilotBtn.dataset.state = "paused";
       dom.autopilotLabel.textContent = ap.pendingCount > 0 ? `${ap.pendingCount}` : "Paused";
       dom.autopilotLabel.hidden = false;
-      dom.autopilotBtn.title =
+      const label =
         ap.pendingCount > 0
-          ? `Autopilot: Paused · ${ap.pendingCount} waiting`
+          ? `Autopilot: Paused (${ap.pendingCount} waiting)`
           : "Autopilot: Paused";
+      dom.autopilotBtn.title = label;
+      dom.autopilotBtn.setAttribute("aria-label", label);
     } else {
       dom.autopilotBtn.dataset.state = "active";
       const total = (ap.activeCount ?? 0) + (ap.pendingCount ?? 0);
@@ -1605,8 +1608,9 @@ export function hubView({
         ap.activeCount > 0 ? `${ap.activeCount} active` : "",
         ap.pendingCount > 0 ? `${ap.pendingCount} waiting` : "",
       ].filter(Boolean);
-      dom.autopilotBtn.title =
-        counts.length > 0 ? `Autopilot · ${counts.join(", ")}` : "Autopilot: Active";
+      const label = counts.length > 0 ? `Autopilot (${counts.join(", ")})` : "Autopilot: Active";
+      dom.autopilotBtn.title = label;
+      dom.autopilotBtn.setAttribute("aria-label", label);
     }
 
     if (ui.autopilotOpen) {
@@ -1728,7 +1732,11 @@ export function hubView({
 
     const allEvents = ui.data?.events ?? [];
     const unreadEvents = allEvents.filter((ev) => !ev.read);
+    const activityLabel =
+      unreadEvents.length > 0 ? `Activity (${unreadEvents.length} unread)` : "Activity";
     dom.activityBtn.setAttribute("aria-expanded", String(ui.eventsOpen));
+    dom.activityBtn.setAttribute("aria-label", activityLabel);
+    dom.activityBtn.title = activityLabel;
     dom.activityBadge.hidden = unreadEvents.length === 0;
     dom.activityBadge.textContent = unreadEvents.length > 99 ? "99+" : String(unreadEvents.length);
 
@@ -1807,7 +1815,9 @@ export function hubView({
       if (!btn) continue;
       btn.setAttribute("aria-checked", String(ui.filter === def.id));
       const n = model.counts?.[def.id] ?? 0;
-      btn.title = def.id === "all" || n <= 0 ? def.label : `${def.label} (${n})`;
+      const label = def.id === "all" || n <= 0 ? def.label : `${def.label} (${n})`;
+      btn.title = label;
+      btn.setAttribute("aria-label", label);
       const countEl = dom.filterCounts.get(def.id);
       if (countEl) {
         countEl.textContent = n > 0 ? (n > 9 ? "9+" : String(n)) : "";
@@ -2425,7 +2435,6 @@ export function hubView({
       renderStageWorkbenchHeader(dom.wbHeader, {
         selected,
         stage: activeStage,
-        totalStages: timeline?.stages?.length ?? 0,
         showPlanToggle,
         planSubMode,
         showReviewToggle,

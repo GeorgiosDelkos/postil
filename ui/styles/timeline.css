@@ -129,7 +129,11 @@
 }
 
 .hub-side-section-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 20px;
+  min-width: 0;
   height: 20px;
   padding: 0;
   border: 1px solid transparent;
@@ -279,8 +283,13 @@
 }
 
 .hub-timeline-ext-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 22px;
+  min-width: 0;
   height: 22px;
+  padding: 0;
   border-radius: var(--radius-xs);
   color: var(--text-muted);
   text-decoration: none;
@@ -372,6 +381,13 @@
   border-color: var(--accent-border);
   background: var(--wash-accent-grad);
   color: var(--accent);
+}
+
+.hub-jump-icon {
+  width: 12px;
+  height: 12px;
+  color: currentColor;
+  flex: none;
 }
 
 .hub-timeline-jump-btn:hover {
@@ -472,8 +488,8 @@
 .hub-timeline-line {
   flex: 1;
   width: 2px;
-  min-height: 10px;
-  margin: 3px 0;
+  min-height: 6px;
+  margin: 2px 0;
   background: var(--border-strong);
   border-radius: 1px;
 }
@@ -525,6 +541,7 @@
 }
 
 .hub-timeline-card.is-compact {
+  align-self: start;
   min-height: 28px;
   justify-content: center;
 }
@@ -571,25 +588,30 @@
   box-shadow: var(--glow-failed);
 }
 
-.hub-timeline-card.is-selected {
+.hub-timeline-card.is-selected,
+.hub-timeline-card.is-expanded.is-selected.state-active {
   border-color: var(--accent);
   background: var(--wash-selected-grad);
   box-shadow: var(--glow-accent);
 }
 
-.hub-timeline-card.is-selected.state-attention {
+.hub-timeline-card.is-expanded.is-selected.state-active {
+  background: var(--wash-accent-grad);
+}
+
+.hub-timeline-card.is-expanded.is-selected.state-attention {
   border-color: var(--attention);
   background: var(--wash-attention-grad);
   box-shadow: var(--glow-attention);
 }
 
-.hub-timeline-card.is-selected.state-failed {
+.hub-timeline-card.is-expanded.is-selected.state-failed {
   border-color: var(--removed);
   background: var(--wash-failed-grad);
   box-shadow: var(--glow-failed);
 }
 
-.hub-timeline-card.is-selected.state-done {
+.hub-timeline-card.is-expanded.is-selected.state-done {
   border-color: var(--added-border);
   background: var(--wash-done-grad);
   box-shadow: var(--glow-done);
@@ -806,6 +828,21 @@
 .hub-timeline-rail-item.is-selected .hub-timeline-medallion {
   box-shadow: var(--glow-accent);
   border-color: var(--accent);
+}
+
+.hub-timeline-rail-item.is-selected .hub-timeline-medallion.state-attention {
+  box-shadow: var(--glow-attention);
+  border-color: var(--attention);
+}
+
+.hub-timeline-rail-item.is-selected .hub-timeline-medallion.state-failed {
+  box-shadow: var(--glow-failed);
+  border-color: var(--removed);
+}
+
+.hub-timeline-rail-item.is-selected .hub-timeline-medallion.state-done {
+  box-shadow: var(--glow-done);
+  border-color: var(--added);
 }
 
 .hub-timeline-rail-connector {

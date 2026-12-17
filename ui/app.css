@@ -154,9 +154,9 @@
   --control: 26px;
   --control-lg: 32px;
 
-  /* Bars: the unified top pill bar, every pane's header (shared horizontal horizon), and
-     a dialog's header and footer. */
-  --titlebar-height: 40px;
+  /* Bars: the unified top pill bar (matches 44px macOS traffic light inset in src/shell.rs),
+     every pane's header, and a dialog's header and footer. */
+  --titlebar-height: 44px;
   --header-height: 40px;
   --dialog-header-height: 48px;
   --dialog-footer-height: 50px;

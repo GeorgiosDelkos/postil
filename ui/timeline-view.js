@@ -13,18 +13,16 @@ import {
 const STAGE_ICON = {
   triage: "compass",
   plan: "plan",
-  draft: "plan",
   implement: "bolt",
-  fix: "bolt",
   run: "terminal",
   open_pr: "pr",
   publish: "rocket",
+  launch: "play",
+  apply_or_pr: "gitMerge",
   review_ci: "shieldCheck",
-  judge: "sparkles",
   peer_review: "shieldCheck",
   merge: "gitMerge",
   notes: "note",
-  deliver: "rocket",
 };
 
 const ACTIVE_STATE_LABEL = {
@@ -199,7 +197,7 @@ export function renderTimelineColumn(
     jumpBtn.type = "button";
     jumpBtn.dataset.focusKey = "timeline-jump";
     jumpBtn.append(
-      uiIcon("arrowRight", "hub-meta-icon"),
+      uiIcon("arrowRight", "hub-jump-icon"),
       el("span", "", activeObj?.title ?? "Current stage"),
     );
     jumpBtn.title = `Jump back to active stage: ${activeObj?.title ?? "Current stage"}`;

@@ -121,7 +121,7 @@ body.hub-mode > .divider {
   min-height: 0;
 }
 
-.hub-top-bar {
+.hub-head.hub-top-bar {
   padding: 6px 14px;
   min-height: 40px;
   justify-content: center;
@@ -248,13 +248,25 @@ body.hub-mode > .divider {
 
 .hub-top-icon-btn {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 26px;
+  min-width: 0;
   height: 26px;
+  padding: 0;
   border-radius: var(--radius-control);
   transition:
     background var(--motion-fast),
     color var(--motion-fast),
+    box-shadow var(--motion-fast),
     transform var(--motion-fast);
+}
+
+.hub-top-icon-btn[aria-pressed="true"] {
+  background: var(--pill-active);
+  color: var(--text-strong);
+  box-shadow: var(--specular-top);
 }
 
 .hub-top-icon-btn .ui-icon {
@@ -1293,14 +1305,6 @@ button.hub-chip:hover {
 
 .hub-mem-title {
   color: var(--text-soft);
-}
-
-/* A queue too narrow for the head's words keeps New Issue as its plus, then the kinds as
-   their icons and counts, each named still. */
-@container (max-width: 440px) {
-  .hub-new-issue-label {
-    display: none;
-  }
 }
 
 /* Hidden from sight only, so the tab's name stays its label and its count. */
@@ -4363,33 +4367,36 @@ button.hub-chip:hover {
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card {
-  padding: 6px 7px 6px 9px;
-  gap: 3px;
-  background: var(--map-wash);
-  border-color: var(--border);
+  padding: 5px 7px 5px 9px;
+  gap: 2px;
+  background: transparent;
+  border-color: transparent;
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft {
-  background: var(--surface);
-  border-color: var(--border-strong);
-  border-style: dashed;
+  background: transparent;
+  border-color: transparent;
+  border-style: solid;
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card:hover {
-  background: var(--hover);
-  border-color: var(--map-border);
+  background: var(--map-wash);
+  border-color: transparent;
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft:hover {
-  border-color: var(--border-strong);
+  background: var(--hover);
+  border-color: transparent;
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card.selected {
-  background: var(--raised);
+  background: var(--wash-pr-grad);
   border-color: var(--map-border);
+  box-shadow: var(--specular-top);
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft.selected {
+  background: var(--raised);
   border-color: var(--border-strong);
 }
 
@@ -4400,6 +4407,7 @@ button.hub-chip:hover {
 
 .hub-tree-item.hub-tree-pr-child.hub-card.is-gate,
 .hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft.is-gate {
+  background: var(--wash-attention-grad);
   border-color: var(--attention-border);
 }
 
