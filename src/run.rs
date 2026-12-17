@@ -99,7 +99,7 @@ use crate::analysis::{self, AnalysisJob, CommitId, Plan, Planned};
 use crate::error::{Error, Result, error_chain};
 use crate::memory::Memory;
 use crate::notes::{self, NewNote, Prompt, Review};
-use crate::repo::Repo;
+use crate::repo::{Change, ChangedPath, Repo};
 use crate::report;
 #[cfg(test)]
 use crate::review::Work;
@@ -1511,18 +1511,14 @@ impl Runner {
             && (after.as_deref() != impl_after.as_deref() || work.diffs.is_empty())
             && let Ok(changed) = self.repo.changed_paths(from, to)
         {
-            let paths: Vec<String> = changed
-                .into_iter()
-                .take(MAX_DIFF_FILES)
-                .map(|c| c.path)
-                .collect();
-            let git_diffs = self.diffs_at(from, to, &paths);
-            if !git_diffs.is_empty() {
-                work.diffs = git_diffs;
+            let (diffs, unshown) = self.diffs_at(from, to, changed);
+            if !diffs.is_empty() {
+                work.diffs = diffs;
                 files = edited_files(&work.diffs);
-            } else if !paths.is_empty() {
-                files = paths;
+            } else if !unshown.is_empty() {
+                files = unshown.iter().take(MAX_DIFF_FILES).cloned().collect();
             }
+            work.unshown = unshown;
         }
         if let Some(latest_id) = pipeline.history_run_ids.last()
             && latest_id != impl_id
@@ -1541,26 +1537,40 @@ impl Runner {
         })
     }
 
-    /// The files at `paths` as trees `from` and `to` hold them. One that neither holds as text
-    /// is left out, and one deleted is a diff to nothing.
-    fn diffs_at(&self, from: &str, to: &str, paths: &[String]) -> Vec<review::Diff> {
-        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    /// The files of `changed` as trees `from` and `to` hold them, one deleted as a diff to
+    /// nothing, and the paths of those not shown: past [`MAX_DIFF_FILES`], or with a side that
+    /// is not text or too large, whose diff would read as a file emptied, or made anew.
+    fn diffs_at(
+        &self,
+        from: &str,
+        to: &str,
+        mut changed: Vec<ChangedPath>,
+    ) -> (Vec<review::Diff>, Vec<String>) {
+        let past = changed.split_off(changed.len().min(MAX_DIFF_FILES));
+        let paths: Vec<&str> = changed
+            .iter()
+            .map(|changed| changed.path.as_str())
+            .collect();
         let mut before = self.repo.read_many_at(from, &paths);
         let mut after = self.repo.read_many_at(to, &paths);
-        paths
-            .into_iter()
-            .filter_map(|path| {
-                let (prev, next) = (before.remove(path), after.remove(path));
-                if prev.is_none() && next.is_none() {
-                    return None;
-                }
-                Some(review::Diff {
-                    path: path.to_owned(),
+        let mut diffs = Vec::new();
+        let mut unshown = Vec::new();
+        for ChangedPath { change, path } in changed {
+            let (prev, next) = (before.remove(&path), after.remove(&path));
+            let whole = (prev.is_some() || change == Change::Added)
+                && (next.is_some() || change == Change::Deleted);
+            if whole {
+                diffs.push(review::Diff {
+                    path,
                     before: prev,
                     after: next.unwrap_or_default(),
-                })
-            })
-            .collect()
+                });
+            } else {
+                unshown.push(path);
+            }
+        }
+        unshown.extend(past.into_iter().map(|changed| changed.path));
+        (diffs, unshown)
     }
 
     /// Adds to `work` the files that differ between the snapshots `before` and `after` and that
@@ -1579,21 +1589,15 @@ impl Runner {
         if before == after {
             return;
         }
-        let Ok(changed) = self.repo.changed_paths(before, after) else {
+        let Ok(mut changed) = self.repo.changed_paths(before, after) else {
             return;
         };
         let named: HashSet<&str> = work.diffs.iter().map(|diff| diff.path.as_str()).collect();
-        let mut paths: Vec<String> = changed
-            .into_iter()
-            .map(|changed| changed.path)
-            .filter(|path| !named.contains(path.as_str()))
-            .collect();
-        let past = paths.split_off(paths.len().min(MAX_DIFF_FILES));
-        let diffs = self.diffs_at(before, after, &paths);
-        // Git has no text of these: binary, or too large.
-        paths.retain(|path| !diffs.iter().any(|diff| diff.path == *path));
+        changed.retain(|changed| !named.contains(changed.path.as_str()));
+        let (diffs, unshown) = self.diffs_at(before, after, changed);
         work.diffs.extend(diffs);
-        work.unshown.extend(paths.into_iter().chain(past));
+        // Not added to: a pipeline's work may have been through here before.
+        work.unshown = unshown;
     }
 
     /// Reads only the header of run `of` (line 1 of its log), avoiding full `.jsonl` entry

@@ -639,7 +639,7 @@ test("defaultStageForTimeline advances to the next upcoming stage, and elapsed t
 });
 
 test("a pull request Postil just changed waits for its checks, whatever the Hub holds", () => {
-  const stage = (conclusion, settling) =>
+  const stage = (conclusion, settling, mergeable = "MERGEABLE") =>
     buildItemTimeline({
       id: "pr:/repo::7",
       kind: "pr",
@@ -651,12 +651,15 @@ test("a pull request Postil just changed waits for its checks, whatever the Hub 
         number: 7,
         isDraft: false,
         checks: [{ name: "unit", status: "COMPLETED", conclusion }],
+        mergeable,
         settling,
       },
     }).stages.find((s) => s.id === "review_ci");
   assert.equal(stage("SUCCESS", false).state, "done");
-  for (const before of ["SUCCESS", "FAILURE"]) {
-    assert.equal(stage(before, true).state, "active");
-    assert.equal(stage(before, true).headline, "Waiting for its CI checks");
+  for (const before of ["SUCCESS", "FAILURE", "ACTION_REQUIRED"]) {
+    for (const mergeable of ["MERGEABLE", "CONFLICTING"]) {
+      const { state, headline } = stage(before, true, mergeable);
+      assert.deepEqual([state, headline], ["active", "Waiting for its CI checks"]);
+    }
   }
 });

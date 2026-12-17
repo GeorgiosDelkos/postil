@@ -706,6 +706,9 @@ test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and fork
   const passingCheck = { name: "ci / test", status: "COMPLETED", conclusion: "SUCCESS" };
 
   assert.equal(prQuickFixAction({ kind: "issue", number: 1, mergeable: "CONFLICTING" }), null);
+  // Just pushed to: what was red or in conflict may be what the push fixed.
+  const pushed = { kind: "pullRequest", number: 1, mergeable: "CONFLICTING", settling: true };
+  assert.equal(prQuickFixAction(pushed), null);
   assert.equal(
     prQuickFixAction({
       kind: "pullRequest",

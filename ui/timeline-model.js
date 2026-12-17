@@ -699,7 +699,7 @@ function buildReviewAndCiStage({
   const settling = Boolean(prItem?.settling);
   const hasFailingCi =
     !settling && (prItem?.checksState === "failing" || (prItem?.checks ?? []).some(isFailingCheck));
-  const hasActionCi = (readiness?.counts.action ?? 0) > 0;
+  const hasActionCi = !settling && (readiness?.counts.action ?? 0) > 0;
   const hasRunningCi =
     settling || prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
   const prReviewLive = Boolean(

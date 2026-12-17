@@ -172,7 +172,6 @@ export function runsView({
   hubPrOf,
   onError,
   onListChange = () => {},
-  // Pull request `number` was pushed to, marked ready or merged from here, its last push `pushed`.
   onWorkDeleted = null,
 }) {
   const ui = {

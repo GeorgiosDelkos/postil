@@ -1852,6 +1852,19 @@ fn a_review_shows_the_files_a_command_wrote() {
     runner.add_command_edits(&mut work, Some(&after), Some(&many));
     assert_eq!(work.diffs.len(), 1 + MAX_DIFF_FILES - 1);
     assert_eq!(work.unshown, ["blob", "many63"]);
+    // Once more, as a pipeline's final review has it: what is shown by now is not named.
+    runner.add_command_edits(&mut work, Some(&after), Some(&many));
+    assert_eq!(work.diffs.len(), 1 + MAX_DIFF_FILES);
+    assert_eq!(work.unshown, ["blob"]);
+
+    // A file that stops being text, or starts to, is not one emptied or made.
+    fs::write(dir.path().join("new.py"), [0xff, 0x00]).unwrap();
+    fs::write(dir.path().join("blob"), "text\n").unwrap();
+    let turned = runner.repo.snapshot().unwrap();
+    let mut work = reported();
+    runner.add_command_edits(&mut work, Some(&many), Some(&turned));
+    assert_eq!(work.diffs.len(), 1);
+    assert_eq!(work.unshown, ["blob", "new.py"]);
 
     // No snapshot after the run, or one that changed nothing: the edits alone.
     for after in [None, Some(before.as_str())] {
