@@ -1249,6 +1249,11 @@ export function diagramView({
       lastZoomPct: null,
     };
     if (focused) (cards.get(view.selected) ?? body).focus({ preventScroll: true });
+    // Strip or unmapped changes in the same `render()` alter `body`'s height before ResizeObserver
+    // fires: measure once here so the initial fit does not jump a frame later.
+    if (body.clientWidth > 0 && body.clientHeight > 0) {
+      cachedViewport = { width: body.clientWidth, height: body.clientHeight };
+    }
     if (!view.transforms.has(diagram.id) && viewport().width > 0) {
       view.transforms.set(diagram.id, fitTransform(positioned, viewport()));
     }
@@ -1819,8 +1824,8 @@ export function diagramView({
   }
 
   // The card hit by a single click, with its pointer position: click 1 starts a glide to centre
-  // it, which can move it out from under the pointer before click 2 of a double click lands (at
-  // once when motion is reduced, or after a frame under load).
+  // it, which can move it wholly or partly (onto another child element) under the pointer before
+  // click 2 of a double click lands, causing WebKit to drop `dblclick`.
   let lastCardClick = null;
   body.addEventListener("click", (event) => {
     const card = event.target.closest("[data-node-id]");
@@ -1828,12 +1833,11 @@ export function diagramView({
       event.detail === 2 &&
       lastCardClick &&
       drawn?.diagram.id === lastCardClick.diagram &&
-      card?.dataset.nodeId !== lastCardClick.id &&
       Math.hypot(event.clientX - lastCardClick.x, event.clientY - lastCardClick.y) <= 4
     ) {
       const entry = drawn.positioned.byId.get(lastCardClick.id);
       lastCardClick = null;
-      if (entry) openNode(entry.node);
+      if (entry && !dialogEl.open) openNode(entry.node);
       return;
     }
     if (card) {

@@ -76,6 +76,11 @@ after(() => browser?.close());
 // so a wait that times out says why.
 async function newPage(t, { asShipped = false } = {}) {
   const page = await browser.newPage();
+  const waitForFunction = page.waitForFunction.bind(page);
+  page.waitForFunction = (predicate, ...rest) => {
+    assert.notEqual(predicate.constructor.name, "AsyncFunction", "wait with `until` instead");
+    return waitForFunction(predicate, ...rest);
+  };
   const said = [];
   const pageErrors = [];
   let closing = false;
@@ -154,6 +159,17 @@ function dockTool(page, name) {
   return page.locator(`#code-dock [data-focus-key="code-dock:${name}"]`);
 }
 
+// Waits until `predicate(arg)`, an async function run in `page`, resolves to something true.
+// Playwright's `waitForFunction` does not await its predicate: the promise of an async one
+// passes for true at once, so it would wait for nothing (`newPage` refuses one).
+async function until(page, predicate, arg) {
+  const deadline = Date.now() + WAIT;
+  while (!(await page.evaluate(predicate, arg))) {
+    if (Date.now() > deadline) throw new Error(`still false after ${WAIT} ms: ${predicate}`);
+    await page.waitForTimeout(50);
+  }
+}
+
 // Writes a note on the first line of src/a.rs, as the composer does, and returns it.
 async function addNote(api, body) {
   const request = { path: "src/a.rs", lines: { start: 1, end: 1 }, snippet: "one", body };
@@ -170,16 +186,20 @@ async function startRun(page, api, notes) {
   await page.locator("#run-header .stop").waitFor();
   // Wait for `flood` to finish its edit and begin streaming `part N` chunks: counting draws
   // from Stop alone can finish on startup status draws before `src/a.rs` is written.
-  await page.waitForFunction(async (expected) => {
-    const response = await fetch("api/run");
-    if (!response.ok) return false;
-    const run = await response.json();
-    return (
-      run &&
-      expected.every((id) => run.notes?.includes(id)) &&
-      run.entries.some((entry) => entry.kind === "message" && entry.text.startsWith("part "))
-    );
-  }, ids);
+  await until(
+    page,
+    async (expected) => {
+      const response = await fetch("api/run");
+      if (!response.ok) return false;
+      const run = await response.json();
+      return (
+        run &&
+        expected.every((id) => run.notes?.includes(id)) &&
+        run.entries.some((entry) => entry.kind === "message" && entry.text.startsWith("part "))
+      );
+    },
+    ids,
+  );
   await draws(page, 3);
 }
 
@@ -188,6 +208,29 @@ async function startRun(page, api, notes) {
 async function showTab(detail, name) {
   await detail.getByRole("tab", { name: new RegExp(`^${name}`) }).click();
   await detail.locator(`.detail-tab[aria-selected="true"]`, { hasText: name }).waitFor();
+}
+
+// Waits until finite CSS animations on `locator` itself settle (e.g. `dialog-in`). Descendants
+// are excluded because streaming runs hold infinite pulse/progress animations that abort on redraw.
+async function waitForAnimations(locator) {
+  await locator.evaluate((node) =>
+    Promise.allSettled(
+      node
+        .getAnimations()
+        .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+        .map((animation) => animation.finished),
+    ),
+  );
+}
+
+// Opens a run's detail dialog from `entry` and waits for its thread record and entrance
+// animation to settle, so clicks inside it do not race `.run-thread-line` or `dialog-in`.
+async function openRunDetail(page, entry = page.locator("#run .run-entry")) {
+  await entry.click();
+  const detail = page.locator("#run-detail");
+  await detail.locator(".run-thread-line").waitFor();
+  await waitForAnimations(detail);
+  return detail;
 }
 
 // Waits until the page drew `what` (a key of `window.e2eDraws`) `count` more times, as that
@@ -332,8 +375,7 @@ test("a stage's run that cannot be read opens as why, not as the run shown befor
   }
   // R1's dialog, drawn and closed.
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").first().click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page, page.locator("#run .run-entry").first());
   await detail.locator("#run-detail-title", { hasText: "R1" }).waitFor();
   await detail.getByRole("button", { name: "Close" }).click();
   await detail.waitFor({ state: "hidden" });
@@ -548,8 +590,8 @@ test("a run's changes close an empty note box, and wait for one with text", asyn
   const box = page.locator("#composer-host .composer");
   const changes = page.locator("#changes-view");
   const openChanges = async () => {
-    await page.locator("#run .run-entry").click();
-    await page.locator("#run-detail").getByRole("button", { name: "Changes" }).click();
+    const detail = await openRunDetail(page);
+    await detail.getByRole("button", { name: "Changes" }).click();
   };
 
   await page.locator("#code-rows .ln .n").first().click();
@@ -811,31 +853,28 @@ test("a pull request marked ready stays ready when a reply from before its sync 
 test("a run's dialog leads with its summary, the box for a follow-up and its actions, then tabs", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
 
   // Under way, with no plan to measure by: the summary says so first, and its bar runs on.
   const summary = detail.locator(".note-dialog-body > .run-summary");
   await summary.locator(".run-summary-text", { hasText: "Working" }).waitFor();
   await summary.locator(".run-progress.indeterminate").waitFor();
   const order = ["run-summary", "follow-up", "run-actions", "run-thread-line", "detail-tabs"];
-  // The thread's line is drawn once its record is read, after the run's own parts. Check the
-  // full prefix in one evaluation so a `starting -> running` thread re-fetch cannot split the
-  // wait and the assertion across two frames.
+  // The thread's line and action buttons draw once its record is read. Check the full prefix and
+  // `.run-actions-end` together in one evaluation so a `refresh()` -> `forgetThreads()` re-fetch
+  // cannot split the wait and the assertions across two frames.
   await page.waitForFunction((expected) => {
     const actual = [...document.querySelectorAll("#run-detail .note-dialog-body > *")].map(
       (part) => part.classList[0],
     );
-    return expected.every((cls, idx) => actual[idx] === cls);
+    if (!expected.every((cls, idx) => actual[idx] === cls)) return false;
+    const ends = [...document.querySelectorAll("#run-detail .run-actions-end > *")].map((node) =>
+      node.textContent.trim(),
+    );
+    return ends.at(-1) === "Apply" && ends.includes("Open pull request");
   }, order);
   // The decisions are at the bar's end, Apply last; the branch is said in words under it.
   await detail.locator(".run-thread-line", { hasText: "postil/r1-rename-two" }).waitFor();
-  await detail.locator(".run-actions-end button", { hasText: "Apply" }).waitFor();
-  const ends = await detail
-    .locator(".run-actions-end > *")
-    .evaluateAll((all) => all.map((node) => node.textContent.trim()));
-  assert.equal(ends.at(-1), "Apply", JSON.stringify(ends));
-  assert.ok(ends.includes("Open pull request"), JSON.stringify(ends));
 
   // Stopped, the bar is full; Conversation has the reply, Steps the step.
   await detail.getByRole("button", { name: "Stop", exact: true }).click();
@@ -855,14 +894,16 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
 test("Review's picker picks who reviews, and the review runs those", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await detail.getByRole("button", { name: "Stop", exact: true }).click();
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
 
-  let sent = null;
+  let resolveSent;
+  const sentPromise = new Promise((resolve) => {
+    resolveSent = resolve;
+  });
   await page.route("**/api/run/review", (route) => {
-    sent = JSON.parse(route.request().postData());
+    resolveSent(JSON.parse(route.request().postData()));
     return route.fulfill({ json: {} });
   });
   await detail.getByRole("button", { name: "Pick the reviewers" }).click();
@@ -879,15 +920,15 @@ test("Review's picker picks who reviews, and the review runs those", async (t) =
   await rows.first().locator(".review-picker-role", { hasText: "judges and fixes" }).waitFor();
   await detail.locator(".split-button > .button").first().click();
   await page.waitForFunction(() => !document.querySelector("#run-detail .review-picker"));
-  assert.equal(sent?.of, "R1");
+  const sent = await sentPromise;
+  assert.equal(sent.of, "R1");
   assert.equal(sent.reviewers.length, 1, JSON.stringify(sent));
 });
 
 test("a follow-up being written holds the run dialog's buttons, and lets go once sent", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await detail.getByRole("button", { name: "Stop", exact: true }).click();
   const box = detail.locator(".follow-up-input");
   const send = detail.locator(".follow-up").getByRole("button", { name: /^Send to/ });
@@ -933,8 +974,8 @@ test("a follow-up being written holds the run dialog's buttons, and lets go once
 test("Esc with Changes open and the focus elsewhere closes Changes, not the run (JS5)", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  await page.locator("#run-detail").getByRole("button", { name: "Changes" }).click();
+  const detail = await openRunDetail(page);
+  await detail.getByRole("button", { name: "Changes" }).click();
   const changes = page.locator("#changes-view");
   await changes.waitFor();
 
@@ -952,8 +993,9 @@ test("Esc with Changes open and the focus elsewhere closes Changes, not the run 
 test("a click on a line number in Changes opens the composer on that line (JS19)", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  await page.locator("#run-detail").getByRole("button", { name: "Changes" }).click();
+  const detail = await openRunDetail(page);
+  await detail.getByRole("button", { name: "Changes" }).click();
+  await page.locator("#changes-view").waitFor();
 
   // The flood's edit, `two` to `2` on line 2 of src/a.rs.
   await page.locator("#changes-view").getByRole("button", { name: "2", exact: true }).click();
@@ -975,8 +1017,7 @@ async function openWalkthrough(t) {
   const notes = review.notes.map((note) => note.id);
   await api("api/run", { method: "POST", body: JSON.stringify({ notes }) });
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   // The report's check is listed once the page holds the run's report.
   await showTab(detail, "Checks");
   await detail.locator(".run-check").filter({ hasText: "cargo test" }).waitFor();
@@ -1050,8 +1091,7 @@ test("a review's finding shows beside its line, unfolds its hunk as eyes, and on
   // Its changes open before the review, with no finding yet; shown again after it, the same
   // diff is not read again, but the findings are the review's.
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await detail.getByRole("button", { name: "Changes" }).click();
   const changes = page.locator("#changes-view");
   await changes.locator(".changes-step-number", { hasText: /^Step 1 of 1$/ }).waitFor();
@@ -1066,7 +1106,7 @@ test("a review's finding shows beside its line, unfolds its hunk as eyes, and on
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 
-  await page.locator("#run .run-entry").click();
+  await openRunDetail(page);
   // The run's dialog lists the findings once the page holds the review.
   await showTab(detail, "Review");
   await detail.locator(".run-card.finding").filter({ hasText: "no test" }).waitFor();
@@ -1353,8 +1393,8 @@ test("a right-click on a folder saves a note on it first, to send when chosen", 
 test("with Changes open, q on a file's row still asks about the file", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  await page.locator("#run-detail").getByRole("button", { name: "Changes" }).click();
+  const detail = await openRunDetail(page);
+  await detail.getByRole("button", { name: "Changes" }).click();
   await page.locator("#changes-view").waitFor();
   // The changes view covers the code, not the file list beside it.
   await page.locator('#files .dir[data-path="src"]').click();
@@ -1544,7 +1584,7 @@ test("the Run tab lists the run of notes and leaves an analysis run out", async 
   const { run } = await api("api/analysis", { method: "POST", body });
   assert.equal(run, "R2");
   // The page reads R2, as it reads every run it lists, and draws again once it has.
-  await page.waitForFunction(async () => {
+  await until(page, async () => {
     const response = await fetch("api/run?id=R2");
     return response.ok && (await response.json()).status === "running";
   });
@@ -1559,8 +1599,7 @@ test("the Run tab lists the run of notes and leaves an analysis run out", async 
 test("the run's dialog shows its branch, and Apply ends the thread once the run stops", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await detail.locator(".run-thread-branch").filter({ hasText: "postil/r1-rename-two" }).waitFor();
   // A thread whose run goes on cannot end.
   const apply = detail.getByRole("button", { name: "Apply" });
@@ -1616,8 +1655,7 @@ test("a step opened while its run goes on counts the steps the run gains", async
   await page.locator("#tab-run").click();
   // The question waits, and is no step until it is answered.
   await page.locator("#run .run-card.needs").waitFor();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await showTab(detail, "Steps");
   await detail.locator(".run-card.step").filter({ hasText: "src/a.rs" }).first().click();
   await detail.getByText("Step 1 of 1").waitFor();
@@ -1644,8 +1682,10 @@ test("two threads run side by side, and each stops from its own dialog", async (
 
   // The older run, no longer the latest, is still followed: its card opens its dialog, whose Stop
   // stops it alone.
-  await page.locator("#run .run-entry").filter({ hasText: "R1" }).click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(
+    page,
+    page.locator("#run .run-entry").filter({ hasText: "R1" }),
+  );
   await detail.getByRole("button", { name: "Stop", exact: true }).click();
   // Its Stop goes once the run ended: the dialog is drawn again without it. Seen to time out
   // on CI now and then: the run's state and the dialog's text then say which side lagged.
@@ -1663,7 +1703,7 @@ test("two threads run side by side, and each stops from its own dialog", async (
     ["R2"],
   );
   // R2 goes on: on a slow machine it may still be starting, its agent not yet answering.
-  await page.waitForFunction(async () => {
+  await until(page, async () => {
     const response = await fetch("api/run");
     return response.ok && (await response.json()).status === "running";
   });
@@ -1739,6 +1779,8 @@ test("a usage range's request that fails after a newer one answered shows no err
 
 test("the Usage button's warning dot stays a dot beside the label", async (t) => {
   const { page } = await openProject(t);
+  // Wait for startup's `liveQuotas.start()` fetch to settle so it cannot re-hide the dot mid-check.
+  await page.waitForFunction(() => sessionStorage.getItem("postil.usageBarCache") !== null);
   // The dot shows only when a quota is near its limit, which the fake agents never report.
   await page.locator("#usage-warn-dot").evaluate((dot) => (dot.hidden = false));
   const dot = await page.locator("#usage-warn-dot").boundingBox();
@@ -1823,9 +1865,9 @@ test("OpenCode's logo shows wherever the page names it, and a custom agent has n
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   await api("api/run/review", { method: "POST", body: JSON.stringify({ of: "R1" }) });
-  await card.click();
-  await showTab(page.locator("#run-detail"), "Review");
-  const stage = page.locator("#run-detail .run-card").filter({ hasText: "R2" });
+  const detail = await openRunDetail(page, card);
+  await showTab(detail, "Review");
+  const stage = detail.locator(".run-card").filter({ hasText: "R2" });
   await stage
     .filter({ hasText: "OpenCode · proposes" })
     .locator(logo)
@@ -2030,6 +2072,11 @@ test("Set up a trial vault shows what quickstart printed and turns team memory o
     () => document.querySelector('[data-key="agent-memory"]')?.ariaChecked === "true",
   );
   assert.equal(await toggle.isDisabled(), false);
+  // The toggle flips optimistically while `PUT api/settings` is in flight: wait for it to land.
+  await until(
+    page,
+    async () => (await (await fetch("api/settings")).json()).settings.agentMemory === true,
+  );
   assert.equal((await api("api/settings")).settings.agentMemory, true);
 });
 
@@ -2057,11 +2104,12 @@ test("the Memory tab recalls only while it shows, keeps Send in the dock, and op
   assert.match(await page.locator("#memory .memory-weak").textContent(), /^Possibly related/);
 
   // A file opened while the tab shows is recalled for.
-  const recalled = page.waitForRequest((request) => request.url().endsWith("path=src%2Fc.rs"));
+  const recalled = page.waitForResponse((response) => response.url().endsWith("path=src%2Fc.rs"));
   await openFile(page, "src/c.rs");
   await recalled;
-
-  await cards.filter({ hasText: "a.rs parses lazily" }).click();
+  const card = cards.filter({ hasText: "a.rs parses lazily" });
+  await card.waitFor();
+  await card.click();
   const dialog = page.locator("#memory-dialog");
   await dialog.locator(".run-message").filter({ hasText: "It is lazy." }).waitFor();
   assert.equal(await dialog.locator(".run-message em").textContent(), "is");
@@ -2073,9 +2121,12 @@ test("a run's dialog shows what the team recorded about its notes and changes", 
   const { page, api } = await openProject(t, "plain", "new-memory-server");
   const note = await addNote(api, "Rename two.");
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await until(page, async () => {
+    const response = await fetch("api/run");
+    return response.ok && (await response.json())?.status === "ended";
+  });
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await showTab(detail, "Context");
   // Pending first, then the cards, the guess under "Possibly related".
   const section = detail.locator(".note-dialog-section").filter({ hasText: /^Memory/ });
@@ -2134,8 +2185,7 @@ test("a finding shows the team memory it names, on its card and in the changes v
   await ended("R3");
 
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await showTab(detail, "Review");
   const cited = detail.locator('.run-card-group [data-memory="mem_01A"]');
   // The summary comes once the page read the memory.
@@ -2337,20 +2387,26 @@ async function settlesAt(dialog, selector, value) {
   );
 }
 
+// Waits for every agent's model probe and the dialog's entrance animation to finish so slot
+// geometry and focus checks do not race `modelReports` redraws.
+async function waitForSlotsSettled(dialog) {
+  await dialog
+    .locator('[data-key="reviewer-model-0"] option[value="long"]')
+    .waitFor({ state: "attached" });
+  await dialog
+    .locator('[data-key="reviewer-model-1"] option[value="long"]')
+    .waitFor({ state: "attached" });
+  await dialog.locator(".model-hint").first().waitFor({ state: "detached" });
+  await waitForAnimations(dialog);
+}
+
 // Checks that `dialog`'s slot rows share their columns: the agents and the model pickers of
 // every slot (`keys`, the model pickers' keys, one per slot) start at one x, the reviewers'
 // model cells have one width and their buttons one x, every card fits in the dialog, the long
 // name is cut to its column with a tooltip, and a long model name shows whole.
 async function assertSlotsAligned(dialog, keys) {
-  // The agents' model lists arrive after the dialog opens, and each redraws the slots: measured
-  // before the last one, a card can be replaced mid-check or a name not yet cut. The `long`
-  // option comes with that last list.
+  await waitForSlotsSettled(dialog);
   const select = dialog.locator('[data-key="reviewer-model-1"]');
-  await select.locator('option[value="long"]').waitFor({ state: "attached" });
-  // The dialog comes in with a short animation, which moves every box while it runs.
-  await dialog.evaluate((node) =>
-    Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished)),
-  );
   // Waited for first: a dialog drawn again as its settings come in (seen on a loaded machine)
   // has, for a moment, no box for a row it is about to draw.
   const box = async (key) => {
@@ -2388,7 +2444,17 @@ async function assertSlotsAligned(dialog, keys) {
 
   // A model name as long as real ones shows whole, not cut with an ellipsis. The reviewers'
   // model cells are one width, so one stands for both; the send-to row's is wider.
+  const saved =
+    (await dialog.getAttribute("id")) === "settings"
+      ? dialog
+          .page()
+          .waitForResponse(
+            (response) =>
+              response.request().method() === "PUT" && response.url().includes("api/settings"),
+          )
+      : null;
   await select.selectOption("long");
+  if (saved) await saved;
   const text = select.locator("xpath=..").locator(".picker-text");
   await text.filter({ hasText: "OpenCode/Nemotron 3.5 Super VL Free" }).waitFor();
   const room = await text.evaluate((node) => ({ text: node.scrollWidth, room: node.clientWidth }));
@@ -2443,6 +2509,7 @@ test("the workflow slots ring a picker only after a key, and Tab reaches every b
   await wizard.locator('[data-key="step-workflow"]').click();
   const model = (key) => wizard.locator(`[data-key="${key}"]`);
   await model("reviewer-model-1").waitFor();
+  await waitForSlotsSettled(wizard);
   const outline = (key) =>
     wizard.evaluate(
       (node, query) => getComputedStyle(node.querySelector(query).parentElement).outlineStyle,
@@ -2656,6 +2723,8 @@ async function openDefinitions(t) {
 
 async function openFile(page, path) {
   await page.locator("#filter").fill(path);
+  // Enter opens the file the list marks: after a load, the list may still be on its way.
+  await page.locator(`#files .file[data-path="${path}"]`).waitFor();
   await page.locator("#filter").press("Enter");
   await page
     .locator("#crumbs b")
@@ -2705,6 +2774,8 @@ test("a name defined twice opens a ranked list, and a pick jumps there", async (
 
 test("Go to Definition in the right-click menu jumps, and clicks that cannot jump say why", async (t) => {
   const { page, asked } = await openDefinitions(t);
+  await indexBuilt(page);
+  asked.length = 0;
   await openFile(page, "src/a.rs");
 
   // A Cmd-click on `helper` in a comment or a string asks nothing: the jump after them is
@@ -2733,14 +2804,12 @@ test("Go to Definition in the right-click menu jumps, and clicks that cannot jum
 
 // Waits until the project's index has finished its first build.
 const indexBuilt = (page) =>
-  page.waitForFunction(
-    async () => (await (await fetch("api/definitions?name=x")).json()).state === "ready",
-    null,
-    { polling: 100 },
-  );
+  until(page, async () => (await (await fetch("api/definitions?name=x")).json()).state === "ready");
 
 test("while the index is building, the page asks again and then jumps", async (t) => {
   const { page, asked } = await openDefinitions(t);
+  await indexBuilt(page);
+  asked.length = 0;
   await openFile(page, "src/a.rs");
   let answers = 0;
   await page.route(/api\/definitions\?/, (route) => {
@@ -2823,10 +2892,9 @@ test("a definition written on disk is found after the window regains focus", asy
   await page.evaluate(() => dispatchEvent(new Event("focus")));
   await refreshed;
   // The refresh runs on the index's own thread: this waits until it has seen the new file.
-  await page.waitForFunction(
+  await until(
+    page,
     async () => (await (await fetch("api/definitions?name=fresh")).json()).total === 1,
-    null,
-    { polling: 100 },
   );
 
   await openFile(page, "src/d.rs");
@@ -3002,8 +3070,8 @@ test("the changes view opens beside the map, and Escape closes it, not the map",
   await page.locator("#toggle-map").click();
   await node(page, "Parser").waitFor();
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  await page.locator("#run-detail").getByRole("button", { name: "Changes" }).click();
+  const detail = await openRunDetail(page);
+  await detail.getByRole("button", { name: "Changes" }).click();
   const changes = page.locator("#changes-view");
   await changes.waitFor();
 
@@ -3214,6 +3282,28 @@ test("a double click on an off-centre node opens its dialog even while the map g
   await page.mouse.up({ clickCount: 2 });
   await dialog.waitFor();
   assert.equal(await dialog.locator(".note-dialog-title").textContent(), "Cache");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+
+  // A partial glide shifts the card onto another child element before click 2 lands, which can
+  // suppress WebKit's native `dblclick`: the second click (`detail: 2`) still opens the dialog.
+  await page.evaluate(() => {
+    const card = [...document.querySelectorAll("#map .map-node")].find((el) =>
+      el.querySelector(".map-node-label")?.textContent.includes("Parser"),
+    );
+    const label = card.querySelector(".map-node-label");
+    const box = card.querySelector(".map-node-box");
+    const rect = box.getBoundingClientRect();
+    const init = {
+      bubbles: true,
+      clientX: rect.left + rect.width / 2,
+      clientY: rect.top + rect.height / 2,
+    };
+    label.dispatchEvent(new MouseEvent("click", { ...init, detail: 1 }));
+    box.dispatchEvent(new MouseEvent("click", { ...init, detail: 2 }));
+  });
+  await dialog.waitFor();
+  assert.equal(await dialog.locator(".note-dialog-title").textContent(), "Parser");
 });
 
 test("the map is one Tab stop, and an arrow from its pane selects a card", async (t) => {
@@ -3554,16 +3644,19 @@ test("a pan towards the code's node stops when another diagram opens", async (t)
       right,
     body.x + body.width,
   );
-  // Line 150 starts a 160 ms glide to Far; User Flow opens two frames in, and Types must stay
-  // where it is drawn.
+  // Line 150 starts a 160 ms glide to Far; wait until the scroll's rAF rings Far, then open
+  // User Flow at once, and Types must stay where it is drawn.
   const moved = await page.evaluate(async () => {
     const code = document.getElementById("code");
     const height = parseFloat(getComputedStyle(code).getPropertyValue("--line-height"));
     code.scrollTop = 12 + 149.5 * height;
     const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-    await frame();
-    await frame();
-    const ringed = document.querySelector(".map-node.ringed")?.dataset.nodeId;
+    let ringed;
+    for (let i = 0; i < 60; i += 1) {
+      await frame();
+      ringed = document.querySelector(".map-node.ringed")?.dataset.nodeId;
+      if (ringed === "D1.4") break;
+    }
     [...document.querySelectorAll(".map-kind")]
       .find((each) => each.textContent === "User Flow")
       .click();
@@ -3758,7 +3851,10 @@ test("Trace from here on a node starts at its id, its chip clears, and a flow's 
 
   // From the dialog, then the chip's × clears where it starts.
   await node(page, "Page").dblclick();
-  await page.locator("#node-dialog").getByRole("button", { name: "Trace from here" }).click();
+  const nodeDialog = page.locator("#node-dialog");
+  await nodeDialog.waitFor();
+  await waitForAnimations(nodeDialog);
+  await nodeDialog.getByRole("button", { name: "Trace from here" }).click();
   const chip = page.locator(".map-flow-chip");
   await chip.locator(".map-flow-chip-label", { hasText: /^From Page$/ }).waitFor();
   await chip.locator(".map-flow-chip-clear").click();
@@ -4038,11 +4134,16 @@ async function stopHanging(api, strip) {
     api("api/run/cancel", { method: "POST", body: JSON.stringify({ run: running }) });
   const live = async () => isLive(await api(`api/run?id=${encodeURIComponent(running)}`));
   await cancel();
-  const force = Date.now() + 3_100;
+  const force = Date.now() + 3_200;
   while (Date.now() < force && (await live())) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  if (await live()) await cancel();
+  if (await live()) {
+    // The run may finish between `live()` and this force cancel: only fail if it stays live.
+    await cancel().catch(async (error) => {
+      if (await live()) throw error;
+    });
+  }
   await strip
     .locator(".map-run-status", { hasText: /^Updating after/ })
     .waitFor({ state: "detached" });
@@ -4108,8 +4209,7 @@ test("Change map waits for an Architecture, marks what the run touched at its fo
   const notes = review.notes.map((note) => note.id);
   await api("api/run", { method: "POST", body: JSON.stringify({ notes }) });
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   // The report's check is listed once the run ended with its report.
   await showTab(detail, "Checks");
   await detail.locator(".run-check code", { hasText: /^cargo test$/ }).waitFor();
@@ -4231,7 +4331,7 @@ test("Change map waits for an Architecture, marks what the run touched at its fo
   await refresh();
   await map.getByRole("button", { name: "User Flow" }).click();
   await card("D2.1").waitFor();
-  await page.locator("#run .run-entry").click();
+  await openRunDetail(page);
   await detail.locator(".run-detail-change-map:enabled").click();
   await map.locator('.map-node.touched[data-node-id="D1.1"]').waitFor();
   await map.locator(".map-change-exit").click();
@@ -4250,8 +4350,7 @@ test("a hunk a change map node opened stays whole when the changes are drawn aga
   const notes = review.notes.map((note) => note.id);
   await api("api/run", { method: "POST", body: JSON.stringify({ notes }) });
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await showTab(detail, "Checks");
   await detail.locator(".run-check code", { hasText: /^cargo test$/ }).waitFor();
   await writeAnalysis(api, CHANGE_ANALYSIS);
@@ -4439,6 +4538,40 @@ test("dictation widget handles dialog close and IME composition cleanly", async 
   assert.equal(await textarea.inputValue(), "漢 after ime");
 });
 
+// Holds Right Option until the page posts `dictation:start` (after its 200 ms hold timer),
+// speaks `text`, and releases the key: waits on the session starting, not on a fixed sleep.
+async function speakCommand(page, text) {
+  await page.evaluate(() => {
+    window.e2eDictationStarted = false;
+    window.e2ePrevPostMessage = window.ipc.postMessage;
+    window.ipc.postMessage = (message) => {
+      if (typeof message === "string" && message.startsWith("dictation:start")) {
+        window.e2eDictationStarted = true;
+      }
+      window.e2ePrevPostMessage?.call(window.ipc, message);
+    };
+  });
+  try {
+    await page.keyboard.down("AltRight");
+    await page.waitForFunction(() => window.e2eDictationStarted === true);
+    await page.evaluate((spoken) => {
+      window.postil.dictation.emit({ type: "state", state: "listening" });
+      window.postil.dictation.emit({ type: "transcript", text: spoken, isFinal: true });
+      window.postil.dictation.emit({ type: "state", state: "idle" });
+    }, text);
+  } finally {
+    await page.keyboard.up("AltRight").catch(() => {});
+    await page
+      .evaluate(() => {
+        if ("e2ePrevPostMessage" in window) {
+          window.ipc.postMessage = window.e2ePrevPostMessage;
+          delete window.e2ePrevPostMessage;
+        }
+      })
+      .catch(() => {});
+  }
+}
+
 test("voice commands: 'next' moves the walkthrough and 'send' twice sends", async (t) => {
   const files = { "a.txt": "a\n", "b.txt": "1\n2\n3\n4\n" };
   const { page, api } = await openProject(t, "report", "new", { files });
@@ -4448,32 +4581,17 @@ test("voice commands: 'next' moves the walkthrough and 'send' twice sends", asyn
   await page.locator("#notes .note").first().waitFor();
 
   // Hold Right Option for >200 ms, say "send" -> opens the send step, does not send yet.
-  await page.keyboard.down("AltRight");
-  await page.waitForTimeout(250);
-  await page.evaluate(() => {
-    window.postil.dictation.emit({ type: "state", state: "listening" });
-    window.postil.dictation.emit({ type: "transcript", text: "send", isFinal: true });
-    window.postil.dictation.emit({ type: "state", state: "idle" });
-  });
-  await page.keyboard.up("AltRight");
+  await speakCommand(page, "send");
   await dockTool(page, "cancel").waitFor();
   assert.equal(await page.locator("#tab-run").isHidden(), true, "first send only opens send step");
 
   // Second "send" while in the send step sends the run.
-  await page.keyboard.down("AltRight");
-  await page.waitForTimeout(250);
-  await page.evaluate(() => {
-    window.postil.dictation.emit({ type: "state", state: "listening" });
-    window.postil.dictation.emit({ type: "transcript", text: "send", isFinal: true });
-    window.postil.dictation.emit({ type: "state", state: "idle" });
-  });
-  await page.keyboard.up("AltRight");
+  await speakCommand(page, "send");
   await page.locator("#tab-run").waitFor({ state: "visible" });
   await page.locator("#run .run-entry").first().waitFor();
 
   // Open the run's Changes walkthrough, then say "next" to move from step 1 to step 2.
-  await page.locator("#run .run-entry").first().click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page, page.locator("#run .run-entry").first());
   await showTab(detail, "Checks");
   await detail.locator(".run-check").filter({ hasText: "cargo test" }).waitFor();
   await detail.getByRole("button", { name: "Changes" }).click();
@@ -4482,14 +4600,7 @@ test("voice commands: 'next' moves the walkthrough and 'send' twice sends", asyn
   );
   await current.filter({ hasText: "Step 1 of 3" }).waitFor();
 
-  await page.keyboard.down("AltRight");
-  await page.waitForTimeout(250);
-  await page.evaluate(() => {
-    window.postil.dictation.emit({ type: "state", state: "listening" });
-    window.postil.dictation.emit({ type: "transcript", text: "next", isFinal: true });
-    window.postil.dictation.emit({ type: "state", state: "idle" });
-  });
-  await page.keyboard.up("AltRight");
+  await speakCommand(page, "next");
   await current.filter({ hasText: "Step 2 of 3" }).waitFor();
 });
 
@@ -4497,14 +4608,7 @@ test("a spoken 'open' of several files lists them in the files' mode, from Searc
   const { page } = await openProject(t);
   await page.locator("#mode-search").click();
   await page.locator("#code").focus();
-  await page.keyboard.down("AltRight");
-  await page.waitForTimeout(250);
-  await page.evaluate(() => {
-    window.postil.dictation.emit({ type: "state", state: "listening" });
-    window.postil.dictation.emit({ type: "transcript", text: "open rs", isFinal: true });
-    window.postil.dictation.emit({ type: "state", state: "idle" });
-  });
-  await page.keyboard.up("AltRight");
+  await speakCommand(page, "open rs");
   await page.locator('#files .file[data-path="src/b.rs"]').waitFor();
   assert.match(await page.locator("#mode-files").getAttribute("class"), /\bactive\b/);
   assert.equal(await page.locator("#filter").inputValue(), "rs");
@@ -4862,10 +4966,17 @@ test("a review the server posted but could not record is not offered to be poste
     { path: "src/a.rs", line: 2, side: "RIGHT", body: "No room for this one." },
   ];
   const kept = [];
+  let resolveKept;
+  const keptSaved = new Promise((resolve) => {
+    resolveKept = resolve;
+  });
   await page.route(/api\/pr\/draft-comments/, (route) => {
     const method = route.request().method();
     if (method === "GET") return route.fulfill({ json: saved });
-    if (method === "POST") kept.push(JSON.parse(route.request().postData()).comments);
+    if (method === "POST") {
+      kept.push(JSON.parse(route.request().postData()).comments);
+      resolveKept();
+    }
     return route.fulfill({ status: 204 });
   });
   await page.route("**/api/pr/submit-review", (route) => {
@@ -4902,6 +5013,8 @@ test("a review the server posted but could not record is not offered to be poste
     JSON.stringify(posts[0].comments),
   );
   // The comment left out of it is still a draft; the one posted is not.
+  // `clearPosted` persists remaining drafts asynchronously after redrawing the status.
+  await keptSaved;
   assert.deepEqual(
     kept.at(-1)?.map((c) => c.body),
     ["No room for this one."],
@@ -5821,6 +5934,13 @@ test("a new plan's sheet turns into an issue's with what was typed in it", async
 
 test("a plan is created, edited, split and held by a quit on its item", async (t) => {
   const { page } = await openProject(t, "plain");
+  // The search for `gh` ends after the page may have read the plans: once it has, they are read
+  // again, as Publish needs it.
+  await until(page, async () => {
+    const response = await fetch("api/plans");
+    return response.ok && (await response.json()).ghAvailable === true;
+  });
+  await page.evaluate(() => window.postil.hubChanged());
   await page.locator("#toggle-hub").click();
   await page.locator("#hub").waitFor({ state: "visible" });
   assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
@@ -5859,7 +5979,7 @@ test("a plan is created, edited, split and held by a quit on its item", async (t
   await embedded.getByRole("button", { name: "Save", exact: true }).click();
   await embedded.locator(".plan-preview", { hasText: "Read-only exploration" }).waitFor();
   await embedded.locator(".hero", { hasText: "The plan is ready" }).waitFor();
-  assert.equal(await start.isDisabled(), false);
+  await embedded.locator(".dock-main:enabled", { hasText: "Publish and start" }).waitFor();
 
   // With a sub-issue, two are published: it and the one that holds it.
   await embedded.getByRole("button", { name: "Issues" }).click();
@@ -5882,12 +6002,16 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   const runAndWait = async (body, expectedId) => {
     const note = await addNote(api, body);
     await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
-    await page.waitForFunction(async (id) => {
-      const res = await fetch(`api/run?id=${id}`);
-      if (!res.ok) return false;
-      const run = await res.json();
-      return run.status === "ended";
-    }, expectedId);
+    await until(
+      page,
+      async (id) => {
+        const res = await fetch(`api/run?id=${id}`);
+        if (!res.ok) return false;
+        const run = await res.json();
+        return run.status === "ended";
+      },
+      expectedId,
+    );
   };
   await runAndWait("First finished item.", "R1");
   await runAndWait("Second finished item.", "R2");
@@ -5904,7 +6028,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   await discardBtn.waitFor();
   await discardBtn.click();
   await view.locator('button[data-focus-key="discard:R2"]', { hasText: "Confirm discard" }).click();
-  await page.waitForFunction(async () => {
+  await until(page, async () => {
     const t = await fetch("api/thread?id=R2").then((res) => res.json());
     return t?.state === "discarded";
   });
@@ -5915,9 +6039,11 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   await openLane(page, "thread:R1");
   const deleteBtn = view.locator('.runs-delete-btn[data-delete-work-id="R1"]');
   await deleteBtn.waitFor();
+  // Its thread's record read, nothing draws the header again and disarms the button.
+  await view.locator(".runs-more-btn").click();
+  await view.locator('button[data-focus-key="discard:R1"]:not(:disabled)').waitFor();
   await deleteBtn.click();
-  assert.equal(await deleteBtn.getAttribute("aria-label"), "Confirm Delete");
-  await deleteBtn.click();
+  await view.getByRole("button", { name: "Confirm Delete" }).click();
   // With nothing left of it to show, the timeline is back, without it.
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
   assert.equal(await laneOf(page, "thread:R1").count(), 0);
@@ -5928,8 +6054,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   const clearBtn = page.locator("#inbox .inbox-group-clear");
   await clearBtn.waitFor({ state: "visible" });
   await clearBtn.click();
-  assert.equal((await clearBtn.textContent()).trim(), "Confirm?");
-  await clearBtn.click();
+  await page.locator("#inbox .inbox-group-clear", { hasText: "Confirm?" }).click();
   await page.locator('#inbox .inbox-row[data-id="R2"]').waitFor({ state: "detached" });
 
   const after = await api("api/runs");
