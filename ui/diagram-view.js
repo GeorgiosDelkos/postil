@@ -36,11 +36,12 @@ import {
   wrapLines,
   zoomAt,
 } from "./diagram.js";
-import { actOnSecondClick, backButton, el, isComposing, keepFocus } from "./dom.js";
+import { actOnSecondClick, backButton, el, isComposing, keepFocus, uiIcon } from "./dom.js";
 import { loadDagre } from "./mermaid.js";
 import { parsePatch } from "./patch.js";
 import { isLive } from "./run.js";
 import { formatSlot } from "./settings.js";
+import { changedPaths } from "./status.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -73,8 +74,6 @@ const KINDS = [
 // - `writeNote(anchor, intent)` writes a note ("change") or asks a question ("ask") on it;
 // - `showChangesAt(from, to, match)` shows what runs `from` to `to` changed, scrolled to the
 //   first hunk `match(file, hunk)` holds (changes-view.js, `show`);
-// - `alone()` says whether the map takes the whole code pane (a narrow window): a click then
-//   opens the node's dialog, whose Show in code gives the pane to the code;
 // - `onChange()` follows a new analysis, another diagram opened, and the map shown or hidden,
 //   which the stripes and chips in the code show (code-view.js, `decorateRow`);
 // - `onError(text)` shows a failure.
@@ -89,7 +88,6 @@ export function diagramView({
   showAnchor,
   writeNote,
   showChangesAt,
-  alone,
   onChange,
   onError,
 }) {
@@ -524,6 +522,15 @@ export function diagramView({
       reanalyzeButton.remove();
     }
   }
+
+  // What the one Update or Re-analyze would do now, `{ label, disabled }`, or null for neither.
+  function refreshState() {
+    const diagram = view.shown && view.analysis.status === "ready" ? current() : null;
+    if (!diagram || view.change || divergedShown()) return null;
+    const stale = diagramCounts(diagram).outdated > 0 || unmappedOf(diagram);
+    return { label: stale ? "Update the map" : "Draw the map again", disabled: Boolean(liveRun()) };
+  }
+
   function renderTools(diagram, counts) {
     tools.hidden = !view.change && !usable();
     if (tools.hidden) return;
@@ -1008,6 +1015,7 @@ export function diagramView({
   // well wrote the analysis, which is read again: also with the map closed since, for the code's
   // stripes and chips. Then HEAD is checked again: commits may have landed while it ran.
   function runChanged() {
+    syncLive();
     // Adopt an already-live analysis run after a page reload only when no run is tracked yet,
     // so its completion reloads the map and re-enables map action buttons.
     if (!view.runId) {
@@ -1434,6 +1442,7 @@ export function diagramView({
     const named = step ? `Step ${step}, ${node.label}` : node.label;
     const mark = changeMark(node.id);
     if (mark) card.classList.add(mark);
+    card.classList.toggle("is-live", liveNodes().has(node.id));
     card.setAttribute(
       "aria-label",
       `${named}, ${node.kind}${state === "found" ? "" : `, ${state}`}${mark ? `, ${mark}` : ""}`,
@@ -1506,6 +1515,27 @@ export function diagramView({
     }
     card.classList.toggle("selected", node.id === view.selected);
     return card;
+  }
+
+  // The nodes whose files a run under way has changed: lit on the map.
+  function liveNodes() {
+    const paths = new Set(runs.liveRuns().flatMap((run) => changedPaths(run)));
+    const lit = new Set();
+    if (paths.size === 0 || view.change) return lit;
+    for (const node of drawn?.diagram.nodes ?? current()?.nodes ?? []) {
+      const here = node.anchors.some(
+        ({ path, state, target }) =>
+          state !== "unverified" && target !== "folder" && paths.has(path),
+      );
+      if (here) lit.add(node.id);
+    }
+    return lit;
+  }
+
+  function syncLive() {
+    if (!view.shown || !drawn) return;
+    const lit = liveNodes();
+    for (const [id, card] of drawn.cards) card.classList.toggle("is-live", lit.has(id));
   }
 
   function shorten(text, length) {
@@ -1755,9 +1785,9 @@ export function diagramView({
   // ---- Selection and the keyboard ----------------------------------------------------------
 
   // Selects node `id`, glides to it, and focuses its card. With `show`, a click's or Space's,
-  // its code is shown, or its dialog opens when none of its code was found or the map takes
-  // the whole pane (`alone`). On a change map, a touched node shows the run's changes at its
-  // first hunk instead.
+  // its code is shown, which takes the map's place when the map is alone, or its dialog opens
+  // when none of its code was found. On a change map, a touched node shows the run's changes at
+  // its first hunk instead.
   function select(id, { show }) {
     if (!drawn) return;
     view.selected = id;
@@ -1775,7 +1805,7 @@ export function diagramView({
     }
     const node = checkoutNode(box.node);
     const anchor = firstFound(node);
-    if (anchor && !alone()) showAnchor(anchor);
+    if (anchor) showAnchor(anchor);
     else openNode(node);
   }
 
@@ -1917,13 +1947,16 @@ export function diagramView({
     // The context-menu key gives no pointer position: the menu opens at the card.
     const box = card.getBoundingClientRect();
     menu.open(event.clientX || box.left + 24, event.clientY || box.bottom, [
+      { icon: uiIcon("eye"), label: "Details", key: "↵", run: () => openNode(node) },
       {
+        icon: uiIcon("layers"),
         label: "Analyze Deeper",
         detail: node.label,
         disabled: Boolean(liveRun()),
         run: () => analyzeDeeper(node.id),
       },
       {
+        icon: uiIcon("route"),
         label: "Trace from Here",
         detail: node.label,
         run: () => traceFrom({ of: node.id, label: node.label }),
@@ -2188,6 +2221,13 @@ export function diagramView({
     // Analyze Deeper waits.
     analyzeDeeper,
     traceFrom,
+    // The dock's tools of the map (code-dock.js).
+    canTrace: () => view.shown && usable(),
+    fit: () => {
+      if (drawn) glideTo(fitTransform(drawn.positioned, viewport()));
+    },
+    refreshState,
+    refresh: () => (updateButton.isConnected ? updateButton : reanalyzeButton).click(),
     isAnalyzing: () => Boolean(liveRun()),
     hasDraft,
     holdDraft,

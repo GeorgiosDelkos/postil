@@ -940,50 +940,6 @@
   border-radius: var(--radius-md);
 }
 
-.sidebar-modes {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 0;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  border-radius: 0;
-}
-
-.sidebar-mode-btn {
-  flex: 1 1 auto;
-  height: 27px;
-  padding: 0 6px;
-  margin-bottom: -1px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    color 140ms ease,
-    border-bottom-color 140ms ease;
-}
-
-.sidebar-mode-btn:hover {
-  color: var(--text-strong);
-  background: transparent;
-}
-
-.sidebar-mode-btn.active {
-  color: var(--text-strong);
-  font-weight: 600;
-  background: transparent;
-  border-color: transparent;
-  border-bottom-color: var(--accent);
-  box-shadow: none;
-}
-
 .git-badge {
   margin-left: auto;
   padding: 0 4px;

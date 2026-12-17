@@ -1458,15 +1458,14 @@ impl Repo {
         let log = git(&self.root, &log)?;
         let fields: Vec<&str> = log.split('\0').collect();
         Ok(fields
-            .chunks_exact(4)
-            .filter_map(|commit| match commit {
-                [id, author, at, subject] => Some(FileCommit {
-                    id: id.trim_start().to_owned(),
-                    author: (*author).to_owned(),
-                    at: (*at).to_owned(),
-                    subject: (*subject).to_owned(),
-                }),
-                _ => None,
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[id, author, at, subject]| FileCommit {
+                id: id.trim_start().to_owned(),
+                author: author.to_owned(),
+                at: at.to_owned(),
+                subject: subject.to_owned(),
             })
             .collect())
     }
@@ -2259,25 +2258,30 @@ impl Repo {
     }
 
     /// All uncommitted changes in the working tree against `HEAD` (or the index when the
-    /// repository has no commits yet), as the page reads them ([`PageDiff`]). Untracked files
-    /// are not in it.
+    /// repository has no commits yet), as the page reads them ([`PageDiff`]), or only those to
+    /// `file` when given. Untracked files are not in it.
     ///
     /// # Errors
     ///
-    /// The git errors.
-    pub(crate) fn working_diff(&self) -> Result<PageDiff> {
-        self.working_diff_within(DiffLimits::PAGE)
+    /// [`Error::OutsideRepository`] as for [`Repo::read`], and the git errors.
+    pub(crate) fn working_diff(&self, file: Option<&str>) -> Result<PageDiff> {
+        self.working_diff_within(file, DiffLimits::PAGE)
     }
 
     /// [`Repo::working_diff`] within `limits`, which the tests make small.
-    fn working_diff_within(&self, limits: DiffLimits) -> Result<PageDiff> {
+    fn working_diff_within(&self, file: Option<&str>, limits: DiffLimits) -> Result<PageDiff> {
+        if let Some(file) = file {
+            self.check_path(file)?;
+        }
+        let file = file.map(|file| format!(":(literal){file}"));
         // `--`: a file named `HEAD` (or `head`, the file system ignoring case) is no revision.
         let against: &[&str] = if self.head()?.is_some() {
             &["HEAD", "--"]
         } else {
             &["--"]
         };
-        page_diff(&self.root, against, limits)
+        let against = [against, file.as_deref().as_slice()].concat();
+        page_diff(&self.root, &against, limits)
     }
 
     /// The ignored folders of the working tree that are on disk, such as `target`,

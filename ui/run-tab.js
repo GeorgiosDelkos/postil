@@ -18,10 +18,13 @@ import {
 } from "./run.js";
 import { checksOf, collectRunThreads } from "./runs-overview.js";
 
+// The Run tab's light for a run's tone; a run that ended well or was stopped has none.
+const DOT_CLASSES = { attention: "", busy: "live", failed: "is-critical" };
+
 // `store` holds the runs (run-store.js) and `dialog` is the run dialog (run-dialog.js).
-// `panelEl` is the Run tab's body, `headerEl` the tray header's run part, `statusEl` the
-// sidebar's agent status.
-export function runTab({ store, dialog, panelEl, headerEl, statusEl }) {
+// `panelEl` is the Run tab's body, `headerEl` the tray header's run part, `tabEl` and
+// `dotEl` the tab and its light.
+export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl }) {
   let clock = null;
   // The tray header's nodes, `{ key, title, stop }`, built by `renderHeader`.
   let header = null;
@@ -194,19 +197,13 @@ export function runTab({ store, dialog, panelEl, headerEl, statusEl }) {
     return button;
   }
 
-  // The sidebar's agent status. It is a button (it shows the Run tab), so its children change
-  // only when what they say changes, not on every update of the run.
+  // The Run tab's light and hover text: which agent ran last and how it stands.
   function renderStatus() {
     const run = store.run();
-    statusEl.hidden = !run;
-    if (!run) return;
-    const { text, tone } = statusLine(run);
-    const shown = JSON.stringify([run.agent, text, tone]);
-    if (statusEl.dataset.shown === shown) return;
-    statusEl.dataset.shown = shown;
-    const dot = el("span", `status-dot tone-${tone}`);
-    dot.setAttribute("aria-hidden", "true");
-    statusEl.replaceChildren(dot, el("span", "status-text", `${run.agent} · ${text}`));
+    const { text, tone } = run ? statusLine(run) : { text: "", tone: "idle" };
+    tabEl.title = run ? `Run (${run.agent}: ${text})` : "Run";
+    dotEl.hidden = !(tone in DOT_CLASSES);
+    dotEl.className = `top-dot ${DOT_CLASSES[tone] ?? ""}`.trimEnd();
   }
 
   // The tray header: the latest run's status and, while it runs, its time and Stop. Its

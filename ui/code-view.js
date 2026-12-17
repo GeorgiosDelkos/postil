@@ -13,6 +13,7 @@ import {
   isComposing,
   scrollSmoothly,
   showToast,
+  uiIcon,
 } from "./dom.js";
 import { lineText, onLines } from "./note-place.js";
 import { shouldReveal } from "./tree.js";
@@ -22,9 +23,6 @@ const ROWS_PADDING = 12;
 // Lines rendered beyond each edge of the viewport. Arbitrary: enough that a fast flick
 // does not show blank space before the next render, few enough that a render stays cheap.
 const OVERSCAN = 40;
-// The composer's height before it has been measured once. A guess: label, two text rows,
-// actions, and margins.
-const COMPOSER_HEIGHT_GUESS = 138;
 // How long to wait before asking again for definitions while the index is first built, in
 // ms: the owner's choice (2026-11-26), as the settings dialog asks again during its scan.
 const DEFINITIONS_POLL_MS = 250;
@@ -58,6 +56,8 @@ function searchableLines(lines) {
 //   under it leaves the header alone;
 // - `onComposerClosed()` redraws what a saved note changes outside the code;
 // - `onAsked()` follows the run a question asked from the composer started;
+// - `marginBox()` is the box the notes beside the code stand in, or null while they do not;
+// - `onFileShown()` is told a file was drawn, opened or read again;
 // - `onFileOpened()` is told a file was opened, not read again (the Memory tab recalls for it).
 export function codeView({
   state,
@@ -79,6 +79,8 @@ export function codeView({
   onComposerClosed,
   onAsked,
   onFileOpened,
+  onFileShown,
+  marginBox,
 }) {
   // One code line's height in px: `--line-height` in app.css until the settings arrive, then
   // what they give (`setLineHeight`).
@@ -87,14 +89,11 @@ export function codeView({
   );
   // The rendered window of lines: [first, last).
   let rendered = { first: 0, last: 0 };
-  let composerHeight = COMPOSER_HEIGHT_GUESS;
-  // Holds the composer while its line is out of the rendered window: taken out of the page,
-  // its text box would lose a dictation under way (dictation.js cancels a box no longer in
-  // it), and the focus would not come back when the line is scrolled to again.
-  const parkEl = document.createElement("div");
-  parkEl.className = "composer-park";
-  parkEl.hidden = true;
-  rowsEl.after(parkEl);
+  // Where the composer stands: over the page and beside its line, not among the rows, which are
+  // taken out as the code scrolls.
+  const hostEl = $("composer-host");
+  // How far down a card beside the last lines reaches (notes-margin.js), in px of the content.
+  let overhang = 0;
 
   let lastFileRaw = null;
 
@@ -138,6 +137,7 @@ export function codeView({
     if (beforeOpen() === false) return "held";
     const seq = ++openSeq;
     state.composer = null;
+    dropComposer();
     state.wanted = path;
     let reply;
     try {
@@ -223,6 +223,7 @@ export function codeView({
     // The matches found in the lines shown before are another file's, or this one's before
     // its lines moved: found again, and from where the find was when the file is the same.
     if (!findBar.hidden) findInFile({ keep: keepView && previous === path });
+    onFileShown();
   }
 
   function renderHeader(path) {
@@ -309,8 +310,7 @@ export function codeView({
   //
   // Only the lines near the viewport exist as elements. `.code-rows` gets top and bottom
   // padding equal to the height of the lines left out, so the scroll height is that of the
-  // whole file. The composer sits in the flow after its last line and adds its height to
-  // every line below it.
+  // whole file.
 
   function lineCount() {
     return state.file ? state.file.lines.length : 0;
@@ -318,18 +318,11 @@ export function codeView({
 
   // The y position of the top of line `index` inside the scroll content.
   function lineTop(index) {
-    const pushed = state.composer && index > state.composer.end ? composerHeight : 0;
-    return ROWS_PADDING + index * lineHeight + pushed;
+    return ROWS_PADDING + index * lineHeight;
   }
 
   // The line at scroll offset `y`: the inverse of `lineTop`.
   function lineAt(y) {
-    const composer = state.composer;
-    if (composer) {
-      const composerTop = lineTop(composer.end) + lineHeight;
-      if (y >= composerTop + composerHeight) y -= composerHeight;
-      else if (y >= composerTop) return composer.end;
-    }
     const index = Math.floor((y - ROWS_PADDING) / lineHeight);
     return Math.max(0, Math.min(lineCount(), index));
   }
@@ -356,20 +349,13 @@ export function codeView({
 
     // When scrolling overlaps the existing rendered window, incrementally remove exiting edge
     // rows and prepend/append entering edge rows instead of tearing down and rebuilding all ~120
-    // rows. When the composer is open, keep incremental diffing active as long as the composer
-    // stays inside (or stays outside) the window; only fall back to a full rebuild if it enters
-    // or leaves the rendered window.
-    const composerEnd = state.composer?.end;
-    const hadComposer = Boolean(state.composer && composerEnd >= first && composerEnd < last);
-    const hasComposer = Boolean(state.composer && composerEnd >= newFirst && composerEnd < newLast);
-    const expectedChildren = last - first + (hadComposer ? 1 : 0);
+    // rows.
     const canDiff =
       !force &&
-      hadComposer === hasComposer &&
       last > first &&
       newFirst < last &&
       newLast > first &&
-      rowsEl.childElementCount === expectedChildren;
+      rowsEl.childElementCount === last - first;
     if (canDiff) {
       if (newFirst > first) {
         let drop = newFirst - first;
@@ -399,46 +385,20 @@ export function codeView({
       return;
     }
 
-    const composerNode = state.composer?.node;
-    const typing = composerNode?.contains(document.activeElement) ? document.activeElement : null;
-    const returning = hasComposer && composerNode.parentElement === parkEl;
     const fragment = document.createDocumentFragment();
-    for (let index = newFirst; index < newLast; index += 1) {
-      fragment.append(lineRow(index));
-      if (state.composer?.end === index) fragment.append(composerNode);
-    }
+    for (let index = newFirst; index < newLast; index += 1) fragment.append(lineRow(index));
     rowsEl.replaceChildren(fragment);
-    if (state.composer && !hasComposer) {
-      if (typing) state.composer.typing = typing;
-      parkEl.replaceChildren(composerNode);
-    } else {
-      parkEl.replaceChildren();
-    }
-    // Back in view: the box the engineer was typing in when its line was scrolled away gets
-    // the focus again, unless they have gone to another since.
-    if (returning && state.composer.typing) {
-      const box = state.composer.typing;
-      state.composer.typing = null;
-      const active = document.activeElement;
-      if (!active || active === document.body || active === codeEl) {
-        box.focus({ preventScroll: true });
-      }
-    }
     setRowsPadding();
   }
 
-  // Stands in for the lines that are not rendered, and for the composer when its line is
-  // outside the rendered window.
+  // Stands in for the lines that are not rendered, and leaves room under the last one for the
+  // cards that reach past it.
   function setRowsPadding() {
     const { first, last } = rendered;
-    const composer = state.composer;
-    const above = composer && composer.end < first ? composerHeight : 0;
-    const below = composer && composer.end >= last ? composerHeight : 0;
-    rowsEl.style.paddingTop = `${ROWS_PADDING + first * lineHeight + above}px`;
+    const end = 2 * ROWS_PADDING + lineCount() * lineHeight;
+    const below = Math.max(0, overhang - end);
+    rowsEl.style.paddingTop = `${ROWS_PADDING + first * lineHeight}px`;
     rowsEl.style.paddingBottom = `${ROWS_PADDING + (lineCount() - last) * lineHeight + below}px`;
-    // How far a node's stripe reaches past the composer's line, to the line after it (app.css,
-    // `.map-stripe.continues`).
-    rowsEl.style.setProperty("--composer-height", `${composerHeight}px`);
   }
 
   function lineRow(index) {
@@ -532,28 +492,18 @@ export function codeView({
 
     // The stripe and chip are replaced only when their key changes, as the remark below is.
     const mark = state.mapMarkers ? (state.markByLine.get(index) ?? null) : null;
-    const next = mark && state.composer?.end === index && state.markByLine.get(index + 1);
-    const continues = Boolean(next) && next.nodeId === mark.nodeId;
-    const markKey = mark && `${mark.key}:${continues}`;
-    if ((row.dataset.markKey ?? null) !== markKey) drawMark(row, mark, continues, markKey);
+    if ((row.dataset.markKey ?? null) !== (mark?.key ?? null)) drawMark(row, mark);
 
     const noteMark = state.noteMarkByLine.get(index) ?? null;
     row.classList.toggle("noted", Boolean(noteMark));
-    const nextNote =
-      noteMark && state.composer?.end === index && state.noteMarkByLine.get(index + 1);
-    const noteContinues = Boolean(nextNote) && nextNote.noteId === noteMark.noteId;
-    const noteKey = noteMark && `${noteMark.key}:${noteContinues}`;
-    if ((row.dataset.noteKey ?? null) !== noteKey) {
-      drawNoteMark(row, noteMark, noteContinues, noteKey);
-    }
+    if ((row.dataset.noteKey ?? null) !== (noteMark?.key ?? null)) drawNoteMark(row, noteMark);
   }
 
   // Draws `mark` (app.js, `markByLine`) on `row`, or nothing for null: the stripe at the
   // gutter's left edge, beside the line number rather than in it, whose press would start a
   // line selection; a flow's step number; and on the node's first line its chip, before any
-  // note chip, and the count of other diagrams on the line. `continues` reaches the stripe
-  // past the composer under the line to the node's next line.
-  function drawMark(row, mark, continues, markKey) {
+  // note chip, and the count of other diagrams on the line.
+  function drawMark(row, mark) {
     for (const old of row.querySelectorAll(".map-stripe, .map-step, .map-chip, .map-chip-more")) {
       old.remove();
     }
@@ -561,13 +511,12 @@ export function codeView({
       delete row.dataset.markKey;
       return;
     }
-    row.dataset.markKey = markKey;
+    row.dataset.markKey = mark.key;
     const number = row.querySelector(".n");
     const stripe = el("button", "map-stripe");
     stripe.type = "button";
     stripe.tabIndex = -1;
     stripe.classList.toggle("outdated", mark.outdated);
-    stripe.classList.toggle("continues", continues);
     stripe.title = mark.outdated ? `${mark.label} (outdated)` : mark.label;
     stripe.setAttribute("aria-label", `Map: ${mark.label}`);
     number.before(stripe);
@@ -593,7 +542,7 @@ export function codeView({
   // Draws `mark` (app.js, `noteMarkByLine`) on `row`, or nothing for null: the amber stripe
   // along the gutter's right edge spanning the note's lines, its clickable chip on its first
   // line, and a `+N` menu button when other notes overlap on that line.
-  function drawNoteMark(row, mark, continues, noteKey) {
+  function drawNoteMark(row, mark) {
     for (const old of row.querySelectorAll(".note-stripe, .note-chip, .note-chip-more")) {
       old.remove();
     }
@@ -601,13 +550,12 @@ export function codeView({
       delete row.dataset.noteKey;
       return;
     }
-    row.dataset.noteKey = noteKey;
+    row.dataset.noteKey = mark.key;
     const number = row.querySelector(".n");
     const stripe = el("button", "note-stripe");
     stripe.type = "button";
     stripe.tabIndex = -1;
     stripe.classList.toggle("resolved", mark.resolved);
-    stripe.classList.toggle("continues", continues);
     stripe.title = mark.resolved ? `${mark.label} (resolved)` : mark.label;
     stripe.setAttribute("aria-label", `Note: ${mark.label}`);
     number.after(stripe);
@@ -659,6 +607,7 @@ export function codeView({
     setRowsPadding();
     codeEl.scrollTop = lineTop(top);
     renderCode({ force: true });
+    placeComposer();
   }
 
   // ---- Selection --------------------------------------------------------------------------
@@ -931,8 +880,6 @@ export function codeView({
   // selection first selects the clicked line, as editors move the cursor there.
 
   rowsEl.addEventListener("contextmenu", (event) => {
-    // The composer's textarea keeps the system menu: spelling, paste, and the like.
-    if (event.target.closest(".composer")) return;
     const line = lineOfEvent(event);
     if (line === null || !state.file) return;
     event.preventDefault();
@@ -980,6 +927,7 @@ export function codeView({
     const actions = [
       {
         label: "Add Note",
+        icon: uiIcon("note"),
         key: "C",
         matches: (event) => event.key === "c" && !event.metaKey,
         run: () => openComposer(range),
@@ -987,6 +935,7 @@ export function codeView({
       },
       {
         label: "Ask",
+        icon: uiIcon("ask"),
         key: "Q",
         matches: (event) => event.key === "q" && !event.metaKey,
         run: () => openComposer(range, { intent: "ask" }),
@@ -994,15 +943,22 @@ export function codeView({
       },
       {
         label: "Copy",
+        icon: uiIcon("copy"),
         key: "⌘C",
         matches: (event) => event.key === "c" && event.metaKey,
         run: () => copyText(text),
       },
-      { label: "Copy Reference", detail: reference, run: () => copyText(reference) },
+      {
+        label: "Copy Reference",
+        icon: uiIcon("copy"),
+        detail: reference,
+        run: () => copyText(reference),
+      },
       // From the file, not its lines: a flow starts at a node or a path
       // (src/analysis/prompt.rs, `subject`).
       {
         label: "Trace from Here",
+        icon: uiIcon("route"),
         detail: state.file.path,
         run: () => traceFromHere(state.file.path),
       },
@@ -1010,6 +966,7 @@ export function codeView({
     if (name) {
       actions.push({
         label: "Go to Definition",
+        icon: uiIcon("arrowRight"),
         detail: name.name,
         run: () => goToDefinition(name.name, name.line),
       });
@@ -1020,6 +977,7 @@ export function codeView({
       const armed = armedDeleteNoteId === note.id;
       actions.push({
         label: armed ? `Confirm Delete Note ${note.id}` : `Delete Note ${note.id}`,
+        icon: uiIcon("trash"),
         separated: true,
         run: () => {
           if (armedDeleteNoteId === note.id) {
@@ -1034,6 +992,7 @@ export function codeView({
     }
     actions.push({
       label: "Open in Editor",
+      icon: uiIcon("externalLink"),
       separated: true,
       run: async () => {
         const res = await fetch("api/open-editor", {
@@ -1472,22 +1431,20 @@ export function codeView({
       codeEl.scrollTop = top - codeEl.clientHeight / 3;
     }
 
-    const composer = { ...range, intent, text, saving: false, node: null, typing: null };
+    const composer = { ...range, intent, text, saving: false, node: null };
     composer.node = buildComposer(composer);
     state.composer = composer;
+    hostEl.replaceChildren(composer.node);
+    hostEl.hidden = false;
     renderCode({ force: true });
     onActiveLine();
     const textarea = composer.node.querySelector("textarea");
     if (text) {
       textarea.value = text;
-      requestAnimationFrame(() => {
-        if (!textarea.isConnected) return;
-        textarea.style.height = "auto";
-        textarea.style.height = `${textarea.scrollHeight}px`;
-        measureComposer(composer.node);
-      });
+      textarea.style.height = `${textarea.scrollHeight}px`;
     }
-    textarea.focus();
+    placeComposer();
+    textarea.focus({ preventScroll: true });
     if (intent === "ask") showAskWarning(composer);
   }
 
@@ -1512,7 +1469,7 @@ export function codeView({
     const warning = askWarning(reply);
     if (!warning || state.composer !== composer) return;
     composer.node.querySelector("textarea").before(warning);
-    measureComposer(composer.node);
+    placeComposer();
   }
 
   // Closes the composer, saving its text as a note first when `save` is set. When saving
@@ -1547,6 +1504,7 @@ export function codeView({
       }
     }
     state.composer = null;
+    dropComposer();
     state.selection = null;
     visualMode = false;
     renderCode({ force: true });
@@ -1577,7 +1535,7 @@ export function codeView({
     return null;
   }
 
-  // Builds the composer's element once, when it opens. `renderCode` moves this same node.
+  // Builds the composer's element once, when it opens.
   function buildComposer(composer) {
     const node = $("composer-template").content.firstElementChild.cloneNode(true);
 
@@ -1587,12 +1545,18 @@ export function codeView({
         ? `${kind} on line ${composer.start + 1}`
         : `${kind} on lines ${composer.start + 1} to ${composer.end + 1}`;
     node.querySelector("label").textContent = label;
+    node.querySelector(".composer-line").textContent =
+      composer.start === composer.end
+        ? String(composer.start + 1)
+        : `${composer.start + 1}-${composer.end + 1}`;
+    const textarea = node.querySelector("textarea");
+    textarea.placeholder = composer.intent === "ask" ? "Ask, then ⌘↵" : "Write, then ⌘↵";
     if (composer.intent === "ask") {
-      node.querySelector("[data-action=save]").textContent = "Ask";
-      node.querySelector(".hint").textContent = "⌘↵ ask · esc discard";
+      const save = node.querySelector("[data-action=save]");
+      save.title = "Ask (⌘↵)";
+      save.setAttribute("aria-label", "Ask");
     }
 
-    const textarea = node.querySelector("textarea");
     const dictation = attachDictation(textarea);
     node.querySelector(".buttons").prepend(dictation.button);
     const countLines = (text) => text.split("\n").length;
@@ -1606,7 +1570,7 @@ export function codeView({
       if (textarea.value.length < lastLength || lines < lastLines) shrunk = true;
       lastLength = textarea.value.length;
       lastLines = lines;
-      // Defer auto-resize and composer height measurement into a single animation frame, and
+      // Defer the resize and the composer's new place into a single animation frame, and
       // skip `height = "auto"` when text grew without overflowing the current height.
       if (resizeRaf !== null) return;
       resizeRaf = requestAnimationFrame(() => {
@@ -1617,7 +1581,7 @@ export function codeView({
         if (needsShrink || textarea.scrollHeight > textarea.clientHeight) {
           textarea.style.height = "auto";
           textarea.style.height = `${textarea.scrollHeight}px`;
-          measureComposer(node);
+          placeComposer();
         }
       });
     });
@@ -1637,24 +1601,37 @@ export function codeView({
       closeComposer({ save: false });
     });
 
-    // Measured after it is in the document; until then the guess stands in.
-    requestAnimationFrame(() => measureComposer(node));
     return node;
   }
 
-  let composerMargins = null;
-  function measureComposer(node) {
-    // Held out of the page's flow, it has no height to measure.
-    if (!node.isConnected || node.parentElement === parkEl) return;
-    if (composerMargins === null) {
-      const style = getComputedStyle(node);
-      composerMargins = parseFloat(style.marginTop) + parseFloat(style.marginBottom);
-    }
-    const height = node.offsetHeight + composerMargins;
-    if (height !== composerHeight) {
-      composerHeight = height;
-      setRowsPadding();
-    }
+  function dropComposer() {
+    hostEl.replaceChildren();
+    hostEl.hidden = true;
+  }
+
+  // Puts the composer beside its first line, in the margin while the notes stand there, else
+  // over the code's right end and under its last line; never past the code's own edges, so it
+  // stays in sight when its line is scrolled away.
+  function placeComposer() {
+    const composer = state.composer;
+    if (!composer) return;
+    const pane = codeEl.getBoundingClientRect();
+    const margin = marginBox();
+    const width = margin ? margin.width : Math.min(320, pane.width - 32);
+    hostEl.style.width = `${Math.round(width)}px`;
+    hostEl.style.left = `${Math.round(margin ? margin.left : pane.right - width - 16)}px`;
+    const height = hostEl.offsetHeight;
+    const at = (index) => pane.top + lineTop(index) - codeEl.scrollTop;
+    let top = margin ? at(composer.start) : at(composer.end + 1) + 4;
+    if (!margin && top + height > pane.bottom - 8) top = at(composer.start) - height - 4;
+    const last = pane.bottom - height - 8;
+    hostEl.style.top = `${Math.round(Math.max(pane.top + 8, Math.min(top, last)))}px`;
+  }
+
+  // A note on the selected lines, or, with none selected, what `otherwise` offers.
+  function noteHere(intent, otherwise) {
+    if (selectedRange()) openComposer(selectedRange(), { intent });
+    else if (state.file) otherwise(state.file.path);
   }
 
   // ---- Scrolling --------------------------------------------------------------------------
@@ -1664,6 +1641,7 @@ export function codeView({
     "scroll",
     () => {
       menu.close();
+      placeComposer();
       if (renderQueued) return;
       renderQueued = true;
       requestAnimationFrame(() => {
@@ -1681,6 +1659,7 @@ export function codeView({
     const height = entries[0]?.contentRect.height ?? 0;
     if (height > 0) viewportHeight = height;
     renderCode();
+    placeComposer();
   }).observe(codeEl);
 
   return {
@@ -1694,6 +1673,14 @@ export function codeView({
     openFind,
     closeFind,
     lineCount,
+    lineTop,
+    setOverhang(next) {
+      if (next === overhang) return;
+      overhang = next;
+      setRowsPadding();
+    },
+    placeComposer,
+    noteHere,
     activeLine,
     render: renderCode,
     redecorate: redecorateRows,

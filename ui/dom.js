@@ -251,6 +251,22 @@ const UI_ICON_PATHS = {
     '<circle cx="10.5" cy="8" r="1.25" fill="currentColor" stroke="none"/>',
     '<circle cx="6.75" cy="11.25" r="1.25" fill="currentColor" stroke="none"/>',
   ],
+  eye: [
+    '<path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8Z"/>',
+    '<circle cx="8" cy="8" r="1.75"/>',
+  ],
+  route: [
+    '<circle cx="4" cy="12" r="1.5"/>',
+    '<circle cx="12" cy="4" r="1.5"/>',
+    '<path d="M5.5 12h4.25a2 2 0 0 0 0-4h-3.5a2 2 0 0 1 0-4h4.25"/>',
+  ],
+  fit: [
+    '<path d="M2.75 5.75v-2a1 1 0 0 1 1-1h2M10.25 2.75h2a1 1 0 0 1 1 1v2M13.25 10.25v2a1 1 0 0 1-1 1h-2M5.75 13.25h-2a1 1 0 0 1-1-1v-2"/>',
+  ],
+  copy: [
+    '<rect x="5.75" y="5.75" width="7.5" height="7.5" rx="1"/>',
+    '<path d="M10.25 3.75v-.5a.5.5 0 0 0-.5-.5h-6.5a.5.5 0 0 0-.5.5v6.5a.5.5 0 0 0 .5.5h.5"/>',
+  ],
   search: ['<circle cx="7.25" cy="7.25" r="4"/>', '<path d="M10.25 10.25 13 13"/>'],
   grid: [
     '<rect x="2.75" y="2.75" width="4.25" height="4.25" rx="1"/>',

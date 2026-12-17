@@ -13,10 +13,11 @@ const DIVIDERS = {
 };
 
 // Wires the dividers and the window's resize. `onNarrow(narrow)` is called after every draw
-// with whether the window is too narrow for the open map beside the code (panes.js, `fit`).
+// with whether the open map and the code share the window or take turns (panes.js, `fit`).
+// `mapBeside` is whether the map is to stand beside the code where there is room.
 // Returns `{ load, setMapOpen, isNarrow }`: `load` reads the kept widths, `setMapOpen` draws the
 // panes with the map open or closed.
-export function dividers({ onNarrow }) {
+export function dividers({ onNarrow, mapBeside = true }) {
   const panes = {
     // As `api/layout` gives them: { sidebar, tray, map }, the defaults, and the limits.
     layout: null,
@@ -24,6 +25,8 @@ export function dividers({ onNarrow }) {
     limits: null,
     // Whether the map shows; kept for the window's session only, not in layout.json.
     mapOpen: false,
+    // Whether the open map stands beside the code, where there is room.
+    mapBeside,
     // Whether the right-hand review tray is expanded in Reader mode.
     trayOpen: true,
     // Whether the last draw found the window too narrow for the map beside the code.
@@ -58,7 +61,11 @@ export function dividers({ onNarrow }) {
   }
 
   function options() {
-    return { mapOpen: panes.mapOpen, trayOpen: panes.trayOpen };
+    return {
+      mapOpen: panes.mapOpen,
+      mapBeside: panes.mapBeside,
+      trayOpen: panes.trayOpen,
+    };
   }
 
   const lastProps = new Map();
@@ -182,6 +189,10 @@ export function dividers({ onNarrow }) {
     // are fitted again; nothing is saved.
     setMapOpen: (open) => {
       panes.mapOpen = open;
+      drawLayout({ forceNotify: true });
+    },
+    setMapBeside: (beside) => {
+      panes.mapBeside = beside;
       drawLayout({ forceNotify: true });
     },
     setTrayOpen: (open) => {

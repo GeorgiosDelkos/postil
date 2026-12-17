@@ -13,7 +13,6 @@ import {
   flattenVisibleTree,
   isNodeExpanded,
   stepTreeKey,
-  workSummary,
 } from "./work-tree.js";
 
 export { DONE_SHOWN };
@@ -108,19 +107,11 @@ function digestNode(node, expandedMap, forcedOpen) {
 }
 
 /**
- * Renders the hierarchical Work Tree in `listEl` and its summary strip in `summaryEl`.
+ * Renders the hierarchical Work Tree in `listEl`.
  * `data()` returns `{ tree, selectedKey, everything }`. `open(node)` opens the clicked node
- * in the unified Work view; `showInbox()` shows the Work Tree in place of the file list.
+ * in the unified Work view.
  */
-export function inboxView({
-  listEl,
-  summaryEl,
-  data,
-  open,
-  showInbox,
-  onDeleteItem = null,
-  onClearDone = null,
-}) {
+export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone = null }) {
   let lastDigest = null;
   let lastTree = null;
   let lastSelectedKey = null;
@@ -133,11 +124,6 @@ export function inboxView({
     treeBody = el("div", "inbox-tree-body");
     listEl.replaceChildren(treeBody);
   }
-
-  summaryEl.addEventListener("click", () => {
-    showInbox();
-    (listEl.querySelector(".inbox-row, .inbox-sub-row") ?? listEl).focus();
-  });
 
   // Standard macOS outline keyboard navigation across visible tree rows.
   listEl.addEventListener("keydown", (event) => {
@@ -421,11 +407,6 @@ export function inboxView({
       nodes.push(el("div", "inbox-empty", text));
     }
     keepFocus(treeBody, () => treeBody.replaceChildren(...nodes));
-
-    const summary = workSummary(tree);
-    summaryEl.hidden = !summary;
-    summaryEl.textContent = summary;
-    summaryEl.classList.toggle("tone-attention", tree.needsYou.length > 0);
   }
 
   render();

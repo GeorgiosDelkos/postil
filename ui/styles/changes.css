@@ -340,9 +340,11 @@ body.focus-mode {
     minmax(0, 1fr)
     max(0px, (100% - 1120px) / 2);
   padding: 0 0 var(--gap);
+  --dock-room: 0px;
 }
 
 body.focus-mode > .top-bar,
+body.focus-mode > .code-dock,
 body.focus-mode > .left-rail,
 body.focus-mode > .tray {
   visibility: hidden;

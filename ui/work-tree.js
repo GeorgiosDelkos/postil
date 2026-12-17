@@ -1198,16 +1198,6 @@ export function stepTreeKey(visible, currentKey, key) {
   return null;
 }
 
-// Compact rail-foot summary shown in Code mode: what needs the engineer and what is under way.
-export function workSummary(tree) {
-  const parts = [];
-  if (tree.needsYou.length) {
-    parts.push(`${tree.needsYou.length} need${tree.needsYou.length === 1 ? "s" : ""} you`);
-  }
-  if (tree.working.length) parts.push(`${tree.working.length} working`);
-  return parts.join(" · ");
-}
-
 // Unified rail badge state for the Hub activity dot (`⌘1`).
 export function workBadgeState({
   pipelines = [],

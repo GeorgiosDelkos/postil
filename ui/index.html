@@ -112,6 +112,7 @@
             <circle cx="5.5" cy="8" r="1.75" />
             <circle cx="12" cy="11.5" r="1.75" />
           </svg>
+          <span class="top-dot" id="memory-dot" hidden></span>
         </button>
       </div>
     </header>
@@ -120,24 +121,32 @@
       <nav class="sidebar pane" id="sidebar" aria-label="Files">
         <header class="pane-header sidebar-header" data-drag>
           <div class="sidebar-modes" id="sidebar-modes">
-            <button type="button" class="sidebar-mode-btn active" id="mode-files">Files</button>
-            <button type="button" class="sidebar-mode-btn" id="mode-changed">Changed</button>
             <button
               type="button"
-              class="sidebar-mode-btn"
-              id="mode-search"
-              title="Search repository (⇧⌘F)"
+              class="icon-button sidebar-mode-btn active"
+              id="mode-files"
+              aria-label="Files"
+              title="Files"
             >
-              Search
+              <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 2.25h5l3 3v7.5a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-9.5a1 1 0 0 1 1-1Z" /><path d="M9.25 2.25v3h3" /></svg>
             </button>
             <button
               type="button"
-              class="sidebar-mode-btn"
-              id="btn-working-diff"
-              title="View working tree diff"
-              hidden
+              class="icon-button sidebar-mode-btn"
+              id="mode-changed"
+              aria-label="Changed"
+              title="Changed files"
             >
-              Diff
+              <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.75v6M5 5.75h6M5 12.25h6" /></svg><span class="top-dot" id="changed-dot" hidden></span>
+            </button>
+            <button
+              type="button"
+              class="icon-button sidebar-mode-btn"
+              id="mode-search"
+              aria-label="Search"
+              title="Search repository (⇧⌘F)"
+            >
+              <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7.25" cy="7.25" r="4" /><path d="M10.25 10.25 13 13" /></svg>
             </button>
           </div>
         </header>
@@ -156,28 +165,6 @@
         <div class="files" id="files"></div>
       </nav>
       <section class="inbox" id="inbox" aria-label="Work tree" tabindex="-1"></section>
-      <div class="sidebar-footer">
-        <button
-          type="button"
-          class="inbox-summary"
-          id="inbox-summary"
-          title="Show the work tree"
-          hidden
-        ></button>
-        <button
-          type="button"
-          class="agent-status"
-          id="agent-status"
-          title="Show the run"
-          hidden
-        ></button>
-        <button
-          type="button"
-          class="rail-mem-pill"
-          id="rail-mem-pill"
-          title="Configure hippius-mem in Settings"
-        ></button>
-      </div>
     </div>
 
     <main class="pane code-pane" id="code-pane">
@@ -185,6 +172,7 @@
       <div class="code-column" id="code-column">
         <header class="pane-header" data-drag>
           <div class="crumbs" id="crumbs"></div>
+          <div class="file-history" id="file-history" role="group" aria-label="Who changed this file"></div>
           <div class="code-header-right">
             <div class="meta" id="file-meta"></div>
             <button
@@ -255,39 +243,56 @@
           <button
             type="button"
             role="tab"
-            class="tray-tab"
+            class="icon-button tray-tab"
             id="tab-notes"
             tabindex="0"
             aria-selected="true"
             aria-controls="notes"
+            aria-label="Notes"
+            title="Notes"
           >
-            Notes
+            <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.75 2.75h8.5a1 1 0 0 1 1 1v6l-3.5 3.5h-6a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1Z" /><path d="M13.25 9.75h-2.5a1 1 0 0 0-1 1v2.5" /></svg>
           </button>
           <button
             type="button"
             role="tab"
-            class="tray-tab"
+            class="icon-button tray-tab"
             id="tab-run"
             tabindex="-1"
             aria-selected="false"
             aria-controls="run"
+            aria-label="Run"
+            title="Run"
             hidden
           >
-            Run
+            <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.25 8h2.5l1.5-3.75 3 7.5 1.75-3.75h2.75" /></svg><span class="top-dot" id="run-dot" hidden></span>
           </button>
           <button
             type="button"
             role="tab"
-            class="tray-tab"
+            class="icon-button tray-tab"
             id="tab-memory"
             tabindex="-1"
             aria-selected="false"
             aria-controls="memory"
+            aria-label="Memory"
+            title="Memory"
           >
-            Memory
+            <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="4" rx="4.75" ry="1.75" /><path d="M3.25 4v8c0 .97 2.13 1.75 4.75 1.75s4.75-.78 4.75-1.75V4" /><path d="M3.25 8c0 .97 2.13 1.75 4.75 1.75S12.75 8.97 12.75 8" /></svg>
           </button>
         </div>
         <div class="meta" id="note-count">0 notes</div>
+        <button
+          type="button"
+          class="icon-button"
+          id="notes-all"
+          aria-pressed="false"
+          aria-label="All notes"
+          title="All notes, not only this file’s"
+          hidden
+        >
+          <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4.25h7.75M5.5 8h7.75M5.5 11.75h7.75M2.75 4.25h.01M2.75 8h.01M2.75 11.75h.01" /></svg>
+        </button>
         <div class="run-header" id="run-header" hidden></div>
         <div class="memory-header" id="memory-header" hidden></div>
       </header>
@@ -302,28 +307,36 @@
         aria-labelledby="tab-memory"
         hidden
       ></div>
-      <footer class="send-bar" id="send-bar" hidden>
-        <button type="button" class="button primary send" id="send-button"></button>
-        <button
-          type="button"
-          class="button primary agent-picker"
-          id="agent-picker"
-          aria-haspopup="menu"
-          aria-label="Choose the agent"
-        >
-          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-            <path
-              d="M2 6.5 5 3.5 8 6.5"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </button>
-      </footer>
     </aside>
+
+    <footer class="dock code-dock" id="code-dock" aria-label="Actions">
+      <div class="dock-tools" id="code-dock-tools"></div>
+      <div class="dock-field" id="code-dock-field"></div>
+      <div class="dock-acts">
+        <div class="send-bar" id="send-bar" hidden>
+          <button type="button" class="pill is-main dock-main send" id="send-button"></button>
+          <button
+            type="button"
+            class="pill is-main agent-picker"
+            id="agent-picker"
+            aria-haspopup="menu"
+            aria-label="Choose the agent"
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path
+                d="M2 6.5 5 3.5 8 6.5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+        </div>
+        <div id="code-dock-next" hidden></div>
+      </div>
+    </footer>
 
     <div
       class="divider"
@@ -544,15 +557,33 @@
       hidden
     ></div>
 
+    <div class="composer-host" id="composer-host" hidden></div>
+
     <template id="composer-template">
       <div class="composer">
         <label class="composer-label" for="note-body"></label>
         <textarea id="note-body" rows="2" spellcheck="true"></textarea>
         <div class="composer-actions">
-          <span class="hint">⌘↵ save · esc discard</span>
+          <span class="num composer-line"></span>
           <div class="buttons">
-            <button type="button" class="button" data-action="discard">Discard</button>
-            <button type="button" class="button primary" data-action="save">Save note</button>
+            <button
+              type="button"
+              class="icon-button"
+              data-action="discard"
+              aria-label="Discard"
+              title="Discard (Esc)"
+            >
+              <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 4.25 11.75 11.75M11.75 4.25 4.25 11.75" /></svg>
+            </button>
+            <button
+              type="button"
+              class="icon-button composer-save"
+              data-action="save"
+              aria-label="Save note"
+              title="Save note (⌘↵)"
+            >
+              <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.75v-9.5M4.25 7 8 3.25 11.75 7" /></svg>
+            </button>
           </div>
         </div>
       </div>

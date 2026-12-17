@@ -11,8 +11,8 @@ import { MAX_LIVE, runStore } from "./run-store.js";
 import { runTab } from "./run-tab.js";
 import { foldRun, isLive, openPermission, permissionKey, permissionKeys } from "./run.js";
 
-// `panelEl` is the Run tab's body, `headerEl` the tray header's run part, `statusEl` the
-// sidebar's agent status, `detailEl` the `<dialog>` a card opens. `onChange(run, previous,
+// `panelEl` is the Run tab's body, `headerEl` the tray header's run part, `tabEl` and `dotEl`
+// the tab and its light, `detailEl` the `<dialog>` a card opens. `onChange(run, previous,
 // { liveEnded })` is called after every fetch that changed the latest run, so the page can
 // follow it (switch tabs, re-read files), `liveEnded` whether another live run ended in it
 // (run-store.js); `onLoaded()` after an older run was read. `noteOf(id)` gives a note
@@ -25,7 +25,8 @@ import { foldRun, isLive, openPermission, permissionKey, permissionKeys } from "
 export function runPanel({
   panelEl,
   headerEl,
-  statusEl,
+  tabEl,
+  dotEl,
   detailEl,
   onChange,
   onLoaded,
@@ -66,7 +67,7 @@ export function runPanel({
     showChangeMap,
     onError,
   });
-  const tab = runTab({ store, dialog, panelEl, headerEl, statusEl });
+  const tab = runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl });
 
   // `a`, Shift-`a` and `r` answer the open permission request (`permissionKey`). Returns
   // whether the key was used.

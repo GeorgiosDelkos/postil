@@ -173,7 +173,7 @@
   /* Bars: the top bar (src/shell.rs centers the window's buttons in it),
      every pane's header, and a dialog's header and footer. */
   --titlebar-height: 56px;
-  --header-height: 40px;
+  --header-height: 48px;
   --dialog-header-height: 48px;
   --dialog-footer-height: 50px;
 
@@ -320,7 +320,7 @@ body {
   display: grid;
   /* The top bar across the window, and under it, on a shared 10 px grid, the left rail (the
      files, or the inbox), the code and the tray. */
-  grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
+  grid-template-rows: var(--titlebar-height) minmax(0, 1fr) var(--dock-room, 0px);
   grid-template-columns:
     var(--sidebar-drawn-width, 248px)
     minmax(0, 1fr)
@@ -515,10 +515,6 @@ body.hub-mode > .left-rail {
 
 body.files-collapsed .inbox {
   display: flex;
-}
-
-body.files-collapsed .inbox-summary {
-  display: none;
 }
 
 .sidebar-header {
@@ -909,33 +905,6 @@ body.files-collapsed .inbox-summary {
   line-height: 1.5;
 }
 
-/* In Code, under the file list: what the inbox holds, in a line, which shows it. */
-.inbox-summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 30px;
-  padding: 0 10px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text-soft);
-  font: inherit;
-  font-size: var(--fs-xs);
-  text-align: left;
-  cursor: pointer;
-}
-
-.inbox-summary.tone-attention {
-  border-color: var(--attention-border);
-  color: var(--text-strong);
-}
-
-.inbox-summary:hover {
-  background: var(--hover);
-}
-
 .repo-branch {
   flex: 0 100 auto;
   min-width: 24px;
@@ -972,13 +941,13 @@ body.files-collapsed .inbox-summary {
 .file,
 .dir {
   width: 100%;
-  height: var(--control);
+  height: var(--control-lg);
   display: flex;
   align-items: center;
-  padding: 0 8px;
+  padding: 0 12px;
   background: none;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   font: inherit;
   text-align: left;
   white-space: nowrap;
@@ -1047,12 +1016,21 @@ body.files-collapsed .inbox-summary {
   transform: rotate(90deg);
 }
 
+/* Notes on the file, or in the folder: a light, with how many in its hover text. */
 .file .count,
 .dir .count {
-  margin-left: auto;
-  padding-left: 8px;
-  font: var(--fs-xs) var(--font-mono);
-  color: var(--note);
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 4px 0 auto;
+  border-radius: 999px;
+  background: var(--note);
+  box-shadow: 0 0 8px var(--note);
+  font-size: 0;
+}
+
+.git-badge + .count {
+  margin-left: 8px;
 }
 
 /* Panes — every primary column across Code, Hub, Runs, and Reviews is a floating card
@@ -1345,10 +1323,6 @@ body.tray-collapsed > #divider-tray {
   opacity: 0.7;
 }
 
-.ln .note-stripe.continues {
-  height: calc(100% + var(--composer-height, 138px));
-}
-
 .ln .note-chip,
 .ln .note-chip-more {
   flex: none;
@@ -1384,8 +1358,7 @@ body.tray-collapsed > #divider-tray {
 }
 
 /* The map's node on a line (docs/review-assist.md, "The link shown in the code"): a stripe at
-   the gutter's left edge, left of the +, dashed when the node's code is outdated. Under a line
-   whose composer is open it reaches past the composer to the node's next line. A height, not
+   the gutter's left edge, left of the +, dashed when the node's code is outdated. A height, not
    `bottom: 0`: an empty button is sized by its content, which `top` and `bottom` may not
    override in WebKit. */
 .ln .map-stripe {
@@ -1403,10 +1376,6 @@ body.tray-collapsed > #divider-tray {
 
 .ln .map-stripe.outdated {
   border-left-style: dashed;
-}
-
-.ln .map-stripe.continues {
-  height: calc(100% + var(--composer-height, 138px));
 }
 
 /* A flow's step number, while the map shows that flow. The + takes its place on hover. */
@@ -1491,25 +1460,26 @@ body.tray-collapsed > #divider-tray {
   color: var(--syntax-punctuation);
 }
 
-/* Composer: opens under the selected lines, inside the code. */
+/* Composer: a card beside the selected lines, or over the code's end. Placed by code-view.js. */
+
+.composer-host {
+  position: fixed;
+  z-index: 6;
+}
+
+body.hub-mode > .composer-host,
+body.welcome-mode > .composer-host,
+body.map-alone > .composer-host {
+  display: none;
+}
 
 .composer {
-  position: sticky;
-  left: var(--gutter-width);
-  /* What the code pane shows right of the gutter, less 16 px clear of its edge, up to 640 px.
-     The pane keeps 420 px (CODE_MIN in ui/panes.js) unless the window is too narrow for it,
-     which leaves 320 px beside the gutter of most files; where it does not, the composer
-     keeps 320 px and the pane scrolls sideways to it. */
-  width: min(640px, 100cqw - var(--gutter-width) - 16px);
-  min-width: 320px;
-  margin: 8px 0 10px var(--gutter-width);
   display: flex;
   flex-direction: column;
   background: var(--raised);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
-  font-family: "Geist", sans-serif;
   animation: composer-open 120ms ease-out;
 }
 
@@ -1520,14 +1490,22 @@ body.tray-collapsed > #divider-tray {
   }
 }
 
-.composer-label {
-  padding: 10px 12px 0;
-  font-size: var(--fs-sm);
-  color: var(--text-muted);
+/* Its name is for VoiceOver: where it stands says the rest. */
+.composer-label:not(.failed) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.composer-label.failed {
+  padding: 12px 12px 0;
 }
 
 .composer textarea {
-  padding: 4px 12px 8px;
+  max-height: 40vh;
+  padding: 12px 12px 4px;
   background: transparent;
   border: 0;
   outline: 0;
@@ -1541,15 +1519,35 @@ body.tray-collapsed > #divider-tray {
 /* The text area has no edge of its own: the composer's border shows its focus, as a text
    field's does (.field). The text area has focus whenever the composer opens. */
 .composer:has(textarea:focus) {
-  border-color: var(--accent);
+  border-color: var(--note);
 }
 
 .composer-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 0 10px 10px 12px;
+  gap: 8px;
+  padding: 0 8px 8px 12px;
+}
+
+.composer-line {
+  color: var(--text-muted);
+  font: var(--fs-sm) var(--font-mono);
+}
+
+.composer .icon-button,
+.composer .dictation-btn {
+  display: grid;
+  place-items: center;
+  width: var(--control-lg);
+  height: var(--control-lg);
+  padding: 0;
+  border-radius: 999px;
+}
+
+.composer-save {
+  background: var(--note-wash);
+  color: var(--note);
 }
 
 .hint {
@@ -2400,76 +2398,3 @@ button.repo-name:hover {
   color: var(--text-strong);
 }
 
-/* Foot of the rail (the inbox's summary, agent status, live quota strip, and the tools), and
-   the Settings dialog. */
-
-.sidebar-footer {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
-}
-
-/* Global hippius-mem status button: compact row in the left rail. */
-.rail-mem-pill {
-  width: 100%;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text-soft);
-  font: inherit;
-  font-size: var(--fs-xs);
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    border-color 120ms ease,
-    color 120ms ease;
-}
-
-.rail-mem-pill:hover {
-  background: var(--hover);
-  border-color: var(--border-strong);
-  color: var(--text-strong);
-}
-
-.rail-mem-pill:focus-visible {
-  outline: 1.5px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.rail-mem-title {
-  color: var(--text-strong);
-  font-weight: 500;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rail-mem-state {
-  margin-left: auto;
-  flex: none;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--text-muted);
-}
-
-.rail-mem-pill.installed .rail-mem-state {
-  color: var(--added);
-}
-
-.rail-mem-pill.missing .rail-mem-state {
-  color: var(--attention);
-}
-
-.sidebar-footer:not(:has(> :not([hidden]))) {
-  display: none;
-}

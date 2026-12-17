@@ -1321,7 +1321,7 @@ impl Site {
             "/api/search" => on(method, &Method::GET, "GET ?q=<query>", || {
                 self.search_repo(query)
             }),
-            "/api/working-diff" => on(method, &Method::GET, "GET", || self.working_diff()),
+            "/api/working-diff" => on(method, &Method::GET, "GET", || self.working_diff(query)),
             "/api/open-editor" => on(
                 method,
                 &Method::POST,
@@ -1371,8 +1371,10 @@ impl Site {
         Ok(to_json(&self.repo()?.file_commit_diff(&path, &id)?))
     }
 
-    fn working_diff(&self) -> Result<Vec<u8>> {
-        Ok(to_json(&self.repo()?.working_diff()?))
+    /// The uncommitted changes, of one file when the query names it.
+    fn working_diff(&self, query: &str) -> Result<Vec<u8>> {
+        let path = query_param(query, "path")?;
+        Ok(to_json(&self.repo()?.working_diff(path.as_deref())?))
     }
 
     /// Colors a fenced code block as the code pane colors a file of its language. It reads
