@@ -24,6 +24,11 @@ pub(crate) struct HubPipelineStageSummary {
     pub(crate) status: StageStatus,
     #[serde(default)]
     pub(crate) run_id: Option<String>,
+    /// As in [`pipeline::PipelineStageRecord`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) started_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_at: Option<u64>,
 }
 
 /// Compact summary of the PR attached to a pipeline's thread, if one has been opened.
@@ -121,6 +126,8 @@ impl PipelineBrief {
                     model: s.model.clone(),
                     status: s.status,
                     run_id: s.run_id.clone(),
+                    started_at: s.started_at,
+                    ended_at: s.ended_at,
                 })
                 .collect(),
             active_run_id,
@@ -535,6 +542,8 @@ mod tests {
                 run_id: Some(run_id.to_owned()),
                 status: StageStatus::Running,
                 error: None,
+                started_at: None,
+                ended_at: None,
             }],
             plan: None,
             plan_reply: None,
