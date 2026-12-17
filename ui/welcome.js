@@ -37,6 +37,8 @@ export function welcomeScreen({
   let quoteLoadedOnce = false;
   let quoteBusy = false;
   let recentProjects = [];
+  let recentGen = 0;
+  const removing = new Set();
   // Checked before the dialog opens too, so a folder is never chosen only to be refused.
   function chooseFolder() {
     if (!guardDraft("opening another project")) window.ipc.postMessage("choose-folder");
@@ -213,7 +215,7 @@ export function welcomeScreen({
     drawProjects();
     void loadRecent();
     onToggle();
-    $("recent").firstElementChild?.focus();
+    focusTile($("recent").firstElementChild);
   }
 
   // Leaves the question standing, if one is, unanswered: it is not asked again, and what
@@ -259,14 +261,64 @@ export function welcomeScreen({
     return node;
   }
 
+  function focusTile(entry) {
+    if (!entry) return;
+    if (entry.classList?.contains?.("project-slot")) {
+      const target = entry.firstElementChild?.disabled
+        ? entry.lastElementChild
+        : entry.firstElementChild;
+      target?.focus?.();
+      return;
+    }
+    entry.focus?.();
+  }
+
+  async function removeRecent(path, button) {
+    if (removing.has(path)) return;
+    const recentEl = $("recent");
+    const slot = button.parentElement;
+    const active = document.activeElement;
+    const hadFocus = active === button || (slot && (active === slot || slot.contains?.(active)));
+    const focusAt = hadFocus ? [...recentEl.children].indexOf(slot) : -1;
+    removing.add(path);
+    const gen = ++recentGen;
+    button.disabled = true;
+    try {
+      const response = await fetch(`api/recent?path=${encodeURIComponent(path)}`, {
+        method: "DELETE",
+      });
+      if (!response.ok) {
+        const why = await response.text().catch(() => `HTTP ${response.status}`);
+        removing.delete(path);
+        showToast(why || "Could not remove project.", "fail");
+        drawProjects(focusAt);
+        return;
+      }
+      const next = await response.json();
+      removing.delete(path);
+      if (gen === recentGen && removing.size === 0) {
+        recentProjects = next;
+      } else {
+        recentProjects = recentProjects.filter((project) => project.path !== path);
+      }
+      drawProjects(focusAt);
+      if (gen !== recentGen && removing.size === 0) void loadRecent();
+    } catch (error) {
+      removing.delete(path);
+      showToast(`Could not remove project: ${error}`, "fail");
+      drawProjects(focusAt);
+    }
+  }
+
   // The tiles: the open project first, the others as they were opened last, and Open.
-  function drawProjects() {
+  function drawProjects(restoreFocusAt = -1) {
     const recentEl = $("recent");
     const here = state.projectOpen ? state.repo : null;
     const isHere = ({ path }) => path === here?.root;
     const others = recentProjects.filter((project) => !isHere(project)).slice(0, here ? 10 : 11);
     const tiles = others.map((project) => {
       const path = homeShort(project.path);
+      const slot = el("div", `project-slot${project.exists ? "" : " is-missing"}`);
       const node = tile({
         icon: "folder",
         name: project.name,
@@ -274,7 +326,16 @@ export function welcomeScreen({
         run: () => requestProject("api/open", project.path),
       });
       node.disabled = !project.exists;
-      return node;
+      const remove = el("button", "project-remove");
+      remove.type = "button";
+      remove.disabled = removing.has(project.path);
+      const label = `Remove ${project.name} from recent projects`;
+      remove.title = label;
+      remove.setAttribute("aria-label", label);
+      remove.append(uiIcon("close"));
+      remove.addEventListener("click", () => void removeRecent(project.path, remove));
+      slot.append(node, remove);
+      return slot;
     });
     if (here) {
       const { tone, text } = projectState();
@@ -292,13 +353,24 @@ export function welcomeScreen({
     });
     open.id = "open-folder";
     tiles.push(open);
-    const at = [...recentEl.children].indexOf(document.activeElement);
+    const at = [...recentEl.children].findIndex(
+      (child) => child === document.activeElement || child.contains?.(document.activeElement),
+    );
     recentEl.replaceChildren(...tiles);
-    if (at >= 0) tiles[Math.min(at, tiles.length - 1)].focus();
+    if (at >= 0) {
+      focusTile(tiles[Math.min(at, tiles.length - 1)]);
+    } else if (
+      restoreFocusAt >= 0 &&
+      (!document.activeElement || document.activeElement === document.body)
+    ) {
+      focusTile(tiles[Math.min(restoreFocusAt, tiles.length - 1)]);
+    }
   }
 
   async function loadRecent() {
+    const gen = ++recentGen;
     const response = await fetch("api/recent");
+    if (gen !== recentGen || removing.size > 0) return;
     recentProjects = response.ok ? await response.json() : [];
     drawProjects();
   }

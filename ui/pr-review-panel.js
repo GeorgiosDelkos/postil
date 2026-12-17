@@ -1297,7 +1297,12 @@ export function prReviewPanel({
     postOnlyBtnEl = pill("Post only", () => void submitPrReview(pr, { fixAfter: false }), {
       key: `pr-post-only:${pr.id}`,
     });
-    postBtnEl = pill("Post", null, { main: true, icon: "arrowUp", key: `pr-post:${pr.id}` });
+    postBtnEl = pill("Post", null, {
+      main: true,
+      tone: "cyan",
+      icon: "arrowUp",
+      key: `pr-post:${pr.id}`,
+    });
     postBtnEl.classList.add("dock-main");
     postBtnLabelEl = postBtnEl.lastChild;
     postBtnEl.addEventListener("click", () => {

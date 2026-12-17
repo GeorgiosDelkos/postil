@@ -5,7 +5,11 @@ use super::*;
 /// Every route, the methods it takes, and its reply to any other method (405).
 const ROUTES: &[(&str, &[Method], &str)] = &[
     ("/api/repo", &[Method::GET], "GET"),
-    ("/api/recent", &[Method::GET], "GET"),
+    (
+        "/api/recent",
+        &[Method::GET, Method::DELETE],
+        "GET the recent projects or DELETE ?path=<path>",
+    ),
     ("/api/welcome/quote", &[Method::GET], "GET"),
     ("/api/open", &[Method::POST], "POST {\"path\": ...}"),
     ("/api/init", &[Method::POST], "POST {\"path\": ...}"),

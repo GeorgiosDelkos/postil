@@ -42,8 +42,12 @@ export function holdButton(icon, label, act, { key = null, disabled = false } = 
 }
 
 // A button of words, `main` for the one thing to do next.
-export function pill(label, run, { main = false, key = null, disabled = false, icon = null } = {}) {
-  const button = el("button", `pill${main ? " is-main" : ""}`);
+export function pill(
+  label,
+  run,
+  { main = false, tone = null, key = null, disabled = false, icon = null } = {},
+) {
+  const button = el("button", `pill${main ? " is-main" : ""}${tone ? ` tone-${tone}` : ""}`);
   button.type = "button";
   button.disabled = disabled;
   if (key) button.dataset.focusKey = key;

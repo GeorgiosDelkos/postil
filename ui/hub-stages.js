@@ -567,11 +567,11 @@ export function buildMergeChecklistStage(
   }
   const ready =
     isDraft && prHub && onMarkReady
-      ? mainPill("Mark ready", "check", () => onMarkReady(prHub, ready))
+      ? mainPill("Mark ready", "check", () => onMarkReady(prHub, ready), "cyan")
       : null;
   if (canOpenEmbedded && onOpenEmbeddedControls) {
-    const open = mainPill("Merge or push", "gitMerge", () => onOpenEmbeddedControls());
-    if (ready) open.classList.remove("is-main", "dock-main");
+    const open = mainPill("Merge or push", "gitMerge", () => onOpenEmbeddedControls(), "cyan");
+    if (ready) open.classList.remove("is-main", "dock-main", "tone-cyan");
     acts.push(open);
   } else if (!item.isActiveRepo && item.pipeline && onSwitchRepo) {
     acts.push(pill(`Switch to ${item.repoName}`, () => onSwitchRepo(), { icon: "arrowRight" }));
@@ -593,8 +593,8 @@ export function buildMergeChecklistStage(
   return { nodes, acts };
 }
 
-function mainPill(label, icon, run) {
-  const button = pill(label, run, { main: true, icon, key: "dock-main" });
+function mainPill(label, icon, run, tone = null) {
+  const button = pill(label, run, { main: true, tone, icon, key: "dock-main" });
   button.classList.add("dock-main");
   return button;
 }

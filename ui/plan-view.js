@@ -914,7 +914,9 @@ export function planView({
           else void sendTurn(plan, last.prompt, { split: lastKind === "split" });
         };
         const disabled = ui.startingTurn.has(plan.id);
-        end.push(pill("Retry", retry, { icon: "refresh", key: "plan-retry", disabled }));
+        end.push(
+          pill("Retry", retry, { tone: "magenta", icon: "refresh", key: "plan-retry", disabled }),
+        );
       }
     }
     const head = hero({ icon: "plan", ...state, sub, end });

@@ -1,7 +1,7 @@
 /* The cockpit: the top bar, the timeline, one item's stages, the dock, the sheets and the
    palette. One grid of 8: rows are 48 px, controls 32, both bars 56. Four colours say the
    state, the same in every part: amber waits for you, sage is at work, green is done, red is
-   broken. */
+   broken. Primary actions match the timeline heads in light blue, cyan and magenta. */
 
 .tone-you {
   --c: var(--attention);
@@ -23,6 +23,18 @@
   --c: var(--text-muted);
 }
 
+.tone-blue {
+  --c: var(--info);
+}
+
+.tone-cyan {
+  --c: var(--cyan);
+}
+
+.tone-magenta {
+  --c: var(--map);
+}
+
 .num {
   font-variant-numeric: tabular-nums;
 }
@@ -41,11 +53,19 @@
 }
 
 .top-start,
+.top-start {
+  container-type: inline-size;
+}
+
 .top-end {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.top-start {
+  container-type: inline-size;
 }
 
 .top-end {
@@ -119,7 +139,8 @@
 }
 
 .top-bar .repo-pill {
-  max-width: 320px;
+  flex: 0 1 auto;
+  max-width: min(320px, 100%);
   border-radius: 999px;
   padding: 0 14px;
 }
@@ -198,18 +219,6 @@
   opacity: var(--disabled-opacity);
 }
 
-.pill.is-main {
-  background: var(--primary);
-  box-shadow: none;
-  color: var(--primary-text);
-}
-
-.pill.is-main:hover:not(:disabled) {
-  background: var(--primary);
-  color: var(--primary-text);
-  filter: brightness(1.08);
-}
-
 .pill[class*="tone-"] {
   background: color-mix(in srgb, var(--c) 11%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 34%, transparent);
@@ -221,11 +230,45 @@
   color: var(--c);
 }
 
-.pill.is-hot,
+/* Primary dock and sheet actions match the timeline heads: tinted dark surface, coloured
+   ring and soft halo, in cool action colours so they stay distinct from status lights. */
+.pill.is-main {
+  --c: var(--info);
+}
+
+.pill.is-main.tone-blue {
+  --c: var(--info);
+}
+
+.pill.is-main.tone-cyan {
+  --c: var(--cyan);
+}
+
+.pill.is-main.tone-magenta {
+  --c: var(--map);
+}
+
+.pill.is-main,
+.pill.is-hot {
+  background: color-mix(in srgb, var(--c) var(--glow-fill), var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--c),
+    0 0 18px color-mix(in srgb, var(--c) 34%, transparent);
+  color: var(--c);
+}
+
+.pill.is-main:hover:not(:disabled),
 .pill.is-hot:hover:not(:disabled) {
-  background: var(--c);
-  box-shadow: 0 0 28px color-mix(in srgb, var(--c) 38%, transparent);
-  color: var(--canvas);
+  background: color-mix(in srgb, var(--c) var(--glow-fill-hover), var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--c),
+    0 0 24px color-mix(in srgb, var(--c) 46%, transparent);
+  color: var(--c);
+}
+
+.pill.is-main:disabled,
+.pill.is-hot:disabled {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 70%, transparent);
 }
 
 .pill.is-calm:disabled {
@@ -2047,8 +2090,10 @@ button.sheet-row:hover {
 .icon-button.is-armed,
 .pill.is-armed,
 .pill.is-armed:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--removed) 18%, transparent);
-  box-shadow: inset 0 0 0 1px var(--removed);
+  background: color-mix(in srgb, var(--removed) var(--glow-fill), var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--removed),
+    0 0 18px color-mix(in srgb, var(--removed) 34%, transparent);
   color: var(--removed);
 }
 
@@ -2405,6 +2450,62 @@ body.welcome-mode > .hub {
 .project-tile .orb .ui-icon {
   width: 16px;
   height: 16px;
+}
+
+.project-slot {
+  position: relative;
+  min-width: 0;
+}
+
+.project-remove {
+  --c: var(--map);
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: var(--control-sm);
+  height: var(--control-sm);
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c) var(--glow-fill), var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--c),
+    0 0 14px color-mix(in srgb, var(--c) 34%, transparent);
+  color: var(--c);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 120ms ease,
+    background-color 120ms ease,
+    box-shadow 180ms ease;
+}
+
+.project-slot.is-missing .project-remove,
+.project-slot:hover .project-remove,
+.project-slot:focus-within .project-remove {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.project-remove:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c) var(--glow-fill-hover), var(--surface));
+  box-shadow:
+    inset 0 0 0 1.5px var(--c),
+    0 0 20px color-mix(in srgb, var(--c) 48%, transparent);
+  color: var(--c);
+}
+
+.project-slot .project-remove:disabled {
+  opacity: var(--disabled-opacity);
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 70%, transparent);
+}
+
+.project-remove .ui-icon {
+  width: 12px;
+  height: 12px;
 }
 
 .welcome-quote {

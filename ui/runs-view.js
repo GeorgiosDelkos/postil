@@ -888,7 +888,7 @@ export function runsView({
           button.disabled = false;
         }
       },
-      { main: true, icon: "refresh", key: `retry:${pipeline.id}` },
+      { main: true, tone: "magenta", icon: "refresh", key: `retry:${pipeline.id}` },
     );
     button.classList.add("dock-main");
     return button;
@@ -2350,6 +2350,7 @@ export function runsView({
       pill("Open PR", () => void busyWhile(root.id, () => runs.openPullRequest(root.id)), {
         key: `pr:${root.id}`,
         main: isMain,
+        tone: isMain ? "cyan" : null,
         disabled,
         icon: "pr",
       });
@@ -2386,12 +2387,14 @@ export function runsView({
         push: onPr("Push", "api/thread/pr/push", {
           key: `push:${root.id}`,
           main: next === "push",
+          tone: next === "push" ? "cyan" : null,
           icon: "cloud",
         }),
         ready: isDraft
           ? onPr("Mark ready", "api/thread/pr/ready", {
               key: `ready:${root.id}`,
               main: next === "ready",
+              tone: next === "ready" ? "cyan" : null,
               icon: "pr",
             })
           : null,
@@ -2403,7 +2406,13 @@ export function runsView({
               method: "merge",
               cleanup: true,
             }),
-          { key: `merge:${root.id}`, main: next === "merge", disabled, icon: "gitMerge" },
+          {
+            key: `merge:${root.id}`,
+            main: next === "merge",
+            tone: next === "merge" ? "cyan" : null,
+            disabled,
+            icon: "gitMerge",
+          },
         ),
       };
       for (const [id, button] of Object.entries(buttons)) {
@@ -2499,7 +2508,7 @@ export function runsView({
                 thread: root.id,
                 latestRun: latest.id,
               }),
-            { main: true, disabled, icon: "bolt", key: `fix-ci:${root.id}` },
+            { main: true, tone: "magenta", disabled, icon: "bolt", key: `fix-ci:${root.id}` },
           );
           ciBox.append(fixBtn);
         }
@@ -2531,6 +2540,7 @@ export function runsView({
         };
         const addrBtn = pill("Address with an agent", address, {
           main: true,
+          tone: "magenta",
           disabled: disabled || !anyChosen(),
           icon: "bolt",
           key: `address:${root.id}`,
