@@ -1,5 +1,5 @@
-// Live provider quota strip in the sidebar footer, its click popover, and inline mini quota
-// badges for agent picker menus (`#agent-picker` and `+ Add reviewer`).
+// The agents in the top bar, each in a ring of what is left of its quota, their popover, and the
+// small quota badges in the agent menus (`#agent-picker` and `+ Add reviewer`).
 //
 // Shares the `api/usage` payload with `usage-dialog.js` and caches finished replies for 5 min so
 // window focus events and menu opens never spam provider probes.
@@ -23,6 +23,7 @@ import {
   visibleQuotaAgents,
 } from "./usage.js";
 
+const SVG = "http://www.w3.org/2000/svg";
 const POLL_MS = 1000;
 const FRESH_MS = 300_000;
 const ERROR_FRESH_MS = 60_000;
@@ -89,6 +90,34 @@ export function creditRow(credits) {
     el("span", "quota-credit-value", formatCredits(credits)),
   );
   return row;
+}
+
+const RING_TONE = { warn: "you", critical: "fail" };
+
+// A ring filled to `left` percent: what is left of a quota.
+function ringSvg(left) {
+  const box = document.createElementNS(SVG, "svg");
+  box.setAttribute("class", "ring");
+  box.setAttribute("viewBox", "0 0 32 32");
+  box.setAttribute("aria-hidden", "true");
+  for (const name of ["ring-all", "ring-left"]) {
+    const circle = document.createElementNS(SVG, "circle");
+    circle.setAttribute("class", name);
+    for (const [key, value] of [
+      ["cx", 16],
+      ["cy", 16],
+      ["r", 14.5],
+      ["pathLength", 100],
+    ]) {
+      circle.setAttribute(key, value);
+    }
+    if (name === "ring-left") {
+      circle.setAttribute("stroke-dasharray", "100 100");
+      circle.setAttribute("stroke-dashoffset", String(100 - Math.max(0, Math.min(100, left))));
+    }
+    box.append(circle);
+  }
+  return box;
 }
 
 export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
@@ -205,7 +234,7 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
     return ui.settings?.enabledAgents ?? [];
   }
 
-  // ---- Sidebar Strip --------------------------------------------------------------------
+  // ---- The rings in the top bar ---------------------------------------------------------------
 
   function renderStrip() {
     const candidates = visibleQuotaAgents(ui.view?.agents, enabledNames());
@@ -232,29 +261,16 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
       return;
     }
 
-    // Each row's cells are cells of the strip's grid, so the bars and the values line up in
-    // columns whatever the names. An agent with credits only has no bar, and its row is a flex
-    // row across the whole grid instead: a value placed in the grid's columns, even one spanning
-    // the bar column, widens the value column for every row and squeezes every name.
-    const rows = active.map((agent) => {
+    const rings = active.map((agent) => {
       const tightest = tightestQuotaWindow(agent.quota);
-      const row = el("div", tightest ? "quota-strip-row" : "quota-strip-row is-credits");
-      const left = el("span", "quota-strip-agent");
-      const logo = agentLogoIcon(agent.name);
-      if (logo) left.append(logo);
-      left.append(el("span", "quota-strip-name", agent.name));
-      row.append(left);
-
-      if (tightest) {
-        const bar = el("span", "quota-strip-bar");
-        bar.append(meter(tightest));
-        row.append(bar);
-      }
-      row.append(el("span", "quota-strip-text", tightestQuotaText(agent.quota)));
-      return row;
+      const ring = el("span", `quota-ring tone-${RING_TONE[tightest?.tone] ?? "work"}`);
+      if (tightest) ring.append(ringSvg(100 - tightest.usedPercent));
+      ring.append(agentLogoIcon(agent.name) ?? el("span", "", agent.name[0]));
+      ring.title = `${agent.name} · ${tightestQuotaText(agent.quota)}`;
+      return ring;
     });
 
-    stripEl.replaceChildren(...rows);
+    stripEl.replaceChildren(...rings);
     stripEl.hidden = false;
   }
 
@@ -360,9 +376,8 @@ export function usageBar({ stripEl, popoverEl, warnDotEl, openUsage }) {
   function positionPopover() {
     const rect = stripEl.getBoundingClientRect();
     const popRect = popoverEl.getBoundingClientRect();
-    const left = Math.min(Math.max(8, rect.right + 8), Math.max(8, innerWidth - popRect.width - 8));
-    const maxTop = innerHeight - popRect.height - 8;
-    const top = Math.max(8, Math.min(rect.bottom - popRect.height, maxTop));
+    const left = Math.max(8, Math.min(rect.right, innerWidth - 8) - popRect.width);
+    const top = rect.bottom + 8;
     popoverEl.style.left = `${left}px`;
     popoverEl.style.top = `${top}px`;
   }

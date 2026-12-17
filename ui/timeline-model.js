@@ -10,38 +10,6 @@ import { foldRun, isLive, openPermission, openQuestion } from "./run.js";
 import { isFailingCheck, prNumberOf } from "./runs-overview.js";
 import { liveRunActivity, reviewOutcome, runFailure } from "./status.js";
 
-export const STAGE_STATES = ["done", "active", "attention", "failed", "upcoming", "skipped"];
-
-// Middle-column timeline width bounds and slim milestone rail width (px).
-export const TIMELINE_DEFAULT_WIDTH = 268;
-export const TIMELINE_MIN_WIDTH = 220;
-export const TIMELINE_MAX_WIDTH = 380;
-export const TIMELINE_RAIL_WIDTH = 48;
-export const WORKBENCH_MIN_WIDTH = 420;
-export const TIMELINE_GAP = 8;
-
-// Clamps a persisted or dragged middle-timeline width inside `[min, max]` while leaving at least
-// `WORKBENCH_MIN_WIDTH` px for the right Action Workbench when `shellWidth` is known.
-export function clampTimelineWidth(width, shellWidth = 0) {
-  const raw = Number.isFinite(width) ? Math.round(width) : TIMELINE_DEFAULT_WIDTH;
-  const maxByShell =
-    Number.isFinite(shellWidth) && shellWidth > 0
-      ? Math.max(TIMELINE_MIN_WIDTH, shellWidth - WORKBENCH_MIN_WIDTH - TIMELINE_GAP)
-      : TIMELINE_MAX_WIDTH;
-  const upper = Math.min(TIMELINE_MAX_WIDTH, maxByShell);
-  return Math.max(TIMELINE_MIN_WIDTH, Math.min(raw, upper));
-}
-
-// Returns true when `.hub-shell` (Middle + Right columns combined) is too narrow to show a full
-// timeline beside the Action Workbench, triggering automatic slim 56px milestone rail mode.
-export function shouldAutoCollapseTimeline(shellWidth) {
-  return (
-    Number.isFinite(shellWidth) &&
-    shellWidth > 0 &&
-    shellWidth < TIMELINE_MIN_WIDTH + WORKBENCH_MIN_WIDTH + TIMELINE_GAP
-  );
-}
-
 // Formats an elapsed duration in seconds into a compact human string ("42s", "3m 12s", "1h 04m").
 export function formatElapsed(startedAtSecs, nowMs = Date.now()) {
   if (!Number.isFinite(startedAtSecs) || startedAtSecs <= 0) return "";

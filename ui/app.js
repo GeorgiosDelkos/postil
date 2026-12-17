@@ -11,6 +11,7 @@ import { runBench } from "./bench.js";
 import { changesView } from "./changes-view.js";
 import { codeView } from "./code-view.js";
 import { contextMenu } from "./context-menu.js";
+import { palette } from "./palette.js";
 import { diagramView } from "./diagram-view.js";
 import { fileMarks } from "./diagram.js";
 import { fileLinksChanged, setFileLinks } from "./markdown-view.js";
@@ -660,21 +661,11 @@ async function focusPipelineInCurrentRepo(pipelineId, runId) {
   hub.selectWorkKey(`pipeline:${pipelineId}`, { runId: runId ?? null });
 }
 
-const hubBadgeEl = $("hub-badge-count");
 const hubBadgeDotEl = $("hub-badge-dot");
 
 function updateHubBadge(openCount) {
   const n = Number(openCount) || 0;
   hubOpenCount = n;
-  if (hubBadgeEl) {
-    if (n <= 0) {
-      hubBadgeEl.hidden = true;
-      hubBadgeEl.textContent = "";
-    } else {
-      hubBadgeEl.hidden = false;
-      hubBadgeEl.textContent = n > 99 ? "99+" : String(n);
-    }
-  }
   welcome.refreshHubSummary();
 }
 
@@ -743,8 +734,15 @@ const plan = planView({
 
 const hub = hubView({
   hubEl: $("hub"),
-  sidebarEl: $("hub-sidebar"),
   issueDialogEl: $("hub-issue-dialog"),
+  reposDialogEl: $("hub-repos"),
+  autopilotDialogEl: $("hub-autopilot"),
+  eventsDialogEl: $("hub-events"),
+  activityEl: $("top-activity"),
+  openMenu: (x, y, actions) => menu.open(x, y, actions),
+  openPalette: () => finder.open(),
+  showSelf: () => showHub(),
+  clearDone: (id, label) => runsMain.deleteWorkItem(id, label),
   onBadgeChange: updateHubBadge,
   getSettingsView: () => settings.view(),
   setAutopilotEnabled: (enabled) => settings.setAutopilotEnabled(enabled),
@@ -805,6 +803,50 @@ const hub = hubView({
   launchLane: launchLaneForRepo,
   onNotice: showToast,
   onError: showToast,
+});
+
+// Find or do anything (Cmd-K): the Hub's work and actions, the views, and the open project's
+// files, which show once something is typed.
+const finder = palette({
+  dialogEl: $("palette"),
+  onError: showToast,
+  entries() {
+    const go = [
+      { id: "timeline", icon: "activity", label: "Timeline", key: "⌘1", run: () => showHub() },
+      { id: "code", icon: "code", label: "Code", key: "⌘2", run: () => goToCode() },
+      { id: "map", icon: "layers", label: "Map", key: "⇧⌘M", run: () => toggleMap() },
+      { id: "settings", icon: "sliders", label: "Settings", key: "⌘,", run: () => settings.open() },
+      { id: "usage", icon: "activity", label: "Usage", key: "⇧⌘U", run: () => usage.open() },
+      { id: "setup", icon: "rocket", label: "Set up agents", run: () => wizard.open() },
+      {
+        id: "projects",
+        icon: "grid",
+        label: "Switch project",
+        key: "⇧⌘O",
+        run() {
+          hideViews({ persist: false });
+          welcome.show();
+        },
+      },
+    ].map((entry) => ({ ...entry, quiet: entry.id !== "code" && entry.id !== "settings" }));
+    const files = state.projectOpen ? state.repo.files : [];
+    return [
+      ...hub.paletteEntries(),
+      ...go,
+      ...files.map((path) => ({
+        id: `file:${path}`,
+        icon: "note",
+        label: path,
+        quiet: true,
+        async run() {
+          hideViews();
+          welcome.hide();
+          showCode();
+          await code.openFile(path);
+        },
+      })),
+    ];
+  },
 });
 
 // The rail's Work Tree (inbox.js), made once the Work view it reads from is.
@@ -1409,12 +1451,12 @@ window.addEventListener("keydown", (event) => {
   }
   if (event.metaKey && event.key === "2") {
     event.preventDefault();
-    if (state.projectOpen) {
-      hideViews();
-      welcome.hide();
-    } else {
-      void openWorkspaceFromHub({ openMap: false });
-    }
+    goToCode();
+    return;
+  }
+  if (event.metaKey && !event.shiftKey && event.key?.toLowerCase() === "k") {
+    event.preventDefault();
+    finder.open();
     return;
   }
   if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "f" && state.projectOpen) {
@@ -1436,21 +1478,26 @@ window.addEventListener("keydown", (event) => {
   }
   if (event.metaKey && event.altKey && event.code === "KeyB") {
     event.preventDefault();
-    if (hub.isShown()) {
-      hub.toggleWorkbench();
-    } else if (inWorkspace() && state.projectOpen) {
+    if (inWorkspace() && state.projectOpen) {
       leaveFocus();
       setTrayOpen(!trayOpen);
     }
     return;
   }
   if (hub.isShown()) {
-    if (event.key === "Escape" && hub.closePopovers()) {
-      event.preventDefault();
+    const typing = event.target.matches("input, textarea, select, [contenteditable]");
+    if (typing) {
+      // Out of the box first; what is typed in it stays.
+      if (event.key === "Escape") event.target.blur();
       return;
     }
-    const typing = event.target.matches("input, textarea, select, [contenteditable]");
-    if (!typing && runsMain.isEmbedded() && runs.keydown(event)) return;
+    if (runsMain.isEmbedded() && runs.keydown(event)) return;
+    if (event.key === "Escape" && hub.back()) {
+      event.preventDefault();
+    } else if (event.key === " " && !event.target.closest("button, a, summary, [role]")) {
+      event.preventDefault();
+      hub.openNext();
+    }
     return;
   }
 
@@ -2011,7 +2058,7 @@ keepClicksAcrossRedraws();
 // The window has no title bar, so the page says where it can be dragged from.
 window.addEventListener("mousedown", (event) => {
   if (event.button !== 0 || !event.target.closest("[data-drag]")) return;
-  if (event.target.closest("button, input, textarea, .activity-bar, .repo-pill")) return;
+  if (event.target.closest("button, input, textarea, a, .repo-pill")) return;
   window.ipc.postMessage("drag");
 });
 
@@ -2293,6 +2340,16 @@ $("toggle-map").addEventListener("click", () => {
   leaveFocus();
   setMapOpen(!mapMode.open);
 });
+
+// Cmd-2: the Code workspace, over whatever covers it.
+function goToCode() {
+  if (state.projectOpen) {
+    hideViews();
+    welcome.hide();
+  } else {
+    void openWorkspaceFromHub({ openMap: false });
+  }
+}
 
 // Shows the map beside the code, or, in a narrow window, the one of them `mapMode.shows`.
 // Focus mode shows the code alone, whatever the window: the map waits, open, for its end.

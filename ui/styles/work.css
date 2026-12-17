@@ -6,7 +6,6 @@
 .welcome-heading,
 .settings-heading,
 .usage-sub-heading,
-.hub-group-head,
 .hub-subhead,
 .note-group,
 .run-label,
@@ -22,11 +21,6 @@
 
 .note-group {
   padding: 4px 0 0;
-}
-
-/* Level with the text of the rows below it, which sit a card's inset into theirs. */
-.hub-group-head {
-  padding: 4px var(--card-pad-x) 0;
 }
 
 /* A badge: one height, inset, radius and text for every small label on a card or a header
@@ -66,67 +60,6 @@
   }
 }
 
-/* Activity bar notification dot & badge inline inside the top nav pills. */
-.activity-badge-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex: none;
-}
-
-.activity-badge-dot.live {
-  background: var(--accent);
-}
-
-.activity-badge-dot.attention {
-  background: var(--attention);
-}
-
-.activity-badge-count {
-  min-width: 16px;
-  height: 16px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-text);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 16px;
-  text-align: center;
-  pointer-events: none;
-  flex: none;
-}
-
-.hub-events-strip {
-  margin: 0 var(--pane-pad) 10px;
-  padding: 10px var(--card-pad-x);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--card);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.hub-events-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.hub-events-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .hub-event-row {
   display: flex;
   align-items: center;
@@ -150,34 +83,6 @@
   color: var(--text-muted);
 }
 
-.hub-event-tag {
-  font-size: 10px;
-  font-weight: 600;
-  padding: 1px 5px;
-  border-radius: var(--radius-xs);
-  background: var(--hover);
-  color: var(--accent);
-  white-space: nowrap;
-}
-
-.hub-event-tag.is-alert {
-  color: var(--attention);
-}
-
-.hub-event-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hub-event-meta {
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
 .hub-ci-excerpt {
   margin-top: 6px;
   padding: 8px 10px;
@@ -196,7 +101,7 @@
 /* Offscreen Work host container (embedded into Hub's stage workbench). */
 .runs-view {
   grid-column: 2 / -1;
-  grid-row: 1;
+  grid-row: 2;
   min-width: 0;
   min-height: 0;
   background: transparent;
@@ -276,48 +181,6 @@
   background: var(--canvas);
 }
 
-.runs-header-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.runs-clear-done-btn {
-  flex: none;
-  white-space: nowrap;
-}
-
-.runs-clear-done-btn[hidden] {
-  display: none;
-}
-
-.runs-filter-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 48px;
-  padding: 8px 24px;
-  background: var(--chrome);
-  border-bottom: 1px solid var(--border);
-}
-
-/* Clean borderless underline filter tabs matching the Left Sidebar and Hub chrome. */
-.runs-filter-tabs {
-  flex: 0 1 auto;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  border-radius: 0;
-}
-
 .runs-filter-btn {
   flex: none;
   display: inline-flex;
@@ -385,29 +248,6 @@
 
 .runs-filter-btn.tone-attention .runs-filter-count {
   color: inherit;
-}
-
-.runs-list-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--pane-pad);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.runs-section-head {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-  padding: 4px 0 0;
-}
-
-.runs-section-head.tone-attention {
-  color: var(--attention);
 }
 
 .runs-attention-card {
@@ -481,27 +321,12 @@
   white-space: nowrap;
 }
 
-.runs-card-sub {
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .runs-followup-badge {
   font: 500 var(--fs-xs)/1 var(--font-mono);
   color: var(--accent);
   padding: 2px 5px;
   background: var(--selection);
   border-radius: var(--radius-xs);
-}
-
-.runs-empty-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 4px;
 }
 
 .runs-empty-actions {
@@ -1206,36 +1031,6 @@
 
 .work-pr-submit-foot .settings-status {
   margin-right: auto;
-}
-
-.runs-finding-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 10px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--fs-xs);
-  text-align: left;
-  cursor: pointer;
-}
-
-.runs-finding-btn:hover {
-  background: var(--hover);
-  border-color: var(--border-strong);
-}
-
-.runs-finding-preview {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-soft);
 }
 
 /* Sticky follow-up composer anchored at the bottom of the detail pane. */

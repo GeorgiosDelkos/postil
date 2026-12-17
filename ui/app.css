@@ -90,13 +90,21 @@
   --glow-done: 0 0 0 1px rgb(168 201 140 / 34%), 0 2px 12px -4px rgb(168 201 140 / 20%);
   --glow-info: 0 0 0 1px rgb(122 184 232 / 38%), 0 4px 14px -4px rgb(122 184 232 / 22%);
   --glow-map: 0 0 0 1px rgb(217 160 201 / 38%), 0 4px 14px -4px rgb(217 160 201 / 22%);
-  --wash-accent-grad: linear-gradient(135deg, rgb(156 196 178 / 13%) 0%, rgb(156 196 178 / 3%) 100%);
+  --wash-accent-grad: linear-gradient(
+    135deg,
+    rgb(156 196 178 / 13%) 0%,
+    rgb(156 196 178 / 3%) 100%
+  );
   --wash-attention-grad: linear-gradient(
     135deg,
     rgb(229 153 86 / 14%) 0%,
     rgb(229 153 86 / 3%) 100%
   );
-  --wash-failed-grad: linear-gradient(135deg, rgb(217 140 140 / 13%) 0%, rgb(217 140 140 / 3%) 100%);
+  --wash-failed-grad: linear-gradient(
+    135deg,
+    rgb(217 140 140 / 13%) 0%,
+    rgb(217 140 140 / 3%) 100%
+  );
   --wash-done-grad: linear-gradient(135deg, rgb(168 201 140 / 10%) 0%, rgb(168 201 140 / 2%) 100%);
   --wash-selected-grad: linear-gradient(
     135deg,
@@ -162,9 +170,9 @@
   --control: 26px;
   --control-lg: 32px;
 
-  /* Bars: the unified top pill bar (matches 44px macOS traffic light inset in src/shell.rs),
+  /* Bars: the top bar (src/shell.rs centers the window's buttons in it),
      every pane's header, and a dialog's header and footer. */
-  --titlebar-height: 44px;
+  --titlebar-height: 56px;
   --header-height: 40px;
   --dialog-header-height: 48px;
   --dialog-footer-height: 50px;
@@ -310,16 +318,16 @@ body {
 body {
   margin: 0;
   display: grid;
-  /* One row: the left rail (window buttons, project, views, files or inbox, tools), the code
-     and the tray, on a shared 10 px grid. */
-  grid-template-rows: minmax(0, 1fr);
+  /* The top bar across the window, and under it, on a shared 10 px grid, the left rail (the
+     files, or the inbox), the code and the tray. */
+  grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
   grid-template-columns:
     var(--sidebar-drawn-width, 248px)
     minmax(0, 1fr)
     var(--tray-width, 320px);
   column-gap: var(--gap);
   row-gap: 0;
-  padding: var(--gap);
+  padding: 0 var(--gap) var(--gap);
   overflow: hidden;
   background: var(--canvas);
   color: var(--text);
@@ -426,152 +434,13 @@ textarea.field {
   overflow: visible;
 }
 
-/* The window buttons sit in this strip: src/shell.rs places them centered in the 44 px from
-   the window's top, of which the body's padding is the first 10. */
-.rail-drag {
-  flex: none;
-  height: calc(var(--titlebar-height) - var(--gap) - 8px);
+body > * {
+  grid-row: 2;
 }
 
 .drag-strip {
   height: var(--titlebar-height);
   flex: none;
-}
-
-.activity-bar {
-  display: flex;
-  flex-direction: column;
-  flex: none;
-  gap: 6px;
-}
-
-.activity-group {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 2px;
-}
-
-/* Tier 1: Primary workspace switcher (Hub vs Reader) — borderless underline tabs. */
-.mode-switcher {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0;
-  width: 100%;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  border-radius: 0;
-}
-
-.mode-switcher > .mode-btn {
-  height: 30px;
-  padding: 0 8px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  margin-bottom: -1px;
-  background: transparent;
-  box-shadow: none;
-  font-size: var(--fs-sm);
-  font-weight: 500;
-  color: var(--text-muted);
-  transition:
-    color 140ms ease,
-    border-bottom-color 140ms ease;
-}
-
-.mode-switcher > .mode-btn:hover {
-  background: transparent;
-  color: var(--text-strong);
-}
-
-.mode-switcher > .mode-btn[aria-pressed="true"] {
-  background: transparent;
-  border-color: transparent;
-  border-bottom-color: var(--accent);
-  color: var(--text-strong);
-  font-weight: 600;
-  box-shadow: none;
-}
-
-.mode-switcher > .mode-btn[aria-pressed="true"]:hover {
-  background: transparent;
-  color: var(--text-strong);
-}
-
-.mode-switcher > .mode-btn > .activity-badge-dot {
-  position: static;
-  margin-left: 6px;
-}
-
-.mode-switcher > .mode-btn > .activity-badge-count {
-  position: static;
-  margin-left: 6px;
-}
-
-/* Tier 2: Clean Linear-style underline tabs for the active mode (no 2nd capsule box). */
-.mode-subnav {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0;
-  width: 100%;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  border-radius: 0;
-}
-
-.mode-subnav-hub {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.mode-subnav > .activity-btn {
-  height: 27px;
-  padding: 0 8px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  margin-bottom: -1px;
-  background: transparent;
-  box-shadow: none;
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  color: var(--text-muted);
-  transition:
-    color 140ms ease,
-    border-bottom-color 140ms ease;
-}
-
-.mode-subnav > .activity-btn:hover {
-  background: transparent;
-  color: var(--text-strong);
-}
-
-.mode-subnav > .activity-btn[aria-pressed="true"] {
-  background: transparent;
-  border-color: transparent;
-  border-bottom-color: var(--accent);
-  color: var(--text-strong);
-  font-weight: 600;
-  box-shadow: none;
-}
-
-.mode-subnav > .activity-btn[aria-pressed="true"]:hover {
-  background: transparent;
-  color: var(--text-strong);
-}
-
-.mode-subnav > .activity-btn > .activity-badge-dot {
-  position: static;
-  margin-left: 5px;
-}
-
-.mode-subnav > .activity-btn > .activity-badge-count {
-  position: static;
-  margin-left: 5px;
 }
 
 .repo-pill {
@@ -619,185 +488,6 @@ textarea.field {
   max-width: calc(100% - 48px);
 }
 
-/* The views share the rail's width by their labels; a badge sits on its pill's corner, so
-   no edge moves as the badges come and go. */
-.nav-pills {
-  flex: 1;
-  min-width: 0;
-  gap: 0;
-  container-type: inline-size;
-}
-
-.nav-pills:not(.mode-subnav) > .activity-btn {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 0 6px;
-}
-
-/* A rail at its narrowest (180 px) has room for the five names only with less padding. */
-@container (max-width: 200px) {
-  .nav-pills:not(.mode-subnav) > .activity-btn {
-    padding: 0 2px;
-    font-size: var(--fs-xs);
-  }
-}
-
-.nav-pills:not(.mode-subnav) > .activity-btn > .activity-badge-dot {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-}
-
-.nav-pills:not(.mode-subnav) > .activity-btn > .activity-badge-count {
-  position: absolute;
-  top: -5px;
-  right: -3px;
-}
-
-/* Flat single-row primary nav bar: Hub (⌘1) · Code (⌘2). */
-.primary-nav {
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 1px;
-}
-
-.nav-pills.primary-nav:not(.mode-subnav) > .activity-btn > .activity-badge-dot {
-  position: static;
-}
-
-.primary-nav > .activity-btn {
-  height: 30px;
-  border: 0;
-  border-radius: 0;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-  font-size: var(--fs-sm);
-  font-weight: 500;
-}
-
-.primary-nav > .activity-btn:hover {
-  background: transparent;
-  color: var(--text-strong);
-}
-
-.primary-nav > .activity-btn[aria-pressed="true"],
-.primary-nav > .activity-btn[aria-pressed="true"]:hover {
-  background: transparent;
-  color: var(--text-strong);
-  font-weight: 600;
-  border-bottom-color: var(--accent);
-  box-shadow: none;
-}
-
-.code-map-toggle {
-  height: var(--control-sm);
-  padding: 0 9px;
-  font-size: var(--fs-xs);
-}
-
-.code-map-toggle[aria-pressed="true"] {
-  background: var(--selection);
-  border-color: var(--accent-border);
-  color: var(--text-strong);
-}
-
-.rail-tools {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px;
-  container-type: inline-size;
-}
-
-.activity-btn {
-  position: relative;
-  height: 25px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 0 10px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: calc(var(--radius-sm) - 3px);
-  color: var(--text-muted);
-  font:
-    500 var(--fs-xs)/1 "Geist",
-    system-ui,
-    sans-serif;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease,
-    border-color 120ms ease,
-    box-shadow 120ms ease;
-}
-
-.activity-btn-icon {
-  width: 100%;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  border-color: var(--border);
-  color: var(--text-soft);
-}
-
-.rail-tool-label {
-  font-size: var(--fs-xs);
-  font-weight: 500;
-}
-
-@container (max-width: 185px) {
-  .rail-tool-label {
-    display: none;
-  }
-}
-
-.activity-btn:hover {
-  background: var(--hover);
-  color: var(--text-strong);
-}
-
-.activity-btn-icon:hover {
-  border-color: var(--border-strong);
-}
-
-.activity-btn:focus-visible {
-  outline: 1.5px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.activity-btn[aria-pressed="true"] {
-  background: var(--pill-active);
-  border-color: var(--border-strong);
-  color: var(--text-strong);
-  box-shadow: var(--knob-shadow);
-}
-
-.activity-btn[aria-pressed="true"]:hover {
-  background: var(--pill-active);
-  color: var(--text-strong);
-}
-
-.activity-glyph {
-  width: 15px;
-  height: 15px;
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.activity-glyph-sliders {
-  fill: var(--pill-bg);
-}
-
-.activity-btn-icon:hover .activity-glyph-sliders {
-  fill: var(--hover);
-}
-
 .sidebar {
   flex: 1;
   min-width: 0;
@@ -818,22 +508,16 @@ textarea.field {
    draft plans, and local work) in Hub, and the Work Tree when the file list is put away
    (Cmd-B). */
 .inbox,
-.hub-sidebar,
 body.files-collapsed .left-rail > .sidebar,
-body.hub-mode .left-rail > .sidebar {
+body.hub-mode > .left-rail {
   display: none;
 }
 
-body.hub-mode .hub-sidebar {
+body.files-collapsed .inbox {
   display: flex;
 }
 
-body.files-collapsed:not(.hub-mode) .inbox {
-  display: flex;
-}
-
-body.files-collapsed .inbox-summary,
-body.hub-mode .inbox-summary {
+body.files-collapsed .inbox-summary {
   display: none;
 }
 
@@ -2242,6 +1926,7 @@ body.welcome-mode {
   padding: 0;
 }
 
+body.welcome-mode > .top-bar,
 body.welcome-mode > .left-rail,
 body.welcome-mode > .pane,
 body.welcome-mode > .hub,
@@ -2251,6 +1936,7 @@ body.welcome-mode > .runs-view {
 }
 
 .welcome {
+  grid-row: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;

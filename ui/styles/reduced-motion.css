@@ -26,7 +26,6 @@
   .quota-popover:not([hidden]) {
     animation: none;
   }
-
   body.panes-moving > .left-rail,
   body.panes-moving > .tray,
   body.panes-moving .sidebar,
@@ -39,17 +38,8 @@
   .map-edge-line,
   .map-node,
   .map-node-box,
-  .map-group-head,
-  .hub-tree-kind-badge {
+  .map-group-head {
     transition: none;
-  }
-
-  .hub-tree-item:hover .hub-tree-kind-badge,
-  .hub-tree-item.selected .hub-tree-kind-badge,
-  .hub-timeline-medallion:hover,
-  .hub-top-primary-icon:hover:not(:disabled),
-  .hub-foot-primary:hover:not(:disabled) {
-    transform: none;
   }
 
   .run-progress.indeterminate .run-progress-fill {

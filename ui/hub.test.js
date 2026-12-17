@@ -2,19 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  HUB_DIVIDER_GAP,
-  HUB_PANE_DEFAULTS,
-  HUB_PANE_LIMITS,
-  HUB_QUEUE_MIN,
   LANES,
   applyStageOverride,
-  countItemsByKind,
-  dragHubPane,
   editCustomStage,
   filterHubItems,
-  fitHubPanes,
   formatAge,
-  groupByPriority,
   initialLaneState,
   itemKey,
   keepMarkedReady,
@@ -25,9 +17,7 @@ import {
   prQuickFixAction,
   reEvaluatedLaneState,
   resetCustomLane,
-  resetHubPane,
   selectLaneOption,
-  stepHubPane,
   switchPrMode,
   syncRecommendedLane,
 } from "./hub.js";
@@ -83,15 +73,6 @@ test("filterHubItems filters by kind, priority, and text query", () => {
     filterHubItems(ITEMS, { query: "lock" }).map((i) => i.number),
     [84],
   );
-});
-
-test("groupByPriority preserves P0..P3 ordering and omits empty buckets", () => {
-  const groups = groupByPriority(ITEMS);
-  assert.deepEqual(
-    groups.map((g) => g.priority),
-    ["P0", "P1", "P3"],
-  );
-  assert.equal(groups[0].items[0].number, 84);
 });
 
 test("laneSummary and laneLabel describe all lanes for issues and PRs", () => {
@@ -160,31 +141,6 @@ test("formatAge and itemKey format compact timestamps and stable keys", () => {
   assert.equal(itemKey(ITEMS[0]), "/work/postil::issue::84");
 });
 
-test("fitHubPanes narrows the inspector to keep the queue's least width", () => {
-  assert.deepEqual(fitHubPanes({ inspector: 520 }, 1400), { inspector: 520 });
-  // 520 + 480 + 10 = 1010: in a 900 px shell the inspector gives 110 px.
-  assert.deepEqual(fitHubPanes({ inspector: 520 }, 900), { inspector: 410 });
-  // Never below its least width.
-  assert.deepEqual(fitHubPanes({ inspector: 520 }, 500), {
-    inspector: HUB_PANE_LIMITS.inspector[0],
-  });
-});
-
-test("dragHubPane, stepHubPane, and resetHubPane match main pane divider semantics", () => {
-  const start = { ...HUB_PANE_DEFAULTS };
-  assert.deepEqual(dragHubPane(start, 995, 1400), { inspector: 400 });
-  // Wide monitor: the inspector can grow well past the tray's width.
-  assert.deepEqual(dragHubPane(start, 1495, 2500), { inspector: 1000 });
-  // It leaves the queue its least width in a narrow shell.
-  assert.equal(dragHubPane(start, 100, 900).inspector, 900 - HUB_QUEUE_MIN - HUB_DIVIDER_GAP);
-
-  // Arrow keys: right narrows the inspector.
-  assert.equal(stepHubPane(start, 16, 1400).inspector, 504);
-  assert.equal(stepHubPane(start, -64, 1400).inspector, 584);
-
-  assert.deepEqual(resetHubPane({ inspector: 600 }), { inspector: HUB_PANE_DEFAULTS.inspector });
-});
-
 test("parseIssueLabels trims, skips empties, and deduplicates case-insensitively", () => {
   assert.deepEqual(parseIssueLabels(""), []);
   assert.deepEqual(parseIssueLabels("  bug , enhancement, BUG , , docs  "), [
@@ -192,11 +148,6 @@ test("parseIssueLabels trims, skips empties, and deduplicates case-insensitively
     "enhancement",
     "docs",
   ]);
-});
-
-test("countItemsByKind counts issues and pull requests separately", () => {
-  assert.deepEqual(countItemsByKind(ITEMS), { issue: 2, pullRequest: 1 });
-  assert.deepEqual(countItemsByKind([]), { issue: 0, pullRequest: 0 });
 });
 
 test("a pull request marked ready stays drawn ready until a snapshot has it ready", () => {
@@ -522,7 +473,7 @@ test("classifyCheck handles snake_case job names and prefers job name over workf
 });
 
 test("buildRepoHubTree nests open PRs under their linked issue, sorts by group priority, and flattens on kind tabs", async () => {
-  const { buildRepoHubTree, flattenRepoHubTree } = await import("./hub.js");
+  const { buildRepoHubTree } = await import("./hub.js");
   const repo = "/repos/postil";
   // Backend-sorted order: P0 PR #101 (closes P2 issue #10), P1 standalone PR #102,
   // P2 issue #10 (with local pipeline PR #103 too), P2 issue #11 (no PR).
@@ -592,11 +543,6 @@ test("buildRepoHubTree nests open PRs under their linked issue, sorts by group p
       ["issue", 11, []],
     ],
   );
-  assert.deepEqual(
-    flattenRepoHubTree(allTree).map((it) => `${it.kind}:${it.number}`),
-    ["issue:10", "pullRequest:101", "pullRequest:103", "pullRequest:102", "issue:11"],
-  );
-
   // On `pullRequest`, returns a flat list of PRs only.
   const prFlat = buildRepoHubTree(items, { kind: "pullRequest" });
   assert.deepEqual(

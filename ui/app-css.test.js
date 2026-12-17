@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { HUB_DIVIDER_GAP } from "./hub.js";
 import { GAP } from "./panes.js";
 
 // All stylesheets as ui/index.html loads them in cascade order, with comments stripped so prose
@@ -17,6 +16,7 @@ const STYLESHEETS = [
   "styles/timeline.css",
   "styles/work.css",
   "styles/plan.css",
+  "styles/cockpit.css",
   "styles/reduced-motion.css",
 ];
 const css = STYLESHEETS.map((file) => readFileSync(new URL(file, import.meta.url), "utf8"))
@@ -123,18 +123,10 @@ function fallback(name) {
 
 test("the gap the pane maths counts is the one app.css draws", () => {
   assert.equal(rule(":root").match(/--gap: (\d+)px;/)?.[1], String(GAP));
-  assert.equal(HUB_DIVIDER_GAP, GAP);
 });
 
-test("the hub canvas is a single full-width pane beside the hub sidebar", () => {
-  const columns = rule(".hub-shell").match(/grid-template-columns:([^;]*);/)?.[1] ?? "";
-  assert.equal(columns.trim(), "minmax(0, 1fr)");
-});
-
-test("the rail keeps its column in every view and never drops the body's padding", () => {
-  // The rail holds the views' buttons: a collapsed file list gives its place to the Work Tree,
-  // and the Unified Hub sits beside it, so no view puts a pane against the window.
-  assert.doesNotMatch(css, /\nbody\.files-collapsed[^{]*\{\n\s*padding/);
-  assert.match(rule("body.hub-mode"), /grid-template-columns: var\(--sidebar-drawn-width, 248px\)/);
+test("the Hub takes the window's width, and Code's rail keeps its column", () => {
+  assert.match(rule("body.hub-mode"), /grid-template-columns: minmax\(0, 1fr\)/);
   assert.equal(fallback("--sidebar-drawn-width"), 248);
+  assert.doesNotMatch(css, /\nbody\.files-collapsed[^{]*\{\n\s*padding/);
 });

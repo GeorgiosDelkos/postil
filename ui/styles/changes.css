@@ -339,10 +339,10 @@ body.focus-mode {
     max(0px, (100% - 1120px) / 2)
     minmax(0, 1fr)
     max(0px, (100% - 1120px) / 2);
-  /* The rail is hidden; the code starts below the window buttons. */
-  padding: var(--titlebar-height) 0 var(--gap) 0;
+  padding: 0 0 var(--gap);
 }
 
+body.focus-mode > .top-bar,
 body.focus-mode > .left-rail,
 body.focus-mode > .tray {
   visibility: hidden;
@@ -461,20 +461,10 @@ body.focus-mode .code {
 /* Usage strip, live quota popover, and Usage report dialog. */
 
 .quota-strip {
-  width: 100%;
-  /* One grid for every row, so the bars share a column and the values another. */
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 28px auto;
-  align-items: center;
-  gap: 5px 8px;
-  margin-bottom: 0;
-  padding: 8px 10px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
   color: var(--text-soft);
   font: inherit;
-  text-align: left;
 }
 
 .quota-strip:hover,
@@ -484,26 +474,6 @@ body.focus-mode .code {
   border-color: var(--border-strong);
   color: var(--text-strong);
   outline: none;
-}
-
-.quota-strip-row {
-  display: contents;
-}
-
-.quota-strip-agent {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: var(--fs-sm);
-  font-weight: 500;
-  color: var(--text-strong);
-}
-
-.quota-strip-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .quota-mini-track {
@@ -528,32 +498,6 @@ body.focus-mode .code {
 
 .quota-mini-fill.tone-critical {
   background: var(--attention);
-}
-
-.quota-strip-bar {
-  display: flex;
-}
-
-.quota-strip-bar .quota-mini-track {
-  width: 100%;
-}
-
-.quota-strip-text {
-  text-align: right;
-  font: 500 var(--fs-xs) var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-/* Crosses the minmax(0, 1fr) name column, so the grid gives its width to no track. */
-.quota-strip-row.is-credits {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
 }
 
 .quota-popover {
