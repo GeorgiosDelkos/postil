@@ -413,10 +413,10 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
   assert.equal(clampTimelineWidth(NaN), TIMELINE_DEFAULT_WIDTH);
   assert.equal(clampTimelineWidth(120), TIMELINE_MIN_WIDTH);
   assert.equal(clampTimelineWidth(900), TIMELINE_MAX_WIDTH);
-  assert.equal(clampTimelineWidth(500, 800), 350);
-  // Boundary: TIMELINE_MIN (300) + WORKBENCH_MIN (440) + GAP (10) = 750.
-  assert.equal(shouldAutoCollapseTimeline(749), true);
-  assert.equal(shouldAutoCollapseTimeline(750), false);
+  assert.equal(clampTimelineWidth(500, 740), 312);
+  // Boundary: TIMELINE_MIN (220) + WORKBENCH_MIN (420) + GAP (8) = 648.
+  assert.equal(shouldAutoCollapseTimeline(647), true);
+  assert.equal(shouldAutoCollapseTimeline(648), false);
   assert.equal(formatElapsed(100, 145_000), "45s");
   assert.equal(formatElapsed(100, 290_000), "3m 10s");
   assert.equal(formatElapsed(100, 3_820_000), "1h 02m");

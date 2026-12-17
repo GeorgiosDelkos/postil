@@ -121,25 +121,25 @@ body.hub-mode > .divider {
   min-height: 0;
 }
 
-.hub-top-bar {
-  padding: 10px 20px;
-  min-height: 48px;
+.hub-head.hub-top-bar {
+  padding: 6px 14px;
+  min-height: 40px;
   justify-content: center;
 }
 
 .hub-top-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
 .hub-top-crumb {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   color: var(--text-muted);
 }
 
@@ -162,33 +162,41 @@ body.hub-mode > .divider {
   flex: none;
 }
 
-/* Single-slot underline state toggle: shows current Autopilot state and shifts on click. */
+/* Compact icon-first Autopilot toggle pill with glowing state dot. */
 .hub-autopilot-pill {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 6px;
-  background: transparent;
-  border: 0;
-  border-bottom: 2px solid var(--border);
-  border-radius: 0;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
   font: inherit;
   font-size: var(--fs-xs);
-  font-weight: 500;
+  font-weight: 550;
   color: var(--text-muted);
   cursor: pointer;
   white-space: nowrap;
   transition:
-    color 140ms ease,
-    border-bottom-color 140ms ease,
-    opacity 140ms ease;
+    color var(--motion-fast),
+    background var(--motion-fast),
+    border-color var(--motion-fast),
+    box-shadow var(--motion-fast),
+    transform var(--motion-fast);
+}
+
+.hub-autopilot-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
 }
 
 .hub-autopilot-pill:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
   color: var(--text-strong);
-  border-bottom-color: var(--border-strong);
 }
 
 .hub-autopilot-pill:disabled {
@@ -202,27 +210,32 @@ body.hub-mode > .divider {
   border-radius: 50%;
   flex: none;
   background: var(--border-strong);
-  transition: background-color 140ms ease;
+  transition: background-color var(--motion-fast);
 }
 
 .hub-autopilot-pill[data-state="active"] {
-  color: var(--text-strong);
+  background: var(--wash-accent-grad);
+  border-color: var(--accent-border);
+  box-shadow: var(--glow-accent);
+  color: var(--accent);
   font-weight: 600;
-  border-bottom-color: var(--accent);
 }
 
 .hub-autopilot-pill[data-state="active"] .hub-autopilot-dot {
   background: var(--accent);
+  animation: pulse 1.6s ease-in-out infinite;
 }
 
 .hub-autopilot-pill[data-state="active"]:hover:not(:disabled) {
-  border-bottom-color: var(--accent);
+  border-color: var(--accent);
 }
 
 .hub-autopilot-pill[data-state="paused"] {
+  background: var(--wash-attention-grad);
+  border-color: var(--attention-border);
+  box-shadow: var(--glow-attention);
   color: var(--attention);
   font-weight: 600;
-  border-bottom-color: var(--attention);
 }
 
 .hub-autopilot-pill[data-state="paused"] .hub-autopilot-dot {
@@ -230,7 +243,72 @@ body.hub-mode > .divider {
 }
 
 .hub-autopilot-pill[data-state="paused"]:hover:not(:disabled) {
-  border-bottom-color: var(--attention);
+  border-color: var(--attention);
+}
+
+.hub-top-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--radius-control);
+  transition:
+    background var(--motion-fast),
+    color var(--motion-fast),
+    box-shadow var(--motion-fast),
+    transform var(--motion-fast);
+}
+
+.hub-top-icon-btn[aria-pressed="true"] {
+  background: var(--pill-active);
+  color: var(--text-strong);
+  box-shadow: var(--specular-top);
+}
+
+.hub-top-icon-btn .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.hub-top-icon-btn .hub-activity-count {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: var(--radius-control);
+  background: var(--attention);
+  color: var(--accent-text);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+
+.hub-top-primary-icon {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  justify-content: center;
+  border-radius: var(--radius-control);
+  transition:
+    transform var(--motion-fast),
+    box-shadow var(--motion-fast),
+    opacity var(--motion-fast);
+}
+
+.hub-top-primary-icon:hover:not(:disabled) {
+  transform: translateY(-0.5px);
+}
+
+.hub-top-primary-icon .ui-icon {
+  width: 14px;
+  height: 14px;
 }
 
 .hub-main-banner {
@@ -825,32 +903,51 @@ body.hub-mode > .divider {
 .hub-side-search-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+}
+
+.hub-side-search-row .hub-search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.hub-side-search-row .hub-search-icon {
+  position: absolute;
+  left: 8px;
+  width: 12px;
+  height: 12px;
+  color: var(--text-muted);
+  pointer-events: none;
 }
 
 .hub-side-search-row .hub-search {
   flex: 1;
   min-width: 0;
-  height: 28px;
-  border-radius: var(--radius-sm);
+  width: 100%;
+  height: 26px;
+  padding: 0 8px 0 25px;
+  border-radius: var(--radius-xs);
   background: var(--surface);
   font-size: var(--fs-xs);
 }
 
 .hub-side-search-row .hub-prio-select {
   flex: none;
-  width: 72px;
-  min-width: 72px;
-  height: 28px;
-  padding: 0 22px 0 9px;
-  border-radius: var(--radius-sm);
+  width: 48px;
+  min-width: 48px;
+  height: 26px;
+  padding: 0 18px 0 7px;
+  border-radius: var(--radius-xs);
   background-color: var(--surface);
   background-position:
-    calc(100% - 12px) 50%,
-    calc(100% - 8px) 50%;
+    calc(100% - 10px) 50%,
+    calc(100% - 6px) 50%;
   font-size: var(--fs-xs);
-  color: var(--text-strong);
+  color: var(--text-soft);
 }
 
 .hub-side-tree {
@@ -1210,14 +1307,6 @@ button.hub-chip:hover {
   color: var(--text-soft);
 }
 
-/* A queue too narrow for the head's words keeps New Issue as its plus, then the kinds as
-   their icons and counts, each named still. */
-@container (max-width: 440px) {
-  .hub-new-issue-label {
-    display: none;
-  }
-}
-
 /* Hidden from sight only, so the tab's name stays its label and its count. */
 @container (max-width: 400px) {
   .hub-kind-label {
@@ -1511,25 +1600,35 @@ button.hub-chip:hover {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
-  padding: 8px 7px 8px 10px;
+  gap: 3px;
+  padding: 6px 8px 6px 10px;
   min-height: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
+  border-color: transparent;
+  background: transparent;
   font-size: var(--fs-sm);
+  transition:
+    background var(--motion-fast),
+    border-color var(--motion-fast),
+    box-shadow var(--motion-fast);
+}
+
+.hub-tree-item.hub-card:hover {
+  background: var(--hover);
 }
 
 .hub-tree-item.hub-card.selected {
-  background: var(--raised);
-  border-color: var(--border-strong);
-  box-shadow: none;
+  background: var(--wash-selected-grad);
+  border-color: var(--accent-border);
+  box-shadow: var(--specular-top);
 }
 
 .hub-tree-item.hub-card.selected::before {
   content: "";
   position: absolute;
   left: 0;
-  top: 7px;
-  bottom: 7px;
+  top: 5px;
+  bottom: 5px;
   width: 2.5px;
   border-radius: 0 2px 2px 0;
   background: var(--accent);
@@ -1539,18 +1638,27 @@ button.hub-chip:hover {
   background: var(--added);
 }
 
+.hub-tree-item.hub-card.kind-plan.selected {
+  background: var(--wash-plan-grad);
+  border-color: var(--note-border);
+}
+
+.hub-tree-item.hub-card.kind-plan.selected::before {
+  background: var(--note);
+}
+
 .hub-tree-item.hub-card.kind-pr {
-  background: var(--map-wash);
+  background: transparent;
 }
 
 .hub-tree-item.hub-card.kind-pr:hover {
-  background: var(--hover);
-  border-color: var(--map-border);
+  background: var(--map-wash);
 }
 
 .hub-tree-item.hub-card.kind-pr.selected {
-  background: var(--raised);
+  background: var(--wash-pr-grad);
   border-color: var(--map-border);
+  box-shadow: var(--specular-top);
 }
 
 .hub-tree-item.hub-card.kind-pr.selected::before {
@@ -1558,14 +1666,13 @@ button.hub-chip:hover {
 }
 
 .hub-tree-item.hub-card.kind-pr-draft {
-  background: var(--surface);
-  border-color: var(--border-strong);
-  border-style: dashed;
+  background: transparent;
+  border-color: transparent;
+  border-style: solid;
 }
 
 .hub-tree-item.hub-card.kind-pr-draft:hover {
   background: var(--hover);
-  border-color: var(--border-strong);
 }
 
 .hub-tree-item.hub-card.kind-pr-draft.selected {
@@ -1577,14 +1684,21 @@ button.hub-chip:hover {
   background: var(--text-muted);
 }
 
+.hub-tree-item.hub-card.is-working,
 .hub-tree-item.hub-card.kind-pr.is-working,
 .hub-tree-item.hub-card.kind-pr-draft.is-working {
   border-color: var(--accent-border);
 }
 
+.hub-tree-item.hub-card.is-gate,
 .hub-tree-item.hub-card.kind-pr.is-gate,
 .hub-tree-item.hub-card.kind-pr-draft.is-gate {
   border-color: var(--attention-border);
+  background: var(--wash-attention-grad);
+}
+
+.hub-tree-item.hub-card.is-gate.selected::before {
+  background: var(--attention);
 }
 
 .hub-kind-tab-icon {
@@ -4253,33 +4367,36 @@ button.hub-chip:hover {
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card {
-  padding: 6px 7px 6px 9px;
-  gap: 3px;
-  background: var(--map-wash);
-  border-color: var(--border);
+  padding: 5px 7px 5px 9px;
+  gap: 2px;
+  background: transparent;
+  border-color: transparent;
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft {
-  background: var(--surface);
-  border-color: var(--border-strong);
-  border-style: dashed;
+  background: transparent;
+  border-color: transparent;
+  border-style: solid;
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card:hover {
-  background: var(--hover);
-  border-color: var(--map-border);
+  background: var(--map-wash);
+  border-color: transparent;
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft:hover {
-  border-color: var(--border-strong);
+  background: var(--hover);
+  border-color: transparent;
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card.selected {
-  background: var(--raised);
+  background: var(--wash-pr-grad);
   border-color: var(--map-border);
+  box-shadow: var(--specular-top);
 }
 
 .hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft.selected {
+  background: var(--raised);
   border-color: var(--border-strong);
 }
 
@@ -4290,6 +4407,7 @@ button.hub-chip:hover {
 
 .hub-tree-item.hub-tree-pr-child.hub-card.is-gate,
 .hub-tree-item.hub-tree-pr-child.hub-card.kind-pr-draft.is-gate {
+  background: var(--wash-attention-grad);
   border-color: var(--attention-border);
 }
 

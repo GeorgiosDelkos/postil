@@ -73,7 +73,7 @@ import { bindTimelineDivider, renderTimelineColumn } from "./timeline-view.js";
 const POLL_SYNC_MS = 1000;
 // How often the Hub looks again while only Autopilot launches wait to start.
 const POLL_DEFERRED_MS = 10_000;
-const TIMELINE_WIDTH_KEY = "postil.hubTimelineWidth";
+const TIMELINE_WIDTH_KEY = "postil.hubTimelineWidth.v2";
 const TIMELINE_COLLAPSED_KEY = "postil.hubTimelineCollapsed";
 
 function readTimelineWidth() {
@@ -1077,22 +1077,33 @@ export function hubView({
   function ensureShell() {
     if (ui.dom) return ui.dom;
 
-    // ---- Left Rail Sidebar (#hub-sidebar): Search, Priority, Unified Filter Pills & Tree ----
+    // ---- Left Rail Sidebar (#hub-sidebar): Search, Priority, Icon Filter Bar & Flat Tree ----
     const sideFilters = el("div", "hub-side-controls");
+    const FILTER_ICON = {
+      all: "grid",
+      attention: "bolt",
+      active: "activity",
+      github: "pr",
+      plans: "plan",
+      local: "terminal",
+    };
     const filterPills = el("div", "hub-unified-filters");
     filterPills.setAttribute("role", "radiogroup");
     filterPills.setAttribute("aria-label", "Filter open items");
     const filterButtons = new Map();
     const filterCounts = new Map();
     for (const def of HUB_FILTERS) {
-      const btn = el("button", "hub-unified-filter-btn");
+      const btn = el("button", `hub-unified-filter-btn filter-${def.id}`);
       btn.type = "button";
       btn.setAttribute("role", "radio");
       btn.setAttribute("aria-checked", String(ui.filter === def.id));
+      btn.setAttribute("aria-label", def.label);
+      btn.title = def.label;
       btn.dataset.filter = def.id;
-      btn.append(el("span", "", def.label));
-      if (def.id !== "all") {
+      btn.append(uiIcon(FILTER_ICON[def.id] ?? "grid", "hub-filter-icon"));
+      if (def.id === "attention" || def.id === "active") {
         const countEl = el("span", "hub-unified-filter-count", "");
+        countEl.hidden = true;
         filterCounts.set(def.id, countEl);
         btn.append(countEl);
       }
@@ -1107,10 +1118,12 @@ export function hubView({
     radioArrowKeys([...filterButtons.values()]);
 
     const searchRow = el("div", "hub-side-search-row");
+    const searchWrap = el("div", "hub-search-wrap");
+    searchWrap.append(uiIcon("search", "hub-search-icon"));
     const searchInput = el("input", "field hub-search");
     searchInput.type = "text";
     searchInput.setAttribute("aria-label", "Filter issues and pull requests");
-    searchInput.placeholder = "Filter repos, #number, title…";
+    searchInput.placeholder = "Filter…";
     searchInput.autocomplete = "off";
     searchInput.spellcheck = false;
     searchInput.addEventListener("input", () => {
@@ -1129,11 +1142,13 @@ export function hubView({
         searchInput.blur();
       }
     });
+    searchWrap.append(searchInput);
 
     const prioSelect = el("select", "select hub-prio-select");
     prioSelect.setAttribute("aria-label", "Filter by priority");
+    prioSelect.title = "Filter by priority";
     for (const [val, label] of [
-      ["all", "All"],
+      ["all", "P"],
       ["P0", "P0"],
       ["P1", "P1"],
       ["P2", "P2"],
@@ -1147,7 +1162,7 @@ export function hubView({
       ui.priority = prioSelect.value;
       render();
     });
-    searchRow.append(searchInput, prioSelect);
+    searchRow.append(searchWrap, prioSelect);
     sideFilters.append(searchRow, filterPills);
 
     const sideTree = el("div", "hub-side-tree");
@@ -1171,56 +1186,61 @@ export function hubView({
     const autopilotBtn = el("button", "hub-autopilot-pill");
     autopilotBtn.type = "button";
     autopilotBtn.dataset.state = "off";
+    autopilotBtn.setAttribute("aria-label", "Autopilot");
     autopilotBtn.setAttribute("aria-haspopup", "dialog");
     autopilotBtn.setAttribute("aria-expanded", "false");
+    const autopilotIcon = uiIcon("bolt", "hub-autopilot-icon");
     const autopilotDot = el("span", "hub-autopilot-dot");
     autopilotDot.setAttribute("aria-hidden", "true");
-    const autopilotLabel = el("span", "hub-autopilot-label", "Autopilot: Off");
-    autopilotBtn.append(autopilotDot, autopilotLabel);
+    const autopilotLabel = el("span", "hub-autopilot-label", "");
+    autopilotLabel.hidden = true;
+    autopilotBtn.append(autopilotIcon, autopilotDot, autopilotLabel);
     autopilotBtn.addEventListener("click", () => {
       ui.autopilotOpen = !ui.autopilotOpen;
       if (ui.autopilotOpen) ui.eventsOpen = false;
       renderTopBar(ui.dom);
     });
-    crumbWrap.append(el("h1", "hub-title", "Hub"), topCrumb, autopilotBtn);
+    crumbWrap.append(el("h1", "hub-title", "Hub"), topCrumb);
 
     const controls = el("div", "hub-queue-controls");
-    const activityBtn = el("button", "button hub-icon-btn hub-activity-btn");
+    const activityBtn = el("button", "icon-button hub-top-icon-btn hub-activity-btn");
     activityBtn.type = "button";
+    activityBtn.title = "Activity";
+    activityBtn.setAttribute("aria-label", "Activity");
     activityBtn.setAttribute("aria-haspopup", "dialog");
     activityBtn.setAttribute("aria-expanded", "false");
-    const activityLabel = el("span", "", "Activity");
     const activityBadge = el("span", "hub-activity-count");
     activityBadge.hidden = true;
-    activityBtn.append(activityLabel, activityBadge);
+    activityBtn.append(uiIcon("bell"), activityBadge);
     activityBtn.addEventListener("click", () => {
       ui.eventsOpen = !ui.eventsOpen;
       if (ui.eventsOpen) ui.autopilotOpen = false;
       renderTopBar(ui.dom);
     });
 
-    const syncBtn = el("button", "button hub-icon-btn");
+    const syncBtn = el("button", "icon-button hub-top-icon-btn hub-sync-btn");
     syncBtn.type = "button";
+    syncBtn.title = "Sync repositories";
+    syncBtn.setAttribute("aria-label", "Sync repositories");
     const syncIcon = uiIcon("refresh");
-    const syncLabel = el("span", "", "Sync");
-    syncBtn.append(syncIcon, syncLabel);
+    syncBtn.append(syncIcon);
     syncBtn.addEventListener("click", () => void load({ sync: true }));
 
-    const newIssueBtn = el("button", "button primary hub-icon-btn hub-new-issue-btn");
+    const newIssueBtn = el("button", "button primary hub-top-primary-icon hub-new-issue-btn");
     newIssueBtn.type = "button";
-    newIssueBtn.title = "Create a new GitHub issue";
+    newIssueBtn.title = "New Issue";
     newIssueBtn.setAttribute("aria-label", "New Issue");
-    newIssueBtn.append(uiIcon("plus"), el("span", "hub-new-issue-label", "New Issue"));
+    newIssueBtn.append(uiIcon("plus"));
     newIssueBtn.addEventListener("click", () => openCreateIssueDialog());
 
-    const wbToggleBtn = el("button", "icon-button pane-toggle-btn");
+    const wbToggleBtn = el("button", "icon-button hub-top-icon-btn");
     wbToggleBtn.id = "hub-toggle-workbench";
     wbToggleBtn.type = "button";
     wbToggleBtn.title = "Toggle timeline rail / expand workbench (⌥⌘B)";
     wbToggleBtn.append(uiIcon("panelRight"));
     wbToggleBtn.addEventListener("click", () => setTimelineCollapsed(!ui.timelineCollapsed));
 
-    controls.append(activityBtn, syncBtn, newIssueBtn, wbToggleBtn);
+    controls.append(autopilotBtn, activityBtn, syncBtn, newIssueBtn, wbToggleBtn);
     titleRow.append(crumbWrap, controls);
     topBar.append(titleRow);
 
@@ -1313,7 +1333,6 @@ export function hubView({
       prioSelect,
       syncBtn,
       syncIcon,
-      syncLabel,
       searchInput,
       ghBanner,
       inspBody,
@@ -1566,24 +1585,32 @@ export function hubView({
     dom.autopilotBtn.setAttribute("aria-expanded", String(ui.autopilotOpen));
     if (!ap?.enabled) {
       dom.autopilotBtn.dataset.state = "off";
-      dom.autopilotLabel.textContent = "Autopilot: Off";
-      dom.autopilotBtn.title = "Open Autopilot controls and activity log";
+      dom.autopilotLabel.textContent = "";
+      dom.autopilotLabel.hidden = true;
+      dom.autopilotBtn.title = "Autopilot: Off — click to configure";
+      dom.autopilotBtn.setAttribute("aria-label", "Autopilot: Off");
     } else if (ap.paused) {
       dom.autopilotBtn.dataset.state = "paused";
-      dom.autopilotLabel.textContent =
+      dom.autopilotLabel.textContent = ap.pendingCount > 0 ? `${ap.pendingCount}` : "Paused";
+      dom.autopilotLabel.hidden = false;
+      const label =
         ap.pendingCount > 0
-          ? `Autopilot: Paused · ${ap.pendingCount} waiting`
+          ? `Autopilot: Paused (${ap.pendingCount} waiting)`
           : "Autopilot: Paused";
-      dom.autopilotBtn.title = "Open Autopilot controls, pending queue, and activity log";
+      dom.autopilotBtn.title = label;
+      dom.autopilotBtn.setAttribute("aria-label", label);
     } else {
       dom.autopilotBtn.dataset.state = "active";
+      const total = (ap.activeCount ?? 0) + (ap.pendingCount ?? 0);
+      dom.autopilotLabel.textContent = total > 0 ? `${total}` : "Auto";
+      dom.autopilotLabel.hidden = false;
       const counts = [
         ap.activeCount > 0 ? `${ap.activeCount} active` : "",
         ap.pendingCount > 0 ? `${ap.pendingCount} waiting` : "",
       ].filter(Boolean);
-      dom.autopilotLabel.textContent =
-        counts.length > 0 ? `Autopilot · ${counts.join(", ")}` : "Autopilot: Active";
-      dom.autopilotBtn.title = "Open Autopilot controls and recent decisions";
+      const label = counts.length > 0 ? `Autopilot (${counts.join(", ")})` : "Autopilot: Active";
+      dom.autopilotBtn.title = label;
+      dom.autopilotBtn.setAttribute("aria-label", label);
     }
 
     if (ui.autopilotOpen) {
@@ -1681,7 +1708,6 @@ export function hubView({
 
     dom.syncBtn.disabled = syncing || (ui.data?.repos?.length ?? 0) === 0;
     dom.syncIcon.classList.toggle("spinning", syncing);
-    dom.syncLabel.textContent = syncing ? "Syncing…" : "Sync";
     const syncIntervalSecs =
       getSettingsView?.()?.settings?.autopilot?.syncIntervalSecs ?? AUTO_SYNC_INTERVAL_MS / 1000;
     const intervalLabel =
@@ -1706,7 +1732,11 @@ export function hubView({
 
     const allEvents = ui.data?.events ?? [];
     const unreadEvents = allEvents.filter((ev) => !ev.read);
+    const activityLabel =
+      unreadEvents.length > 0 ? `Activity (${unreadEvents.length} unread)` : "Activity";
     dom.activityBtn.setAttribute("aria-expanded", String(ui.eventsOpen));
+    dom.activityBtn.setAttribute("aria-label", activityLabel);
+    dom.activityBtn.title = activityLabel;
     dom.activityBadge.hidden = unreadEvents.length === 0;
     dom.activityBadge.textContent = unreadEvents.length > 99 ? "99+" : String(unreadEvents.length);
 
@@ -1780,13 +1810,19 @@ export function hubView({
   // nested Issues & linked Pull Requests, collapsible Draft Plans, and Local Work (Open Margin
   // Notes & active standalone threads), plus recent projects and Add repository below.
   function renderSidebarContent(dom, model, selected) {
-    for (const [id, btn] of dom.filterButtons.entries()) {
-      btn.setAttribute("aria-checked", String(ui.filter === id));
-    }
-    for (const [id, countEl] of dom.filterCounts.entries()) {
-      const n = model.counts?.[id] ?? 0;
-      countEl.textContent = n > 0 ? String(n) : "";
-      countEl.hidden = n <= 0;
+    for (const def of HUB_FILTERS) {
+      const btn = dom.filterButtons.get(def.id);
+      if (!btn) continue;
+      btn.setAttribute("aria-checked", String(ui.filter === def.id));
+      const n = model.counts?.[def.id] ?? 0;
+      const label = def.id === "all" || n <= 0 ? def.label : `${def.label} (${n})`;
+      btn.title = label;
+      btn.setAttribute("aria-label", label);
+      const countEl = dom.filterCounts.get(def.id);
+      if (countEl) {
+        countEl.textContent = n > 0 ? (n > 9 ? "9+" : String(n)) : "";
+        countEl.hidden = n <= 0;
+      }
     }
     dom.prioSelect.value = ui.priority;
 
@@ -1990,7 +2026,7 @@ export function hubView({
           openBtn.disabled = !repo.exists;
           openBtn.title = `Open ${repo.name} in Code`;
           openBtn.setAttribute("aria-label", `Open ${repo.name} in Code`);
-          openBtn.append(uiIcon("arrowRight"));
+          openBtn.append(uiIcon("code"));
           openBtn.addEventListener("click", (event) => {
             event.stopPropagation();
             openRepo(repo.path);
@@ -2127,10 +2163,11 @@ export function hubView({
       });
       planHead.append(toggleBtn);
       if (onCreatePlan) {
-        const newPlanBtn = el("button", "hub-side-section-action plan-new-btn", "+ New");
+        const newPlanBtn = el("button", "icon-button hub-side-section-action plan-new-btn");
         newPlanBtn.type = "button";
-        newPlanBtn.title = "Create a new architecture plan";
+        newPlanBtn.title = "New Plan";
         newPlanBtn.setAttribute("aria-label", "New Plan");
+        newPlanBtn.append(uiIcon("plus"));
         newPlanBtn.addEventListener("click", () => onCreatePlan());
         planHead.append(newPlanBtn);
       }
@@ -2398,7 +2435,6 @@ export function hubView({
       renderStageWorkbenchHeader(dom.wbHeader, {
         selected,
         stage: activeStage,
-        totalStages: timeline?.stages?.length ?? 0,
         showPlanToggle,
         planSubMode,
         showReviewToggle,
@@ -2523,7 +2559,6 @@ export function hubView({
     {
       selected,
       stage,
-      totalStages,
       showPlanToggle,
       planSubMode,
       showReviewToggle,
@@ -2532,15 +2567,17 @@ export function hubView({
       mergeSubMode,
     },
   ) {
+    // Only render the sub-header when the stage offers a dual-mode view switch; the Middle
+    // Timeline right beside the workbench already communicates the active stage & status.
+    if (!showPlanToggle && !showReviewToggle && !showMergeToggle) {
+      headerEl.hidden = true;
+      headerEl.replaceChildren();
+      return;
+    }
+    headerEl.hidden = false;
     const left = el("div", "hub-stage-wb-head-left");
     if (stage) {
-      left.append(
-        el("span", "hub-timeline-step-num", `Stage ${stage.index}/${totalStages}`),
-        el("h3", "hub-stage-wb-title", stage.title),
-      );
-      if (stage.headline) {
-        left.append(el("span", "hub-stage-wb-sub", `· ${stage.headline}`));
-      }
+      left.append(el("h3", "hub-stage-wb-title", stage.title));
     }
     const actions = el("div", "hub-stage-wb-actions");
     if (showPlanToggle) {
