@@ -44,6 +44,8 @@ fn sample(id: &str, kind: WorkKind, status: PipelineStatus, stages: &[StageKind]
                 run_id: None,
                 status: StageStatus::Pending,
                 error: None,
+                started_at: None,
+                ended_at: None,
             })
             .collect(),
         plan: None,
@@ -127,6 +129,42 @@ fn a_completed_stage_moves_on_past_a_judge_with_nothing_to_judge() {
     fix.writable_pr = true;
     assert_eq!(fix.move_on(1), Step::Done { read_only: false });
     assert_eq!(fix.stages[2].status, StageStatus::Skipped);
+}
+
+#[test]
+fn a_stage_s_times_follow_its_status() {
+    let mut pipeline = gated("R1");
+    let times = |p: &PipelineRun, i: usize| (p.stages[i].started_at, p.stages[i].ended_at);
+    pipeline.stages[0].status = StageStatus::Running;
+    pipeline.stamp_stages(10);
+    pipeline.stamp_stages(20);
+    assert_eq!(times(&pipeline, 0), (Some(10), None), "its start is kept");
+    assert_eq!(times(&pipeline, 1), (None, None));
+
+    pipeline.stages[0].status = StageStatus::Completed;
+    pipeline.stamp_stages(30);
+    pipeline.stamp_stages(40);
+    assert_eq!(times(&pipeline, 0), (Some(10), Some(30)), "its end is kept");
+
+    pipeline.stages[0].status = StageStatus::Running;
+    pipeline.stamp_stages(50);
+    assert_eq!(
+        times(&pipeline, 0),
+        (Some(50), None),
+        "a new try begins again"
+    );
+
+    pipeline.stages[0].status = StageStatus::Pending;
+    pipeline.stamp_stages(60);
+    assert_eq!(times(&pipeline, 0), (None, None));
+
+    pipeline.stages[0].status = StageStatus::Completed;
+    pipeline.stamp_stages(70);
+    assert_eq!(
+        times(&pipeline, 0),
+        (None, None),
+        "one with no start invents none"
+    );
 }
 
 /// A runner on a new repository in `dir`, with no home folder: every launch fails, as

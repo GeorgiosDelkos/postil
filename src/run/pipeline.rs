@@ -99,6 +99,13 @@ pub(crate) struct PipelineStageRecord {
     pub(crate) run_id: Option<String>,
     pub(crate) status: StageStatus,
     pub(crate) error: Option<String>,
+    /// When the stage last began, in Unix seconds ([`PipelineRun::stamp_stages`]). `None` before
+    /// it did, and for a record written before stages had times.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) started_at: Option<u64>,
+    /// When it completed or failed, as `started_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_at: Option<u64>,
 }
 
 /// Record of a PR review submitted to GitHub from Postil.
@@ -234,6 +241,33 @@ impl PipelineRun {
             if stage.status == StageStatus::Running {
                 stage.status = StageStatus::Failed;
                 stage.error = Some(why.to_owned());
+            }
+        }
+    }
+
+    /// Brings the stages' times in line with their statuses at `now`: a stage now running that
+    /// has no start, or an end from its last try, begins; one that began and is now over ends;
+    /// one that waits has neither. Run as the pipelines are saved, which every change of a
+    /// stage does. One that is over with no start is from before stages had times: it keeps
+    /// none.
+    fn stamp_stages(&mut self, now: u64) {
+        for stage in &mut self.stages {
+            match stage.status {
+                StageStatus::Running => {
+                    if stage.started_at.is_none() || stage.ended_at.is_some() {
+                        stage.started_at = Some(now);
+                        stage.ended_at = None;
+                    }
+                }
+                StageStatus::Completed | StageStatus::Failed => {
+                    if stage.started_at.is_some() {
+                        stage.ended_at.get_or_insert(now);
+                    }
+                }
+                StageStatus::Pending | StageStatus::Skipped => {
+                    stage.started_at = None;
+                    stage.ended_at = None;
+                }
             }
         }
     }
@@ -388,6 +422,8 @@ fn initial_stage_records(resolved: &[lane::ResolvedStage]) -> Vec<PipelineStageR
                 StageStatus::Pending
             },
             error: None,
+            started_at: None,
+            ended_at: None,
         })
         .collect()
 }
@@ -935,6 +971,14 @@ impl Runner {
     }
 
     fn persist_pipelines(&self, map: &mut HashMap<String, PipelineRun>) -> bool {
+        let now = now_secs();
+        // Another process's pipelines get their times from it.
+        for pipeline in map
+            .values_mut()
+            .filter(|p| p.owner_pid == Some(std::process::id()))
+        {
+            pipeline.stamp_stages(now);
+        }
         let mut stamp = lock(&self.pipelines_stamp);
         save_pipelines_stamped(&self.repo.pipelines_file(), map, &mut stamp)
     }

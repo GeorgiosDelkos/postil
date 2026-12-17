@@ -1889,12 +1889,18 @@ fn an_execute_call_logged_without_a_command_reads_without_one() {
     assert_eq!(executions(&run), [("c1".to_owned(), None, None)]);
 }
 
-/// The run's last `report` or `noReport` entry, or null when it has none.
+/// The run's last `report` or `noReport` entry, without its time, which it must have, or null
+/// when the run has no such entry.
 fn report_entry(run: &serde_json::Value) -> serde_json::Value {
-    entries(run)
+    let mut entry = entries(run)
         .into_iter()
         .rfind(|entry| entry["kind"] == "report" || entry["kind"] == "noReport")
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(fields) = entry.as_object_mut() {
+        let at = fields.remove("at");
+        assert!(at.is_some_and(|at| at.is_u64()), "its time is logged");
+    }
+    entry
 }
 
 /// The agent edits and deletes files and ends with its report (tests/fake-agent.mjs,

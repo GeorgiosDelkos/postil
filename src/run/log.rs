@@ -198,6 +198,8 @@ fn valid_cost(cost: &UsageCost) -> bool {
 pub(super) struct RunState {
     pub(super) header: Header,
     entries: Vec<Entry>,
+    /// When each of `entries` was recorded, at the same index ([`Stamped::at`]).
+    times: Vec<Option<u64>>,
     /// The log, open for appending while live; `None` after it ended or a write failed.
     log: Option<std::io::BufWriter<File>>,
     /// Reusable serialization buffer for `Run::write`, avoiding a `Vec<u8>` allocation per entry.
@@ -207,6 +209,9 @@ pub(super) struct RunState {
     /// (`RunState::live`). A log read from disk has none.
     lock: Option<File>,
     // Kept as each entry is recorded, so a status needs no scan of the entries.
+    /// When the run ended, from the entry that ended it. `None` while it has not, and for a
+    /// log written before entries had times.
+    ended_at: Option<u64>,
     pub(super) started: bool,
     cancel_requested: bool,
     /// When this process asked the agent to stop, for [`FORCE_AFTER`]. Not logged.
@@ -469,6 +474,29 @@ pub(crate) enum Entry {
     Snapshot { point: Point, tree: String },
 }
 
+/// An entry as the log and the page hold it: the entry's own fields, then when it was recorded.
+/// The entry comes first, so a log line still starts with its kind
+/// ([`is_skippable_summary_line`]).
+#[derive(Debug, Serialize)]
+pub(crate) struct Stamped<E> {
+    #[serde(flatten)]
+    entry: E,
+    /// Unix seconds. `None` for an entry of a log written before entries had times.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<u64>,
+}
+
+/// The time of a log line, read apart from its entry: see [`Stamped`].
+#[derive(Deserialize)]
+struct EntryTime {
+    at: Option<u64>,
+}
+
+/// When the entry of log line `line` was recorded, if it says.
+fn time_of(line: &str) -> Option<u64> {
+    serde_json::from_str::<EntryTime>(line).ok()?.at
+}
+
 /// When a snapshot was taken: before a run, or after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -560,9 +588,12 @@ pub(crate) struct RunView {
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt: Option<String>,
     started_at: u64,
+    /// When the run ended ([`RunState::ended_at`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended_at: Option<u64>,
     status: Status,
     /// The entries from the number the page asked for on.
-    entries: Vec<Entry>,
+    entries: Vec<Stamped<Entry>>,
     /// How many entries the run has; the page asks for the ones after it next time.
     total: usize,
     problem: Option<String>,
@@ -608,6 +639,9 @@ pub(crate) struct RunIndexEntry {
     pub(crate) title: Option<String>,
     pub(crate) notes: Vec<String>,
     pub(crate) started_at: u64,
+    /// When the run ended ([`RunState::ended_at`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_at: Option<u64>,
     pub(crate) status: Status,
     /// Stop reason of the last `Ended` entry, when the run ended.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -846,10 +880,10 @@ impl Run {
             if line.is_empty() {
                 continue;
             }
-            match serde_json::from_str::<Entry>(&String::from_utf8_lossy(&line)) {
+            let line = String::from_utf8_lossy(&line);
+            match serde_json::from_str::<Entry>(&line) {
                 Ok(entry) => {
-                    state.apply(&entry);
-                    state.entries.push(entry);
+                    state.record(entry, time_of(&line));
                 }
                 // A torn last line, or a newer build's entry kind: the rest of the run is still
                 // worth showing. A line another window is writing reads as torn until it ends,
@@ -950,9 +984,10 @@ impl Run {
     /// ended when `entry` ended it.
     fn write(&self, state: &mut RunState, entry: Entry) -> Option<RunOutcome> {
         let flush = !matches!(entry, Entry::Message { .. } | Entry::Thought { .. });
+        let at = Some(now_secs());
         if let Some(log) = &mut state.log {
             state.write_buf.clear();
-            serde_json::to_writer(&mut state.write_buf, &entry)
+            serde_json::to_writer(&mut state.write_buf, &Stamped { entry: &entry, at })
                 .expect("run log entries are plain JSON values");
             state.write_buf.push(b'\n');
             let result = log
@@ -974,9 +1009,7 @@ impl Run {
                 ));
             }
         }
-        let outcome = state.apply(&entry);
-        state.entries.push(entry);
-        outcome
+        state.record(entry, at)
     }
 
     /// Records an agent's event, and returns the notes to mark sent now: the first sign that
@@ -1101,7 +1134,10 @@ impl Run {
             origin,
             outcome,
             started_at: state.header.started_at,
-            ended_at: now_secs().max(state.header.started_at),
+            ended_at: state
+                .ended_at
+                .unwrap_or_else(now_secs)
+                .max(state.header.started_at),
             tokens: state.usage.tokens.unwrap_or_default(),
             context_used: state.usage.context_used,
             context_size: state.usage.context_size,
@@ -1138,8 +1174,9 @@ impl Run {
             notes: whole.then(|| state.header.notes.clone()),
             prompt: whole.then(|| state.header.prompt.clone()),
             started_at: state.header.started_at,
+            ended_at: state.ended_at,
             status: state.status(),
-            entries: state.entries.get(after..).unwrap_or_default().to_vec(),
+            entries: state.stamped_from(after),
             total: state.entries.len(),
             problem: state.problem.clone(),
             memory_notice: state.memory_notice.clone(),
@@ -1213,13 +1250,20 @@ impl SummaryAcc {
         }
     }
 
-    fn into_entry(self, header: Header, status: Status, problem: Option<String>) -> RunIndexEntry {
+    fn into_entry(
+        self,
+        header: Header,
+        ended_at: Option<u64>,
+        status: Status,
+        problem: Option<String>,
+    ) -> RunIndexEntry {
         RunIndexEntry {
             title: summary_title(&header),
             id: header.id,
             agent: header.agent,
             notes: header.notes,
             started_at: header.started_at,
+            ended_at,
             status,
             end_reason: self.end_reason,
             review: header.review,
@@ -1243,7 +1287,12 @@ fn summary_from_state(state: &RunState) -> RunIndexEntry {
     for entry in &state.entries {
         acc.observe(entry);
     }
-    acc.into_entry(state.header.clone(), state.status(), state.problem.clone())
+    acc.into_entry(
+        state.header.clone(),
+        state.ended_at,
+        state.status(),
+        state.problem.clone(),
+    )
 }
 
 /// Prefix check for bulky streaming entry kinds that do not affect a disk run's summary.
@@ -1276,14 +1325,15 @@ pub(super) fn read_summary(file: &Path) -> std::result::Result<RunIndexEntry, St
         if line.is_empty() || is_skippable_summary_line(&line) {
             continue;
         }
-        let Ok(entry) = serde_json::from_str::<Entry>(&String::from_utf8_lossy(&line)) else {
+        let line = String::from_utf8_lossy(&line);
+        let Ok(entry) = serde_json::from_str::<Entry>(&line) else {
             continue;
         };
         acc.observe(&entry);
-        state.apply(&entry);
+        state.apply(&entry, time_of(&line));
     }
     let status = state.status();
-    Ok(acc.into_entry(state.header, status, state.problem))
+    Ok(acc.into_entry(state.header, state.ended_at, status, state.problem))
 }
 
 /// Fallback summary when a run log file exists on disk but its header cannot be parsed.
@@ -1294,6 +1344,7 @@ pub(super) fn unreadable_summary(id: String, problem: String) -> RunIndexEntry {
         title: None,
         notes: Vec::new(),
         started_at: 0,
+        ended_at: None,
         status: Status::Unfinished,
         end_reason: None,
         review: None,
@@ -1381,6 +1432,8 @@ impl RunState {
         Self {
             header,
             entries: Vec::new(),
+            times: Vec::new(),
+            ended_at: None,
             log: log.map(std::io::BufWriter::new),
             write_buf: Vec::new(),
             lock,
@@ -1825,9 +1878,33 @@ impl RunState {
         self.lock.is_some()
     }
 
-    /// Keeps the fields that sum up the entries current with one more. Returns how the run
-    /// ended when `entry` ended it.
-    fn apply(&mut self, entry: &Entry) -> Option<RunOutcome> {
+    /// Adds `entry`, recorded at `at`. Returns how the run ended when `entry` ended it.
+    fn record(&mut self, entry: Entry, at: Option<u64>) -> Option<RunOutcome> {
+        let outcome = self.apply(&entry, at);
+        self.entries.push(entry);
+        self.times.push(at);
+        outcome
+    }
+
+    /// The entries from number `after` on, each with its time.
+    fn stamped_from(&self, after: usize) -> Vec<Stamped<Entry>> {
+        self.entries
+            .iter()
+            .zip(&self.times)
+            .skip(after)
+            .map(|(entry, at)| Stamped {
+                entry: entry.clone(),
+                at: *at,
+            })
+            .collect()
+    }
+
+    /// Keeps the fields that sum up the entries current with one more, recorded at `at`.
+    /// Returns how the run ended when `entry` ended it.
+    fn apply(&mut self, entry: &Entry, at: Option<u64>) -> Option<RunOutcome> {
+        if matches!(entry, Entry::Ended { .. } | Entry::Failed { .. }) {
+            self.ended_at = at;
+        }
         match entry {
             Entry::Started => self.started = true,
             Entry::CancelRequested => self.cancel_requested = true,
