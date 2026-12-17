@@ -433,4 +433,54 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
   assert.equal(unreviewedPr.defaultStageId, "review_ci");
   assert.equal(unreviewedPr.stages.find((s) => s.id === "review_ci").state, "upcoming");
   assert.equal(unreviewedPr.stages.find((s) => s.id === "merge").state, "upcoming");
+
+  // After Post Review & Fix completes and pushes, Review & CI is done and Merge is the final step,
+  // even if GitHub still reports CHANGES_REQUESTED from the posted review.
+  const fixedAfterPost = buildItemTimeline({
+    id: "pr:/repo::7",
+    kind: "pr",
+    repoPath: "/repo",
+    number: 7,
+    title: "Fix after review",
+    hubItem: {
+      kind: "pullRequest",
+      number: 7,
+      isDraft: false,
+      checks: [],
+      reviewDecision: "CHANGES_REQUESTED",
+    },
+    pipeline: {
+      id: "R22",
+      kind: "pullRequest",
+      writablePr: true,
+      lane: "easy",
+      status: "completed",
+      currentStage: 0,
+      stages: [{ kind: "implement", label: "Fixer", status: "completed" }],
+      createdAt: 200,
+    },
+    prReviewPipeline: {
+      id: "R21",
+      kind: "pullRequest",
+      writablePr: false,
+      status: "completed",
+      prReviewSubmitted: { verdict: "comment", commentsCount: 1, submittedAt: 150 },
+      createdAt: 100,
+    },
+    thread: {
+      state: "open",
+      fork: "aaa",
+      tip: "bbb",
+      pullRequest: {
+        url: "https://github.com/o/r/pull/7",
+        state: "open",
+        isDraft: false,
+        lastPushed: "bbb",
+      },
+    },
+  });
+  assert.equal(fixedAfterPost.stages.find((s) => s.id === "implement").state, "done");
+  assert.equal(fixedAfterPost.stages.find((s) => s.id === "review_ci").state, "done");
+  assert.equal(fixedAfterPost.stages.find((s) => s.id === "merge").state, "attention");
+  assert.equal(fixedAfterPost.defaultStageId, "merge");
 });

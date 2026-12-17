@@ -16,21 +16,30 @@ import { laneLabel } from "./hub.js";
 import { markdownView } from "./markdown-view.js";
 import { parsePatch } from "./patch.js";
 import {
+  autoPrVerdict,
   draftsLeftAfterPost,
   draftsLeftOut,
+  formatPrReviewFixInstructions,
   movedSinceReview,
   pruneStale,
   shownCommit,
+  verdictMeta,
 } from "./reviews-overview.js";
 
 function sideLabel(side) {
   return side === "LEFT" ? "Old line" : "New line";
 }
 
-export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
+export function prReviewPanel({
+  openFileAtLine,
+  onPrSubmitted,
+  onPostAndFixPr = null,
+  hubPrOf = null,
+  onRedraw,
+}) {
   // Inline PR review draft state keyed by pipeline id.
   const prDrafts = new Map();
-  const prSubmitting = new Set();
+  const prSubmitting = new Map();
   const prErrors = new Map();
   // Pipelines whose review was posted but not recorded by the server: posting again would post
   // it twice, so Post stays off for them until the page reloads.
@@ -124,7 +133,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
   }
 
   function draftHolder(prPipelines) {
-    const posting = prSubmitting.values().next();
+    const posting = prSubmitting.keys().next();
     if (!posting.done) return { pipelineId: posting.value };
     const listed = new Set(prPipelines.map((p) => p.id));
     for (const [id, draft] of prDrafts) {
@@ -285,13 +294,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
         edits: new Map(),
         editingFinding: null,
         editingFindingText: null,
-        verdictTouched: false,
-        verdict:
-          pr.status === "running"
-            ? "comment"
-            : findingIds.length + manualCount > 0
-              ? "requestChanges"
-              : "approve",
+        verdict: autoPrVerdict(pr.status, findingIds.length + manualCount),
         summary: "",
       };
       prDrafts.set(pr.id, draft);
@@ -302,10 +305,8 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
           draft.included.add(id);
         }
       }
-      if (!draft.verdictTouched && pr.status !== "running") {
-        const includedCount = findingIds.filter((id) => draft.included.has(id)).length;
-        draft.verdict = includedCount + manualCount > 0 ? "requestChanges" : "approve";
-      }
+      const includedCount = findingIds.filter((id) => draft.included.has(id)).length;
+      draft.verdict = autoPrVerdict(pr.status, includedCount + manualCount);
     }
     return draft;
   }
@@ -323,14 +324,18 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
   async function postPrReview(pr, draft) {
     const comments = [];
     const generalFindings = [];
+    const checkedFindings = [];
     for (const finding of pr.findings ?? []) {
       if (!draft.included.has(finding.id)) continue;
       const customText = draft.edits.get(finding.id);
       let body = customText !== undefined ? customText : finding.text;
       if (customText === undefined && finding.fix) body += `\n\nSuggested fix: ${finding.fix}`;
       if (finding.memory) body += `\n\n_(Team memory: \`${finding.memory}\`)_`;
-      if (finding.path && finding.line && finding.line >= 1) {
-        comments.push({ path: finding.path, line: finding.line, body });
+      const trimmedPath = typeof finding.path === "string" ? finding.path.trim() : "";
+      const validLine = Number.isInteger(finding.line) && finding.line >= 1 ? finding.line : null;
+      checkedFindings.push({ id: finding.id, path: trimmedPath || null, line: validLine, body });
+      if (trimmedPath && validLine) {
+        comments.push({ path: trimmedPath, line: validLine, body });
       } else {
         generalFindings.push(`- **${finding.id}**: ${body}`);
       }
@@ -349,18 +354,21 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     for (const { path, line, side, body, commit } of sent) {
       comments.push({ path, line, side: side || "RIGHT", body, ...(commit ? { commit } : {}) });
     }
-    let finalBody = draft.summary.trim();
+    const summaryText = draft.summary.trim();
+    let finalBody = summaryText;
     if (generalFindings.length > 0) {
       const section = `### Additional Findings\n${generalFindings.join("\n")}`;
       finalBody = finalBody ? `${finalBody}\n\n${section}` : section;
     }
+    const verdict = autoPrVerdict(pr.status, checkedFindings.length + sent.length);
+    draft.verdict = verdict;
 
     const response = await fetch("api/pr/submit-review", {
       method: "POST",
       body: JSON.stringify({
         pipeline: pr.id,
         number: pr.number,
-        verdict: draft.verdict,
+        verdict,
         body: finalBody,
         comments,
         lastSubmittedAt: pr.prReviewSubmitted?.submittedAt ?? null,
@@ -392,23 +400,47 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
       leftOut > 0
         ? ` ${leftOut} did not fit in its body${kept.length > 0 ? `; ${kept.length} kept as drafts` : ""}.`
         : "";
-    onPrSubmitted(`Submitted review to PR #${pr.number} (${detail}).${unposted}`);
+    const downgraded =
+      outcome?.effectiveVerdict === "comment" && verdict !== "comment"
+        ? " Posted as comment on your own PR."
+        : "";
+    onPrSubmitted(`Submitted review to PR #${pr.number} (${detail}).${downgraded}${unposted}`);
+    return { findings: checkedFindings, manualComments: sent, summary: summaryText };
   }
 
-  async function submitPrReview(pr) {
+  async function submitPrReview(pr, { fixAfter = false, headRef = null, baseRef = null } = {}) {
     if (prSubmitting.has(pr.id) || prPostedUnrecorded.has(pr.id)) return;
     const draft = prDraftFor(pr);
-    prSubmitting.add(pr.id);
+    prSubmitting.set(pr.id, fixAfter ? "fix" : "post");
     prErrors.delete(pr.id);
     onRedraw();
+    let postedSnapshot = null;
     try {
-      await postPrReview(pr, draft);
+      postedSnapshot = await postPrReview(pr, draft);
     } catch (error) {
       prErrors.set(pr.id, String(error?.message ?? error));
-    } finally {
       prSubmitting.delete(pr.id);
       onRedraw();
+      return;
     }
+    if (
+      fixAfter &&
+      onPostAndFixPr &&
+      postedSnapshot &&
+      postedSnapshot.findings.length + postedSnapshot.manualComments.length > 0
+    ) {
+      try {
+        const fixInstructions = formatPrReviewFixInstructions(pr, postedSnapshot);
+        await onPostAndFixPr({ pr, fixInstructions, headRef, baseRef });
+      } catch (error) {
+        prErrors.set(
+          pr.id,
+          `Review posted to PR #${pr.number}, but could not start fix: ${error?.message ?? error}`,
+        );
+      }
+    }
+    prSubmitting.delete(pr.id);
+    onRedraw();
   }
 
   function renderPrDiffSection(pr, diffState) {
@@ -845,6 +877,8 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     const draft = prDraftFor(pr);
     const diffState = prDiffStateFor(pr.number);
     const diffView = diffViewOf(diffState, pr.id);
+    const hubPr = hubPrOf ? hubPrOf(pr.number) : null;
+    const effectiveHeadRef = hubPr?.headRef || diffView.detail?.headRef || pr.headBranch || null;
     return JSON.stringify([
       "pr-review",
       pr.id,
@@ -862,9 +896,11 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
       diffState.draftsError,
       diffState.editingCommentIdx,
       diffState.draftComments.map((c) => [c.path, c.line, c.side, c.body]),
-      prSubmitting.has(pr.id),
+      prSubmitting.get(pr.id) ?? null,
       prErrors.get(pr.id) ?? null,
       prPostedUnrecorded.has(pr.id),
+      Boolean(hubPr?.isFork),
+      effectiveHeadRef,
     ]);
   }
 
@@ -908,8 +944,15 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     const draft = prDraftFor(pr);
     const diffState = prDiffStateFor(pr.number);
     const diffView = diffViewOf(diffState, pr.id);
-    const submitting = prSubmitting.has(pr.id);
+    const submitMode = prSubmitting.get(pr.id) ?? null;
+    const submitting = submitMode !== null;
     const submitError = prErrors.get(pr.id) ?? null;
+    const hubPr = hubPrOf ? hubPrOf(pr.number) : null;
+    const effectiveHeadRef = hubPr?.headRef || diffView.detail?.headRef || pr.headBranch || null;
+    const effectiveBaseRef = hubPr?.baseRef || diffView.detail?.baseRef || pr.baseBranch || null;
+    const canFixPr = Boolean(
+      onPostAndFixPr && !hubPr?.isFork && effectiveHeadRef && pr.status !== "running",
+    );
 
     // Eagerly load the PR diff (when open) and saved manual draft comments so counts are always
     // truthful and never submit unseen drafts from prior sessions.
@@ -995,10 +1038,12 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     const totalToPostCount = () => includedFindingsCount() + diffState.draftComments.length;
 
     const postCountPill = el("span", "work-count-pill");
+    const autoVerdictPill = el("span", "work-verdict-pill tone-muted");
     const includedFindingsPill = el("span", "work-verdict-pill tone-muted");
     let toggleAllBtn = null;
-    let verdictSelect = null;
+    let postOnlyBtnEl = null;
     let postBtnEl = null;
+    let postBtnLabelEl = null;
     const syncSubmitState = () => {
       const nFind = includedFindingsCount();
       includedFindingsPill.textContent = `${nFind} of ${findings.length} included`;
@@ -1007,19 +1052,32 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
       if (toggleAllBtn) {
         toggleAllBtn.textContent = nFind === findings.length ? "Deselect all" : "Select all";
       }
-      if (!draft.verdictTouched && pr.status !== "running") {
-        draft.verdict = total > 0 ? "requestChanges" : "approve";
-        if (verdictSelect) verdictSelect.value = draft.verdict;
+      draft.verdict = autoPrVerdict(pr.status, total);
+      const vMeta = verdictMeta(draft.verdict);
+      autoVerdictPill.textContent = vMeta.label;
+      autoVerdictPill.className = `work-verdict-pill tone-${vMeta.tone}`;
+      const posted = prPostedUnrecorded.has(pr.id);
+      const showPostAndFix = canFixPr && total > 0 && !posted;
+      if (postOnlyBtnEl) {
+        postOnlyBtnEl.hidden = !showPostAndFix;
+        postOnlyBtnEl.disabled = submitting || posted;
       }
-      if (postBtnEl) {
-        const posted = prPostedUnrecorded.has(pr.id);
-        const emptyReview =
-          (draft.verdict === "requestChanges" || draft.verdict === "comment") &&
-          total === 0 &&
-          !draft.summary.trim();
-        postBtnEl.disabled = submitting || posted || emptyReview;
-        postBtnEl.title = emptyReview
-          ? "Include at least one comment or write a summary before submitting."
+      if (postBtnEl && postBtnLabelEl) {
+        const emptyRunning = pr.status === "running" && total === 0 && !draft.summary.trim();
+        let postLabel = `Post Review to PR #${pr.number}`;
+        if (submitting) {
+          postLabel = submitMode === "fix" ? "Posting & Starting Fix…" : "Posting…";
+        } else if (posted) {
+          postLabel = `Posted to PR #${pr.number}`;
+        } else if (showPostAndFix) {
+          postLabel = `Post Review & Fix PR #${pr.number}`;
+        } else if (pr.status !== "running" && total === 0) {
+          postLabel = "Approve & Continue to Merge";
+        }
+        postBtnLabelEl.textContent = postLabel;
+        postBtnEl.disabled = submitting || posted || emptyRunning;
+        postBtnEl.title = emptyRunning
+          ? "Include at least one comment or write a summary while the review is running."
           : "";
       }
     };
@@ -1204,30 +1262,12 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     const submitSec = el("section", "runs-detail-section work-pr-submit-card");
     const submitHead = el("div", "work-section-head");
     const submitTitleGroup = el("div", "work-section-title-group");
-    submitTitleGroup.append(el("div", "hub-subhead", "Submit GitHub Review"), postCountPill);
+    submitTitleGroup.append(
+      el("div", "hub-subhead", "Submit GitHub Review"),
+      postCountPill,
+      autoVerdictPill,
+    );
     submitHead.append(submitTitleGroup);
-
-    const verdictRow = el("div", "pr-verdict-row");
-    verdictRow.append(el("span", "work-field-label", "Verdict"));
-    verdictSelect = el("select", "select pr-verdict-select");
-    verdictSelect.setAttribute("aria-label", "GitHub review verdict");
-    verdictSelect.disabled = submitting;
-    for (const [val, label] of [
-      ["comment", "Comment"],
-      ["approve", "Approve"],
-      ["requestChanges", "Request Changes"],
-    ]) {
-      const opt = el("option", "", label);
-      opt.value = val;
-      opt.selected = draft.verdict === val;
-      verdictSelect.append(opt);
-    }
-    verdictSelect.addEventListener("change", () => {
-      draft.verdict = verdictSelect.value;
-      draft.verdictTouched = true;
-      syncSubmitState();
-    });
-    verdictRow.append(verdictSelect);
 
     const sumLabel = el("label", "plan-gate-field");
     sumLabel.append(el("span", "work-field-label", "Overall review summary"));
@@ -1247,18 +1287,27 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     if (submitError) {
       foot.append(el("span", "settings-status failed", submitError));
     }
+    postOnlyBtnEl = el("button", "button", "Post Only");
+    postOnlyBtnEl.type = "button";
+    postOnlyBtnEl.addEventListener("click", () => void submitPrReview(pr, { fixAfter: false }));
+    foot.append(postOnlyBtnEl);
+
     postBtnEl = el("button", "button primary hub-icon-btn");
     postBtnEl.type = "button";
-    const posted = prPostedUnrecorded.has(pr.id);
-    let postLabel = `Post Review to PR #${pr.number}`;
-    if (submitting) postLabel = "Posting…";
-    else if (posted) postLabel = `Posted to PR #${pr.number}`;
-    postBtnEl.append(el("span", "", postLabel), uiIcon("arrowRight"));
-    postBtnEl.addEventListener("click", () => void submitPrReview(pr));
+    postBtnLabelEl = el("span", "");
+    postBtnEl.append(postBtnLabelEl, uiIcon("arrowRight"));
+    postBtnEl.addEventListener("click", () => {
+      const fixAfter = canFixPr && totalToPostCount() > 0 && !prPostedUnrecorded.has(pr.id);
+      void submitPrReview(pr, {
+        fixAfter,
+        headRef: effectiveHeadRef,
+        baseRef: effectiveBaseRef,
+      });
+    });
     foot.append(postBtnEl);
 
     syncSubmitState();
-    submitSec.append(submitHead, verdictRow, sumLabel, foot);
+    submitSec.append(submitHead, sumLabel, foot);
     sections.push(submitSec);
 
     return { titleGroup, actions, sections };

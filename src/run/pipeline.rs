@@ -1859,7 +1859,7 @@ impl Runner {
             let mut map = lock(&self.pipelines);
             let was_present = if let Some(pipeline) = map.get_mut(pid) {
                 pipeline.pr_review_submitted = Some(PrSubmitted {
-                    verdict: request.verdict,
+                    verdict: outcome.effective_verdict.unwrap_or(request.verdict),
                     comments_count: outcome.inline_posted + outcome.folded_into_body,
                     submitted_at: now_secs(),
                 });

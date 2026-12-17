@@ -3879,21 +3879,6 @@ button.hub-chip:hover {
   gap: 8px;
 }
 
-.pr-verdict-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  background: var(--canvas);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-
-.pr-verdict-select {
-  min-width: 210px;
-}
-
 .ci-check-row {
   display: flex;
   align-items: center;

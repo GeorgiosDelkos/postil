@@ -113,6 +113,57 @@ export function collectPrPipelines(pipelines = []) {
   return pipelines.filter((p) => p.kind === "pullRequest");
 }
 
+// Automatically derives the GitHub review verdict from the pipeline status and validated item
+// count so engineers never have to pick a verdict manually. GitHub self-PR rejections are
+// downgraded to `comment` automatically by the backend (`src/github/reviews.rs`).
+export function autoPrVerdict(prStatus, totalComments) {
+  if (prStatus === "running") return "comment";
+  return totalComments > 0 ? "requestChanges" : "approve";
+}
+
+export function verdictMeta(verdict) {
+  if (verdict === "requestChanges") {
+    return { label: "Auto verdict: Request Changes", tone: "attention" };
+  }
+  if (verdict === "approve") {
+    return { label: "Auto verdict: Approve", tone: "done" };
+  }
+  return { label: "Auto verdict: Comment", tone: "muted" };
+}
+
+// Formats only the engineer-validated PR findings and manual diff comments into scoped fix
+// instructions for the writable Fix PR pipeline launched by "Post Review & Fix".
+export function formatPrReviewFixInstructions(
+  pr,
+  { findings = [], manualComments = [], summary = "" } = {},
+) {
+  const lines = [
+    `Address the following validated PR review findings on PR #${pr.number} and push the fixes:`,
+    "",
+  ];
+  let idx = 1;
+  for (const item of findings) {
+    const where = item.path ? (item.line ? `${item.path}:${item.line}` : item.path) : "General";
+    lines.push(`${idx}. [${item.id}] ${where} — ${item.body}`);
+    idx += 1;
+  }
+  for (const comment of manualComments) {
+    const side = comment.side === "LEFT" ? "Old line" : "New line";
+    lines.push(
+      `${idx}. [Manual comment] ${comment.path}:${comment.line} (${side}) — ${comment.body}`,
+    );
+    idx += 1;
+  }
+  if (summary.trim()) {
+    lines.push("", `Reviewer notes: ${summary.trim()}`);
+  }
+  lines.push(
+    "",
+    "Keep fixes minimal and scoped to these validated items. Run relevant tests before pushing.",
+  );
+  return lines.join("\n");
+}
+
 export function collectReviewSummary({ notes = [], statusOf, reviewRuns = [], prPipelines = [] }) {
   const groups = groupNotes(notes, statusOf);
   const runFindings = reviewRuns.reduce((sum, item) => sum + item.findingsCount, 0);

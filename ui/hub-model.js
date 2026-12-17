@@ -392,6 +392,10 @@ export function buildUnifiedHubModel({
         ? pipelinesByKey.get(`${hubItem.kind}::${hubItem.number}`)
         : null;
       const localPipeline = pickBestPipeline(localList);
+      const readOnlyPrReview =
+        kind === "pr" && localPipeline?.writablePr && localList?.length
+          ? pickBestPipeline(localList.filter((p) => !p.writablePr))
+          : null;
       const pipeline = localPipeline ?? hubItem.pipeline ?? null;
       const thread = isActiveRepo && pipeline?.id ? (threads?.[pipeline.id] ?? null) : null;
       const runInfo = isActiveRepo
@@ -410,7 +414,9 @@ export function buildUnifiedHubModel({
         linkedPrItem: null,
         parentIssueId,
         pipeline,
-        prReviewPipeline: null,
+        prReviewPipeline: readOnlyPrReview,
+        submittedPrReview:
+          readOnlyPrReview?.prReviewSubmitted ?? pipeline?.prReviewSubmitted ?? null,
         thread,
         plan: null,
         liveRun: runInfo.liveRun,
@@ -442,6 +448,7 @@ export function buildUnifiedHubModel({
           children[0];
         parent.linkedPrItem = primaryPr.hubItem;
         parent.prReviewPipeline = primaryPr.pipeline;
+        parent.submittedPrReview = primaryPr.submittedPrReview ?? null;
         if (!parent.thread && primaryPr.thread) parent.thread = primaryPr.thread;
         if (!parent.liveRun && primaryPr.liveRun) {
           parent.liveRun = primaryPr.liveRun;

@@ -26,11 +26,23 @@ pub(crate) struct PrReviewSubmission<'a> {
     pub(crate) diff: Option<&'a str>,
 }
 
+/// Whether GitHub rejected a review because the caller authored the pull request (GitHub
+/// forbids `APPROVE` and `REQUEST_CHANGES` on one's own PR, while `COMMENT` succeeds).
+fn is_own_pr_verdict_error(error: &Error) -> bool {
+    let Error::GitHub { message, .. } = error else {
+        return false;
+    };
+    message.to_ascii_lowercase().contains("own pull request")
+}
+
 /// Submits a pull request review (with optional inline comments) to GitHub via `gh`.
 ///
 /// Inline comments that fall outside the PR's diff hunks (or when GitHub rejects inline
 /// placement with HTTP 422) are automatically folded into a `### Line comments` section
-/// of the review body so the review is never lost.
+/// of the review body so the review is never lost. When GitHub rejects `APPROVE` or
+/// `REQUEST_CHANGES` on the caller's own pull request, the review is retried as `COMMENT`
+/// (preserving inline comments) and [`PrReviewOutcome::effective_verdict`] reports the
+/// downgraded verdict.
 ///
 /// # Errors
 ///
@@ -50,6 +62,30 @@ pub(crate) fn submit_pr_review(
         }
     }
 
+    match submit_pr_review_once(program, dir, search_path, review) {
+        Ok(outcome) => Ok(outcome),
+        Err(error)
+            if review.verdict != PrReviewVerdict::Comment && is_own_pr_verdict_error(&error) =>
+        {
+            let comment_review = PrReviewSubmission {
+                verdict: PrReviewVerdict::Comment,
+                ..*review
+            };
+            let mut outcome = submit_pr_review_once(program, dir, search_path, &comment_review)?;
+            outcome.effective_verdict = Some(PrReviewVerdict::Comment);
+            Ok(outcome)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn submit_pr_review_once(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    review: &PrReviewSubmission<'_>,
+) -> Result<PrReviewOutcome> {
+    let verdict = review.verdict;
     let (inline, folded) = partition_comments(review.comments, review.diff, review.commit_id);
     let (combined_body, left) = append_folded_comments(review.body, &folded, review.commit_id);
     // What a post of `inline` inline, and `folded` in the body, did.
@@ -58,17 +94,18 @@ pub(crate) fn submit_pr_review(
         folded_into_body: folded.len() - left,
         left_out: indexes_of(review.comments, &folded[folded.len() - left..]),
         not_recorded: None,
+        effective_verdict: None,
     };
     // GitHub requires a body with a comment or a request for changes, inline comments or not.
-    let combined_body = posted_body(review.verdict, &combined_body).to_owned();
+    let combined_body = posted_body(verdict, &combined_body).to_owned();
 
     if inline.is_empty() {
         let landing = Landing::before(program, dir, search_path, None, review.number);
         settle(
             submit_body_only_review(program, dir, search_path, review, &combined_body),
             landing.as_ref(),
-            review.verdict,
-            posted_body(review.verdict, &combined_body),
+            verdict,
+            posted_body(verdict, &combined_body),
         )?;
         return Ok(outcome(0));
     }
@@ -89,6 +126,10 @@ pub(crate) fn submit_pr_review(
     ];
     match run(program, dir, search_path, &args, Some(&input)) {
         Ok(_) => Ok(outcome(inline.len())),
+        Err(error) if verdict != PrReviewVerdict::Comment && is_own_pr_verdict_error(&error) => {
+            // Let the caller retry with `COMMENT` while keeping inline comments intact.
+            Err(error)
+        }
         Err(Error::GitHub { message, .. })
             if message.contains("HTTP 422") || message.contains("Unprocessable Entity") =>
         {
@@ -101,18 +142,19 @@ pub(crate) fn submit_pr_review(
             settle(
                 submit_body_only_review(program, dir, search_path, review, &fallback),
                 landing.as_ref(),
-                review.verdict,
-                posted_body(review.verdict, &fallback),
+                verdict,
+                posted_body(verdict, &fallback),
             )?;
             Ok(PrReviewOutcome {
                 inline_posted: 0,
                 folded_into_body: review.comments.len() - left,
                 left_out: indexes_of(review.comments, &all_refs[all_refs.len() - left..]),
                 not_recorded: None,
+                effective_verdict: None,
             })
         }
         Err(error) => {
-            settle(Err(error), landing.as_ref(), review.verdict, &combined_body)?;
+            settle(Err(error), landing.as_ref(), verdict, &combined_body)?;
             Ok(outcome(inline.len()))
         }
     }

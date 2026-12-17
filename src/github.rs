@@ -389,6 +389,10 @@ pub(crate) struct PrReviewOutcome {
     /// left out of it are still kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) not_recorded: Option<String>,
+    /// Actual verdict posted when GitHub required downgrading (for example, `APPROVE` or
+    /// `REQUEST_CHANGES` on the caller's own pull request downgraded to `COMMENT`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) effective_verdict: Option<PrReviewVerdict>,
 }
 
 /// Overall review verdict submitted to GitHub.

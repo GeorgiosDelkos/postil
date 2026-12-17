@@ -649,6 +649,7 @@ function buildReviewAndCiStage({
   prItem,
   prPipeline,
   ownerPipeline,
+  submittedPrReview = null,
   thread,
   liveRun,
   postFix,
@@ -694,6 +695,16 @@ function buildReviewAndCiStage({
     !prPipeline.writablePr &&
     prPipeline.status === "completed" &&
     !prPipeline.prReviewSubmitted,
+  );
+  const fixPipeline = ownerPipeline?.writablePr
+    ? ownerPipeline
+    : prPipeline?.writablePr
+      ? prPipeline
+      : null;
+  const reviewSubmitted =
+    submittedPrReview ?? prPipeline?.prReviewSubmitted ?? ownerPipeline?.prReviewSubmitted ?? null;
+  const fixedAfterReview = Boolean(
+    fixPipeline && fixPipeline.status === "completed" && !ahead && reviewSubmitted,
   );
 
   const chips = [];
@@ -793,6 +804,9 @@ function buildReviewAndCiStage({
       state = "attention";
       headline = "Unpushed fixes ready to push";
       actionHint = "Review & Push Updates →";
+    } else if (ownerPipeline?.writablePr && ownerPipeline.status === "running") {
+      state = "upcoming";
+      headline = "Waiting for fixes to finish";
     } else if (hasConflicts && hasFailingCi) {
       state = "failed";
       headline = "Merge conflicts & failing CI";
@@ -811,7 +825,7 @@ function buildReviewAndCiStage({
       state = "attention";
       headline = `CI requires action (${readiness?.failures.detail || "approval needed"})`;
       actionHint = "Inspect CI Checks →";
-    } else if (prItem?.reviewDecision === "CHANGES_REQUESTED") {
+    } else if (prItem?.reviewDecision === "CHANGES_REQUESTED" && !fixedAfterReview) {
       state = "attention";
       headline = "Changes requested on GitHub";
       actionHint = "Address PR Comments →";
@@ -827,11 +841,12 @@ function buildReviewAndCiStage({
       prOpen &&
       ((readiness?.counts.passed ?? 0) > 0 ||
         prItem?.reviewDecision === "APPROVED" ||
-        Boolean(prPipeline?.prReviewSubmitted))
+        Boolean(reviewSubmitted))
     ) {
       state = "done";
-      headline =
-        (readiness?.counts.passed ?? 0) > 0
+      headline = fixedAfterReview
+        ? "Review posted & fixes pushed · ready to merge"
+        : (readiness?.counts.passed ?? 0) > 0
           ? `All clear · ${readiness.failures.detail}`
           : "Review approved · ready to merge";
     } else if (prOpen) {
@@ -965,6 +980,7 @@ function buildIssueTimeline(item, nowMs) {
     prItem,
     prPipeline,
     ownerPipeline: pipeline,
+    submittedPrReview: item.submittedPrReview ?? null,
     thread,
     liveRun,
     postFix,
@@ -1053,6 +1069,11 @@ function buildPrTimeline(item, nowMs) {
     prItem,
     prPipeline: isWritableFix ? item.prReviewPipeline : pipeline,
     ownerPipeline: isWritableFix ? pipeline : null,
+    submittedPrReview:
+      item.submittedPrReview ??
+      item.prReviewPipeline?.prReviewSubmitted ??
+      pipeline?.prReviewSubmitted ??
+      null,
     thread,
     liveRun,
     postFix,
