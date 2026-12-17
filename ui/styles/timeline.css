@@ -515,37 +515,49 @@
 
 @keyframes timeline-flow-down {
   0% {
-    top: -60%;
+    transform: translateY(-100%);
     opacity: 0;
   }
-  18% {
+  16% {
     opacity: 1;
   }
-  82% {
+  84% {
     opacity: 1;
   }
   100% {
-    top: 100%;
+    transform: translateY(100%);
     opacity: 0;
   }
 }
 
 .hub-timeline-line.is-active {
   position: relative;
+  width: 16px;
+  background: transparent;
+  overflow: hidden;
+}
+
+.hub-timeline-line.is-active::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 7px;
+  width: 2px;
+  border-radius: 1px;
   background: var(--accent-border);
-  clip-path: inset(0 -4px);
 }
 
 .hub-timeline-line.is-active::after {
   content: "";
   position: absolute;
-  left: 0;
-  right: 0;
-  top: -60%;
-  height: 55%;
+  inset: 0 auto 0 7px;
+  width: 2px;
   border-radius: var(--radius-control);
   background: var(--timeline-flow-grad);
-  box-shadow: var(--timeline-flow-glow);
+  background-size: 100% clamp(10px, 50%, 42px);
+  background-repeat: no-repeat;
+  background-position: center;
+  filter: drop-shadow(var(--timeline-flow-glow));
+  will-change: transform, opacity;
   animation: timeline-flow-down var(--timeline-cycle) ease-in-out infinite;
 }
 
@@ -897,20 +909,31 @@
 
 .hub-timeline-rail-connector.is-active {
   position: relative;
+  width: 16px;
+  background: transparent;
+  overflow: hidden;
+}
+
+.hub-timeline-rail-connector.is-active::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 7px;
+  width: 2px;
+  border-radius: 1px;
   background: var(--accent-border);
-  clip-path: inset(0 -4px);
 }
 
 .hub-timeline-rail-connector.is-active::after {
   content: "";
   position: absolute;
-  left: 0;
-  right: 0;
-  top: -60%;
-  height: 60%;
+  inset: 0 auto 0 7px;
+  width: 2px;
   border-radius: var(--radius-control);
   background: var(--timeline-flow-grad);
-  box-shadow: var(--timeline-flow-glow);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  filter: drop-shadow(var(--timeline-flow-glow));
+  will-change: transform, opacity;
   animation: timeline-flow-down var(--timeline-cycle) ease-in-out infinite;
 }
 
@@ -1263,8 +1286,8 @@
     animation: none;
   }
 
-  .hub-timeline-line.is-active,
-  .hub-timeline-rail-connector.is-active {
+  .hub-timeline-line.is-active::before,
+  .hub-timeline-rail-connector.is-active::before {
     background: var(--accent);
   }
 
