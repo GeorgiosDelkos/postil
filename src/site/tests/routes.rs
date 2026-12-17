@@ -5,7 +5,11 @@ use super::*;
 /// Every route, the methods it takes, and its reply to any other method (405).
 const ROUTES: &[(&str, &[Method], &str)] = &[
     ("/api/repo", &[Method::GET], "GET"),
-    ("/api/recent", &[Method::GET], "GET"),
+    (
+        "/api/recent",
+        &[Method::GET, Method::DELETE],
+        "GET the recent projects or DELETE ?path=<path>",
+    ),
     ("/api/welcome/quote", &[Method::GET], "GET"),
     ("/api/open", &[Method::POST], "POST {\"path\": ...}"),
     ("/api/init", &[Method::POST], "POST {\"path\": ...}"),
@@ -188,6 +192,11 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "POST {\"blocks\": [{\"language\": \"rust\", \"text\": \"...\"}]}",
     ),
     (
+        "/api/hub/issues/close",
+        &[Method::POST],
+        "POST {\"repo\": ..., \"number\": ..., \"comment\"?: ..., \"reason\"?: \"completed\"|\"not_planned\"}",
+    ),
+    (
         "/api/hub/events/read",
         &[Method::POST],
         "POST {\"id\": \"...\" | null}",
@@ -218,6 +227,12 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "GET the pane widths or PUT new ones",
     ),
     ("/api/file", &[Method::GET], "GET"),
+    ("/api/file/commits", &[Method::GET], "GET ?path=<path>"),
+    (
+        "/api/file/commit",
+        &[Method::GET],
+        "GET ?path=<path>&id=<commit>",
+    ),
     (
         "/api/analysis",
         &[Method::GET, Method::POST, Method::DELETE],

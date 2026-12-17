@@ -1,0 +1,73 @@
+@keyframes timeline-icon-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@keyframes timeline-flow-down {
+  0% {
+    transform: translateY(-95%);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(95%);
+    opacity: 0;
+  }
+}
+
+/* ---- Right Column: Contextual Action Workbench Host ----------------------------------------- */
+
+.hub-stage-workbench {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.hub-stage-wb-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+/* Embedded `runs-view` shell inside the Right Action Workbench. */
+.hub-stage-wb-embedded {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.hub-stage-wb-embedded > .runs-shell {
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.hub-stage-wb-body[hidden],
+.hub-stage-wb-embedded[hidden] {
+  display: none;
+}
+
+.hub-stage-wb-embedded > .runs-shell .runs-detail-pane {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}

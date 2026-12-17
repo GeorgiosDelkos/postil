@@ -198,6 +198,8 @@ fn valid_cost(cost: &UsageCost) -> bool {
 pub(super) struct RunState {
     pub(super) header: Header,
     entries: Vec<Entry>,
+    /// When each of `entries` was recorded, at the same index ([`Stamped::at`]).
+    times: Vec<Option<u64>>,
     /// The log, open for appending while live; `None` after it ended or a write failed.
     log: Option<std::io::BufWriter<File>>,
     /// Reusable serialization buffer for `Run::write`, avoiding a `Vec<u8>` allocation per entry.
@@ -207,6 +209,9 @@ pub(super) struct RunState {
     /// (`RunState::live`). A log read from disk has none.
     lock: Option<File>,
     // Kept as each entry is recorded, so a status needs no scan of the entries.
+    /// When the run ended, from the entry that ended it. `None` while it has not, and for a
+    /// log written before entries had times.
+    ended_at: Option<u64>,
     pub(super) started: bool,
     cancel_requested: bool,
     /// When this process asked the agent to stop, for [`FORCE_AFTER`]. Not logged.
@@ -469,6 +474,29 @@ pub(crate) enum Entry {
     Snapshot { point: Point, tree: String },
 }
 
+/// An entry as the log and the page hold it: the entry's own fields, then when it was recorded.
+/// The entry comes first, so a log line still starts with its kind
+/// ([`is_skippable_summary_line`]).
+#[derive(Debug, Serialize)]
+pub(crate) struct Stamped<E> {
+    #[serde(flatten)]
+    entry: E,
+    /// Unix seconds. `None` for an entry of a log written before entries had times.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<u64>,
+}
+
+/// The time of a log line, read apart from its entry: see [`Stamped`].
+#[derive(Deserialize)]
+struct EntryTime {
+    at: Option<u64>,
+}
+
+/// When the entry of log line `line` was recorded, if it says.
+fn time_of(line: &str) -> Option<u64> {
+    serde_json::from_str::<EntryTime>(line).ok()?.at
+}
+
 /// When a snapshot was taken: before a run, or after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -560,9 +588,12 @@ pub(crate) struct RunView {
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt: Option<String>,
     started_at: u64,
+    /// When the run ended ([`RunState::ended_at`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ended_at: Option<u64>,
     status: Status,
     /// The entries from the number the page asked for on.
-    entries: Vec<Entry>,
+    entries: Vec<Stamped<Entry>>,
     /// How many entries the run has; the page asks for the ones after it next time.
     total: usize,
     problem: Option<String>,
@@ -608,6 +639,9 @@ pub(crate) struct RunIndexEntry {
     pub(crate) title: Option<String>,
     pub(crate) notes: Vec<String>,
     pub(crate) started_at: u64,
+    /// When the run ended ([`RunState::ended_at`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_at: Option<u64>,
     pub(crate) status: Status,
     /// Stop reason of the last `Ended` entry, when the run ended.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -846,10 +880,10 @@ impl Run {
             if line.is_empty() {
                 continue;
             }
-            match serde_json::from_str::<Entry>(&String::from_utf8_lossy(&line)) {
+            let line = String::from_utf8_lossy(&line);
+            match serde_json::from_str::<Entry>(&line) {
                 Ok(entry) => {
-                    state.apply(&entry);
-                    state.entries.push(entry);
+                    state.record(entry, time_of(&line));
                 }
                 // A torn last line, or a newer build's entry kind: the rest of the run is still
                 // worth showing. A line another window is writing reads as torn until it ends,
@@ -950,9 +984,10 @@ impl Run {
     /// ended when `entry` ended it.
     fn write(&self, state: &mut RunState, entry: Entry) -> Option<RunOutcome> {
         let flush = !matches!(entry, Entry::Message { .. } | Entry::Thought { .. });
+        let at = Some(now_secs());
         if let Some(log) = &mut state.log {
             state.write_buf.clear();
-            serde_json::to_writer(&mut state.write_buf, &entry)
+            serde_json::to_writer(&mut state.write_buf, &Stamped { entry: &entry, at })
                 .expect("run log entries are plain JSON values");
             state.write_buf.push(b'\n');
             let result = log
@@ -974,9 +1009,7 @@ impl Run {
                 ));
             }
         }
-        let outcome = state.apply(&entry);
-        state.entries.push(entry);
-        outcome
+        state.record(entry, at)
     }
 
     /// Records an agent's event, and returns the notes to mark sent now: the first sign that
@@ -1101,7 +1134,9 @@ impl Run {
             origin,
             outcome,
             started_at: state.header.started_at,
-            ended_at: now_secs().max(state.header.started_at),
+            ended_at: state
+                .ended_at
+                .unwrap_or_else(|| now_secs().max(state.header.started_at)),
             tokens: state.usage.tokens.unwrap_or_default(),
             context_used: state.usage.context_used,
             context_size: state.usage.context_size,
@@ -1138,8 +1173,9 @@ impl Run {
             notes: whole.then(|| state.header.notes.clone()),
             prompt: whole.then(|| state.header.prompt.clone()),
             started_at: state.header.started_at,
+            ended_at: state.ended_at,
             status: state.status(),
-            entries: state.entries.get(after..).unwrap_or_default().to_vec(),
+            entries: state.stamped_from(after),
             total: state.entries.len(),
             problem: state.problem.clone(),
             memory_notice: state.memory_notice.clone(),
@@ -1213,13 +1249,20 @@ impl SummaryAcc {
         }
     }
 
-    fn into_entry(self, header: Header, status: Status, problem: Option<String>) -> RunIndexEntry {
+    fn into_entry(
+        self,
+        header: Header,
+        ended_at: Option<u64>,
+        status: Status,
+        problem: Option<String>,
+    ) -> RunIndexEntry {
         RunIndexEntry {
             title: summary_title(&header),
             id: header.id,
             agent: header.agent,
             notes: header.notes,
             started_at: header.started_at,
+            ended_at,
             status,
             end_reason: self.end_reason,
             review: header.review,
@@ -1243,7 +1286,12 @@ fn summary_from_state(state: &RunState) -> RunIndexEntry {
     for entry in &state.entries {
         acc.observe(entry);
     }
-    acc.into_entry(state.header.clone(), state.status(), state.problem.clone())
+    acc.into_entry(
+        state.header.clone(),
+        state.ended_at,
+        state.status(),
+        state.problem.clone(),
+    )
 }
 
 /// Prefix check for bulky streaming entry kinds that do not affect a disk run's summary.
@@ -1276,14 +1324,15 @@ pub(super) fn read_summary(file: &Path) -> std::result::Result<RunIndexEntry, St
         if line.is_empty() || is_skippable_summary_line(&line) {
             continue;
         }
-        let Ok(entry) = serde_json::from_str::<Entry>(&String::from_utf8_lossy(&line)) else {
+        let line = String::from_utf8_lossy(&line);
+        let Ok(entry) = serde_json::from_str::<Entry>(&line) else {
             continue;
         };
         acc.observe(&entry);
-        state.apply(&entry);
+        state.apply(&entry, time_of(&line));
     }
     let status = state.status();
-    Ok(acc.into_entry(state.header, status, state.problem))
+    Ok(acc.into_entry(state.header, state.ended_at, status, state.problem))
 }
 
 /// Fallback summary when a run log file exists on disk but its header cannot be parsed.
@@ -1294,6 +1343,7 @@ pub(super) fn unreadable_summary(id: String, problem: String) -> RunIndexEntry {
         title: None,
         notes: Vec::new(),
         started_at: 0,
+        ended_at: None,
         status: Status::Unfinished,
         end_reason: None,
         review: None,
@@ -1347,7 +1397,19 @@ fn draft_of(state: &RunState) -> Option<DraftView> {
             Some(DraftView::Ready { summary, body })
         }
         Ok(_) => failed("the agent's draft has a blank summary or body".to_owned()),
-        Err(problem) => failed(format!("the agent's reply holds no draft: {problem}")),
+        Err(problem) => {
+            if let Some(denied) = state
+                .last_denied_permission()
+                .filter(|d| d.after_last_message)
+            {
+                failed(format!(
+                    "the agent ended without drafting a memory after {}",
+                    denied.describe(true)
+                ))
+            } else {
+                failed(format!("the agent's reply holds no draft: {problem}"))
+            }
+        }
     }
 }
 
@@ -1369,6 +1431,8 @@ impl RunState {
         Self {
             header,
             entries: Vec::new(),
+            times: Vec::new(),
+            ended_at: None,
             log: log.map(std::io::BufWriter::new),
             write_buf: Vec::new(),
             lock,
@@ -1559,6 +1623,141 @@ impl RunState {
         })
     }
 
+    /// Latest permission request answered with a `Reject*` option, together with whether any
+    /// non-whitespace agent message was emitted after that rejection. Used to explain why an
+    /// agent ended its turn without completing its structured output (e.g. `agy acp` aborting a
+    /// read-only turn after a shell command was blocked).
+    pub(super) fn last_denied_permission(&self) -> Option<DeniedPermission> {
+        let last_msg_idx = self.entries.iter().rposition(|entry| match entry {
+            Entry::Message { text, .. } => !text.trim().is_empty(),
+            _ => false,
+        });
+        self.entries
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(ans_idx, entry)| {
+                let Entry::Answer {
+                    request,
+                    option: Some(chosen),
+                } = entry
+                else {
+                    return None;
+                };
+                let (tool_call, perm_title) = self.entries.iter().rev().find_map(|perm| {
+                    let Entry::Permission {
+                        request: perm_req,
+                        tool_call,
+                        title,
+                        options,
+                    } = perm
+                    else {
+                        return None;
+                    };
+                    let rejected = perm_req == request
+                        && options.iter().any(|opt| {
+                            opt.id == *chosen
+                                && matches!(
+                                    opt.kind,
+                                    PermissionKind::RejectOnce | PermissionKind::RejectAlways
+                                )
+                        });
+                    rejected.then_some((tool_call.as_str(), title.as_deref()))
+                })?;
+                let raw = perm_title
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        // Prefer the latest non-empty `command` across ToolUpdate and Tool, then
+                        // fall back to the latest non-empty `title` across both.
+                        self.entries
+                            .iter()
+                            .rev()
+                            .find_map(|entry| match entry {
+                                Entry::ToolUpdate {
+                                    id,
+                                    command: Some(cmd),
+                                    ..
+                                }
+                                | Entry::Tool {
+                                    id,
+                                    command: Some(cmd),
+                                    ..
+                                } if id == tool_call => {
+                                    let trimmed = cmd.trim();
+                                    (!trimmed.is_empty()).then_some(trimmed)
+                                }
+                                _ => None,
+                            })
+                            .or_else(|| {
+                                self.entries.iter().rev().find_map(|entry| match entry {
+                                    Entry::ToolUpdate {
+                                        id,
+                                        title: Some(title),
+                                        ..
+                                    } if id == tool_call => {
+                                        let trimmed = title.trim();
+                                        (!trimmed.is_empty()).then_some(trimmed)
+                                    }
+                                    Entry::Tool { id, title, .. } if id == tool_call => {
+                                        let trimmed = title.trim();
+                                        (!trimmed.is_empty()).then_some(trimmed)
+                                    }
+                                    _ => None,
+                                })
+                            })
+                    });
+                let label = raw.and_then(sanitize_denied_label);
+                let after_last_message = last_msg_idx.is_none_or(|msg_idx| ans_idx > msg_idx);
+                Some(DeniedPermission {
+                    label,
+                    after_last_message,
+                })
+            })
+    }
+
+    /// Whether this run is a completed writable follow-up turn (not read-only, not a review,
+    /// and ended without failure or cancellation).
+    pub(super) fn is_completed_writable_follow_up(&self) -> bool {
+        !self.header.read_only
+            && self.header.follow_up.is_some()
+            && self.header.review.is_none()
+            && self.failure_reason().is_none()
+            && self.status() == Status::Ended
+    }
+
+    /// Summary inputs from a finished run for prefilling a pull-request description: the agent's
+    /// reply (with any logged report JSON block removed), the structured author [`Report`] if
+    /// present, and distinct passing verification commands executed by tool calls.
+    pub(super) fn pr_run_summary(&self) -> PrRunSummary {
+        let mut reply = self.reply();
+        let report = self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Report { report } => Some(report.clone()),
+            _ => None,
+        });
+        if let Some(rep) = &report
+            && !rep.block.is_empty()
+            && let Some(idx) = reply.rfind(&rep.block)
+        {
+            let before = reply[..idx].trim_end();
+            let after = reply[idx + rep.block.len()..].trim_start();
+            reply = match (before.is_empty(), after.is_empty()) {
+                (true, true) => String::new(),
+                (false, true) => before.to_owned(),
+                (true, false) => after.to_owned(),
+                (false, false) => format!("{before}\n\n{after}"),
+            };
+        }
+
+        let verified_commands = collect_verified_commands(&self.entries);
+
+        PrRunSummary {
+            reply: reply.trim().to_owned(),
+            report,
+            verified_commands,
+        }
+    }
+
     /// Failure, read-only undo, or non-`EndTurn` cancellation message recorded on this run.
     pub(super) fn failure_reason(&self) -> Option<String> {
         self.failure().or_else(|| {
@@ -1678,9 +1877,34 @@ impl RunState {
         self.lock.is_some()
     }
 
-    /// Keeps the fields that sum up the entries current with one more. Returns how the run
-    /// ended when `entry` ended it.
-    fn apply(&mut self, entry: &Entry) -> Option<RunOutcome> {
+    /// Adds `entry`, recorded at `at`. Returns how the run ended when `entry` ended it.
+    fn record(&mut self, entry: Entry, at: Option<u64>) -> Option<RunOutcome> {
+        let outcome = self.apply(&entry, at);
+        self.entries.push(entry);
+        self.times.push(at);
+        outcome
+    }
+
+    /// The entries from number `after` on, each with its time.
+    fn stamped_from(&self, after: usize) -> Vec<Stamped<Entry>> {
+        self.entries
+            .iter()
+            .zip(&self.times)
+            .skip(after)
+            .map(|(entry, at)| Stamped {
+                entry: entry.clone(),
+                at: *at,
+            })
+            .collect()
+    }
+
+    /// Keeps the fields that sum up the entries current with one more, recorded at `at`.
+    /// Returns how the run ended when `entry` ended it.
+    fn apply(&mut self, entry: &Entry, at: Option<u64>) -> Option<RunOutcome> {
+        if matches!(entry, Entry::Ended { .. } | Entry::Failed { .. }) {
+            // Not before its start, should the clock have been set back since.
+            self.ended_at = at.map(|at| at.max(self.header.started_at));
+        }
         match entry {
             Entry::Started => self.started = true,
             Entry::CancelRequested => self.cancel_requested = true,
@@ -1768,6 +1992,271 @@ impl RunState {
         }
         Status::Running
     }
+}
+
+/// Details of the latest rejected permission request in a run log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DeniedPermission {
+    /// Bounded, single-line, secret-redacted title/command of the blocked tool call (`None` if
+    /// unnamed or redacted).
+    pub(super) label: Option<String>,
+    /// True when no non-whitespace agent message was emitted after this rejection.
+    pub(super) after_last_message: bool,
+}
+
+impl DeniedPermission {
+    /// Formats a human-readable phrase describing the blocked or rejected tool call without
+    /// stuttering when the tool had no displayable label.
+    pub(super) fn describe(&self, read_only: bool) -> String {
+        match (&self.label, read_only) {
+            (Some(tool), true) => format!("read-only mode blocked tool call `{tool}`"),
+            (None, true) => "read-only mode blocked a tool call".to_owned(),
+            (Some(tool), false) => format!("tool call `{tool}` was rejected"),
+            (None, false) => "a tool call was rejected".to_owned(),
+        }
+    }
+}
+
+/// Sanitizes a denied tool title/command for error messages: collapses to one line, strips
+/// sensitive credential-bearing commands, and bounds length to 120 characters.
+pub(crate) fn sanitize_denied_label(raw: &str) -> Option<String> {
+    let single = crate::review::one_line(raw);
+    if single.is_empty() || contains_sensitive_token(&single) {
+        return None;
+    }
+    Some(if single.chars().count() > 120 {
+        let cut: String = single.chars().take(119).collect();
+        format!("{cut}…")
+    } else {
+        single
+    })
+}
+
+/// Summary inputs extracted from a run log for prefilling a pull-request description.
+#[derive(Debug, Clone)]
+pub(super) struct PrRunSummary {
+    pub(super) reply: String,
+    pub(super) report: Option<Report>,
+    pub(super) verified_commands: Vec<String>,
+}
+
+struct ExecCall<'a> {
+    tool: ToolKind,
+    status: ToolCallStatus,
+    cmd: Option<&'a str>,
+    exit: Option<i64>,
+}
+
+/// Folds `Entry::Tool` / `Entry::ToolUpdate` records to collect up to 8 distinct passing
+/// verification commands (test, lint, format, build) run during the turn. Requires an explicit
+/// shell `command` (never prose `title`), skips commands carrying credentials or secret-like
+/// environment variables, and matches verification binaries at command-start boundaries only.
+fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
+    let mut calls: HashMap<&str, ExecCall<'_>> = HashMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    for entry in entries {
+        match entry {
+            Entry::Tool {
+                id,
+                tool,
+                status,
+                command,
+                exit,
+                ..
+            } => {
+                let cmd = command.as_deref().filter(|c| !c.trim().is_empty());
+                if !calls.contains_key(id.as_str()) {
+                    order.push(id.as_str());
+                }
+                calls.insert(
+                    id.as_str(),
+                    ExecCall {
+                        tool: *tool,
+                        status: *status,
+                        cmd,
+                        exit: *exit,
+                    },
+                );
+            }
+            Entry::ToolUpdate {
+                id,
+                tool,
+                status,
+                command,
+                exit,
+                ..
+            } => {
+                if let Some(slot) = calls.get_mut(id.as_str()) {
+                    if let Some(t) = tool {
+                        slot.tool = *t;
+                    }
+                    if let Some(s) = status {
+                        slot.status = *s;
+                    }
+                    if let Some(c) = command.as_deref().filter(|c| !c.trim().is_empty()) {
+                        slot.cmd = Some(c);
+                    }
+                    if exit.is_some() {
+                        slot.exit = *exit;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut verified_commands = Vec::new();
+    for id in order {
+        let Some(call) = calls.get(id) else {
+            continue;
+        };
+        if call.tool != ToolKind::Execute {
+            continue;
+        }
+        let passed =
+            call.status == ToolCallStatus::Completed && call.exit.is_none_or(|code| code == 0);
+        let Some(raw) = call.cmd.filter(|_| passed) else {
+            continue;
+        };
+        let line = crate::review::one_line(raw);
+        if line.is_empty() || contains_sensitive_token(&line) || !is_verification_command(&line) {
+            continue;
+        }
+        let trimmed = if line.chars().count() > 120 {
+            let cut: String = line.chars().take(119).collect();
+            format!("{cut}…")
+        } else {
+            line
+        };
+        if !verified_commands.contains(&trimmed) {
+            verified_commands.push(trimmed);
+            if verified_commands.len() >= 8 {
+                break;
+            }
+        }
+    }
+    verified_commands
+}
+
+/// Conservative check for credentials or secret-bearing environment assignments in a shell
+/// command so they are never copied into a GitHub pull request description.
+fn contains_sensitive_token(cmd: &str) -> bool {
+    const SENSITIVE_ENV_PARTS: &[&str] = &[
+        "token",
+        "secret",
+        "key",
+        "pass",
+        "pwd",
+        "auth",
+        "cred",
+        "cookie",
+        "dsn",
+        "database_url",
+    ];
+    let lower = cmd.to_ascii_lowercase();
+    if lower.contains("authorization:")
+        || lower.contains("bearer ")
+        || lower.contains("ghp_")
+        || lower.contains("github_pat_")
+        || lower.contains("sk-")
+        || lower.contains("xoxb-")
+    {
+        return true;
+    }
+    // URL with embedded credentials (`scheme://user:pass@host`).
+    if let Some(idx) = lower.find("://") {
+        let after = &lower[idx + 3..];
+        let authority = after.split(['/', ' ', '\t']).next().unwrap_or("");
+        if authority.contains('@') && authority.contains(':') {
+            return true;
+        }
+    }
+    for word in cmd.split_whitespace() {
+        if let Some((lhs, _rhs)) = word.split_once('=')
+            && !lhs.is_empty()
+            && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            let lhs_lower = lhs.to_ascii_lowercase();
+            if SENSITIVE_ENV_PARTS
+                .iter()
+                .any(|part| lhs_lower.contains(part))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether a shell command executed by an agent invokes a test, lint, format, or build check
+/// at a command-start boundary (not merely mentioning one in `rg`, `echo`, or `git log`).
+fn is_verification_command(cmd: &str) -> bool {
+    const TWO_WORD: &[(&str, &str)] = &[
+        ("cargo", "test"),
+        ("cargo", "clippy"),
+        ("cargo", "check"),
+        ("cargo", "fmt"),
+        ("cargo", "build"),
+        ("node", "--test"),
+        ("npm", "test"),
+        ("pnpm", "test"),
+        ("yarn", "test"),
+        ("go", "test"),
+        ("go", "vet"),
+    ];
+    const THREE_WORD: &[(&str, &str, &str)] = &[
+        ("npm", "run", "test"),
+        ("npm", "run", "lint"),
+        ("npm", "run", "check"),
+        ("pnpm", "run", "test"),
+        ("pnpm", "run", "lint"),
+        ("yarn", "run", "test"),
+    ];
+    const SINGLE_BIN: &[&str] = &[
+        "pytest",
+        "oxlint",
+        "oxfmt",
+        "eslint",
+        "prettier",
+        "tsc",
+        "ruff",
+        "mypy",
+        "playwright",
+        "vitest",
+        "jest",
+    ];
+    // Split chained shell commands (`&&`, `||`, `;`) and inspect each sub-command's leading tokens.
+    let normalized = cmd.replace("&&", ";").replace("||", ";");
+    for segment in normalized.split(';') {
+        let mut words = segment.split_whitespace().skip_while(|w| {
+            w.contains('=') || *w == "env" || *w == "npx" || *w == "--yes" || *w == "--no-install"
+        });
+        let Some(first) = words.next() else {
+            continue;
+        };
+        let bin = first
+            .rsplit('/')
+            .next()
+            .unwrap_or(first)
+            .to_ascii_lowercase();
+        if first.ends_with("scripts/comment-width.sh") || SINGLE_BIN.contains(&bin.as_str()) {
+            return true;
+        }
+        let second = words.next().map(str::to_ascii_lowercase);
+        if let Some(ref s2) = second
+            && TWO_WORD.iter().any(|&(a, b)| bin == a && s2 == b)
+        {
+            return true;
+        }
+        let third = words.next().map(str::to_ascii_lowercase);
+        if let (Some(s2), Some(s3)) = (second.as_deref(), third.as_deref())
+            && THREE_WORD
+                .iter()
+                .any(|&(a, b, c)| bin == a && s2 == b && s3 == c)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 mod storage;

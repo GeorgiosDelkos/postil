@@ -45,9 +45,9 @@ line directly).
 3. **Note** a line range: select lines and press `c` (or right-click, Add note), type, and
    press `Cmd-Enter`. A note keeps the text of its lines, so it follows that text when the file
    changes. For a note on a whole file or folder, right-click it in the file tree and choose
-   Add Note (or press `c` on its row). Like a line note, it saves to the tray first so you can
+   Add Note (or press `c` on its row). Like a line note, it is saved first so you can
    decide when and how to send it.
-4. **Send** notes to an agent. The send step shows the exact prompt the agent will receive.
+4. **Send** notes to an agent. The eye in the dock shows the exact prompt the agent will receive.
    A single note can also be sent from its card or its dialog. Each send starts a thread: the
    agent works in a git worktree of its own, on a branch `postil/r<n>-<slug>` that starts at
    your last commit, never in your working tree. The worktree gets your ignored build folders
@@ -99,7 +99,7 @@ cd postil
 cargo run --release -- /path/to/a/repository
 ```
 
-`postil` with no folder shows the welcome screen with the recent projects.
+`postil` with no folder shows your projects.
 
 ```text
 usage: postil [DIR] [--bench FILE]
@@ -172,13 +172,15 @@ own: if a run fails at start, run the agent's command in a terminal once.
 
 | Keys                 | Action                                                                         |
 | -------------------- | ------------------------------------------------------------------------------ |
-| `Cmd-1` / `2` / `3` / `4` | Switch between Hub Issues, Planning Mode, Work, and Code Workspace           |
+| `Cmd-1` / `Cmd-2` / `Cmd-3` | The timeline / The code / The map                                       |
+| `Cmd-K`              | Find or do anything: work, files and commands                                  |
+| `Space`              | On the timeline, open the next item that waits for you                         |
 | `Cmd-O` / `Cmd-Shift-O`   | Open a folder / Switch project                                            |
-| `Cmd-B` / `Opt-Cmd-B`     | Toggle the Files sidebar / Toggle the right-hand panel (Notes, Workbench, Planner Thread) |
+| `Cmd-B` / `Opt-Cmd-B`     | Toggle the Files sidebar / Toggle the right-hand panel (Notes, Workbench) |
 | `Cmd-P` / `Cmd-E`    | Find a file (`file:line`) / Recent files (MRU) switcher                        |
 | `Cmd-F` / `Cmd-G`    | Find in current file or Changes diff (`Aa` / `.*`) / Go to line (`:line`)      |
 | `Cmd-Shift-F`        | Search across the repository (`git grep`)                                      |
-| `Cmd-Shift-M`        | Toggle the Architecture / Flow Map                                             |
+| `Cmd-Shift-M`        | Open or close the map                                                          |
 | `Cmd-\`              | Focus mode: the code alone, centered                                           |
 | `Cmd-click`, `Cmd-[` / `]` | Go to definition and navigate jump/file history                          |
 | `j` / `k`, `v`, `gg` / `G` | Keyboard line cursor, visual line-range selection, top / bottom of file  |

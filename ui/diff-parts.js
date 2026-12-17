@@ -99,9 +99,12 @@ export function renderDiffText(text, range = null, lang = null) {
 
 // Progressively syntax-colors visible `.changes-text[data-lang]` spans inside `container` using
 // `POST api/highlight/batch`, preserving intraline `<mark class="changes-intraline">` highlights.
+// Skips spans already marked `data-highlighted="1"` and resolves to true when highlighting ran.
 export function highlightDiffContainer(container, { isStale, onDone } = {}) {
-  const spans = [...container.querySelectorAll(".changes-text[data-lang]")];
-  if (spans.length === 0) return;
+  const spans = [
+    ...container.querySelectorAll('.changes-text[data-lang]:not([data-highlighted="1"])'),
+  ];
+  if (spans.length === 0) return Promise.resolve(false);
   const byLang = new Map();
   for (const span of spans) {
     const lang = span.dataset.lang;
@@ -113,26 +116,34 @@ export function highlightDiffContainer(container, { isStale, onDone } = {}) {
     language,
     text: groupSpans.map((s) => s.dataset.rawText ?? "").join("\n"),
   }));
-  if (blocks.length === 0 || blocks.length > 64) return;
-  fetch("api/highlight/batch", {
+  if (blocks.length === 0 || blocks.length > 64) return Promise.resolve(false);
+  return fetch("api/highlight/batch", {
     method: "POST",
     body: JSON.stringify({ blocks }),
   })
     .then(async (response) => (response.ok ? response.json() : null))
     .then((payload) => {
-      if (!payload?.results || isStale?.()) return;
+      if (!payload?.results || isStale?.()) return false;
       groups.forEach(([, groupSpans], groupIdx) => {
         const lines = payload.results[groupIdx]?.lines;
         if (!lines) return;
         groupSpans.forEach((span, idx) => {
-          if (!span.isConnected || !lines[idx]) return;
+          if (!span.isConnected) return;
+          if (!lines[idx]) {
+            // `Lines::finish` omits a trailing blank line after `\n`; mark empty spans done so
+            // cached diff views do not re-request highlighting for blank lines on later redraws.
+            if ((span.dataset.rawText ?? "") === "") span.dataset.highlighted = "1";
+            return;
+          }
           const start = span.dataset.intraStart ? Number(span.dataset.intraStart) : null;
           const end = span.dataset.intraEnd ? Number(span.dataset.intraEnd) : null;
           const range = start !== null && end !== null ? { start, end } : null;
           renderTokensWithRange(span, lines[idx], range);
+          span.dataset.highlighted = "1";
         });
       });
       onDone?.();
+      return true;
     })
-    .catch(() => {});
+    .catch(() => false);
 }

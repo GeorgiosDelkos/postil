@@ -44,6 +44,8 @@ fn sample(id: &str, kind: WorkKind, status: PipelineStatus, stages: &[StageKind]
                 run_id: None,
                 status: StageStatus::Pending,
                 error: None,
+                started_at: None,
+                ended_at: None,
             })
             .collect(),
         plan: None,
@@ -60,6 +62,8 @@ fn sample(id: &str, kind: WorkKind, status: PipelineStatus, stages: &[StageKind]
         decision: None,
         pr_review_submitted: None,
         writable_pr: false,
+        resolve_conflicts: false,
+        conflict_base_oid: None,
         owner_pid: Some(std::process::id()),
         created_at: 1,
         seen: None,
@@ -125,6 +129,59 @@ fn a_completed_stage_moves_on_past_a_judge_with_nothing_to_judge() {
     fix.writable_pr = true;
     assert_eq!(fix.move_on(1), Step::Done { read_only: false });
     assert_eq!(fix.stages[2].status, StageStatus::Skipped);
+}
+
+#[test]
+fn a_stage_s_times_follow_its_status() {
+    let mut pipeline = gated("R1");
+    let times = |p: &PipelineRun, i: usize| (p.stages[i].started_at, p.stages[i].ended_at);
+    pipeline.stages[0].status = StageStatus::Running;
+    pipeline.stamp_stages(10);
+    pipeline.stamp_stages(20);
+    assert_eq!(times(&pipeline, 0), (Some(10), None), "its start is kept");
+    assert_eq!(times(&pipeline, 1), (None, None));
+
+    pipeline.stages[0].status = StageStatus::Completed;
+    pipeline.stamp_stages(30);
+    pipeline.stamp_stages(40);
+    assert_eq!(times(&pipeline, 0), (Some(10), Some(30)), "its end is kept");
+
+    pipeline.stages[0].status = StageStatus::Running;
+    pipeline.stamp_stages(50);
+    assert_eq!(
+        times(&pipeline, 0),
+        (Some(50), None),
+        "a new try begins again"
+    );
+
+    pipeline.stages[0].status = StageStatus::Pending;
+    pipeline.stamp_stages(60);
+    assert_eq!(times(&pipeline, 0), (None, None));
+
+    pipeline.stages[0].status = StageStatus::Completed;
+    pipeline.stamp_stages(70);
+    assert_eq!(
+        times(&pipeline, 0),
+        (None, None),
+        "one with no start invents none"
+    );
+
+    // Postil died in this one at 80: it failed at a time nobody knows, and a retry a day later
+    // is not a day old.
+    pipeline.begin_stage(0);
+    pipeline.stamp_stages(80);
+    pipeline.stop("interrupted when Postil closed");
+    pipeline.begin_stage(0);
+    pipeline.stamp_stages(86_480);
+    assert_eq!(times(&pipeline, 0), (Some(86_480), None));
+
+    pipeline.stages[0].status = StageStatus::Completed;
+    pipeline.stamp_stages(86_000);
+    assert_eq!(
+        times(&pipeline, 0),
+        (Some(86_480), Some(86_480)),
+        "a clock set back ends no stage before its start"
+    );
 }
 
 /// A runner on a new repository in `dir`, with no home folder: every launch fails, as
@@ -1823,6 +1880,8 @@ fn a_save_moves_a_pr_diff_to_its_own_file_and_it_is_read_from_there() {
         decision: None,
         pr_review_submitted: None,
         writable_pr: false,
+        resolve_conflicts: false,
+        conflict_base_oid: None,
         owner_pid: None,
         created_at: 1,
         seen: None,
@@ -2050,6 +2109,349 @@ fn clear_done_work_sweeps_safe_done_items_and_orphans_while_preserving_active_an
     }
 }
 
+fn seed_pr_thread(repo: &Repo, wt_base: &Path, id: &str, pr_num: u64, pushed: bool) {
+    let fork = "1111111111111111111111111111111111111111";
+    let tip = "2222222222222222222222222222222222222222";
+    crate::thread::add(
+        repo,
+        &crate::thread::Thread {
+            id: id.to_owned(),
+            path: wt_base.join(id),
+            branch: format!("postil/{id}-test"),
+            fork: fork.to_owned(),
+            base: None,
+            tip: tip.to_owned(),
+            last_run: 1,
+            state: crate::thread::State::Open,
+            skipped: Vec::new(),
+            pull_request: Some(crate::thread::PullRequest {
+                url: format!("https://github.com/o/r/pull/{pr_num}"),
+                state: crate::thread::PullState::Open,
+                last_pushed: Some(if pushed { tip } else { fork }.to_owned()),
+                is_draft: Some(false),
+                target_ref: None,
+            }),
+            mode: crate::thread::Mode::Work,
+            untrusted: false,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn retire_for_closed_pr_or_issues_retires_clean_items_and_guards_active_or_unpushed() {
+    let dir = TempDir::new("work-auto-retire");
+    let runner = runner(&dir);
+    let file = runner.repo.pipelines_file();
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+
+    let make = |id, kind, num, status, stage| {
+        let mut p = sample(id, kind, status, &[stage]);
+        p.number = num;
+        p
+    };
+    let pipes = [
+        // R1: Completed Issue #42 with pushed PR #90 -> safe to retire.
+        make(
+            "R1",
+            WorkKind::Issue,
+            42,
+            PipelineStatus::Completed,
+            StageKind::Implement,
+        ),
+        // R2: Completed PR #90 review pipeline -> safe to retire.
+        make(
+            "R2",
+            WorkKind::PullRequest,
+            90,
+            PipelineStatus::Completed,
+            StageKind::ReviewPropose,
+        ),
+        // R3: Active (Running) Issue #42 -> MUST NOT retire.
+        make(
+            "R3",
+            WorkKind::Issue,
+            42,
+            PipelineStatus::Running,
+            StageKind::Implement,
+        ),
+        // R4: Completed Issue #42 with unpushed local commits -> MUST NOT retire.
+        make(
+            "R4",
+            WorkKind::Issue,
+            42,
+            PipelineStatus::Completed,
+            StageKind::Implement,
+        ),
+        // R5: Unrelated Issue #99 -> MUST NOT retire.
+        make(
+            "R5",
+            WorkKind::Issue,
+            99,
+            PipelineStatus::Completed,
+            StageKind::Implement,
+        ),
+    ];
+    {
+        let mut map = lock(&runner.pipelines);
+        for p in pipes {
+            map.insert(p.id.clone(), p);
+        }
+        save_pipelines(&file, &mut map);
+    }
+
+    let wt = dir.path().join("wt");
+    seed_pr_thread(&runner.repo, &wt, "R1", 90, true);
+    seed_pr_thread(&runner.repo, &wt, "R4", 90, false);
+    for id in ["R1", "R2", "R3", "R4", "R5"] {
+        let line = format!(
+            "{{\"version\":10,\"id\":\"{id}\",\"agent\":\"Fake\",\"notes\":[],\"prompt\":\"work\",\"startedAt\":1}}\n"
+        );
+        fs::write(runs_dir.join(format!("{id}.jsonl")), line).unwrap();
+    }
+
+    let retired = runner.retire_for_closed_pr_or_issues(Some(90), &[42]);
+    assert_eq!(retired, 2, "only clean R1 and R2 retired");
+    for gone in ["R1", "R2"] {
+        assert!(runner.pipeline(gone).is_none(), "{gone} pipeline retired");
+        assert!(
+            !runs_dir.join(format!("{gone}.jsonl")).exists(),
+            "{gone} log retired"
+        );
+        assert!(crate::thread::find(&runner.repo, gone).unwrap().is_none());
+    }
+    for kept in ["R3", "R4", "R5"] {
+        assert!(runner.pipeline(kept).is_some(), "{kept} pipeline kept");
+        assert!(
+            runs_dir.join(format!("{kept}.jsonl")).exists(),
+            "{kept} log kept"
+        );
+    }
+    assert!(
+        crate::thread::find(&runner.repo, "R4").unwrap().is_some(),
+        "R4 thread with unpushed commits must be preserved"
+    );
+}
+
+#[test]
+fn closing_issue_does_not_retire_pipeline_with_still_open_pr_and_clear_done_keeps_open_prs() {
+    let dir = TempDir::new("work-keep-open-pr");
+    let runner = runner(&dir);
+    let file = runner.repo.pipelines_file();
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+
+    let mut open_pr_pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    open_pr_pipe.number = 42;
+    let mut failed_pipe = sample(
+        "R2",
+        WorkKind::Issue,
+        PipelineStatus::Failed,
+        &[StageKind::Implement],
+    );
+    failed_pipe.number = 43;
+    {
+        let mut map = lock(&runner.pipelines);
+        map.insert("R1".to_owned(), open_pr_pipe);
+        map.insert("R2".to_owned(), failed_pipe);
+        save_pipelines(&file, &mut map);
+    }
+    let wt = dir.path().join("wt");
+    seed_pr_thread(&runner.repo, &wt, "R1", 90, true);
+    for id in ["R1", "R2"] {
+        let line = format!(
+            "{{\"version\":10,\"id\":\"{id}\",\"agent\":\"Fake\",\"notes\":[],\"prompt\":\"work\",\"startedAt\":1}}\n"
+        );
+        fs::write(runs_dir.join(format!("{id}.jsonl")), line).unwrap();
+    }
+
+    // Closing Issue #42 alone while PR #90 is still open must NOT retire R1.
+    assert_eq!(runner.retire_for_closed_pr_or_issues(None, &[42]), 0);
+    assert!(runner.pipeline("R1").is_some());
+    assert!(crate::thread::find(&runner.repo, "R1").unwrap().is_some());
+
+    // Bulk clear_done_work must preserve both the Open PR pipeline (R1) and Failed pipeline (R2).
+    let report = runner.clear_done_work().unwrap();
+    assert_eq!(report.removed_pipelines, 0);
+    assert!(runner.pipeline("R1").is_some());
+    assert!(runner.pipeline("R2").is_some());
+}
+
+#[test]
+fn pipeline_pr_text_builds_structured_description_for_easy_lane_without_plan() {
+    let dir = TempDir::new("pipeline-pr-desc");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+
+    let mut pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    pipe.lane = Lane::Easy;
+    pipe.number = 42;
+    pipe.title = "Add PR description builder".to_owned();
+    pipe.plan = None;
+    pipe.implement_run_id = Some("R1".to_owned());
+    insert(&runner, pipe);
+
+    // Write a realistic run log: passing verification command + prose reply + trailing JSON report.
+    let log = concat!(
+        "{\"version\":10,\"id\":\"R1\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"fix #42\",\"startedAt\":1}\n",
+        "{\"kind\":\"tool\",\"id\":\"t1\",\"title\":\"Run cargo test\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"cargo test --locked --lib\"}\n",
+        "{\"kind\":\"toolUpdate\",\"id\":\"t1\",\"status\":\"completed\",\"exit\":0}\n",
+        "{\"kind\":\"message\",\"text\":\"Added structured PR descriptions with Summary, Changes, and Verification sections.\\n\\n```json\\n{\\\"steps\\\":[{\\\"path\\\":\\\"src/run/pull.rs\\\",\\\"lines\\\":[1,10],\\\"why\\\":\\\"Build PR body\\\",\\\"risk\\\":\\\"routine\\\"}],\\\"checks\\\":[]}\\n```\"}\n",
+        "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+    );
+    fs::write(runs_dir.join("R1.jsonl"), log).unwrap();
+
+    let changed = vec![
+        crate::repo::ChangedPath {
+            change: crate::repo::Change::Modified,
+            path: "src/run/pull.rs".to_owned(),
+        },
+        crate::repo::ChangedPath {
+            change: crate::repo::Change::Added,
+            path: "src/run/pull_desc.rs".to_owned(),
+        },
+    ];
+    let (title, body) = runner
+        .pipeline_pr_text_with_changes("R1", &changed)
+        .unwrap();
+    assert_eq!(title, "Add PR description builder (#42)");
+    assert!(body.starts_with("Closes #42\n"), "{body}");
+    assert!(
+        body.contains("### Summary\nAdded structured PR descriptions"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("\"steps\""),
+        "trailing JSON report block must be stripped from prose: {body}"
+    );
+    assert!(
+        body.contains("### Changes\n- `M` `src/run/pull.rs`\n- `A` `src/run/pull_desc.rs`"),
+        "{body}"
+    );
+    assert!(
+        body.contains("### Verification\n- Passed: `cargo test --locked --lib`"),
+        "{body}"
+    );
+}
+
+#[test]
+fn pipeline_pr_text_filters_non_follow_up_history_and_redacts_sensitive_commands() {
+    let dir = TempDir::new("pipeline-pr-desc-hardening");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    let write_log =
+        |id: &str, body: &str| fs::write(runs_dir.join(format!("{id}.jsonl")), body).unwrap();
+
+    let mut pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[
+            StageKind::Plan,
+            StageKind::Implement,
+            StageKind::ReviewJudge,
+        ],
+    );
+    pipe.lane = Lane::Hard;
+    pipe.number = 55;
+    pipe.title = "Harden PR body builder".to_owned();
+    pipe.plan = None;
+    pipe.implement_run_id = Some("R4".to_owned());
+    // Mix rejected plan (R2), failed retry (R3), read-only review (R5), and real follow-up (R6).
+    pipe.history_run_ids = ["R2", "R3", "R5", "R6"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    insert(&runner, pipe);
+
+    write_log(
+        "R2",
+        "{\"version\":10,\"id\":\"R2\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"plan\",\"startedAt\":2,\"readOnly\":true}\n\
+         {\"kind\":\"message\",\"text\":\"REJECTED PLAN NOISE\"}\n\
+         {\"kind\":\"ended\",\"reason\":\"end_turn\"}\n",
+    );
+    write_log(
+        "R3",
+        "{\"version\":10,\"id\":\"R3\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"retry\",\"startedAt\":3,\"followUp\":{\"of\":\"R1\",\"text\":\"retry\"}}\n\
+         {\"kind\":\"message\",\"text\":\"FAILED RETRY NOISE\"}\n\
+         {\"kind\":\"failed\",\"error\":\"boom\"}\n",
+    );
+    write_log(
+        "R4",
+        concat!(
+            "{\"version\":10,\"id\":\"R4\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"impl\",\"startedAt\":4,\"followUp\":{\"of\":\"R1\",\"text\":\"impl\"}}\n",
+            "{\"kind\":\"tool\",\"id\":\"t1\",\"title\":\"Run cargo test\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[]}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t1\",\"status\":\"completed\",\"exit\":0}\n",
+            "{\"kind\":\"tool\",\"id\":\"t2\",\"title\":\"secret\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"GITHUB_TOKEN=ghp_secret123 cargo test\"}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t2\",\"status\":\"completed\",\"exit\":0}\n",
+            "{\"kind\":\"tool\",\"id\":\"t3\",\"title\":\"db\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"DATABASE_URL=postgres://user:pw@host/db pytest\"}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t3\",\"status\":\"completed\",\"exit\":0}\n",
+            "{\"kind\":\"tool\",\"id\":\"t4\",\"title\":\"rg\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"rg 'cargo test' src/\"}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t4\",\"status\":\"completed\",\"exit\":0}\n",
+            "{\"kind\":\"tool\",\"id\":\"t5\",\"title\":\"fail\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"cargo test --fail\"}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t5\",\"status\":\"completed\",\"exit\":1}\n",
+            "{\"kind\":\"tool\",\"id\":\"t6\",\"title\":\"ok\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[],\"command\":\"cargo test --locked --lib\"}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"t6\",\"status\":\"completed\",\"exit\":0}\n",
+            "{\"kind\":\"message\",\"text\":\"Implemented the hardened builder cleanly.\"}\n",
+            "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+        ),
+    );
+    write_log(
+        "R5",
+        "{\"version\":10,\"id\":\"R5\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"review\",\"startedAt\":5,\"readOnly\":true,\"followUp\":{\"of\":\"R4\",\"text\":\"review\"}}\n\
+         {\"kind\":\"message\",\"text\":\"READONLY REVIEW NOISE\"}\n\
+         {\"kind\":\"ended\",\"reason\":\"end_turn\"}\n",
+    );
+    write_log(
+        "R6",
+        "{\"version\":10,\"id\":\"R6\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"fix\",\"startedAt\":6,\"followUp\":{\"of\":\"R4\",\"text\":\"fix\"}}\n\
+         {\"kind\":\"message\",\"text\":\"Applied follow-up polish after review.\"}\n\
+         {\"kind\":\"ended\",\"reason\":\"end_turn\"}\n",
+    );
+
+    let (_, body) = runner.pipeline_pr_text_with_changes("R1", &[]).unwrap();
+    assert!(
+        body.contains("### Summary\nImplemented the hardened builder cleanly."),
+        "{body}"
+    );
+    assert!(
+        body.contains("### Follow-up Updates\nApplied follow-up polish after review."),
+        "{body}"
+    );
+    for forbidden in [
+        "REJECTED PLAN NOISE",
+        "FAILED RETRY NOISE",
+        "READONLY REVIEW NOISE",
+        "ghp_secret123",
+        "postgres://user:pw",
+        "rg 'cargo test'",
+        "cargo test --fail",
+        "Run cargo test",
+    ] {
+        assert!(
+            !body.contains(forbidden),
+            "leaked `{forbidden}` in:\n{body}"
+        );
+    }
+    assert!(
+        body.contains("- Passed: `cargo test --locked --lib`"),
+        "{body}"
+    );
+}
+
 #[test]
 fn implement_stage_decision_escalation_stops_pipeline_without_holding_active_slot() {
     let stages = [
@@ -2275,5 +2677,203 @@ fn is_pr_thread_stays_true_for_persisted_untrusted_threads_and_other_window_pr_p
     assert!(
         runner.is_pr_thread(&legacy_thread),
         "PR pipeline on disk from another window must keep thread sandboxed"
+    );
+}
+
+#[test]
+fn empty_read_only_stage_reply_after_denied_tool_reports_blocked_command() {
+    let dir = TempDir::new("pipeline-denied-tool-empty-reply");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+
+    // Case 1: Primary Reviewer ends with an empty reply after read-only mode blocks `git status`.
+    let mut pr = sample(
+        "R1",
+        WorkKind::PullRequest,
+        PipelineStatus::Running,
+        &[StageKind::ReviewPropose, StageKind::ReviewJudge],
+    );
+    pr.stages[0].run_id = Some("R1".to_owned());
+    insert(&runner, pr);
+
+    let r1_log = concat!(
+        "{\"version\":10,\"id\":\"R1\",\"agent\":\"Antigravity\",\"notes\":[],\"prompt\":\"review\",\"startedAt\":1,\"readOnly\":true}\n",
+        "{\"kind\":\"tool\",\"id\":\"c1\",\"title\":\"git status && git log\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[]}\n",
+        "{\"kind\":\"permission\",\"request\":0,\"toolCall\":\"c1\",\"title\":\"git status && git log\",\"options\":[{\"id\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"id\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}\n",
+        "{\"kind\":\"answer\",\"request\":0,\"option\":\"deny\"}\n",
+        "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+    );
+    fs::write(runs_dir.join("R1.jsonl"), r1_log).unwrap();
+    let ended = runner.run_by_id("R1").unwrap();
+    runner.advance_pipeline("R1", &ended, true);
+
+    let failed = runner.pipeline("R1").unwrap();
+    assert_eq!(failed.status, PipelineStatus::Failed);
+    let err = failed.stages[0].error.as_deref().unwrap_or_default();
+    assert!(
+        err.contains("read-only mode blocked tool call `git status && git log`"),
+        "expected blocked-tool diagnostic instead of generic json error: {err}"
+    );
+
+    // Case 2: Read-only ReviewJudge ending with an empty reply and no denied tool still fails.
+    let mut judge_only = sample(
+        "R2",
+        WorkKind::PullRequest,
+        PipelineStatus::Running,
+        &[StageKind::ReviewJudge],
+    );
+    judge_only.stages[0].run_id = Some("R2".to_owned());
+    insert(&runner, judge_only);
+
+    let r2_log = concat!(
+        "{\"version\":10,\"id\":\"R2\",\"agent\":\"Antigravity\",\"notes\":[],\"prompt\":\"judge\",\"startedAt\":2,\"readOnly\":true}\n",
+        "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+    );
+    fs::write(runs_dir.join("R2.jsonl"), r2_log).unwrap();
+    let ended2 = runner.run_by_id("R2").unwrap();
+    runner.advance_pipeline("R2", &ended2, true);
+
+    let failed2 = runner.pipeline("R2").unwrap();
+    assert_eq!(failed2.status, PipelineStatus::Failed);
+    let err2 = failed2.stages[0].error.as_deref().unwrap_or_default();
+    assert!(
+        err2.contains("ended its turn without replying"),
+        "empty read-only judge reply must fail clearly: {err2}"
+    );
+}
+
+#[test]
+fn denied_tool_diagnostics_cover_preamble_tool_update_redaction_and_writable_stages() {
+    let dir = TempDir::new("pipeline-denied-tool-edges");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    let write_log =
+        |id: &str, body: &str| fs::write(runs_dir.join(format!("{id}.jsonl")), body).unwrap();
+
+    // Case 1: Read-only ReviewJudge emits a short preamble before calling a blocked shell command
+    // reported via `ToolUpdate` (with blank `Permission.title`), then aborts without verdicts.
+    let mut judge = sample(
+        "R1",
+        WorkKind::PullRequest,
+        PipelineStatus::Running,
+        &[StageKind::ReviewJudge],
+    );
+    judge.stages[0].run_id = Some("R1".to_owned());
+    insert(&runner, judge);
+    write_log(
+        "R1",
+        concat!(
+            "{\"version\":10,\"id\":\"R1\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"judge\",\"startedAt\":1,\"readOnly\":true}\n",
+            "{\"kind\":\"message\",\"text\":\"Let me inspect git history first.\"}\n",
+            "{\"kind\":\"tool\",\"id\":\"c1\",\"title\":\"Terminal\",\"tool\":\"execute\",\"status\":\"in_progress\",\"places\":[],\"output\":[]}\n",
+            "{\"kind\":\"toolUpdate\",\"id\":\"c1\",\"command\":\"git log -n 5\"}\n",
+            "{\"kind\":\"permission\",\"request\":0,\"toolCall\":\"c1\",\"title\":null,\"options\":[{\"id\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"id\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_always\"}]}\n",
+            "{\"kind\":\"answer\",\"request\":0,\"option\":\"deny\"}\n",
+            "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+        ),
+    );
+    runner.advance_pipeline("R1", &runner.run_by_id("R1").unwrap(), true);
+    let failed_judge = runner.pipeline("R1").unwrap();
+    assert_eq!(failed_judge.status, PipelineStatus::Failed);
+    let err = failed_judge.stages[0].error.as_deref().unwrap_or_default();
+    assert!(
+        err.contains("read-only mode blocked tool call `git log -n 5`"),
+        "expected ToolUpdate command fallback on aborted preamble judge: {err}"
+    );
+
+    // Case 2: Sensitive command in denied permission is redacted without stuttering `tool call`.
+    let mut secret_pr = sample(
+        "R2",
+        WorkKind::PullRequest,
+        PipelineStatus::Running,
+        &[StageKind::ReviewPropose],
+    );
+    secret_pr.stages[0].run_id = Some("R2".to_owned());
+    insert(&runner, secret_pr);
+    write_log(
+        "R2",
+        concat!(
+            "{\"version\":10,\"id\":\"R2\",\"agent\":\"Antigravity\",\"notes\":[],\"prompt\":\"review\",\"startedAt\":2,\"readOnly\":true}\n",
+            "{\"kind\":\"message\",\"text\":\"Checking tests...\"}\n",
+            "{\"kind\":\"permission\",\"request\":0,\"toolCall\":\"c2\",\"title\":\"GITHUB_TOKEN=ghp_secret999 cargo test\",\"options\":[{\"id\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}\n",
+            "{\"kind\":\"answer\",\"request\":0,\"option\":\"deny\"}\n",
+            "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+        ),
+    );
+    runner.advance_pipeline("R2", &runner.run_by_id("R2").unwrap(), true);
+    let failed_secret = runner.pipeline("R2").unwrap();
+    let err2 = failed_secret.stages[0].error.as_deref().unwrap_or_default();
+    assert!(
+        err2.contains("read-only mode blocked a tool call"),
+        "redacted tool should use clean unnamed wording: {err2}"
+    );
+    assert!(!err2.contains("ghp_secret999"), "secret leaked: {err2}");
+}
+
+#[test]
+fn denied_tool_diagnostics_use_neutral_wording_on_writable_stages_and_ignore_non_rejections() {
+    let dir = TempDir::new("pipeline-denied-tool-writable");
+    let runner = runner(&dir);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    let write_log =
+        |id: &str, body: &str| fs::write(runs_dir.join(format!("{id}.jsonl")), body).unwrap();
+
+    // Writable Implement stage with rejected tool and empty reply uses neutral wording;
+    // allowed/withdrawn answers are ignored and empty Implement without denial still completes.
+    let mut writable = sample(
+        "R3",
+        WorkKind::Issue,
+        PipelineStatus::Running,
+        &[StageKind::Implement],
+    );
+    writable.stages[0].run_id = Some("R3".to_owned());
+    insert(&runner, writable);
+    write_log(
+        "R3",
+        concat!(
+            "{\"version\":10,\"id\":\"R3\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"impl\",\"startedAt\":3}\n",
+            "{\"kind\":\"permission\",\"request\":0,\"toolCall\":\"c3\",\"title\":\"gh pr merge 1\",\"options\":[{\"id\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}\n",
+            "{\"kind\":\"answer\",\"request\":0,\"option\":\"deny\"}\n",
+            "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+        ),
+    );
+    runner.advance_pipeline("R3", &runner.run_by_id("R3").unwrap(), true);
+    let failed_writable = runner.pipeline("R3").unwrap();
+    assert_eq!(failed_writable.status, PipelineStatus::Failed);
+    let err3 = failed_writable.stages[0]
+        .error
+        .as_deref()
+        .unwrap_or_default();
+    assert!(
+        err3.contains("tool call `gh pr merge 1` was rejected"),
+        "writable rejection should not blame read-only mode: {err3}"
+    );
+
+    let mut clean_writable = sample(
+        "R4",
+        WorkKind::Issue,
+        PipelineStatus::Running,
+        &[StageKind::Implement],
+    );
+    clean_writable.stages[0].run_id = Some("R4".to_owned());
+    insert(&runner, clean_writable);
+    write_log(
+        "R4",
+        concat!(
+            "{\"version\":10,\"id\":\"R4\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"impl\",\"startedAt\":4}\n",
+            "{\"kind\":\"permission\",\"request\":0,\"toolCall\":\"c4\",\"title\":\"cargo test\",\"options\":[{\"id\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}\n",
+            "{\"kind\":\"answer\",\"request\":0,\"option\":\"allow\"}\n",
+            "{\"kind\":\"permission\",\"request\":1,\"toolCall\":\"c5\",\"title\":\"withdrawn\",\"options\":[{\"id\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}\n",
+            "{\"kind\":\"answer\",\"request\":1,\"option\":null}\n",
+            "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
+        ),
+    );
+    runner.advance_pipeline("R4", &runner.run_by_id("R4").unwrap(), true);
+    assert_eq!(
+        runner.pipeline("R4").unwrap().status,
+        PipelineStatus::Completed
     );
 }

@@ -264,71 +264,8 @@ button.changes-fold:focus-visible {
   gap: 8px;
 }
 
-/* The dialog for a note on a whole file or folder: one text box, so narrower than a note's
-   detail. */
-.note-dialog.path-note {
-  width: min(var(--dialog-narrow), 100vw - 48px);
-}
-
 .path-note-input {
   resize: vertical;
-}
-
-/* The list a name with several definitions opens (ui/definitions-dialog.js). */
-.note-dialog.definitions-dialog {
-  width: min(var(--dialog-narrow), 100vw - 48px);
-}
-
-.definitions-list {
-  overflow-y: auto;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.definition-card {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 8px var(--card-pad-x);
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-}
-
-.definition-card:hover,
-.definition-card:focus-visible,
-.definition-card.active {
-  background: var(--hover);
-  border-color: var(--accent);
-  outline: none;
-}
-
-.mru-filter {
-  padding: 10px 10px 4px;
-}
-
-.mru-filter .field {
-  width: 100%;
-}
-
-.definition-kind {
-  flex: none;
-  min-width: 64px;
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-}
-
-.definition-place {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font: var(--fs-sm) var(--font-mono);
 }
 
 /* Focus mode: the code alone, centered at a readable width (Cmd-\). */
@@ -339,10 +276,12 @@ body.focus-mode {
     max(0px, (100% - 1120px) / 2)
     minmax(0, 1fr)
     max(0px, (100% - 1120px) / 2);
-  /* The rail is hidden; the code starts below the window buttons. */
-  padding: var(--titlebar-height) 0 var(--gap) 0;
+  padding: 0 0 var(--gap);
+  --dock-room: 0px;
 }
 
+body.focus-mode > .top-bar,
+body.focus-mode > .code-dock,
 body.focus-mode > .left-rail,
 body.focus-mode > .tray {
   visibility: hidden;
@@ -415,34 +354,10 @@ body.focus-mode .code {
   border-color: var(--accent);
 }
 
-/* Dialogs, the toast, and the views over the code come in short and end still (docs/design.md,
-   "Motion"). */
-.note-dialog[open],
-.settings[open],
-.wizard[open] {
-  animation: dialog-in 120ms ease-out;
-}
-
-.note-dialog[open]::backdrop,
-.settings[open]::backdrop,
-.wizard[open]::backdrop {
-  animation: fade-in 120ms ease-out;
-}
-
-.toast:not([hidden]) {
-  animation: toast-in 120ms ease-out;
-}
-
+/* The views over the code come in short and end still (docs/design.md, "Motion"). */
 .changes-view:not([hidden]),
 .prompt-preview:not([hidden]) {
   animation: fade-in 120ms ease-out;
-}
-
-@keyframes dialog-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px) scale(0.98);
-  }
 }
 
 @keyframes fade-in {
@@ -451,30 +366,13 @@ body.focus-mode .code {
   }
 }
 
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translate(-50%, 6px);
-  }
-}
-
-/* Usage strip, live quota popover, and Usage report dialog. */
+/* The quotas in the top bar and the menus. */
 
 .quota-strip {
-  width: 100%;
-  /* One grid for every row, so the bars share a column and the values another. */
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 28px auto;
-  align-items: center;
-  gap: 5px 8px;
-  margin-bottom: 0;
-  padding: 8px 10px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
   color: var(--text-soft);
   font: inherit;
-  text-align: left;
 }
 
 .quota-strip:hover,
@@ -484,26 +382,6 @@ body.focus-mode .code {
   border-color: var(--border-strong);
   color: var(--text-strong);
   outline: none;
-}
-
-.quota-strip-row {
-  display: contents;
-}
-
-.quota-strip-agent {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: var(--fs-sm);
-  font-weight: 500;
-  color: var(--text-strong);
-}
-
-.quota-strip-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .quota-mini-track {
@@ -530,156 +408,6 @@ body.focus-mode .code {
   background: var(--attention);
 }
 
-.quota-strip-bar {
-  display: flex;
-}
-
-.quota-strip-bar .quota-mini-track {
-  width: 100%;
-}
-
-.quota-strip-text {
-  text-align: right;
-  font: 500 var(--fs-xs) var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-/* Crosses the minmax(0, 1fr) name column, so the grid gives its width to no track. */
-.quota-strip-row.is-credits {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.quota-popover {
-  position: fixed;
-  z-index: 12;
-  width: 316px;
-  max-height: min(460px, 100vh - 24px);
-  display: flex;
-  flex-direction: column;
-  background: color-mix(in srgb, var(--raised) 96%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-menu);
-  color: var(--text);
-  outline: none;
-  overflow: hidden;
-}
-
-.quota-popover:not([hidden]) {
-  animation: fade-in 100ms ease-out;
-}
-
-.quota-popover-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 6px 0 var(--pane-pad);
-  border-bottom: 1px solid var(--border);
-  min-height: var(--header-height);
-}
-
-.quota-popover-title {
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
-.quota-popover-btn {
-  height: var(--control-sm);
-  padding: 0 8px;
-}
-
-.quota-popover-body {
-  flex: 1;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-}
-
-.quota-popover-agent {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 10px 12px;
-}
-
-.quota-popover-agent + .quota-popover-agent {
-  border-top: 1px solid var(--border);
-}
-
-.quota-popover-agent-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.quota-popover-agent-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-md);
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
-.quota-popover-windows {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.quota-popover-win {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.quota-popover-win-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: var(--fs-sm);
-}
-
-.quota-popover-win-meta {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 7px;
-  flex: none;
-}
-
-.quota-popover-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--card);
-}
-
-.quota-popover-summary {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: var(--fs-xs) var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-}
-
 .usage-warn-dot {
   position: absolute;
   top: 6px;
@@ -693,141 +421,6 @@ body.focus-mode .code {
 
 .usage-warn-dot.is-critical {
   background: var(--attention);
-}
-
-.usage-dialog {
-  width: min(var(--dialog-standard), 100vw - 48px);
-}
-
-.usage-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
-
-.usage-header-actions .dialog-close {
-  margin-left: 2px;
-}
-
-.usage-toolbar {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px var(--dialog-pad);
-  border-bottom: 1px solid var(--border);
-}
-
-.usage-toolbar .segment {
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.usage-body {
-  padding: var(--dialog-pad);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.usage-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 18px;
-  padding: var(--card-pad-y) var(--card-pad-x);
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-
-.usage-stat {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-}
-
-.usage-stat-value {
-  font: 600 var(--fs-md) var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-strong);
-}
-
-.usage-stat-label {
-  font-size: var(--fs-sm);
-  color: var(--text-muted);
-}
-
-.usage-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.usage-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: var(--card-pad-x);
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-
-.usage-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.usage-card-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.usage-agent-name {
-  font-size: var(--fs-md);
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
-.usage-card-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
-.usage-pill {
-  color: var(--text-muted);
-}
-
-.usage-pill.enabled {
-  color: var(--accent);
-  border-color: var(--border-strong);
-}
-
-.usage-pill.plan {
-  background: var(--raised);
-  color: var(--text-soft);
-}
-
-.usage-sub {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.usage-sub + .usage-sub {
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
 }
 
 .usage-note {
@@ -847,28 +440,6 @@ body.focus-mode .code {
 
 .usage-note.is-error {
   color: var(--attention);
-}
-
-.quota-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.quota-row {
-  display: grid;
-  grid-template-columns: minmax(110px, 1.3fr) minmax(80px, 1.5fr) 40px minmax(88px, auto);
-  align-items: center;
-  gap: 10px;
-  font-size: var(--fs-sm);
-}
-
-.quota-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-soft);
 }
 
 .quota-track {
@@ -891,108 +462,6 @@ body.focus-mode .code {
 
 .quota-fill.tone-critical {
   background: var(--attention);
-}
-
-.quota-pct {
-  text-align: right;
-  font: 500 var(--fs-xs) var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-strong);
-}
-
-.quota-reset {
-  text-align: right;
-  font-size: var(--fs-sm);
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.quota-credit {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-top: 2px;
-  font-size: var(--fs-sm);
-}
-
-.quota-credit-value {
-  font: var(--fs-xs) var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-strong);
-}
-
-.usage-models {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.usage-model-row {
-  display: grid;
-  grid-template-columns: minmax(120px, 2fr) 44px 68px 60px 64px;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 0;
-  font-size: var(--fs-sm);
-}
-
-.usage-model-head {
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 4px;
-  margin-bottom: 2px;
-}
-
-.usage-col-model {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--text-strong);
-}
-
-.usage-model-head .usage-col-model {
-  font-family: inherit;
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-}
-
-.usage-col-num {
-  text-align: right;
-  font: var(--fs-xs) var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-soft);
-}
-
-.usage-model-head .usage-col-num {
-  font-family: inherit;
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-}
-
-.usage-empty {
-  padding: 20px 16px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-
-.usage-empty-title {
-  margin: 0 0 4px;
-  font-weight: 500;
-  color: var(--text-strong);
-}
-
-.usage-footer-hint {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 /* Team memory: the tray's Memory tab and a memory's dialog (memory-tab.js, memory-dialog.js) */

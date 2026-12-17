@@ -2,14 +2,8 @@
 // Supports filtering notes, inline editing (`⌘↵` save), code navigation, sending a note alone,
 // resolving/reopening, remembering to team memory, and inspecting a linked run's response.
 
-import {
-  actOnSecondClick,
-  el,
-  focusUnlessTyping,
-  isComposing,
-  showToast,
-  statusIcon,
-} from "./dom.js";
+import { hero, holdButton, iconButton, pill, toneOf } from "./cockpit-parts.js";
+import { el, focusUnlessTyping, isComposing, showToast, statusIcon } from "./dom.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { isMemoryId } from "./memory.js";
 import { fullPlace } from "./note-place.js";
@@ -83,7 +77,7 @@ export function notesPanel({
   function guardEditDraft(action) {
     const holder = draftHolder();
     if (!holder) return false;
-    showToast(`Save or cancel your edit of ${holder.noteId} before ${action}.`);
+    showToast(`Save or cancel your edit of ${holder.noteId} before ${action}.`, "you");
     selectNote(holder.noteId);
     return true;
   }
@@ -122,23 +116,21 @@ export function notesPanel({
     const groups = groupNotes(notes, statusOf);
     const sendableOpen = notes.filter(waitsToSend).length;
 
-    const titleGroup = el("div", "runs-detail-title-group");
-    titleGroup.append(
-      statusIcon("open"),
-      el("span", "hub-pane-title", "Open Notes"),
-      el("span", "meta", `${sendableOpen} ready to send · ${notes.length} total`),
-    );
-
-    const actions = el("div", "runs-detail-actions");
+    const head = hero({
+      tone: sendableOpen > 0 ? "you" : "rest",
+      icon: "note",
+      title: sendableOpen === 1 ? "1 note to send" : `${sendableOpen} notes to send`,
+      sub: `${notes.length} in all`,
+    });
+    const acts = [];
     if (state.projectOpen && sendableOpen > 0 && !runs.full()) {
-      const sendBtn = el(
-        "button",
-        "button primary",
-        sendableOpen === 1 ? "Send 1 open…" : `Send ${sendableOpen} open…`,
-      );
-      sendBtn.type = "button";
-      sendBtn.addEventListener("click", () => openSendInWorkspace());
-      actions.append(sendBtn);
+      const send = pill("Send", () => openSendInWorkspace(), {
+        main: true,
+        icon: "arrowUp",
+        key: "notes-send",
+      });
+      send.classList.add("dock-main");
+      acts.push(send);
     }
 
     const sections = [];
@@ -205,7 +197,7 @@ export function notesPanel({
       );
     }
 
-    return { titleGroup, actions, sections };
+    return { head, acts, sections };
   }
 
   function noteSignature(note) {
@@ -243,54 +235,66 @@ export function notesPanel({
 
   function buildNote(note, { card, run, shown, isEditing, threadBusy }) {
     streamReply = null;
-    const titleGroup = el("div", "runs-detail-title-group");
-    titleGroup.append(
-      statusIcon(card.status.kind),
-      el("span", "run-id", note.id),
-      el("span", "hub-pane-title", fullPlace(note)),
-      el("span", "runs-followup-badge", isAsk(note) ? "Question" : "Change"),
-    );
-
-    const actions = el("div", "runs-detail-actions");
-    const openCodeBtn = el("button", "button", "Open in Code");
-    openCodeBtn.type = "button";
-    openCodeBtn.addEventListener("click", () => {
-      if (guardEditDraft("opening in Code")) return;
-      openNoteInCode(note);
+    const ask = isAsk(note);
+    const head = hero({
+      tone: toneOf(card.status.tone),
+      icon: ask ? "ask" : "note",
+      agent: run?.agent,
+      title: card.status.label,
+      sub: [note.id, fullPlace(note)],
+      busy: isLive(run),
     });
-    actions.append(openCodeBtn);
+    const tools = [
+      iconButton(
+        "code",
+        "Open in Code",
+        () => {
+          if (guardEditDraft("opening in Code")) return;
+          openNoteInCode(note);
+        },
+        { key: `note-code:${note.id}` },
+      ),
+    ];
+    const acts = [];
+    const more = [];
 
-    if (card.sendable) {
-      const sendBtn = el("button", "button primary", "Send alone");
-      sendBtn.type = "button";
-      sendBtn.title = "Send now · Shift-click to preview prompt";
-      sendBtn.addEventListener("click", (event) => {
-        if (guardEditDraft("sending it")) return;
-        void sendNoteAlone(note, { review: event.shiftKey });
-      });
-      actions.append(sendBtn);
-    }
-
-    if (!isResolved(note)) {
-      const resBtn = el("button", "button", "Resolve");
-      resBtn.type = "button";
-      const askLive = isAsk(note) && isLive(run);
-      resBtn.disabled = askLive;
-      if (askLive) resBtn.title = "Wait for the answer to finish";
-      resBtn.addEventListener("click", () => {
-        if (guardEditDraft("resolving it")) return;
-        void resolveNote(note);
-      });
-      actions.append(resBtn);
+    if (isResolved(note)) {
+      acts.push(
+        pill(
+          "Reopen",
+          () => {
+            if (guardEditDraft("reopening it")) return;
+            void reopenNote(note);
+          },
+          { key: `note-reopen:${note.id}` },
+        ),
+      );
     } else {
-      const reopenBtn = el("button", "button", "Reopen");
-      reopenBtn.type = "button";
-      reopenBtn.addEventListener("click", () => {
-        if (guardEditDraft("reopening it")) return;
-        void reopenNote(note);
-      });
-      actions.append(reopenBtn);
+      const askLive = ask && isLive(run);
+      const resolve = pill(
+        "Resolve",
+        () => {
+          if (guardEditDraft("resolving it")) return;
+          void resolveNote(note);
+        },
+        { key: `note-resolve:${note.id}`, disabled: askLive, main: !card.sendable, icon: "check" },
+      );
+      if (askLive) resolve.title = "Wait for the answer to finish";
+      acts.push(resolve);
     }
+    if (card.sendable) {
+      const send = pill(
+        "Send",
+        (event) => {
+          if (guardEditDraft("sending it")) return;
+          void sendNoteAlone(note, { review: event.shiftKey });
+        },
+        { key: `note-send:${note.id}`, main: true, icon: "arrowUp" },
+      );
+      send.title = "Send this note alone. Shift-click shows the prompt first.";
+      acts.push(send);
+    }
+    acts.at(-1).classList.add("dock-main");
 
     const sections = [];
     if (note.anchor === "lost") {
@@ -305,73 +309,48 @@ export function notesPanel({
 
     if (note.snippet) {
       const snipSec = el("section", "runs-detail-section");
-      snipSec.append(
-        el("div", "hub-subhead", `Code Context · ${fullPlace(note)}`),
-        el("pre", "run-code reviews-snippet", note.snippet),
-      );
+      snipSec.append(el("pre", "run-code reviews-snippet", note.snippet));
       sections.push(snipSec);
     }
 
     const bodySec = el("section", "runs-detail-section");
-    const bodyHead = el("div", "reviews-section-bar");
-    bodyHead.append(el("div", "hub-subhead", isAsk(note) ? "Question" : "Note"));
-    const bodyBtns = el("div", "runs-detail-actions");
     if (!isEditing) {
-      const editBtn = el("button", "button", "Edit");
-      editBtn.type = "button";
-      editBtn.addEventListener("click", () => {
+      const edit = () => {
         dropEditOfGoneNote();
         if (editing && editing.noteId !== note.id && editing.text !== editing.original) {
-          showToast(`Save or cancel your edit of ${editing.noteId} first.`);
+          showToast(`Save or cancel your edit of ${editing.noteId} first.`, "you");
           selectNote(editing.noteId);
           return;
         }
         editing = { noteId: note.id, text: note.body, original: note.body, saving: false };
         onRedraw();
-      });
-      bodyBtns.append(editBtn);
-
-      if (isAsk(note)) {
-        const makeBtn = el("button", "button", "Make Change Note");
-        makeBtn.type = "button";
-        makeBtn.addEventListener("click", async () => {
-          makeBtn.disabled = true;
+      };
+      tools.push(iconButton("note", "Edit", edit, { key: `note-edit-open:${note.id}` }));
+      const kept = isMemoryId(note.memory);
+      tools.push(
+        iconButton(
+          "database",
+          threadBusy ? "Wait for the run" : kept ? "View Memory" : "Remember",
+          () => (kept ? openMemory(note.memory) : rememberNote(note)),
+          { key: `note-memory:${note.id}`, disabled: Boolean(threadBusy) },
+        ),
+        holdButton("trash", "Delete", () => void deleteNote(note), {
+          key: `note-delete:${note.id}`,
+        }),
+      );
+      if (ask) {
+        const make = pill("Make a change note", async () => {
+          make.disabled = true;
           try {
             const problem = await makeNoteFromAsk(note);
             if (problem) onError(problem);
           } finally {
-            makeBtn.disabled = false;
+            make.disabled = false;
           }
         });
-        bodyBtns.append(makeBtn);
+        more.push(make);
       }
-
-      const hasMemory = isMemoryId(note.memory);
-      const memBtn = el("button", "button", hasMemory ? "View Memory" : "Remember");
-      memBtn.type = "button";
-      memBtn.disabled = Boolean(threadBusy);
-      if (threadBusy) memBtn.title = "Wait for the run";
-      memBtn.addEventListener("click", () => {
-        if (hasMemory) openMemory(note.memory);
-        else rememberNote(note);
-      });
-      bodyBtns.append(memBtn);
-
-      const delBtn = el("button", "button", "Delete");
-      delBtn.type = "button";
-      actOnSecondClick(delBtn, {
-        arm: () => {
-          delBtn.textContent = "Confirm Delete";
-        },
-        disarm: () => {
-          delBtn.textContent = "Delete";
-        },
-        act: () => void deleteNote(note),
-      });
-      bodyBtns.append(delBtn);
     }
-    bodyHead.append(bodyBtns);
-    bodySec.append(bodyHead);
 
     if (isEditing) {
       const editor = el("div", "reviews-note-editor");
@@ -411,7 +390,7 @@ export function notesPanel({
           event.preventDefault();
           event.stopPropagation();
           if (editing.text.trim() && editing.text !== editing.original) {
-            showToast("Save or cancel your edit of this note.");
+            showToast("Save or cancel your edit of this note.", "you");
             return;
           }
           editing = null;
@@ -419,17 +398,19 @@ export function notesPanel({
         }
       });
       const editActions = el("div", "plan-gate-actions");
-      const cancelBtn = el("button", "button", "Cancel");
-      cancelBtn.type = "button";
-      cancelBtn.disabled = editing.saving;
-      cancelBtn.addEventListener("click", () => {
-        editing = null;
-        onRedraw();
+      const { saving } = editing;
+      const cancelBtn = pill(
+        "Cancel",
+        () => {
+          editing = null;
+          onRedraw();
+        },
+        { disabled: saving },
+      );
+      const saveBtn = pill(saving ? "Saving…" : "Save", () => void saveEdit(), {
+        main: true,
+        disabled: saving,
       });
-      const saveBtn = el("button", "button primary", editing.saving ? "Saving…" : "Save");
-      saveBtn.type = "button";
-      saveBtn.disabled = editing.saving;
-      saveBtn.addEventListener("click", () => void saveEdit());
       editActions.append(cancelBtn, saveBtn);
       editor.append(textarea, editActions);
       bodySec.append(editor);
@@ -447,20 +428,18 @@ export function notesPanel({
       const runInfo = el("div", "runs-detail-title-group");
       runInfo.append(
         statusIcon(card.status.kind),
-        el("span", "run-id", run.id),
         el("span", "runs-card-agent", run.agent),
         el("span", `run-entry-status tone-${statusLine(run).tone}`, statusWord(run)),
       );
       const runBtns = el("div", "runs-detail-actions");
-      const openRunBtn = el("button", "button", "Open Run");
-      openRunBtn.type = "button";
-      openRunBtn.addEventListener("click", () => selectRunNode(run.id));
-      runBtns.append(openRunBtn);
+      runBtns.append(
+        iconButton("terminal", `Open run ${run.id}`, () => selectRunNode(run.id), {
+          key: `note-run:${note.id}`,
+        }),
+      );
       if (hasBeforeSnapshot(run)) {
-        const diffBtn = el("button", "button", "Walkthrough");
-        diffBtn.type = "button";
-        diffBtn.addEventListener("click", () => showChanges(run.id, run.id));
-        runBtns.append(diffBtn);
+        const walk = () => showChanges(run.id, run.id);
+        runBtns.append(iconButton("diff", "Changes", walk, { key: `note-diff:${note.id}` }));
       }
       runHead.append(runInfo, runBtns);
       runSec.append(runHead);
@@ -515,7 +494,7 @@ export function notesPanel({
       sections.push(runSec);
     }
 
-    return { titleGroup, actions, sections };
+    return { head, tools, acts, more, sections, links: false };
   }
 
   return {

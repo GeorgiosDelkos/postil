@@ -12,6 +12,7 @@ import {
   isLive,
   isOpen,
   isResolved,
+  openPermission,
   openQuestion,
   sentIn,
   statusLine,
@@ -192,6 +193,14 @@ export function changedFiles(note, run) {
     byPath.set(diff.path, [...(byPath.get(diff.path) ?? []), diff]);
   }
   return [...byPath].map(([path, diffs]) => ({ path, ...diffStats(diffs) }));
+}
+
+// The files a run's tool calls have changed so far, each once.
+export function changedPaths(run) {
+  const paths = foldRun(run.entries ?? [])
+    .items.filter((item) => item.type === "tool")
+    .flatMap((tool) => tool.output.filter((part) => part.type === "diff").map((part) => part.path));
+  return [...new Set(paths)];
 }
 
 // The tray's groups, each in the tray's order: the notes of the live run, the open ones, the
@@ -556,6 +565,23 @@ export function threadKey(thread) {
   return `[${thread.map(shownOnce).join(",")}]`;
 }
 
+// Narrow digest of a live run shown alongside a read-only PR review detail. On the Review & Diff
+// tab, streaming tool calls and agent text are not rendered, so only stop-button state and open
+// permission/question prompts should invalidate the view. On the Audit Log tab, `includeActivity`
+// also tracks the lifecycle stepper's activity line.
+export function prLiveRunKey(liveRun, { includeActivity = false } = {}) {
+  if (!liveRun) return null;
+  const items = isLive(liveRun) ? foldRun(liveRun.entries).items : null;
+  return [
+    liveRun.id,
+    liveRun.status,
+    liveRun.status === "cancelling" ? (liveRun.forceIn ?? 0) === 0 : null,
+    items ? (openPermission(items)?.request ?? null) : null,
+    items ? (openQuestion(items)?.request ?? null) : null,
+    includeActivity ? liveRunActivity(liveRun) : null,
+  ];
+}
+
 // A turn's part of the key, as JSON. A turn is a view of the run the store never changes: a
 // run that goes on gets a new view with each fetch, and one no longer live keeps its view
 // while the store holds it (run-store.js). So the part is worked out once per view, not again
@@ -791,4 +817,33 @@ export function pipelineSummary(pipeline) {
   let progress = going ? null : 1;
   if (stages.length) progress = finished / stages.length;
   return { tone, text, progress, segments, facts };
+}
+
+// Concise, human-readable activity description for a live agent run (e.g. active tool call or
+// running step count) so the engineer sees what is happening right now instead of "Working".
+export function liveRunActivity(run) {
+  if (!run) return "Starting agent…";
+  if (run.status === "waiting") return "Waiting for your answer…";
+  if (run.status === "cancelling") return "Stopping…";
+  if (!run.entries?.length) return "Starting agent…";
+  const { items } = foldRun(run.entries);
+  const tools = items.filter((item) => item.type === "tool");
+  const active = [...tools]
+    .reverse()
+    .find((t) => (t.status === "in_progress" || t.status === "pending") && t.title?.trim());
+  if (active) {
+    const title = active.title.trim().replace(/\s+/g, " ");
+    return title.length > 72 ? `${title.slice(0, 71)}…` : title;
+  }
+  if (tools.length > 0) {
+    const edits = tools.filter((t) => t.tool === "edit").length;
+    const cmds = tools.filter((t) => t.tool === "execute").length;
+    const parts = [`${tools.length} ${tools.length === 1 ? "step" : "steps"}`];
+    if (edits > 0) parts.push(`${edits} ${edits === 1 ? "edit" : "edits"}`);
+    if (cmds > 0) parts.push(`${cmds} ${cmds === 1 ? "command" : "commands"}`);
+    return parts.join(" · ");
+  }
+  if (items.some((i) => i.type === "message")) return "Writing response…";
+  const hasThought = items.some((i) => i.type === "thought");
+  return hasThought ? "Reasoning…" : "Starting agent…";
 }

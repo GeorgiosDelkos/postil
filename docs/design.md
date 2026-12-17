@@ -35,33 +35,40 @@ edits in isolated worktrees.
 
 ## The loop
 
-1. **Open.** `postil .` in a repository; or `postil` alone, which shows the welcome screen:
-   Open Folder (`Cmd-O`, the native dialog), the recent projects, or a folder dropped on the
-   window. A folder outside any repository gets an offer to make it one (`git init`). One
-   window shows one project; opening another replaces it, and the project name in the sidebar
-   leads back to the welcome screen. The file list comes from `git ls-files` plus untracked
+1. **Open.** `postil .` in a repository; or `postil` alone, which shows the projects: a tile
+   for each, the open one lit by how it stands, and Open (`Cmd-O`, the native dialog). A folder
+   dropped on the window opens too. A folder outside any repository gets an offer to make it one (`git init`). One
+   window shows one project; opening another replaces it, and the project name in the top bar
+   leads back to the projects. The file list comes from `git ls-files` plus untracked
    files that are not ignored.
 2. **Read.** A file tree on the left, a fuzzy finder on `Cmd-P`, one code pane with syntax colors.
-   The file list's working-diff button shows every uncommitted change against `HEAD` (the
-   index before the first commit) in the Changes view, from `GET /api/working-diff`, read and
-   bounded as a run's diff is (section "The changes view").
+   Diff in the dock shows every uncommitted change against `HEAD` (against nothing before the first
+   commit), new files included unless git cannot read them all, which the view then says, in the
+   Changes view, from `GET /api/working-diff`, or with `?path=` those of one
+   file, read and bounded as a run's diff is (section "The changes view"). The line over the
+   code has a bead for each of the last 24 commits that touched the file
+   (`GET /api/file/commits?path=`) and an amber one at its end for what is not committed; a
+   bead shows what it changed (`GET /api/file/commit?path=&id=`, `ui/file-history.js`).
 3. **Note.** Select lines (drag in the gutter, drag across the code text, or move with
    `j`/`k`/`ArrowDown`/`ArrowUp`, `gg`/`G`, `Shift` extend, and `v` visual mode),
    press `c` or right-click and choose Add note, type, `Cmd-Enter`. The note composer opens
-   under the selected lines, inside the code, so the eyes do not move. The right-click menu
+   in the margin beside the selected lines, or over the code's right edge while the margin is
+   closed, and stays in sight when its lines scroll away. The right-click menu
    also copies the selection (code only, never the line numbers) and its `path:lines`
    reference. `Cmd-E` opens the MRU recent-files switcher; `Cmd-F` supports case-sensitive (`Aa`)
    and regex (`.*`) search with inline match highlights in both Code and Changes views.
    A note can also be on a whole file or folder: right-click its row in the file list and
    choose Add Note (or press `c` on a focused row). A dialog takes the text and saves the note to
-   the tray (`Save note` or `Cmd-Enter`, `Discard` or `Esc`), just like the inline composer, so
+   the tray (`Save note` or `Cmd-Enter`, `Discard` or `Esc`), just like the composer in the code, so
    the engineer decides when and how to send it from the tray or its detail dialog.
-   Asked for by the owner on 2026-11-24, as a modal over the window rather than the inline
-   composer, which belongs to lines of code.
-4. **Collect.** Notes list in the tray on the right, grouped by file. Clicking one jumps to its
-   lines. Notes survive restarts.
-5. **Send.** Pick an agent, press `Cmd-Shift-Enter`. The prompt preview shows the exact text the
-   agent receives before it is sent.
+   Asked for by the owner on 2026-11-24, as a modal over the window rather than the
+   composer in the code, which belongs to lines of code.
+4. **Collect.** Each note of the open file stands in the margin on the right, level with its
+   line, and moves with the code (`ui/notes-margin.js`). Those of other files are one button
+   away, which lists every note by its state; so does a margin with no file open. Notes survive
+   restarts.
+5. **Send.** Pick an agent, press `Cmd-Shift-Enter`, and again to send. The eye in the dock
+   shows the exact text the agent receives.
 6. **Watch.** The tray becomes the run panel: the agent's plan, its tool calls, its messages.
    Postil allows the agent's tool calls itself; only a question the agent asks stops for the
    engineer, answered in the note's or the run's dialog. `Esc` cancels the run when no
@@ -96,35 +103,54 @@ Rules for this app:
   link shown in the code").
 - **Cards on a canvas.** Three rounded panes with hairline borders and 8 px gaps. No toolbars, no
   icon rows, no status bar full of counters.
-- **One scale, one size per kind of thing** (asked for by the owner on 2026-11-28). The top of
-  `ui/app.css` declares the scale every rule draws from: text at 11, 12, 13 and 14 px; radii of
-  8 (badges), 12 (fields and rows; buttons are pills), 14 (cards) and 18 px (panes, dialogs,
-  menus); every button, field,
-  select and segmented control 28 px tall (24 px inside a card's row, 36 px for the send bar's
-  main action); every pane header 40 px with a 12 px inset that the lists and cards below it
-  share; every dialog one of three widths (520, 640, 760 px) with a 48 px header, a 20 px inset,
-  a 52 px footer and the same close button. Section labels are one style of small capitals and
-  badges one shape. The left column is always the rail, flat on the canvas, at one width in every
-  view so switching views moves no edge. From the top: a strip for the window buttons, the
-  project and branch (a click switches project), the Hub / Reader mode switcher and sub-views
-  (Hub: Issues, Plan, Work; Reader: Files, Map, Notes), then the file list in Code, the synced
-  Repositories & Issues tree in Hub (`#hub-sidebar`), the Plans list in Plan (`#plan-sidebar`),
-  or the Work Tree in Work, and at the foot the agent's state, the quota
-  strip, Usage and Settings. The Work Tree lists this project's pipelines and threads as Needs
-  you, Working and Done (`ui/work-tree.js`, `ui/inbox.js`), with nested sub-work (Plan & Gate,
-  Run / Turns / Audit, Peer Review + reviewer stages, PR Review & Submit) and a compact Open
-  Notes entry when unsent notes exist; any node opens inline in Work. In Code, `Cmd-B` (or Code
-  again) shows the Work Tree in place of the file list, and a line under the list sums it. The
-  Hub's middle canvas shows the selected issue or pull request in full width, and its launch bar
-  is drawn as the send bar.
+- **One scale, one size per kind of thing** (asked for by the owner on 2026-11-28, set again on
+  2026-12-17). The top of `ui/app.css` declares the scale every rule draws from: text at 12
+  (what is around the work), 13 (the work), 16 (a sheet's title), 20 (an item's) and 24 px (the
+  one line of a whole screen); radii of 12 px (rows, fields, cards and panes) and 24 px (sheets),
+  and round buttons; controls 32 px tall (28 px in a pane, 24 px inside a row), rows and pane
+  headers 48 px, the top bar 56 px. Labels are in sentence case.
+- **One sheet.** Every dialog is the same frame: 640 px wide (880 px for what holds code: a
+  note, a run, a node of the map), a 56 px header with its title, what there is to choose in the
+  middle and the close button, a body with a 24 px inset, and a 64 px footer with its main action
+  at the right. Settings, Usage and the setup wizard keep one height, so that going from page to
+  page moves no edge. Writing an issue or a plan is one sheet with its fields alone
+  (`ui/new-sheet.js`); the project, the labels and drafting at once are icons at its foot.
+- **Few words; the rest on request.** A setting is an icon, a name and its control, a tile a
+  logo and a name. What a thing does, its path, its shortcut and its details are its hover text,
+  drawn by the page 350 ms after the pointer rests on it (`ui/hints.js`).
+- **A signal, not a message box.** What has no better place to show is a pill over the dock, in
+  the colour of what it means, with an icon and a close button (`showToast`, `ui/dom.js`). Work
+  goes by itself after 5 s, what went wrong after 9.
+- **A cockpit around one timeline** (asked for by the owner on 2026-12-17). One top bar, 56 px
+  tall in every view, so switching views moves no edge: the project and branch (a click
+  switches project), the three views in the middle (Timeline, Code, Map), and at the right a
+  ring per agent with what is left of its quota, the activity bell, Usage and Settings. The
+  timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
+  four groups: You, Agents, Up next and Done. Left of the Now line is when each stage ran, right of
+  it the stages to come. A lane opens into the item: its stages in one row
+  (`ui/spine-view.js`) over the chosen stage's content.
+- **An item is one column of 880 px, and says its state first.** A card on top has a light in
+  the state's colour and the state in a few words; under it stand the run's steps as beads, the
+  pull request's checks as lamps, or the lanes as cards. Everything longer (the plan's text, the
+  judge, the talk, the risks) waits behind one icon each, and one of them is open at a time.
+  Runs, gates, reviews, notes, plans and the Hub's own stages share the parts in
+  `ui/cockpit-parts.js` and the frame in `ui/item-frame.js`, so their edges and sizes agree.
+- **Glow means state, and only state.** Amber waits for the engineer, sage is work under way,
+  green is done, red has failed, and what rests does not glow. The tones are classes that set
+  `--c` (`ui/styles/cockpit.css`), so a lane, its button, the Now line and the dock agree.
+- **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
+  anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
+  their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
+  activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`).
 - **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by
   dragging the divider in the gap beside them, or with the arrow keys on a focused divider;
-  a double-click resets one. The rail does not fold: it holds the views, so at 180 px it still
-  shows them, the filter, the tree and the quota strip; focus mode hides it. The code pane
+  a double-click resets one. The rail holds the file list and its filter, in Code only;
+  `Cmd-B` and focus mode hide it. The code pane
   keeps at least 420 px: in a narrow window the tray gives way first, then the file list. The
-  map (View > Map, `Cmd-Shift-M`) opens inside the code pane, left of the code, 320 to 960 px
-  wide with a third divider; while it is open the tray gives way first, then the map, then the
-  file list. A window too narrow for the map at 320 px beside the code at 420 px shows one of
+  map (View > Map, `Cmd-Shift-M`, or `Cmd-3`) is a view of its own, across the window; its last tool puts
+  it beside the code instead, a choice the window remembers. There it sits inside the code
+  pane, left of the code, 320 to 960 px wide with a third divider; while it is open the tray
+  gives way first, then the map, then the file list. A window too narrow for the map at 320 px beside the code at 420 px shows one of
   them across the pane, and `Cmd-Shift-M` switches. Whether the map is open is kept for the
   window's session only. The widths are kept per Mac in `~/.config/postil/layout.json`
   (version 2), chosen by the owner on 2026-11-23 over per project; like `recent.json` it is a
@@ -185,7 +211,7 @@ The boundary is narrow on purpose. The page asks for data with `fetch` on a cust
 carry a strict CSP and `X-Content-Type-Options: nosniff`, and webview navigation/new-window
 handlers pin the webview to `postil://localhost`). Outbound network traffic is limited to `gh`
 for GitHub Hub/PR operations, agent subprocesses speaking to their own providers, and read-only
-provider account quota probes via `/usr/bin/curl` when the Usage dialog or sidebar quota strip
+provider account quota probes via `/usr/bin/curl` when the Usage dialog or the quota rings
 asks (never mutating external OAuth credential files or Keychain entries; welcome quotes stay
 strictly local). Rust pushes streaming events (agent updates) into the page. The page holds no
 state that matters: reloading it loses nothing.
@@ -247,8 +273,8 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/highlight.rs` | tree-sitter highlighting: single-file and batched (`POST /api/highlight/batch`) coloring with a shared lazy watchdog thread (1.5 s budget) and `HighlightCache`. |
 | `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), using the shared watchdog budget. |
 | `ui/index.html`, `ui/app.css`, `ui/styles/*.css`, `ui/app.js`, `ui/app-mru.js` | The page. `app.css` holds the two palettes and base chrome; `ui/styles/` holds feature partials with `reduced-motion.css` loaded last; `app.js` wires the views and `app-mru.js` drives the `⌘E` recent-files switcher. |
-| `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the right-click menu, the welcome screen and daily quotes, the pane dividers. |
-| `ui/dom.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the toast and two-click delete; the parts both dialogs draw; the question form. |
+| `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/notes-margin.js`, `ui/file-history.js`, `ui/code-dock.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the notes level with their lines and the file's commits (both tested with `node --test`), the dock of Code and Map, the right-click menu, the welcome screen and daily quotes, the pane dividers. |
+| `ui/dom.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the signal pill and two-click delete; the parts both dialogs draw; the question form. |
 | `ui/settings.js`, `ui/settings-controls.js`, `ui/settings-dialog.js` | The settings dialog: its rules (tested with `node --test`), shared controls, and drawing. |
 | `ui/wizard.js`, `ui/wizard-dialog.js` | The first-run startup wizard: its rules (tested with `node --test`) and 4-step dialog. |
 | `ui/run.js`, `ui/run-panel.js` | The send step's and the run panel's rules (tested with `node --test`), and the run panel: `run-store.js` reads the runs, `run-tab.js` and `run-dialog.js` draw them. |
@@ -273,19 +299,24 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `src/usage.rs`, `src/usage/scanner.rs`, `src/usage/scanner/parsers.rs` | Usage statistics combining the ledger, the quotas and the agents' own session transcripts on disk, cached across restarts in `usage-scan-cache.json`. |
 | `src/acp.rs` | The ACP client: starting an agent, opening a session, sending prompts and passing on what it reports, over `wire.rs` and `connection.rs`. |
 | `src/testing.rs` | Test helpers: temporary folders and named pipes. |
-| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), New Issue modal, left-rail Repositories & Issues tree (`#hub-sidebar`), and the full-width middle inspector with its lane picker. |
-| `ui/plan-helpers.js`, `ui/plan-dialogs.js`, `ui/plan-view.js` | Hub Planning Mode UI: pure Markdown/filtering helpers (tested with `node --test`), New Plan modal, left-rail plans list (`#plan-sidebar`), structured document preview/editor, sub-issue split controls, and collapsible Planner Thread. |
+| `ui/hub.js`, `ui/hub-dialogs.js`, `ui/hub-view.js` | The Hub view: its rules (tested with `node --test`), the sheet that closes an issue, and the item opened from the timeline with its lane picker. |
+| `ui/form-sheet.js`, `ui/new-sheet.js` | The sheet that writes something, and the one for a new issue or plan. |
+| `ui/hints.js` | What a button does, beside it: the hover text, its place and its shortcut (tested with `node --test`). |
+| `ui/line-model.js`, `ui/line-view.js`, `ui/spine-view.js` | The timeline: which lanes there are and where their stages fall (tested with `node --test`), the lanes drawn, and the row of stages over an opened item. |
+| `ui/palette.js`, `ui/sheet.js`, `ui/hub-sheets.js` | Find or do anything (`Cmd-K`), the frame every sheet shares, and the repositories, Autopilot and activity sheets. |
+| `ui/cockpit-parts.js`, `ui/item-frame.js` | What an item's page is made of: the state card, lamps, beads, icons that open what is behind them, pills and buttons that are held to confirm; and the page's frame with its dock and the box to write in. |
+| `ui/plan-helpers.js`, `ui/plan-view.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
 | `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-turns.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
-| `ui/inbox.js` | The rail's inbox: the runs and pipelines as Needs you, Working and Done, and its summary under the file list. |
+| `ui/inbox.js` | The work in the rail in place of the files: the runs and pipelines as You, Agents and Done. |
 | `ui/changes-view.js`, `ui/diff-parts.js`, `ui/patch.js` | The changes view ("The changes view"), shared syntax-highlighted diff line rendering, and the unified diff parser with intraline pairs (tested with `node --test`). |
 | `ui/tree.js`, `ui/icons.js`, `ui/fuzzy.js` | The file tree's rows, the icon a row shows, and the fuzzy finder's ranking (tested with `node --test`). |
 | `ui/note-place.js`, `ui/path-note-dialog.js` | What a note is on and how the page names it; the dialog that writes a note on a file or folder. |
 | `ui/question.js` | An agent's question as a form: its fields, and the reply from what was chosen (tested with `node --test`). |
 | `ui/mermaid.js` | Mermaid flowcharts, sequence and state diagrams in a reply, drawn as SVG (tested with `node --test`). |
 | `ui/dictation.js`, `ui/voice.js` | Dictation on the page, and the voice commands' grammar (tested with `node --test`). |
-| `ui/usage-bar.js` | The live quota strip in the sidebar and the quota badges in agent menus. |
+| `ui/usage-bar.js` | The quota rings in the top bar, and the quota badges in agent menus. |
 | `ui/bench.js` | The benchmark the app runs with `--bench FILE`. |
 
 ### Data structures
@@ -673,8 +704,8 @@ Built in `src/run.rs` (with `src/run/ending.rs` and `src/run/prompts.rs`) and
   pending, since an agent streams its reply in many small parts. The Hub's changes (a sync
   ended, an event raised or read, Autopilot launched or paused, a pipeline of any project
   this app has open moved on) come by a call of their own,
-  `window.postil.hubChanged()`, coalesced the same way: the page then reads the Hub again, or
-  only its badge's count while the Hub is hidden, and reads neither for a run's chunk. A
+  `window.postil.hubChanged()`, coalesced the same way: the page then reads the Hub again,
+  hidden or not, as the dock of Code and Map says what waits, and does not for a run's chunk. A
   pipeline another Postil process runs tells this one nothing: while the Hub shows one
   (`runsElsewhere` on its item's pipeline) the page reads the Hub again every 1.5 s.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
@@ -709,7 +740,7 @@ One source of run state, the log, so the Rust process has no second summary to k
   file list (`ui/note-place.js`, `covers`).
 - **Sending one note:** the arrow on a card, or Send in the detail, sends that note alone to
   the default agent at once and stays on the notes; Shift-click opens the send step with only
-  it ticked. Decided with the owner on 2026-11-23. A run that starts no longer takes the tray
+  it ticked and the prompt shown. Decided with the owner on 2026-11-23. A run that starts no longer takes the tray
   to the Run tab unless it came from the send step; one that needs the engineer still does.
 
 ### Reviews
@@ -1355,17 +1386,19 @@ engineer monitors, ranked by priority, each with the lane its work would take
 (`src/lane.rs`). Autopilot (`src/autopilot.rs`) can start that work by itself, under rules the
 engineer turns on one by one.
 
-- **The Hub's page** pairs the left-rail Repositories & Issues tree (`#hub-sidebar`) with a
-  single full-width middle detail pane (`ui/hub-view.js`). The sidebar holds the kind tabs,
-  search filter, priority filter, each synced repository as an expandable tree root (with
-  checkbox, nested issues & PRs, Open in Code, and Stop monitoring), plus recent projects, Add
-  repository, and team memory's status at the foot. The middle pane shows the top bar
-  (Autopilot, Sync, New Issue, lane chip), unread events, and the selected issue or pull
-  request (rich Markdown + safe HTML description, triage score, lane/roster configuration, and
-  launch bar).
+- **The Hub's page** (`ui/hub-view.js`) is the timeline and, once a lane is opened, its item.
+  The lanes come from `ui/line-model.js`, which puts each item in You, Agents or Up next by
+  its current stage (finished local work goes to Done, the latest few) and places its past stages on a scale of 1 hour, 1 day or 1 week that
+  gives recent time more room. The dock holds New, Only what needs you, Autopilot, the find field and the
+  next thing that waits for the engineer. The ruler holds Sync and Repositories, which is
+  marked when one could not be read. There is no filter by priority, kind or repository: the
+  lanes are ranked by priority, and the find field finds an item by its priority, labels,
+  branch or repository (decided in the redesign of 2026-12-17). The Repositories sheet chooses which
+  repositories are listed, adds one and opens one in Code; the Autopilot sheet turns it on and
+  lists what it did; the bell in the top bar opens the events.
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. Only a selected repository has its items listed and is synced on the interval; an
-  unselected one shows its counts and is synced only by Sync all. Creating an issue from the
+  unselected one shows no items and is synced only by Sync all. Creating an issue from the
   Hub selects its repository if it is not.
 - **Two windows share `hub.json`.** Every change is made under the file's lock (`hub.lock`,
   waited on for at most 2 s) to the list as the file holds it, so neither window loses the
@@ -1681,9 +1714,9 @@ engineer turns on one by one.
 ### Settings
 
 `~/.config/postil/settings.json` (`src/settings.rs`), edited in the settings dialog: the Settings
-button at the foot of the rail, `Cmd-,`, or Postil > Settings. The dialog lists its sections
-on the left (Appearance, Startup, Agents, Model tiers, Lanes & Hub, Autopilot, Team memory); a
-click scrolls to one, and the list marks the one scrolled to. Every change saves at once. The
+button in the top bar, `Cmd-,`, or Postil > Settings. The dialog has five pages, each an icon in its header
+(Look, Agents, Models, Autopilot, Team memory), and shows one at a time. Every change saves at
+once. The
 settings are the theme (system, light, dark), the code font size (11 to 20 px; the line
 height keeps the 22:13 proportion), the tab width (2, 4, 8), whether a start without a folder
 reopens the last project, the agents above, and whether agents get team memory
@@ -1714,7 +1747,7 @@ When `~/.config/postil/settings.json` does not exist yet (first launch, outside 
 a modal startup wizard (`ui/wizard.js`, `ui/wizard-dialog.js`) opens over the window and walks
 through installed agents, the default agent and optional reviewers with their models,
 appearance (with a live code preview) and startup behavior, and a readiness summary (`git`,
-`npx`, `gh`). It is drawn as the main window's panes are (section "Look and feel"). Completing or
+`npx`, `gh`). Its four steps are dots in the sheet's foot (section "Look and feel"). Completing or
 skipping the wizard writes `settings.json` in one save (Skip writes the defaults with the
 installed built-in agents turned on, and team memory when hippius-mem is ready; it waits,
 disabled, until the scan has found the agents, as before that it would turn none on);
@@ -1724,11 +1757,12 @@ from Settings.
 
 ### Usage
 
-The Usage view — the inline quota strip and popover at the foot of the sidebar (`ui/usage-bar.js`),
-the mini quota bars inside the agent picker, and the full Usage dialog (the Usage button above
+The Usage view — the quota rings in the top bar (`ui/usage-bar.js`),
+the mini quota bars inside the agent picker, and the full Usage dialog (the Usage button beside
 Settings, View > Usage, `Shift-Cmd-U`) — shows, per agent, the provider account's live quota and
-combined Postil + local CLI session activity. The strip and the picker show one bar per agent,
-its tightest window (`wk 58%`), with the bars in one column; the popover lists every window.
+combined Postil + local CLI session activity. The strip shows a ring per
+agent with what is left of its tightest window, the picker a bar; a click on the rings
+opens the dialog, which has a ring per agent, and every window of the one clicked.
 `GET /api/usage?scope=project|all&range=24h|7d|30d|all` answers it, and
 `POST /api/usage/refresh` probes quotas and rescans changed transcripts (a refresh while a
 scan runs has that scan go again when it ends). The ranges roll back from now: the process has
@@ -1964,16 +1998,17 @@ retired; the measured numbers above are the baseline to not regress.
    (Edit, then Save or Cmd-Enter; `PATCH /api/notes?id=N1 {body}`); its state stays, its
    lines are saved where it is found then, and a run it was sent in keeps the text it got.
 3. **Send.** The ACP connection, the prompt preview, the run panel, permissions, cancel.
-   Built (section "Runs" has the core). `Cmd-Shift-Enter`, or Send under the notes, opens
-   the send step: the open notes whose lines are still there are ticked, the code pane shows
-   the prompt exactly as the agent receives it, and the agent can be changed for this send.
+   Built (section "Runs" has the core). `Cmd-Shift-Enter`, or Send in the dock, opens
+   the send step: the open notes whose lines are still there are ticked, the eye in the dock
+   shows the prompt in the code pane exactly as the agent receives it, and the agent can be
+   changed for this send.
    `Cmd-Shift-Enter` again sends. The tray's Run tab then lists the runs, each opening a
    dialog with its plan, notes, steps and reply (section "The Run tab"); permission requests
    are answered with `a`, `Shift-a` or `r`, and the agent's messages are drawn from a small
    Markdown subset (built as elements, never parsed as HTML). `Esc` stops the run when no
    dialog is open (a dialog's Escape closes it; the thread's dialog has Stop). A run
-   sent from the send step takes the front, and so does one that needs the engineer; the
-   foot of the sidebar shows the agent's state. The open file and the notes are read again when the run moves on and when
+   sent from the send step takes the front, and so does one that needs the engineer; a light on the Run tab and its
+   hover text say the agent's state. The open file and the notes are read again when the run moves on and when
    an edit finishes. The follow-up box came in milestone 4.
 4. **Verify.** Snapshots, the changes view, resolving notes, follow-up prompts in the same session.
    Built: resolving notes, from the note's dialog (Resolve, Reopen); follow-ups (section
@@ -2104,7 +2139,7 @@ Assumed until someone objects:
 9. **Account quotas with the agents' own sign-in.** The Usage dialog reads the token Claude Code
    already stored strictly read-only (never refreshing or mutating external Keychain items or
    credential files; see "Usage"), and calls the provider's quota endpoint with it when the Usage
-   dialog or the sidebar's quota strip asks (section "Usage"). Decided by the owner
+   dialog or the top bar's quota rings asks (section "Usage"). Decided by the owner
    2026-11-25, in the review of #57, over dropping live quotas (the ledger only) and probing
    Codex only. Accepted: the endpoints are undocumented and may change, and this is the one
    place Postil reaches the network or another tool's credentials.

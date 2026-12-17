@@ -1,24 +1,20 @@
-// The list a name with several definitions opens: one-line cards, nearest first (as
-// `GET api/definitions` ranks them), each its kind and `path:line`. Up and Down move between
-// them, Enter or a click picks one, Escape closes the list.
+// The list a name with several definitions opens: one line each, nearest first (as
+// `GET api/definitions` ranks them), its `path:line` and its kind, in the box Cmd-K finds things
+// with.
 
 import { countLine } from "./definitions.js";
-import { dialogHeader } from "./dialog-parts.js";
-import { el } from "./dom.js";
+import { palette } from "./palette.js";
 
 // `dialogEl` is the `<dialog>`.
 export function definitionsDialog(dialogEl) {
+  let found = [];
   // Resolves the open list's promise; null while none is open.
   let settle = null;
-
-  dialogEl.addEventListener("close", () => finish(null));
-  dialogEl.addEventListener("keydown", (event) => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    event.preventDefault();
-    const cards = [...dialogEl.querySelectorAll(".definition-card")];
-    const index = cards.indexOf(document.activeElement);
-    const next = event.key === "ArrowDown" ? index + 1 : index - 1;
-    cards[Math.max(0, Math.min(cards.length - 1, next))]?.focus();
+  const list = palette({
+    dialogEl,
+    entries: () => found,
+    limit: Infinity,
+    onClose: () => finish(null),
   });
 
   function finish(definition) {
@@ -30,35 +26,17 @@ export function definitionsDialog(dialogEl) {
   // Lists `definitions` of `name`, `total` in all, and resolves to the one picked, or null
   // when the list is closed without a pick.
   function open(name, definitions, total) {
-    const head = dialogHeader({
-      title: `Definitions of ${name}`,
-      titleId: "definitions-title",
-      where: countLine(definitions.length, total),
-      onClose: () => dialogEl.close(),
-    });
-
-    const list = el("div", "definitions-list");
-    for (const definition of definitions) {
-      const card = el("button", "definition-card");
-      card.type = "button";
-      card.append(
-        el("span", "definition-kind", definition.kind),
-        el("span", "definition-place", `${definition.path}:${definition.line}`),
-      );
-      card.addEventListener("click", () => {
-        finish(definition);
-        dialogEl.close();
-      });
-      list.append(card);
-    }
-
-    dialogEl.replaceChildren(head, list);
-    const picked = new Promise((resolve) => {
+    found = definitions.map((definition) => ({
+      id: `${definition.path}:${definition.line}`,
+      icon: "code",
+      label: `${definition.path}:${definition.line}`,
+      tag: definition.kind,
+      pick: () => finish(definition),
+    }));
+    return new Promise((resolve) => {
       settle = resolve;
+      list.open({ label: `${name}: ${countLine(definitions.length, total)}` });
     });
-    dialogEl.showModal();
-    list.firstElementChild?.focus();
-    return picked;
   }
 
   return { open };

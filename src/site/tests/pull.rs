@@ -559,7 +559,7 @@ fn the_hub_marks_a_pull_request_ready_and_refuses_an_empty_target() {
 }
 
 #[test]
-fn merge_records_the_merge_and_with_cleanup_ends_the_thread_and_its_branch() {
+fn merge_records_the_merge_and_with_cleanup_retires_the_thread_and_its_branch() {
     let (repo, site, nudges, gh, _bare) = published("pull-merge");
     sent(&site, &nudges, "one");
     let request = serde_json::json!({ "thread": "R1", "method": "rebase", "cleanup": true });
@@ -568,23 +568,32 @@ fn merge_records_the_merge_and_with_cleanup_ends_the_thread_and_its_branch() {
     assert!(body.contains("has no pull request"), "{body}");
 
     assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
-    let branch = settled(&site, &nudges, "R1")["branch"]
+    let opened = settled(&site, &nudges, "R1");
+    let branch = opened["branch"].as_str().unwrap().to_owned();
+    let pushed = opened["pullRequest"]["lastPushed"]
         .as_str()
         .unwrap()
         .to_owned();
 
     let (status, body) = ask_with(&site, "pr/merge", &request);
     assert_eq!(status, StatusCode::OK, "{body}");
-    let record = settled(&site, &nudges, "R1");
-    assert_eq!(record["pullRequest"]["state"], "merged", "{record}");
-    assert_eq!(record["pullRequest"]["isDraft"], false, "{record}");
-    assert_ne!(
-        record["state"], "open",
-        "cleanup ended the thread: {record}"
-    );
+    // With cleanup: true, the merged work item is automatically retired once PR work finishes.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (_, raw) = get(&site, "postil://localhost/api/thread?id=R1");
+        if raw.trim() == "null" {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "merged thread R1 was not retired: {raw}"
+        );
+        let _ = nudges
+            .recv_timeout(std::time::Duration::from_millis(50))
+            .ok();
+    }
     let calls = fs::read_to_string(gh.join("calls")).unwrap();
     // Only the head Postil pushed is merged.
-    let pushed = record["pullRequest"]["lastPushed"].as_str().unwrap();
     assert!(
         calls.contains(&format!("pr merge 7 --rebase --match-head-commit {pushed}")),
         "{calls}"
@@ -594,10 +603,41 @@ fn merge_records_the_merge_and_with_cleanup_ends_the_thread_and_its_branch() {
         "the local branch is gone"
     );
 
+    // Once retired, further PR actions refuse cleanly.
+    let (status, body) = ask_with(&site, "pr/merge", &request);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    for route in ["pr/push", "pr/ready"] {
+        let (status, body) = ask(&site, route, "R1");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {body}");
+    }
+}
+
+#[test]
+fn merge_without_cleanup_keeps_merged_record_and_refuses_further_pr_actions() {
+    let (_repo, site, nudges, gh, _bare) = published("pull-merge-keep");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    let pushed = opened["pullRequest"]["lastPushed"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let request = serde_json::json!({ "thread": "R1", "method": "merge", "cleanup": false });
+    let (status, body) = ask_with(&site, "pr/merge", &request);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(record["pullRequest"]["state"], "merged", "{record}");
+    assert_eq!(record["pullRequest"]["isDraft"], false, "{record}");
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(
+        calls.contains(&format!("pr merge 7 --merge --match-head-commit {pushed}")),
+        "{calls}"
+    );
+
     let (status, body) = ask_with(&site, "pr/merge", &request);
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("is not open"), "{body}");
-    // Nor is anything pushed to, or made ready, once merged and ended.
     for route in ["pr/push", "pr/ready"] {
         let (status, body) = ask(&site, route, "R1");
         assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {body}");
@@ -1036,7 +1076,7 @@ fn a_state_read_beside_a_ready_keeps_what_the_ready_recorded() {
 /// not there, and a pull request merged on GitHub, each saying which.
 #[test]
 fn pull_request_actions_refuse_a_thread_without_one_or_with_one_no_longer_open() {
-    let (_repo, site, nudges, gh, _bare) = published("pull-refusals");
+    let (_repo, site, nudges, _gh, _bare) = published("pull-refusals");
     sent(&site, &nudges, "one");
     let merge = |thread: &str| serde_json::json!({ "thread": thread, "method": "squash", "cleanup": false });
     let refused = |route: &str, request: &serde_json::Value, says: &str| {
@@ -1055,8 +1095,9 @@ fn pull_request_actions_refuse_a_thread_without_one_or_with_one_no_longer_open()
 
     assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
     settled(&site, &nudges, "R1");
-    fs::write(gh.join("state"), "MERGED\n").unwrap();
-    assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
+    // Merge without cleanup so the thread stays recorded with `state == "merged"` and every
+    // follow-on PR action refuses with "is not open".
+    assert_eq!(ask_with(&site, "pr/merge", &merge("R1")).0, StatusCode::OK);
     assert_eq!(
         settled(&site, &nudges, "R1")["pullRequest"]["state"],
         "merged"
@@ -1069,4 +1110,70 @@ fn pull_request_actions_refuse_a_thread_without_one_or_with_one_no_longer_open()
         &merge("R1"),
         "the pull request of R1 is not open",
     );
+}
+
+#[test]
+fn external_merge_discovered_by_pr_state_retires_clean_thread() {
+    let (repo, site, nudges, gh, _bare) = published("pull-external-merge");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    let branch = opened["branch"].as_str().unwrap().to_owned();
+
+    // Simulate the PR being merged externally on GitHub, then refreshed via `pr/state`.
+    fs::write(gh.join("state"), "MERGED\n").unwrap();
+    assert_eq!(ask(&site, "pr/state", "R1").0, StatusCode::OK);
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let (_, raw) = get(&site, "postil://localhost/api/thread?id=R1");
+        if raw.trim() == "null" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "externally merged clean thread R1 was not retired: {raw}"
+        );
+        let _ = nudges.recv_timeout(Duration::from_millis(50)).ok();
+    }
+    assert!(
+        git_out(&repo.root, &["branch", "--list", &branch]).is_empty(),
+        "local postil/* branch should be deleted on external merge retirement"
+    );
+}
+
+#[test]
+fn opening_a_pull_request_includes_changes_and_updates_hub_pr_list() {
+    let (repo, site, nudges, gh, _bare) = published("pull-hub-refresh");
+    let repo_str = repo.root.to_string_lossy().into_owned();
+    site.hub.seed_snapshot(&repo_str, Vec::new());
+
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+
+    // PR body includes changed files section from fork..tip.
+    let pr_body = fs::read_to_string(gh.join("body")).unwrap();
+    assert!(pr_body.contains("### Changes"), "{pr_body}");
+    assert!(pr_body.contains("`a.txt`"), "{pr_body}");
+
+    // Hub PR list is immediately updated with the newly opened draft PR #7.
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let (status, raw) = get(&site, "postil://localhost/api/hub");
+        assert_eq!(status, StatusCode::OK, "{raw}");
+        let hub: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let found = hub["items"].as_array().unwrap().iter().any(|item| {
+            item["kind"].as_str() == Some("pullRequest")
+                && item["number"].as_u64() == Some(7)
+                && item["isDraft"].as_bool() == Some(true)
+        });
+        if found {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "newly opened PR #7 did not appear in Hub PR list: {raw}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

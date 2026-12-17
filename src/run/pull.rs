@@ -95,6 +95,22 @@ pub(crate) struct ThreadView {
     pull_request_work: Option<PullWork>,
 }
 
+/// Metadata for a draft pull request just opened by [`Runner::open_pull_request`], forwarded to
+/// `Site` / `HubManager` so the Hub PR list updates immediately without waiting for the next
+/// scheduled sync.
+#[derive(Debug, Clone)]
+pub(crate) struct OpenedPullRequest {
+    pub(crate) number: u64,
+    pub(crate) url: String,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) head_ref: String,
+    pub(crate) head_oid: String,
+    pub(crate) base_ref: String,
+    pub(crate) is_draft: bool,
+    pub(crate) changed_files: u64,
+}
+
 /// A pull request ready to be opened: what the checks found, for the job.
 #[derive(Debug)]
 struct Opening {
@@ -104,6 +120,7 @@ struct Opening {
     base: String,
     title: String,
     body: String,
+    changed_files: u64,
     /// The commit the push sends: the recorded tip, or a commit of the engineer's past it.
     tip: String,
     /// The thread's lock, held until the job ends.
@@ -179,8 +196,9 @@ impl Runner {
                 base,
                 title,
                 body,
+                changed_files,
                 tip,
-                lock: _held,
+                lock: held,
             } = opening;
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
             runner
@@ -193,6 +211,17 @@ impl Runner {
                 body: &body,
             };
             let url = github::create(&program, runner.repo.root(), search_path, &new)?;
+            let opened = github::pr_number_from_url(&url).map(|number| OpenedPullRequest {
+                number,
+                url: url.clone(),
+                title: title.clone(),
+                body: body.clone(),
+                head_ref: thread.branch.clone(),
+                head_oid: tip.clone(),
+                base_ref: base.clone(),
+                is_draft: true,
+                changed_files,
+            });
             let recorded = thread::update(&runner.repo, &thread_id, |stored| {
                 stored.tip.clone_from(&tip);
                 stored.pull_request = Some(PullRequest {
@@ -208,6 +237,12 @@ impl Runner {
                     &thread_id,
                     crate::run::pipeline::PipelineStatus::Completed,
                 );
+            }
+            // Release thread lock before notifying Site/Hub so the newly opened PR is already in
+            // Hub's list before `finish_pull_work` emits `(self.hub_notify)()`.
+            drop(held);
+            if let Some(opened) = opened {
+                runner.notify_pr_opened(opened);
             }
             // Opened, so the next Open would find it: the engineer needs its URL now.
             recorded.map_err(|error| Error::GitHub {
@@ -282,13 +317,19 @@ impl Runner {
         }
         // Nothing left uncommitted, which the push would leave out.
         let tip = thread::check(&self.repo, home, &thread)?;
-        let (title, body) = self.pull_request_text(id);
+        let changed = self
+            .repo
+            .changed_paths(&thread.fork, &tip)
+            .unwrap_or_default();
+        let changed_files = u64::try_from(changed.len()).unwrap_or(u64::MAX);
+        let (title, body) = self.pull_request_text(id, &changed);
         Ok(Opening {
             thread,
             remote,
             base,
             title,
             body,
+            changed_files,
             tip,
             lock,
         })
@@ -330,25 +371,56 @@ impl Runner {
         }
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
-        self.spawn_job(id, !failed, move |search_path| {
-            let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-            let (state, is_draft) =
-                github::state(&program, runner.repo.root(), search_path, &pull.url)?;
-            thread::update(&runner.repo, &thread_id, |stored| {
-                // A merge or a ready recorded while `gh` was asked is newer than its answer:
-                // only a record still as this read found it takes it. A ready can start while
-                // this read runs, beside a failure (above).
-                if let Some(stored) = &mut stored.pull_request
-                    && stored.state == pull.state
-                    && stored.is_draft == pull.is_draft
-                {
-                    stored.state = state;
-                    if let Some(draft) = is_draft {
-                        stored.is_draft = Some(draft);
+        let pull_url = pull.url.clone();
+        let after_runner = Arc::clone(self);
+        let after_id = id.to_owned();
+        let observed = Arc::new(std::sync::Mutex::new(None::<PullState>));
+        let observed_writer = Arc::clone(&observed);
+        self.spawn_job_with_after(
+            id,
+            !failed,
+            move |search_path| {
+                let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+                let (state, is_draft) =
+                    github::state(&program, runner.repo.root(), search_path, &pull.url)?;
+                *lock(&observed_writer) = Some(state);
+                thread::update(&runner.repo, &thread_id, |stored| {
+                    // A merge or a ready recorded while `gh` was asked is newer than its answer:
+                    // only a record still as this read found it takes it. A ready can start while
+                    // this read runs, beside a failure (above).
+                    if let Some(stored) = &mut stored.pull_request
+                        && stored.state == pull.state
+                        && stored.is_draft == pull.is_draft
+                    {
+                        stored.state = state;
+                        if let Some(draft) = is_draft {
+                            stored.is_draft = Some(draft);
+                        }
+                    }
+                })
+            },
+            move |ok| {
+                if !ok {
+                    return;
+                }
+                let state = *lock(&observed);
+                // Only auto-retire on confirmed merge: an unmerged closed PR stays visible until
+                // the engineer explicitly cleans it up (it may be reopened or hold branch history).
+                if state == Some(PullState::Merged) {
+                    let linked_issues = after_runner.linked_issue_numbers_for(&after_id);
+                    let pr_num = github::pr_number_from_url(&pull_url);
+                    let _ = after_runner.retire_if_safe(&after_id, false);
+                    let handled = if pr_num.is_some() || !linked_issues.is_empty() {
+                        after_runner.notify_pr_merged(pr_num, &linked_issues, None)
+                    } else {
+                        false
+                    };
+                    if !handled {
+                        after_runner.retire_for_closed_pr_or_issues(pr_num, &linked_issues);
                     }
                 }
-            })
-        });
+            },
+        );
         Ok(())
     }
 
@@ -541,52 +613,82 @@ impl Runner {
         self.begin_pull_work(id, PullWork::Updating)?;
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
-        self.spawn_pull_work(id, move |search_path| {
-            let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-            // The head as Postil last pushed it: commits pushed by someone else since are
-            // not merged without the engineer seeing them.
-            let merge = github::PrMerge {
-                url: &pull.url,
-                method,
-                head: pull.last_pushed.as_deref(),
-            };
-            github::pr_merge(&program, runner.repo.root(), search_path, &merge)?;
-            thread::update(&runner.repo, &thread_id, |stored| {
-                if let Some(pr) = &mut stored.pull_request {
-                    pr.state = PullState::Merged;
-                    pr.is_draft = Some(false);
+        let pull_url = pull.url.clone();
+        let after_runner = Arc::clone(self);
+        let after_id = id.to_owned();
+        let merged_on_github = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let merged_writer = Arc::clone(&merged_on_github);
+        self.spawn_job_with_after(
+            id,
+            true,
+            move |search_path| {
+                let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+                // The head as Postil last pushed it: commits pushed by someone else since are
+                // not merged without the engineer seeing them.
+                let merge = github::PrMerge {
+                    url: &pull.url,
+                    method,
+                    head: pull.last_pushed.as_deref(),
+                };
+                github::pr_merge(&program, runner.repo.root(), search_path, &merge)?;
+                merged_writer.store(true, std::sync::atomic::Ordering::Release);
+                thread::update(&runner.repo, &thread_id, |stored| {
+                    if let Some(pr) = &mut stored.pull_request {
+                        pr.state = PullState::Merged;
+                        pr.is_draft = Some(false);
+                    }
+                })
+                .map_err(|error| {
+                    Error::BadRequest(format!(
+                        "merged {}, but it could not be recorded: {}",
+                        pull.url,
+                        error_chain(&error)
+                    ))
+                })?;
+                drop(held_lock);
+                if cleanup {
+                    if let Ok(Some(stored)) = thread::find(&runner.repo, &thread_id)
+                        && matches!(stored.state, State::Open | State::Evicted)
+                    {
+                        // Merged and recorded: what fails now is only the cleanup.
+                        runner
+                            .end_thread(&thread_id, crate::run::Ending::Discard)
+                            .map_err(|error| {
+                                Error::BadRequest(format!(
+                                    "merged {}, but the thread could not be cleaned up: {}",
+                                    pull.url,
+                                    error_chain(&error)
+                                ))
+                            })?;
+                    }
+                    if branch.starts_with("postil/") {
+                        drop(runner.repo.delete_branch_at(&branch, &tip));
+                    }
                 }
-            })
-            .map_err(|error| {
-                Error::BadRequest(format!(
-                    "merged {}, but it could not be recorded: {}",
-                    pull.url,
-                    error_chain(&error)
-                ))
-            })?;
-            drop(held_lock);
-            if cleanup {
-                if let Ok(Some(stored)) = thread::find(&runner.repo, &thread_id)
-                    && matches!(stored.state, State::Open | State::Evicted)
-                {
-                    // Merged and recorded: what fails now is only the cleanup.
-                    runner
-                        .end_thread(&thread_id, crate::run::Ending::Discard)
-                        .map_err(|error| {
-                            Error::BadRequest(format!(
-                                "merged {}, but the thread could not be cleaned up: {}",
-                                pull.url,
-                                error_chain(&error)
-                            ))
-                        })?;
+                Ok(())
+            },
+            move |ok| {
+                if !merged_on_github.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
                 }
-                if branch.starts_with("postil/") {
-                    drop(runner.repo.delete_branch_at(&branch, &tip));
-                }
-            }
-            Ok(())
-        });
+                after_runner.retire_after_merge(&after_id, &pull_url, cleanup && ok);
+            },
+        );
         Ok(())
+    }
+
+    /// Retires `id` (when `retire_self`) and notifies `Site` (or retires sibling pipelines
+    /// directly when no callback is registered) after a pull request merges on GitHub.
+    fn retire_after_merge(&self, id: &str, pull_url: &str, retire_self: bool) {
+        let linked_issues = self.linked_issue_numbers_for(id);
+        let pr_num = github::pr_number_from_url(pull_url);
+        if retire_self {
+            let _ = self.retire_if_safe(id, true);
+        }
+        let skip = (!retire_self).then_some(id);
+        if !self.notify_pr_merged(pr_num, &linked_issues, skip) {
+            self.retire_for_closed_pr_or_issues_except(pr_num, &linked_issues, skip);
+        }
     }
 
     /// Fetches failing CI check logs for thread `id`'s pull request and launches a follow-up turn
@@ -779,8 +881,36 @@ impl Runner {
     /// still there, and its notes still there ([`notes::listed`]), never the prompt, which
     /// quotes the code they are on. A thread whose first run or notes cannot be read gets a
     /// title naming it, and a body saying where it came from only.
-    fn pull_request_text(&self, id: &str) -> (String, String) {
-        if let Some(text) = self.pipeline_pr_text(id) {
+    /// Reads summary inputs (cleaned agent reply, structured author report, and passing
+    /// verification commands) for run `run_id` via [`Runner::run_by_id`] (validated + cached).
+    pub(super) fn read_pr_run_summary(
+        &self,
+        run_id: &str,
+    ) -> Option<crate::run::log::PrRunSummary> {
+        self.run_by_id(run_id)
+            .ok()
+            .map(|run| run.state().pr_run_summary())
+    }
+
+    /// Like [`Runner::read_pr_run_summary`], returning `Some` only when `run_id` is a completed
+    /// writable follow-up turn (skipping rejected plans, failed retries, and read-only reviews).
+    pub(super) fn read_completed_follow_up_summary(
+        &self,
+        run_id: &str,
+    ) -> Option<crate::run::log::PrRunSummary> {
+        let run = self.run_by_id(run_id).ok()?;
+        let state = run.state();
+        state
+            .is_completed_writable_follow_up()
+            .then(|| state.pr_run_summary())
+    }
+
+    fn pull_request_text(
+        &self,
+        id: &str,
+        changed: &[crate::repo::ChangedPath],
+    ) -> (String, String) {
+        if let Some(text) = self.pipeline_pr_text_with_changes(id, changed) {
             return text;
         }
         let ids = self
@@ -795,11 +925,35 @@ impl Runner {
                 || format!("Postil thread {id}"),
                 |line| line.chars().take(TITLE_LENGTH).collect(),
             );
-        let listed = notes::listed(&self.repo, &ids).unwrap_or_default();
-        let cut: String = listed.chars().take(BODY_LENGTH).collect();
+        // Standalone Note threads: the engineer's notes are already the description; enrich with
+        // structured changed files and verification checks (without echoing raw prompt/code
+        // excerpts that could contain local instructions or secrets).
+        let mut sections = notes::listed(&self.repo, &ids).unwrap_or_default();
+        let run_summary = self.read_pr_run_summary(id);
+        let report = run_summary.as_ref().and_then(|s| s.report.as_ref());
+        if let Some(changes_md) = format_pr_changes(changed, report) {
+            if !sections.is_empty() && !sections.ends_with("\n\n") {
+                sections.push('\n');
+            }
+            sections.push_str("### Changes\n");
+            sections.push_str(&changes_md);
+            sections.push_str("\n\n");
+        }
+        let verified_cmds: &[String] = run_summary
+            .as_ref()
+            .map_or(&[], |s| s.verified_commands.as_slice());
+        if let Some(verify_md) = format_pr_verification(report, verified_cmds, &[]) {
+            if !sections.is_empty() && !sections.ends_with("\n\n") {
+                sections.push('\n');
+            }
+            sections.push_str("### Verification\n");
+            sections.push_str(&verify_md);
+            sections.push_str("\n\n");
+        }
+        let cut: String = sections.chars().take(BODY_LENGTH).collect();
         // A cut inside a note's code block would put what follows in it.
         let mut body = notes::closed_fences(&cut).into_owned();
-        if cut.len() < listed.len() {
+        if cut.len() < sections.len() {
             body.push_str("\n\n(The notes go on; the rest is in Postil.)\n\n");
         }
         body.push_str(&format!("Opened from Postil thread {id}."));
@@ -836,7 +990,7 @@ impl Runner {
     /// Refuses while pull request work is under way for thread `id` in this window: the work
     /// holds the thread's lock, which a turn or another action would wait out and then blame
     /// on another window.
-    fn refuse_during_pull_work(&self, id: &str) -> Result<()> {
+    pub(super) fn refuse_during_pull_work(&self, id: &str) -> Result<()> {
         if lock(&self.pull_work)
             .get(id)
             .is_some_and(PullWork::under_way)
@@ -871,6 +1025,13 @@ impl Runner {
         self.spawn_job(id, true, job);
     }
 
+    /// Issue number associated with pipeline `id`, if `id` is an Issue pipeline.
+    fn linked_issue_numbers_for(&self, id: &str) -> Vec<u64> {
+        self.pipeline_or_on_disk(id)
+            .filter(|p| p.kind == crate::lane::WorkKind::Issue)
+            .map_or_default(|p| vec![p.number])
+    }
+
     /// As [`Runner::spawn_pull_work`]; with `records` false, the job's end leaves thread
     /// `id`'s [`PullWork`] as it is, and only tells the page.
     fn spawn_job(
@@ -878,6 +1039,19 @@ impl Runner {
         id: &str,
         records: bool,
         job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
+    ) {
+        self.spawn_job_with_after(id, records, job, |_| {});
+    }
+
+    /// Runs `job` on a background thread, finishes `PullWork`, and then invokes `after(ok)` once
+    /// `self.pull_work` has been cleared (so post-merge lifecycle retirement sees the thread as
+    /// idle and can still prune Hub state even if local cleanup failed after GitHub merged).
+    fn spawn_job_with_after(
+        self: &Arc<Self>,
+        id: &str,
+        records: bool,
+        job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
+        after: impl FnOnce(bool) + Send + 'static,
     ) {
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
@@ -888,7 +1062,9 @@ impl Runner {
                 // most and only once per app.
                 let search_path = runner.agents.wait();
                 let done = job(&search_path);
+                let ok = done.is_ok();
                 runner.finish_pull_work(&thread_id, records, done);
+                after(ok);
             });
         if let Err(error) = spawned {
             let error = Error::GitHub {
@@ -934,6 +1110,175 @@ struct Pushing {
     lock: File,
 }
 
+/// Maximum characters kept from an agent's prose reply when prefilling a PR description.
+const MAX_PR_REPLY_CHARS: usize = 2_500;
+
+/// Maximum changed files listed individually in a prefilled PR description.
+const MAX_PR_CHANGED_FILES: usize = 30;
+
+/// Deserializer that matches only Postil internal JSON objects (`steps`, `checks`,
+/// `needsDecision`, or `findings`) so `last_json_block_and_span` skips unrelated trailing JSON
+/// examples in prose replies.
+struct InternalJsonBlock;
+
+impl<'de> serde::Deserialize<'de> for InternalJsonBlock {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let is_internal = value.as_object().is_some_and(|obj| {
+            obj.contains_key("steps")
+                || obj.contains_key("checks")
+                || obj.contains_key("needsDecision")
+                || obj.contains_key("findings")
+        });
+        if is_internal {
+            Ok(Self)
+        } else {
+            Err(serde::de::Error::custom("not a Postil internal JSON block"))
+        }
+    }
+}
+
+/// Strips Postil internal JSON blocks (author reports, decision escalations, findings) and
+/// bounds the prose cleanly for a GitHub PR body with balanced code fences.
+pub(super) fn clean_pr_reply(raw: &str) -> String {
+    let mut text = raw.trim().to_owned();
+    // Strip Postil's injected engineering-standards block if an agent echoed prompt instructions.
+    if text.contains("Engineering standards:\n") {
+        text = standards::remove_block(&text);
+    }
+    for _ in 0..4 {
+        let Ok((_, span)) = crate::review::last_json_block_and_span::<InternalJsonBlock>(&text)
+        else {
+            break;
+        };
+        let before = text[..span.start].trim_end();
+        let after = text[span.end..].trim_start();
+        text = match (before.is_empty(), after.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => before.to_owned(),
+            (true, false) => after.to_owned(),
+            (false, false) => format!("{before}\n\n{after}"),
+        };
+    }
+    if text.chars().count() > MAX_PR_REPLY_CHARS {
+        let cut: String = text.chars().take(MAX_PR_REPLY_CHARS).collect();
+        // Append `…` BEFORE closing fences so an open fence closes on its own valid line (` ``` `),
+        // never ` ```… ` (which is not a valid CommonMark closing fence).
+        let with_ellipsis = format!("{}…", cut.trim_end());
+        notes::closed_fences(&with_ellipsis).into_owned()
+    } else {
+        notes::closed_fences(&text).into_owned()
+    }
+}
+
+/// Formats changed files (annotated with matching author-report `why` lines when present) for
+/// the `### Changes` section of a prefilled PR description.
+pub(super) fn format_pr_changes(
+    changed: &[crate::repo::ChangedPath],
+    report: Option<&crate::report::Report>,
+) -> Option<String> {
+    use crate::repo::Change;
+    if changed.is_empty() && report.is_none_or(|r| r.steps.is_empty()) {
+        return None;
+    }
+    let mut why_by_path: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    if let Some(rep) = report {
+        for step in &rep.steps {
+            let why = step.why.trim();
+            if !why.is_empty() {
+                why_by_path.entry(step.path.as_str()).or_insert(why);
+            }
+        }
+    }
+    let mut lines: Vec<String> = Vec::new();
+    if changed.is_empty() {
+        if let Some(rep) = report {
+            for step in rep.steps.iter().take(MAX_PR_CHANGED_FILES) {
+                let path = notes::code_span(&step.path);
+                let why = step.why.trim();
+                if why.is_empty() {
+                    lines.push(format!("- {path}"));
+                } else {
+                    lines.push(format!("- {path} — {}", crate::review::one_line(why)));
+                }
+            }
+            if rep.steps.len() > MAX_PR_CHANGED_FILES {
+                lines.push(format!(
+                    "- …and {} more files",
+                    rep.steps.len() - MAX_PR_CHANGED_FILES
+                ));
+            }
+        }
+    } else {
+        for item in changed.iter().take(MAX_PR_CHANGED_FILES) {
+            let tag = match item.change {
+                Change::Added => "A",
+                Change::Modified => "M",
+                Change::Deleted => "D",
+                Change::TypeChanged => "T",
+            };
+            let path = notes::code_span(&item.path);
+            if let Some(why) = why_by_path.get(item.path.as_str()) {
+                lines.push(format!(
+                    "- `{tag}` {path} — {}",
+                    crate::review::one_line(why)
+                ));
+            } else {
+                lines.push(format!("- `{tag}` {path}"));
+            }
+        }
+        if changed.len() > MAX_PR_CHANGED_FILES {
+            lines.push(format!(
+                "- …and {} more files",
+                changed.len() - MAX_PR_CHANGED_FILES
+            ));
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Formats verification commands (from author report checks, passing tool executions, and plan
+/// test items) for the `### Verification` section of a prefilled PR description.
+pub(super) fn format_pr_verification(
+    report: Option<&crate::report::Report>,
+    verified_commands: &[String],
+    plan_tests: &[String],
+) -> Option<String> {
+    use crate::report::Claimed;
+    let mut lines: Vec<String> = Vec::new();
+    let mut seen_cmds: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Some(rep) = report {
+        for check in &rep.checks {
+            let cmd = crate::review::one_line(&check.command);
+            if cmd.is_empty() || !seen_cmds.insert(cmd.clone()) {
+                continue;
+            }
+            let status = match check.result {
+                Claimed::Passed => "Passed",
+                Claimed::Failed => "Failed",
+            };
+            lines.push(format!("- {status}: {}", notes::code_span(&cmd)));
+        }
+    }
+    for cmd in verified_commands {
+        let clean = crate::review::one_line(cmd);
+        if clean.is_empty() || !seen_cmds.insert(clean.clone()) {
+            continue;
+        }
+        lines.push(format!("- Passed: {}", notes::code_span(&clean)));
+    }
+    for test in plan_tests {
+        let clean = crate::review::one_line(test);
+        if !clean.is_empty() {
+            lines.push(format!("- [ ] {clean}"));
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -955,5 +1300,55 @@ mod tests {
         // The engineer's own follow-up, whatever it says, is theirs.
         let own = "Fix X.\n\nEngineering standards:\n- keep Y\n\nThanks";
         assert!(!written_by_postil(own));
+    }
+
+    #[test]
+    fn clean_pr_reply_strips_internal_json_preserves_examples_and_closes_fences() {
+        // Strips multiple Postil internal JSON blocks while preserving unrelated JSON examples.
+        let raw = concat!(
+            "Updated the serializer.\n\n",
+            "Example payload:\n```json\n{\"foo\":\"bar\"}\n```\n\n",
+            "```json\n{\"findings\":[],\"verdict\":\"approve\"}\n```\n\n",
+            "```json\n{\"steps\":[],\"checks\":[]}\n```"
+        );
+        let cleaned = clean_pr_reply(raw);
+        assert!(cleaned.contains("Updated the serializer."), "{cleaned}");
+        assert!(
+            cleaned.contains("\"foo\":\"bar\""),
+            "unrelated example JSON must be preserved: {cleaned}"
+        );
+        assert!(
+            !cleaned.contains("\"steps\"") && !cleaned.contains("\"findings\""),
+            "Postil internal JSON blocks must be stripped: {cleaned}"
+        );
+
+        // Unclosed fence without truncation is still closed cleanly.
+        let unclosed = "Summary:\n```rust\nlet x = 1;";
+        let closed = clean_pr_reply(unclosed);
+        assert!(closed.ends_with("\n```"), "{closed}");
+
+        // Truncating inside an open code fence puts `…` before the closing fence (never ` ```… `).
+        let long_fenced = format!("Intro\n```rust\n{}", "a".repeat(MAX_PR_REPLY_CHARS + 200));
+        let truncated = clean_pr_reply(&long_fenced);
+        assert!(
+            truncated.ends_with("…\n```"),
+            "closing fence must sit on its own line after ellipsis: {}",
+            &truncated[truncated.len().saturating_sub(40)..]
+        );
+        assert!(!truncated.contains("```…"), "{truncated}");
+    }
+
+    #[test]
+    fn pr_changes_and_verification_escape_embedded_backticks() {
+        let changed = vec![crate::repo::ChangedPath {
+            change: crate::repo::Change::Modified,
+            path: "docs/weird`path.md".to_owned(),
+        }];
+        let changes_md = format_pr_changes(&changed, None).unwrap();
+        assert_eq!(changes_md, "- `M` ``docs/weird`path.md``");
+
+        let cmds = vec!["cargo test -- `backtick`".to_owned()];
+        let verify_md = format_pr_verification(None, &cmds, &[]).unwrap();
+        assert_eq!(verify_md, "- Passed: `` cargo test -- `backtick` ``");
     }
 }

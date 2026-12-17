@@ -1,7 +1,7 @@
 // The file list in the sidebar: the repository's files as a tree, or, while the filter has
 // text, the best fuzzy matches. ui/tree.js and ui/fuzzy.js have the rules.
 
-import { el, icon, isComposing, latestOnly, showToast } from "./dom.js";
+import { el, icon, isComposing, latestOnly, showError } from "./dom.js";
 import { preparePaths, rank } from "./fuzzy.js";
 import { fileIcon, folderIcon } from "./icons.js";
 import { ancestors, folderCounts, visibleRows } from "./tree.js";
@@ -14,9 +14,9 @@ const MAX_MATCHES = 100;
 const INDENT = 12;
 const INDENT_BASE = 4;
 
-// Fixed row height in pixels (matches `.file, .dir { height: var(--control); }` = 28px in
+// Fixed row height in pixels (matches `.file, .dir { height: var(--control-lg); }` = 32px in
 // app.css) and overscan rows kept above/below the viewport for smooth scrolling.
-const ROW_HEIGHT = 28;
+const ROW_HEIGHT = 32;
 const TREE_OVERSCAN = 20;
 const TREE_PADDING_BOTTOM = 8;
 
@@ -42,7 +42,6 @@ export function fileList({
   codeEl,
   openFile,
   openFileAtLine,
-  openWorkingDiff,
   menu,
   writeNote,
   analyzeDeeper,
@@ -61,7 +60,6 @@ export function fileList({
   const modeFilesBtn = document.getElementById("mode-files");
   const modeChangedBtn = document.getElementById("mode-changed");
   const modeSearchBtn = document.getElementById("mode-search");
-  const workingDiffBtn = document.getElementById("btn-working-diff");
 
   function setMode(next) {
     sidebarMode = next;
@@ -88,9 +86,6 @@ export function fileList({
     setMode("search");
     filterEl.focus();
     filterEl.select();
-  });
-  workingDiffBtn?.addEventListener("click", () => {
-    if (openWorkingDiff) void openWorkingDiff();
   });
 
   function triggerRepoSearch() {
@@ -155,9 +150,11 @@ export function fileList({
   function renderFiles() {
     const statusMap = state.repo?.fileStatus ?? {};
     const changedCount = Object.keys(statusMap).length;
-    if (workingDiffBtn) workingDiffBtn.hidden = changedCount === 0;
     if (modeChangedBtn) {
-      modeChangedBtn.textContent = changedCount > 0 ? `Changed (${changedCount})` : "Changed";
+      const label = changedCount > 0 ? `Changed (${changedCount})` : "Changed";
+      modeChangedBtn.setAttribute("aria-label", label);
+      modeChangedBtn.title = changedCount > 0 ? `${changedCount} changed files` : "Changed files";
+      document.getElementById("changed-dot").hidden = changedCount === 0;
     }
 
     if (sidebarMode === "search") {
@@ -515,9 +512,9 @@ export function fileList({
       const response = await fetch("api/folders", { method: "PUT", body });
       if (response.ok) return;
       const why = await response.text();
-      if (response.status !== 409 || !why.startsWith(PROJECT_CHANGED)) showToast(why);
+      if (response.status !== 409 || !why.startsWith(PROJECT_CHANGED)) showError(why);
     } catch (error) {
-      showToast(String(error));
+      showError(error);
     }
   });
   // Settles once every save asked for so far is written.

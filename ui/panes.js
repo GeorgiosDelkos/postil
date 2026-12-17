@@ -42,9 +42,15 @@ function tooNarrow(limits, width, { trayOpen = true } = {}) {
 // open, its least too: the tray gives way first, then the map, then the file list, none below
 // its minimum. A window too narrow even for that draws the minimums, and the code pane is what
 // shrinks. A narrow window shows one of the map and the code at a time, so the side panes leave
-// room for the code alone, whichever shows: switching moves no pane.
-export function fit(layout, limits, width, { mapOpen = false, trayOpen = true } = {}) {
-  const narrow = mapOpen && tooNarrow(limits, width, { trayOpen });
+// room for the code alone, whichever shows: switching moves no pane. So does any window while the
+// map has a view of its own (`mapBeside` false).
+export function fit(
+  layout,
+  limits,
+  width,
+  { mapOpen = false, mapBeside = true, trayOpen = true } = {},
+) {
+  const narrow = mapOpen && (!mapBeside || tooNarrow(limits, width, { trayOpen }));
   const sideBySide = mapOpen && !narrow;
   let sidebar = clamp(layout.sidebar, limits.sidebar);
   let tray = clamp(layout.tray, limits.tray);

@@ -1,0 +1,97 @@
+// The open file's notes beside their lines: a card stands at its note's first line and goes
+// with the code as it scrolls. Where two would meet, the later one moves down.
+
+import { el, keepFocus } from "./dom.js";
+
+const GAP = 8;
+
+// Where cards that want to start at `wanted` (in order) and are `heights` tall stand: each at
+// its own place, or under the card before. Pure, for `node --test`.
+export function stackCards(wanted, heights, gap = GAP) {
+  let least = 0;
+  return wanted.map((top, index) => {
+    const at = Math.max(top, least);
+    least = at + heights[index] + gap;
+    return at;
+  });
+}
+
+// `notesEl` is the tray's panel and `codeEl` the code beside it, whose lines `code.lineTop(index)`
+// places and whose end `code.setOverhang(px)` moves so that a card under the last line can be
+// scrolled to.
+export function notesMargin({ notesEl, codeEl, code }) {
+  const track = el("div", "margin-track");
+  // The notes drawn: `{ line, node }`, `line` 0-based.
+  let cards = [];
+  let on = false;
+  // While the cards are drawn anew, the focus put back on one is no move of the keyboard's.
+  let drawing = false;
+
+  function follow() {
+    if (!on) return;
+    const shift = codeEl.getBoundingClientRect().top - notesEl.getBoundingClientRect().top;
+    track.style.transform = `translateY(${shift - codeEl.scrollTop}px)`;
+  }
+
+  function place() {
+    if (!on) return;
+    const heights = cards.map(({ node }) => node.offsetHeight);
+    const tops = stackCards(
+      cards.map(({ line }) => code.lineTop(line)),
+      heights,
+    );
+    cards.forEach(({ node }, index) => {
+      node.style.top = `${tops[index]}px`;
+    });
+    code.setOverhang(cards.length ? tops.at(-1) + heights.at(-1) + GAP : 0);
+    follow();
+  }
+
+  codeEl.addEventListener("scroll", follow, { passive: true });
+  new ResizeObserver(place).observe(codeEl);
+  new ResizeObserver(place).observe(notesEl);
+  notesEl.addEventListener(
+    "wheel",
+    (event) => {
+      if (on) codeEl.scrollTop += event.deltaY;
+    },
+    { passive: true },
+  );
+  // A card the keyboard goes to is brought into view by the code's scroll, which the cards
+  // follow, not by the panel's own.
+  notesEl.addEventListener("focusin", (event) => {
+    if (!on || drawing) return;
+    notesEl.scrollTop = 0;
+    const card = cards.find(({ node }) => node.contains(event.target));
+    if (!card) return;
+    const top = parseFloat(card.node.style.top);
+    const { scrollTop, clientHeight } = codeEl;
+    if (top >= scrollTop && top + card.node.offsetHeight <= scrollTop + clientHeight) return;
+    codeEl.scrollTop = top - clientHeight / 3;
+  });
+
+  return {
+    // Draws `next` beside the code, in the order of their lines, with `foot` under them all.
+    show(next, foot = null) {
+      on = true;
+      cards = next.toSorted((a, b) => a.line - b.line);
+      drawing = true;
+      try {
+        keepFocus(notesEl, () => {
+          track.replaceChildren(...cards.map(({ node }) => node));
+          notesEl.replaceChildren(track, ...(foot ? [foot] : []));
+        });
+      } finally {
+        drawing = false;
+      }
+      place();
+    },
+    hide() {
+      if (!on) return;
+      on = false;
+      cards = [];
+      code.setOverhang(0);
+    },
+    place,
+  };
+}

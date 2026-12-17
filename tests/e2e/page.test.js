@@ -56,6 +56,15 @@ const init = () => {
   });
 };
 
+// Most tests want every note in sight and the map beside the code, whatever file is open:
+// both are choices the page remembers, made here before it loads. A test of what a new window
+// shows asks for `asShipped`.
+const listsAndMap = () => {
+  for (const key of ["postil.listAllNotes", "postil.mapBeside"]) {
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, "true");
+  }
+};
+
 let browser;
 before(async () => {
   browser = await webkit.launch();
@@ -65,7 +74,7 @@ after(() => browser?.close());
 // A page for test `t`, closed after it, with the page's script. What the page said went wrong
 // (an error it logged or threw, a request the server refused) is shown with the test's result,
 // so a wait that times out says why.
-async function newPage(t) {
+async function newPage(t, { asShipped = false } = {}) {
   const page = await browser.newPage();
   const said = [];
   const pageErrors = [];
@@ -105,6 +114,7 @@ async function newPage(t) {
   });
   page.setDefaultTimeout(WAIT);
   await page.addInitScript(init);
+  if (!asShipped) await page.addInitScript(listsAndMap);
   return page;
 }
 
@@ -112,7 +122,7 @@ async function newPage(t) {
 // a map of path to text, instead), open in a new page, its agent in the fake agent's
 // `scenario`. `api` calls its routes from the test, as the page does. `route` is the bridge's
 // route that makes the site (src/site/tests/page_e2e.rs).
-async function openProject(t, scenario = "flood", route = "new", { files } = {}) {
+async function openProject(t, scenario = "flood", route = "new", { files, asShipped } = {}) {
   const body = JSON.stringify({ scenario, files });
   const created = await fetch(new URL(route, bridge), { method: "POST", body });
   const site = new URL((await created.json()).base, bridge);
@@ -120,7 +130,7 @@ async function openProject(t, scenario = "flood", route = "new", { files } = {})
   // page before the backend site is removed.
   let page;
   try {
-    page = await newPage(t);
+    page = await newPage(t, { asShipped });
   } catch (error) {
     await fetch(site, { method: "DELETE" }).catch(() => {});
     throw error;
@@ -137,6 +147,11 @@ async function openProject(t, scenario = "flood", route = "new", { files } = {})
     return JSON.parse(text);
   };
   return { page, api };
+}
+
+// A tool of the dock of Code and Map.
+function dockTool(page, name) {
+  return page.locator(`#code-dock [data-focus-key="code-dock:${name}"]`);
 }
 
 // Writes a note on the first line of src/a.rs, as the composer does, and returns it.
@@ -211,7 +226,28 @@ async function openHubView(page) {
 }
 
 async function openWorkView(page) {
-  await page.locator("#toggle-runs").click();
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub").waitFor({ state: "visible" });
+}
+
+// The lane of the timeline whose id starts with `what`, or that has the text `what.hasText`.
+function laneOf(page, what) {
+  return typeof what === "string"
+    ? page.locator(`#hub .line-lane[data-unified-id^="${what}"]`).first()
+    : page.locator("#hub .line-lane", what).first();
+}
+
+// Opens the item of the lane `what` (`laneOf`), from the timeline or from another item.
+async function openLane(page, what) {
+  const back = page.locator("#hub .item-back");
+  if (await back.isVisible()) await back.click();
+  await laneOf(page, what).click();
+  await page.locator("#hub .hub-item").waitFor({ state: "visible" });
+}
+
+// The stage `id` of the item on screen, in the row over it.
+function stageOf(page, id) {
+  return page.locator(`#hub .spine-stage[data-stage-id="${id}"]`);
 }
 
 test("one click on Stop stops a run that streams (JS1)", async (t) => {
@@ -231,16 +267,16 @@ test("one click on Stop stops a run that streams (JS1)", async (t) => {
   assert.equal(run.status, "ended");
 });
 
-test("Stop in the Runs view keeps the focus when the detail is drawn again", async (t) => {
+test("Stop in the Hub workbench keeps the focus when the detail is drawn again", async (t) => {
   const { page, api } = await openProject(t);
   const note = await addNote(api, "Rename two.");
   await startRun(page, api, [note]);
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="thread"]').first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, "thread:");
   await view.getByRole("button", { name: "Stop", exact: true }).focus();
   await page.evaluate(() => {
-    window.drawnTitle = document.querySelector("#runs-view .runs-detail-title-group");
+    window.drawnTitle = document.querySelector("#hub .runs-detail-title-group");
   });
   // The note the run is on changes: the detail, which lists it, is drawn anew.
   await api(`api/notes?id=${note.id}`, {
@@ -253,18 +289,18 @@ test("Stop in the Runs view keeps the focus when the detail is drawn again", asy
   assert.equal(focused, "Stop");
 });
 
-test("the Runs view's detail has the follow-up box on top, then the summary, actions and tabs", async (t) => {
+test("the Hub workbench detail has header, body, and bottom follow-up composer", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="thread"]').first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, "thread:");
   await view.getByRole("button", { name: "Stop", exact: true }).click();
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
 
-  // The box sits between the header and the body, so it stays in sight as the body scrolls.
+  // The box sits below the body, so status and output lead while the body scrolls.
   const order = await page.evaluate(() =>
-    [...document.querySelector("#runs-view .runs-detail-header").parentElement.children]
+    [...document.querySelector("#hub .runs-detail-header").parentElement.children]
       .filter((part) => !part.hidden)
       .map((part) =>
         ["runs-detail-header", "runs-detail-footer", "runs-detail-body"].find((name) =>
@@ -278,29 +314,26 @@ test("the Runs view's detail has the follow-up box on top, then the summary, act
     "runs-detail-footer",
   ]);
   const body = view.locator(".runs-detail-body");
-  await body.locator(":scope > .run-summary").waitFor();
-  assert.equal(
-    await body.evaluate((node) => node.firstElementChild.classList.contains("run-summary")),
-    true,
-  );
-  // Review leads the thread's actions; Steps holds the tools, Conversation does not.
-  await body.locator(".runs-thread-actions > .split-button").waitFor();
+  // The card on top says the state, and Review is in the dock; Steps holds the tools,
+  // Conversation does not.
+  await view.locator(".runs-detail-header .hero").waitFor();
+  await view.locator(".dock-acts .split-button").waitFor();
   assert.equal(await body.locator(".runs-tool-row").count(), 0);
   await showTab(view, "Steps");
   await body.locator(".runs-tool-row").first().waitFor();
 });
 
-test("a question's field in the Runs view keeps the focus when the detail is drawn again", async (t) => {
+test("a question's field in the Hub workbench keeps the focus when the detail is drawn again", async (t) => {
   const { page, api } = await openProject(t, "ask-number");
   const note = await addNote(api, "Count them.");
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="thread"]').first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, "thread:");
   const why = view.locator("form.question").getByLabel("Why");
   await why.fill("it is");
   await page.evaluate(() => {
-    window.drawnTitle = document.querySelector("#runs-view .runs-detail-title-group");
+    window.drawnTitle = document.querySelector("#hub .runs-detail-title-group");
   });
   await api(`api/notes?id=${note.id}`, {
     method: "PATCH",
@@ -322,8 +355,7 @@ test("a stage's run that cannot be read opens as why, not as the run shown befor
   }
   // R1's dialog, drawn and closed.
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").first().click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page, page.locator("#run .run-entry").first());
   await detail.locator("#run-detail-title", { hasText: "R1" }).waitFor();
   await detail.getByRole("button", { name: "Close" }).click();
   await detail.waitFor({ state: "hidden" });
@@ -356,10 +388,10 @@ test("a stage's run that cannot be read opens as why, not as the run shown befor
   );
   await page.evaluate(() => window.postil.runChanged());
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"][data-id="R78"]').click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Tidy the slot lock" });
   await view.locator(".runs-stage-pill", { hasText: "Implementer" }).click();
-  // Stage opens inline in Work (no modal popup) with a breadcrumb back to the pipeline.
+  // Stage opens inline in Hub workbench (no modal popup) with a breadcrumb back to the pipeline.
   await view.getByText("no run R77").waitFor();
   assert.equal(await view.locator(".runs-detail-header .hub-pane-title").textContent(), "R77");
   assert.equal(await view.getByText("One.").count(), 0, "not R1's");
@@ -459,20 +491,209 @@ test("a read of the notes answered while a delete is on its way does not keep th
   assert.deepEqual((await api("api/notes")).notes, []);
 });
 
-test("Escape in the Hub's filter clears it, then lets go of it, and stays in Triage", async (t) => {
+test("the palette finds work, files and commands, and Escape leaves it and stays in the Hub", async (t) => {
   const { page } = await openProject(t, "plain");
   await openHubView(page);
-  const hub = page.locator("#hub");
-  const filter = page.locator("#hub-sidebar").getByRole("textbox", { name: "Filter issues" });
-  await filter.fill("lock");
-  await filter.press("Escape");
-  assert.equal(await filter.inputValue(), "", "cleared");
-  assert.equal(await hub.isVisible(), true);
-  await filter.press("Escape");
-  assert.equal(await filter.evaluate((box) => document.activeElement === box), false, "let go of");
-  assert.equal(await hub.isVisible(), true);
-  await page.keyboard.press("Escape");
-  assert.equal(await hub.isVisible(), true, "Escape does not dump Triage back into Code");
+  const find = page.getByRole("combobox", { name: "Find or do anything" });
+  await page.keyboard.press("Meta+k");
+  await find.fill("new plan");
+  await page.getByRole("option", { name: "New plan" }).waitFor();
+  await find.press("Escape");
+  await find.waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#hub").isVisible(), true);
+
+  // A file opens in Code, from the dock's field too.
+  await page.locator("#hub .hub-home .dock-find").click();
+  await find.fill("a.rs");
+  await page.getByRole("option", { name: "src/a.rs" }).waitFor();
+  await find.press("Enter");
+  await page.locator("#code-pane").waitFor({ state: "visible" });
+  await page.locator("#crumbs", { hasText: "a.rs" }).waitFor();
+});
+
+test("the dock in Code reads the Hub by itself, and offers what waits as it comes", async (t) => {
+  const { page, api } = await openProject(t, "ask-number");
+  const next = page.locator("#code-dock-next .dock-main");
+  await page.locator("#code-dock").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#hub").isVisible(), false);
+  await next.filter({ hasText: "Add repository" }).waitFor();
+
+  // A run that asks something waits for the engineer, who is still in Code.
+  const note = await addNote(api, "Count them.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await next.filter({ hasText: "Answer" }).click();
+  await page.locator("#hub form.question").waitFor();
+
+  // Stopped, it is no longer offered back in Code.
+  const { id } = await api("api/run");
+  await api("api/run/cancel", { method: "POST", body: JSON.stringify({ run: id }) });
+  await page.locator("#toggle-files").click();
+  await page.waitForFunction(
+    () => !document.querySelector("#code-dock-next .dock-main")?.textContent.includes("Answer"),
+  );
+});
+
+test("the timeline says why GitHub is not read, also beside other work", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const broken = { path: "/r", name: "r", selected: true, exists: true, error: "no token" };
+    const hub = { ...(await response.json()), syncing: false, repos: [broken] };
+    await route.fulfill({ response, json: hub });
+  });
+  await page.evaluate(() => window.postil.hubChanged());
+  await openHubView(page);
+  await laneOf(page, "thread:").waitFor();
+  const calm = page.locator("#hub .line-all-clear");
+  await calm.getByText("Could not read r").waitFor();
+  assert.equal(await calm.count(), 1);
+});
+
+test("Code shows the code from the timeline, also after the map alone", async (t) => {
+  const { page } = await openProject(t, "plain", "new", { asShipped: true });
+  await page.evaluate(() => window.postil.menu("map"));
+  await page.waitForFunction(() => document.body.classList.contains("map-alone"));
+  await openWorkView(page);
+  await page.locator("#toggle-files").click();
+  await page.locator("#hub").waitFor({ state: "hidden" });
+  await page.locator("#code-pane #code").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#map").isVisible(), false);
+});
+
+test("a run's changes close an empty note box, and wait for one with text", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.locator('#files .file[data-path="src/b.rs"]').click();
+  await page.locator("#crumbs b").filter({ hasText: "b.rs" }).waitFor();
+  const box = page.locator("#composer-host .composer");
+  const changes = page.locator("#changes-view");
+  const openChanges = async () => {
+    const detail = await openRunDetail(page);
+    await detail.getByRole("button", { name: "Changes" }).click();
+  };
+
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  await box.locator("textarea").fill("On b.");
+  await openChanges();
+  await box.getByText("Save or discard this note before showing the changes.").waitFor();
+  assert.equal(await changes.isVisible(), false);
+  assert.equal(await box.locator("textarea").inputValue(), "On b.");
+
+  await box.locator("textarea").fill("");
+  await openChanges();
+  await changes.waitFor();
+  assert.equal(await box.count(), 0);
+});
+
+test("what is not committed says when git could not read the new files", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.route("**/api/repo", async (route) => {
+    const response = await route.fetch();
+    const repo = { ...(await response.json()), fileStatus: { "src/a.rs": "M" } };
+    await route.fulfill({ response, json: repo });
+  });
+  let patch = "";
+  await page.route("**/api/working-diff", (route) =>
+    route.fulfill({ json: { patch, tooLarge: [], cutShort: false, newFilesLeftOut: true } }),
+  );
+  const why = "Git could not read every new file here";
+  // The files' status is read again as the window takes the focus.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await dockTool(page, "diff").click();
+  await page.locator("#toast", { hasText: why }).waitFor();
+  assert.equal(await page.locator("#changes-view").isVisible(), false);
+
+  patch =
+    "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n" +
+    "@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n";
+  await dockTool(page, "diff").click();
+  await page.locator("#changes-view .changes-notice", { hasText: why }).waitFor();
+});
+
+test("Recent files finds a file by its path", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.locator('#files .dir[data-path="src"]').click();
+  for (const name of ["a.rs", "b.rs"]) {
+    await page.locator(`#files .file[data-path="src/${name}"]`).click();
+    await page.locator("#crumbs b").filter({ hasText: name }).waitFor();
+  }
+  await page.keyboard.press("Meta+e");
+  await page.getByRole("combobox", { name: "Recent files" }).fill("src/a");
+  await page.getByRole("option", { name: /a\.rs/ }).waitFor();
+});
+
+test("a follow-up sent from the Hub with the caret in its box leaves the box empty", async (t) => {
+  const { page, api } = await openProject(t);
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  await openWorkView(page);
+  await openLane(page, "thread:");
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.getByRole("button", { name: "Stop", exact: true }).click();
+  const box = view.locator(".runs-followup-input:enabled");
+  await box.fill("And the tests.");
+  const sent = page.waitForRequest("**/api/run/follow");
+  await page.keyboard.press("Meta+Enter");
+  await sent;
+  await page.waitForFunction(
+    () => document.querySelector("#hub .runs-followup-input")?.value === "",
+  );
+});
+
+test("the judge and publishing wait for a plan's edits to be saved", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const { path, name } = await api("api/repo").then((repo) => ({
+    path: repo.root,
+    name: repo.name ?? "repo",
+  }));
+  const plan = await api("api/plans", {
+    method: "POST",
+    body: JSON.stringify({ repoPath: path, repoName: name, title: "Faster start" }),
+  });
+  const document = { summary: "Load less.", approach: "Lazily.", steps: [] };
+  await api("api/plans/update", {
+    method: "PUT",
+    body: JSON.stringify({ id: plan.id, document }),
+  });
+  await page.reload();
+  let asked = 0;
+  await page.route(/\/api\/plans\/(judge|publish)/, (route) => {
+    asked += 1;
+    return route.abort();
+  });
+  await openWorkView(page);
+  await openLane(page, "plan:");
+  const item = page.locator("#hub .hub-stage-wb-embedded");
+  const judge = item.locator('[data-focus-key="plan-judge"]');
+  await item.getByRole("button", { name: "Edit the plan" }).click();
+  await item.getByLabel("Summary").waitFor();
+
+  // Nothing typed, and the plan changed meanwhile: nothing holds the judge, and the editor
+  // shows the plan as it is now.
+  await item.getByRole("button", { name: "The plan", exact: true }).click();
+  const changed = { ...document, summary: "Load later." };
+  await api("api/plans/update", {
+    method: "PUT",
+    body: JSON.stringify({ id: plan.id, document: changed }),
+  });
+  await page.evaluate(() => window.postil.hubChanged());
+  await item.getByText("Load later.").waitFor();
+  const request = page.waitForRequest("**/api/plans/judge");
+  await judge.click();
+  await request;
+  await page.waitForFunction(
+    () => document.querySelector('#hub [data-focus-key="plan-judge"]')?.disabled === false,
+  );
+  await item.getByRole("button", { name: "Edit the plan" }).click();
+  assert.equal(await item.getByLabel("Summary").inputValue(), "Load later.");
+
+  await item.getByLabel("Summary").fill("Load nothing.");
+  asked = 0;
+  await judge.click();
+  await page.getByText("Save or cancel your edits of the plan first.").waitFor();
+  assert.equal(asked, 0);
 });
 
 test("a repository change that fails while a sync is shown keeps polling", async (t) => {
@@ -500,7 +721,8 @@ test("a repository change that fails while a sync is shown keeps polling", async
     route.fulfill({ status: 400, body: "/no/such/repo is not a git repository" }),
   );
   await openHubView(page);
-  const add = page.locator("#hub-sidebar .hub-recent-btn");
+  await page.locator("#hub .hub-repos-btn").click();
+  const add = page.locator("#hub-repos .hub-recent-row").getByRole("button", { name: /^Follow/ });
   await add.waitFor();
   // The poll's read is under way when the change is asked, and lands after it failed: it is
   // older than the change, so it draws nothing, and the change's failure must poll on.
@@ -576,20 +798,21 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   );
   await openHubView(page);
   const hub = page.locator("#hub");
-  const sidebar = page.locator("#hub-sidebar");
-  await sidebar.getByRole("radio", { name: /PRs/ }).click();
-  await sidebar.locator('.hub-tree-item[data-key="/r::pullRequest::7"]').waitFor();
-  const ready = hub.getByRole("button", { name: "Mark Ready for Review" });
+  await openLane(page, "pr:/r::7");
+  const ready = hub.getByRole("button", { name: "Mark ready" });
   await ready.click();
   await ready.waitFor({ state: "detached" });
 
-  await hub.locator(".hub-activity-btn").click();
-  await hub.getByRole("button", { name: "Mark all read" }).click();
-  await hub.getByRole("button", { name: "Mark all read" }).waitFor({ state: "hidden" });
+  await page.locator(".hub-activity-btn").click();
+  const events = page.locator("#hub-events");
+  await events.getByRole("button", { name: "Mark all read" }).click();
+  await events.getByText("Nothing new").waitFor();
+  await page.keyboard.press("Escape");
+  await events.waitFor({ state: "hidden" });
   assert.equal(await ready.count(), 0, "drawn ready, not as a draft to mark again");
 
   // A mode chosen with the keyboard draws the inspector anew; the focus stays on the mode.
-  await hub.getByRole("button", { name: "Fix PR" }).focus();
+  await hub.locator('[data-focus-key="pr-mode:fix"]').focus();
   await page.keyboard.press("Enter");
   await hub.locator('[data-focus-key="pr-mode:fix"][aria-pressed="true"]').waitFor();
   const focused = await page.evaluate(() => document.activeElement?.dataset?.focusKey ?? null);
@@ -601,8 +824,8 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await hub.locator('[data-focus-key="lane:easy"]').click();
   await hub.locator('[data-focus-key="lane:easy"][aria-pressed="true"]').waitFor();
 
-  // Clicking the already-selected PR in the sidebar keeps the chosen lane and PR mode.
-  await sidebar.locator('.hub-tree-item[data-key="/r::pullRequest::7"]').click();
+  // Back to the timeline and to the same pull request keeps the chosen lane and mode.
+  await openLane(page, "pr:/r::7");
   await hub.locator('[data-focus-key="lane:easy"][aria-pressed="true"]').waitFor();
   await hub.locator('[data-focus-key="pr-mode:fix"][aria-pressed="true"]').waitFor();
 });
@@ -610,8 +833,7 @@ test("a pull request marked ready stays ready when a reply from before its sync 
 test("a run's dialog leads with its summary, the box for a follow-up and its actions, then tabs", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
 
   // Under way, with no plan to measure by: the summary says so first, and its bar runs on.
   const summary = detail.locator(".note-dialog-body > .run-summary");
@@ -631,6 +853,7 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
     );
     return ends.at(-1) === "Apply" && ends.includes("Open pull request");
   }, order);
+  // The decisions are at the bar's end, Apply last; the branch is said in words under it.
   await detail.locator(".run-thread-line", { hasText: "postil/r1-rename-two" }).waitFor();
 
   // Stopped, the bar is full; Conversation has the reply, Steps the step.
@@ -651,8 +874,7 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
 test("Review's picker picks who reviews, and the review runs those", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await detail.getByRole("button", { name: "Stop", exact: true }).click();
   await page.locator("#run-header .stop").waitFor({ state: "detached" });
 
@@ -686,8 +908,7 @@ test("Review's picker picks who reviews, and the review runs those", async (t) =
 test("a follow-up being written holds the run dialog's buttons, and lets go once sent", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await detail.getByRole("button", { name: "Stop", exact: true }).click();
   const box = detail.locator(".follow-up-input");
   const send = detail.locator(".follow-up").getByRole("button", { name: /^Send to/ });
@@ -762,7 +983,7 @@ test("a click on a line number in Changes opens the composer on that line (JS19)
   await inline.locator(".composer-label").filter({ hasText: "Note on src/a.rs:2" }).waitFor();
   await inline.getByRole("button", { name: "Open in file" }).click();
   await page.locator("#changes-view").waitFor({ state: "hidden" });
-  await page.locator("#code-rows label").filter({ hasText: "Note on line 2" }).waitFor();
+  await page.locator("#composer-host label").filter({ hasText: "Note on line 2" }).waitFor();
 });
 
 // The fake agent's `report` run, ended, with its changes open in Walkthrough order: it edits
@@ -776,8 +997,7 @@ async function openWalkthrough(t) {
   const notes = review.notes.map((note) => note.id);
   await api("api/run", { method: "POST", body: JSON.stringify({ notes }) });
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   // The report's check is listed once the page holds the run's report.
   await showTab(detail, "Checks");
   await detail.locator(".run-check").filter({ hasText: "cargo test" }).waitFor();
@@ -824,7 +1044,7 @@ test("a click on a line number in a walkthrough's hunk opens the composer on tha
   await inline.locator(".composer-label").filter({ hasText: "Note on a.txt:1" }).waitFor();
   await inline.getByRole("button", { name: "Open in file" }).click();
   await changes.waitFor({ state: "hidden" });
-  await page.locator("#code-rows label").filter({ hasText: "Note on line 1" }).waitFor();
+  await page.locator("#composer-host label").filter({ hasText: "Note on line 1" }).waitFor();
 });
 
 test("a review's finding shows beside its line, unfolds its hunk as eyes, and one on no file tops the view", async (t) => {
@@ -851,8 +1071,7 @@ test("a review's finding shows beside its line, unfolds its hunk as eyes, and on
   // Its changes open before the review, with no finding yet; shown again after it, the same
   // diff is not read again, but the findings are the review's.
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await detail.getByRole("button", { name: "Changes" }).click();
   const changes = page.locator("#changes-view");
   await changes.locator(".changes-step-number", { hasText: /^Step 1 of 1$/ }).waitFor();
@@ -867,7 +1086,7 @@ test("a review's finding shows beside its line, unfolds its hunk as eyes, and on
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 
-  await page.locator("#run .run-entry").click();
+  await openRunDetail(page);
   // The run's dialog lists the findings once the page holds the review.
   await showTab(detail, "Review");
   await detail.locator(".run-card.finding").filter({ hasText: "no test" }).waitFor();
@@ -1154,8 +1373,8 @@ test("a right-click on a folder saves a note on it first, to send when chosen", 
 test("with Changes open, q on a file's row still asks about the file", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  await page.locator("#run-detail").getByRole("button", { name: "Changes" }).click();
+  const detail = await openRunDetail(page);
+  await detail.getByRole("button", { name: "Changes" }).click();
   await page.locator("#changes-view").waitFor();
   // The changes view covers the code, not the file list beside it.
   await page.locator('#files .dir[data-path="src"]').click();
@@ -1172,7 +1391,8 @@ test("the Changed list drawn again keeps its focus, and Show in files leaves Sea
   writeFileSync(join(root, "src/a.rs"), "changed\n");
   writeFileSync(join(root, "src/b.rs"), "changed\n");
   await page.evaluate(() => dispatchEvent(new Event("focus")));
-  await page.locator("#mode-changed").filter({ hasText: "Changed (2)" }).waitFor();
+  await page.locator('#mode-changed[aria-label="Changed (2)"]').waitFor();
+  assert.ok(await page.locator("#changed-dot").isVisible(), "the mode is lit");
   await page.locator("#mode-changed").click();
   await page.locator('#files .file[data-path="src/b.rs"]').focus();
   writeFileSync(join(root, "src/c.rs"), "changed\n");
@@ -1285,7 +1505,7 @@ test("q on a line asks about it, read-only, and its answer becomes a note on req
   await page.locator("#code-rows .n").filter({ hasText: /^1$/ }).click();
   await page.keyboard.press("q");
 
-  const composer = page.locator("#code-rows .composer");
+  const composer = page.locator("#composer-host .composer");
   await composer.locator("label").filter({ hasText: "Ask on line 1" }).waitFor();
   const warning = composer.locator(".send-warning");
   await warning.filter({ hasText: "1 change since the last commit" }).waitFor();
@@ -1318,7 +1538,7 @@ test("q on a line asks about it, read-only, and its answer becomes a note on req
 
   await dialog.getByRole("button", { name: "Open R1" }).click();
   const detail = page.locator("#run-detail");
-  await detail.locator(".run-thread-line").filter({ hasText: "It only reads" }).waitFor();
+  await detail.locator(".run-thread-line").filter({ hasText: "It only read" }).waitFor();
   for (const name of ["Apply", "Open pull request", "Review", "Changes"]) {
     assert.equal(await detail.getByRole("button", { name, exact: true }).count(), 0, name);
   }
@@ -1359,8 +1579,7 @@ test("the Run tab lists the run of notes and leaves an analysis run out", async 
 test("the run's dialog shows its branch, and Apply ends the thread once the run stops", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await detail.locator(".run-thread-branch").filter({ hasText: "postil/r1-rename-two" }).waitFor();
   // A thread whose run goes on cannot end.
   const apply = detail.getByRole("button", { name: "Apply" });
@@ -1416,8 +1635,7 @@ test("a step opened while its run goes on counts the steps the run gains", async
   await page.locator("#tab-run").click();
   // The question waits, and is no step until it is answered.
   await page.locator("#run .run-card.needs").waitFor();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await showTab(detail, "Steps");
   await detail.locator(".run-card.step").filter({ hasText: "src/a.rs" }).first().click();
   await detail.getByText("Step 1 of 1").waitFor();
@@ -1546,7 +1764,7 @@ test("the Usage button's warning dot stays a dot beside the label", async (t) =>
   // The dot shows only when a quota is near its limit, which the fake agents never report.
   await page.locator("#usage-warn-dot").evaluate((dot) => (dot.hidden = false));
   const dot = await page.locator("#usage-warn-dot").boundingBox();
-  assert.deepEqual([dot.width, dot.height], [6, 6]);
+  assert.deepEqual([dot.width, dot.height], [8, 8]);
 });
 
 test("the quota strip shows one bar per agent, the bars in one column", async (t) => {
@@ -1579,37 +1797,21 @@ test("the quota strip shows one bar per agent, the bars in one column", async (t
   const strip = page.locator("#quota-strip");
   await strip.waitFor();
 
-  assert.deepEqual(await strip.locator(".quota-strip-text").allTextContents(), [
-    "$1234.50 / $5000.00",
-    "wk 93%",
-    "wk 58%",
-    "wk 19%",
+  // Each agent says its tightest window under the pointer, and its ring is what is left of it.
+  const rings = strip.locator(".quota-ring");
+  assert.deepEqual(await rings.evaluateAll((nodes) => nodes.map((node) => node.title)), [
+    "Codex · $1234.50 / $5000.00",
+    "Claude · wk 93%",
+    "Antigravity · wk 58%",
+    "Grok · wk 19%",
   ]);
-  const codex = strip.locator(".quota-strip-row").filter({ hasText: "Codex" });
-  assert.equal(await codex.locator(".quota-strip-bar").count(), 0, "a credits row has no bar");
-  const bars = await Promise.all(
-    (await strip.locator(".quota-strip-bar").all()).map((bar) => bar.boundingBox()),
-  );
-  assert.equal(bars.length, 3);
-  for (const bar of bars) assert.deepEqual([bar.x, bar.width], [bars[0].x, bars[0].width]);
-  // The values beside the bars keep a column as wide as the widest of them: the credits value
-  // does not widen it and leave a gap between each bar and its value.
-  const slack = await strip.evaluate((s) => {
-    const cells = [
-      ...s.querySelectorAll(".quota-strip-row:has(.quota-strip-bar) .quota-strip-text"),
-    ];
-    const range = document.createRange();
-    const widths = cells.map((cell) => {
-      range.selectNodeContents(cell);
-      return range.getBoundingClientRect().width;
-    });
-    return cells[0].getBoundingClientRect().width - Math.max(...widths);
-  });
-  assert.ok(slack < 1, `the values' column is ${slack} px wider than its widest value`);
-  const cut = await strip
-    .locator(".quota-strip-name")
-    .evaluateAll((names) => names.filter((n) => n.scrollWidth > n.clientWidth).length);
-  assert.equal(cut, 0, "every name shows in full");
+  assert.equal(await rings.first().locator("svg.ring").count(), 0, "credits have no ring");
+  const used = await strip
+    .locator(".ring-left")
+    .evaluateAll((circles) => circles.map((c) => Number(c.getAttribute("stroke-dashoffset"))));
+  assert.deepEqual(used.map(Math.round), [93, 58, 19]);
+  const boxes = await Promise.all((await rings.all()).map((ring) => ring.boundingBox()));
+  for (const box of boxes) assert.deepEqual([box.y, box.width], [boxes[0].y, 32]);
 });
 
 test("OpenCode's logo shows wherever the page names it, and a custom agent has none", async (t) => {
@@ -1643,9 +1845,9 @@ test("OpenCode's logo shows wherever the page names it, and a custom agent has n
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   await api("api/run/review", { method: "POST", body: JSON.stringify({ of: "R1" }) });
-  await card.click();
-  await showTab(page.locator("#run-detail"), "Review");
-  const stage = page.locator("#run-detail .run-card").filter({ hasText: "R2" });
+  const detail = await openRunDetail(page, card);
+  await showTab(detail, "Review");
+  const stage = detail.locator(".run-card").filter({ hasText: "R2" });
   await stage
     .filter({ hasText: "OpenCode · proposes" })
     .locator(logo)
@@ -1692,6 +1894,12 @@ test("Enter in a question's number field sends nothing: the answer goes on Cmd-E
     .waitFor();
 });
 
+// Opens Settings on its page called `name`.
+async function openSettingsPage(page, name) {
+  await page.locator("#open-settings").click();
+  await page.locator("#settings").getByRole("button", { name, exact: true }).click();
+}
+
 // Adds `name` as a reviewer in `dialog` as a user does: "+ Add reviewer", then the agent in the
 // menu it opens.
 async function addReviewer(dialog, name) {
@@ -1699,30 +1907,7 @@ async function addReviewer(dialog, name) {
   await dialog.locator(".context-menu").getByRole("menuitem", { name, exact: true }).click();
 }
 
-test("a section chosen in Settings' list stays marked where the body stops short", async (t) => {
-  const { page } = await openProject(t, "plain");
-  await page.locator("#open-settings").click();
-  const nav = page.locator("#settings .settings-nav");
-  // Autopilot sits near the end: the body scrolls to its end before Autopilot reaches its top.
-  await nav.getByRole("button", { name: "Autopilot" }).click();
-  await page.waitForFunction(() => {
-    const body = document.querySelector("#settings .settings-body");
-    const top = body?.scrollTop ?? 0;
-    const prev = window.e2eSettingsScroll ?? { top: -1, still: 0 };
-    const still = top > 0 && top === prev.top ? prev.still + 1 : 0;
-    window.e2eSettingsScroll = { top, still };
-    return still >= 3;
-  });
-  await nav.locator('[aria-current="true"]', { hasText: "Autopilot" }).waitFor();
-  // Scrolled by hand, the list follows the body again.
-  await page.locator("#settings .settings-body").hover();
-  await page.mouse.wheel(0, -4000);
-  await nav.locator('[aria-current="true"]', { hasText: "Appearance" }).waitFor();
-});
-
-// The slow runner's case: the settings asked for as the dialog opens come back changed just
-// after the click, and the redraw replaces the body before its scroll has moved.
-test("a section chosen in Settings' list is scrolled to though the dialog is drawn again at once", async (t) => {
+test("Settings shows one page at a time, and stays on it when it is drawn again", async (t) => {
   const { page } = await openProject(t, "plain");
   let release;
   const chosen = new Promise((done) => (release = done));
@@ -1733,22 +1918,24 @@ test("a section chosen in Settings' list is scrolled to though the dialog is dra
     await route.fulfill({ response, json: { ...view, file: `${view.file}.moved` } });
   });
   await page.locator("#open-settings").click();
-  const nav = page.locator("#settings .settings-nav");
-  await nav.getByRole("button", { name: "Autopilot" }).click();
+  const settings = page.locator("#settings");
+  await settings.getByRole("heading", { name: "Look" }).waitFor();
+  const size = () => settings.evaluate((node) => [node.offsetWidth, node.offsetHeight]);
+  const before = await size();
+  await settings.getByRole("button", { name: "Autopilot" }).click();
+  await settings.getByRole("heading", { name: "Autopilot", exact: true }).waitFor();
+  // The settings asked for as the dialog opens come back changed just after the click.
   release();
-  await page.locator("#settings .settings-file", { hasText: ".moved" }).waitFor();
-  await page.waitForFunction(
-    () => document.querySelector("#settings .settings-body").scrollTop > 0,
-  );
-  await nav.locator('[aria-current="true"]', { hasText: "Autopilot" }).waitFor();
-  await page.locator("#settings .settings-body").hover();
-  await page.mouse.wheel(0, -4000);
-  await nav.locator('[aria-current="true"]', { hasText: "Appearance" }).waitFor();
+  await settings.locator('.settings-file[title$=".moved"]').waitFor();
+  await settings.getByRole("heading", { name: "Autopilot", exact: true }).waitFor();
+  await settings.locator('[aria-current="page"][aria-label="Autopilot"]').waitFor();
+  assert.equal(await settings.getByRole("radio", { name: "Dark" }).count(), 0, "one page");
+  assert.deepEqual(await size(), before, "no edge moves");
 });
 
 test("Settings lists the models the agent reports and saves one per slot", async (t) => {
   const { page, api } = await openProject(t, "plain");
-  await page.locator("#open-settings").click();
+  await openSettingsPage(page, "Agents");
   const dialog = page.locator("#settings");
 
   // The fake agent reports m, pro, fast and, in a group, deep (tests/fake-agent.mjs).
@@ -1848,7 +2035,7 @@ test("Reset leaves a settings file fixed since the dialog showed it broken", asy
 
 test("Set up a trial vault shows what quickstart printed and turns team memory on", async (t) => {
   const { page, api } = await openProject(t, "plain", "new-memory");
-  await page.locator("#open-settings").click();
+  await openSettingsPage(page, "Team memory");
   const dialog = page.locator("#settings");
 
   await dialog.getByText("Installed, not set up").waitFor();
@@ -1872,13 +2059,13 @@ test("Set up a trial vault shows what quickstart printed and turns team memory o
   assert.equal((await api("api/settings")).settings.agentMemory, true);
 });
 
-test("the Memory tab recalls only while it shows, keeps the send bar hidden, and opens a memory", async (t) => {
+test("the Memory tab recalls only while it shows, keeps Send in the dock, and opens a memory", async (t) => {
   const { page, api } = await openProject(t, "plain", "new-memory-server");
   const recalls = [];
   page.on("request", (request) => {
     if (request.url().includes("api/memory/recall")) recalls.push(request.url());
   });
-  // An open note puts the send bar on the Review tab.
+  // An open note puts Send in the dock.
   await addNote(api, "check this");
   await page.reload();
   await page.locator("#send-bar").waitFor();
@@ -1888,7 +2075,7 @@ test("the Memory tab recalls only while it shows, keeps the send bar hidden, and
   assert.deepEqual(recalls, [], "no recall while the Memory tab is closed");
 
   await page.locator("#tab-memory").click();
-  assert.equal(await page.locator("#send-bar").isVisible(), false);
+  assert.ok(await page.locator("#send-bar").isVisible(), "whatever tab is open");
   const cards = page.locator("#memory .memory-card");
   await cards.first().waitFor();
   assert.equal(recalls.length >= 1 && recalls[0].endsWith("path=src%2Fb.rs"), true, recalls.join());
@@ -1907,9 +2094,6 @@ test("the Memory tab recalls only while it shows, keeps the send bar hidden, and
   assert.equal(await dialog.locator(".run-message em").textContent(), "is");
   await dialog.getByText("Edit · 5CrAuthor · anchored in the vault").waitFor();
   await page.keyboard.press("Escape");
-
-  await page.locator("#tab-notes").click();
-  await page.locator("#send-bar").waitFor();
 });
 
 test("a run's dialog shows what the team recorded about its notes and changes", async (t) => {
@@ -1980,8 +2164,7 @@ test("a finding shows the team memory it names, on its card and in the changes v
   await ended("R3");
 
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await showTab(detail, "Review");
   const cited = detail.locator('.run-card-group [data-memory="mem_01A"]');
   // The summary comes once the page read the memory.
@@ -2278,7 +2461,7 @@ async function assertSlotsAligned(dialog, keys) {
 
 test("the workflow slots line up whatever the agents' names, in Settings and the wizard", async (t) => {
   const { page } = await openLongNameProject(t);
-  await page.locator("#open-settings").click();
+  await openSettingsPage(page, "Agents");
   const settings = page.locator("#settings");
   await settings.locator('[data-key="reviewer-model-1"]').waitFor();
   // Settings has the Analyzer's row, which the wizard does not.
@@ -2289,6 +2472,7 @@ test("the workflow slots line up whatever the agents' names, in Settings and the
     "reviewer-model-1",
   ]);
 
+  await settings.getByRole("button", { name: "Look", exact: true }).click();
   await settings.locator('[data-key="run-wizard"]').click();
   const wizard = page.locator("#wizard");
   await wizard.locator('[data-key="step-workflow"]').click();
@@ -2354,24 +2538,24 @@ test("the startup wizard opens on first launch, saves settings, and stays closed
 
   const wizard = page.locator("#wizard");
   await wizard.waitFor();
-  await wizard.getByRole("heading", { name: "Connect your coding agents" }).waitFor();
+  await wizard.getByRole("heading", { name: "Who works with you?" }).waitFor();
 
   // Add a custom agent on Step 1, walk through Steps 2–4, change appearance, and Finish.
-  await wizard.getByRole("button", { name: "Add agent…" }).click();
+  await wizard.getByRole("button", { name: "Add agent" }).click();
   await wizard.locator('[data-key="form-name"]').fill("Local");
   await wizard.locator('[data-key="form-command"]').fill("local-agent --acp");
   await wizard.getByRole("button", { name: "Add", exact: true }).click();
   await wizard.getByRole("button", { name: "Next" }).click();
 
-  await wizard.getByRole("heading", { name: "Default agent and reviewers" }).waitFor();
+  await wizard.getByRole("heading", { name: "Who does what?" }).waitFor();
   assert.equal(await wizard.locator('[data-key="wizard-agent"]').inputValue(), "Local");
   await wizard.getByRole("button", { name: "Next" }).click();
 
-  await wizard.getByRole("heading", { name: "Appearance and startup" }).waitFor();
+  await wizard.getByRole("heading", { name: "How should it look?" }).waitFor();
   await wizard.getByRole("radio", { name: "Dark" }).click();
   await wizard.getByRole("button", { name: "Next" }).click();
 
-  await wizard.getByRole("heading", { name: "Ready to review" }).waitFor();
+  await wizard.getByRole("heading", { name: "All set" }).waitFor();
   await wizard.getByRole("button", { name: "Finish", exact: true }).click();
   await closedAfterFinish(wizard);
 
@@ -2409,16 +2593,16 @@ test("Skip on the first run saves the defaults with the installed agents turned 
 
   // Each row's mark says where the agent stands; a missing agent's row is dimmed.
   const row = (name) =>
-    wizard.locator(".agent-row").filter({ has: page.getByRole("switch", { name }) });
+    wizard.locator(".agent-tile").filter({ has: page.getByRole("switch", { name }) });
   const mark = (name) => row(name).locator(".agent-mark");
   assert.equal(await mark("Antigravity").getAttribute("aria-label"), "Installed");
   assert.equal(await mark("OpenCode").getAttribute("aria-label"), "Not installed");
   const opacity = (name) =>
     row(name)
-      .locator(".agent-text")
+      .locator(".tile")
       .evaluate((node) => Number(getComputedStyle(node).opacity));
   assert.equal(await opacity("Antigravity"), 1);
-  assert.ok((await opacity("OpenCode")) < 1, "a missing agent's row is dimmed");
+  assert.ok((await opacity("OpenCode")) < 1, "a missing agent is dimmed");
   // OpenCode's logo refers to a symbol the page loaded from agent-logos.svg.
   const logo = row("OpenCode").locator("svg.agent-logo");
   const symbol = await logo.locator("use").getAttribute("href");
@@ -2458,12 +2642,12 @@ test("a wizard whose save is refused starts over from the file another window wr
   await page.goto(site.href);
 
   const wizard = page.locator("#wizard");
-  await wizard.getByRole("heading", { name: "Connect your coding agents" }).waitFor();
+  await wizard.getByRole("heading", { name: "Who works with you?" }).waitFor();
   await wizard.getByRole("button", { name: "Next" }).click();
   await wizard.getByRole("button", { name: "Next" }).click();
   await wizard.getByRole("radio", { name: "Dark" }).click();
   await wizard.getByRole("button", { name: "Next" }).click();
-  await wizard.getByRole("heading", { name: "Ready to review" }).waitFor();
+  await wizard.getByRole("heading", { name: "All set" }).waitFor();
 
   // Another window creates settings.json while this wizard is open.
   const before = await (await fetch(new URL("api/settings", site))).json();
@@ -2518,6 +2702,8 @@ async function openDefinitions(t) {
 
 async function openFile(page, path) {
   await page.locator("#filter").fill(path);
+  // Enter opens the file the list marks: after a load, the list may still be on its way.
+  await page.locator(`#files .file[data-path="${path}"]`).waitFor();
   await page.locator("#filter").press("Enter");
   await page
     .locator("#crumbs b")
@@ -2558,10 +2744,10 @@ test("a name defined twice opens a ranked list, and a pick jumps there", async (
   await token(page, 2, "ambiguous").click({ modifiers: ["Meta"] });
 
   const dialog = page.locator("#definitions-dialog");
-  await dialog.filter({ hasText: "2 definitions · by name" }).waitFor();
-  const places = await dialog.locator(".definition-place").allTextContents();
+  await dialog.locator(".palette-row").nth(1).waitFor();
+  const places = await dialog.locator(".palette-label").allTextContents();
   assert.deepEqual(places, ["src/b.rs:3", "other/c.rs:1"], "the same folder first");
-  await dialog.locator(".definition-card").nth(1).click();
+  await dialog.locator(".palette-row").nth(1).click();
   await page.locator("#crumbs b").filter({ hasText: "c.rs" }).waitFor();
 });
 
@@ -2732,7 +2918,7 @@ test("a note being dictated outlives its line scrolled out of the drawn lines", 
     element.scrollTop = element.scrollHeight;
   });
   await token(page, LONG_FILLER + 1, "helper").waitFor();
-  assert.equal(await page.locator("#code-rows .composer").count(), 0, "out of the drawn lines");
+  assert.ok(await textarea.isVisible(), "beside the code, its line out of sight");
   await page.evaluate(() => {
     window.postil.dictation.emit({ type: "transcript", text: "talking on", isFinal: true });
     window.postil.dictation.emit({ type: "state", state: "idle" });
@@ -2741,7 +2927,6 @@ test("a note being dictated outlives its line scrolled out of the drawn lines", 
   await code.evaluate((element) => {
     element.scrollTop = 0;
   });
-  await page.locator("#code-rows .composer").waitFor();
   assert.equal(await textarea.inputValue(), "Keep talking on");
   assert.ok(await textarea.evaluate((box) => box === document.activeElement), "focus back");
 });
@@ -3019,23 +3204,24 @@ test("a window too narrow for the map and the code shows one at a time", async (
   await page.locator("#map").waitFor({ state: "hidden" });
   assert.ok(await page.locator("#code").isVisible(), "Cmd-Shift-M switches to the code");
   await page.evaluate(() => window.postil.menu("map"));
-  // A click opens the node's dialog, so a double-click is not cut short by the switch; its
-  // Show in code gives the pane to the code.
-  await node(page, "Parser").click();
+  // The node's dialog leaves the map where it is, and a click on the node goes to its code.
+  await node(page, "Parser").press("Enter");
   const dialog = page.locator("#node-dialog");
   await dialog.waitFor();
-  assert.ok(await page.locator("#map").isVisible(), "the map stays until asked");
-  await dialog.getByRole("button", { name: "Show in code" }).click();
+  assert.ok(await page.locator("#map").isVisible(), "the map stays");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await node(page, "Parser").click();
   await page.locator('#code-rows .ln.mapped[data-line="1"]').waitFor();
   assert.ok(!(await page.locator("#map").isVisible()));
 });
 
-test("a double click on a node in a narrow window leaves its dialog open", async (t) => {
+test("a node's dialog outlives the second click of a double click", async (t) => {
   const { page } = await openMapped(t);
   await page.setViewportSize({ width: 1100, height: 720 });
   await page.evaluate(() => window.postil.menu("map"));
   await node(page, "Parser").waitFor();
-  await node(page, "Parser").click();
+  await node(page, "Parser").press("Enter");
   const dialog = page.locator("#node-dialog");
   await dialog.waitFor();
   // A double click's second click, on a card outside the dialog's panel, lands on the backdrop
@@ -3516,19 +3702,13 @@ test("a stripe's node keeps the focus when the map, opened by the stripe, reads 
   assert.equal(await page.evaluate(() => document.activeElement?.dataset?.nodeId), "D1.3");
 });
 
-test("the stripe continues past the composer, and a note on a striped line shows both", async (t) => {
+test("a note being written moves no line, and a note on a striped line shows both", async (t) => {
   const { page } = await openMarked(t);
+  const before = await row(page, 3).boundingBox();
   await row(page, 2).locator(".n").click();
   await page.keyboard.press("c");
   await page.locator("#note-body").waitFor();
-  // Down to the parser's next line, once the composer is measured (code-view.js).
-  await page.waitForFunction(() => {
-    const stripe = document.querySelector('.ln[data-line="2"] .map-stripe.continues');
-    const next = document.querySelector('.ln[data-line="3"]');
-    if (!stripe || !next) return false;
-    return Math.abs(stripe.getBoundingClientRect().bottom - next.getBoundingClientRect().top) <= 1;
-  });
-  assert.equal(await row(page, 3).locator(".map-stripe:not(.continues)").count(), 1);
+  assert.deepEqual(await row(page, 3).boundingBox(), before);
 
   await page.locator("#note-body").fill("On three.");
   await page.keyboard.press("Meta+Enter");
@@ -3541,8 +3721,8 @@ test("the stripe continues past the composer, and a note on a striped line shows
         .filter((name) => ["map-chip", "map-chip-more", "note-chip"].includes(name)),
     );
   assert.match(await row(page, 2).getAttribute("class"), /\bnoted\b/);
-  assert.equal(await row(page, 2).locator(".map-stripe:not(.continues)").count(), 1);
-  assert.equal(await row(page, 2).locator(".note-stripe:not(.continues)").count(), 1);
+  assert.equal(await row(page, 2).locator(".map-stripe").count(), 1);
+  assert.equal(await row(page, 2).locator(".note-stripe").count(), 1);
   assert.deepEqual(await order(), ["map-chip", "map-chip-more", "note-chip"]);
   await page.evaluate(() => window.postil.menu("map-markers"));
   assert.deepEqual(await order(), ["note-chip"]);
@@ -3698,7 +3878,7 @@ test("Trace from here on a node starts at its id, its chip clears, and a flow's 
   await page.locator("#notes").getByText("Rename one.").waitFor();
   await page.locator("#send-button").click();
   await problem.filter({ hasText: /^Trace or clear this question before sending\.$/ }).waitFor();
-  assert.ok(await page.locator("#prompt-preview").isHidden(), "the send step did not open");
+  assert.equal(await dockTool(page, "cancel").count(), 0, "the send step did not open");
 
   await question.fill("");
   await page.evaluate(() => window.postil.menu("quit"));
@@ -4013,8 +4193,7 @@ test("Change map waits for an Architecture, marks what the run touched at its fo
   const notes = review.notes.map((note) => note.id);
   await api("api/run", { method: "POST", body: JSON.stringify({ notes }) });
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   // The report's check is listed once the run ended with its report.
   await showTab(detail, "Checks");
   await detail.locator(".run-check code", { hasText: /^cargo test$/ }).waitFor();
@@ -4136,7 +4315,7 @@ test("Change map waits for an Architecture, marks what the run touched at its fo
   await refresh();
   await map.getByRole("button", { name: "User Flow" }).click();
   await card("D2.1").waitFor();
-  await page.locator("#run .run-entry").click();
+  await openRunDetail(page);
   await detail.locator(".run-detail-change-map:enabled").click();
   await map.locator('.map-node.touched[data-node-id="D1.1"]').waitFor();
   await map.locator(".map-change-exit").click();
@@ -4155,8 +4334,7 @@ test("a hunk a change map node opened stays whole when the changes are drawn aga
   const notes = review.notes.map((note) => note.id);
   await api("api/run", { method: "POST", body: JSON.stringify({ notes }) });
   await page.locator("#tab-run").click();
-  await page.locator("#run .run-entry").click();
-  const detail = page.locator("#run-detail");
+  const detail = await openRunDetail(page);
   await showTab(detail, "Checks");
   await detail.locator(".run-check code", { hasText: /^cargo test$/ }).waitFor();
   await writeAnalysis(api, CHANGE_ANALYSIS);
@@ -4255,8 +4433,10 @@ test("a ticked note deleted in the send step leaves it, and a double click sends
   await page.locator("#notes").getByText("Rename two.").waitFor();
 
   await page.locator("#send-button").click();
-  await page.locator("#prompt-preview").filter({ hasText: "Rename two." }).waitFor();
   await page.locator("#note-count").filter({ hasText: "2 of 2 selected" }).waitFor();
+  assert.ok(await page.locator("#prompt-preview").isHidden(), "the prompt is behind its button");
+  await dockTool(page, "preview").click();
+  await page.locator("#prompt-preview").filter({ hasText: "Rename two." }).waitFor();
   const second = page.locator("#notes .note-item").filter({ hasText: "Rename two." });
   await second.locator(".note-delete").click();
   await second.locator(".note-delete").click();
@@ -4386,7 +4566,7 @@ test("voice commands: 'next' moves the walkthrough and 'send' twice sends", asyn
 
   // Hold Right Option for >200 ms, say "send" -> opens the send step, does not send yet.
   await speakCommand(page, "send");
-  await page.locator("#prompt-preview").waitFor({ state: "visible" });
+  await dockTool(page, "cancel").waitFor();
   assert.equal(await page.locator("#tab-run").isHidden(), true, "first send only opens send step");
 
   // Second "send" while in the send step sends the run.
@@ -4414,7 +4594,7 @@ test("a spoken 'open' of several files lists them in the files' mode, from Searc
   await page.locator("#code").focus();
   await speakCommand(page, "open rs");
   await page.locator('#files .file[data-path="src/b.rs"]').waitFor();
-  assert.equal(await page.locator("#mode-files").getAttribute("class"), "sidebar-mode-btn active");
+  assert.match(await page.locator("#mode-files").getAttribute("class"), /\bactive\b/);
   assert.equal(await page.locator("#filter").inputValue(), "rs");
 });
 
@@ -4440,8 +4620,6 @@ test("Code in Code swaps the rail's file list for the inbox and Go to File bring
   assert.ok(await divider.isVisible(), "the rail can still be resized");
   for (const id of [
     "#toggle-hub",
-    "#toggle-plan",
-    "#toggle-runs",
     "#toggle-files",
     "#toggle-map",
     "#open-usage",
@@ -4473,7 +4651,7 @@ test("every view keeps the 10 px gutter and starts one gap after the rail", asyn
   await page.setViewportSize({ width: 1400, height: 800 });
   const rail = await page.locator(".left-rail").boundingBox();
   assert.equal(Math.round(rail.x), 10);
-  assert.equal(Math.round(rail.y), 10);
+  assert.equal(Math.round(rail.y), 56, "under the top bar");
   assert.equal((await inset(page, "#tray")).right, 10);
   const afterRail = Math.round(rail.x + rail.width) + 10;
   assert.equal((await inset(page, "#code-pane")).left, afterRail);
@@ -4484,23 +4662,14 @@ test("every view keeps the 10 px gutter and starts one gap after the rail", asyn
   assert.equal((await inset(page, "#code-pane")).left, afterRail);
   assert.equal((await inset(page, "#tray")).right, 10);
 
-  // Triage and Work sit beside the rail showing their sidebars. The global hippius-mem button
-  // stays visible in every view.
-  assert.ok(await page.locator("#rail-mem-pill").isVisible(), "Code: rail-mem-pill");
-  for (const [toggle, view, railContent] of [
-    ["#toggle-hub", "#hub", "#hub-sidebar"],
-    ["#toggle-runs", "#runs-view", "#inbox"],
-  ]) {
-    await page.locator(toggle).click();
-    await page.locator(view).waitFor();
-    assert.deepEqual(await inset(page, view), { left: afterRail, right: 10 }, view);
-    assert.ok(await page.locator(railContent).isVisible(), `${view}: ${railContent}`);
-    assert.ok(await page.locator("#rail-mem-pill").isVisible(), `${view}: rail-mem-pill`);
-    assert.ok(!(await page.locator("#sidebar").isVisible()), `${view}: no file list`);
-  }
+  // The Hub takes the window's width: the rail belongs to Code.
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub").waitFor();
+  assert.deepEqual(await inset(page, "#hub"), { left: 10, right: 10 }, "#hub");
+  assert.ok(!(await page.locator(".left-rail").isVisible()), "#hub: no rail");
 });
 
-test("an inbox row opens its run in Work", async (t) => {
+test("an inbox row opens its run in Hub", async (t) => {
   const { page, api } = await openProject(t);
   // Collapsing the file list shows the Work Tree in the rail; with no runs it says so.
   await page.locator("#toggle-files").click();
@@ -4513,17 +4682,15 @@ test("an inbox row opens its run in Work", async (t) => {
   const row = page.locator('#inbox .inbox-row[data-kind="thread"]').first();
   await row.waitFor();
   const id = await row.getAttribute("data-id");
-  // Opened from the keyboard, the row keeps the focus as the tree is drawn again marked.
   await row.focus();
   await page.keyboard.press("Enter");
-  await page.locator("#runs-view").waitFor();
-  assert.equal(await page.locator("#toggle-runs").getAttribute("aria-pressed"), "true");
-  const opened = page.locator(`#inbox .inbox-row[data-id="${id}"].selected`);
-  await opened.waitFor();
-  assert.equal(await opened.evaluate((rowEl) => rowEl === document.activeElement), true);
+  await page.locator("#hub").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
+  await page.locator("#hub .item-tag", { hasText: id }).waitFor();
+  await page.locator("#hub .hub-stage-wb-embedded .runs-detail-header").waitFor();
 });
 
-test("Hub shows synced repositories and issues in the left sidebar and renders Markdown and safe HTML in the middle", async (t) => {
+test("the timeline has a lane per open issue, and an issue shows its Markdown and safe HTML", async (t) => {
   const { page } = await openProject(t, "plain");
   const mkItem = (number, title, body) => ({
     repoPath: "/r",
@@ -4573,15 +4740,15 @@ test("Hub shows synced repositories and issues in the left sidebar and renders M
     });
   });
   await openHubView(page);
-  const sidebar = page.locator("#hub-sidebar");
   const hub = page.locator("#hub");
-  await sidebar.locator(".hub-tree-repo-name", { hasText: "demo-repo" }).waitFor();
-  await sidebar.locator('.hub-tree-item[data-key="/r::issue::11"]').waitFor();
+  await laneOf(page, "issue:/r::22").waitFor();
+  await openLane(page, "issue:/r::11");
+  await hub.locator(".item-tag", { hasText: "demo-repo #11" }).waitFor();
   await hub.locator(".hub-insp-desc kbd", { hasText: "Cmd+K" }).waitFor();
   await hub.locator(".hub-insp-desc mark", { hasText: "note" }).waitFor();
 
-  await sidebar.locator('.hub-tree-item[data-key="/r::issue::22"]').click();
-  await hub.locator(".hub-insp-title", { hasText: "Second issue" }).waitFor();
+  await openLane(page, "issue:/r::22");
+  await hub.locator(".item-title", { hasText: "Second issue" }).waitFor();
   await hub.locator(".hub-insp-desc .md-table td strong", { hasText: "2" }).waitFor();
   assert.equal(await page.evaluate(() => window.__xss ?? null), null, "script tag never ran");
 });
@@ -4590,10 +4757,11 @@ test("a long branch is cut before the project name in the rail's pill", async (t
   const { page } = await openProject(t, "plain");
   const name = page.locator("#repo-name");
   const project = await name.textContent();
+  const cut = (element) => element.scrollWidth > element.clientWidth;
+  assert.equal(await name.evaluate(cut), false, `"${project}" fits whole beside a short branch`);
   await page.locator("#repo-branch").evaluate((branch) => {
     branch.textContent = "feature/a-very-long-branch-name-that-cannot-fit-in-the-pill";
   });
-  const cut = (element) => element.scrollWidth > element.clientWidth;
   assert.equal(await name.evaluate(cut), false, `"${project}" is shown whole`);
   assert.equal(await page.locator("#repo-branch").evaluate(cut), true, "the branch is cut");
 
@@ -4606,17 +4774,15 @@ test("a long branch is cut before the project name in the rail's pill", async (t
   assert.ok(branch.x + branch.width <= pill.x + pill.width, "the branch stays in the pill");
 });
 
-test("each view's pill in the rail is named by the text it shows", async (t) => {
-  // WCAG 2.5.3: a voice user says what they see ("click Code"), so the name must hold it.
+test("each view's button in the top bar is named by its hover text", async (t) => {
+  // WCAG 2.5.3: a voice user says what they see, which for a button of one icon is its hint.
   const { page } = await openProject(t, "plain");
-  for (const label of ["Triage", "Plan", "Work", "Code"]) {
-    const pill = page.locator("#primary-nav").getByRole("button", { name: label, exact: true });
-    assert.equal(await pill.count(), 1, label);
-    assert.equal((await pill.locator(".activity-label").textContent()).trim(), label);
+  for (const label of ["Timeline", "Code", "Map"]) {
+    const button = page.locator("#primary-nav").getByRole("button", { name: label, exact: true });
+    assert.equal(await button.count(), 1, label);
+    assert.match(await button.getAttribute("title"), new RegExp(`^${label} \\(`));
   }
-  const mapBtn = page.locator("#code-pane").getByRole("button", { name: "Map", exact: true });
-  assert.equal(await mapBtn.count(), 1, "Map");
-  await page.getByRole("button", { name: "Code", exact: true }).click();
+  await page.locator("#primary-nav").getByRole("button", { name: "Code", exact: true }).click();
   await page.locator("#sidebar").waitFor({ state: "hidden" });
 });
 
@@ -4815,14 +4981,15 @@ test("a review the server posted but could not record is not offered to be poste
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
-  const post = page.locator("#runs-view button", { hasText: "Post Review to PR #7" });
+  await openLane(page, { hasText: "Make a say b" });
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  const post = view.locator("button", { hasText: /^Post$/ });
   await post.click();
 
-  const posted = page.locator("#runs-view button", { hasText: "Posted to PR #7" });
+  const posted = view.locator("button", { hasText: /^Posted$/ });
   await posted.waitFor();
   assert.equal(await posted.isDisabled(), true);
-  await page.locator("#runs-view").getByText("do not send it again").waitFor();
+  await view.getByText("do not send it again").waitFor();
   assert.equal(posts.length, 1);
   assert.equal(posts[0].number, 7);
   assert.ok(
@@ -4856,15 +5023,13 @@ test("saved diff comments that cannot be read stop the review from being posted 
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
-  await page.locator("#runs-view button", { hasText: "Post Review to PR #7" }).click();
-  await page
-    .locator("#runs-view")
-    .getByText("The saved diff comments could not be read: disk on fire")
-    .waitFor();
+  await openLane(page, { hasText: "Make a say b" });
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator("button", { hasText: /^Post$/ }).click();
+  await view.getByText("The saved diff comments could not be read: disk on fire").waitFor();
   assert.equal(posts, 0);
   // Post is offered again: nothing went to GitHub.
-  await page.locator("#runs-view button", { hasText: "Post Review to PR #7" }).waitFor();
+  await view.locator("button", { hasText: /^Post$/ }).waitFor();
 });
 
 // The diff of PR_REVIEW's pull request, as `api/pr/diff` answers it.
@@ -4877,7 +5042,11 @@ const PR_DIFF = {
 test("a diff comment being written outlives Escape, another line and a hidden diff", async (t) => {
   const { page } = await openProject(t, "plain");
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
-  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
+  const diffWithTrailingBlank = {
+    ...PR_DIFF,
+    diff: "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@\n-a\n+b\n c\n \n",
+  };
+  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: diffWithTrailingBlank }));
   await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
@@ -4886,8 +5055,8 @@ test("a diff comment being written outlives Escape, another line and a hidden di
     window.ipc.postMessage = (message) => window.posted.push(message);
   });
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Make a say b" });
   await view.locator('[title="Add PR comment on src/a.rs:1 (RIGHT)"]').click();
   const box = view.locator(".reviews-pr-diff-composer textarea");
   await box.fill("Keep this.");
@@ -4901,10 +5070,10 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   assert.equal(await box.getAttribute("placeholder"), "Comment on src/a.rs:1 (New line)…");
 
   // Hidden with its diff, it still holds a quit, and the quit shows it again.
-  await view.getByRole("button", { name: "Hide Diff" }).click();
+  await view.getByRole("button", { name: "The diff" }).click();
   await box.waitFor({ state: "detached" });
   await page.evaluate(() => window.postil.menu("quit"));
-  await page.getByText("Save or clear your draft in Work before quitting.").waitFor();
+  await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
   await box.waitFor();
   assert.equal(await box.inputValue(), "Keep this.");
   assert.deepEqual(await page.evaluate(() => window.posted), []);
@@ -4915,14 +5084,353 @@ test("a diff comment being written outlives Escape, another line and a hidden di
   await page.waitForFunction(() => window.posted.includes("quit"));
 });
 
+test("PR diff stays highlighted without flashing while a PR review streams and finishes", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let running = true;
+  let runFetches = 0;
+  let highlightCalls = 0;
+
+  const runningPipeline = {
+    ...PR_REVIEW,
+    status: "running",
+    currentStage: 0,
+    stages: [
+      {
+        kind: "review",
+        label: "Reviewer",
+        agent: "claude",
+        status: "running",
+        runId: "R-pr-stage",
+      },
+    ],
+    findings: [],
+  };
+  const completedPipeline = {
+    ...PR_REVIEW,
+    status: "completed",
+    currentStage: 0,
+    stages: [
+      {
+        kind: "review",
+        label: "Reviewer",
+        agent: "claude",
+        status: "completed",
+        runId: "R-pr-stage",
+      },
+    ],
+  };
+
+  await page.route("**/api/pipelines", (route) =>
+    route.fulfill({ json: [running ? runningPipeline : completedPipeline] }),
+  );
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({
+      json: {
+        runs: ["R-pr-stage"],
+        live: running ? [{ id: "R-pr-stage", thread: "R-pr" }] : [],
+        index: [
+          {
+            id: "R-pr-stage",
+            agent: "claude",
+            status: running ? "running" : "completed",
+            startedAt: 1,
+            notes: [],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(/\/api\/run(\?|$)/, (route) => {
+    const url = new URL(route.request().url());
+    const after = Number(url.searchParams.get("after") ?? "0");
+    if (running) runFetches += 1;
+    const allEntries = [];
+    for (let i = 1; i <= Math.max(runFetches, 1); i += 1) {
+      allEntries.push({
+        kind: "tool",
+        id: `t${i}`,
+        title: `Inspect file ${i}`,
+        tool: "read",
+        status: "in_progress",
+        places: [],
+        output: [],
+        at: i,
+      });
+    }
+    return route.fulfill({
+      json: {
+        id: "R-pr-stage",
+        agent: "claude",
+        status: running ? "running" : "completed",
+        startedAt: 1,
+        notes: [],
+        prompt: "Review PR #7",
+        total: allEntries.length,
+        entries: allEntries.slice(after),
+      },
+    });
+  });
+  const diffWithTrailingBlank = {
+    ...PR_DIFF,
+    diff: "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@\n-a\n+b\n c\n \n",
+  };
+  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: diffWithTrailingBlank }));
+  await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/highlight/batch", (route) => {
+    highlightCalls += 1;
+    return route.continue();
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Make a say b" });
+
+  // Wait for the PR diff to load and complete its initial syntax highlight pass.
+  await view.locator('.work-diff-section .changes-text[data-highlighted="1"]').first().waitFor();
+  assert.equal(highlightCalls, 1);
+
+  await page.evaluate(() => {
+    const sec = document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section");
+    if (sec) sec.__stableDiffTag = "keep";
+    const submit = document.querySelector("#hub .hub-stage-wb-embedded .dock-say");
+    if (submit) submit.__stableSubmitTag = "keep";
+  });
+
+  // Let several live-run streaming updates arrive while the review is still running.
+  await page.waitForFunction(() =>
+    Boolean(document.querySelector("#hub .hub-stage-wb-embedded button.stop")),
+  );
+  for (let tick = 0; tick < 3; tick += 1) {
+    const prev = runFetches;
+    await page.evaluate(() => window.postil.runChanged());
+    const deadline = Date.now() + 4000;
+    while (runFetches <= prev && Date.now() < deadline) {
+      await page.waitForTimeout(50);
+    }
+    assert.ok(runFetches > prev, `tick ${tick + 1} should fetch a live run update`);
+  }
+  await draws(page, 3);
+  assert.equal(highlightCalls, 1);
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      diff: document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section")
+        ?.__stableDiffTag,
+      submit: document.querySelector("#hub .hub-stage-wb-embedded .dock-say")?.__stableSubmitTag,
+    })),
+    { diff: "keep", submit: "keep" },
+  );
+
+  // Finish the PR review: findings appear, while the highlighted diff DOM is preserved intact
+  // (even with a trailing blank diff line, no second highlight pass is triggered).
+  running = false;
+  await page.evaluate(() => window.postil.runChanged());
+  await view.getByText("Needs a test.").waitFor();
+  assert.equal(highlightCalls, 1);
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      diff: document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section")
+        ?.__stableDiffTag,
+      submit: document.querySelector("#hub .hub-stage-wb-embedded .dock-say")?.__stableSubmitTag,
+    })),
+    { diff: "keep", submit: "keep" },
+  );
+});
+
+test("PR review uses automatic verdict and Post Review & Fix launches scoped fixes", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const twoFindingsPr = {
+    ...PR_REVIEW,
+    findings: [
+      { id: "F1", severity: "high", text: "Fix null check.", path: "src/a.rs", line: 1 },
+      { id: "F2", severity: "low", text: "Nitpick style.", path: "src/a.rs", line: 2 },
+    ],
+  };
+  const postedReviews = [];
+  const startedLanes = [];
+  let failFirstFixStart = true;
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [twoFindingsPr] }));
+  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
+  await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/pr/submit-review", (route) => {
+    postedReviews.push(JSON.parse(route.request().postData()));
+    return route.fulfill({
+      json: { inlinePosted: 1, foldedIntoBody: 0, effectiveVerdict: "comment" },
+    });
+  });
+  await page.route("**/api/lane/start", (route) => {
+    if (failFirstFixStart) {
+      failFirstFixStart = false;
+      return route.fulfill({ status: 409, contentType: "text/plain", body: "busy right now" });
+    }
+    const body = JSON.parse(route.request().postData());
+    startedLanes.push(body);
+    return route.fulfill({
+      json: { id: "R-fix", lane: body.lane, number: body.number, kind: body.kind },
+    });
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Make a say b" });
+
+  // No manual verdict dropdown; auto verdict pill reflects validated findings.
+  await view.getByText("Request changes").waitFor();
+  assert.equal(await view.locator("select.pr-verdict-select").count(), 0);
+
+  // Uncheck both findings: auto verdict flips to Approve and primary button offers Approve & Merge.
+  await view.locator('input[aria-label="Include finding F1"]').uncheck();
+  await view.locator('input[aria-label="Include finding F2"]').uncheck();
+  await view.locator(".hero", { hasText: "Approve" }).waitFor();
+  await view.getByRole("button", { name: "Approve", exact: true }).waitFor();
+
+  // Re-check only F1 (valid finding), leave F2 unchecked, then click Post and fix.
+  await view.locator('input[aria-label="Include finding F1"]').check();
+  await view.getByText("Request changes").waitFor();
+  await view.getByRole("button", { name: "Post and fix" }).click();
+
+  // First fix launch fails after review was posted: UI offers Retry Fix without double-posting.
+  await view.getByText(/Review posted to PR #7, but could not start fix/).waitFor();
+  const retryBtn = view.getByRole("button", { name: "Retry the fix" });
+  await retryBtn.waitFor();
+  assert.equal(postedReviews.length, 1);
+
+  await retryBtn.click();
+  const deadline = Date.now() + 4000;
+  while (startedLanes.length === 0 && Date.now() < deadline) {
+    await page.waitForTimeout(50);
+  }
+  assert.equal(postedReviews.length, 1);
+  assert.equal(postedReviews[0].verdict, "requestChanges");
+  assert.equal(postedReviews[0].comments.length, 1);
+  assert.match(postedReviews[0].comments[0].body, /Fix null check/);
+
+  assert.equal(startedLanes.length, 1);
+  assert.equal(startedLanes[0].lane, "easy");
+  assert.equal(startedLanes[0].writablePr, true);
+  assert.equal(startedLanes[0].headBranch, "split-lock");
+  assert.match(startedLanes[0].extraInstructions, /Fix null check/);
+  assert.doesNotMatch(startedLanes[0].extraInstructions, /Nitpick style/);
+});
+
+test("live Fix PR in Hub hides duplicate horizontal stepper and preserves timeline animation DOM", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let tick = 1;
+  const fixPipe = {
+    id: "R15",
+    kind: "pullRequest",
+    number: 7,
+    lane: "easy",
+    writablePr: true,
+    title: "Fix PR #7 findings",
+    status: "running",
+    currentStage: 0,
+    stages: [
+      {
+        index: 0,
+        kind: "implement",
+        label: "Implementer",
+        agent: "claude",
+        status: "running",
+        runId: "R15",
+      },
+    ],
+    implementRunId: "R15",
+    createdAt: 200,
+  };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [fixPipe] }));
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({
+      json: {
+        runs: ["R15"],
+        live: [{ id: "R15", thread: "R15" }],
+        index: [
+          {
+            id: "R15",
+            agent: "claude",
+            status: "running",
+            startedAt: Date.now() / 1000 - 10,
+            notes: [],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(/\/api\/run(\?|$)/, (route) => {
+    const url = new URL(route.request().url());
+    const after = Number(url.searchParams.get("after") ?? "0");
+    const entries = [
+      { kind: "message", text: "Applying validated fix…", at: 1 },
+      ...Array.from({ length: tick }, (_, i) => ({
+        kind: "tool",
+        id: `t${i + 1}`,
+        title: `Check step ${i + 1}`,
+        tool: "execute",
+        status: i + 1 === tick ? "in_progress" : "completed",
+        places: [],
+        output: [],
+        at: i + 2,
+      })),
+    ];
+    return route.fulfill({
+      json: {
+        id: "R15",
+        agent: "claude",
+        status: "running",
+        startedAt: Date.now() / 1000 - 10 - tick,
+        notes: [],
+        prompt: "Fix PR #7",
+        total: entries.length,
+        entries: entries.slice(after),
+      },
+    });
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  await openLane(page, { hasText: "Fix PR #7 findings" });
+
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator("button.stop").waitFor();
+  await view.getByText("Applying validated fix…").waitFor();
+  assert.equal(await view.locator(".lifecycle-stepper").count(), 0);
+  assert.equal(await view.locator('button[data-focus-key="ready:R15"]').count(), 0);
+
+  // The stage at work keeps its nodes through live ticks, so its light does not start over.
+  const working = page.locator('#hub .spine-stage[data-state="active"]');
+  await working.waitFor();
+  await working.evaluate((node) => {
+    node.querySelector(".spine-head .ui-icon").kept = "stable";
+    node.querySelector(".spine-rail").kept = "stable";
+  });
+
+  for (let i = 0; i < 3; i += 1) {
+    tick += 1;
+    await page.evaluate(() => window.postil.runChanged());
+    await view.locator(".hero", { hasText: `Check step ${tick}` }).waitFor();
+  }
+
+  assert.deepEqual(
+    await working.evaluate((node) => ({
+      icon: node.querySelector(".spine-head .ui-icon").kept,
+      rail: node.querySelector(".spine-rail").kept,
+    })),
+    { icon: "stable", rail: "stable" },
+  );
+});
+
 test("a review's summary does not hold the send step", async (t) => {
   const { page, api } = await openProject(t, "plain");
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Make a say b" });
   await view.locator('[data-focus-key="pr-summary:7"]').fill("Looks close.");
 
   await addNote(api, "Rename.");
@@ -4930,7 +5438,7 @@ test("a review's summary does not hold the send step", async (t) => {
   await page.locator("#toggle-files").click();
   await page.locator("#notes").getByText("Rename.").waitFor();
   await page.locator("#send-button").click();
-  await page.locator("#prompt-preview").waitFor();
+  await dockTool(page, "cancel").waitFor();
   assert.equal(await page.getByText(/before sending/).count(), 0);
 });
 
@@ -4951,8 +5459,8 @@ test("posted diff comments are let go of in turn, and a clear that fails is said
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openWorkView(page);
-  await page.locator('#inbox .inbox-row[data-kind="pipeline"]').first().click();
-  await page.locator("#runs-view button", { hasText: "Post Review to PR #7" }).click();
+  await openLane(page, { hasText: "Make a say b" });
+  await page.locator("#hub .hub-stage-wb-embedded button", { hasText: /^Post$/ }).click();
   await page.getByText("The draft comments on PR #7 were not saved: disk on fire").waitFor();
   assert.deepEqual(deletes, ["DELETE"]);
 });
@@ -5002,9 +5510,9 @@ test("a note written past the first page of a diff outlives a file ticked Viewed
   const changed = Array.from({ length: 900 }, (_, i) => (i % 2 ? `b${i + 1}` : `c${i + 1}`));
   writeFileSync(join(root, "big.txt"), `${changed.join("\n")}\n`);
   writeFileSync(join(root, "a.txt"), "z\n");
-  // Edited outside: the window's next focus reads their status, which shows the Diff button.
+  // Edited outside: the window's next focus reads their status, which offers Diff.
   await page.evaluate(() => dispatchEvent(new Event("focus")));
-  await page.locator("#btn-working-diff").click();
+  await dockTool(page, "diff").click();
   const changes = page.locator("#changes-view");
   const big = changes.locator('.changes-file:has([data-path="big.txt"])');
   await big.locator(".changes-more").click();
@@ -5043,7 +5551,7 @@ test("a note being written outlives more of its file shown", async (t) => {
   const changed = Array.from({ length: 900 }, (_, i) => (i % 2 ? `b${i + 1}` : `c${i + 1}`));
   writeFileSync(join(root, "big.txt"), `${changed.join("\n")}\n`);
   await page.evaluate(() => dispatchEvent(new Event("focus")));
-  await page.locator("#btn-working-diff").click();
+  await dockTool(page, "diff").click();
   const changes = page.locator("#changes-view");
   await changes.locator('.changes-number.new[data-line="10"]').click();
   const inline = changes.locator(".changes-inline-composer");
@@ -5067,7 +5575,7 @@ test("a note being written in the changes view holds them until it is saved or d
   const { root } = await api("api/repo");
   writeFileSync(join(root, "a.txt"), "z\n");
   await page.evaluate(() => dispatchEvent(new Event("focus")));
-  await page.locator("#btn-working-diff").click();
+  await dockTool(page, "diff").click();
   const changes = page.locator("#changes-view");
   await changes.locator('.changes-number.new[data-line="1"]').click();
   const inline = changes.locator(".changes-inline-composer");
@@ -5089,23 +5597,25 @@ test("a note being written in the changes view holds them until it is saved or d
   assert.equal(await page.locator(".composer textarea").inputValue(), "Keep this.");
 });
 
-test("a note edit in Work outlives leaving Work, and another note's Edit waits for it", async (t) => {
+test("a note edit in Hub outlives leaving Hub, and another note's Edit waits for it", async (t) => {
   const { page, api } = await openProject(t, "plain");
   await addNote(api, "first note");
   await addNote(api, "second note");
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
-  const view = page.locator("#runs-view");
+  const view = page.locator("#hub .hub-stage-wb-embedded");
   await openWorkView(page);
-  await page.locator('#inbox .inbox-row[data-kind="open-notes"]').click();
+  await openLane(page, "open-notes");
   await view.getByText("first note").first().click();
   await view.getByRole("button", { name: "Edit", exact: true }).click();
   const editor = view.locator(".reviews-note-editor textarea");
   await editor.fill("first note, reworded");
 
-  // Away to Hub and back: the edit is as it was left.
+  // Away to Code and back: the edit is as it was left without extra clicks.
+  await page.locator("#toggle-files").click();
+  await page.locator("#code-pane").waitFor({ state: "visible" });
   await page.locator("#toggle-hub").click();
-  await page.locator("#toggle-runs").click();
+  await editor.waitFor({ state: "visible" });
   assert.equal(await editor.inputValue(), "first note, reworded");
 
   // Another note's Edit is refused while this one is changed, and shows it again.
@@ -5116,19 +5626,18 @@ test("a note edit in Work outlives leaving Work, and another note's Edit waits f
   assert.equal(await editor.inputValue(), "first note, reworded");
 });
 
-test("Enter on a Work Tree row keeps focus on it once the tree redraws", async (t) => {
+test("Enter on a Work Tree row opens it in Hub", async (t) => {
   const { page, api } = await openProject(t);
   await addNote(api, "first note");
   await addNote(api, "second note");
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
-  await openWorkView(page);
+  await page.locator("#toggle-files").click();
   const row = page.locator('#inbox .inbox-row[data-kind="open-notes"]');
   await row.focus();
   await page.keyboard.press("Enter");
-  await page.locator('#inbox .inbox-row[data-kind="open-notes"].selected').waitFor();
-  const focused = await page.evaluate(() => document.activeElement?.dataset?.focusKey ?? null);
-  assert.equal(focused, "inbox:open-notes");
+  await page.locator("#hub").waitFor({ state: "visible" });
+  await page.locator("#hub .hub-stage-wb-embedded", { hasText: "first note" }).waitFor();
 });
 
 const GATE = {
@@ -5179,8 +5688,8 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
     window.ipc.postMessage = (message) => window.posted.push(message);
   });
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator("#inbox .inbox-row", { hasText: "Tidy the slot lock" }).click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Tidy the slot lock" });
   const box = view.locator(".runs-followup-input");
   await box.fill("Also rename the guard.");
 
@@ -5193,7 +5702,7 @@ test("a follow-up typed on a pipeline outlives its thread being read again, and 
   assert.ok(held.length >= 2, "the thread was read again");
   // Its record not known meanwhile, the draft is kept: a quit is still held.
   await page.evaluate(() => window.postil.menu("quit"));
-  await page.getByText("Save or clear your draft in Work before quitting.").waitFor();
+  await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
   assert.deepEqual(await page.evaluate(() => window.posted), []);
 
   await Promise.all(held.slice(1).map((route) => route.fulfill({ json: open })));
@@ -5218,17 +5727,17 @@ test("a Plan Gate approved with instructions sends them, and its box no longer h
     window.ipc.postMessage = (message) => window.posted.push(message);
   });
   await openWorkView(page);
-  const view = page.locator("#runs-view");
-  await page.locator("#inbox .inbox-row", { hasText: "Split the slot lock" }).click();
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Split the slot lock" });
   const extra = view.locator('[data-focus-key="gate-extra:R-gate"]');
   await extra.fill("Keep the old lock for reads.");
 
-  // Typed and not sent: a quit is held, and Work shows the gate.
+  // Typed and not sent: a quit is held, and Hub shows the gate.
   await page.evaluate(() => window.postil.menu("quit"));
-  await page.getByText("Save or clear your draft in Work before quitting.").waitFor();
+  await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
   assert.deepEqual(await page.evaluate(() => window.posted), []);
 
-  await view.getByRole("button", { name: /Approve Plan/ }).click();
+  await view.getByRole("button", { name: /^Approve/ }).click();
   await view.locator('[data-focus-key="gate-extra:R-gate"]').waitFor({ state: "detached" });
   assert.equal(approved.length, 1);
   assert.equal(approved[0].extraInstructions, "Keep the old lock for reads.");
@@ -5250,132 +5759,229 @@ test("Hub and Reader modes remember their last view and support collapsible righ
   await page.locator("#toggle-tray").click();
   await page.locator("#tray").waitFor({ state: "visible" });
 
-  // Switch to Triage, toggle workbench, switch to Work, switch to Code, reload preserves Work.
+  // Switch to Hub, to Code, and back to Hub; a reload keeps the Hub.
   await page.locator("#toggle-hub").click();
   await page.locator("#hub").waitFor({ state: "visible" });
   assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
-  await page.locator("#hub-toggle-workbench").click();
-  assert.equal(await page.locator("#hub-toggle-workbench").getAttribute("aria-pressed"), "false");
-  await page.locator("#hub-toggle-workbench").click();
-  assert.equal(await page.locator("#hub-toggle-workbench").getAttribute("aria-pressed"), "true");
 
-  await page.locator("#toggle-runs").click();
-  await page.locator("#runs-view").waitFor({ state: "visible" });
   await page.locator("#toggle-files").click();
   await page.locator("#code-pane").waitFor({ state: "visible" });
-  await page.locator("#toggle-runs").click();
-  await page.locator("#runs-view").waitFor({ state: "visible" });
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub").waitFor({ state: "visible" });
 
-  // Reloading remembers Work view.
+  // Reloading remembers Hub view.
   await page.reload();
-  await page.locator("#runs-view").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#toggle-runs").getAttribute("aria-pressed"), "true");
+  await page.locator("#hub").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
 });
 
-test("the personal Welcome screen greets the user with a quote and routes to Reader or Hub", async (t) => {
+test("the projects screen greets by name, shows the project's light, and leads back to it", async (t) => {
   const { page } = await openProject(t, "plain");
+  const quotes = ["Calm water reflects clearly.", "Small steps go far."];
   await page.route(/api\/welcome\/quote/, (route) =>
     route.fulfill({
-      json: {
-        quote: "Calm water reflects clearly.",
-        author: "Test Sage",
-        live: true,
-        userName: "Georgios",
-      },
+      json: { quote: quotes.shift(), author: "Test Sage", live: true, userName: "Georgios" },
     }),
   );
   await page.locator("#repo-name").click();
   const welcome = page.locator("#welcome");
-  await welcome.waitFor({ state: "visible" });
-  await welcome.locator("#welcome-title", { hasText: "Welcome to Postil" }).waitFor();
-  await welcome.locator("#welcome-eyebrow", { hasText: "Georgios" }).waitFor();
-  await welcome
-    .locator("#welcome-quote-text", { hasText: "Calm water reflects clearly." })
-    .waitFor();
-  await welcome.locator("#welcome-quote-badge", { hasText: "Live daily quote" }).waitFor();
+  await welcome.locator("#welcome-title", { hasText: "Where were we, Georgios?" }).waitFor();
+  const quote = welcome.locator("#welcome-quote");
+  await quote.filter({ hasText: "Calm water reflects clearly." }).waitFor();
+  await quote.click();
+  await quote.filter({ hasText: "Small steps go far." }).waitFor();
 
-  // Choosing Hub takes the user straight into Triage.
-  await welcome.locator("#welcome-go-hub").click();
+  // The open project comes first, Open last; the bar stays where it is in every view.
+  const tiles = welcome.locator(".project-tile");
+  assert.equal(await tiles.first().getAttribute("aria-current"), "true");
+  assert.equal(await tiles.last().getAttribute("id"), "open-folder");
+  const boxes = await tiles.evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().top));
+  assert.equal(new Set(boxes).size, 1, "in one row");
+  assert.equal((await page.locator(".top-bar").boundingBox()).height, 56);
+
+  // Its tile, and Code in the bar, both lead back.
+  await tiles.first().click();
   await welcome.waitFor({ state: "hidden" });
-  await page.locator("#hub").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
-
-  // Re-opening Welcome and choosing Reader returns to Code.
   await page.locator("#repo-name").click();
   await welcome.waitFor({ state: "visible" });
-  await welcome.locator("#welcome-go-reader").click();
+  await page.locator("#toggle-files").click();
   await welcome.waitFor({ state: "hidden" });
   await page.locator("#code-pane").waitFor({ state: "visible" });
   assert.equal(await page.locator("#toggle-files").getAttribute("aria-pressed"), "true");
 });
 
-test("Hub Planning Mode creates, edits, splits sub-issues, and collapses the planner thread", async (t) => {
+test("an icon says what it does after a moment, beside it and inside the window", async (t) => {
   const { page } = await openProject(t, "plain");
-  // Wait for the background PATH scanner to detect `gh` before opening Plan so `GET api/plans`
-  // does not cache `ghAvailable: false` on a slow runner.
+  const hint = page.locator("#hover-hint");
+  const button = page.locator("#open-settings");
+  const title = await button.getAttribute("title");
+  await button.hover();
+  await hint.waitFor({ state: "visible" });
+  assert.equal(await hint.locator("kbd").count(), 1, "the shortcut stands apart");
+  assert.ok((await hint.textContent()).startsWith("Settings"));
+  const box = await hint.boundingBox();
+  assert.ok(box.x + box.width <= page.viewportSize().width);
+  await page.mouse.move(400, 400);
+  await hint.waitFor({ state: "hidden" });
+  assert.equal(await button.getAttribute("title"), title, "the button keeps its title");
+});
+
+test("a signal over a dialog is dismissed by its button and leaves the dialog open", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.locator("#open-settings").click();
+  const settings = page.locator("#settings");
+  await settings.getByRole("heading", { name: "Look" }).waitFor();
+  const toast = page.locator("#toast");
+  await page.evaluate(() => import("./dom.js").then((dom) => dom.showError("It went wrong")));
+  await toast.evaluate((node) =>
+    Promise.allSettled(node.getAnimations().map((each) => each.finished)),
+  );
+  // Escape closes what is open, or stops a run: it is not the signal's key.
+  assert.equal(await toast.locator("button").getAttribute("title"), "Dismiss");
+  const press = async (selector) => {
+    const box = await toast.locator(selector).boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  };
+  await press(".toast-text");
+  assert.ok(await toast.isVisible(), "a press on its words does nothing");
+  await press("button");
+  await toast.waitFor({ state: "hidden" });
+  assert.ok(await settings.isVisible(), "the dialog under it stays");
+});
+
+test("an agent half written waits while Settings shows another page", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await openSettingsPage(page, "Agents");
+  const settings = page.locator("#settings");
+  await settings.getByRole("button", { name: "Add agent" }).click();
+  const name = settings.locator('[data-key="form-name"]');
+  await name.fill("Half");
+  await settings.getByRole("button", { name: "Agents", exact: true }).click();
+  assert.equal(await name.inputValue(), "Half");
+  await settings.getByRole("button", { name: "Look", exact: true }).click();
+  await settings.getByRole("heading", { name: "Look" }).waitFor();
+  await settings.getByRole("button", { name: "Agents", exact: true }).click();
+  assert.equal(await name.inputValue(), "Half");
+});
+
+test("a sheet's warning shows with every field open, and the second Escape closes it", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub .hub-new-btn").click();
+  await page.getByRole("menuitem", { name: "New plan" }).click();
+  const sheet = page.locator("#form-sheet");
+  await sheet.getByRole("button", { name: "Labels" }).click();
+  await sheet.locator("input").first().fill("Keep this");
+  await page.keyboard.press("Escape");
+  const inside = await sheet.locator(".sheet-error").evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const foot = node.parentElement.querySelector(".sheet-foot").getBoundingClientRect();
+    return box.height > 0 && box.bottom <= foot.top + 1 && foot.bottom <= innerHeight;
+  });
+  assert.ok(inside, "the warning stands over the foot");
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
+});
+
+test("a new plan's sheet turns into an issue's with what was typed in it", async (t) => {
+  const { page } = await openProject(t, "plain");
+  // An issue needs a repository of the timeline, so a plan of the project open offers none.
+  let monitored = false;
+  await page.route("**/api/hub", async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    const repo = { path: "/work/lib", name: "lib", exists: true, selected: true };
+    await route.fulfill({ response, json: monitored ? { ...view, repos: [repo] } : view });
+  });
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub .hub-new-btn").click();
+  await page.getByRole("menuitem", { name: "New plan" }).click();
+  await page.locator("#form-sheet").getByRole("heading", { name: "New plan" }).waitFor();
+  assert.equal(await page.locator("#form-sheet .sheet-middle button").count(), 0);
+  monitored = true;
+  await page.reload();
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub .hub-new-btn").click();
+  await page.getByRole("menuitem", { name: "New plan" }).click();
+  const sheet = page.locator("#form-sheet");
+  await sheet.getByRole("heading", { name: "New plan" }).waitFor();
+  const size = () => sheet.evaluate((node) => [node.offsetWidth, node.offsetHeight]);
+  const before = await size();
+  await sheet.locator("input").first().fill("Keep this");
+  await sheet.locator("textarea").fill("And this");
+  await sheet.getByRole("button", { name: "Issue", exact: true }).click();
+  await sheet.getByRole("heading", { name: "New issue" }).waitFor();
+  assert.equal(await sheet.locator("input").first().inputValue(), "Keep this");
+  assert.equal(await sheet.locator("textarea").inputValue(), "And this");
+  assert.deepEqual(await size(), before, "no edge moves");
+});
+
+test("a plan is created, edited, split and held by a quit on its item", async (t) => {
+  const { page } = await openProject(t, "plain");
+  // The search for `gh` ends after the page may have read the plans: once it has, they are read
+  // again, as Publish needs it.
   await page.waitForFunction(async () => {
     const response = await fetch("api/plans");
     return response.ok && (await response.json()).ghAvailable === true;
   });
-  await page.locator("#toggle-plan").click();
-  await page.locator("#plan-view").waitFor({ state: "visible" });
-  await page.locator("#plan-sidebar").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#toggle-plan").getAttribute("aria-pressed"), "true");
+  await page.evaluate(() => window.postil.hubChanged());
+  await page.locator("#toggle-hub").click();
+  await page.locator("#hub").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#toggle-hub").getAttribute("aria-pressed"), "true");
 
   // Create a fresh planning session without auto-starting an agent.
-  await page.locator("#plan-sidebar .plan-new-btn").click();
-  const dialog = page.locator("#plan-create-dialog");
+  await page.locator("#hub .hub-new-btn").click();
+  await page.getByRole("menuitem", { name: "New plan" }).click();
+  const dialog = page.locator("#form-sheet");
   await dialog.waitFor({ state: "visible" });
-  await dialog.locator('input[type="text"]').first().fill("Design Planning Mode");
+  await dialog.locator("input").first().fill("Design Planning Mode");
   await dialog.locator("textarea").fill("Plan features before opening a PR");
-  await dialog.locator('.plan-auto-start-row input[type="checkbox"]').uncheck();
-  await dialog.getByRole("button", { name: "Create Plan" }).click();
+  await dialog.getByRole("button", { name: /^Draft it at once/ }).click();
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
 
-  await page.locator(".plan-doc-title", { hasText: "Design Planning Mode" }).waitFor();
-  await page
-    .locator("#plan-sidebar .plan-list-item", { hasText: "Design Planning Mode" })
-    .waitFor();
+  // The new plan opens at once, with its full editor.
+  const embedded = page.locator("#hub .hub-stage-wb-embedded");
+  await page.locator("#hub .item-head", { hasText: "Design Planning Mode" }).waitFor();
+  await embedded.locator(".hero", { hasText: "No plan yet" }).waitFor();
 
-  // Before a complete plan document exists, Publish and Publish & Launch MUST stay disabled.
-  assert.equal(
-    await page.locator(".plan-handoff-btn", { hasText: "Publish Issue" }).isDisabled(),
-    true,
-  );
-  assert.equal(
-    await page.locator(".plan-handoff-btn", { hasText: "Publish & Launch →" }).isDisabled(),
-    true,
-  );
+  // Nothing to publish before there is a plan.
+  const start = embedded.getByRole("button", { name: "Publish and start" });
+  await embedded.locator(".dock-main", { hasText: "Draft it" }).waitFor();
+  assert.equal(await start.count(), 0);
 
-  // Switch to Edit mode, save a structured Plan Document, and verify Preview renders alerts.
-  await page.locator(".plan-mode-tab", { hasText: "Edit" }).click();
-  await page.locator('[data-focus-key$=":summary"]').fill("Add Planning Mode to Hub.");
-  await page.locator('[data-focus-key$=":steps"]').fill("src/plans.rs — Persist sessions");
-  await page.locator('[data-focus-key$=":invariants"]').fill("Read-only exploration");
-  await page.getByRole("button", { name: "Save Changes" }).click();
-  await page.locator(".plan-preview-card", { hasText: "Add Planning Mode to Hub." }).waitFor();
-  await page.locator(".plan-preview-card", { hasText: "Read-only exploration" }).waitFor();
+  // A summary alone is not enough to publish either.
+  await embedded.getByRole("button", { name: "Edit the plan" }).click();
+  await embedded.locator('[data-focus-key$=":summary"]').fill("Add Planning Mode to Hub.");
+  await embedded.getByRole("button", { name: "Save", exact: true }).click();
+  await embedded.locator(".plan-preview", { hasText: "Add Planning Mode to Hub." }).waitFor();
+  assert.equal(await start.isDisabled(), true);
 
-  // Once a complete plan is saved, Publish & Launch unlocks.
-  await page
-    .locator(".plan-handoff-btn:not(:disabled)", { hasText: "Publish & Launch →" })
-    .waitFor();
+  await embedded.getByRole("button", { name: "Edit the plan" }).click();
+  await embedded.locator('[data-focus-key$=":steps"]').fill("src/plans.rs — Persist sessions");
+  await embedded.locator('[data-focus-key$=":invariants"]').fill("Read-only exploration");
+  await embedded.getByRole("button", { name: "Save", exact: true }).click();
+  await embedded.locator(".plan-preview", { hasText: "Read-only exploration" }).waitFor();
+  await embedded.locator(".hero", { hasText: "The plan is ready" }).waitFor();
+  await embedded.locator(".dock-main:enabled", { hasText: "Publish and start" }).waitFor();
 
-  // Add an optional sub-issue and verify handoff button switches to multi-issue publish.
-  await page.getByRole("button", { name: "+ Add Sub-Issue" }).click();
-  await page.locator(".plan-subissue-row").waitFor();
-  await page.locator(".plan-handoff-btn", { hasText: "Publish 2 Issues" }).waitFor();
+  // With a sub-issue, two are published: it and the one that holds it.
+  await embedded.getByRole("button", { name: "Issues" }).click();
+  await embedded.getByRole("button", { name: "Add one" }).click();
+  await embedded.locator(".plan-subissue-row").waitFor();
+  await embedded.getByRole("button", { name: "Publish 2 issues" }).waitFor();
 
-  // Toggle the collapsible right-hand Planner Thread rail.
-  await page.locator("#plan-toggle-thread").click();
-  assert.equal(await page.locator("#plan-toggle-thread").getAttribute("aria-pressed"), "false");
-  assert.equal(await page.locator(".plan-thread-rail").isVisible(), false);
-  await page.locator("#plan-toggle-thread").click();
-  assert.equal(await page.locator("#plan-toggle-thread").getAttribute("aria-pressed"), "true");
-  assert.equal(await page.locator(".plan-thread-rail").isVisible(), true);
+  // What is open closes with a second click, and an edit not saved holds a quit.
+  await embedded.getByRole("button", { name: "Edit the plan" }).click();
+  await embedded.locator('[data-focus-key$=":goal"]').fill("Plan first");
+  await embedded.getByRole("button", { name: "Edit the plan" }).click();
+  await embedded.locator(".plan-edit-card").waitFor({ state: "detached" });
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.getByText("Save or clear your draft in Hub before quitting.").waitFor();
+  await embedded.locator(".plan-edit-card").waitFor();
 });
 
-test("Work view deletes a Done item and clears safe Done items from UI and disk", async (t) => {
+test("Hub deletes a Done item and Work Tree clears safe Done items from UI and disk", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const runAndWait = async (body, expectedId) => {
     const note = await addNote(api, body);
@@ -5391,42 +5997,40 @@ test("Work view deletes a Done item and clears safe Done items from UI and disk"
   await runAndWait("Second finished item.", "R2");
 
   await openWorkView(page);
-  await page.locator('#inbox .inbox-row[data-id="R1"]').waitFor();
-  await page.locator('#inbox .inbox-row[data-id="R2"]').waitFor();
+  await laneOf(page, "thread:R1").waitFor();
+  await laneOf(page, "thread:R2").waitFor();
 
-  // Discard R2 through the Work view once its thread settles so it is safe for bulk Clear Done.
-  await page.locator('#inbox .inbox-row[data-id="R2"]').click();
-  const discardBtn = page.locator('#runs-view button[data-focus-key="discard:R2"]:not(:disabled)');
+  // Discard R2 through the Hub workbench once its thread settles so it is safe for bulk Clear Done.
+  await openLane(page, "thread:R2");
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator(".runs-more-btn").click();
+  const discardBtn = view.locator('button[data-focus-key="discard:R2"]:not(:disabled)');
   await discardBtn.waitFor();
   await discardBtn.click();
-  await page
-    .locator('#runs-view button[data-focus-key="discard:R2"]', {
-      hasText: "Confirm Discard",
-    })
-    .click();
-  await page
-    .locator('#runs-view button[data-focus-key="discard:R2"]')
-    .waitFor({ state: "detached" });
+  await view.locator('button[data-focus-key="discard:R2"]', { hasText: "Confirm discard" }).click();
   await page.waitForFunction(async () => {
     const t = await fetch("api/thread?id=R2").then((res) => res.json());
     return t?.state === "discarded";
   });
+  // The discarded thread leaves, and the timeline comes back by itself.
+  await page.locator("#hub .hub-home").waitFor({ state: "visible" });
 
-  // Per-item two-click Delete on R1 from the Work detail header. Wait for R1's thread record to
-  // load (`discard:R1` enabled) so its header does not redraw and disarm the two-click button.
-  await page.locator('#inbox .inbox-row[data-id="R1"]').click();
-  await page.locator('#runs-view button[data-focus-key="discard:R1"]:not(:disabled)').waitFor();
-  const deleteBtn = page.locator('#runs-view .runs-delete-btn[data-delete-work-id="R1"]');
+  // Per-item two-click Delete on R1 from the Hub workbench header.
+  await openLane(page, "thread:R1");
+  const deleteBtn = view.locator('.runs-delete-btn[data-delete-work-id="R1"]');
   await deleteBtn.waitFor();
+  // Its thread's record read, nothing draws the header again and disarms the button.
+  await view.locator(".runs-more-btn").click();
+  await view.locator('button[data-focus-key="discard:R1"]:not(:disabled)').waitFor();
   await deleteBtn.click();
-  await page
-    .locator('#runs-view .runs-delete-btn[data-delete-work-id="R1"]', {
-      hasText: "Confirm Delete",
-    })
-    .click();
-  await page.locator('#inbox .inbox-row[data-id="R1"]').waitFor({ state: "detached" });
+  await view.getByRole("button", { name: "Confirm Delete" }).click();
+  // With nothing left of it to show, the timeline is back, without it.
+  await page.locator("#hub .hub-home").waitFor({ state: "visible" });
+  assert.equal(await laneOf(page, "thread:R1").count(), 0);
 
-  // Bulk two-click Clear removes the discarded R2 item from UI and disk.
+  // Bulk two-click Clear in Code Mode's Work Tree removes the discarded R2 item from UI and disk.
+  await page.locator("#toggle-files").click();
+  await page.locator("#toggle-files").click();
   const clearBtn = page.locator("#inbox .inbox-group-clear");
   await clearBtn.waitFor({ state: "visible" });
   await clearBtn.click();
@@ -5435,4 +6039,456 @@ test("Work view deletes a Done item and clears safe Done items from UI and disk"
 
   const after = await api("api/runs");
   assert.deepEqual(after.runs, []);
+});
+
+test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Open PRs group, and merges with merge commit", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let pipelines = [
+    {
+      id: "R80",
+      kind: "issue",
+      number: 80,
+      title: "Lifecycle issue ready for PR",
+      lane: "easy",
+      status: "completed",
+      implementRunId: "R80",
+      stages: [
+        {
+          index: 0,
+          kind: "implement",
+          label: "Implement",
+          agent: "Claude",
+          status: "completed",
+          runId: "R80",
+        },
+      ],
+      findings: [],
+    },
+    {
+      id: "R81",
+      kind: "issue",
+      number: 81,
+      title: "Lifecycle PR ready to merge",
+      lane: "easy",
+      status: "completed",
+      implementRunId: "R81",
+      stages: [
+        {
+          index: 0,
+          kind: "implement",
+          label: "Implement",
+          agent: "Claude",
+          status: "completed",
+          runId: "R81",
+        },
+      ],
+      findings: [],
+    },
+  ];
+  const threads = {
+    R80: {
+      id: "R80",
+      state: "open",
+      mode: "work",
+      branch: "postil/R80",
+      fork: "aaa",
+      tip: "bbb",
+      pullRequest: null,
+    },
+    R81: {
+      id: "R81",
+      state: "open",
+      mode: "work",
+      branch: "postil/R81",
+      fork: "aaa",
+      tip: "ccc",
+      pullRequest: {
+        url: "https://github.com/o/r/pull/81",
+        state: "open",
+        isDraft: false,
+        lastPushed: "ccc",
+      },
+    },
+  };
+  let runsList = [
+    { id: "R80", agent: "Claude", title: "Lifecycle issue ready for PR", status: "ended" },
+    { id: "R81", agent: "Claude", title: "Lifecycle PR ready to merge", status: "ended" },
+  ];
+  const mergePayloads = [];
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({
+      json: { runs: runsList.map((r) => r.id), index: runsList, live: [] },
+    }),
+  );
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: pipelines }));
+  await page.route(/api\/thread\?id=R8[01]/, (route) => {
+    const id = new URL(route.request().url()).searchParams.get("id");
+    const rec = threads[id] ?? null;
+    return route.fulfill({ json: rec });
+  });
+  await page.route("**/api/thread/pr/merge", (route) => {
+    mergePayloads.push(JSON.parse(route.request().postData()));
+    // Simulate automatic lifecycle retirement on merge (removing pipeline, run, and thread).
+    pipelines = pipelines.filter((p) => p.id !== "R81");
+    runsList = runsList.filter((r) => r.id !== "R81");
+    delete threads.R81;
+    return route.fulfill({ json: { ok: true } });
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+
+  // Issue pipeline without PR shows Open PR (primary) without duplicating the horizontal
+  // lifecycle stepper inside the stage (the row of stages over it owns the lifecycle).
+  await openLane(page, { hasText: "Lifecycle issue ready for PR" });
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await stageOf(page, "open_pr").waitFor();
+  assert.equal(await view.locator(".lifecycle-stepper").count(), 0);
+  await view.locator('button.is-main[data-focus-key="pr:R80"]', { hasText: "Open PR" }).waitFor();
+  assert.equal(await view.locator('button[data-focus-key="apply:R80"]').count(), 0);
+  // Applying it here is behind More.
+  await view.locator(".runs-more-btn").click();
+  await view.locator('button[data-focus-key="apply-local:R80"]', { hasText: "Apply" }).waitFor();
+
+  // Pushed open PR opens its Merge stage, mounts Merge controls, merges with merge commit, and
+  // retires from the timeline with no ghost lane.
+  await openLane(page, { hasText: "Lifecycle PR ready to merge" });
+  await stageOf(page, "merge").click();
+  await page.locator("#hub").getByRole("button", { name: "Merge or push" }).click();
+  const mergeBtn = view.locator('button.is-main[data-focus-key="merge:R81"]');
+  await mergeBtn.waitFor();
+  await mergeBtn.click();
+  assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
+  await mergeBtn.click();
+  await page.evaluate(() => window.postil.runChanged());
+  await page.locator("#hub .hub-home").waitFor({ state: "visible" });
+  await laneOf(page, "pr:").waitFor({ state: "detached" });
+  assert.equal(mergePayloads.length, 1);
+  assert.deepEqual(mergePayloads[0], { thread: "R81", method: "merge", cleanup: true });
+});
+
+test("a lane opens its item at the stage that waits, the stages step by click and arrow, and Escape goes back", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const repoRoot = repo.root;
+
+  // Create one open margin note so Local Work appears inside the Unified Hub Left Bar.
+  await api("api/notes", {
+    method: "POST",
+    body: JSON.stringify({ path: "src/a.rs", target: "file", body: "Check timeline copy." }),
+  });
+
+  const issue = {
+    repoPath: repoRoot,
+    repoName: repo.name,
+    kind: "issue",
+    number: 42,
+    title: "Unify timeline workbench",
+    body: "Detailed issue specification for the 3-column Hub.",
+    url: "https://github.com/o/r/issues/42",
+    labels: ["enhancement"],
+    assignees: [],
+    author: "georgios",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    isDraft: false,
+    checks: [],
+    additions: 0,
+    deletions: 0,
+    changedFiles: 0,
+    priority: "P1",
+    priorityScore: 82,
+    priorityReason: "Core UX improvement",
+    recommendedLane: "hard",
+    laneReason: "Architecture change",
+    memories: [],
+    affectedComponents: ["Hub"],
+    revision: "1",
+    memoriesChecked: true,
+    pipeline: {
+      id: "R-gate",
+      lane: "hard",
+      status: "awaitingGate",
+      currentStage: 1,
+      stages: [
+        { kind: "plan", label: "Plan", agent: "Claude", status: "completed", runId: "R-plan" },
+        {
+          kind: "planJudge",
+          label: "Plan Judge",
+          agent: "Codex",
+          status: "completed",
+          runId: "R-judge",
+        },
+        { kind: "implement", label: "Implement", agent: "Claude", status: "pending", runId: null },
+      ],
+    },
+  };
+
+  const gatePipeline = {
+    ...GATE,
+    id: "R-gate",
+    number: 42,
+    title: "Unify timeline workbench",
+    kind: "issue",
+  };
+
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repoRoot, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: [issue],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [gatePipeline] }));
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+
+  const hub = page.locator("#hub");
+
+  // What waits for the engineer comes first, and the dock's main button is the first of it.
+  await laneOf(page, "open-notes").waitFor();
+  const first = hub.locator(".line-lane").first();
+  assert.equal(await first.getAttribute("data-unified-id"), `issue:${repoRoot}::42`);
+  await hub.locator(".hub-home .dock-main", { hasText: "Approve #42" }).waitFor();
+
+  // Its button opens it at the Plan Gate, all six stages over it.
+  await first.locator(".line-ask", { hasText: "Approve" }).click();
+  await hub.locator('.spine-stage[data-stage-id="plan"][aria-current="step"]').waitFor();
+  assert.equal(await hub.locator(".spine-stage").count(), 6);
+  await hub.locator('.hub-stage-wb-embedded [data-focus-key="gate-extra:R-gate"]').waitFor();
+
+  // Another stage shows on a click, and the arrow keys step through them, focus and all.
+  await stageOf(page, "triage").click();
+  await hub.locator(".hub-insp-desc", { hasText: "Detailed issue specification" }).waitFor();
+  await stageOf(page, "triage").focus();
+  await page.keyboard.press("ArrowRight");
+  await hub.locator('.spine-stage[data-stage-id="plan"][aria-current="step"]').waitFor();
+  await page.keyboard.press("ArrowRight");
+  await hub.locator('.spine-stage[data-stage-id="implement"][aria-current="step"]').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.stageId), "implement");
+
+  // Escape goes back to the timeline, onto the lane left; Space opens the next that waits.
+  await page.keyboard.press("Escape");
+  await hub.locator(".hub-home").waitFor({ state: "visible" });
+  await page.waitForFunction(() => document.activeElement?.classList.contains("line-lane"));
+  await page.keyboard.press("Space");
+  const unify = hub.locator(".item-title", { hasText: "Unify timeline workbench" });
+  await unify.waitFor();
+
+  // Space again opens the one after it, and the Timeline button leaves any item.
+  await page.keyboard.press("Space");
+  await unify.waitFor({ state: "detached" });
+  await hub.locator(".item-title").waitFor();
+  await page.locator("#toggle-hub").click();
+  await hub.locator(".hub-home").waitFor({ state: "visible" });
+
+  // The open notes' lane shows the notes inline, and
+  // drilling into a note keeps its breadcrumb visible and survives live run updates.
+  await openLane(page, "open-notes");
+  await hub.locator(".hub-stage-wb-embedded", { hasText: "Check timeline copy." }).waitFor();
+  await hub.locator(".hub-stage-wb-embedded").getByText("Check timeline copy.").first().click();
+  await hub.locator(".hub-stage-wb-embedded .work-crumb-btn", { hasText: "Open Notes" }).waitFor();
+  await page.evaluate(() => window.postil.runChanged());
+  await hub.locator(".hub-stage-wb-embedded .work-crumb-btn", { hasText: "Open Notes" }).waitFor();
+});
+
+// Whether `card` stands level with line `line` (0-based) of the code, within a pixel.
+async function isLevel(page, card, line) {
+  const row = await page.locator(`#code-rows .ln[data-line="${line}"]`).boundingBox();
+  const box = await card.boundingBox();
+  return Math.abs(row.y - box.y) <= 1;
+}
+
+test("a note stands beside its line and goes with the code, and the composer opens there", async (t) => {
+  const text = Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join("\n");
+  const files = { "long.txt": `${text}\n`, "b.txt": "b\n" };
+  const { page, api } = await openProject(t, "plain", "new", { files, asShipped: true });
+  const save = (path, line, snippet, body) =>
+    api("api/notes", {
+      method: "POST",
+      body: JSON.stringify({ path, lines: { start: line, end: line }, snippet, body }),
+    });
+  await save("long.txt", 12, "line 12", "About twelve.");
+  await save("b.txt", 1, "b", "Elsewhere.");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await openFile(page, "long.txt");
+
+  const card = page.locator("#notes .note-item").filter({ hasText: "About twelve." });
+  await card.waitFor();
+  assert.ok(await isLevel(page, card, 11), "level with its line");
+  assert.equal(await page.locator("#notes").getByText("Elsewhere.").count(), 0);
+  await page.locator("#code").evaluate((code) => (code.scrollTop = 110));
+  await page.locator('#code-rows .ln[data-line="11"]').waitFor();
+  assert.ok(await isLevel(page, card, 11), "and it goes with the code");
+
+  // The composer stands where the card will, whatever else is in the margin.
+  await page.locator('#code-rows .ln[data-line="19"] .n').click();
+  await dockTool(page, "note").click();
+  const composer = page.locator("#composer-host .composer");
+  await composer.waitFor();
+  assert.ok(await isLevel(page, page.locator("#composer-host"), 19), "beside its line");
+  await composer.locator("textarea").fill("About twenty.");
+  await composer.locator("textarea").press("Meta+Enter");
+  const added = page.locator("#notes .note-item").filter({ hasText: "About twenty." });
+  await added.waitFor();
+  assert.ok(await isLevel(page, added, 19));
+
+  // The notes of other files are one button away, and that choice is kept.
+  await page.locator("#notes").getByRole("button", { name: "1 in other files" }).click();
+  await page.locator("#notes").getByText("Elsewhere.").waitFor();
+  assert.equal(await page.locator("#notes-all").getAttribute("aria-pressed"), "true");
+  await page.reload();
+  await openFile(page, "long.txt");
+  await page.locator("#notes").getByText("Elsewhere.").waitFor();
+  await page.locator("#notes-all").click();
+  await page.locator("#notes").getByText("Elsewhere.").waitFor({ state: "detached" });
+});
+
+test("with the margin closed the composer stands over the code, clear of its lines", async (t) => {
+  const { page } = await openProject(t, "plain", "new", { asShipped: true });
+  await openFile(page, "src/a.rs");
+  await page.locator("#toggle-tray").click();
+  await page.locator("#tray").waitFor({ state: "hidden" });
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  const composer = page.locator("#composer-host .composer");
+  await composer.waitFor();
+  const box = await composer.boundingBox();
+  const line = await page.locator("#code-rows .ln").first().boundingBox();
+  const pane = await page.locator("#code-pane").boundingBox();
+  assert.ok(box.y >= line.y + line.height, "under the line it is about");
+  assert.ok(box.x + box.width <= pane.x + pane.width, "inside the code's pane");
+});
+
+test("the line over the code has a bead per commit, and one for what is not committed", async (t) => {
+  const files = { "a.txt": "one\n", "b.txt": "b\n" };
+  const { page, api } = await openProject(t, "plain", "new", { files, asShipped: true });
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "a.txt"), "two\n");
+  execFileSync("git", ["-C", root, "commit", "-q", "-am", "Say two"]);
+  await openFile(page, "a.txt");
+  const beads = page.locator("#file-history .file-bead");
+  await page.locator("#file-history .file-bead[title^='Say two']").waitFor();
+  const before = await beads.count();
+  writeFileSync(join(root, "a.txt"), "three\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  const open = page.locator("#file-history .file-bead[title='Not committed yet']");
+  await open.waitFor();
+  assert.equal(await beads.count(), before + 1);
+
+  const changes = page.locator("#changes-view");
+  await page.locator("#file-history .file-bead[title^='Say two']").click();
+  await changes.getByText("two", { exact: true }).waitFor();
+  assert.equal(await changes.getByText("three", { exact: true }).count(), 0);
+  await changes.press("Escape");
+  await changes.waitFor({ state: "hidden" });
+  await open.click();
+  await changes.getByText("three", { exact: true }).waitFor();
+});
+
+test("the map alone fills the window, and what is behind it is not lost or acted on unseen", async (t) => {
+  const { page } = await openMapped(t, "plain", { asShipped: true });
+  await openFile(page, "src/b.rs");
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  const box = page.locator("#composer-host textarea");
+  await box.fill("A draft");
+  await page.locator("#toggle-map").click();
+  await node(page, "Parser").waitFor();
+  assert.ok(await box.isHidden());
+
+  // Escape brings the draft back rather than throwing it away unseen.
+  await page.keyboard.press("Escape");
+  await box.waitFor();
+  assert.equal(await box.inputValue(), "A draft");
+  assert.ok(await page.locator("#map").isHidden());
+
+  // What the draft holds up says so where it can be read.
+  await page.keyboard.press("Meta+3");
+  await node(page, "Parser").waitFor();
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.locator(".composer-label.failed", { hasText: "before quitting" }).waitFor();
+  await box.fill("");
+  await page.keyboard.press("Escape");
+
+  // Without the notes' pane the map has the whole width all the same.
+  await page.locator("#toggle-tray").click();
+  await page.keyboard.press("Meta+3");
+  await node(page, "Parser").waitFor();
+  const width = (await page.locator("#map").boundingBox()).width;
+  assert.ok(width > 0.9 * page.viewportSize().width, `the map is ${width} px wide`);
+
+  // What finds a file brings the files back; Cmd-F finds a node here.
+  await page.keyboard.press("Meta+f");
+  assert.ok(await page.locator(".map-search").evaluate((el) => el === document.activeElement));
+  await page.evaluate(() => window.postil.menu("go-to-file"));
+  await page.locator("#filter").waitFor();
+  assert.ok(await page.locator("#filter").evaluate((el) => el === document.activeElement));
+});
+
+test("a file not in git yet shows as new from its bead", async (t) => {
+  const { page, api } = await openProject(t, "plain", "new", { asShipped: true });
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "fresh.txt"), "brand new\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#files").getByText("fresh.txt").waitFor();
+  await openFile(page, "fresh.txt");
+  await page.locator("#file-history .file-bead[title='Not committed yet']").click();
+  await page.locator("#changes-view").getByText("brand new", { exact: true }).waitFor();
+});
+
+test("the cards drawn anew leave the code where it was scrolled", async (t) => {
+  const files = { "long.txt": "line\n".repeat(400) };
+  const { page, api } = await openProject(t, "plain", "new", { files, asShipped: true });
+  await openFile(page, "long.txt");
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  await page.locator(".composer textarea").fill("At the top.");
+  await page.keyboard.press("Meta+Enter");
+  const card = page.locator('#notes [data-focus-key^="card:"]').first();
+  await card.waitFor();
+  await card.focus();
+  const scroll = () => page.locator("#code").evaluate((el) => el.scrollTop);
+  await page.locator("#code").evaluate((el) => (el.scrollTop = 1500));
+  // Another window's note: the cards are drawn again.
+  const { snippet } = (await api("api/notes")).notes[0];
+  await api("api/notes", {
+    method: "POST",
+    body: JSON.stringify({ path: "long.txt", lines: { start: 1, end: 1 }, snippet, body: "Two." }),
+  });
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#notes").getByText("Two.").waitFor();
+  assert.equal(await scroll(), 1500);
+});
+
+test("the map is a view of its own, a node opens the code, and it can be put beside it", async (t) => {
+  const { page } = await openMapped(t, "plain", { asShipped: true });
+  await openFile(page, "src/b.rs");
+  await page.locator("#toggle-map").click();
+  await node(page, "Parser").waitFor();
+  assert.ok(await page.locator("#code").isHidden(), "the map alone");
+  assert.equal(await page.locator("#toggle-files").getAttribute("aria-pressed"), "false");
+  const dock = await page.locator("#code-dock").boundingBox();
+
+  await node(page, "Parser").click();
+  await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
+  await page.locator("#code").waitFor();
+  assert.ok(await page.locator("#map").isHidden(), "the code alone");
+  assert.deepEqual(await page.locator("#code-dock").boundingBox(), dock, "one dock, one place");
+
+  await page.keyboard.press("Meta+3");
+  await node(page, "Parser").waitFor();
+  await dockTool(page, "beside").click();
+  await page.locator("#code").waitFor();
+  assert.ok(await page.locator("#map").isVisible(), "both");
 });

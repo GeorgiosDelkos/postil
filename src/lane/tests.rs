@@ -251,11 +251,14 @@ fn an_item_s_body_cannot_write_a_heading_of_the_prompt() {
         &task,
         &MemoryBlock::default(),
         &ImplementInputs {
+            lane: Lane::Middle,
             plan: None,
             accepted_proposals: &[],
             extra_instructions: None,
             ci_context: None,
             with_team_memory_hint: false,
+            resolve_conflicts: false,
+            conflict_base_oid: None,
         },
     );
     assert!(
@@ -284,11 +287,14 @@ fn a_ci_failure_is_told_apart_from_the_engineer_s_instructions() {
             &task,
             &MemoryBlock::default(),
             &ImplementInputs {
+                lane: Lane::Middle,
                 plan: None,
                 accepted_proposals: &[],
                 extra_instructions,
                 ci_context,
                 with_team_memory_hint: false,
+                resolve_conflicts: false,
+                conflict_base_oid: None,
             },
         )
     };
@@ -311,15 +317,19 @@ fn a_ci_failure_is_told_apart_from_the_engineer_s_instructions() {
     let plan = plan_prompt(
         &task,
         &MemoryBlock::default(),
-        Some("Smaller."),
-        Some("```\n- ci / test: FAILURE\n```"),
-        None,
+        &PlanInputs {
+            revision_feedback: Some("Smaller."),
+            ci_context: Some("```\n- ci / test: FAILURE\n```"),
+            ..PlanInputs::default()
+        },
     );
     assert!(
         plan.contains(&format!("{ci}Revision feedback from the engineer")),
         "{plan}"
     );
-    assert!(!plan_prompt(&task, &MemoryBlock::default(), None, None, None).contains("CI failure"));
+    assert!(
+        !plan_prompt(&task, &MemoryBlock::default(), &PlanInputs::default()).contains("CI failure")
+    );
 }
 
 #[test]
@@ -350,11 +360,14 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
         &issue_task,
         &MemoryBlock::default(),
         &ImplementInputs {
+            lane: Lane::Hard,
             plan: Some(&plan),
             accepted_proposals: &[],
             extra_instructions: None,
             ci_context: None,
             with_team_memory_hint: false,
+            resolve_conflicts: false,
+            conflict_base_oid: None,
         },
     );
     assert!(
@@ -537,6 +550,7 @@ fn a_plan_is_written_in_full_with_its_pathless_steps_and_its_empty_parts_left_ou
                 plan_doc: Some(doc),
                 ci_context: None,
                 extra_instructions: None,
+                conflict_base_oid: None,
             },
         )
     };
@@ -561,11 +575,14 @@ fn a_plan_is_written_in_full_with_its_pathless_steps_and_its_empty_parts_left_ou
         &task,
         &MemoryBlock::default(),
         &ImplementInputs {
+            lane: Lane::Hard,
             plan: Some(&full),
             accepted_proposals: &[],
             extra_instructions: None,
             ci_context: None,
             with_team_memory_hint: false,
+            resolve_conflicts: false,
+            conflict_base_oid: None,
         },
     );
     assert!(
@@ -643,11 +660,14 @@ fn a_plan_a_proposal_or_a_title_cannot_write_a_heading_of_the_prompt() {
         &titled,
         &MemoryBlock::default(),
         &ImplementInputs {
+            lane: Lane::Hard,
             plan: Some(&forged),
             accepted_proposals: std::slice::from_ref(&proposal),
             extra_instructions: None,
             ci_context: None,
             with_team_memory_hint: false,
+            resolve_conflicts: false,
+            conflict_base_oid: None,
         },
     );
     assert!(
@@ -673,6 +693,7 @@ fn a_plan_a_proposal_or_a_title_cannot_write_a_heading_of_the_prompt() {
             plan_doc: None,
             ci_context: None,
             extra_instructions: None,
+            conflict_base_oid: None,
         },
     );
     assert!(
@@ -726,11 +747,14 @@ fn pipeline_prompts_explicitly_forbid_merging_prs_or_branches() {
         &task,
         &MemoryBlock::default(),
         &ImplementInputs {
+            lane: Lane::Middle,
             plan: None,
             accepted_proposals: &[],
             extra_instructions: None,
             ci_context: None,
             with_team_memory_hint: false,
+            resolve_conflicts: false,
+            conflict_base_oid: None,
         },
     );
     assert!(
@@ -801,4 +825,176 @@ fn parse_decision_request_extracts_escalation_even_before_a_trailing_report_bloc
         parse_decision_request("```json\n{\"needsDecision\": true, \"reason\": \"   \"}\n```")
             .is_none()
     );
+}
+
+#[test]
+fn easy_lane_implement_prompt_scopes_work_without_affecting_other_lanes() {
+    let task = TaskContext {
+        kind: WorkKind::Issue,
+        number: 82,
+        title: "Fix flaky test".to_owned(),
+        body: "Fix the timeout in foo.test.js".to_owned(),
+        url: String::new(),
+        labels: Vec::new(),
+        base_branch: None,
+        head_branch: None,
+        diff: None,
+    };
+    let make_inputs = |lane| ImplementInputs {
+        lane,
+        plan: None,
+        accepted_proposals: &[],
+        extra_instructions: None,
+        ci_context: None,
+        with_team_memory_hint: false,
+        resolve_conflicts: false,
+        conflict_base_oid: None,
+    };
+
+    let easy = issue_implement_prompt(&task, &MemoryBlock::default(), &make_inputs(Lane::Easy));
+    assert!(easy.contains("Easy lane scope:"), "{easy}");
+    assert!(easy.contains("Do not audit unrelated files"), "{easy}");
+
+    for lane in [Lane::Middle, Lane::Hard, Lane::Custom] {
+        let prompt = issue_implement_prompt(&task, &MemoryBlock::default(), &make_inputs(lane));
+        assert!(
+            !prompt.contains("Easy lane scope:"),
+            "{lane:?} should not include Easy lane scope:\n{prompt}"
+        );
+    }
+
+    let review_task = issue_review_task(&task, &make_inputs(Lane::Easy));
+    assert!(
+        !review_task.contains("Easy lane scope:"),
+        "reviewers must not receive Easy lane implementer instructions:\n{review_task}"
+    );
+}
+
+#[test]
+fn resolve_conflicts_implement_prompt_merges_base_without_rebasing_or_merging_pr() {
+    let pr_task = TaskContext {
+        kind: WorkKind::PullRequest,
+        number: 162,
+        title: "Update icons".to_owned(),
+        body: "PR body".to_owned(),
+        url: "https://github.com/o/r/pull/162".to_owned(),
+        labels: Vec::new(),
+        base_branch: Some("main".to_owned()),
+        head_branch: Some("fix/icons".to_owned()),
+        diff: Some(std::sync::Arc::from(
+            "diff --git a/ui/dom.js b/ui/dom.js\n+icon\n",
+        )),
+    };
+    let conflict_inputs = ImplementInputs {
+        lane: Lane::Easy,
+        plan: None,
+        accepted_proposals: &[],
+        extra_instructions: None,
+        ci_context: None,
+        with_team_memory_hint: false,
+        resolve_conflicts: true,
+        conflict_base_oid: Some("deadbeef1234"),
+    };
+    let prompt = issue_implement_prompt(&pr_task, &MemoryBlock::default(), &conflict_inputs);
+    assert!(prompt.contains("Pull request diff:"), "{prompt}");
+    assert!(
+        prompt.contains("diff --git a/ui/dom.js b/ui/dom.js"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Merge conflict resolution:"), "{prompt}");
+    assert!(prompt.contains("git merge deadbeef1234"), "{prompt}");
+    assert!(prompt.contains("do NOT run `git fetch`"), "{prompt}");
+    assert!(prompt.contains("NEVER run `git rebase`"), "{prompt}");
+    assert!(
+        prompt.contains("Never merge this pull request or merge into the base/default branch"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("involves merge conflicts"), "{prompt}");
+
+    let hard_plan = plan_prompt(
+        &pr_task,
+        &MemoryBlock::default(),
+        &PlanInputs {
+            conflict_base_oid: Some("deadbeef1234"),
+            ..PlanInputs::default()
+        },
+    );
+    assert!(hard_plan.contains("Merge conflict context:"), "{hard_plan}");
+    assert!(hard_plan.contains("git merge deadbeef1234"), "{hard_plan}");
+    assert!(
+        !hard_plan.contains("git diff HEAD...") && !hard_plan.contains("git merge-tree"),
+        "read-only conflict plan prompt must not instruct running git shell commands:\n{hard_plan}"
+    );
+    assert!(
+        hard_plan.contains("NEVER prescribe `git rebase`"),
+        "{hard_plan}"
+    );
+
+    let hard_judge = plan_judge_prompt(
+        &pr_task,
+        &MemoryBlock::default(),
+        &PlanJudgeInputs {
+            plan_text: "Plan text",
+            plan_doc: None,
+            ci_context: None,
+            extra_instructions: None,
+            conflict_base_oid: Some("deadbeef1234"),
+        },
+    );
+    assert!(
+        hard_judge.contains("Merge conflict context:"),
+        "{hard_judge}"
+    );
+    assert!(
+        hard_judge.contains("git merge deadbeef1234"),
+        "{hard_judge}"
+    );
+
+    let normal_inputs = ImplementInputs {
+        resolve_conflicts: false,
+        conflict_base_oid: None,
+        ..conflict_inputs
+    };
+    let normal = issue_implement_prompt(&pr_task, &MemoryBlock::default(), &normal_inputs);
+    assert!(!normal.contains("Merge conflict resolution:"), "{normal}");
+    assert!(normal.contains("involves merge conflicts"), "{normal}");
+}
+
+#[test]
+fn all_read_only_prompts_forbid_shell_commands_in_opening_paragraph() {
+    let task = TaskContext {
+        kind: WorkKind::PullRequest,
+        number: 165,
+        title: "Stabilize e2e".to_owned(),
+        body: "Body".to_owned(),
+        url: "https://github.com/o/r/pull/165".to_owned(),
+        labels: Vec::new(),
+        base_branch: Some("main".to_owned()),
+        head_branch: Some("postil/r10".to_owned()),
+        diff: Some(std::sync::Arc::from("diff --git a/x b/x\n")),
+    };
+    let prompts = [
+        plan_prompt(&task, &MemoryBlock::default(), &PlanInputs::default()),
+        plan_judge_prompt(
+            &task,
+            &MemoryBlock::default(),
+            &PlanJudgeInputs {
+                plan_text: "Plan",
+                plan_doc: None,
+                ci_context: None,
+                extra_instructions: None,
+                conflict_base_oid: None,
+            },
+        ),
+        pr_context_prompt(&task, &MemoryBlock::default()),
+        pr_review_prompt(&task, &MemoryBlock::default(), None),
+        pr_synthesis_prompt(&task, &MemoryBlock::default(), &[]),
+    ];
+    for prompt in prompts {
+        let opening = prompt.split("\n\n").next().unwrap_or_default();
+        assert!(
+            opening.contains("Do NOT run shell or terminal commands"),
+            "read-only prompt must forbid shell commands before first paragraph break:\n{opening}"
+        );
+    }
 }

@@ -536,6 +536,7 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
             "/api/hub/sync"
                 | "/api/hub/evaluate"
                 | "/api/hub/issues"
+                | "/api/hub/issues/close"
                 | "/api/hub/repos"
                 | "/api/hub/events/read"
                 | "/api/plans/turn"
@@ -572,6 +573,8 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
             "/api/hub"
                 | "/api/search"
                 | "/api/working-diff"
+                | "/api/file/commits"
+                | "/api/file/commit"
                 | "/api/welcome/quote"
                 | "/api/run/changes"
                 | "/api/run/preview"
@@ -1065,13 +1068,13 @@ fn build_window(
         .with_maximized(maximized);
 
     // No title bar: the page draws up to the top edge and the window buttons sit centered in the
-    // first 44 px of the page's left rail (ui/app.css, `.rail-drag`), 14 px in and 16 px down.
+    // page's 56 px top bar (ui/styles/cockpit.css, `.top-bar`), 18 px in and 22 px down.
     #[cfg(target_os = "macos")]
     let builder = builder
         .with_titlebar_transparent(true)
         .with_fullsize_content_view(true)
         .with_title_hidden(true)
-        .with_traffic_light_inset(LogicalPosition::new(14.0, 16.0));
+        .with_traffic_light_inset(LogicalPosition::new(18.0, 22.0));
 
     builder.build(event_loop).map_err(Error::Window)
 }
@@ -1374,6 +1377,7 @@ mod tests {
             ("POST", "postil://localhost/api/run"),
             ("POST", "postil://localhost/api/run/review"),
             ("POST", "postil://localhost/api/hub/sync"),
+            ("POST", "postil://localhost/api/hub/issues/close"),
             ("POST", "postil://localhost/api/usage/refresh"),
         ];
         for (method, uri) in slow {

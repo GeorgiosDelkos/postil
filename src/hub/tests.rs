@@ -718,3 +718,251 @@ fn collect_recall_jobs_caps_cold_sync_to_highest_priority_items() {
     let nums: Vec<u64> = jobs.iter().map(|((_, n), _)| *n).collect();
     assert_eq!(nums, vec![1, 20, 19, 18, 17]);
 }
+
+#[test]
+fn prune_closed_strips_recently_closed_issues_until_fetch_omits_them_or_grace_expires() {
+    let make = |n| {
+        evaluate_issue(
+            "/tmp/r",
+            "postil",
+            sample_issue(n, "T", &[]),
+            Vec::new(),
+            &[],
+        )
+    };
+    let mut pending = vec![(WorkKind::Issue, 42, 1_000), (WorkKind::Issue, 43, 1_000)];
+    let mut stale_fetch = vec![make(42), make(44)];
+    prune_closed(&mut pending, &mut stale_fetch, 1_010);
+    // #42 was stripped from stale fetch and remains pending; #43 was already absent so cleared.
+    assert_eq!(
+        stale_fetch.iter().map(|i| i.number).collect::<Vec<_>>(),
+        vec![44]
+    );
+    assert_eq!(pending, vec![(WorkKind::Issue, 42, 1_000)]);
+
+    // Once the grace window expires, #42 is no longer stripped (e.g. reopened on GitHub).
+    let mut later_fetch = vec![make(42)];
+    prune_closed(&mut pending, &mut later_fetch, 1_000 + CREATED_GRACE_SECS);
+    assert_eq!(
+        later_fetch.iter().map(|i| i.number).collect::<Vec<_>>(),
+        vec![42]
+    );
+    assert_eq!(pending, Vec::<(WorkKind, u64, u64)>::new());
+}
+
+#[test]
+fn prune_merged_pr_removes_pr_and_closing_issues_and_populates_pending_closed() {
+    let dir = crate::testing::TempDir::new("hub-prune-merged");
+    let repo_key = dir.path().to_string_lossy().into_owned();
+    let mgr = test_manager();
+    let issue_42 = evaluate_issue(
+        &repo_key,
+        "o/r",
+        sample_issue(42, "Fix bug", &[]),
+        Vec::new(),
+        &[],
+    );
+    let issue_99 = evaluate_issue(
+        &repo_key,
+        "o/r",
+        sample_issue(99, "Other issue", &[]),
+        Vec::new(),
+        &[],
+    );
+    let pr_90 = evaluate_pr(
+        &repo_key,
+        "o/r",
+        GhPr {
+            number: 90,
+            title: "Fix #42".to_owned(),
+            body: "Closes #42".to_owned(),
+            url: "https://github.com/o/r/pull/90".to_owned(),
+            labels: Vec::new(),
+            assignees: Vec::new(),
+            author: "alice".to_owned(),
+            head_ref: "postil/R1".to_owned(),
+            head_oid: "abc123".to_owned(),
+            base_ref: "main".to_owned(),
+            is_draft: false,
+            is_cross_repository: false,
+            mergeable: "MERGEABLE".to_owned(),
+            review_decision: String::new(),
+            checks_state: "passing".to_owned(),
+            checks: Vec::new(),
+            additions: 5,
+            deletions: 2,
+            changed_files: 1,
+            created_at: String::new(),
+            updated_at: String::new(),
+        },
+        Vec::new(),
+        &[],
+    );
+    {
+        let mut inner = lock(&mgr.inner);
+        inner.by_path.insert(
+            repo_key.clone(),
+            RepoSyncState {
+                items: vec![issue_42, issue_99, pr_90],
+                last_synced: Some(1_000),
+                ..RepoSyncState::default()
+            },
+        );
+    }
+
+    let closed_issues = mgr.prune_merged_pr(dir.path(), Some(90), &[]);
+    assert_eq!(closed_issues, vec![42]);
+
+    let inner = lock(&mgr.inner);
+    let state = inner.by_path.get(&repo_key).unwrap();
+    assert_eq!(
+        state
+            .items
+            .iter()
+            .map(|i| (i.kind, i.number))
+            .collect::<Vec<_>>(),
+        vec![(WorkKind::Issue, 99)],
+        "PR #90 and its closing issue #42 were pruned; #99 remains"
+    );
+    assert!(
+        state
+            .pending_closed
+            .iter()
+            .any(|&(k, n, _)| k == WorkKind::PullRequest && n == 90)
+    );
+    assert!(
+        state
+            .pending_closed
+            .iter()
+            .any(|&(k, n, _)| k == WorkKind::Issue && n == 42)
+    );
+}
+
+#[test]
+fn record_opened_pr_inserts_draft_pr_links_closing_issue_and_survives_stale_sync() {
+    let dir = crate::testing::TempDir::new("hub-record-opened-pr");
+    let repo_key = canonical_or_raw(&dir.path().to_string_lossy());
+    let mgr = test_manager();
+    let issue_42 = evaluate_issue(
+        &repo_key,
+        "o/r",
+        sample_issue(42, "Missing PR description", &[]),
+        Vec::new(),
+        &[],
+    );
+    mgr.seed_snapshot(&repo_key, vec![issue_42.clone()]);
+
+    let opened = crate::run::OpenedPullRequest {
+        number: 91,
+        url: "https://github.com/o/r/pull/91".to_owned(),
+        title: "Missing PR description (#42)".to_owned(),
+        body: "Closes #42\n\n### Summary\nPopulates PR body from run log.".to_owned(),
+        head_ref: "postil/R1".to_owned(),
+        head_oid: "abc123".to_owned(),
+        base_ref: "main".to_owned(),
+        is_draft: true,
+        changed_files: 3,
+    };
+    let matched = mgr.record_opened_pr(dir.path(), &opened);
+    assert_eq!(matched.as_deref(), Some(repo_key.as_str()));
+
+    let view = mgr.view();
+    let pr = view
+        .items
+        .iter()
+        .find(|i| i.kind == WorkKind::PullRequest && i.number == 91)
+        .expect("opened PR should immediately appear in Hub view");
+    assert!(pr.is_draft);
+    assert_eq!(pr.changed_files, 3);
+    assert_eq!(pr.linked_issues, vec![42]);
+    let issue = view
+        .items
+        .iter()
+        .find(|i| i.kind == WorkKind::Issue && i.number == 42)
+        .expect("issue #42 still in Hub view");
+    assert_eq!(
+        issue.linked_pr.as_ref().map(|l| l.number),
+        Some(91),
+        "issue should immediately link to the newly opened draft PR"
+    );
+
+    // A stale sync that omits PR #91 still keeps it via `pending_created` during the grace window.
+    let mut inner = lock(&mgr.inner);
+    let state = inner.by_path.get_mut(&repo_key).unwrap();
+    let mut stale = vec![issue_42];
+    merge_created(&mut state.pending_created, &mut stale, now_secs());
+    assert!(
+        stale
+            .iter()
+            .any(|i| i.kind == WorkKind::PullRequest && i.number == 91),
+        "stale sync must not drop newly opened PR during grace window"
+    );
+}
+
+#[test]
+fn record_opened_pr_preserves_existing_pr_and_unsynced_open_issue_state() {
+    let dir = crate::testing::TempDir::new("hub-record-opened-pr-guards");
+    let repo_key = canonical_or_raw(&dir.path().to_string_lossy());
+    let mgr = test_manager();
+    // Register the repo as monitored without having completed its first sync yet.
+    lock(&mgr.inner).repos.push(MonitoredRepo {
+        path: repo_key.clone(),
+        selected: true,
+        added_at: 1,
+    });
+
+    // 1. On an unsynced repo (`has_synced_once == false`), inserting an opened PR must NOT make
+    // `open_issue_numbers` return `Some(empty)`, which would retire plans for still-open issues.
+    let opened = crate::run::OpenedPullRequest {
+        number: 91,
+        url: "https://github.com/o/r/pull/91".to_owned(),
+        title: "Fresh draft PR".to_owned(),
+        body: "Closes #42".to_owned(),
+        head_ref: "postil/R1".to_owned(),
+        head_oid: "abc123".to_owned(),
+        base_ref: "main".to_owned(),
+        is_draft: true,
+        changed_files: 2,
+    };
+    assert_eq!(
+        mgr.record_opened_pr(dir.path(), &opened).as_deref(),
+        Some(repo_key.as_str())
+    );
+    assert!(
+        mgr.open_issue_numbers(dir.path()).is_none(),
+        "unsynced repo with a recorded PR must still report None for open_issue_numbers"
+    );
+
+    // 2. If PR #91 is already cached as ready-for-review with checks, a duplicate
+    // `record_opened_pr` call must NOT clobber it back into a draft stub with empty checks.
+    {
+        let mut inner = lock(&mgr.inner);
+        let state = inner.by_path.get_mut(&repo_key).unwrap();
+        let pr = state
+            .items
+            .iter_mut()
+            .find(|i| i.kind == WorkKind::PullRequest && i.number == 91)
+            .unwrap();
+        pr.is_draft = false;
+        pr.checks = vec![github::GhCheck {
+            name: "clippy".to_owned(),
+            status: "COMPLETED".to_owned(),
+            conclusion: "SUCCESS".to_owned(),
+            details_url: String::new(),
+            workflow_name: String::new(),
+        }];
+    }
+    mgr.record_opened_pr(dir.path(), &opened);
+    let view = mgr.view();
+    let pr = view
+        .items
+        .iter()
+        .find(|i| i.kind == WorkKind::PullRequest && i.number == 91)
+        .unwrap();
+    assert!(!pr.is_draft, "existing non-draft PR must not be clobbered");
+    assert_eq!(
+        pr.checks.len(),
+        1,
+        "existing PR checks must not be wiped by a duplicate stub insert"
+    );
+}

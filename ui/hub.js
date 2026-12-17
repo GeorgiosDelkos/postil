@@ -13,11 +13,6 @@ export const PRIORITY_META = {
 
 export const LANES = ["easy", "middle", "hard", "custom"];
 
-// The backend's default sync interval (10 minutes, `syncIntervalSecs` in settings). The Rust
-// scheduler syncs; the page only names the interval in the Sync button's tooltip, and uses this
-// until the settings have loaded.
-export const AUTO_SYNC_INTERVAL_MS = 600_000;
-
 // Parses a comma-separated labels input into a deduplicated list of trimmed label names.
 export function parseIssueLabels(raw) {
   if (!raw || typeof raw !== "string") return [];
@@ -32,17 +27,6 @@ export function parseIssueLabels(raw) {
     labels.push(trimmed);
   }
   return labels;
-}
-
-// Counts items by work kind ("issue" vs "pullRequest") for the Hub kind tabs.
-export function countItemsByKind(items) {
-  let issue = 0;
-  let pullRequest = 0;
-  for (const item of items ?? []) {
-    if (item.kind === "pullRequest") pullRequest += 1;
-    else if (item.kind === "issue") issue += 1;
-  }
-  return { issue, pullRequest };
 }
 
 // Filters Hub items by kind ("all" | "issue" | "pullRequest"), priority ("all" | "P0".."P3"),
@@ -64,23 +48,6 @@ export function filterHubItems(items, { kind = "all", priority = "all", query = 
       .toLowerCase();
     return hay.includes(needle);
   });
-}
-
-// Groups already-sorted items into ordered priority sections, omitting empty buckets.
-export function groupByPriority(items) {
-  const order = ["P0", "P1", "P2", "P3"];
-  const map = new Map(order.map((p) => [p, []]));
-  for (const item of items) {
-    const bucket = map.get(item.priority) ?? map.get("P2");
-    bucket.push(item);
-  }
-  return order
-    .map((priority) => ({
-      priority,
-      ...PRIORITY_META[priority],
-      items: map.get(priority),
-    }))
-    .filter((group) => group.items.length > 0);
 }
 
 // Concise description of what each lane runs for an issue or pull request.
@@ -217,51 +184,6 @@ export function keepMarkedReady(hub, marked) {
 // The repository path of an item key (`itemKey`): what is before its last two fields.
 function repoPathOf(key) {
   return key.split("::").slice(0, -2).join("::");
-}
-
-// The Hub's resizable pane: the inspector, right of the queue, which takes the rest. The
-// repositories are chips in the queue's header. Kept pure here so `node --test` tests them
-// alongside `ui/panes.js`.
-export const HUB_PANE_DEFAULTS = { inspector: 520 };
-export const HUB_PANE_LIMITS = { inspector: [320, 1280] };
-export const HUB_QUEUE_MIN = 480;
-// The one gap between the queue and the inspector, where the divider sits.
-export const HUB_DIVIDER_GAP = 10;
-
-const clamp = (value, [min, max]) => Math.min(Math.max(value, min), max);
-const within = (value, min, max) => Math.max(Math.min(value, max), min);
-
-// Fits the inspector into `shellWidth` px while keeping at least `HUB_QUEUE_MIN` px for the
-// queue: the inspector gives way, down to its least width.
-export function fitHubPanes(layout, shellWidth, limits = HUB_PANE_LIMITS) {
-  let inspector = clamp(layout.inspector, limits.inspector);
-  if (!Number.isFinite(shellWidth) || shellWidth <= 0) return { inspector };
-  const room = shellWidth - HUB_QUEUE_MIN - HUB_DIVIDER_GAP;
-  inspector = Math.max(limits.inspector[0], Math.min(inspector, room));
-  return { inspector };
-}
-
-function movedHubPane(layout, value, shellWidth, limits = HUB_PANE_LIMITS) {
-  const room = shellWidth - HUB_QUEUE_MIN - HUB_DIVIDER_GAP;
-  const max = Math.min(limits.inspector[1], room);
-  return { ...layout, inspector: within(Math.round(value), limits.inspector[0], max) };
-}
-
-// The Hub layout when the inspector's divider is dragged to `relX` (pointer X relative to
-// `.hub-shell`'s left edge) inside a shell `shellWidth` px wide.
-export function dragHubPane(layout, relX, shellWidth, limits = HUB_PANE_LIMITS) {
-  return movedHubPane(layout, shellWidth - relX - HUB_DIVIDER_GAP / 2, shellWidth, limits);
-}
-
-// Moves the focused divider by `delta` px (ArrowRight positive, which narrows the inspector).
-export function stepHubPane(layout, delta, shellWidth, limits = HUB_PANE_LIMITS) {
-  const drawn = fitHubPanes(layout, shellWidth, limits);
-  return movedHubPane(layout, drawn.inspector - delta, shellWidth, limits);
-}
-
-// Resets the inspector to its default width (double-click on its divider).
-export function resetHubPane(layout, defaults = HUB_PANE_DEFAULTS) {
-  return { ...layout, inspector: defaults.inspector };
 }
 
 // Pure Workbench lane selection state machine (`chosenLane`, `baseLane`, `laneCustomized`,
@@ -546,7 +468,7 @@ export function summarizePrReadiness(item) {
   }
 
   // 2. Failures & mergeability
-  const hasConflicts = item?.mergeable === "CONFLICTING";
+  const hasConflicts = isConflictingPr(item);
   const firstFailed = sortedChecks.find((c) => checkBucket(c) === "failed");
   const firstAction = sortedChecks.find((c) => checkBucket(c) === "action");
   let failures;
@@ -740,14 +662,66 @@ export function buildRepoHubTree(
   return entries;
 }
 
-// Flattens a repository's Issue -> PR tree into visual traversal order (parent then children).
-export function flattenRepoHubTree(entries) {
-  const flat = [];
-  for (const entry of entries ?? []) {
-    flat.push(entry.item);
-    for (const child of entry.children ?? []) {
-      flat.push(child);
-    }
+// Drafts a prefilled GitHub closing comment and default close reason (`completed` vs
+// `not_planned`) from an issue's AI evaluation so the engineer can review/edit before posting.
+export function draftCloseIssueComment(item) {
+  const ai = item?.aiEvaluation ?? null;
+  const isIrrelevant = ai?.relevance === "irrelevant";
+  const reason = isIrrelevant ? "not_planned" : "completed";
+  const parts = [
+    isIrrelevant
+      ? "Closing this issue as it no longer applies to the current codebase."
+      : "Closing this issue as it appears to have already been fixed in the current codebase.",
+  ];
+  const summary = ai?.summary?.trim();
+  if (summary) parts.push(summary);
+  const notes = (ai?.considerations ?? [])
+    .map((note) => (typeof note === "string" ? note.trim() : ""))
+    .filter(Boolean);
+  if (notes.length > 0) {
+    const heading = isIrrelevant ? "Details:" : "What addressed this:";
+    parts.push(`${heading}\n${notes.map((note) => `- ${note}`).join("\n")}`);
   }
-  return flat;
+  parts.push(
+    isIrrelevant
+      ? "Please reopen if this is still needed."
+      : "Please reopen if you are still seeing this issue.",
+  );
+  return { reason, comment: parts.join("\n\n") };
+}
+
+// Returns true when GitHub reports merge conflicts on `item`.
+export function isConflictingPr(item) {
+  return String(item?.mergeable ?? "").toUpperCase() === "CONFLICTING";
+}
+
+// Returns the one-click writable PR remediation action when a non-fork PR has merge conflicts
+// and/or failing CI checks, or `null` when no fix action applies.
+export function prQuickFixAction(item) {
+  if (item?.kind !== "pullRequest" || item.isFork) return null;
+  const hasConflicts = isConflictingPr(item);
+  const hasFailingCi = (item.checks ?? []).some(isFailingCheck);
+  if (!hasConflicts && !hasFailingCi) return null;
+  if (hasConflicts && hasFailingCi) {
+    return {
+      kind: "conflicts_and_ci",
+      labelBase: "Resolve Conflicts & Fix CI",
+      resolveConflicts: true,
+      extraInstructions: `Resolve the merge conflicts with the base branch and fix the failing CI checks on PR #${item.number}, then verify locally with tests and lints so the PR is ready to merge.`,
+    };
+  }
+  if (hasConflicts) {
+    return {
+      kind: "conflicts",
+      labelBase: "Resolve Conflicts",
+      resolveConflicts: true,
+      extraInstructions: `Resolve the merge conflicts between PR #${item.number} and its base branch, and verify locally with tests and lints so the PR is ready to merge.`,
+    };
+  }
+  return {
+    kind: "ci",
+    labelBase: "Fix Failing CI",
+    resolveConflicts: false,
+    extraInstructions: `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
+  };
 }

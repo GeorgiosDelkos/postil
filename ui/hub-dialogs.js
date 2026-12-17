@@ -1,177 +1,68 @@
-// Modal dialog for creating a new GitHub issue directly from the Agentic Hub (`ui/hub-view.js`).
+// The sheet that closes a GitHub issue from the Hub (`ui/hub-view.js`).
 
-import { el, isComposing, uiIcon } from "./dom.js";
-import { parseIssueLabels } from "./hub.js";
+import { iconButton } from "./cockpit-parts.js";
+import { el } from "./dom.js";
+import { formField, openFormSheet } from "./form-sheet.js";
+import { draftCloseIssueComment, openPrInfo } from "./hub.js";
 
-export function openCreateIssueModal({ dialog, repos, defaultRepo, fetchJson, onCreated }) {
-  if (!dialog || repos.length === 0) return;
+const REASONS = [
+  ["completed", "check", "Done", "It is fixed in the code"],
+  ["not_planned", "close", "Not planned", "It no longer matters"],
+];
 
-  const header = el("header", "note-dialog-header");
-  const titleHead = el("h2", "note-dialog-title", "New Issue");
-  titleHead.id = "hub-issue-dialog-title";
-  const closeBtn = el("button", "icon-button");
-  closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", "Close");
-  closeBtn.append(uiIcon("close"));
-  header.append(titleHead, closeBtn);
+export function openCloseIssueModal({ dialog, item, fetchJson, onClosed }) {
+  if (!dialog || !item || dialog.open) return;
 
-  const form = el("form", "hub-issue-form");
-  form.noValidate = true;
-
-  const repoField = el("label", "hub-issue-field");
-  const repoSelect = el("select", "select hub-issue-select");
-  repoSelect.id = "hub-issue-repo";
-  for (const r of repos) {
-    const opt = el("option", "", r.branch ? `${r.name} (${r.branch})` : r.name);
-    opt.value = r.path;
-    repoSelect.append(opt);
+  const draft = draftCloseIssueComment(item);
+  const openPr = openPrInfo(item);
+  let { reason } = draft;
+  const comment = formField("textarea", {
+    label: "Comment",
+    placeholder: "What to say on the issue, if anything",
+    value: draft.comment,
+    rows: 7,
+  });
+  const fields = [comment];
+  if (openPr?.state === "open") {
+    const pr = openPr.number ? `#${openPr.number}` : "A pull request";
+    fields.unshift(el("p", "sheet-note tone-you", `${pr} is still open for this issue.`));
   }
-  repoSelect.value = defaultRepo;
-  repoField.append(el("span", "hub-issue-label", "Repository"), repoSelect);
+  const reasons = REASONS.map(([value, icon, label, why]) => {
+    const button = iconButton(
+      icon,
+      `${label}: ${why}`,
+      () => {
+        reason = value;
+        REASONS.forEach(([each], index) =>
+          reasons[index].setAttribute("aria-pressed", String(each === reason)),
+        );
+      },
+      { pressed: value === reason },
+    );
+    button.setAttribute("aria-label", label);
+    return button;
+  });
 
-  const titleField = el("label", "hub-issue-field");
-  const titleInput = el("input", "field hub-issue-input");
-  titleInput.id = "hub-issue-title";
-  titleInput.type = "text";
-  titleInput.placeholder = "Short summary of the bug or missing feature…";
-  titleInput.autocomplete = "off";
-  titleField.append(el("span", "hub-issue-label", "Title"), titleInput);
-
-  const bodyField = el("label", "hub-issue-field");
-  const bodyInput = el("textarea", "field hub-issue-textarea");
-  bodyInput.id = "hub-issue-body";
-  bodyInput.rows = 7;
-  bodyInput.placeholder =
-    "Describe what you found, steps to reproduce, or what should be implemented (Markdown supported)…";
-  bodyField.append(el("span", "hub-issue-label", "Description"), bodyInput);
-
-  const labelsField = el("label", "hub-issue-field");
-  const labelsInput = el("input", "field hub-issue-input");
-  labelsInput.id = "hub-issue-labels";
-  labelsInput.type = "text";
-  labelsInput.placeholder = "bug, enhancement (optional, comma-separated)";
-  labelsInput.autocomplete = "off";
-  labelsField.append(el("span", "hub-issue-label", "Labels"), labelsInput);
-
-  const errorEl = el("div", "hub-issue-error");
-  errorEl.setAttribute("role", "alert");
-  errorEl.hidden = true;
-
-  const footer = el("footer", "hub-issue-foot");
-  const hint = el("span", "hub-issue-shortcut", "⌘↵ to create");
-  const actions = el("div", "hub-issue-actions");
-  const cancelBtn = el("button", "button", "Cancel");
-  cancelBtn.type = "button";
-  const submitBtn = el("button", "button primary hub-icon-btn");
-  submitBtn.type = "submit";
-  const submitLabel = el("span", "", "Create Issue");
-  submitBtn.append(uiIcon("plus"), submitLabel);
-  actions.append(cancelBtn, submitBtn);
-  footer.append(hint, actions);
-
-  form.append(repoField, titleField, bodyField, labelsField, errorEl, footer);
-  dialog.replaceChildren(header, form);
-
-  let submitting = false;
-  const setBusy = (busy) => {
-    submitting = busy;
-    repoSelect.disabled = busy;
-    titleInput.disabled = busy;
-    bodyInput.disabled = busy;
-    labelsInput.disabled = busy;
-    cancelBtn.disabled = busy;
-    closeBtn.disabled = busy;
-    submitBtn.disabled = busy;
-    submitLabel.textContent = busy ? "Creating…" : "Create Issue";
-  };
-
-  const hasDraft = () => Boolean(titleInput.value.trim() || bodyInput.value.trim());
-  let confirmDiscard = false;
-  const tryCloseWithGuard = () => {
-    if (submitting) return false;
-    if (hasDraft() && !confirmDiscard) {
-      confirmDiscard = true;
-      errorEl.textContent = "Unsaved issue draft — press Cancel or Esc again to discard.";
-      errorEl.hidden = false;
-      return false;
-    }
-    if (dialog.open) dialog.close();
-    return true;
-  };
-  const resetConfirmDiscard = () => {
-    if (confirmDiscard) {
-      confirmDiscard = false;
-      errorEl.hidden = true;
-      errorEl.textContent = "";
-    }
-  };
-  titleInput.addEventListener("input", resetConfirmDiscard);
-  bodyInput.addEventListener("input", resetConfirmDiscard);
-
-  closeBtn.addEventListener("click", tryCloseWithGuard);
-  cancelBtn.addEventListener("click", tryCloseWithGuard);
-
-  const submit = async () => {
-    if (submitting) return;
-    const title = titleInput.value.trim();
-    if (!title) {
-      errorEl.textContent = "Please enter an issue title.";
-      errorEl.hidden = false;
-      titleInput.focus();
-      return;
-    }
-    errorEl.hidden = true;
-    setBusy(true);
-    try {
-      const reply = await fetchJson("api/hub/issues", {
+  openFormSheet({
+    dialog,
+    title: `Close #${item.number}`,
+    fields,
+    tools: reasons,
+    action: "Close issue",
+    actionBusy: "Closing…",
+    isDraft: () => comment.value !== draft.comment || reason !== draft.reason,
+    async submit() {
+      const reply = await fetchJson("api/hub/issues/close", {
         method: "POST",
         body: JSON.stringify({
-          repo: repoSelect.value,
-          title,
-          body: bodyInput.value,
-          labels: parseIssueLabels(labelsInput.value),
+          repo: item.repoPath,
+          number: item.number,
+          reason,
+          comment: comment.value,
         }),
       });
-      onCreated(reply, repoSelect.value);
-      setBusy(false);
-      if (dialog.open) dialog.close();
-    } catch (error) {
-      setBusy(false);
-      errorEl.textContent = String(error?.message ?? error);
-      errorEl.hidden = false;
-    }
-  };
-
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    void submit();
-  });
-  form.addEventListener("keydown", (event) => {
-    if (isComposing(event)) return;
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      void submit();
-    }
-  });
-  const onBackdropClick = (event) => {
-    if (event.target === dialog) tryCloseWithGuard();
-  };
-  const onCancel = (event) => {
-    if (submitting || !tryCloseWithGuard()) event.preventDefault();
-  };
-  // On the press, not the click: a drag that selects text in the form and ends outside the
-  // panel clicks the dialog element too, and must not close it with the draft.
-  dialog.addEventListener("mousedown", onBackdropClick);
-  dialog.addEventListener("cancel", onCancel);
-  dialog.addEventListener(
-    "close",
-    () => {
-      dialog.removeEventListener("mousedown", onBackdropClick);
-      dialog.removeEventListener("cancel", onCancel);
+      onClosed(reply, { postedComment: comment.value.trim().length > 0 });
     },
-    { once: true },
-  );
-
-  if (!dialog.open) dialog.showModal();
-  titleInput.focus();
+    focus: comment,
+  });
 }

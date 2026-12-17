@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { HUB_DIVIDER_GAP } from "./hub.js";
 import { GAP } from "./panes.js";
 
 // All stylesheets as ui/index.html loads them in cascade order, with comments stripped so prose
@@ -14,8 +13,10 @@ const STYLESHEETS = [
   "styles/changes.css",
   "styles/map.css",
   "styles/hub.css",
+  "styles/timeline.css",
   "styles/work.css",
   "styles/plan.css",
+  "styles/cockpit.css",
   "styles/reduced-motion.css",
 ];
 const css = STYLESHEETS.map((file) => readFileSync(new URL(file, import.meta.url), "utf8"))
@@ -66,6 +67,7 @@ const ROLES = [
   "--note",
   "--attention",
   "--info",
+  "--cyan",
   "--map",
   "--syntax-type",
   "--syntax-keyword",
@@ -122,20 +124,20 @@ function fallback(name) {
 
 test("the gap the pane maths counts is the one app.css draws", () => {
   assert.equal(rule(":root").match(/--gap: (\d+)px;/)?.[1], String(GAP));
-  assert.equal(HUB_DIVIDER_GAP, GAP);
 });
 
-test("the hub canvas is a single full-width pane beside the hub sidebar", () => {
-  const columns = rule(".hub-shell").match(/grid-template-columns:([^;]*);/)?.[1] ?? "";
-  assert.equal(columns.trim(), "minmax(0, 1fr)");
+test("primary and main buttons use the glowing timeline-head style rather than solid fills", () => {
+  assert.doesNotMatch(css, /--primary\b/);
+  assert.match(rule(".button.primary"), /color-mix\(/);
+  assert.match(rule(".pill.is-main,\n.pill.is-hot"), /color-mix\(/);
 });
 
-test("the rail keeps its column in every view and never drops the body's padding", () => {
-  // The rail holds the views' buttons: a collapsed file list gives its place to the Work Tree,
-  // and Hub and Work sit beside it, so no view puts a pane against the window.
-  assert.doesNotMatch(css, /\nbody\.files-collapsed[^{]*\{\n\s*padding/);
-  for (const mode of ["body.hub-mode", "body.plan-mode", "body.runs-mode"]) {
-    assert.match(rule(mode), /grid-template-columns: var\(--sidebar-drawn-width, 248px\)/);
-  }
+test("a short project name is not cut by a percentage cap inside the shrink-wrapped repo pill", () => {
+  assert.doesNotMatch(rule(".repo-pill > .repo-name"), /calc\(100%/);
+});
+
+test("the Hub takes the window's width, and Code's rail keeps its column", () => {
+  assert.match(rule("body.hub-mode"), /grid-template-columns: minmax\(0, 1fr\)/);
   assert.equal(fallback("--sidebar-drawn-width"), 248);
+  assert.doesNotMatch(css, /\nbody\.files-collapsed[^{]*\{\n\s*padding/);
 });

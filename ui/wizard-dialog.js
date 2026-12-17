@@ -4,12 +4,12 @@
 // on Finish (or Skip on first run); cancelling restores the prior appearance cleanly.
 
 import { asCloseButton, composingGate, el } from "./dom.js";
+import { lamps } from "./cockpit-parts.js";
 import {
   SCAN_POLL_MS,
   THEMES,
-  agentActionsRow,
-  agentListRow,
   agentSlotControl,
+  agentTiles,
   controlButton,
   customAgentForm,
   dialogFocus,
@@ -19,9 +19,13 @@ import {
   modelReports,
   replacePanel,
   restoreDialogFocus,
+  rescanButton,
   reviewerControls,
+  rowCard,
   segmented,
   settingRow,
+  settingSection,
+  tileChoice,
   toggleSwitch,
 } from "./settings-controls.js";
 import {
@@ -252,19 +256,18 @@ export function wizardDialog(
 
   function panel() {
     const node = el("div", "wizard-panel");
-    // One compact bar, as the main window's header: the title, the steps, the close button.
     const header = el("header", "wizard-header");
-    const title = el("h2", "wizard-title", ui.firstRun ? "Welcome to Postil" : "Setup Wizard");
+    const title = el("h2", "wizard-title", STEPS[ui.step].title);
     title.id = "wizard-title";
     const close = asCloseButton(
       controlButton("", "wizard-close", () => dialogEl.close(), "icon-button"),
     );
     close.disabled = ui.saving;
-    header.append(title, stepBar(), close);
+    header.append(title, close);
 
     const body = el("div", "wizard-body");
     if (!ui.view || !ui.draft) {
-      body.append(el("p", "settings-hint", "Loading…"));
+      body.append(el("p", "sheet-none", "Loading…"));
     } else if (ui.view.problem) {
       const problem = el("div", "settings-problem");
       problem.setAttribute("role", "alert");
@@ -284,14 +287,10 @@ export function wizardDialog(
     STEPS.forEach((step, index) => {
       const state = index === ui.step ? "current" : index < ui.step ? "done" : "upcoming";
       const item = controlButton("", `step-${step.id}`, () => goTo(index), `wizard-step ${state}`);
+      item.title = step.label;
+      item.setAttribute("aria-label", step.label);
       if (index === ui.step) item.setAttribute("aria-current", "step");
       item.disabled = ui.saving || !ui.draft || Boolean(ui.view?.problem);
-      if (state === "done") {
-        const mark = el("span", "wizard-step-mark", "✓");
-        mark.setAttribute("aria-hidden", "true");
-        item.append(mark);
-      }
-      item.append(step.label);
       nav.append(item);
     });
     return nav;
@@ -300,7 +299,6 @@ export function wizardDialog(
   function currentStep() {
     const step = STEPS[ui.step];
     const wrap = el("div", "wizard-step-content");
-    wrap.append(el("h3", "wizard-step-title", step.title));
     if (step.id === "agents") wrap.append(...agentsStep());
     else if (step.id === "workflow") wrap.append(...workflowStep());
     else if (step.id === "appearance") wrap.append(...appearanceStep());
@@ -309,62 +307,33 @@ export function wizardDialog(
   }
 
   function agentsStep() {
-    const parts = [
-      el(
-        "p",
-        "wizard-intro",
-        "Postil sends your review notes to a coding agent over the Agent Client Protocol (ACP). " +
-          "Turn on the agents you want to use, or add a custom command.",
-      ),
-    ];
     if (ui.view.agents === null) {
-      parts.push(el("p", "settings-hint scanning", "Looking for installed agents…"));
-      return parts;
+      return [el("p", "sheet-none scanning", "Looking for installed agents…")];
     }
 
     const rows = wizardAgentRows(ui.view.agents, ui.draft);
-    const list = el("div", "agent-list");
-    for (const agent of rows) {
-      list.append(
-        agentListRow(agent, {
-          disabled: ui.saving,
-          formOpen: ui.form !== null,
-          onToggle: (checked) => {
-            ui.touchedAgents = true;
-            updateDraft(toggleWizardAgent(ui.draft, agent.name, checked));
-          },
-          onEdit: () =>
-            openForm({ previous: agent.name, name: agent.name, command: agent.command }),
-          onRemove: () => {
-            ui.touchedAgents = true;
-            updateDraft(removeWizardCustomAgent(ui.draft, agent.name));
-          },
-        }),
-      );
-    }
-    list.append(
-      agentActionsRow({
+    const parts = [
+      agentTiles(rows, {
+        disabled: ui.saving,
+        formOpen: ui.form !== null,
         addKey: "wizard-agent-add",
+        onToggle: (agent, on) => {
+          ui.touchedAgents = true;
+          updateDraft(toggleWizardAgent(ui.draft, agent.name, on));
+        },
+        onEdit: ({ name, command }) => openForm({ previous: name, name, command }),
+        onRemove: ({ name }) => {
+          ui.touchedAgents = true;
+          updateDraft(removeWizardCustomAgent(ui.draft, name));
+        },
         onAdd: () => openForm({ previous: null, name: "", command: "" }),
-        addDisabled: ui.saving || ui.form !== null,
-        rescanKey: "wizard-rescan",
-        onRescan: rescanAgents,
-        scanning: ui.scanning,
-        rescanDisabled: ui.scanning || ui.saving,
       }),
-    );
-    parts.push(list);
+    ];
 
     const anyFound = rows.some((agent) => agent.found || !agent.builtIn);
     if (!anyFound) {
       parts.push(
-        el(
-          "p",
-          "wizard-callout",
-          "No built-in agents were found on your PATH. Install Claude, Codex, Antigravity (agy), " +
-            "Grok, or OpenCode and click Rescan, add a custom ACP agent below, or continue and " +
-            "set one up later in Settings (⌘,).",
-        ),
+        el("p", "wizard-callout", "No agent found. Install one and look again, or add your own."),
       );
     }
 
@@ -436,22 +405,14 @@ export function wizardDialog(
 
   function workflowStep() {
     const enabled = ui.draft.enabledAgents;
-    const parts = [
-      el(
-        "p",
-        "wizard-intro",
-        "Choose which agent receives your notes by default. You can also add reviewers to check " +
-          "an agent's work automatically when you ask for a review.",
-      ),
-    ];
+    const parts = [];
 
     if (enabled.length === 0) {
       parts.push(
         el(
           "p",
           "wizard-callout",
-          "No agents are turned on yet. Go back to Agents to turn one on, or continue and pick " +
-            "one later in Settings (⌘,).",
+          "No agent is on yet. Go back to turn one on, or pick one later in Settings.",
         ),
       );
     }
@@ -464,9 +425,11 @@ export function wizardDialog(
       },
       onModel: (model) => updateDraft(setAgentModel(ui.draft, model).settings),
     });
-    const sendRow = settingRow("Send notes to", "The default agent, and the model it runs", slot);
-    sendRow.classList.add("stacked");
-    parts.push(sendRow);
+    const builds = settingSection("Builds", slot);
+    builds.firstChild.title =
+      "The agent your notes go to, and its model. Each agent signs in on its own: if it does " +
+      "not start, run its command in a terminal once.";
+    parts.push(builds);
 
     const reviewers = reviewerControls(ui.draft, models.models, {
       disabled: ui.saving,
@@ -483,22 +446,9 @@ export function wizardDialog(
       },
       onModel: (index, model) => updateDraft(setReviewerModel(ui.draft, index, model).settings),
     });
-    const reviewerRow = settingRow(
-      "Reviewers (optional)",
-      "Each one reviews the agent's work, in this order",
-      reviewers,
-    );
-    reviewerRow.classList.add("stacked");
-    parts.push(reviewerRow);
-
-    parts.push(
-      el(
-        "p",
-        "wizard-tip",
-        "Each agent signs in on its own. If your first run fails to start, run the agent's " +
-          "command in a terminal once to sign in.",
-      ),
-    );
+    const reviews = settingSection("Reviews", reviewers);
+    reviews.firstChild.title = "Each one checks the agent's work, in this order";
+    parts.push(reviews);
     return parts;
   }
 
@@ -506,52 +456,48 @@ export function wizardDialog(
     const size = ui.draft.codeFontSize;
     const tabs = ui.view.tabWidths.map((width) => [width, String(width)]);
     return [
-      el(
-        "p",
-        "wizard-intro",
-        "Pick a look and code size. Changes preview live and can be adjusted any time in Settings.",
-      ),
-      settingRow(
-        "Theme",
-        "Follows macOS appearance on System",
-        segmented(
-          "wizard-theme",
-          THEMES,
-          ui.draft.theme,
-          (theme) => updateDraft({ ...ui.draft, theme }, { preview: true }),
-          { disabled: ui.saving },
-        ),
-      ),
-      settingRow(
-        "Code font size",
-        null,
-        fontStepper(
-          size,
-          ui.view.fontSizes,
-          (step) => updateDraft({ ...ui.draft, codeFontSize: size + step }, { preview: true }),
-          { disabled: ui.saving },
-        ),
-      ),
-      settingRow(
-        "Tab width",
-        "Columns per tab character",
-        segmented(
-          "wizard-tab",
-          tabs,
-          ui.draft.tabWidth,
-          (tabWidth) => updateDraft({ ...ui.draft, tabWidth }, { preview: true }),
-          { disabled: ui.saving },
-        ),
+      tileChoice(
+        "wizard-theme",
+        THEMES,
+        ui.draft.theme,
+        (theme) => updateDraft({ ...ui.draft, theme }, { preview: true }),
+        { disabled: ui.saving, label: "Theme" },
       ),
       codePreview(),
-      settingRow(
-        "Reopen the last project",
-        "Instead of the welcome screen, when Postil starts without a folder",
-        toggleSwitch(
-          "wizard-reopen",
-          ui.draft.reopenLastProject,
-          () => updateDraft({ ...ui.draft, reopenLastProject: !ui.draft.reopenLastProject }),
-          { label: "Reopen the last project", disabled: ui.saving },
+      rowCard(
+        settingRow(
+          "Code size",
+          "The size of the code, in pixels",
+          fontStepper(
+            size,
+            ui.view.fontSizes,
+            (step) => updateDraft({ ...ui.draft, codeFontSize: size + step }, { preview: true }),
+            { disabled: ui.saving },
+          ),
+          { icon: "code" },
+        ),
+        settingRow(
+          "Tab width",
+          "Columns per tab character",
+          segmented(
+            "wizard-tab",
+            tabs,
+            ui.draft.tabWidth,
+            (tabWidth) => updateDraft({ ...ui.draft, tabWidth }, { preview: true }),
+            { disabled: ui.saving, label: "Tab width" },
+          ),
+          { icon: "arrowRight" },
+        ),
+        settingRow(
+          "Reopen last project",
+          "Instead of the projects, when Postil starts without a folder",
+          toggleSwitch(
+            "wizard-reopen",
+            ui.draft.reopenLastProject,
+            () => updateDraft({ ...ui.draft, reopenLastProject: !ui.draft.reopenLastProject }),
+            { label: "Reopen last project", disabled: ui.saving },
+          ),
+          { icon: "folder" },
         ),
       ),
     ];
@@ -575,40 +521,25 @@ export function wizardDialog(
   }
 
   function readyStep() {
-    const parts = [
-      el(
-        "p",
-        "wizard-intro",
-        "Review your choices below. You can change any of these later in Settings (⌘,).",
-      ),
-    ];
-
-    const summary = el("dl", "wizard-summary");
-    for (const item of wizardSummary(ui.draft, models.models)) {
-      const row = el("div", "wizard-summary-row");
-      row.append(
-        el("dt", "wizard-summary-label", item.label),
-        el("dd", `wizard-summary-value${item.muted ? " muted" : ""}`, item.value),
-      );
-      summary.append(row);
-    }
-    parts.push(summary);
+    const rows = wizardSummary(ui.draft, models.models).map((item) => {
+      const value = el("span", `row-value${item.muted ? " muted" : ""}`, item.value);
+      return settingRow(item.label, null, value, { icon: item.icon });
+    });
+    const parts = [rowCard(...rows)];
 
     const needsNpx = Boolean(npxWarning(ui.draft, ui.view.agents, ui.view.tools));
-    const items = readinessItems(ui.view.tools, needsNpx);
-    if (items.length) {
-      const section = el("div", "wizard-readiness");
-      section.append(el("h4", "settings-heading", "Environment"));
-      const list = el("ul", "wizard-tool-list");
-      for (const tool of items) {
-        const li = el("li", `wizard-tool ${tool.status}`);
-        const detail = el("span", "wizard-tool-detail", tool.detail);
-        if (tool.found) detail.title = tool.found;
-        li.append(el("span", "wizard-tool-name", tool.name), detail);
-        list.append(li);
-      }
-      section.append(list);
-      parts.push(section);
+    const tools = readinessItems(ui.view.tools, needsNpx);
+    if (tools.length) {
+      const states = { ok: ["check", "done"], warning: ["alertCircle", "attention"] };
+      parts.push(
+        lamps(
+          tools.map(({ name, detail, status }) => {
+            const [icon, tone] = states[status] ?? ["minus", "rest"];
+            const value = { ok: "Ready", warning: "Missing" }[status] ?? "Optional";
+            return { icon, label: name, value, tone, title: detail };
+          }),
+        ),
+      );
     }
     return parts;
   }
@@ -635,6 +566,14 @@ export function wizardDialog(
     }
 
     const right = el("div", "wizard-footer-right");
+    if (STEPS[ui.step].id === "agents" && ui.view?.agents && !ui.view.problem) {
+      right.append(
+        rescanButton("wizard-rescan", rescanAgents, {
+          scanning: ui.scanning,
+          disabled: ui.scanning || ui.saving,
+        }),
+      );
+    }
     const lastStep = ui.step === STEPS.length - 1;
     if (ui.step > 0 && !ui.view?.problem) {
       const back = controlButton("Back", "wizard-back", () => goTo(ui.step - 1));
@@ -659,7 +598,7 @@ export function wizardDialog(
       right.append(next);
     } else {
       if (canOpenFolder()) {
-        const finishOpen = controlButton("Finish & Open Folder…", "wizard-finish-open", () =>
+        const finishOpen = controlButton("Open a folder…", "wizard-finish-open", () =>
           commit(ui.draft, { andOpenFolder: true }),
         );
         finishOpen.disabled = ui.saving || !ui.draft;
@@ -675,7 +614,7 @@ export function wizardDialog(
       right.append(finish);
     }
 
-    node.append(left, right);
+    node.append(left, stepBar(), right);
     return node;
   }
 

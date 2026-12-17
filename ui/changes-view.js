@@ -37,10 +37,15 @@ const LINES_SHOWN = 400;
 // behind a "Show file" button.
 const INITIAL_LINE_BUDGET = 1200;
 
+// Git could not read all of the working tree (a file it may not open, a repository with no
+// commit in it).
+export const NEW_FILES_LEFT_OUT =
+  "Git could not read every new file here, so no new file is shown.";
+
 // A diff as the server sends one (src/repo.rs, `PageDiff`), read for the view: its files, and
-// whether the server stopped reading before its end.
-function readDiff({ patch, tooLarge, cutShort }) {
-  return { files: parsePatch(patch, tooLarge), cutShort };
+// whether the server stopped reading before its end or could not read the new files.
+function readDiff({ patch, tooLarge, cutShort, newFilesLeftOut }) {
+  return { files: parsePatch(patch, tooLarge), cutShort, newFilesLeftOut };
 }
 
 // `viewEl` is the view's element. `setHeader(title, meta, controls)` fills the code pane's header,
@@ -66,8 +71,8 @@ export function changesView({
   // What is shown: `{ from, to, run, rawTitle }`, or null while the view is closed.
   let shown = null;
   let request = 0;
-  // The diff once read: `{ files, cutShort, sinceNow }`, and `paths`, its files' paths, once
-  // `notesKey` asked for them.
+  // The diff once read: `{ files, cutShort, newFilesLeftOut, sinceNow }`, and `paths`, its
+  // files' paths, once `notesKey` asked for them.
   let read = null;
   // "walkthrough" or "files", and whether steps rated `eyes` come first.
   let order = "files";
@@ -254,7 +259,7 @@ export function changesView({
   }
 
   function draw() {
-    const { files, sinceNow, cutShort } = read;
+    const { files, sinceNow, cutShort, newFilesLeftOut } = read;
     const added = files.reduce((sum, file) => sum + file.added, 0);
     const removed = files.reduce((sum, file) => sum + file.removed, 0);
     const count = files.length === 1 ? "1 file" : `${files.length} files`;
@@ -275,6 +280,7 @@ export function changesView({
         ),
       );
     }
+    if (newFilesLeftOut) parts.push(el("div", "changes-notice", NEW_FILES_LEFT_OUT));
     // The server stopped reading a diff of hundreds of megabytes: what it had read is here.
     if (cutShort) {
       parts.push(

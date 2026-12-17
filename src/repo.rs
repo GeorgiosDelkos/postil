@@ -79,6 +79,19 @@ impl DiffLimits {
     };
 }
 
+/// How many of a file's commits the page shows above its code.
+const FILE_COMMITS: usize = 24;
+
+/// A commit that touched a file ([`Repo::file_commits`]).
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct FileCommit {
+    pub(crate) id: String,
+    pub(crate) author: String,
+    /// When it was committed, in ISO 8601 with its offset.
+    pub(crate) at: String,
+    pub(crate) subject: String,
+}
+
 /// A diff as the page reads it (`ui/patch.js`), in the format [`PAGE_DIFF`] fixes and within
 /// the page's bounds. Every changed file is in `patch` with its header lines (`diff --git`
 /// to `+++`, or `Binary files ... differ`); the files in `too_large` have no hunks after
@@ -95,6 +108,9 @@ pub(crate) struct PageDiff {
     /// Whether the diff went on past what is read of one: the files after the last in
     /// `patch` are not in it, and that last one's counts stop where the reading did.
     pub(crate) cut_short: bool,
+    /// Whether new files may be missing from it: git could not read all of the working tree, so
+    /// only the changes to tracked files are in `patch` ([`Repo::working_diff`]).
+    pub(crate) new_files_left_out: bool,
 }
 
 /// A file of a [`PageDiff`] whose diff is too large to show, with the line counts its hunks
@@ -1416,6 +1432,75 @@ impl Repo {
         Ok(log.lines().map(str::to_owned).collect())
     }
 
+    /// The last [`FILE_COMMITS`] commits that touched `file`, newest first. Empty for a file
+    /// with no commit yet, and in a repository with none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutsideRepository`] as for [`Repo::read`], and the git errors.
+    pub(crate) fn file_commits(&self, file: &str) -> Result<Vec<FileCommit>> {
+        self.check_path(file)?;
+        if self.head()?.is_none() {
+            return Ok(Vec::new());
+        }
+        let count = format!("--max-count={FILE_COMMITS}");
+        // NUL between the fields and after each commit: no name or subject holds one.
+        let format = "--format=%H%x00%an%x00%cI%x00%s%x00";
+        let log = [
+            // A name such as `a[1].txt` is that file, not a pattern.
+            "--literal-pathspecs",
+            "log",
+            "--no-show-signature",
+            "--no-color",
+            &count,
+            format,
+            "HEAD",
+            "--",
+            file,
+        ];
+        let log = git(&self.root, &log)?;
+        let fields: Vec<&str> = log.split('\0').collect();
+        Ok(fields
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[id, author, at, subject]| FileCommit {
+                id: id.trim_start().to_owned(),
+                author: author.to_owned(),
+                at: at.to_owned(),
+                subject: subject.to_owned(),
+            })
+            .collect())
+    }
+
+    /// What commit `id` changed in `file`, against its first parent; the whole file for a
+    /// commit with none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `id` is not a hexadecimal object id, and the errors of
+    /// [`Repo::file_commits`].
+    pub(crate) fn file_commit_diff(&self, file: &str, id: &str) -> Result<PageDiff> {
+        check_object_id("commit", id)?;
+        self.check_path(file)?;
+        let parents = git(
+            &self.root,
+            &["log", "--no-show-signature", "-1", "--format=%P", id, "--"],
+        )?;
+        let before = match parents.split_whitespace().next() {
+            Some(parent) => parent.to_owned(),
+            None => self.empty_tree()?,
+        };
+        let file = format!(":(literal){file}");
+        page_diff(&self.root, &[&before, id, "--", &file], DiffLimits::PAGE)
+    }
+
+    /// The id of the empty tree, whatever the repository's hash.
+    fn empty_tree(&self) -> Result<String> {
+        let id = git(&self.root, &["hash-object", "-t", "tree", "/dev/null"])?;
+        Ok(id.trim().to_owned())
+    }
+
     /// Pushes `commit` to `remote`'s `remote_branch` (strict fast-forward). The commit, not a
     /// local branch: what is recorded as pushed is what was, whatever a commit made on the
     /// branch meanwhile moved it to. The login shell's `search_path` is git's `PATH`: git runs
@@ -1518,6 +1603,95 @@ impl Repo {
             command: format!("git fetch {remote} {refspec}"),
             stderr: format!("{local_ref} did not resolve to a commit"),
         })
+    }
+
+    /// Fetches `refs/heads/<base_branch>` from `remote` into a PR-scoped ref
+    /// (`refs/postil/pr/<number>-base`) without writing `FETCH_HEAD` or touching any local
+    /// branch, and returns the resolved commit OID. Uses `search_path` so credential helpers on
+    /// the user's `PATH` work when Postil is launched from the Dock.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `base_branch` is not a valid branch name, or the git error
+    /// when the fetch fails or the ref does not resolve to a commit.
+    pub(crate) fn fetch_pr_base(
+        &self,
+        remote: &str,
+        number: u64,
+        base_branch: &str,
+        search_path: &OsStr,
+    ) -> Result<String> {
+        let trimmed = base_branch.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('-')
+            || git(
+                &self.root,
+                &["check-ref-format", &format!("refs/heads/{trimmed}")],
+            )
+            .is_err()
+        {
+            return Err(Error::BadRequest(format!(
+                "invalid PR base branch name {base_branch:?}"
+            )));
+        }
+        let local_ref = format!("refs/postil/pr/{number}-base");
+        let refspec = format!("+refs/heads/{trimmed}:{local_ref}");
+        let args = [
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--quiet",
+            remote,
+            refspec.as_str(),
+        ]
+        .map(OsStr::new);
+        let mut command = git_command(&self.root, Search::Here);
+        command
+            .args(args)
+            .env("PATH", search_path)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        drop(output_of(command, &args, None)?);
+        self.ref_commit(&local_ref)?.ok_or_else(|| Error::Git {
+            command: format!("git fetch {remote} {refspec}"),
+            stderr: format!("{local_ref} did not resolve to a commit"),
+        })
+    }
+
+    /// Whether a merge is currently in progress in this worktree (`MERGE_HEAD` exists).
+    ///
+    /// # Errors
+    ///
+    /// The git error if `git rev-parse` fails unexpectedly.
+    pub(crate) fn has_merge_head(&self) -> Result<bool> {
+        Ok(self.ref_commit("MERGE_HEAD")?.is_some())
+    }
+
+    /// Sorted unique repository-relative paths currently marked unmerged (conflicted) in the
+    /// index.
+    ///
+    /// # Errors
+    ///
+    /// The git error if `git ls-files --unmerged` fails.
+    pub(crate) fn unmerged_paths(&self) -> Result<Vec<String>> {
+        let listed = git(&self.root, &["ls-files", "--unmerged", "-z"])?;
+        let mut paths = Vec::new();
+        for entry in listed.split_terminator('\0') {
+            if let Some((_, path)) = entry.split_once('\t')
+                && paths.last().map(String::as_str) != Some(path)
+            {
+                paths.push(path.to_owned());
+            }
+        }
+        Ok(paths)
+    }
+
+    /// The commit a local branch `branch` (`refs/heads/<branch>`) resolves to, if it exists.
+    pub(crate) fn local_branch_commit(&self, branch: &str) -> Result<Option<String>> {
+        let trimmed = branch.trim();
+        if trimmed.is_empty() || trimmed.starts_with('-') {
+            return Ok(None);
+        }
+        self.ref_commit(&format!("refs/heads/{trimmed}"))
     }
 
     /// The commit the full ref name `name` (or `HEAD`) resolves to, or `None` when it names
@@ -1806,6 +1980,16 @@ impl Repo {
     ///
     /// The git errors, such as a missing `user.name`, or a working tree with no commit.
     pub(crate) fn commit_all(&self, message: &str) -> Result<String> {
+        // Never stage over unmerged conflict entries: `git add --all` would mark conflict
+        // markers as resolved and commit `<<<<<<<` into the thread's branch.
+        let unmerged = self.unmerged_paths()?;
+        if !unmerged.is_empty() {
+            return Err(Error::Git {
+                command: "commit".to_owned(),
+                stderr: format!("unresolved merge conflicts in {}", unmerged.join(", ")),
+            });
+        }
+        let merging = self.has_merge_head()?;
         // No hooks: writing the index runs `post-index-change`. `--sparse` (git 2.34): in a
         // worktree with a sparse checkout, which it takes from the engineer's, a file the agent
         // writes outside the patterns is refused without it ("outside of your sparse-checkout
@@ -1817,6 +2001,8 @@ impl Repo {
         // What was staged, not what `git status` lists: a submodule or a repository inside
         // the worktree with changes of its own is listed, but `git add` stages nothing for it,
         // and a commit of nothing fails. `diff --cached --quiet` exits 1 when there is any.
+        // When `MERGE_HEAD` is present (e.g. conflicts all resolved in favor of `HEAD`), git
+        // still needs a merge commit even if the staged tree matches `HEAD`.
         let staged = git(
             &self.root,
             &[
@@ -1829,7 +2015,7 @@ impl Repo {
             ],
         )
         .is_err();
-        if staged {
+        if staged || merging {
             git(
                 &self.root,
                 &[
@@ -2077,26 +2263,51 @@ impl Repo {
         }
     }
 
-    /// All uncommitted changes in the working tree against `HEAD` (or the index when the
-    /// repository has no commits yet), as the page reads them ([`PageDiff`]). Untracked files
-    /// are not in it.
+    /// All uncommitted changes in the working tree against `HEAD` (or against nothing when the
+    /// repository has no commits yet), as the page reads them ([`PageDiff`]), or only those to
+    /// `file` when given. An untracked file that is not ignored is a new file in it, unless git
+    /// cannot snapshot the working tree: then only the changes to tracked files are, and the
+    /// reply says so.
     ///
     /// # Errors
     ///
-    /// The git errors.
-    pub(crate) fn working_diff(&self) -> Result<PageDiff> {
-        self.working_diff_within(DiffLimits::PAGE)
+    /// [`Error::OutsideRepository`] as for [`Repo::read`], and the git errors.
+    pub(crate) fn working_diff(&self, file: Option<&str>) -> Result<PageDiff> {
+        self.working_diff_within(file, DiffLimits::PAGE)
     }
 
     /// [`Repo::working_diff`] within `limits`, which the tests make small.
-    fn working_diff_within(&self, limits: DiffLimits) -> Result<PageDiff> {
-        // `--`: a file named `HEAD` (or `head`, the file system ignoring case) is no revision.
-        let against: &[&str] = if self.head()?.is_some() {
-            &["HEAD", "--"]
-        } else {
-            &["--"]
+    fn working_diff_within(&self, file: Option<&str>, limits: DiffLimits) -> Result<PageDiff> {
+        if let Some(file) = file {
+            self.check_path(file)?;
+        }
+        let file = file.map(|file| format!(":(literal){file}"));
+        let before = match self.head()? {
+            Some(head) => head,
+            None => self.empty_tree()?,
         };
-        page_diff(&self.root, against, limits)
+        let mut against = vec![before.as_str()];
+        let after = match self.snapshot() {
+            Ok(tree) => Some(tree),
+            // One untracked item git cannot add (a file it may not read, a repository with no
+            // commit) must not hide every other change: the files as they are, without it.
+            Err(Error::Git { .. }) => None,
+            Err(error) => return Err(error),
+        };
+        against.extend(after.as_deref());
+        against.push("--");
+        against.extend(file.as_deref());
+        let diff = page_diff(&self.root, &against, limits)?;
+        // The diff of one file git tracks is whole without the new ones.
+        let new_files_left_out = after.is_none()
+            && match file.as_deref() {
+                Some(file) => git(&self.root, &["ls-files", "--", file])?.is_empty(),
+                None => true,
+            };
+        Ok(PageDiff {
+            new_files_left_out,
+            ..diff
+        })
     }
 
     /// The ignored folders of the working tree that are on disk, such as `target`,

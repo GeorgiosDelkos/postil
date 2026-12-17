@@ -108,8 +108,8 @@ export function highestQuotaTone(agents) {
   return tone;
 }
 
-// Compact top-level summary items for the Usage dialog header strip.
-export function summaryItems(summary, agentCount) {
+// What the runs of a range used, for the Usage sheet.
+export function summaryItems(summary) {
   const items = [
     { label: summary.runs === 1 ? "run" : "runs", value: String(summary.runs) },
     { label: "tokens", value: formatTokens(summary.totalTokens) },
@@ -123,12 +123,7 @@ export function summaryItems(summary, agentCount) {
   if (summary.durationSecs > 0) {
     items.push({ label: "active", value: formatDuration(summary.durationSecs) });
   }
-  items.push({ label: agentCount === 1 ? "agent" : "agents", value: String(agentCount) });
   return items;
-}
-
-export function rangeLabel(range) {
-  return { "24h": "24h", "7d": "7d", "30d": "30d", all: "All time" }[range] ?? range;
 }
 
 export function usageUrl(base, scope, range) {
@@ -187,7 +182,8 @@ function inferShortLabel(label) {
 // The compact window with the highest utilization: the one meter the sidebar strip and the menu
 // badges show. The owner asked on 2026-11-27 for every agent's line to look alike, its bar in
 // the same place; two stacked bars and two values made Antigravity's line wider than the rest
-// and cut its name. The popover lists every window.
+// and cut its name. The Usage sheet lists
+// every window.
 export function tightestQuotaWindow(quota) {
   const compact = compactQuotaWindows(quota);
   if (compact.length === 0) return null;
@@ -234,7 +230,7 @@ export function mergeUsageView(previousView, nextView) {
   return { ...nextView, agents };
 }
 
-// Built-in agents to show in the sidebar quota strip and popover: enabled built-in agents when
+// Built-in agents to show in the top bar: enabled built-in agents when
 // any are enabled, else installed built-in agents.
 export function visibleQuotaAgents(agents, enabledNames) {
   if (!Array.isArray(agents)) return [];

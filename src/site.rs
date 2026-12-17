@@ -33,7 +33,7 @@ use self::cache::{
 pub(crate) use self::http::{Reply, page_asset, reply};
 use self::http::{
     again, bad_request, json_or_error, not_allowed, not_found, on, parse_body, query_param,
-    query_value, to_json,
+    query_value, required, to_json,
 };
 use self::hub_routes::triages_with_memory;
 use self::views::{
@@ -238,6 +238,8 @@ pub(crate) struct Site {
     pool_uses: AtomicU64,
     /// Serializes `save_settings` and `reset_settings` across the 4-thread worker pool.
     settings_lock: Mutex<()>,
+    /// Serializes reads and writes of `recent.json` across the worker pool.
+    recent_lock: Mutex<()>,
     highlighter: Highlighter,
     highlight_cache: Mutex<HighlightCache>,
     /// The file the benchmark opens, when this is a benchmark run.
@@ -378,6 +380,7 @@ impl Site {
             open_lock: Mutex::new(()),
             pool_uses: AtomicU64::new(0),
             settings_lock: Mutex::new(()),
+            recent_lock: Mutex::new(()),
             highlighter: Highlighter::new(),
             highlight_cache: Mutex::new(HighlightCache::default()),
             bench: bench.map(str::to_owned),
@@ -461,6 +464,9 @@ impl Site {
         if self.is_closing() {
             return;
         }
+        // Retire idle work items & linked plans for PRs/issues closed or merged on GitHub,
+        // regardless of whether Autopilot is enabled.
+        self.retire_closed_work(events);
         let settings = self.current_settings();
         crate::autopilot::notify_events(events, settings.autopilot().notifications);
         // Run Autopilot first so any CI log fetched synchronously is already cached before the
@@ -475,6 +481,95 @@ impl Site {
         // Trigger a background issue evaluation check regardless of Autopilot state.
         if self.tick_issue_evaluations() {
             self.hub.wake_scheduler();
+        }
+    }
+
+    /// Retires idle work items and linked planning sessions for PRs merged/closed or issues
+    /// closed externally on GitHub (reported by non-truncated Hub sync events).
+    fn retire_closed_work(&self, events: &[crate::hub::HubEvent]) {
+        use crate::hub::HubEventKind;
+        use std::collections::HashMap;
+
+        let mut by_repo: HashMap<&str, (Vec<u64>, Vec<u64>)> = HashMap::new();
+        for ev in events {
+            match ev.event_kind {
+                HubEventKind::PrClosedOrMerged => {
+                    by_repo
+                        .entry(ev.repo_path.as_str())
+                        .or_default()
+                        .0
+                        .push(ev.number);
+                }
+                HubEventKind::IssueClosed => {
+                    by_repo
+                        .entry(ev.repo_path.as_str())
+                        .or_default()
+                        .1
+                        .push(ev.number);
+                }
+                _ => {}
+            }
+        }
+        let mut retired_plans = 0;
+        for (repo_path, (prs, issues)) in by_repo {
+            if !issues.is_empty() {
+                let still_open = self.hub.open_issue_numbers(Path::new(repo_path));
+                retired_plans +=
+                    self.plans
+                        .retire_for_closed_issues(repo_path, &issues, still_open.as_ref());
+            }
+            if let Some(runner) = self.live_runner_at(Path::new(repo_path)) {
+                for pr_num in &prs {
+                    runner.retire_for_closed_pr_or_issues(Some(*pr_num), &[]);
+                }
+                if !issues.is_empty() {
+                    runner.retire_for_closed_pr_or_issues(None, &issues);
+                }
+            }
+        }
+        if retired_plans > 0 {
+            (self.signals.hub)();
+        }
+    }
+
+    /// Called after a pull request merges inside Postil (or is confirmed merged via `gh pr view`):
+    /// immediately prunes the PR and linked closing issues from the Hub cache, retires linked
+    /// idle plans, and retires any sibling idle issue pipelines for discovered closing issues
+    /// (honoring `skip_id` when `cleanup == false` or local cleanup failed).
+    fn on_pr_merged(
+        &self,
+        repo_root: &Path,
+        pr_number: Option<u64>,
+        issue_numbers: &[u64],
+        skip_id: Option<&str>,
+    ) {
+        let all_closed_issues = self
+            .hub
+            .prune_merged_pr(repo_root, pr_number, issue_numbers);
+        if let Some(runner) = self.live_runner_at(repo_root) {
+            runner.retire_for_closed_pr_or_issues_except(pr_number, &all_closed_issues, skip_id);
+        }
+        if !all_closed_issues.is_empty() {
+            let still_open = self.hub.open_issue_numbers(repo_root);
+            let repo_str = repo_root.to_string_lossy();
+            let retired_plans = self.plans.retire_for_closed_issues(
+                &repo_str,
+                &all_closed_issues,
+                still_open.as_ref(),
+            );
+            if retired_plans > 0 {
+                (self.signals.hub)();
+            }
+        }
+    }
+
+    /// Called immediately after `Runner::open_pull_request` creates a draft pull request on
+    /// GitHub: inserts the PR into the Hub cache right away (so Triage and the PR list update
+    /// immediately) and triggers a background sync to hydrate full GitHub metadata and checks.
+    fn on_pr_opened(&self, repo_root: &Path, opened: &crate::run::OpenedPullRequest) {
+        if let Some(key) = self.hub.record_opened_pr(repo_root, opened) {
+            let use_memory = triages_with_memory(&self.current_settings(), self.memory.is_ready());
+            self.hub.sync_repo(&key, use_memory);
         }
     }
 
@@ -841,6 +936,7 @@ impl Site {
     }
 
     fn record_recent(&self, root: &Path) -> Option<String> {
+        let _recent = lock(&self.recent_lock);
         match (&self.recent_file, &self.bench) {
             (_, Some(_)) => None,
             (None, None) => Some(format!("recent projects are off: {}", Error::NoHome)),
@@ -862,11 +958,30 @@ impl Site {
             self.home.clone(),
             self.usage_file.clone(),
         );
+        let hub_for_open = self.hub.clone();
         if let Some(weak_site) = self.self_weak.get().cloned() {
+            let weak_space = std::sync::Weak::clone(&weak_site);
+            let weak_open = std::sync::Weak::clone(&weak_site);
             runner.set_space_reclaimer(Arc::new(move |requesting_root| {
-                if let Some(site) = weak_site.upgrade() {
+                if let Some(site) = weak_space.upgrade() {
                     site.reclaim_space_from_other_repos(requesting_root);
                 }
+            }));
+            runner.set_pr_merged_callback(Arc::new(move |repo_root, pr_num, issues, skip_id| {
+                if let Some(site) = weak_site.upgrade() {
+                    site.on_pr_merged(repo_root, pr_num, issues, skip_id);
+                }
+            }));
+            runner.set_pr_opened_callback(Arc::new(move |repo_root, opened| {
+                if let Some(site) = weak_open.upgrade() {
+                    site.on_pr_opened(repo_root, &opened);
+                }
+            }));
+        } else {
+            // Even before `start_background_services` runs (or in tests without background
+            // daemons), immediately add newly opened PRs to the Hub PR list.
+            runner.set_pr_opened_callback(Arc::new(move |repo_root, opened| {
+                let _ = hub_for_open.record_opened_pr(repo_root, &opened);
             }));
         }
         Project {
@@ -891,6 +1006,29 @@ impl Site {
                 }
             }) as crate::run::SpaceReclaimer
         };
+        let make_merge_cb = || {
+            let weak_site = Arc::downgrade(self);
+            Arc::new(
+                move |repo_root: &Path,
+                      pr_num: Option<u64>,
+                      issues: &[u64],
+                      skip_id: Option<&str>| {
+                    if let Some(site) = weak_site.upgrade() {
+                        site.on_pr_merged(repo_root, pr_num, issues, skip_id);
+                    }
+                },
+            ) as crate::run::PrMergedCallback
+        };
+        let make_open_cb = || {
+            let weak_site = Arc::downgrade(self);
+            Arc::new(
+                move |repo_root: &Path, opened: crate::run::OpenedPullRequest| {
+                    if let Some(site) = weak_site.upgrade() {
+                        site.on_pr_opened(repo_root, &opened);
+                    }
+                },
+            ) as crate::run::PrOpenedCallback
+        };
         if let Some(project) = self
             .project
             .read()
@@ -898,9 +1036,13 @@ impl Site {
             .as_ref()
         {
             project.runner.set_space_reclaimer(make_cb());
+            project.runner.set_pr_merged_callback(make_merge_cb());
+            project.runner.set_pr_opened_callback(make_open_cb());
         }
         for project in lock(&self.background_projects).values() {
             project.runner.set_space_reclaimer(make_cb());
+            project.runner.set_pr_merged_callback(make_merge_cb());
+            project.runner.set_pr_opened_callback(make_open_cb());
         }
     }
 
@@ -1052,7 +1194,7 @@ impl Site {
         let body = request.body();
         match uri.path() {
             "/api/repo" => on(method, &Method::GET, "GET", || self.repo_info()),
-            "/api/recent" => on(method, &Method::GET, "GET", || Ok(self.recent())),
+            "/api/recent" => self.respond_recent(method, query),
             "/api/welcome/quote" => on(method, &Method::GET, "GET", || Ok(self.welcome_quote())),
             "/api/open" => on(method, &Method::POST, "POST {\"path\": ...}", || {
                 self.open_folder(body, Repo::open)
@@ -1067,6 +1209,12 @@ impl Site {
                 },
                 _ => not_allowed("GET"),
             },
+            "/api/file/commits" => on(method, &Method::GET, "GET ?path=<path>", || {
+                self.file_commits(query)
+            }),
+            "/api/file/commit" => on(method, &Method::GET, "GET ?path=<path>&id=<commit>", || {
+                self.file_commit(query)
+            }),
             path if path == "/api/definitions" || path.starts_with("/api/definitions/") => {
                 self.respond_definitions(path, method, query)
             }
@@ -1177,7 +1325,7 @@ impl Site {
             "/api/search" => on(method, &Method::GET, "GET ?q=<query>", || {
                 self.search_repo(query)
             }),
-            "/api/working-diff" => on(method, &Method::GET, "GET", || self.working_diff()),
+            "/api/working-diff" => on(method, &Method::GET, "GET", || self.working_diff(query)),
             "/api/open-editor" => on(
                 method,
                 &Method::POST,
@@ -1213,8 +1361,24 @@ impl Site {
         Ok(to_json(&serde_json::json!({ "matches": matches })))
     }
 
-    fn working_diff(&self) -> Result<Vec<u8>> {
-        Ok(to_json(&self.repo()?.working_diff()?))
+    /// The commits that touched the file the query names ([`Repo::file_commits`]).
+    fn file_commits(&self, query: &str) -> Result<Vec<u8>> {
+        let path = required(query, "path")?;
+        let commits = self.repo()?.file_commits(&path)?;
+        Ok(to_json(&serde_json::json!({ "commits": commits })))
+    }
+
+    /// What one of them changed in it ([`Repo::file_commit_diff`]).
+    fn file_commit(&self, query: &str) -> Result<Vec<u8>> {
+        let path = required(query, "path")?;
+        let id = required(query, "id")?;
+        Ok(to_json(&self.repo()?.file_commit_diff(&path, &id)?))
+    }
+
+    /// The uncommitted changes, of one file when the query names it.
+    fn working_diff(&self, query: &str) -> Result<Vec<u8>> {
+        let path = query_param(query, "path")?;
+        Ok(to_json(&self.repo()?.working_diff(path.as_deref())?))
     }
 
     /// Colors a fenced code block as the code pane colors a file of its language. It reads
@@ -1324,7 +1488,23 @@ impl Site {
         Ok(b"{}".to_vec())
     }
 
+    fn respond_recent(&self, method: &Method, query: &str) -> Reply {
+        match *method {
+            Method::GET => reply(StatusCode::OK, "application/json", self.recent()),
+            Method::DELETE => match query_value(query, "path").filter(|path| !path.is_empty()) {
+                Some(path) => json_or_error(self.remove_recent(&path)),
+                None => bad_request("expected ?path=<percent-encoded path>"),
+            },
+            _ => not_allowed("GET the recent projects or DELETE ?path=<path>"),
+        }
+    }
+
     fn recent(&self) -> Vec<u8> {
+        let _recent = lock(&self.recent_lock);
+        self.recent_unlocked()
+    }
+
+    fn recent_unlocked(&self) -> Vec<u8> {
         let listed = self.recent_file.as_deref().map(recent::list);
         // `exists` checks each folder on the request thread. A folder on a network volume that
         // is gone can make that slow; accepted, as ten checks on local disks take microseconds.
@@ -1343,6 +1523,16 @@ impl Site {
             })
             .collect();
         to_json(&projects)
+    }
+
+    fn remove_recent(&self, path: &str) -> Result<Vec<u8>> {
+        let _recent = lock(&self.recent_lock);
+        if self.bench.is_none()
+            && let Some(file) = self.recent_file.as_deref()
+        {
+            recent::remove(file, path)?;
+        }
+        Ok(self.recent_unlocked())
     }
 
     /// The reply to `GET /api/welcome/quote`: the user's first name for the Welcome greeting.

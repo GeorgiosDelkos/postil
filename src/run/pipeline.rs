@@ -99,6 +99,13 @@ pub(crate) struct PipelineStageRecord {
     pub(crate) run_id: Option<String>,
     pub(crate) status: StageStatus,
     pub(crate) error: Option<String>,
+    /// When the stage last began, in Unix seconds ([`PipelineRun::stamp_stages`]). `None` before
+    /// it did, and for a record written before stages had times.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) started_at: Option<u64>,
+    /// When it completed or failed, as `started_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_at: Option<u64>,
 }
 
 /// Record of a PR review submitted to GitHub from Postil.
@@ -111,6 +118,10 @@ pub(crate) struct PrSubmitted {
 }
 
 /// Full persisted state of one Lane pipeline.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "persisted pipelines.json schema stores independent boolean flags"
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PipelineRun {
@@ -167,6 +178,14 @@ pub(crate) struct PipelineRun {
     /// True when a `PullRequest` pipeline runs in writable "Fix & Ready" mode on the PR's head
     /// branch rather than read-only review mode.
     pub(crate) writable_pr: bool,
+    /// True when a writable `PullRequest` pipeline was launched to resolve merge conflicts with
+    /// the PR's base branch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) resolve_conflicts: bool,
+    /// Pre-fetched commit OID of the PR's base branch when `resolve_conflicts` is true, so the
+    /// sandboxed implementer can merge it locally without needing network credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conflict_base_oid: Option<String>,
     /// PID of the Postil process that launched/owns this pipeline. With that process's owner
     /// lock ([`hold_owner_lock`]) it tells a pipeline still running in another window from one
     /// stranded by a crash, in [`load_pipelines`] and [`read_pipelines_summary`].
@@ -226,6 +245,45 @@ impl PipelineRun {
         }
     }
 
+    /// Makes stage `index` the current one, about to run. It loses the times of an earlier try,
+    /// which may have a start and no end: one Postil died in has none, as nobody knows it.
+    fn begin_stage(&mut self, index: usize) {
+        self.current_stage = index;
+        let stage = &mut self.stages[index];
+        stage.status = StageStatus::Running;
+        stage.error = None;
+        stage.started_at = None;
+        stage.ended_at = None;
+    }
+
+    /// Brings the stages' times in line with their statuses at `now`: a stage now running that
+    /// has no start, or an end from its last try, begins; one that began and is now over ends;
+    /// one that waits has neither. Run as the pipelines are saved, which every change of a
+    /// stage does. One that is over with no start is from before stages had times: it keeps
+    /// none.
+    fn stamp_stages(&mut self, now: u64) {
+        for stage in &mut self.stages {
+            match stage.status {
+                StageStatus::Running => {
+                    if stage.started_at.is_none() || stage.ended_at.is_some() {
+                        stage.started_at = Some(now);
+                        stage.ended_at = None;
+                    }
+                }
+                StageStatus::Completed | StageStatus::Failed => {
+                    // Not before its start, should the clock have been set back since.
+                    if let Some(began) = stage.started_at {
+                        stage.ended_at.get_or_insert(now.max(began));
+                    }
+                }
+                StageStatus::Pending | StageStatus::Skipped => {
+                    stage.started_at = None;
+                    stage.ended_at = None;
+                }
+            }
+        }
+    }
+
     /// Where the pipeline goes once its stage `current` completed: on to the next stage, set
     /// running, or to its end.
     fn move_on(&mut self, current: usize) -> Step {
@@ -239,14 +297,13 @@ impl PipelineRun {
             judge.status = StageStatus::Skipped;
             next += 1;
         }
-        let Some(stage) = self.stages.get_mut(next) else {
+        if next >= self.stages.len() {
             self.status = PipelineStatus::Completed;
             return Step::Done {
                 read_only: self.stages.iter().all(|s| s.read_only),
             };
-        };
-        stage.status = StageStatus::Running;
-        self.current_stage = next;
+        }
+        self.begin_stage(next);
         Step::Launch(next)
     }
 
@@ -329,6 +386,10 @@ pub(crate) struct StartPipelineRequest {
     /// head branch so agents can fix CI/comments and push updates to make the PR ready.
     #[serde(default)]
     pub(crate) writable_pr: bool,
+    /// When true together with `writable_pr`, instructs the implementer to fetch and merge the
+    /// base branch into the PR branch to resolve merge conflicts cleanly (never rebasing).
+    #[serde(default)]
+    pub(crate) resolve_conflicts: bool,
     /// Whether the target PR is currently a draft on GitHub (hydrated from Hub cache).
     #[serde(default)]
     pub(crate) is_draft: Option<bool>,
@@ -348,6 +409,42 @@ pub(crate) struct StartPipelineRequest {
     /// older one is then let go, as it may be gone, rather than sent after.
     #[serde(skip)]
     pub(crate) ci_context_head: Option<String>,
+}
+
+/// Converts resolved lane stages into persisted initial stage records (stage 0 running).
+fn initial_stage_records(resolved: &[lane::ResolvedStage]) -> Vec<PipelineStageRecord> {
+    resolved
+        .iter()
+        .enumerate()
+        .map(|(index, s)| PipelineStageRecord {
+            index,
+            kind: s.kind,
+            label: s.label.clone(),
+            tier: s.tier,
+            agent: s.agent.clone(),
+            model: s.model.clone(),
+            command: s.choice.command.clone(),
+            read_only: s.read_only,
+            diverse: s.diverse,
+            run_id: None,
+            status: if index == 0 {
+                StageStatus::Running
+            } else {
+                StageStatus::Pending
+            },
+            error: None,
+            started_at: None,
+            ended_at: None,
+        })
+        .collect()
+}
+
+/// Resolved starting state for a pull request pipeline.
+struct PrStartTarget {
+    diff: Arc<str>,
+    head_oid: Option<String>,
+    fork: String,
+    conflict_base_oid: Option<String>,
 }
 
 /// Request payload to approve a paused Hard Lane Plan Gate (`POST /api/lane/gate/approve`).
@@ -423,6 +520,50 @@ enum Step {
     Done { read_only: bool },
     /// Nothing more: the pipeline failed, or waits at its Plan Gate.
     Rest,
+}
+
+fn evaluate_stage_turn(
+    pipeline: &mut PipelineRun,
+    ended_id: &str,
+    reply_text: &str,
+    is_read_only: bool,
+    denied: Option<&crate::run::log::DeniedPermission>,
+) -> StageOutcome {
+    let current = pipeline.current_stage;
+    if reply_text.trim().is_empty() && (denied.is_some() || is_read_only) {
+        let message = match denied {
+            Some(denied) => format!(
+                "agent ended without replying after {} — click Retry to run again",
+                denied.describe(is_read_only)
+            ),
+            None => "agent ended its turn without replying — click Retry to run again".to_owned(),
+        };
+        pipeline.stages[current].error = Some(message);
+        return StageOutcome::Failed;
+    }
+    if is_read_only
+        && pipeline.stages[current].kind == StageKind::ReviewJudge
+        && let Some(denied) = denied
+        && lane::parse_pr_verdicts(reply_text).is_empty()
+    {
+        // A read-only Synthesis Judge that emitted a short preamble before calling a blocked tool
+        // and then aborted without verdicts must fail instead of silently completing the PR review.
+        pipeline.stages[current].error = Some(format!(
+            "agent ended without finishing the review after {} — click Retry to run again",
+            denied.describe(true)
+        ));
+        return StageOutcome::Failed;
+    }
+    let outcome = apply_stage_output(pipeline, current, ended_id, reply_text);
+    if outcome == StageOutcome::Failed
+        && let Some(denied) = denied
+    {
+        pipeline.stages[current].error = Some(format!(
+            "agent ended without a valid response after {} — click Retry to run again",
+            denied.describe(is_read_only)
+        ));
+    }
+    outcome
 }
 
 fn apply_stage_output(
@@ -841,6 +982,14 @@ impl Runner {
     }
 
     fn persist_pipelines(&self, map: &mut HashMap<String, PipelineRun>) -> bool {
+        let now = now_secs();
+        // Another process's pipelines get their times from it.
+        for pipeline in map
+            .values_mut()
+            .filter(|p| p.owner_pid == Some(std::process::id()))
+        {
+            pipeline.stamp_stages(now);
+        }
         let mut stamp = lock(&self.pipelines_stamp);
         save_pipelines_stamped(&self.repo.pipelines_file(), map, &mut stamp)
     }
@@ -1090,6 +1239,7 @@ impl Runner {
         settings: &Settings,
     ) -> Result<(PipelineRun, String)> {
         let writable_pr = request.kind == WorkKind::PullRequest && request.writable_pr;
+        let resolve_conflicts = writable_pr && request.resolve_conflicts;
         let resolved = stages_to_start(settings, &request, writable_pr)?;
         // Checked before `gh` is asked for the PR's diff: a request that cannot start is
         // refused as such, whether or not `gh` is there.
@@ -1110,13 +1260,19 @@ impl Runner {
 
         // Fetch PR diff and resolve the PR's head commit when reviewing a PR so the read-only
         // worktree checks out the PR's actual code rather than the engineer's local HEAD.
-        let (pr_diff, head_oid, fork) = if request.kind == WorkKind::PullRequest {
-            let (diff, head_oid, fork) =
-                self.pull_request_to_start_on(&mut request, writable_pr)?;
-            (Some(diff), head_oid, fork)
+        let (pr_diff, head_oid, fork, conflict_base_oid) = if request.kind == WorkKind::PullRequest
+        {
+            let target =
+                self.pull_request_to_start_on(&mut request, writable_pr, resolve_conflicts)?;
+            (
+                Some(target.diff),
+                target.head_oid,
+                target.fork,
+                target.conflict_base_oid,
+            )
         } else {
             let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
-            (None, request.head_oid.take(), fork)
+            (None, request.head_oid.take(), fork, None)
         };
 
         // Read at another head than the run starts from (pushed to since), the failure may be
@@ -1136,28 +1292,7 @@ impl Runner {
             Vec::new()
         };
 
-        let stages: Vec<PipelineStageRecord> = resolved
-            .iter()
-            .enumerate()
-            .map(|(index, s)| PipelineStageRecord {
-                index,
-                kind: s.kind,
-                label: s.label.clone(),
-                tier: s.tier,
-                agent: s.agent.clone(),
-                model: s.model.clone(),
-                command: s.choice.command.clone(),
-                read_only: s.read_only,
-                diverse: s.diverse,
-                run_id: None,
-                status: if index == 0 {
-                    StageStatus::Running
-                } else {
-                    StageStatus::Pending
-                },
-                error: None,
-            })
-            .collect();
+        let stages = initial_stage_records(&resolved);
 
         let draft = PipelineRun {
             id: String::new(),
@@ -1191,6 +1326,8 @@ impl Runner {
             decision: None,
             pr_review_submitted: None,
             writable_pr,
+            resolve_conflicts,
+            conflict_base_oid,
             owner_pid: Some(self.claim_owner()?),
             created_at: now_secs(),
             seen: None,
@@ -1213,7 +1350,8 @@ impl Runner {
         &self,
         request: &mut StartPipelineRequest,
         writable_pr: bool,
-    ) -> Result<(Arc<str>, Option<String>, String)> {
+        resolve_conflicts: bool,
+    ) -> Result<PrStartTarget> {
         let number = request.number;
         let search_path = self.agents.wait();
         let gh = agents::find_program("gh", &search_path).ok_or(Error::NoGh)?;
@@ -1288,7 +1426,37 @@ impl Runner {
                 "could not resolve or fetch PR #{number} head commit from the git remote"
             ))
         })?;
-        Ok((Arc::from(diff), resolved_pr_head.or(asked_head), fork))
+        let conflict_base_oid = if resolve_conflicts {
+            let base = request
+                .base_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    Error::BadRequest(format!(
+                        "PR #{number} is missing a base branch name; sync Hub before resolving \
+                         merge conflicts"
+                    ))
+                })?;
+            let fetched_base = match remote.as_deref() {
+                Some(r) => self.repo.fetch_pr_base(r, number, base, &search_path)?,
+                None => self.repo.local_branch_commit(base)?.ok_or_else(|| {
+                    Error::BadRequest(format!(
+                        "could not resolve base branch {base:?} for PR #{number} conflict \
+                         resolution"
+                    ))
+                })?,
+            };
+            Some(fetched_base)
+        } else {
+            None
+        };
+        Ok(PrStartTarget {
+            diff: Arc::from(diff),
+            head_oid: resolved_pr_head.or(asked_head),
+            fork,
+            conflict_base_oid,
+        })
     }
 
     /// The team memories a new pipeline carries: those `request` names, taken from it, else
@@ -1375,6 +1543,7 @@ impl Runner {
             if draft.stages[0].kind == StageKind::Implement {
                 draft.implement_run_id = Some(root_id.clone());
             }
+            draft.stamp_stages(now_secs());
             // Saved here, under `runs/active.lock`, before the run's log is made: another
             // window's sweep of logs without notes (`pipeline_run_ids`) then never finds the
             // log before the file names it, at the cost of a run start in another window
@@ -1469,8 +1638,7 @@ impl Runner {
                 self.pipeline_changed();
                 return Ok(snapshot);
             }
-            pipeline.current_stage = next;
-            pipeline.stages[next].status = StageStatus::Running;
+            pipeline.begin_stage(next);
             self.persist_pipelines(&mut map);
             (prior, next)
         };
@@ -1497,26 +1665,22 @@ impl Runner {
             let mut map = lock(&self.pipelines);
             let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE, refreshed)?;
             let prior = self.claim(pipeline)?;
-            pipeline.current_stage = 0;
             pipeline.plan = None;
             pipeline.plan_reply = None;
             pipeline.plan_judge = None;
             pipeline.accepted_proposals.clear();
             pipeline.revision_feedback = Some(request.feedback.clone());
             pipeline.findings.clear();
-            for (idx, stage) in pipeline.stages.iter_mut().enumerate() {
+            for stage in &mut pipeline.stages {
                 if let Some(old_run) = stage.run_id.take()
                     && !pipeline.history_run_ids.contains(&old_run)
                 {
                     pipeline.history_run_ids.push(old_run);
                 }
-                stage.status = if idx == 0 {
-                    StageStatus::Running
-                } else {
-                    StageStatus::Pending
-                };
+                stage.status = StageStatus::Pending;
                 stage.error = None;
             }
+            pipeline.begin_stage(0);
             self.persist_pipelines(&mut map);
             prior
         };
@@ -1575,9 +1739,7 @@ impl Runner {
             {
                 pipeline.history_run_ids.push(old_run);
             }
-            pipeline.stages[stage_idx].status = StageStatus::Running;
-            pipeline.stages[stage_idx].error = None;
-            pipeline.current_stage = stage_idx;
+            pipeline.begin_stage(stage_idx);
             self.persist_pipelines(&mut map);
             (prior, stage_idx)
         };
@@ -1746,7 +1908,7 @@ impl Runner {
             let mut map = lock(&self.pipelines);
             let was_present = if let Some(pipeline) = map.get_mut(pid) {
                 pipeline.pr_review_submitted = Some(PrSubmitted {
-                    verdict: request.verdict,
+                    verdict: outcome.effective_verdict.unwrap_or(request.verdict),
                     comments_count: outcome.inline_posted + outcome.folded_into_body,
                     submitted_at: now_secs(),
                 });
@@ -2043,11 +2205,29 @@ impl Runner {
             {
                 continue;
             }
+            let thread = threads.get(&pipeline.id);
+            let ended_locally = thread.is_some_and(|t| {
+                matches!(
+                    t.state,
+                    crate::thread::State::Applied | crate::thread::State::Discarded
+                )
+            });
             let unposted_review = pipeline.kind == WorkKind::PullRequest
                 && !pipeline.writable_pr
                 && pipeline.status == PipelineStatus::Completed
                 && pipeline.pr_review_submitted.is_none();
-            if unposted_review || pipeline.status == PipelineStatus::NeedsDecision {
+            let needs_attention_status = pipeline.status == PipelineStatus::NeedsDecision
+                || (!ended_locally
+                    && matches!(
+                        pipeline.status,
+                        PipelineStatus::Failed | PipelineStatus::Stopped
+                    ));
+            let has_open_pr = thread.is_some_and(|t| {
+                t.pull_request
+                    .as_ref()
+                    .is_some_and(|pr| pr.state == crate::thread::PullState::Open)
+            });
+            if unposted_review || needs_attention_status || has_open_pr {
                 continue;
             }
             if threads
@@ -2207,7 +2387,7 @@ impl Runner {
         if !lock(&self.pipelines).contains_key(thread_id) {
             return;
         }
-        let (ended_id, reply_text, failure, is_follow_up, is_read_only) = {
+        let (ended_id, reply_text, failure, is_follow_up, is_read_only, denied) = {
             let state = ended.state();
             (
                 state.header.id.clone(),
@@ -2215,6 +2395,9 @@ impl Runner {
                 state.failure(),
                 state.header.follow_up.is_some(),
                 state.header.read_only,
+                state
+                    .last_denied_permission()
+                    .filter(|d| d.after_last_message),
             )
         };
 
@@ -2251,7 +2434,13 @@ impl Runner {
                 return;
             }
             let outcome = if ended_well {
-                apply_stage_output(pipeline, current, &ended_id, &reply_text)
+                evaluate_stage_turn(
+                    pipeline,
+                    &ended_id,
+                    &reply_text,
+                    is_read_only,
+                    denied.as_ref(),
+                )
             } else {
                 // The run's own account when it has one: a read-only stage whose edits were
                 // put back says so, and which files.
@@ -2392,22 +2581,29 @@ impl Runner {
         revision_feedback: Option<&str>,
     ) -> String {
         let effective_kind = pipeline.stage_work();
-        // Only a review's prompts quote the pull request's diff: a writable run's, which
-        // implement as an issue's do, never read it from its file.
-        let diff = match effective_kind {
+        // Load the PR diff for all pull-request pipelines (both read-only PR reviews and
+        // writable Fix PR / CI / conflict runs) so agents see the full PR changes up front.
+        let diff = match pipeline.kind {
             WorkKind::PullRequest => self.pr_diff(pipeline),
             WorkKind::Issue => None,
         };
         let task = pipeline.task_context(diff);
         let mem_block = pipeline.memory_block();
         let stage = &pipeline.stages[stage_index];
+        let conflict_base_oid = pipeline
+            .resolve_conflicts
+            .then_some(pipeline.conflict_base_oid.as_deref())
+            .flatten();
         let base = match (effective_kind, stage.kind) {
             (WorkKind::Issue, StageKind::Plan) => lane::plan_prompt(
                 &task,
                 &mem_block,
-                revision_feedback.or(pipeline.revision_feedback.as_deref()),
-                pipeline.ci_context.as_deref(),
-                pipeline.extra_instructions.as_deref(),
+                &lane::PlanInputs {
+                    revision_feedback: revision_feedback.or(pipeline.revision_feedback.as_deref()),
+                    ci_context: pipeline.ci_context.as_deref(),
+                    extra_instructions: pipeline.extra_instructions.as_deref(),
+                    conflict_base_oid,
+                },
             ),
             (WorkKind::Issue, StageKind::PlanJudge) => lane::plan_judge_prompt(
                 &task,
@@ -2417,6 +2613,7 @@ impl Runner {
                     plan_doc: pipeline.plan.as_ref(),
                     ci_context: pipeline.ci_context.as_deref(),
                     extra_instructions: pipeline.extra_instructions.as_deref(),
+                    conflict_base_oid,
                 },
             ),
             (WorkKind::Issue, StageKind::Implement) => {
@@ -2425,11 +2622,14 @@ impl Runner {
                     &task,
                     &mem_block,
                     &lane::ImplementInputs {
+                        lane: pipeline.lane,
                         plan: pipeline.plan.as_ref(),
                         accepted_proposals: &accepted,
                         extra_instructions: pipeline.extra_instructions.as_deref(),
                         ci_context: pipeline.ci_context.as_deref(),
                         with_team_memory_hint: pipeline.use_memory,
+                        resolve_conflicts: pipeline.resolve_conflicts,
+                        conflict_base_oid,
                     },
                 )
             }
@@ -2466,18 +2666,25 @@ impl Runner {
         skills::apply_to_prompt(&with_standards, &stage.agent, skill_task, access, None)
     }
 
-    fn work_for_issue_review(&self, pipeline: &PipelineRun, memories: MemoryBlock) -> Work {
+    pub(super) fn work_for_issue_review(
+        &self,
+        pipeline: &PipelineRun,
+        memories: MemoryBlock,
+    ) -> Work {
         // The reviewers read the task, never the implementer's prompt: its instructions to
         // edit and to recall memory are not theirs, and its memory block would come twice.
         let accepted = pipeline.accepted_proposal_items();
         let task = lane::issue_review_task(
             &pipeline.task_context(None),
             &lane::ImplementInputs {
+                lane: pipeline.lane,
                 plan: pipeline.plan.as_ref(),
                 accepted_proposals: &accepted,
                 extra_instructions: pipeline.extra_instructions.as_deref(),
                 ci_context: pipeline.ci_context.as_deref(),
                 with_team_memory_hint: false,
+                resolve_conflicts: false,
+                conflict_base_oid: None,
             },
         );
         let impl_id = pipeline.implement_run_id.as_deref().unwrap_or(&pipeline.id);
@@ -2498,11 +2705,21 @@ impl Runner {
         }
     }
 
-    /// Prefilled PR title and body when opening a draft PR from an Issue pipeline thread. The
-    /// issue's title and the plan's summary are of any length: the title is cut on one line,
-    /// and the body to GitHub's limit, as a thread's notes are.
+    /// Prefilled PR title and body when opening a draft PR from an Issue pipeline thread.
+    #[cfg(test)]
     pub(super) fn pipeline_pr_text(&self, thread_id: &str) -> Option<(String, String)> {
-        let pipeline = self.pipeline(thread_id)?;
+        self.pipeline_pr_text_with_changes(thread_id, &[])
+    }
+
+    /// Prefilled PR title and structured Markdown body when opening a draft PR from an Issue
+    /// pipeline thread: includes `Closes #<n>`, summary (plan + implementer reply), changed
+    /// files, and verification results, bounded cleanly to GitHub's body limit.
+    pub(super) fn pipeline_pr_text_with_changes(
+        &self,
+        thread_id: &str,
+        changed: &[crate::repo::ChangedPath],
+    ) -> Option<(String, String)> {
+        let pipeline = self.pipeline_or_on_disk(thread_id)?;
         if pipeline.kind != WorkKind::Issue {
             return None;
         }
@@ -2512,18 +2729,99 @@ impl Runner {
             .take(super::pull::TITLE_LENGTH.saturating_sub(number.chars().count()))
             .collect();
         let title = format!("{}{number}", title.trim_end());
+
+        // Resolve the Implement stage run strictly (never fall back to a Plan stage run) and look
+        // up only the latest completed writable follow-up *after* `impl_id` (skipping revised
+        // plans, failed retries, and read-only reviews stored in `history_run_ids`).
+        let impl_id = pipeline.implement_run_id.as_deref().or_else(|| {
+            pipeline
+                .stages
+                .iter()
+                .rev()
+                .find(|s| s.kind == StageKind::Implement && s.status == StageStatus::Completed)
+                .and_then(|s| s.run_id.as_deref())
+        });
+        let impl_num = impl_id.and_then(super::log::run_number).unwrap_or(0);
+        let impl_summary = impl_id.and_then(|id| self.read_pr_run_summary(id));
+        let followup_summary = pipeline.history_run_ids.iter().rev().find_map(|id| {
+            let num = super::log::run_number(id)?;
+            if num <= impl_num || Some(id.as_str()) == impl_id {
+                return None;
+            }
+            self.read_completed_follow_up_summary(id)
+        });
+
         let mut body = format!(
             "Closes #{}\n\nImplemented in Postil ({} Lane, thread {}).\n",
             pipeline.number,
             pipeline.lane.label(),
             pipeline.id
         );
+
+        // 1. Summary: plan summary/approach and/or agent implementation reply.
+        let agent_reply = impl_summary
+            .as_ref()
+            .map(|s| super::pull::clean_pr_reply(&s.reply))
+            .filter(|s| !s.is_empty());
+        let followup_reply = followup_summary
+            .as_ref()
+            .map(|s| super::pull::clean_pr_reply(&s.reply))
+            .filter(|s| !s.is_empty());
         if let Some(plan) = &pipeline.plan {
-            body.push_str(&format!("\n### Summary\n{}\n", plan.summary));
+            let summary = crate::notes::closed_fences(&plan.summary);
+            body.push_str(&format!("\n### Summary\n{summary}\n"));
+            let approach = plan.approach.trim();
+            if !approach.is_empty() && approach != plan.summary.trim() {
+                let closed_approach = crate::notes::closed_fences(approach);
+                body.push_str(&format!("\n### Approach\n{closed_approach}\n"));
+            }
+            if let Some(reply) = agent_reply {
+                body.push_str(&format!("\n### Implementation Notes\n{reply}\n"));
+            }
+        } else if let Some(reply) = agent_reply {
+            body.push_str(&format!("\n### Summary\n{reply}\n"));
+        } else {
+            body.push_str(&format!(
+                "\n### Summary\nResolves #{}: {}.\n",
+                pipeline.number,
+                crate::review::one_line(&pipeline.title)
+            ));
         }
+        if let Some(reply) = followup_reply {
+            body.push_str(&format!("\n### Follow-up Updates\n{reply}\n"));
+        }
+
+        // 2. Changes: files touched in fork..tip, annotated with author report reasons if present.
+        let report = followup_summary
+            .as_ref()
+            .and_then(|s| s.report.as_ref())
+            .or_else(|| impl_summary.as_ref().and_then(|s| s.report.as_ref()));
+        if let Some(changes_md) = super::pull::format_pr_changes(changed, report) {
+            body.push_str(&format!("\n### Changes\n{changes_md}\n"));
+        }
+
+        // 3. Verification: executed verification commands + report checks + plan test checklist.
+        let mut verified_cmds: Vec<String> = Vec::new();
+        for src in [impl_summary.as_ref(), followup_summary.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            for cmd in &src.verified_commands {
+                if !verified_cmds.contains(cmd) {
+                    verified_cmds.push(cmd.clone());
+                }
+            }
+        }
+        let plan_tests: &[String] = pipeline.plan.as_ref().map_or(&[], |p| p.tests.as_slice());
+        if let Some(verify_md) =
+            super::pull::format_pr_verification(report, &verified_cmds, plan_tests)
+        {
+            body.push_str(&format!("\n### Verification\n{verify_md}\n"));
+        }
+
         if body.chars().count() > super::pull::BODY_LENGTH {
             let cut: String = body.chars().take(super::pull::BODY_LENGTH).collect();
-            // A cut inside the summary's code block would put the line below in it.
+            // A cut inside a code block would put the line below inside it.
             body = crate::notes::closed_fences(&cut).into_owned();
             body.push_str("\n\n(The plan goes on; the rest is in Postil.)");
         }

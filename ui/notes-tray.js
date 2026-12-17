@@ -1,17 +1,21 @@
 // The tray's notes: a card per note, grouped by where it is in the loop (status.js), and the
-// send step.
+// send step. With a file open, its notes stand beside their lines (notes-margin.js) until the
+// engineer asks for all of them.
 //
 // Sending (docs/design.md, "The loop", step 5): Cmd-Shift-Enter or the Send button opens the
 // send step. The tray's notes get checkboxes, the open ones ticked (run.js, `sendable`),
-// and the code pane shows the prompt exactly as the agent will receive it. Cmd-Shift-Enter
-// again, or Send, sends; Escape closes the step. The run then shows in the tray's Run tab
+// and one icon shows the prompt in the code pane, exactly as the agent will receive it.
+// Cmd-Shift-Enter again, or Send, sends; Escape closes the step. The run then shows in the Run tab
 // (run-panel.js), which takes the front whenever the agent needs the engineer.
 
-import { $, actOnSecondClick, agentLogoIcon, el, keepFocus, showToast, statusIcon } from "./dom.js";
-import { fullPlace, shortPlace } from "./note-place.js";
+import { $, actOnSecondClick, agentLogoIcon, el, keepFocus, showError, statusIcon } from "./dom.js";
+import { fullPlace, onLines, shortPlace } from "./note-place.js";
+import { notesMargin } from "./notes-margin.js";
 import { isAsk, isResolved, promptLines, sendable, waitsToSend } from "./run.js";
 import { formatSlot } from "./settings.js";
 import { groupNotes, noteStatus, planProgress, runOf } from "./status.js";
+
+const LIST_ALL_KEY = "postil.listAllNotes";
 
 // `state` is the page's state: the tray reads `notes`, `settings` and `projectOpen`, and keeps
 // `send` and `tab`. `runs` is the run panel (run-panel.js) and `menu` the context menu
@@ -21,6 +25,10 @@ import { groupNotes, noteStatus, planProgress, runOf } from "./status.js";
 // - `openSettings()` opens the settings;
 // - `beforeSend()` clears the way for the send step, and returns false when it cannot open;
 // - `restoreHeader()` gives the code pane's header back to the open file;
+// - `code` places the lines of `codeEl` (code-view.js), and `isCodeShown()` says whether they are
+//   in sight with the tray beside them;
+// - `onSendChange()` is told that what Send offers may have changed;
+// - `holdHeader(title)` takes the code pane's header for what covers the code;
 // - `onTab(tab)` is told the tab shown, "notes", "run" or "memory", each time one is chosen.
 export function notesTray({
   state,
@@ -35,9 +43,70 @@ export function notesTray({
   beforeSend,
   restoreHeader,
   onTab,
-  onAgentStatus = null,
+  code,
+  codeEl,
+  isCodeShown,
+  onSendChange,
+  holdHeader,
 }) {
   const previewEl = $("prompt-preview");
+  const allButton = $("notes-all");
+  const margin = notesMargin({ notesEl, codeEl, code });
+  // Whether all notes are listed though a file is open. Kept for the next start.
+  let listAll = localStorage.getItem(LIST_ALL_KEY) === "true";
+
+  // Whether the notes stand beside the code's lines: a file's, with its lines in sight.
+  function inMargin() {
+    return state.tab === "notes" && !state.send && !listAll && isCodeShown();
+  }
+
+  allButton.addEventListener("click", () => {
+    listAll = !listAll;
+    localStorage.setItem(LIST_ALL_KEY, String(listAll));
+    renderNotes();
+  });
+
+  // The notes of the open file at their lines; those on the whole file come first. What other
+  // files have is one click away.
+  function renderMargin(cards, liveKey) {
+    const here = state.notes.filter((note) => note.path === state.file.path);
+    const elsewhere = state.notes.length - here.length;
+    const last = Math.max(0, state.file.lines.length - 1);
+    const at = (note) => (onLines(note) ? Math.min(note.lines.start - 1, last) : 0);
+    const key = JSON.stringify([
+      "margin",
+      state.file.path,
+      here.map((note) => [at(note), cards.get(note.id)]),
+      elsewhere,
+      liveKey,
+    ]);
+    if (key === drawnNotes) {
+      margin.place();
+      return;
+    }
+    drawnNotes = key;
+    let foot = null;
+    if (elsewhere > 0) {
+      foot = el("button", "pill margin-foot", `${elsewhere} in other files`);
+      foot.type = "button";
+      foot.addEventListener("click", () => allButton.click());
+    } else if (here.length === 0) {
+      foot = emptyWords();
+    }
+    margin.show(
+      here.map((note) => ({ line: at(note), node: noteItem(note, cards.get(note.id)) })),
+      foot,
+    );
+  }
+
+  function emptyWords() {
+    const empty = el("div", "empty", "Select lines, then press ");
+    empty.append(
+      el("kbd", "", "c"),
+      " to write a note, or right-click a file or folder for a note on all of it.",
+    );
+    return empty;
+  }
   const sendBarEl = $("send-bar");
 
   function liveNoteIds(live) {
@@ -68,6 +137,12 @@ export function notesTray({
       for (const id of gone) state.send.ticked.delete(id);
       if (gone.length) showPrompt();
     }
+    const beside = inMargin();
+    document.body.classList.toggle("notes-margin", beside);
+    if (!beside) margin.hide();
+    allButton.hidden = state.tab !== "notes" || Boolean(state.send) || !state.file;
+    allButton.setAttribute("aria-pressed", String(listAll));
+    code.placeComposer();
     const count = state.notes.length;
     $("note-count").textContent = state.send
       ? `${state.send.ticked.size} of ${offeredCount} selected`
@@ -82,14 +157,9 @@ export function notesTray({
       notesEl.replaceChildren(el("div", "empty", state.notesError));
       return;
     }
-    if (count === 0) {
+    if (count === 0 && !beside) {
       drawnNotes = null;
-      const empty = el("div", "empty", "Select lines, then press ");
-      empty.append(
-        el("kbd", "", "c"),
-        " to write a note, or right-click a file or folder for a note on all of it.",
-      );
-      notesEl.replaceChildren(empty);
+      notesEl.replaceChildren(emptyWords());
       return;
     }
     const live = runs.liveRuns();
@@ -108,16 +178,21 @@ export function notesTray({
       drawnNotes = key;
       // Drawn again with the keyboard where it was: a card, its tick or its ×.
       keepFocus(notesEl, () =>
-        notesEl.replaceChildren(...cards.map(([note, card]) => sendItem(note, card))),
+        notesEl.replaceChildren(
+          ...(state.send.warning ? [state.send.warning] : []),
+          ...cards.map(([note, card]) => sendItem(note, card)),
+        ),
       );
       return;
     }
 
     const cards = new Map(state.notes.map((note) => [note.id, cardOf(note, live, liveIds)]));
-    const key = JSON.stringify([
-      ...cards.values(),
-      ...live.map((run) => [run.id, run.status, planProgress(run)]),
-    ]);
+    const liveKey = live.map((run) => [run.id, run.status, planProgress(run)]);
+    if (beside) {
+      renderMargin(cards, liveKey);
+      return;
+    }
+    const key = JSON.stringify([...cards.values(), ...liveKey]);
     if (key === drawnNotes) return;
     drawnNotes = key;
 
@@ -314,12 +389,9 @@ export function notesTray({
   function renderSendBar() {
     renderFocusPill();
     const open = state.notes.filter(waitsToSend).length;
-    const shown =
-      state.projectOpen &&
-      state.tab === "notes" &&
-      !runs.full() &&
-      (state.send !== null || open > 0);
+    const shown = state.projectOpen && !runs.full() && (state.send !== null || open > 0);
     sendBarEl.hidden = !shown;
+    onSendChange();
     if (!shown) return;
 
     // In the send step the bar is one split button: the wide part sends and names the agent,
@@ -373,9 +445,9 @@ export function notesTray({
 
   // Opens the send step with `ids` ticked: the open notes not in a run under way, or the one
   // note of a Shift-click.
-  function openSend(ids = sendableNow()) {
+  function openSend(ids = sendableNow(), { preview = false } = {}) {
     if (!beforeSend()) return;
-    state.send = { ticked: new Set(ids), agent: null, sending: false };
+    state.send = { ticked: new Set(ids), agent: null, sending: false, preview, warning: null };
     showTab("notes");
     renderNotes();
     showPrompt();
@@ -389,16 +461,33 @@ export function notesTray({
     renderNotes();
   }
 
-  // Shows the prompt of the ticked notes in the code pane, as the Rust process builds it.
+  // Shows the prompt in place of the code, or the code again.
+  function togglePreview() {
+    if (!state.send) return;
+    // The prompt covers the code, and with it a note begun since.
+    if (!state.send.preview && !beforeSend()) return;
+    state.send.preview = !state.send.preview;
+    if (!state.send.preview) restoreHeader();
+    renderSendBar();
+    void showPrompt();
+    if (state.send.preview) previewEl.focus();
+  }
+
+  // Reads the prompt of the ticked notes, as the Rust process builds it: what it warns of
+  // stands over the notes, and the prompt itself in the code pane while it is asked for.
   let promptRequest = 0;
   async function showPrompt() {
     if (!state.send) return;
     const ids = tickedIds();
     const request = ++promptRequest;
-    $("crumbs").replaceChildren(el("b", "", "What the agent receives"));
-    previewEl.hidden = false;
-    if (ids.length === 0) {
+    const { preview } = state.send;
+    previewEl.hidden = !preview;
+    if (preview) {
+      holdHeader("What the agent receives");
       $("file-meta").textContent = "";
+    }
+    if (ids.length === 0) {
+      warn(null);
       previewEl.replaceChildren(el("div", "empty", "Tick the notes to send."));
       return;
     }
@@ -417,16 +506,18 @@ export function notesTray({
     // A later tick, or the step closed, while this was in flight.
     if (request !== promptRequest || !state.send) return;
     if (!response.ok) {
+      warn(null);
       previewEl.replaceChildren(el("div", "empty", reply));
       return;
     }
+    warn(uncommittedWarning(reply));
 
     // The files linked after the text, as the Rust process links them: a folder note's folder
     // is named in the text only.
     const files = reply.files;
     const notes = ids.length === 1 ? "1 note" : `${ids.length} notes`;
     const fileCount = files.length === 1 ? "1 file" : `${files.length} files`;
-    $("file-meta").textContent = `${notes} · ${fileCount}`;
+    if (preview) $("file-meta").textContent = `${notes} · ${fileCount}`;
     const text = el("pre", "prompt-text");
     for (const line of promptLines(reply.prompt)) {
       text.append(el("span", `prompt-${line.kind}`, `${line.text}\n`));
@@ -434,12 +525,14 @@ export function notesTray({
     const links = el("div", "prompt-links");
     links.append(el("span", "prompt-links-label", "Linked files"));
     for (const path of files) links.append(el("span", "prompt-link", path));
-    const warning = uncommittedWarning(reply);
-    previewEl.replaceChildren(
-      ...(warning ? [warning] : []),
-      text,
-      ...(files.length ? [links] : []),
-    );
+    previewEl.replaceChildren(text, ...(files.length ? [links] : []));
+  }
+
+  // Puts `warning` over the notes of the send step, or takes the one there away.
+  function warn(warning) {
+    notesEl.querySelector(":scope > .send-warning")?.remove();
+    state.send.warning = warning;
+    if (warning) notesEl.prepend(warning);
   }
 
   // What the send step says when the working tree has changes since the last commit: the
@@ -488,7 +581,7 @@ export function notesTray({
     try {
       started = await startRun(tickedIds(), agent);
     } catch (error) {
-      showToast(String(error?.message ?? error));
+      showError(error?.message ?? error);
     } finally {
       send.sending = false;
       if (state.send === send) renderSendBar();
@@ -507,7 +600,7 @@ export function notesTray({
   async function sendAlone(note, { review }) {
     const agent = state.settings?.agent?.name;
     if (review || !agent) {
-      openSend([note.id]);
+      openSend([note.id], { preview: review });
       return;
     }
     if (sendingAlone.has(note.id)) return;
@@ -515,7 +608,7 @@ export function notesTray({
     try {
       if (await startRun([note.id], agent)) showTab("notes");
     } catch (error) {
-      showToast(String(error?.message ?? error));
+      showError(error?.message ?? error);
     } finally {
       sendingAlone.delete(note.id);
     }
@@ -526,7 +619,7 @@ export function notesTray({
     const body = JSON.stringify({ notes: ids, agent });
     const response = await fetch("api/run", { method: "POST", body });
     if (!response.ok) {
-      showToast(await response.text());
+      showError(await response.text());
       return false;
     }
     await runs.sync();
@@ -588,7 +681,7 @@ export function notesTray({
       $(ids.panel).hidden = !chosen;
       $(ids.header).hidden = !chosen;
     }
-    renderSendBar();
+    renderNotes();
     onTab(tab);
   }
 
@@ -612,10 +705,6 @@ export function notesTray({
     showTab(nextName);
     $(nextIds.tab).focus();
   });
-  $("agent-status").addEventListener("click", () => {
-    if (onAgentStatus) onAgentStatus();
-    else showTab("run");
-  });
 
   return {
     render: renderNotes,
@@ -627,6 +716,8 @@ export function notesTray({
     inLiveRun,
     openSend,
     closeSend,
+    togglePreview,
+    marginBox: () => (inMargin() ? notesEl.getBoundingClientRect() : null),
     sendNotes,
     sendAlone,
     showTab,

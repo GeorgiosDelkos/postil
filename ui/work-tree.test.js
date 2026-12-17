@@ -8,7 +8,6 @@ import {
   flattenVisibleTree,
   stepTreeKey,
   workBadgeState,
-  workSummary,
 } from "./work-tree.js";
 
 function issuePipeline(overrides = {}) {
@@ -136,14 +135,15 @@ describe("buildWorkTree", () => {
     });
     const tree = buildWorkTree({ pipelines: [pending, submitted] });
     assert.equal(tree.needsYou.length, 1);
-    assert.equal(tree.done.length, 1);
+    assert.equal(tree.openPrs.length, 1);
+    assert.equal(tree.done.length, 0);
     const prRoot = tree.needsYou[0];
     assert.deepEqual(
       prRoot.children.map((c) => c.kind),
       ["stage", "stage"],
     );
     assert.equal(prRoot.children[0].depth, 1);
-    assert.equal(tree.done[0].defaultExpanded, false);
+    assert.equal(tree.openPrs[0].defaultExpanded, false);
   });
 
   it("keeps single-turn unreviewed threads as leaves and nests follow-ups + peer review as sub-work", () => {
@@ -233,6 +233,52 @@ describe("buildWorkTree", () => {
     assert.equal(reviewsOnly.needsYou.length, 1);
     assert.equal(reviewsOnly.done.length, 0);
   });
+
+  it("nests a post-fix Final Review under a completed pipeline and surfaces its live state", () => {
+    const pipeline = {
+      id: "R30",
+      lane: "easy",
+      kind: "pullRequest",
+      writablePr: true,
+      number: 162,
+      title: "Fix failing CI",
+      status: "completed",
+      implementRunId: "R30",
+      stages: [
+        {
+          index: 0,
+          kind: "implement",
+          label: "Implement",
+          agent: "Claude",
+          runId: "R30",
+          status: "completed",
+        },
+      ],
+    };
+    const tree = buildWorkTree({
+      pipelines: [pipeline],
+      runIndex: [
+        { id: "R30", agent: "Claude", title: "Fix CI", status: "ended", endReason: "end_turn" },
+        {
+          id: "R31",
+          agent: "Codex",
+          title: "Final review",
+          status: "running",
+          review: { of: "R30", reviewer: 1, reviewers: 2 },
+        },
+      ],
+      everything: true,
+    });
+    assert.equal(tree.working.length, 1);
+    assert.equal(tree.working[0].key, "pipeline:R30");
+    assert.equal(tree.working[0].meta.working, true);
+    assert.equal(tree.working[0].meta.hasReview, true);
+    const reviewChild = tree.working[0].children.find((c) => c.key === "thread:R30:review");
+    assert.ok(reviewChild, "expected post-fix peer review sub-node under pipeline");
+    assert.equal(reviewChild.kind, "thread-review");
+    assert.equal(reviewChild.children.length, 1);
+    assert.equal(reviewChild.children[0].key, "thread:R30:review-stage:R31");
+  });
 });
 
 describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
@@ -277,12 +323,7 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     });
   });
 
-  it("summarizes rail footer text and unified badge state", () => {
-    const tree = buildWorkTree({
-      pipelines: [issuePipeline(), prPipeline({ id: "R20", status: "running" })],
-    });
-    assert.equal(workSummary(tree), "1 needs you · 1 working");
-
+  it("says the badge state", () => {
     const badge = workBadgeState({
       pipelines: [issuePipeline(), prPipeline()],
       liveRuns: [
@@ -387,7 +428,9 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
       filter: "failed",
     });
     assert.equal(onlyFailed.counts.failed, 2);
-    assert.equal(onlyFailed.done.length, 2);
+    // Failed pipeline demands attention in Needs you; standalone failed note stays in done.
+    assert.equal(onlyFailed.needsYou.length, 1);
+    assert.equal(onlyFailed.done.length, 1);
   });
 
   it("marks Review sub-node Clean/resolved when reviewJudge is skipped on zero findings", () => {
@@ -413,9 +456,128 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
         { id: "R61", agent: "Grok", status: "ended", entries: [] },
       ],
     });
-    const revNode = tree.done[0].children.find((c) => c.kind === "pipeline-review");
+    // Completed Issue pipeline with no PR opened yet lives in Needs you ("Open draft PR").
+    assert.equal(tree.needsYou.length, 1);
+    const revNode = tree.needsYou[0].children.find((c) => c.kind === "pipeline-review");
     assert.ok(revNode);
     assert.equal(revNode.badge, "Clean");
     assert.equal(revNode.icon, "resolved");
+  });
+
+  it("routes pipelines by real PR lifecycle into Needs you or Open PRs, never Done", () => {
+    const issueNoPr = {
+      id: "R70",
+      kind: "issue",
+      number: 70,
+      title: "Needs draft PR",
+      lane: "easy",
+      status: "completed",
+      implementRunId: "R70",
+      stages: [
+        {
+          index: 0,
+          kind: "implement",
+          label: "Implement",
+          agent: "Claude",
+          status: "completed",
+          runId: "R70",
+        },
+      ],
+    };
+    const issueAhead = {
+      ...issueNoPr,
+      id: "R71",
+      number: 71,
+      title: "Unpushed fix",
+      implementRunId: "R71",
+      stages: [
+        {
+          index: 0,
+          kind: "implement",
+          label: "Implement",
+          agent: "Claude",
+          status: "completed",
+          runId: "R71",
+        },
+      ],
+    };
+    const issueOpenPr = {
+      ...issueNoPr,
+      id: "R72",
+      number: 72,
+      title: "Pushed draft PR",
+      implementRunId: "R72",
+      stages: [
+        {
+          index: 0,
+          kind: "implement",
+          label: "Implement",
+          agent: "Claude",
+          status: "completed",
+          runId: "R72",
+        },
+      ],
+    };
+    const threads = new Map([
+      ["R70", { id: "R70", state: "open", fork: "aaa", tip: "bbb", pullRequest: null }],
+      [
+        "R71",
+        {
+          id: "R71",
+          state: "open",
+          fork: "aaa",
+          tip: "ccc",
+          pullRequest: {
+            url: "https://github.com/o/r/pull/71",
+            state: "open",
+            isDraft: true,
+            lastPushed: "bbb",
+          },
+        },
+      ],
+      [
+        "R72",
+        {
+          id: "R72",
+          state: "open",
+          fork: "aaa",
+          tip: "bbb",
+          pullRequest: {
+            url: "https://github.com/o/r/pull/72",
+            state: "open",
+            isDraft: true,
+            lastPushed: "bbb",
+          },
+        },
+      ],
+    ]);
+
+    const tree = buildWorkTree({
+      pipelines: [issueNoPr, issueAhead, issueOpenPr],
+      threadOf: (id) => threads.get(id) ?? null,
+    });
+    assert.deepEqual(
+      tree.needsYou.map((n) => [n.key, n.sub]),
+      [
+        ["pipeline:R71", "Issue #71 · Review & push"],
+        ["pipeline:R70", "Issue #70 · Open draft PR"],
+      ],
+    );
+    assert.deepEqual(
+      tree.openPrs.map((n) => [n.key, n.sub]),
+      [["pipeline:R72", "Issue #72 · Draft PR"]],
+    );
+    assert.equal(tree.done.length, 0);
+
+    const openPrsOnly = buildWorkTree({
+      pipelines: [issueNoPr, issueAhead, issueOpenPr],
+      threadOf: (id) => threads.get(id) ?? null,
+      filter: "openPrs",
+    });
+    assert.deepEqual(
+      openPrsOnly.openPrs.map((n) => n.key),
+      ["pipeline:R72"],
+    );
+    assert.equal(openPrsOnly.needsYou.length, 0);
   });
 });

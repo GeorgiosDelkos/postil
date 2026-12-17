@@ -24,6 +24,11 @@ pub(crate) struct HubPipelineStageSummary {
     pub(crate) status: StageStatus,
     #[serde(default)]
     pub(crate) run_id: Option<String>,
+    /// As in [`pipeline::PipelineStageRecord`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) started_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_at: Option<u64>,
 }
 
 /// Compact summary of the PR attached to a pipeline's thread, if one has been opened.
@@ -34,6 +39,8 @@ pub(crate) struct HubPipelinePrSummary {
     pub(crate) state: crate::thread::PullState,
     #[serde(default)]
     pub(crate) is_draft: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) has_unpushed_commits: bool,
 }
 
 /// Compact summary of the active or latest lane pipeline for a Hub issue/PR.
@@ -119,6 +126,8 @@ impl PipelineBrief {
                     model: s.model.clone(),
                     status: s.status,
                     run_id: s.run_id.clone(),
+                    started_at: s.started_at,
+                    ended_at: s.ended_at,
                 })
                 .collect(),
             active_run_id,
@@ -264,10 +273,18 @@ fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
     let by_id: HashMap<String, ThreadBrief> = list
         .into_iter()
         .map(|t| {
-            let pull_request = t.pull_request.map(|pr| HubPipelinePrSummary {
-                url: pr.url,
-                state: pr.state,
-                is_draft: pr.is_draft,
+            let tip = t.tip;
+            let pull_request = t.pull_request.map(|pr| {
+                let has_unpushed_commits = pr
+                    .last_pushed
+                    .as_deref()
+                    .is_some_and(|pushed| pushed != tip);
+                HubPipelinePrSummary {
+                    url: pr.url,
+                    state: pr.state,
+                    is_draft: pr.is_draft,
+                    has_unpushed_commits,
+                }
             });
             (
                 t.id,
@@ -525,6 +542,8 @@ mod tests {
                 run_id: Some(run_id.to_owned()),
                 status: StageStatus::Running,
                 error: None,
+                started_at: None,
+                ended_at: None,
             }],
             plan: None,
             plan_reply: None,
@@ -540,6 +559,8 @@ mod tests {
             decision: None,
             pr_review_submitted: None,
             writable_pr: false,
+            resolve_conflicts: false,
+            conflict_base_oid: None,
             owner_pid: Some(std::process::id()),
             created_at,
             seen: None,

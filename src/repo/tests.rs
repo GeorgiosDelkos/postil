@@ -263,22 +263,22 @@ fn a_linked_worktree_s_head_is_read_from_the_common_git_dir() {
 }
 
 #[test]
-fn working_diff_is_against_head_or_the_index() {
+fn working_diff_is_against_head_or_nothing_and_shows_new_files() {
     let dir = TempDir::new("repo-working-diff");
     init_repo(dir.path());
     let repo = Repo::open(dir.path()).unwrap();
     let working_diff = || {
-        let diff = repo.working_diff().unwrap();
+        let diff = repo.working_diff(None).unwrap();
         assert_eq!(diff.too_large, []);
         diff.patch
     };
     fs::write(dir.path().join("a.txt"), "one\n").unwrap();
     git(dir.path(), &["add", "a.txt"]).unwrap();
-    // No commit yet: against the index, which already has a.txt.
-    assert_eq!(working_diff(), "");
-    fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+    // No commit yet: all of it is new, staged or not.
     let unborn = working_diff();
-    assert!(unborn.contains("-one\n+two\n"), "{unborn}");
+    assert!(unborn.contains("--- /dev/null\n+++ b/a.txt\n"), "{unborn}");
+    assert!(unborn.contains("+one\n"), "{unborn}");
+    fs::write(dir.path().join("a.txt"), "two\n").unwrap();
 
     repo.commit_all("first").unwrap();
     assert_eq!(working_diff(), "");
@@ -295,12 +295,69 @@ fn working_diff_is_against_head_or_the_index() {
     git(dir.path(), &["mv", "a.txt", "b.txt"]).unwrap();
     let moved = working_diff();
     assert!(!moved.contains("rename from"), "{moved}");
-    // A file named like the revision is no revision.
+    // An untracked file is new, also one named like the revision; an ignored one is not shown.
     fs::write(dir.path().join("head"), "a file\n").unwrap();
-    assert_eq!(working_diff(), moved);
+    fs::write(dir.path().join(".git/info/exclude"), "secret\n").unwrap();
+    fs::write(dir.path().join("secret"), "no\n").unwrap();
+    let new = working_diff();
+    assert!(new.contains("--- /dev/null\n+++ b/head\n"), "{new}");
+    assert!(!new.contains("secret"), "{new}");
+    let alone = repo.working_diff(Some("head")).unwrap();
+    assert!(alone.patch.contains("+a file\n"), "{alone:?}");
+    assert!(!alone.patch.contains("b.txt"), "{alone:?}");
     fs::remove_file(dir.path().join("head")).unwrap();
     assert!(moved.contains("--- a/a.txt\n+++ /dev/null\n"), "{moved}");
     assert!(moved.contains("--- /dev/null\n+++ b/b.txt\n"), "{moved}");
+}
+
+#[test]
+fn a_file_s_commits_are_its_own_and_each_shows_what_it_changed() {
+    let dir = TempDir::new("repo-file-commits");
+    init_repo(dir.path());
+    let repo = Repo::open(dir.path()).unwrap();
+    let write = |file: &str, text: &str| fs::write(dir.path().join(file), text).unwrap();
+    write("a[1].txt", "one\n");
+    assert_eq!(repo.file_commits("a[1].txt").unwrap(), []);
+    repo.commit_all("first").unwrap();
+    // `a[1].txt` as a pattern names this file.
+    write("a1.txt", "other\n");
+    repo.commit_all("another file").unwrap();
+    write("a[1].txt", "two\n");
+    write("a1.txt", "more\n");
+    repo.commit_all("second").unwrap();
+
+    let commits = repo.file_commits("a[1].txt").unwrap();
+    let subjects: Vec<&str> = commits.iter().map(|commit| &*commit.subject).collect();
+    assert_eq!(subjects, ["second", "first"]);
+    assert_eq!(commits[0].id.len(), 40);
+    assert!(commits[0].at.contains('T'), "{}", commits[0].at);
+
+    let second = repo.file_commit_diff("a[1].txt", &commits[0].id).unwrap();
+    assert!(second.patch.contains("-one\n+two\n"), "{}", second.patch);
+    assert!(!second.patch.contains("a1.txt"), "{}", second.patch);
+    write("a[1].txt", "three\n");
+    write("a1.txt", "most\n");
+    let uncommitted = repo.working_diff(Some("a[1].txt")).unwrap();
+    assert!(
+        uncommitted.patch.contains("-two\n+three\n"),
+        "{uncommitted:?}"
+    );
+    assert!(!uncommitted.patch.contains("a1.txt"), "{uncommitted:?}");
+    // The first commit has no parent: the file is new in it.
+    let first = repo.file_commit_diff("a[1].txt", &commits[1].id).unwrap();
+    assert!(
+        first.patch.contains("--- /dev/null\n+++ b/a[1].txt\n"),
+        "{}",
+        first.patch
+    );
+    assert!(matches!(
+        repo.file_commit_diff("a[1].txt", "--output=x"),
+        Err(Error::BadRequest(_))
+    ));
+    assert!(matches!(
+        repo.file_commits("../a.txt"),
+        Err(Error::OutsideRepository { .. })
+    ));
 }
 
 /// A tracked file saved again with the same text has new stat data and no change. `git
@@ -317,7 +374,6 @@ fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
     let index = dir.path().join(".git/index");
     for against_head in [true, false] {
         if !against_head {
-            // No commit: the diff is of the index and the working tree.
             fs::remove_dir_all(dir.path().join(".git/refs/heads")).unwrap();
             assert_eq!(repo.head().unwrap(), None);
         }
@@ -326,9 +382,42 @@ fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
         opened.set_modified(touched).unwrap();
         drop(opened);
         let before = fs::read(&index).unwrap();
-        assert_eq!(repo.working_diff().unwrap(), PageDiff::default());
+        let diff = repo.working_diff(None).unwrap();
+        assert_eq!(diff.patch.is_empty(), against_head, "{diff:?}");
         assert!(fs::read(&index).unwrap() == before, "the index was written");
     }
+}
+
+/// Git refuses to add a nested repository with no commit, and so to snapshot the working tree.
+#[test]
+fn working_diff_shows_the_tracked_changes_beside_what_git_cannot_add() {
+    let dir = TempDir::new("repo-working-diff-unaddable");
+    init_repo(dir.path());
+    let repo = Repo::open(dir.path()).unwrap();
+    fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    repo.commit_all("first").unwrap();
+    fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+    let nested = dir.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "--quiet"]).unwrap();
+    fs::write(nested.join("b.txt"), "b\n").unwrap();
+    assert!(matches!(repo.snapshot(), Err(Error::Git { .. })));
+
+    for file in [None, Some("a.txt")] {
+        let diff = repo.working_diff(file).unwrap();
+        assert!(diff.patch.contains("-one\n+two\n"), "{diff:?}");
+        assert_eq!(diff.new_files_left_out, file.is_none());
+    }
+    // A new file asked for by name is not said to be committed.
+    fs::write(dir.path().join("new.txt"), "new\n").unwrap();
+    let diff = repo.working_diff(Some("new.txt")).unwrap();
+    assert_eq!(diff.patch, "");
+    assert!(diff.new_files_left_out);
+    // Once git can read it all again, so are the new files.
+    fs::remove_dir_all(nested.join(".git")).unwrap();
+    let diff = repo.working_diff(None).unwrap();
+    assert!(diff.patch.contains("+++ b/nested/b.txt\n"), "{diff:?}");
+    assert!(!diff.new_files_left_out);
 }
 
 /// A repository whose working tree changes `small.txt` (one line), `large.txt` (400
@@ -375,7 +464,7 @@ fn a_diff_within_the_total_is_whole_whatever_one_file_takes() {
         file: 1_000,
         read: u64::MAX,
     };
-    let diff = repo.working_diff_within(limits).unwrap();
+    let diff = repo.working_diff_within(None, limits).unwrap();
     assert_eq!(diff.too_large, []);
     assert_eq!(diff.patch.matches("\n+xxx").count(), 400);
     assert_eq!(
@@ -406,7 +495,7 @@ fn a_diff_over_the_total_drops_the_hunks_of_the_file_over_its_bound() {
         file: 5_000,
         read: u64::MAX,
     };
-    let diff = repo.working_diff_within(limits).unwrap();
+    let diff = repo.working_diff_within(None, limits).unwrap();
     assert_eq!(
         diff.too_large,
         [TooLarge {
@@ -455,7 +544,7 @@ fn a_file_read_before_the_total_was_passed_is_held_to_its_bound_too() {
         file: 5_000,
         read: u64::MAX,
     };
-    let diff = repo.working_diff_within(limits).unwrap();
+    let diff = repo.working_diff_within(None, limits).unwrap();
     assert_eq!(
         diff.too_large,
         [TooLarge {
@@ -478,13 +567,13 @@ fn a_diff_over_the_total_in_small_files_keeps_those_that_fit_and_lists_the_rest(
     fs::write(dir.path().join("large.txt"), "third\n").unwrap();
     // No file is over its bound, and the total is passed at the end of `old.txt`: the
     // files before it keep their hunks, and it and those after it their counts alone.
-    let whole = repo.working_diff().unwrap().patch;
+    let whole = repo.working_diff(None).unwrap().patch;
     let limits = DiffLimits {
         total: whole.find("diff --git a/small.txt").unwrap() as u64 - 1,
         file: 5_000,
         read: u64::MAX,
     };
-    let diff = repo.working_diff_within(limits).unwrap();
+    let diff = repo.working_diff_within(None, limits).unwrap();
     assert_eq!(files_with_hunks(&diff.patch), ["large.txt", "new.txt"]);
     let counts = |file, added, removed| TooLarge {
         file,
@@ -557,7 +646,7 @@ fn a_diff_past_what_is_read_is_cut_short_and_says_so() {
         file: u64::MAX,
         read: 3 * 1024 * 1024,
     };
-    let diff = repo.working_diff_within(limits).unwrap();
+    let diff = repo.working_diff_within(None, limits).unwrap();
     assert!(diff.cut_short);
     assert!(diff.patch.contains("+++ b/a.txt\n@@"), "a.txt is whole");
     assert!(
@@ -568,7 +657,7 @@ fn a_diff_past_what_is_read_is_cut_short_and_says_so() {
     assert_eq!(diff.too_large.len(), 1);
     assert_eq!(diff.too_large[0].file, 1);
 
-    let whole = repo.working_diff_within(DiffLimits::PAGE).unwrap();
+    let whole = repo.working_diff_within(None, DiffLimits::PAGE).unwrap();
     assert!(!whole.cut_short);
     assert!(whole.patch.contains("c.txt"));
 }
@@ -588,7 +677,7 @@ fn working_diff_shows_a_latin_1_change_and_outlasts_a_warning_for_every_file() {
     }
     repo.commit_all("first").unwrap();
     fs::write(dir.path().join("latin.txt"), b"th\xe9\n").unwrap();
-    let diff = repo.working_diff().unwrap().patch;
+    let diff = repo.working_diff(None).unwrap().patch;
     assert!(diff.contains("+th\u{fffd}\n"), "{diff}");
 
     // Each changed file has git warn that its line endings will change.
@@ -602,7 +691,7 @@ fn working_diff_shows_a_latin_1_change_and_outlasts_a_warning_for_every_file() {
         let repo = Repo::open(&root).unwrap();
         drop(
             done.send(
-                repo.working_diff()
+                repo.working_diff(None)
                     .map(|diff| diff.patch.matches("+two").count()),
             ),
         );
@@ -1182,4 +1271,97 @@ fn worktree_record_refuses_tampered_commondir_pointing_outside_common_dir() {
 
     let err = repo.worktree_record(&wt).unwrap_err();
     assert!(matches!(err, Error::NotAWorktree { .. }), "{err:?}");
+}
+
+#[test]
+fn commit_all_refuses_unmerged_conflicts_and_finishes_all_ours_merge_head() {
+    let dir = TempDir::new("repo-commit-all-merge-safety");
+    let root = dir.path();
+    git(root, &["init", "--quiet"]).unwrap();
+    git(root, &["config", "user.name", "Postil Test"]).unwrap();
+    git(
+        root,
+        &["config", "user.email", "postil-test@example.invalid"],
+    )
+    .unwrap();
+    fs::write(root.join("shared.txt"), "base\n").unwrap();
+    let repo = Repo::open(root).unwrap();
+    let base = repo.commit_all("base").unwrap();
+
+    git(root, &["checkout", "--quiet", "-b", "feature"]).unwrap();
+    fs::write(root.join("shared.txt"), "ours\n").unwrap();
+    let ours = repo.commit_all("ours").unwrap();
+
+    git(root, &["checkout", "--quiet", "-b", "upstream", &base]).unwrap();
+    fs::write(root.join("shared.txt"), "theirs\n").unwrap();
+    let theirs = repo.commit_all("theirs").unwrap();
+
+    git(root, &["checkout", "--quiet", "feature"]).unwrap();
+    // Start a conflicting merge: git exits non-zero and leaves MERGE_HEAD + unmerged entries.
+    assert!(git(root, &["merge", &theirs]).is_err());
+    assert!(repo.has_merge_head().unwrap());
+    assert_eq!(repo.unmerged_paths().unwrap(), vec!["shared.txt"]);
+
+    // `commit_all` MUST refuse rather than staging and committing `<<<<<<<` conflict markers.
+    let err = repo.commit_all("snapshot").unwrap_err();
+    assert!(
+        err.to_string().contains("unresolved merge conflicts"),
+        "{err}"
+    );
+    assert_eq!(repo.head().unwrap().as_deref(), Some(ours.as_str()));
+
+    // Resolving completely in favor of `ours` leaves zero diff vs `HEAD` while `MERGE_HEAD`
+    // remains on disk; `commit_all` must still finish the 2-parent merge commit.
+    fs::write(root.join("shared.txt"), "ours\n").unwrap();
+    git(root, &["add", "shared.txt"]).unwrap();
+    assert_eq!(repo.unmerged_paths().unwrap(), Vec::<String>::new());
+    assert!(repo.has_merge_head().unwrap());
+
+    let merged = repo.commit_all("resolved merge").unwrap();
+    assert_ne!(merged, ours);
+    assert!(!repo.has_merge_head().unwrap());
+    assert!(repo.is_ancestor(&ours, &merged).unwrap());
+    assert!(repo.is_ancestor(&theirs, &merged).unwrap());
+}
+
+#[test]
+fn fetch_pr_base_fetches_remote_branch_into_scoped_ref_and_rejects_bad_names() {
+    let dir = TempDir::new("repo-fetch-pr-base");
+    let remote_dir = dir.path().join("remote.git");
+    let work_dir = dir.path().join("work");
+    git(
+        dir.path(),
+        &["init", "--bare", "--quiet", remote_dir.to_str().unwrap()],
+    )
+    .unwrap();
+    fs::create_dir_all(&work_dir).unwrap();
+    git(&work_dir, &["init", "--quiet", "-b", "main"]).unwrap();
+    git(&work_dir, &["config", "user.name", "Postil Test"]).unwrap();
+    git(
+        &work_dir,
+        &["config", "user.email", "postil-test@example.invalid"],
+    )
+    .unwrap();
+    fs::write(work_dir.join("a.txt"), "one\n").unwrap();
+    let repo = Repo::open(&work_dir).unwrap();
+    let main_oid = repo.commit_all("init").unwrap();
+    git(
+        &work_dir,
+        &["remote", "add", "origin", remote_dir.to_str().unwrap()],
+    )
+    .unwrap();
+    git(&work_dir, &["push", "--quiet", "origin", "main"]).unwrap();
+
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let fetched = repo.fetch_pr_base("origin", 162, "main", &path).unwrap();
+    assert_eq!(fetched, main_oid);
+
+    assert!(matches!(
+        repo.fetch_pr_base("origin", 162, "--evil", &path),
+        Err(Error::BadRequest(_))
+    ));
+    assert!(matches!(
+        repo.fetch_pr_base("origin", 162, " ", &path),
+        Err(Error::BadRequest(_))
+    ));
 }

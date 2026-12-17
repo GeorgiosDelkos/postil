@@ -389,6 +389,10 @@ pub(crate) struct PrReviewOutcome {
     /// left out of it are still kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) not_recorded: Option<String>,
+    /// Actual verdict posted when GitHub required downgrading (for example, `APPROVE` or
+    /// `REQUEST_CHANGES` on the caller's own pull request downgraded to `COMMENT`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) effective_verdict: Option<PrReviewVerdict>,
 }
 
 /// Overall review verdict submitted to GitHub.
@@ -537,6 +541,50 @@ pub(crate) fn comment_issue(
     let args = ["issue", "comment", num.as_str(), "--body-file", "-"];
     let printed = run(program, dir, search_path, &args, Some(body))?;
     Ok(printed.trim().to_owned())
+}
+
+/// Close state reason passed to `gh issue close --reason`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IssueCloseReason {
+    /// Issue was fixed or implemented (`--reason completed`).
+    #[default]
+    Completed,
+    /// Issue is obsolete, irrelevant, or won't be done (`--reason "not planned"`).
+    NotPlanned,
+}
+
+impl IssueCloseReason {
+    fn as_gh_arg(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::NotPlanned => "not planned",
+        }
+    }
+}
+
+/// Closes GitHub issue `number` with `reason` using `gh issue close`.
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` fails (not signed in, missing issue, or lacking permission).
+pub(crate) fn close_issue(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    number: u64,
+    reason: IssueCloseReason,
+) -> Result<()> {
+    let num = number.to_string();
+    let args = [
+        "issue",
+        "close",
+        num.as_str(),
+        "--reason",
+        reason.as_gh_arg(),
+    ];
+    drop(run(program, dir, search_path, &args, None)?);
+    Ok(())
 }
 
 /// The last line of `text` that is an issue's URL: `https://` and `/issues/`.
@@ -776,6 +824,19 @@ pub(crate) fn pr_head(
             .and_then(Value::as_bool)
             .unwrap_or(false),
     })
+}
+
+/// Extracts the positive pull-request number from a GitHub `/pull/<n>` URL, if valid.
+pub(crate) fn pr_number_from_url(url: &str) -> Option<u64> {
+    let trimmed = url.trim();
+    url_host(trimmed)?;
+    let mut parts = trimmed.split('/').skip(3);
+    let (owner, name, pull, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if owner.is_empty() || name.is_empty() {
+        return None;
+    }
+    let number = number.split(['?', '#']).next()?.parse::<u64>().ok()?;
+    (pull == "pull" && number >= 1).then_some(number)
 }
 
 fn validate_pr_target(target: &str) -> Result<&str> {

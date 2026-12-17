@@ -72,6 +72,8 @@ pub(crate) use events::is_read_only_tool_call;
 use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot, undo_if_live};
 #[cfg(test)]
 use events::{is_merge_tool_call, permission_kinds};
+pub(crate) use log::sanitize_denied_label;
+pub(crate) use pull::OpenedPullRequest;
 #[cfg(test)]
 pub(crate) use room::{FLOOR, TestDisk};
 pub(crate) use slots::StartedUpdate;
@@ -134,9 +136,27 @@ const FORCE_AFTER: Duration = Duration::from_secs(3);
 /// immediately after (~10-30 ms).
 const AVAILABLE_COMMANDS_GRACE: Duration = Duration::from_millis(150);
 
+/// Callback invoked after a pull request merges (inside Postil or confirmed via `gh pr view`)
+/// so Site can prune the Hub cache, retire linked planning sessions, and retire sibling
+/// pipelines for the repo. Arguments: `(repo_root, pr_number, issue_numbers, skip_id)`.
+pub(crate) type PrMergedCallback =
+    Arc<dyn Fn(&Path, Option<u64>, &[u64], Option<&str>) + Send + Sync>;
+
+/// Callback invoked after a draft pull request is opened via [`Runner::open_pull_request`] so
+/// Site can immediately add it to the Hub PR list and trigger a background refresh.
+pub(crate) type PrOpenedCallback = Arc<dyn Fn(&Path, pull::OpenedPullRequest) + Send + Sync>;
+
 /// Tells the page that something changed. In the app it wakes the event loop, which calls
 /// the page; tests count the calls.
 pub(crate) type Notify = Arc<dyn Fn() + Send + Sync>;
+
+/// Prepared work and snapshots for starting a peer review chain.
+struct ReviewInputs {
+    notes: Vec<String>,
+    work: review::Work,
+    files: Vec<String>,
+    snapshots: ReviewSnapshots,
+}
 
 /// The two nudges the page hears, each for what it then reads again.
 #[derive(Clone)]
@@ -279,6 +299,12 @@ pub(crate) struct Runner {
     /// Optional Site-level callback asking sibling pooled repositories to evict idle worktrees
     /// when this repository's volume stays below `room::FLOOR` after exhausting its own.
     space_reclaimer: Mutex<Option<SpaceReclaimer>>,
+    /// Optional Site-level callback fired after a PR is merged so Hub cache and linked plans
+    /// are pruned immediately.
+    pr_merged_callback: Mutex<Option<PrMergedCallback>>,
+    /// Optional Site-level callback fired after a draft PR is opened so Hub's PR list updates
+    /// immediately.
+    pr_opened_callback: Mutex<Option<PrOpenedCallback>>,
     /// The pipelines file's run ids, each with its pipeline's, as read at the stamp kept with
     /// them ([`Runner::thread_of_pipeline_run`]): a run of no pipeline here is looked up in
     /// the file, and is asked about on every view of its thread.
@@ -359,6 +385,8 @@ impl Runner {
             pipelines: Mutex::new(pipelines),
             pipelines_stamp: Mutex::new(pipelines_stamp),
             space_reclaimer: Mutex::new(None),
+            pr_merged_callback: Mutex::new(None),
+            pr_opened_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
             starting_pipelines: Mutex::new(HashSet::new()),
@@ -379,6 +407,43 @@ impl Runner {
     /// while the shared volume is still below `room::FLOOR`.
     pub(crate) fn set_space_reclaimer(&self, reclaimer: Arc<dyn Fn(&Path) + Send + Sync>) {
         *lock(&self.space_reclaimer) = Some(reclaimer);
+    }
+
+    /// Wires a Site-level callback invoked after a PR merges so Site can prune the Hub cache
+    /// and retire linked planning sessions immediately.
+    pub(crate) fn set_pr_merged_callback(&self, cb: PrMergedCallback) {
+        *lock(&self.pr_merged_callback) = Some(cb);
+    }
+
+    /// Wires a Site-level callback invoked after a draft PR is opened so Site can immediately
+    /// update the Hub PR list and trigger a background refresh.
+    pub(crate) fn set_pr_opened_callback(&self, cb: PrOpenedCallback) {
+        *lock(&self.pr_opened_callback) = Some(cb);
+    }
+
+    /// Notifies Site (if wired) that `opened` was just created in this repository.
+    pub(super) fn notify_pr_opened(&self, opened: pull::OpenedPullRequest) {
+        let cb = lock(&self.pr_opened_callback).clone();
+        if let Some(cb) = cb {
+            cb(self.repo.root(), opened);
+        }
+    }
+
+    /// Notifies Site (if wired) that `pr_number` (and any `issue_numbers`) merged in this repo.
+    /// Returns `true` if a callback was registered and invoked.
+    pub(super) fn notify_pr_merged(
+        &self,
+        pr_number: Option<u64>,
+        issue_numbers: &[u64],
+        skip_id: Option<&str>,
+    ) -> bool {
+        let cb = lock(&self.pr_merged_callback).clone();
+        if let Some(cb) = cb {
+            cb(self.repo.root(), pr_number, issue_numbers, skip_id);
+            true
+        } else {
+            false
+        }
     }
 
     /// The prompt the notes `ids` make, as the agent will receive it: its text and the files
@@ -642,9 +707,22 @@ impl Runner {
             if state.header.plan.is_none() || state.live() {
                 return;
             }
-            let err = state.failure_reason();
-            let ok = state.status() == log::Status::Ended && err.is_none();
-            (state.header.id.clone(), ok, state.reply(), err)
+            let reply = state.reply();
+            let mut err = state.failure_reason();
+            let mut ok = state.status() == log::Status::Ended && err.is_none();
+            if ok
+                && reply.trim().is_empty()
+                && let Some(denied) = state
+                    .last_denied_permission()
+                    .filter(|d| d.after_last_message)
+            {
+                ok = false;
+                err = Some(format!(
+                    "The agent ended without replying after {}. Click Retry or switch models.",
+                    denied.describe(true)
+                ));
+            }
+            (state.header.id.clone(), ok, reply, err)
         };
         let cb = lock(&self.plan_callbacks).remove(&id);
         if let Some(cb) = cb {
@@ -1295,8 +1373,15 @@ impl Runner {
                 "no reviewers are set: add them in Settings".to_owned(),
             ));
         }
-        let reviewed = self.run_by_id(of)?;
-        let (notes, work, files, snapshots) = {
+        let ReviewInputs {
+            notes,
+            work,
+            files,
+            snapshots,
+        } = if let Some(pipeline) = self.pipeline_or_on_disk(of) {
+            self.pipeline_review_inputs(of, &pipeline)?
+        } else {
+            let reviewed = self.run_by_id(of)?;
             let state = reviewed.state();
             if state.header.review.is_some() {
                 return Err(Error::BadRequest(format!("{of} is itself a review")));
@@ -1320,7 +1405,12 @@ impl Runner {
                 before: state.snapshot(Point::Before).map(str::to_owned),
                 after: state.snapshot(Point::After).map(str::to_owned),
             };
-            (state.header.notes.clone(), work, files, snapshots)
+            ReviewInputs {
+                notes: state.header.notes.clone(),
+                work,
+                files,
+                snapshots,
+            }
         };
         let chain = Chain {
             stage: Stage {
@@ -1336,6 +1426,98 @@ impl Runner {
             memory,
         };
         self.start_stage(chain, Some(snapshots), None)
+    }
+
+    /// Builds the review inputs for a completed writable pipeline (Issue or writable Fix PR),
+    /// refreshing `work.diffs`, `files`, and `work.reply` from git/latest follow-ups so a final
+    /// review inspects every edit on the thread's branch rather than only the initial stage.
+    fn pipeline_review_inputs(
+        &self,
+        of: &str,
+        pipeline: &pipeline::PipelineRun,
+    ) -> Result<ReviewInputs> {
+        if pipeline.kind == crate::lane::WorkKind::PullRequest && !pipeline.writable_pr {
+            return Err(Error::BadRequest(format!(
+                "{of} only read: there are no changes to review"
+            )));
+        }
+        if pipeline.status != pipeline::PipelineStatus::Completed {
+            return Err(Error::BadRequest(format!(
+                "{of} is {}: finish it before starting a final review",
+                pipeline.status.label()
+            )));
+        }
+        let Some(impl_id) = pipeline.implement_run_id.as_deref() else {
+            return Err(Error::BadRequest(format!(
+                "{of} has no implementation run to review"
+            )));
+        };
+        let mut work = self.work_for_issue_review(pipeline, review::MemoryBlock::default());
+        let impl_run = self.run_by_id(impl_id)?;
+        let (before, impl_after) = {
+            let state = impl_run.state();
+            (
+                state.snapshot(Point::Before).map(str::to_owned),
+                state.snapshot(Point::After).map(str::to_owned),
+            )
+        };
+        let thread = thread::find(&self.repo, of).ok().flatten();
+        let before = before.or_else(|| thread.as_ref().map(|t| t.fork.clone()));
+        let after = thread
+            .as_ref()
+            .map(|t| t.tip.clone())
+            .or(impl_after.clone());
+
+        let mut files = edited_files(&work.diffs);
+        if let (Some(from), Some(to)) = (before.as_deref(), after.as_deref())
+            && from != to
+            && (after.as_deref() != impl_after.as_deref() || work.diffs.is_empty())
+            && let Ok(changed) = self.repo.changed_paths(from, to)
+        {
+            const MAX_DIFF_FILES: usize = 64;
+            let paths: Vec<String> = changed
+                .into_iter()
+                .take(MAX_DIFF_FILES)
+                .map(|c| c.path)
+                .collect();
+            let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let mut before_files = self.repo.read_many_at(from, &path_refs);
+            let mut after_files = self.repo.read_many_at(to, &path_refs);
+            let mut git_diffs = Vec::new();
+            for path in &paths {
+                let prev = before_files.remove(path);
+                let next = after_files.remove(path);
+                if prev.is_none() && next.is_none() {
+                    continue;
+                }
+                git_diffs.push(review::Diff {
+                    path: path.clone(),
+                    before: prev,
+                    after: next.unwrap_or_default(),
+                });
+            }
+            if !git_diffs.is_empty() {
+                work.diffs = git_diffs;
+                files = edited_files(&work.diffs);
+            } else if !paths.is_empty() {
+                files = paths;
+            }
+        }
+        if let Some(latest_id) = pipeline.history_run_ids.last()
+            && latest_id != impl_id
+            && let Ok(latest_run) = self.run_by_id(latest_id)
+        {
+            let latest_work = latest_run.state().work();
+            if !latest_work.reply.trim().is_empty() {
+                work.reply = latest_work.reply;
+            }
+        }
+        Ok(ReviewInputs {
+            notes: Vec::new(),
+            work,
+            files,
+            snapshots: ReviewSnapshots { before, after },
+        })
     }
 
     /// Reads only the header of run `of` (line 1 of its log), avoiding full `.jsonl` entry

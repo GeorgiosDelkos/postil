@@ -533,6 +533,54 @@ fn a_snapshot_point_is_recorded_once_and_only_while_the_run_is_live() {
     drop(fs::remove_dir_all(dir.parent().unwrap()));
 }
 
+/// Entries and the run's end carry their times, through the log and its summary, and a log from
+/// before entries had times still reads, without any.
+#[test]
+fn entries_and_the_run_s_end_keep_their_times_and_an_older_log_has_none() {
+    let dir = std::env::temp_dir()
+        .join(format!("postil-run-times-{}", std::process::id()))
+        .join("runs");
+    fs::create_dir_all(&dir).unwrap();
+    let run = create(&dir, "p");
+    let before = now_secs();
+    run.record(Entry::Started);
+    assert_eq!(run.view(0).ended_at, None, "still live");
+    run.record(Entry::Ended {
+        reason: StopReason::EndTurn,
+    });
+    let after = now_secs();
+    let ended = run.view(0).ended_at.expect("the end has a time");
+    assert!(
+        (before..=after).contains(&ended),
+        "{before} {ended} {after}"
+    );
+    drop(run);
+
+    let file = dir.join("R1.jsonl");
+    let written = fs::read_to_string(&file).unwrap();
+    for line in written.lines().skip(1) {
+        assert!(
+            line.starts_with(r#"{"kind":""#),
+            "the kind is first: {line}"
+        );
+    }
+    let read = Run::read(&file).unwrap().view(0);
+    assert_eq!(read.ended_at, Some(ended));
+    let json = serde_json::to_value(&read).unwrap();
+    assert_eq!(json["entries"][0]["kind"], "started");
+    assert!(json["entries"][0]["at"].as_u64().unwrap() >= before);
+    assert_eq!(read_summary(&file).unwrap().ended_at, Some(ended));
+
+    let mut older: String = written.lines().next().unwrap().to_owned();
+    older.push_str("\n{\"kind\":\"started\"}\n{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n");
+    fs::write(&file, older).unwrap();
+    let old = Run::read(&file).unwrap().view(0);
+    assert_eq!((old.status, old.ended_at), (Status::Ended, None));
+    let json = serde_json::to_value(&old).unwrap();
+    assert_eq!(json["entries"][0], serde_json::json!({ "kind": "started" }));
+    drop(fs::remove_dir_all(dir.parent().unwrap()));
+}
+
 /// A finding's memory is written only when it names one, and reads back; a log of
 /// another version, older or newer, is refused.
 #[test]

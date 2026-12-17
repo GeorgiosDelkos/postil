@@ -1,5 +1,5 @@
 // The left rail's Work Tree: this project's main work items (pipelines and threads) in three
-// urgency groups (Needs you, Working, Done), each with nested sub-work (Plan & Gate, Run /
+// urgency groups (You, Agents, Done), each with nested sub-work (Plan & Gate, Run /
 // Turns / Audit, Peer Review + reviewer stages, PR Review & Submit), plus a compact Open Notes
 // entry at the top when unsent margin notes exist. Clicking any root or sub-node opens it
 // inline in the unified Work view.
@@ -13,10 +13,12 @@ import {
   flattenVisibleTree,
   isNodeExpanded,
   stepTreeKey,
-  workSummary,
 } from "./work-tree.js";
 
 export { DONE_SHOWN };
+
+// The marks that have an icon, the one the timeline shows; an agent is its initial.
+const MARK_ICON = { PR: "pr", "#": "issue", "¶": "note", R: "alertCircle" };
 
 /**
  * Legacy flat grouping helper kept for unit tests and compatibility.
@@ -108,46 +110,23 @@ function digestNode(node, expandedMap, forcedOpen) {
 }
 
 /**
- * Renders the hierarchical Work Tree in `listEl` and its summary strip in `summaryEl`.
+ * Renders the hierarchical Work Tree in `listEl`.
  * `data()` returns `{ tree, selectedKey, everything }`. `open(node)` opens the clicked node
- * in the unified Work view; `showInbox()` shows the Work Tree in place of the file list.
+ * in the unified Work view.
  */
-export function inboxView({
-  listEl,
-  summaryEl,
-  data,
-  open,
-  showInbox,
-  onDeleteItem = null,
-  onClearDone = null,
-}) {
+export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone = null }) {
   let lastDigest = null;
   let lastTree = null;
   let lastSelectedKey = null;
   // User expand/collapse overrides keyed by `node.key` (`Map<string, boolean>`).
   const expandedMap = new Map();
   let treeBody = null;
-  let mountedControls = null;
 
-  function ensureStructure(controlsEl) {
-    if (!treeBody) {
-      treeBody = el("div", "inbox-tree-body");
-      listEl.replaceChildren(treeBody);
-    }
-    if (controlsEl && controlsEl !== mountedControls) {
-      mountedControls?.remove();
-      mountedControls = controlsEl;
-      listEl.prepend(controlsEl);
-    } else if (!controlsEl && mountedControls) {
-      mountedControls.remove();
-      mountedControls = null;
-    }
+  function ensureStructure() {
+    if (treeBody) return;
+    treeBody = el("div", "inbox-tree-body");
+    listEl.replaceChildren(treeBody);
   }
-
-  summaryEl.addEventListener("click", () => {
-    showInbox();
-    (listEl.querySelector(".inbox-row, .inbox-sub-row") ?? listEl).focus();
-  });
 
   // Standard macOS outline keyboard navigation across visible tree rows.
   listEl.addEventListener("keydown", (event) => {
@@ -223,14 +202,14 @@ export function inboxView({
     btn.dataset.focusKey = `inbox:${node.key}`;
     btn.title = node.label;
 
-    const mark = el("span", "inbox-mark", node.mark || "·");
+    const mark = el("span", "inbox-mark");
+    if (MARK_ICON[node.mark]) mark.append(uiIcon(MARK_ICON[node.mark]));
+    else mark.textContent = node.mark || "·";
     const text = el("span", "inbox-text");
     text.append(el("span", "inbox-title", node.label), el("span", "inbox-sub", node.sub));
     btn.append(mark, text);
     if (node.badge) {
       btn.append(el("span", `inbox-sub-badge tone-${node.tone}`, node.badge));
-    } else if (node.tone === "attention" || node.tone === "live") {
-      btn.append(el("span", `inbox-dot tone-${node.tone}`));
     }
     btn.addEventListener("click", () => {
       if (node.children?.length && !expanded) {
@@ -338,8 +317,8 @@ export function inboxView({
     if (clearDone && onClearDone && count > 0) {
       const clearBtn = el("button", "inbox-group-clear", "Clear");
       clearBtn.type = "button";
-      clearBtn.title = "Clear safe done work items and reclaim disk space";
-      clearBtn.setAttribute("aria-label", "Clear done work items");
+      clearBtn.title = "Clear finished local notes and asks and reclaim disk space";
+      clearBtn.setAttribute("aria-label", "Clear finished local notes and asks");
       clearBtn.dataset.focusKey = "inbox-clear-done";
       const resetClear = () => {
         clearBtn.classList.remove("armed");
@@ -369,9 +348,9 @@ export function inboxView({
 
   function render() {
     const given = data();
-    const { tree, selectedKey = null, everything = false, controls = null } = given;
+    const { tree, selectedKey = null, everything = false } = given;
     if (!tree) return;
-    ensureStructure(everything ? controls : null);
+    ensureStructure();
     lastTree = tree;
     lastSelectedKey = selectedKey;
 
@@ -384,13 +363,16 @@ export function inboxView({
       }
     }
 
+    const openPrs = tree.openPrs ?? [];
     const digest = JSON.stringify([
       selectedKey,
       everything,
+      tree.openPrsCount ?? openPrs.length,
       tree.doneCount,
       tree.openNotes ? digestNode(tree.openNotes, expandedMap, forcedOpen) : null,
       tree.needsYou.map((n) => digestNode(n, expandedMap, forcedOpen)),
       tree.working.map((n) => digestNode(n, expandedMap, forcedOpen)),
+      openPrs.map((n) => digestNode(n, expandedMap, forcedOpen)),
       tree.done.map((n) => digestNode(n, expandedMap, forcedOpen)),
     ]);
     if (digest === lastDigest) return;
@@ -401,10 +383,17 @@ export function inboxView({
       nodes.push(buildNodeSubtree(tree.openNotes, selectedKey, forcedOpen));
     }
     if (tree.needsYou.length) {
-      nodes.push(...group("Needs you", tree.needsYou, selectedKey, forcedOpen, "attention"));
+      nodes.push(...group("You", tree.needsYou, selectedKey, forcedOpen, "attention"));
     }
     if (tree.working.length) {
-      nodes.push(...group("Working", tree.working, selectedKey, forcedOpen));
+      nodes.push(...group("Agents", tree.working, selectedKey, forcedOpen));
+    }
+    if (openPrs.length) {
+      nodes.push(
+        ...group("Open PRs", openPrs, selectedKey, forcedOpen, null, openPrs.length, {
+          deletable: true,
+        }),
+      );
     }
     if (tree.done.length) {
       nodes.push(
@@ -421,11 +410,6 @@ export function inboxView({
       nodes.push(el("div", "inbox-empty", text));
     }
     keepFocus(treeBody, () => treeBody.replaceChildren(...nodes));
-
-    const summary = workSummary(tree);
-    summaryEl.hidden = !summary;
-    summaryEl.textContent = summary;
-    summaryEl.classList.toggle("tone-attention", tree.needsYou.length > 0);
   }
 
   render();

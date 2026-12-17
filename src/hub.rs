@@ -210,6 +210,13 @@ impl HubItem {
     }
 }
 
+/// Result of closing a GitHub issue from the Hub (optionally posting an explanatory comment).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloseIssueOutcome {
+    pub(crate) comment_url: Option<String>,
+    pub(crate) comment_error: Option<String>,
+}
+
 /// Open GitHub pull request in the same repository that links and closes a Hub issue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -446,6 +453,30 @@ const FULL_REFRESH_SECS: u64 = 15 * 60;
 /// creation. Past it, an issue a fetch leaves out is taken as gone (closed since, say).
 const CREATED_GRACE_SECS: u64 = 5 * 60;
 
+/// GitHub's hard maximum length for an issue comment body (in Unicode scalar values).
+const MAX_GITHUB_COMMENT_CHARS: usize = 65_536;
+
+/// Strips from `items`, a full fetch, issues or PRs closed/merged here less than
+/// [`CREATED_GRACE_SECS`] ago so an in-flight sync that ran before the close/merge cannot
+/// resurrect them or raise a spurious opened event. Entries are dropped once a full fetch omits
+/// them or the grace expires.
+fn prune_closed(pending: &mut Vec<(WorkKind, u64, u64)>, items: &mut Vec<HubItem>, now: u64) {
+    pending.retain(|&(kind, number, at)| {
+        let still_present = items.iter().any(|i| i.kind == kind && i.number == number);
+        if !still_present {
+            return false;
+        }
+        if now
+            .checked_sub(at)
+            .is_none_or(|passed| passed >= CREATED_GRACE_SECS)
+        {
+            return false;
+        }
+        items.retain(|i| !(i.kind == kind && i.number == number));
+        true
+    });
+}
+
 /// Merges into `items`, a full fetch, the issues created here that it leaves out, and keeps in
 /// `pending` those still owed a fetch of their own: not listed yet, and created less than
 /// [`CREATED_GRACE_SECS`] before `now`.
@@ -480,6 +511,9 @@ struct RepoSyncState {
     /// Issues created here, with when: merged into what a full fetch returns until it lists
     /// them itself, or [`CREATED_GRACE_SECS`] passes ([`merge_created`]).
     pending_created: Vec<(HubItem, u64)>,
+    /// Issues or PRs closed/merged here, with when: stripped from an in-flight full fetch until
+    /// GitHub omits them or [`CREATED_GRACE_SECS`] passes ([`prune_closed`]).
+    pending_closed: Vec<(WorkKind, u64, u64)>,
     syncing: bool,
     generation: u64,
     last_synced: Option<u64>,
@@ -930,6 +964,20 @@ impl HubManager {
     /// Returns the current unread Hub event count without cloning items or inspecting repos.
     pub(crate) fn unread_events(&self) -> usize {
         lock(&self.inner).events.unread_count()
+    }
+
+    /// Returns the total open issues and pull requests across currently selected monitored repos
+    /// from the in-memory snapshot (no repo opens or filesystem I/O, keeping `/api/hub/badge`
+    /// fast).
+    pub(crate) fn open_item_count(&self) -> usize {
+        let inner = lock(&self.inner);
+        inner
+            .repos
+            .iter()
+            .filter(|entry| entry.selected)
+            .filter_map(|entry| inner.by_path.get(&entry.path))
+            .map(|state| state.items.len())
+            .sum()
     }
 
     /// Marks one event (`Some(id)`) or all events (`None`) as read and persists the event store.
@@ -1645,6 +1693,350 @@ impl HubManager {
         Ok(item)
     }
 
+    /// Closes GitHub issue `number` in a monitored repository via `gh issue close`, optionally
+    /// posts an explanatory comment via `gh issue comment`, and removes the closed issue from the
+    /// local Hub cache immediately.
+    ///
+    /// Closing runs before commenting so a permission/not-found failure never leaves a stray
+    /// "closing this issue" comment on an open issue. If closing succeeds and commenting fails,
+    /// the issue is still removed from the Hub cache and `comment_error` carries the reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::BadRequest`] for an invalid issue number or unmonitored repository, or
+    /// [`Error::GitHub`] when `gh` is unavailable or fails to close the issue.
+    pub(crate) fn close_issue(
+        &self,
+        repo_path: &str,
+        number: u64,
+        reason: github::IssueCloseReason,
+        comment: &str,
+    ) -> Result<CloseIssueOutcome> {
+        if number == 0 {
+            return Err(Error::BadRequest(
+                "issue number must be positive".to_owned(),
+            ));
+        }
+        let trimmed_comment = comment.trim_end();
+        if trimmed_comment.chars().count() > MAX_GITHUB_COMMENT_CHARS {
+            return Err(Error::BadRequest(format!(
+                "closing comment exceeds GitHub's {MAX_GITHUB_COMMENT_CHARS}-character limit"
+            )));
+        }
+        let canonical = canonical_or_raw(repo_path);
+        let key_used = {
+            let inner = lock(&self.inner);
+            inner
+                .repos
+                .iter()
+                .find(|r| r.path == canonical || r.path == repo_path)
+                .map(|r| r.path.clone())
+        }
+        .ok_or_else(|| Error::BadRequest(format!("repository is not in Hub: {repo_path}")))?;
+
+        let repo = self.open_repo(&key_used)?;
+        let search_path = self.agents.wait();
+        let Some(gh) = agents::find_program("gh", &search_path) else {
+            return Err(Error::GitHub {
+                command: "gh issue close".to_owned(),
+                message: "GitHub CLI (`gh`) is not installed on PATH".to_owned(),
+            });
+        };
+
+        github::close_issue(&gh, repo.root(), &search_path, number, reason)?;
+
+        let (comment_url, comment_error) = if trimmed_comment.trim().is_empty() {
+            (None, None)
+        } else {
+            match github::comment_issue(&gh, repo.root(), &search_path, number, trimmed_comment) {
+                Ok(url) => ((!url.is_empty()).then_some(url), None),
+                Err(err) => (None, Some(error_chain(&err))),
+            }
+        };
+
+        let writing = lock(&self.cache_writes);
+        let to_save = {
+            let mut inner = lock(&self.inner);
+            inner.by_path.get_mut(&key_used).and_then(|state| {
+                let prev_len = state.items.len();
+                state.items.retain(|existing| {
+                    !(existing.kind == WorkKind::Issue && existing.number == number)
+                });
+                state.pending_created.retain(|(existing, _)| {
+                    !(existing.kind == WorkKind::Issue && existing.number == number)
+                });
+                state
+                    .pending_closed
+                    .retain(|&(k, n, _)| !(k == WorkKind::Issue && n == number));
+                state
+                    .pending_closed
+                    .push((WorkKind::Issue, number, now_secs()));
+                // Force the next background sync to perform a full refresh rather than trusting
+                // an ETag captured while this close was in flight.
+                state.events_etag = None;
+                state.full_fetch_wanted = true;
+                (state.items.len() != prev_len)
+                    .then(|| state.cache_snapshot())
+                    .flatten()
+            })
+        };
+        if let Some((ts, items, etag)) = to_save {
+            save_repo_cache(&repo, ts, &items, etag);
+        }
+        drop(writing);
+        (self.notify)();
+        Ok(CloseIssueOutcome {
+            comment_url,
+            comment_error,
+        })
+    }
+
+    /// Resolves the `inner.by_path` key matching `repo_path` (exact match first, then canonical
+    /// fallback on both `repo_path` and stored keys so symlinked repo paths still match).
+    fn resolve_state_key(
+        by_path: &HashMap<String, RepoSyncState>,
+        repo_path: &Path,
+    ) -> Option<String> {
+        let key_str = repo_path.to_string_lossy();
+        if by_path.contains_key(key_str.as_ref()) {
+            return Some(key_str.into_owned());
+        }
+        let canonical = repo_path.canonicalize().ok()?;
+        let canonical_str = canonical.to_string_lossy();
+        if by_path.contains_key(canonical_str.as_ref()) {
+            return Some(canonical_str.into_owned());
+        }
+        by_path.keys().find_map(|k| {
+            Path::new(k)
+                .canonicalize()
+                .ok()
+                .filter(|c| c == &canonical)
+                .map(|_| k.clone())
+        })
+    }
+
+    /// Returns the set of currently cached open issue numbers for `repo_path`, if synced.
+    pub(crate) fn open_issue_numbers(
+        &self,
+        repo_path: &Path,
+    ) -> Option<std::collections::HashSet<u64>> {
+        let inner = lock(&self.inner);
+        let key = Self::resolve_state_key(&inner.by_path, repo_path)?;
+        let state = inner.by_path.get(&key)?;
+        if !state.has_synced_once {
+            return None;
+        }
+        Some(
+            state
+                .items
+                .iter()
+                .filter(|item| item.kind == WorkKind::Issue)
+                .map(|item| item.number)
+                .collect(),
+        )
+    }
+
+    /// Immediately removes a merged pull request (and any linked closing issues) from the cached
+    /// Hub list for `repo_path`, records them in `pending_closed` so an in-flight sync cannot
+    /// resurrect them, saves the cache, and notifies listeners. Returns all closed issue numbers
+    /// discovered for that PR (union of `extra_issues`, the PR's closing/linked issues, and any
+    /// cached issue whose `linked_pr` pointed to `pr_number`).
+    pub(crate) fn prune_merged_pr(
+        &self,
+        repo_path: &Path,
+        pr_number: Option<u64>,
+        extra_issues: &[u64],
+    ) -> Vec<u64> {
+        if pr_number.is_none() && extra_issues.is_empty() {
+            return Vec::new();
+        }
+        let mut closed_issues: Vec<u64> = extra_issues.to_vec();
+        let writing = lock(&self.cache_writes);
+        let mut mutated = false;
+        let to_save = {
+            let mut inner = lock(&self.inner);
+            Self::resolve_state_key(&inner.by_path, repo_path).and_then(|key| {
+                let state = inner.by_path.get_mut(&key)?;
+                if let Some(pr_num) = pr_number {
+                    for item in &state.items {
+                        if item.kind == WorkKind::PullRequest && item.number == pr_num {
+                            for issue_num in item
+                                .linked_issues
+                                .iter()
+                                .copied()
+                                .chain(pr_closing_issues(item))
+                            {
+                                if !closed_issues.contains(&issue_num) {
+                                    closed_issues.push(issue_num);
+                                }
+                            }
+                        } else if item.kind == WorkKind::Issue
+                            && item.linked_pr.as_ref().is_some_and(|l| l.number == pr_num)
+                            && !closed_issues.contains(&item.number)
+                        {
+                            closed_issues.push(item.number);
+                        }
+                    }
+                }
+                let prev_len = state.items.len();
+                let now = now_secs();
+                state.items.retain(|item| {
+                    let drop_pr = pr_number
+                        .is_some_and(|n| item.kind == WorkKind::PullRequest && item.number == n);
+                    let drop_issue =
+                        item.kind == WorkKind::Issue && closed_issues.contains(&item.number);
+                    !(drop_pr || drop_issue)
+                });
+                if let Some(pr_num) = pr_number {
+                    state
+                        .pending_closed
+                        .retain(|&(k, n, _)| !(k == WorkKind::PullRequest && n == pr_num));
+                    state
+                        .pending_closed
+                        .push((WorkKind::PullRequest, pr_num, now));
+                    mutated = true;
+                }
+                for &issue_num in &closed_issues {
+                    state.pending_created.retain(|(existing, _)| {
+                        !(existing.kind == WorkKind::Issue && existing.number == issue_num)
+                    });
+                    state
+                        .pending_closed
+                        .retain(|&(k, n, _)| !(k == WorkKind::Issue && n == issue_num));
+                    state.pending_closed.push((WorkKind::Issue, issue_num, now));
+                    mutated = true;
+                }
+                if let Some(pr_num) = pr_number {
+                    state.pending_created.retain(|(existing, _)| {
+                        !(existing.kind == WorkKind::PullRequest && existing.number == pr_num)
+                    });
+                }
+                if mutated {
+                    state.events_etag = None;
+                    state.full_fetch_wanted = true;
+                }
+                (state.items.len() != prev_len)
+                    .then(|| state.cache_snapshot())
+                    .flatten()
+            })
+        };
+        if let Some((ts, items, etag)) = to_save
+            && let Ok(repo) = Repo::open(repo_path)
+        {
+            save_repo_cache(&repo, ts, &items, etag);
+        }
+        drop(writing);
+        if mutated {
+            (self.notify)();
+        }
+        closed_issues
+    }
+
+    /// Immediately inserts a newly opened pull request into the cached Hub item list for
+    /// `repo_path` (when monitored in Hub), records it in `pending_created` so an in-flight sync
+    /// cannot drop it while GitHub's list catches up, saves the cache when already synced once,
+    /// and notifies listeners. Returns the matched Hub repository key so the caller can trigger a
+    /// background sync to hydrate full GitHub metadata and checks.
+    pub(crate) fn record_opened_pr(
+        &self,
+        repo_path: &Path,
+        opened: &crate::run::OpenedPullRequest,
+    ) -> Option<String> {
+        self.follow_file();
+        let canonical = repo_path.canonicalize().ok();
+        let raw_str = repo_path.to_string_lossy();
+        let writing = lock(&self.cache_writes);
+        let (matched_key, inserted, to_save) = {
+            let mut inner = lock(&self.inner);
+            let key = inner
+                .repos
+                .iter()
+                .find(|r| {
+                    r.path == raw_str.as_ref()
+                        || canonical.as_ref().is_some_and(|c| {
+                            c.to_string_lossy() == r.path
+                                || Path::new(&r.path).canonicalize().ok().as_ref() == Some(c)
+                        })
+                })
+                .map(|r| r.path.clone());
+            let key = key?;
+            let state = inner.by_path.entry(key.clone()).or_default();
+            // If `gh pr create` recovered an already-existing PR that Hub already tracks (e.g. a
+            // non-draft PR with real checks/reviews), keep the richer entry intact and just mark
+            // the repo for an immediate full refresh so we never emit a bogus draft->ready event.
+            let already_tracked = state.items.iter().any(|existing| {
+                existing.kind == WorkKind::PullRequest && existing.number == opened.number
+            });
+            if already_tracked {
+                state.events_etag = None;
+                state.full_fetch_wanted = true;
+                (key, false, None)
+            } else {
+                let repo_name = Path::new(&key)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&key)
+                    .to_owned();
+                let mut item = evaluate_pr(
+                    &key,
+                    &repo_name,
+                    github::GhPr {
+                        number: opened.number,
+                        title: opened.title.clone(),
+                        body: opened.body.clone(),
+                        url: opened.url.clone(),
+                        labels: Vec::new(),
+                        assignees: Vec::new(),
+                        author: String::new(),
+                        head_ref: opened.head_ref.clone(),
+                        head_oid: opened.head_oid.clone(),
+                        base_ref: opened.base_ref.clone(),
+                        is_draft: opened.is_draft,
+                        is_cross_repository: false,
+                        mergeable: String::new(),
+                        review_decision: String::new(),
+                        checks_state: String::new(),
+                        checks: Vec::new(),
+                        additions: 0,
+                        deletions: 0,
+                        changed_files: opened.changed_files,
+                        created_at: String::new(),
+                        updated_at: String::new(),
+                    },
+                    Vec::new(),
+                    &[],
+                );
+                item.created_here = true;
+                item.linked_issues = pr_closing_issues(&item);
+                state.items.push(item.clone());
+                state.pending_created.retain(|(existing, _)| {
+                    !(existing.kind == WorkKind::PullRequest && existing.number == item.number)
+                });
+                state
+                    .pending_closed
+                    .retain(|&(k, n, _)| !(k == WorkKind::PullRequest && n == item.number));
+                state.pending_created.push((item, now_secs()));
+                state.events_etag = None;
+                state.full_fetch_wanted = true;
+                let snapshot = state
+                    .has_synced_once
+                    .then(|| state.cache_snapshot())
+                    .flatten();
+                (key, true, snapshot)
+            }
+        };
+        if let Some((ts, items, etag)) = to_save
+            && let Some(repo) = self.cached_repo(&matched_key)
+        {
+            save_repo_cache(&repo, ts, &items, etag);
+        }
+        drop(writing);
+        if inserted {
+            (self.notify)();
+        }
+        Some(matched_key)
+    }
+
     /// Keeps `item`, an issue just made in `key`, with its repository's items under the locks
     /// [`Self::create_issue`] holds, and selects the repository when it is not: only when
     /// `may_select` (the file's lock was asked for), else [`Kept::LockFirst`]. Returns where it
@@ -1681,10 +2073,12 @@ impl HubManager {
             ..item.clone()
         };
         state.items.push(created.clone());
-        // Only issues are created here, so the number alone names one.
+        state.pending_created.retain(|(existing, _)| {
+            !(existing.kind == item.kind && existing.number == item.number)
+        });
         state
-            .pending_created
-            .retain(|(existing, _)| existing.number != item.number);
+            .pending_closed
+            .retain(|&(k, n, _)| !(k == item.kind && n == item.number));
         state.pending_created.push((created, now_secs()));
         // A repository never synced is not made to look synced: its next sync stays due,
         // and no cache is written, which a restart would read as a whole snapshot of the
@@ -1953,7 +2347,9 @@ impl HubManager {
                     (None, Vec::new(), Vec::new(), None)
                 }
                 Ok(SyncFetch::Updated { mut items, etag }) => {
-                    merge_created(&mut state.pending_created, &mut items, now_secs());
+                    let now = now_secs();
+                    merge_created(&mut state.pending_created, &mut items, now);
+                    prune_closed(&mut state.pending_closed, &mut items, now);
                     // What the items held as this sync lands, an excerpt stored while it
                     // fetched included: kept for a pull request at the same head.
                     carry_sync_state(&state.items, &mut items, use_memory);

@@ -351,29 +351,79 @@ export function pipelineTailId(pipeline) {
 }
 
 // - Read-only PR: Audit Runs (stage list) · PR Review & Submit
-function buildPipelineNode(pipeline, runMap, childrenByParent) {
+function buildPipelineNode(
+  pipeline,
+  runMap,
+  childrenByParent,
+  reviewsByTarget,
+  knownViews,
+  threadOf,
+) {
   const rootKey = `pipeline:${pipeline.id}`;
   const stages = pipeline.stages ?? [];
   const isReadOnlyPr = pipeline.kind === "pullRequest" && !pipeline.writablePr;
   const kindWord =
     pipeline.kind === "pullRequest" ? `PR #${pipeline.number}` : `Issue #${pipeline.number}`;
 
-  // Detect any waiting permission/question on a stage or follow-up of this pipeline.
+  // Detect any waiting permission/question on a stage, follow-up, or post-fix peer review.
   const tailId = pipelineTailId(pipeline);
   const followUps = collectFollowUps(tailId, childrenByParent);
+  const postFixReview = summarizePeerReview(pipeline.id, reviewsByTarget, knownViews);
   const stageRuns = stages.map((s) => (s.runId ? runMap.get(s.runId) : null)).filter(Boolean);
   const allPipeRuns = [...stageRuns, ...followUps];
   const waitingRun = allPipeRuns.find((r) => r.needsAttention) ?? null;
   const liveFollowUp = followUps.find((r) => isLiveStatus(r.status)) ?? null;
 
+  const isWritablePr = pipeline.kind === "pullRequest" && Boolean(pipeline.writablePr);
+  const thread = threadOf ? threadOf(pipeline.id) : null;
+  const pr = thread?.pullRequest ?? null;
+  const prOpen = pr?.state === "open";
+  const prDraft = pr ? pr.isDraft !== false : false;
+  const prMergedOrClosed = pr?.state === "merged" || pr?.state === "closed";
+  const threadActionable = thread?.state === "open" || thread?.state === "evicted";
+  const threadApplied = !pr && thread?.state === "applied";
+  const threadDiscarded = !pr && thread?.state === "discarded";
+  const ahead = Boolean(prOpen && pr?.lastPushed && thread?.tip && pr.lastPushed !== thread.tip);
+  const liveWork =
+    isPipelineActive(pipeline) || Boolean(liveFollowUp) || Boolean(postFixReview?.live);
+  const readyToOpenPr =
+    pipeline.kind === "issue" &&
+    pipeline.status === "completed" &&
+    !pr &&
+    (thread ? threadActionable : true);
+  const failedOrStopped =
+    pipeline.status === "failed" ||
+    pipeline.status === "stopped" ||
+    postFixReview?.outcome?.tone === "failed";
   const pendingPrSubmit =
-    isReadOnlyPr && pipeline.status === "completed" && !pipeline.prReviewSubmitted;
-  const needsYou =
+    isReadOnlyPr &&
+    pipeline.status === "completed" &&
+    !pipeline.prReviewSubmitted &&
+    !prMergedOrClosed;
+  const externallyClosedWithLocalWork = prMergedOrClosed && threadActionable;
+
+  const urgentAttention =
     pipeline.status === "awaitingGate" ||
-    (pipeline.status === "needsDecision" && !liveFollowUp) ||
     Boolean(waitingRun) ||
-    pendingPrSubmit;
-  const working = !needsYou && (isPipelineActive(pipeline) || Boolean(liveFollowUp));
+    Boolean(postFixReview?.needsAttention);
+  const needsYou =
+    urgentAttention ||
+    (!liveWork &&
+      (pipeline.status === "needsDecision" ||
+        pendingPrSubmit ||
+        readyToOpenPr ||
+        ahead ||
+        failedOrStopped ||
+        externallyClosedWithLocalWork));
+  const working = !needsYou && liveWork;
+  const isOpenPr =
+    !needsYou &&
+    !working &&
+    Boolean(
+      prOpen ||
+      (isReadOnlyPr && pipeline.prReviewSubmitted && !prMergedOrClosed) ||
+      (isWritablePr && !prMergedOrClosed && !threadApplied && !threadDiscarded),
+    );
 
   const children = [];
 
@@ -554,26 +604,52 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
         meta: { pipelineId: pipeline.id },
       });
     }
+
+    if (postFixReview) {
+      children.push(
+        buildPeerReviewSubNode(
+          rootKey,
+          pipeline.id,
+          postFixReview,
+          revStages.length > 0 ? "Final Review" : "Review",
+        ),
+      );
+    }
   }
 
   let sub;
   if (pipeline.status === "awaitingGate") sub = `${kindWord} · Plan Gate`;
-  else if (pipeline.status === "needsDecision" && !liveFollowUp) {
-    sub = `${kindWord} · Needs Decision`;
-  } else if (waitingRun) sub = `${kindWord} · Needs you`;
-  else if (pendingPrSubmit) sub = `${kindWord} · Ready to submit`;
+  else if (waitingRun || postFixReview?.needsAttention) sub = `${kindWord} · Needs you`;
+  else if (postFixReview?.live) sub = `${kindWord} · Reviewing…`;
   else if (working) sub = `${kindWord} · Working`;
-  else sub = `${kindWord} · ${pipelineStatusLabel(pipeline.status)}`;
+  else if (pipeline.status === "needsDecision") sub = `${kindWord} · Needs Decision`;
+  else if (failedOrStopped) sub = `${kindWord} · ${pipelineStatusLabel(pipeline.status)}`;
+  else if (pendingPrSubmit) sub = `${kindWord} · Ready to submit`;
+  else if (externallyClosedWithLocalWork) sub = `${kindWord} · PR closed (local commits)`;
+  else if (ahead) sub = `${kindWord} · Review & push`;
+  else if (readyToOpenPr) sub = `${kindWord} · Open draft PR`;
+  else if (prOpen) sub = `${kindWord} · ${prDraft ? "Draft PR" : "Open PR"}`;
+  else if (isReadOnlyPr && pipeline.prReviewSubmitted && !prMergedOrClosed) {
+    sub = `${kindWord} · Reviewed · Open PR`;
+  } else if (threadApplied) sub = `${kindWord} · Applied locally`;
+  else if (threadDiscarded) sub = `${kindWord} · Discarded`;
+  else if (pr?.state === "merged") sub = `${kindWord} · PR merged`;
+  else if (pr?.state === "closed") sub = `${kindWord} · PR closed`;
+  else sub = `${kindWord} · Open PR`;
 
-  const tone = needsYou
+  const tone = urgentAttention
     ? "attention"
     : working
       ? "live"
-      : pipeline.status === "failed"
+      : pipeline.status === "failed" || postFixReview?.outcome?.tone === "failed"
         ? "failed"
-        : "done";
+        : needsYou
+          ? "attention"
+          : "done";
   const hasReview =
-    isReadOnlyPr || stages.some((s) => s.kind === "reviewPropose" || s.kind === "reviewJudge");
+    isReadOnlyPr ||
+    Boolean(postFixReview) ||
+    stages.some((s) => s.kind === "reviewPropose" || s.kind === "reviewJudge");
 
   return {
     key: rootKey,
@@ -593,15 +669,61 @@ function buildPipelineNode(pipeline, runMap, childrenByParent) {
       pipeline,
       needsYou,
       working,
+      isOpenPr,
       hasReview,
       pendingPrSubmit,
     },
   };
 }
 
+// Builds the expandable Peer Review sub-node shared by standalone threads and post-fix
+// pipeline reviews, using `thread:<threadId>:review` keys that `runs-view.js` renders directly.
+function buildPeerReviewSubNode(parentKey, threadId, review, label) {
+  const revKey = `thread:${threadId}:review`;
+  const revTone = review.needsAttention
+    ? "attention"
+    : review.live
+      ? "live"
+      : review.outcome.tone === "busy"
+        ? "live"
+        : review.outcome.tone;
+  const stageLeaves = review.stages.map((stage) => {
+    const judges = review.reviewers > 1 && stage.review?.reviewer === review.reviewers;
+    const role = judges ? "judges" : "proposes";
+    return {
+      key: `thread:${threadId}:review-stage:${stage.id}`,
+      parentKey: revKey,
+      kind: "review-stage",
+      depth: 2,
+      label: `${stage.review?.reviewer ?? ""}. ${stage.agent || "Reviewer"} · ${role}`,
+      sub: stage.id,
+      badge: stage.id,
+      tone: stage.needsAttention ? "attention" : entryStatusTone(stage),
+      icon: stage.needsAttention ? "needs" : entryIconKind(stage),
+      children: [],
+      defaultExpanded: false,
+      meta: { threadId, runId: stage.id },
+    };
+  });
+  return {
+    key: revKey,
+    parentKey,
+    kind: "thread-review",
+    depth: 1,
+    label,
+    sub: "",
+    badge: review.outcome.label,
+    tone: revTone,
+    icon: review.needsAttention ? "needs" : review.outcome.icon,
+    children: stageLeaves,
+    defaultExpanded: review.needsAttention || review.live,
+    meta: { threadId, review },
+  };
+}
+
 // Builds a root tree node for a standalone Note/Ask thread, attaching Run (with follow-ups)
 // and Peer Review (with reviewer stages) as sub-work whenever present.
-function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
+function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, threadOf) {
   const rootKey = `thread:${root.id}`;
   if (root.problem && !root.agent) {
     return {
@@ -634,11 +756,28 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
   const turns = [root, ...followUps];
   const latest = turns.at(-1) ?? root;
   const review = summarizePeerReview(root.id, reviewsByTarget, knownViews);
+  // Skip eager `api/thread` fetches for read-only asks (they never hold worktrees or PRs).
+  const thread = !root.readOnly && threadOf ? threadOf(root.id) : null;
+  const pr = thread?.pullRequest ?? null;
+  const prOpen = pr?.state === "open";
+  const prDraft = pr ? pr.isDraft !== false : false;
+  const ahead = Boolean(prOpen && pr?.lastPushed && thread?.tip && pr.lastPushed !== thread.tip);
+  const unappliedLocalEdits = Boolean(
+    !pr &&
+    thread &&
+    (thread.state === "open" || thread.state === "evicted") &&
+    thread.mode !== "read" &&
+    thread.tip &&
+    thread.tip !== thread.fork,
+  );
 
   const turnAttention = turns.some((t) => t.needsAttention);
   const turnLive = turns.some((t) => isLiveStatus(t.status));
-  const needsYou = turnAttention || Boolean(review?.needsAttention);
-  const working = !needsYou && (turnLive || Boolean(review?.live));
+  const liveWork = turnLive || Boolean(review?.live);
+  const urgentAttention = turnAttention || Boolean(review?.needsAttention);
+  const needsYou = urgentAttention || (!liveWork && (ahead || unappliedLocalEdits));
+  const working = !needsYou && liveWork;
+  const isOpenPr = !needsYou && !working && prOpen;
 
   const title = summaryTitle(root);
   const hasSubWork = turns.length > 1 || Boolean(review);
@@ -695,57 +834,27 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
 
     // Sub-work 2: Peer Review (expandable into reviewer stages)
     if (review) {
-      const revKey = `${rootKey}:review`;
-      const revTone = review.needsAttention
-        ? "attention"
-        : review.live
-          ? "live"
-          : review.outcome.tone === "busy"
-            ? "live"
-            : review.outcome.tone;
-      const stageLeaves = review.stages.map((stage) => {
-        const judges = review.reviewers > 1 && stage.review?.reviewer === review.reviewers;
-        const role = judges ? "judges" : "proposes";
-        return {
-          key: `${rootKey}:review-stage:${stage.id}`,
-          parentKey: revKey,
-          kind: "review-stage",
-          depth: 2,
-          label: `${stage.review?.reviewer ?? ""}. ${stage.agent || "Reviewer"} · ${role}`,
-          sub: stage.id,
-          badge: stage.id,
-          tone: stage.needsAttention ? "attention" : entryStatusTone(stage),
-          icon: stage.needsAttention ? "needs" : entryIconKind(stage),
-          children: [],
-          defaultExpanded: false,
-          meta: { threadId: root.id, runId: stage.id },
-        };
-      });
-      children.push({
-        key: revKey,
-        parentKey: rootKey,
-        kind: "thread-review",
-        depth: 1,
-        label: "Review",
-        sub: "",
-        badge: review.outcome.label,
-        tone: revTone,
-        icon: review.needsAttention ? "needs" : review.outcome.icon,
-        children: stageLeaves,
-        defaultExpanded: review.needsAttention || review.live,
-        meta: { threadId: root.id, review },
-      });
+      children.push(buildPeerReviewSubNode(rootKey, root.id, review, "Review"));
     }
   }
 
   const statusText = review?.live
     ? "Reviewing…"
-    : review && !turnLive && review.findingsCount > 0
-      ? `${review.findingsCount === 1 ? "1 finding" : `${review.findingsCount} findings`}`
-      : entryStatusWord(latest);
+    : ahead
+      ? "Review & push"
+      : unappliedLocalEdits
+        ? "Ready to apply"
+        : prOpen
+          ? prDraft
+            ? "Draft PR"
+            : "Open PR"
+          : review && !turnLive && review.findingsCount > 0
+            ? `${review.findingsCount === 1 ? "1 finding" : `${review.findingsCount} findings`}`
+            : entryStatusWord(latest);
   const sub = `${root.agent} · ${statusText}`;
   const initial = Array.from(title)[0] ?? "R";
 
+  const isFailed = latest.status === "failed" || Boolean(latest.problem);
   return {
     key: rootKey,
     parentKey: null,
@@ -754,14 +863,16 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
     label: title,
     sub,
     badge: "",
-    tone: needsYou
+    tone: urgentAttention
       ? "attention"
       : working
         ? "live"
-        : latest.status === "failed" || Boolean(latest.problem)
+        : isFailed
           ? "failed"
-          : "done",
-    icon: entryIconKind(latest),
+          : needsYou
+            ? "attention"
+            : "done",
+    icon: needsYou ? "needs" : working ? "working" : entryIconKind(latest),
     mark: initial,
     children,
     defaultExpanded: needsYou || working,
@@ -773,6 +884,7 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews) {
       review,
       needsYou,
       working,
+      isOpenPr,
       hasReview: Boolean(review),
     },
   };
@@ -784,6 +896,7 @@ function matchesFilterAndQuery(node, filter, needle) {
   if (filter === "attention" && !node.meta.needsYou) return false;
   if (filter === "reviews" && !node.meta.hasReview) return false;
   if (filter === "failed" && node.tone !== "failed") return false;
+  if (filter === "openPrs" && !node.meta.isOpenPr) return false;
   if (
     filter === "completed" &&
     (node.meta.working || node.meta.needsYou || node.tone === "failed")
@@ -828,6 +941,7 @@ export function buildWorkTree({
   liveRuns = [],
   notes = [],
   failure = () => null,
+  threadOf = null,
   filter = "all",
   query = "",
   everything = false,
@@ -857,7 +971,14 @@ export function buildWorkTree({
     pipelineOwnedIds.add(p.id);
     for (const st of p.stages ?? []) if (st.runId) pipelineOwnedIds.add(st.runId);
     for (const hid of p.historyRunIds ?? []) pipelineOwnedIds.add(hid);
-    const node = buildPipelineNode(p, runMap, childrenByParent);
+    const node = buildPipelineNode(
+      p,
+      runMap,
+      childrenByParent,
+      reviewsByTarget,
+      knownViews,
+      threadOf,
+    );
     return node;
   });
 
@@ -876,7 +997,7 @@ export function buildWorkTree({
     .sort((a, b) => runNumber(b.id) - runNumber(a.id));
 
   const threadNodes = rootRuns.map((root) =>
-    buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews),
+    buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, threadOf),
   );
 
   const allRoots = [...pipelineNodes, ...threadNodes];
@@ -886,6 +1007,7 @@ export function buildWorkTree({
     live: allRoots.filter((n) => n.meta.working).length,
     attention: allRoots.filter((n) => n.meta.needsYou).length,
     pipelines: pipelineNodes.length,
+    openPrs: allRoots.filter((n) => n.meta.isOpenPr).length,
     reviews: allRoots.filter((n) => n.meta.hasReview).length,
     failed: allRoots.filter((n) => n.tone === "failed").length,
     completed: allRoots.filter((n) => !n.meta.working && !n.meta.needsYou && n.tone !== "failed")
@@ -897,28 +1019,22 @@ export function buildWorkTree({
 
   const needsYou = [];
   const working = [];
+  const openPrs = [];
   const done = [];
   for (const node of filteredRoots) {
     if (node.meta.needsYou) needsYou.push(node);
     else if (node.meta.working) working.push(node);
+    else if (node.meta.isOpenPr) openPrs.push(node);
     else done.push(node);
   }
 
-  needsYou.sort(
-    (a, b) =>
-      runNumber(b.meta.pipelineId ?? b.meta.threadId) -
-      runNumber(a.meta.pipelineId ?? a.meta.threadId),
-  );
-  working.sort(
-    (a, b) =>
-      runNumber(b.meta.pipelineId ?? b.meta.threadId) -
-      runNumber(a.meta.pipelineId ?? a.meta.threadId),
-  );
-  done.sort(
-    (a, b) =>
-      runNumber(b.meta.pipelineId ?? b.meta.threadId) -
-      runNumber(a.meta.pipelineId ?? a.meta.threadId),
-  );
+  const byNewest = (a, b) =>
+    runNumber(b.meta.pipelineId ?? b.meta.threadId) -
+    runNumber(a.meta.pipelineId ?? a.meta.threadId);
+  needsYou.sort(byNewest);
+  working.sort(byNewest);
+  openPrs.sort(byNewest);
+  done.sort(byNewest);
 
   const shownDone = everything ? done : done.slice(0, DONE_SHOWN);
 
@@ -947,6 +1063,8 @@ export function buildWorkTree({
     openNotes,
     needsYou,
     working,
+    openPrs,
+    openPrsCount: openPrs.length,
     done: shownDone,
     doneCount: done.length,
     counts,
@@ -969,7 +1087,12 @@ export function findTreeNode(tree, key) {
     return null;
   };
   return search(
-    tree.allRoots ?? [...(tree.needsYou ?? []), ...(tree.working ?? []), ...(tree.done ?? [])],
+    tree.allRoots ?? [
+      ...(tree.needsYou ?? []),
+      ...(tree.working ?? []),
+      ...(tree.openPrs ?? []),
+      ...(tree.done ?? []),
+    ],
   );
 }
 
@@ -1025,6 +1148,7 @@ export function flattenVisibleTree(tree, expandedMap = new Map(), selectedKey = 
   if (tree.openNotes) visit(tree.openNotes);
   for (const node of tree.needsYou) visit(node);
   for (const node of tree.working) visit(node);
+  for (const node of tree.openPrs ?? []) visit(node);
   for (const node of tree.done) visit(node);
   return out;
 }
@@ -1074,17 +1198,7 @@ export function stepTreeKey(visible, currentKey, key) {
   return null;
 }
 
-// Compact rail-foot summary shown in Code mode: what needs the engineer and what is under way.
-export function workSummary(tree) {
-  const parts = [];
-  if (tree.needsYou.length) {
-    parts.push(`${tree.needsYou.length} need${tree.needsYou.length === 1 ? "s" : ""} you`);
-  }
-  if (tree.working.length) parts.push(`${tree.working.length} working`);
-  return parts.join(" · ");
-}
-
-// Unified rail badge state for the Work button (`⌘3`).
+// Unified rail badge state for the Hub activity dot (`⌘1`).
 export function workBadgeState({
   pipelines = [],
   liveRuns = [],

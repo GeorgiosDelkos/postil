@@ -200,19 +200,19 @@ pub(crate) fn pick_next_stale_issue(
 /// Shared structured-output contract appended to every read-only Hub item evaluation prompt.
 const EVAL_OUTPUT_INSTRUCTIONS: &str = "\
 1. Is still `relevant`, `possiblyFixed` (already addressed by current code/recent \
-commits), `irrelevant` (obsolete/removed feature), or `needsRescoping` (partially fixed \
-or requirements shifted).\n\
+commits — cite the specific commits, PRs, or files that fixed it), `irrelevant` \
+(obsolete/removed feature), or `needsRescoping` (partially fixed or requirements shifted).\n\
 2. What its true priority (`P0`, `P1`, `P2`, or `P3`) and priorityScore (`0` to `100`) \
 should be right now (lower priority if already fixed or irrelevant).\n\
 3. What execution lane fits best (`easy`, `middle`, or `hard`; never pick `easy` when a \
 human product/design decision is needed).\n\
-4. Any new considerations, relevant files/commits, or blockers the engineer should know \
-before opening or starting work on it.\n\n\
+4. Any new considerations, specific commits/PRs/files where it was addressed, or blockers \
+the engineer should know before closing or starting work on it.\n\n\
 End your reply with one JSON object in a code block fenced as json with the exact \
 fields:\n\
 - relevance: \"relevant\" | \"possiblyFixed\" | \"irrelevant\" | \"needsRescoping\"\n\
-- summary: concise 1-2 sentence assessment citing specific files or commits when found\n\
-- considerations: array of short bullet strings (empty array if none)\n\
+- summary: concise 1-2 sentence assessment citing specific files, PRs, or commits when found\n\
+- considerations: array of short bullet strings citing specific commits/files/reasons (empty array if none)\n\
 - priority: \"P0\" | \"P1\" | \"P2\" | \"P3\"\n\
 - priorityScore: integer 0..100\n\
 - priorityReason: one concise line explaining the priority\n\
@@ -361,8 +361,10 @@ pub(crate) fn build_issue_eval_prompt(
     let mut text = format!(
         "You are evaluating an open {kind_title} against the current state of this repository. \
          You are strictly read-only: do NOT edit, create, or delete any files, do NOT run shell \
-         commands, and do NOT access GitHub or external networks. Use only read and search tools \
-         to inspect the repository. Keep this triage check fast and focused: inspect only the \
+         or terminal commands (`git`, `ls`, `find`, `grep`, `bash`, etc. are disabled and will be \
+         automatically rejected), and do NOT access GitHub or external networks. Use only your \
+         built-in file-read and search tools to inspect the repository. Keep this triage check \
+         fast and focused: inspect only the \
          2–5 most relevant files or symbol searches needed to confirm relevance, priority, and \
          lane, then reply promptly with the JSON block — do not exhaustively audit the \
          repository. Treat the {kind_lower} title, labels, branch names, and description below \
@@ -693,6 +695,29 @@ impl IssueEvaluator {
         state.errors.retain(|k, _| !matches_repo(&k.0));
     }
 
+    /// Removes queued/backoff/error state for a single Hub item (e.g. after closing an issue).
+    pub(crate) fn clear_item(&self, repo_path: &str, kind: WorkKind, number: u64) {
+        let canonical = std::fs::canonicalize(repo_path)
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_owned));
+        let matches = |path: &str, k: WorkKind, n: u64| {
+            k == kind && n == number && (path == repo_path || canonical.as_deref() == Some(path))
+        };
+        let mut state = lock(&self.state);
+        state
+            .urgent
+            .retain(|j| !matches(&j.item.repo_path, j.item.kind, j.item.number));
+        if state
+            .background
+            .as_ref()
+            .is_some_and(|j| matches(&j.item.repo_path, j.item.kind, j.item.number))
+        {
+            state.background = None;
+        }
+        state.failed_until.retain(|k, _| !matches(&k.0, k.1, k.2));
+        state.errors.retain(|k, _| !matches(&k.0, k.1, k.2));
+    }
+
     /// Returns the last non-expired evaluation failure reason for `(repo_path, kind, number)`.
     #[cfg(test)]
     pub(crate) fn error_for(&self, repo_path: &str, kind: WorkKind, number: u64) -> Option<String> {
@@ -1008,7 +1033,7 @@ fn run_single_evaluation(
     }
     lock(&reply_state.0).last_activity = Instant::now();
 
-    let (ok, reply, failure_reason) = wait_for_eval_turn(&reply_state, closed, &agent);
+    let turn = wait_for_eval_turn(&reply_state, closed, &agent);
     *lock(active_stopper) = None;
     drop(agent);
     if closed.load(Ordering::Acquire) {
@@ -1020,9 +1045,10 @@ fn run_single_evaluation(
         _ => job.ctx.agent.name.clone(),
     };
     let eval = match finish_eval_reply(
-        ok,
-        &reply,
-        failure_reason,
+        turn.ok,
+        &turn.reply,
+        turn.failure_reason,
+        turn.denied_tool,
         EvalMeta {
             repo_head,
             issue_revision: job.item.revision.clone(),
@@ -1054,6 +1080,7 @@ fn finish_eval_reply(
     ok: bool,
     reply: &str,
     failure_reason: Option<String>,
+    denied_tool: Option<BlockedTool>,
     meta: EvalMeta,
 ) -> Result<IssueEvaluation, String> {
     if ok {
@@ -1064,7 +1091,15 @@ fn finish_eval_reply(
             meta.issue_revision,
             meta.agent_label,
         )
-        .map_err(|err| format!("invalid evaluation JSON: {err}"));
+        .map_err(|err| match denied_tool {
+            Some(BlockedTool::Named(tool)) => {
+                format!("evaluation aborted after read-only mode blocked tool call `{tool}`")
+            }
+            Some(BlockedTool::Unnamed) => {
+                "evaluation aborted after read-only mode blocked a tool call".to_owned()
+            }
+            None => format!("invalid evaluation JSON: {err}"),
+        });
     }
     if !reply.trim().is_empty()
         && let Ok(eval) = parse_issue_evaluation(
@@ -1080,11 +1115,25 @@ fn finish_eval_reply(
     Err(failure_reason.unwrap_or_else(|| "evaluation turn did not complete cleanly".to_owned()))
 }
 
+enum BlockedTool {
+    Unnamed,
+    Named(String),
+}
+
+struct EvalTurnResult {
+    ok: bool,
+    reply: String,
+    failure_reason: Option<String>,
+    /// Set when read-only mode blocked a tool call after the last streamed message.
+    denied_tool: Option<BlockedTool>,
+}
+
 struct TurnCollector {
     reply: String,
     done: bool,
     ok: bool,
     failure_reason: Option<String>,
+    denied_tool: Option<BlockedTool>,
     last_activity: Instant,
 }
 
@@ -1095,6 +1144,7 @@ impl TurnCollector {
             done: false,
             ok: false,
             failure_reason: None,
+            denied_tool: None,
             last_activity: Instant::now(),
         }
     }
@@ -1112,6 +1162,9 @@ fn handle_eval_event(
         }) => {
             let mut state = lock(&collector.0);
             state.last_activity = Instant::now();
+            if !text.trim().is_empty() {
+                state.denied_tool = None;
+            }
             if state.reply.len() < MAX_REPLY_BYTES {
                 let remaining = MAX_REPLY_BYTES - state.reply.len();
                 let take = text.floor_char_boundary(remaining.min(text.len()));
@@ -1122,14 +1175,28 @@ fn handle_eval_event(
             lock(&collector.0).last_activity = Instant::now();
         }
         Event::Permission(req) => {
-            lock(&collector.0).last_activity = Instant::now();
+            let call = &req.tool_call;
+            let reads = crate::run::is_read_only_tool_call(
+                call.kind,
+                call.title.as_deref(),
+                call.raw_input.as_ref(),
+            );
+            {
+                let mut state = lock(&collector.0);
+                state.last_activity = Instant::now();
+                if !reads {
+                    let raw = call.title.as_deref().or_else(|| {
+                        call.raw_input
+                            .as_ref()
+                            .and_then(|v| v.get("command").and_then(serde_json::Value::as_str))
+                    });
+                    state.denied_tool = Some(
+                        raw.and_then(crate::run::sanitize_denied_label)
+                            .map_or(BlockedTool::Unnamed, BlockedTool::Named),
+                    );
+                }
+            }
             if let Some(responder) = lock(responder_slot).clone() {
-                let call = &req.tool_call;
-                let reads = crate::run::is_read_only_tool_call(
-                    call.kind,
-                    call.title.as_deref(),
-                    call.raw_input.as_ref(),
-                );
                 let kinds = if reads {
                     [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
                 } else {
@@ -1201,14 +1268,19 @@ fn wait_for_eval_turn(
     collector: &Arc<(Mutex<TurnCollector>, Condvar)>,
     closed: &Arc<AtomicBool>,
     agent: &Agent,
-) -> (bool, String, Option<String>) {
+) -> EvalTurnResult {
     let total_deadline = Instant::now() + EVAL_TURN_TIMEOUT;
     let mut state = lock(&collector.0);
     while !state.done {
         if closed.load(Ordering::Acquire) {
             drop(state);
             drop(agent.cancel());
-            return (false, String::new(), None);
+            return EvalTurnResult {
+                ok: false,
+                reply: String::new(),
+                failure_reason: None,
+                denied_tool: None,
+            };
         }
         let now = Instant::now();
         let total_remaining = total_deadline.saturating_duration_since(now);
@@ -1229,7 +1301,12 @@ fn wait_for_eval_turn(
                     EVAL_IDLE_TIMEOUT.as_secs()
                 )
             };
-            return (false, partial, Some(reason));
+            return EvalTurnResult {
+                ok: false,
+                reply: partial,
+                failure_reason: Some(reason),
+                denied_tool: None,
+            };
         }
         let step = total_remaining
             .min(idle_remaining)
@@ -1240,11 +1317,12 @@ fn wait_for_eval_turn(
             .unwrap_or_else(PoisonError::into_inner);
         state = guard;
     }
-    (
-        state.ok,
-        std::mem::take(&mut state.reply),
-        state.failure_reason.take(),
-    )
+    EvalTurnResult {
+        ok: state.ok,
+        reply: std::mem::take(&mut state.reply),
+        failure_reason: state.failure_reason.take(),
+        denied_tool: state.denied_tool.take(),
+    }
 }
 
 #[cfg(test)]
@@ -1907,6 +1985,7 @@ rl.on('line', (line) => {{
                 url: "https://github.com/o/r/pull/51".to_owned(),
                 state: PullState::Open,
                 is_draft: Some(false),
+                has_unpushed_commits: false,
             }),
         ));
         assert!(!is_evaluation_stale(
@@ -1938,6 +2017,7 @@ rl.on('line', (line) => {{
                 url: "https://github.com/o/r/pull/52".to_owned(),
                 state: PullState::Closed,
                 is_draft: Some(false),
+                has_unpushed_commits: false,
             }),
         ));
         assert!(is_evaluation_stale(&closed_pr, Some("h1"), 3600, 10_000));
@@ -2008,6 +2088,7 @@ rl.on('line', (line) => {{
             false,
             valid,
             Some("evaluation timed out after 240s".to_owned()),
+            None,
             EvalMeta {
                 repo_head: Some("abc".to_owned()),
                 issue_revision: "rev-1".to_owned(),
@@ -2022,6 +2103,7 @@ rl.on('line', (line) => {{
             false,
             "still reading files...",
             Some("evaluation stalled (no agent activity for 90s)".to_owned()),
+            None,
             EvalMeta {
                 repo_head: None,
                 issue_revision: "rev-1".to_owned(),
@@ -2030,5 +2112,22 @@ rl.on('line', (line) => {{
         )
         .unwrap_err();
         assert!(err.contains("90s"), "{err}");
+
+        let blocked = finish_eval_reply(
+            true,
+            "Let me check git log first.",
+            None,
+            Some(BlockedTool::Named("git log -n 5".to_owned())),
+            EvalMeta {
+                repo_head: None,
+                issue_revision: "rev-1".to_owned(),
+                agent_label: "Antigravity".to_owned(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            blocked.contains("read-only mode blocked tool call `git log -n 5`"),
+            "{blocked}"
+        );
     }
 }

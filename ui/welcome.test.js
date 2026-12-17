@@ -4,24 +4,81 @@ import test from "node:test";
 // The welcome screen's answers to opening a project, against a document of plain objects: the
 // elements welcome.js reaches by id, and a `fetch` that answers each request in turn.
 
+// The icons' shapes are not read here, so their parser finds none.
+globalThis.DOMParser = class {
+  parseFromString() {
+    return { documentElement: { childNodes: [] } };
+  }
+};
+
 // An element with what welcome.js and dom.js touch.
 function fakeElement(tag = "div") {
-  return {
+  let isDisabled = false;
+  const node = {
     tagName: tag,
     hidden: false,
     textContent: "",
     className: "",
+    parentElement: null,
     children: [],
-    classList: { add() {}, remove() {} },
+    get firstElementChild() {
+      return this.children[0] ?? null;
+    },
+    get lastElementChild() {
+      return this.children.at(-1) ?? null;
+    },
+    get disabled() {
+      return isDisabled;
+    },
+    set disabled(value) {
+      isDisabled = Boolean(value);
+      if (isDisabled && globalThis.document?.activeElement === node) {
+        globalThis.document.activeElement = globalThis.document.body;
+      }
+    },
+    classList: {
+      add(name) {
+        const parts = new Set(node.className.split(/\s+/).filter(Boolean));
+        parts.add(name);
+        node.className = [...parts].join(" ");
+      },
+      remove(name) {
+        node.className = node.className
+          .split(/\s+/)
+          .filter((part) => part && part !== name)
+          .join(" ");
+      },
+      contains(name) {
+        return node.className.split(/\s+/).includes(name);
+      },
+    },
+    setAttribute() {},
+    cloneNode: () => fakeElement(tag),
+    contains(target) {
+      if (target === node) return true;
+      return node.children.some((child) => child === target || child.contains?.(target));
+    },
+    append(...children) {
+      for (const child of children) {
+        if (child && typeof child === "object") child.parentElement = node;
+      }
+      this.children.push(...children);
+    },
     replaceChildren(...children) {
+      for (const child of children) {
+        if (child && typeof child === "object") child.parentElement = node;
+      }
       this.children = children;
     },
-    focus() {},
+    focus() {
+      if (!isDisabled && globalThis.document) globalThis.document.activeElement = node;
+    },
     listeners: {},
     addEventListener(type, listener) {
       this.listeners[type] = listener;
     },
   };
+  return node;
 }
 
 function setUp(replies) {
@@ -43,6 +100,8 @@ function setUp(replies) {
     if (reply instanceof Error) throw reply;
     return { ok: reply.status === 200, status: reply.status, text: async () => reply.text ?? "" };
   };
+  // The text of a signal, which stands between its icon and its close button.
+  const signal = () => elements.get("toast").children[1].textContent;
   let reloaded = 0;
   globalThis.location = { reload: () => (reloaded += 1) };
   globalThis.window = { ipc: { postMessage() {} } };
@@ -54,10 +113,7 @@ function setUp(replies) {
       text: elements.get("welcome-error-text")?.textContent,
       actions: elements.get("welcome-error-actions")?.children ?? [],
     }),
-    toast: () =>
-      elements.get("toast")?.hidden === false ? elements.get("toast").textContent : null,
-    // Clicks the element with `id` as the engineer would.
-    click: (id) => elements.get(id).listeners.click(),
+    toast: () => (elements.get("toast")?.hidden === false ? signal() : null),
   };
 }
 
@@ -262,7 +318,7 @@ test("leaving the screen any way but for a draft drops the run question for good
   let dropped = 0;
   const welcome = await screen({ onQuestionDropped: () => (dropped += 1) });
   await welcome.requestProject("api/open", "/work/other");
-  page.click("welcome-back");
+  welcome.hide();
   welcome.show();
   assert.equal(page.error().shown, false, "the question is not asked again later");
   assert.equal(dropped, 1, "what waited on it is dropped");
@@ -395,4 +451,108 @@ test("a refusal whose reason is slow to read holds the switch until it is drawn"
   release("not a repository");
   assert.equal(await refused, false);
   assert.equal(state.switching, false);
+});
+
+test("a moved or deleted recent project can be removed from its tile", async () => {
+  setUp([]);
+  let listed = [
+    { name: "gone", path: "/work/gone", exists: false },
+    { name: "kept", path: "/work/kept", exists: true },
+  ];
+  const calls = [];
+  globalThis.fetch = async (route, init = {}) => {
+    calls.push({ route, method: init.method ?? "GET" });
+    if (route === "api/recent") return { ok: true, json: async () => listed };
+    if (init.method === "DELETE" && route.startsWith("api/recent?path=")) {
+      const target = decodeURIComponent(route.slice("api/recent?path=".length));
+      listed = listed.filter((project) => project.path !== target);
+      return { ok: true, json: async () => listed };
+    }
+    return { ok: false, status: 404, text: async () => "not found" };
+  };
+  const welcome = await screen({ state: { projectOpen: false, repo: null, switching: false } });
+  await welcome.loadRecent();
+  const recent = document.getElementById("recent");
+  // Two recent project slots followed by the Open tile.
+  assert.equal(recent.children.length, 3);
+  const [goneSlot, keptSlot] = recent.children;
+  assert.equal(goneSlot.className, "project-slot is-missing");
+  assert.equal(keptSlot.className, "project-slot");
+  assert.equal(goneSlot.children[0].disabled, true);
+  const removeBtn = goneSlot.children[1];
+  assert.equal(removeBtn.className, "project-remove");
+
+  removeBtn.listeners.click();
+  for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+
+  assert.deepEqual(calls, [
+    { route: "api/recent", method: "GET" },
+    { route: "api/recent?path=%2Fwork%2Fgone", method: "DELETE" },
+  ]);
+  assert.equal(recent.children.length, 2);
+  assert.equal(recent.children[0].children[0].children[1].textContent, "kept");
+});
+
+test("removing a focused recent project restores focus, guards races, and handles errors", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = setUp([]);
+  let listed = [
+    { name: "gone", path: "/work/gone", exists: false },
+    { name: "kept", path: "/work/kept", exists: true },
+  ];
+  let resolveSlowGet = null;
+  let deleteMode = "ok";
+  let deleteCount = 0;
+  globalThis.fetch = async (route, init = {}) => {
+    if (route === "api/recent" && !init.method) {
+      if (resolveSlowGet === "wait") {
+        return new Promise((resolve) => {
+          resolveSlowGet = () => resolve({ ok: true, json: async () => listed });
+        });
+      }
+      return { ok: true, json: async () => listed };
+    }
+    if (init.method === "DELETE" && route.startsWith("api/recent?path=")) {
+      deleteCount += 1;
+      if (deleteMode === "fail") {
+        return { ok: false, status: 500, text: async () => "disk full" };
+      }
+      const target = decodeURIComponent(route.slice("api/recent?path=".length));
+      listed = listed.filter((project) => project.path !== target);
+      return { ok: true, json: async () => listed };
+    }
+    return { ok: false, status: 404, text: async () => "not found" };
+  };
+
+  const welcome = await screen({ state: { projectOpen: false, repo: null, switching: false } });
+  await welcome.loadRecent();
+  const recent = document.getElementById("recent");
+
+  // Error path: shows toast and re-enables the remove button.
+  deleteMode = "fail";
+  const failBtn = recent.children[0].children[1];
+  failBtn.focus();
+  failBtn.listeners.click();
+  for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+  assert.equal(page.toast(), "disk full");
+  assert.equal(recent.children[0].children[1].disabled, false);
+
+  // Race path: a slow GET started before DELETE must not resurrect the deleted tile,
+  // double-clicking DELETE fires once, and focus moves to the next tile's button.
+  deleteMode = "ok";
+  deleteCount = 0;
+  resolveSlowGet = "wait";
+  const slowLoad = welcome.loadRecent();
+  const removeBtn = recent.children[0].children[1];
+  removeBtn.focus();
+  removeBtn.listeners.click();
+  removeBtn.listeners.click();
+  for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+  assert.equal(deleteCount, 1);
+  assert.equal(recent.children.length, 2);
+  assert.equal(document.activeElement, recent.children[0].children[0]);
+
+  resolveSlowGet();
+  await slowLoad;
+  assert.equal(recent.children.length, 2, "stale GET did not resurrect removed project");
 });

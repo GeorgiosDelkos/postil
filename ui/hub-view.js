@@ -1,35 +1,33 @@
-// The multi-repo Agentic Developer Hub view:
-// Left sidebar (#hub-sidebar): synced repositories as an expandable tree with their open
-//              Issues & Pull Requests nested underneath, plus kind/priority/search filters,
-//              Add repository, and hippius-mem status.
-// Main canvas  (#hub):         single full-width pane for the selected Issue or Pull Request —
-//              description (Markdown + safe HTML), priority evaluation, CI checks, team memory,
-//              affected architecture, lane selector, live stage roster, and launch bar.
+// The Hub, the app's first view: the timeline of everything open (line-view.js), and, once one
+// item is picked, that item alone: its stages in a row (spine-view.js) and under them what the
+// stage shown needs, drawn here or by the Work and Plan views mounted in it. The dock at the
+// bottom holds the actions of what is on screen, the main one at its right end.
 
-import { openCreateIssueModal } from "./hub-dialogs.js";
+import { openCloseIssueModal } from "./hub-dialogs.js";
+import { openNewSheet } from "./new-sheet.js";
+import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
+import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
+import { fillAutopilot, fillEvents, fillRepos } from "./hub-sheets.js";
+import {
+  availableEmbeddedKeyForStage,
+  buildMergeChecklistStage,
+  buildPlanBridgeStage,
+  buildPrReadiness,
+  buildStageFallbackCard,
+  effectiveStagePr,
+  hasDualPlanModes,
+  hasUnpushedStageCommits,
+  resolveEmbeddedTarget,
+} from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
+import { actOnSecondClick, agentLogoIcon, el, keepFocus, uiIcon, webUrl } from "./dom.js";
 import {
-  actOnSecondClick,
-  agentLogoIcon,
-  el,
-  keepFocus,
-  postilCheckbox,
-  radioArrowKeys,
-  uiIcon,
-  webUrl,
-} from "./dom.js";
-import {
-  AUTO_SYNC_INTERVAL_MS,
   LANES,
   PRIORITY_META,
-  buildRepoHubTree,
-  checkBucket,
-  classifyCheck,
-  countItemsByKind,
   editCustomStage,
-  flattenRepoHubTree,
   formatAge,
   initialLaneState,
+  isConflictingPr,
   issueHasOpenPr,
   issueHasReadyPr,
   issueLinkedPrNumbers,
@@ -41,42 +39,69 @@ import {
   reEvaluatedLaneState,
   resetCustomLane,
   selectLaneOption,
-  summarizePrReadiness,
   switchPrMode,
   syncRecommendedLane,
 } from "./hub.js";
-import {
-  isFailingCheck,
-  isPipelineActive,
-  pipelineStatusLabel,
-  prNumberOf,
-} from "./runs-overview.js";
+import { isPipelineActive, pipelineStatusLabel, prNumberOf } from "./runs-overview.js";
 import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
+import { laneOf, laneTag, lanesOf } from "./line-model.js";
+import { lineView } from "./line-view.js";
+import { sheet } from "./sheet.js";
+import { spineView } from "./spine-view.js";
+import { resolveInspectedStage } from "./timeline-model.js";
 
 const POLL_SYNC_MS = 1000;
 // How often the Hub looks again while only Autopilot launches wait to start.
 const POLL_DEFERRED_MS = 10_000;
-const HUB_WORKBENCH_KEY = "postil.hubWorkbenchOpen";
+const LANE_SAYS = {
+  issue: {
+    easy: "One agent",
+    middle: "One builds, one reviews",
+    hard: "Plan first, two reviews",
+    custom: "Your own team",
+  },
+  pullRequest: {
+    easy: "One reviewer",
+    middle: "A second opinion",
+    hard: "Two audits and a judge",
+    custom: "Your own team",
+  },
+};
+const PIPE_TONE = { completed: "done", failed: "fail", needsDecision: "you" };
+const RANGE_KEY = "postil.lineRange";
+const ONLY_MINE_KEY = "postil.lineOnlyMine";
 
-function readHubWorkbenchOpen() {
+function readChoice(key) {
   try {
-    return localStorage.getItem(HUB_WORKBENCH_KEY) !== "false";
+    return localStorage.getItem(key);
   } catch {
-    return true;
+    return null;
   }
 }
 
-function saveHubWorkbenchOpen(open) {
+function saveChoice(key, value) {
   try {
-    localStorage.setItem(HUB_WORKBENCH_KEY, String(open));
+    localStorage.setItem(key, value);
   } catch {
-    // Ignore storage errors.
+    // A choice not kept is asked for again; nothing else depends on it.
   }
 }
 
-function sentenceCase(text) {
-  if (!text) return "";
-  return text[0].toUpperCase() + text.slice(1);
+// Runs `change`, which redraws the page, easing from what was on screen to what comes.
+function eased(change) {
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (still || !document.startViewTransition) {
+    change();
+    return;
+  }
+  // A newer one takes over from one under way, whose promises then reject.
+  const transition = document.startViewTransition(change);
+  for (const step of [transition.ready, transition.finished]) step.catch(() => {});
+}
+
+function hubItemToUnifiedId(item) {
+  if (!item) return null;
+  return unifiedItemId(item.kind === "pullRequest" ? "pr" : "issue", item.repoPath, item.number);
 }
 
 // Whether `lane`, run with `stages` (falling back to `baseLane` while custom stages load), has a
@@ -88,23 +113,23 @@ function hasPlanJudge(lane, stages, baseLane = null) {
   return baseLane === "hard";
 }
 
-// "gate" or "running": how an active pipeline `pipe` is toned.
-const activeTone = (pipe) => (pipe.status === "awaitingGate" ? "gate" : "running");
-
-// The pill that says what `item` is: its kind's icon and its number.
-function kindPill(item) {
-  const pill = el("span", "hub-kind-pill");
-  pill.append(
-    uiIcon(item.kind === "pullRequest" ? "pr" : "issue", "hub-meta-icon"),
-    el("span", "", `#${item.number}`),
-  );
-  return pill;
+function sentenceCase(text) {
+  return text ? text[0].toUpperCase() + text.slice(1) : "";
 }
 
 export function hubView({
   hubEl,
-  sidebarEl,
   issueDialogEl,
+  reposDialogEl,
+  autopilotDialogEl,
+  eventsDialogEl,
+  // Where the top bar keeps the bell.
+  activityEl,
+  openMenu,
+  openPalette,
+  // Brings the Hub in view.
+  showSelf,
+  clearDone = null,
   getSettingsView,
   setAutopilotEnabled,
   openSettings,
@@ -114,12 +139,26 @@ export function hubView({
   launchLane,
   onPlanIssue,
   findPlanForIssue,
-  onUnreadChange,
+  getActiveRepoPath = () => null,
+  getPipelines = () => [],
+  getThreads = () => ({}),
+  getRuns = () => [],
+  getRunIndex = () => [],
+  getPlans = () => [],
+  getNotes = () => [],
+  requestThread = null,
+  getRunsMain = () => null,
+  getPlanView = () => null,
+  onOpenPlanSession = null,
+  onCreatePlan = null,
+  onBadgeChange,
+  // What waits may have changed while the Hub is hidden: `nextKey` and `nextButton` say it.
+  onHiddenChange = null,
+  onNotice,
   onError,
 }) {
   const ui = {
     shown: false,
-    dirtyWhenHidden: false,
     // A quiet reload after the Hub changed is under way, and another is owed after it.
     refreshing: false,
     refreshAgain: false,
@@ -130,18 +169,29 @@ export function hubView({
     data: null,
     autopilot: null,
     autopilotBusy: false,
-    autopilotOpen: false,
-    eventsOpen: false,
     rosterExpanded: false,
     recent: [],
-    kind: "all",
-    priority: "all",
-    query: "",
-    // Paths of monitored repositories explicitly collapsed in the left sidebar tree.
-    collapsedRepos: new Set(),
-    // Item keys of parent issues whose nested PR children are explicitly collapsed in the tree.
-    collapsedIssues: new Set(),
+    rangeId: readChoice(RANGE_KEY) ?? "1d",
+    onlyMine: readChoice(ONLY_MINE_KEY) === "true",
+    // What is on the timeline, in its order, kept up while the Hub is hidden too.
+    lanes: [],
+    // Canonical unified item ID (`issue:...`, `pr:...`, `plan:...`, `thread:...`, `open-notes`).
+    selectedId: null,
+    // GitHub item key (`repoPath::kind::number`) when a GitHub item is selected.
     selectedKey: null,
+    // The item the lane, mode and gate below were chosen for.
+    choicesFor: null,
+    // Manual timeline stage override per unified item ID (`unifiedId -> stageId`).
+    manualStageByItem: new Map(),
+    // Sub-view overrides for `plan` ("gate"|"plan"), `review_ci` ("embedded"|"ci"), and `merge`.
+    planSubModeByItem: new Map(),
+    reviewSubModeByItem: new Map(),
+    mergeSubModeByItem: new Map(),
+    pendingSelectIssue: null,
+    pendingSelectPlan: null,
+    pendingSelectWork: null,
+    pinnedWorkKey: null,
+    selectedSynthesizedPipeId: null,
     chosenLane: null,
     baseLane: null,
     laneCustomized: false,
@@ -162,26 +212,30 @@ export function hubView({
     // Background loads failed in a row: the poll waits longer after each.
     pollFailures: 0,
     lastAutoSyncMs: 0,
-    // The badge's count is being read, and whether it was asked for again meanwhile.
-    badgeInFlight: false,
-    badgeAgain: false,
     loadSeq: 0,
     // Bumped by a pause or resume: a load that started before it does not put the old state back.
     autopilotSeq: 0,
     // Pull requests marked ready here, by item key, until a snapshot reads them back ready.
-    // Item key to when (seconds) it was marked ready here (`keepMarkedReady`).
     markedReady: new Map(),
     // Pipelines whose Plan Gate is being discarded ("repo\npipeline"): their button stays off
     // through a redraw.
     discarding: new Set(),
     dom: null,
     modelsSeq: 0,
-    sidebarDigest: null,
     topBarDigest: null,
-    inspDigest: null,
+    headDigest: null,
+    wbDigest: null,
+    // Why the Hub could not be read, while nothing of it is drawn yet.
+    loadError: null,
+    // What triage has open under its icons; the item's own words, until the engineer closes it.
+    triagePeek: "about",
+    doneCount: 0,
+    embeddedSelectionKey: null,
+    lastStageKey: null,
     // The minute the inspector's ages were drawn in: see `render`.
     inspMinute: null,
-    workbenchOpen: readHubWorkbenchOpen(),
+    liveRaf: null,
+    timelineClock: null,
   };
 
   const models = modelReports({
@@ -259,22 +313,14 @@ export function hubView({
         (autopilotText === null || autopilotText === ui.lastAutopilotText);
       if (hubUnchanged && autopilotUnchanged) {
         ui.recent = recent;
+        onBadgeChange?.(ui.data?.items?.length ?? 0);
         syncPoll();
         return;
       }
       const hub = JSON.parse(hubText);
       setHub(hub, hubText);
-      if (ui.pendingSelectIssue) {
-        const target = ui.pendingSelectIssue;
-        const found = (hub.items ?? []).find(
-          (it) =>
-            it.kind === "issue" && it.repoPath === target.repoPath && it.number === target.number,
-        );
-        if (found) {
-          ui.pendingSelectIssue = null;
-          revealItem(found);
-        }
-      }
+      ui.loadError = null;
+      flushPendingSelections();
       ui.recent = recent;
       // The text is kept only with the state it was parsed into: kept for a state a pause or
       // resume made older, the same text read again would pass for what is drawn.
@@ -282,7 +328,6 @@ export function hubView({
         ui.lastAutopilotText = autopilotText;
         ui.autopilot = JSON.parse(autopilotText);
       }
-      onUnreadChange?.(hub.unreadEvents ?? 0);
       const latestRepoSync = (hub.repos ?? []).reduce(
         (max, r) => Math.max(max, r.lastSynced ? r.lastSynced * 1000 : 0),
         0,
@@ -295,6 +340,7 @@ export function hubView({
       syncPoll();
       render();
     } catch (error) {
+      ui.loadError = String(error?.message ?? error);
       // A sync the engineer asked for says why it failed, even once newer state is drawn.
       if (!background) onError(String(error.message ?? error));
       // A newer load replaced this one: its own end schedules the next poll.
@@ -303,16 +349,17 @@ export function hubView({
       // often each time it fails, or one failure would leave "Syncing…" up for good.
       ui.pollFailures += 1;
       syncPoll();
+      if (!ui.data) render();
     }
   }
 
   /**
    * Reloads the Hub quietly after it changed (`changed`): throttled to at most once per
    * `BG_REFRESH_COOLDOWN_MS` with a single trailing reload, so the repositories of one Sync
-   * all, each ending with a change of its own, do not reload the Hub one after another.
+   * all, each ending with a change of its own, do not reload the Hub one after another. While
+   * it is hidden too: the dock of Code and Map says what waits, and the bell what happened.
    */
   function refreshInBackground() {
-    if (!ui.shown) return;
     if (ui.refreshing) {
       ui.refreshAgain = true;
       return;
@@ -322,7 +369,7 @@ export function hubView({
       if (!ui.refreshTimer) {
         ui.refreshTimer = setTimeout(() => {
           ui.refreshTimer = null;
-          if (ui.shown) void runBackgroundRefresh();
+          void runBackgroundRefresh();
         }, BG_REFRESH_COOLDOWN_MS - elapsedMs);
       }
       return;
@@ -331,7 +378,7 @@ export function hubView({
   }
 
   async function runBackgroundRefresh() {
-    if (ui.refreshing || !ui.shown) return;
+    if (ui.refreshing) return;
     ui.refreshing = true;
     ui.refreshAgain = false;
     ui.lastBgRefreshMs = Date.now();
@@ -339,7 +386,7 @@ export function hubView({
       await load({ background: true });
     } finally {
       ui.refreshing = false;
-      if (ui.refreshAgain && ui.shown) {
+      if (ui.refreshAgain) {
         ui.refreshAgain = false;
         refreshInBackground();
       }
@@ -353,6 +400,8 @@ export function hubView({
   function setHub(hub, text = null) {
     ui.lastHubText = text;
     ui.data = keepMarkedReady(hub, ui.markedReady);
+    onBadgeChange?.(ui.data?.items?.length ?? 0);
+    drawBell((ui.data?.events ?? []).filter((event) => !event.read).length);
   }
 
   async function markEventsRead(id = null) {
@@ -365,36 +414,10 @@ export function hubView({
       // load's end would have polled again, so this does.
       ++ui.loadSeq;
       setHub(updated);
-      onUnreadChange?.(updated.unreadEvents ?? 0);
       syncPoll();
       render();
     } catch (error) {
       onError(String(error?.message ?? error));
-    }
-  }
-
-  // Reads the unread count for the rail's badge while the Hub is hidden: shown, its own loads
-  // bring the count. One read at a time: asked for during one, the count is read once more
-  // after it, as the one under way may be older than the change that asked. The Hub's changes
-  // are few (app.js, `hubChanged`), so the reads are not spaced out.
-  async function syncBadge() {
-    if (ui.badgeInFlight) {
-      ui.badgeAgain = true;
-      return;
-    }
-    ui.badgeInFlight = true;
-    try {
-      do {
-        ui.badgeAgain = false;
-        if (ui.shown) break;
-        const badge = await fetchJson("api/hub/badge");
-        // Shown meanwhile, the Hub's load is the newer read.
-        if (!ui.shown) onUnreadChange?.(badge.unreadEvents ?? 0);
-      } while (ui.badgeAgain);
-    } catch {
-      // Non-critical background badge update.
-    } finally {
-      ui.badgeInFlight = false;
     }
   }
 
@@ -403,9 +426,8 @@ export function hubView({
   const FOCUS_REFRESH_COOLDOWN_MS = 30_000;
   function maybeRefreshOnFocus() {
     if (!ui.shown || document.hidden || ui.refreshing) return;
-    if (!ui.dirtyWhenHidden && Date.now() - ui.lastBgRefreshMs < FOCUS_REFRESH_COOLDOWN_MS) return;
-    ui.dirtyWhenHidden = false;
-    void refreshInBackground();
+    if (Date.now() - ui.lastBgRefreshMs < FOCUS_REFRESH_COOLDOWN_MS) return;
+    refreshInBackground();
   }
 
   document.addEventListener("visibilitychange", maybeRefreshOnFocus);
@@ -426,7 +448,10 @@ export function hubView({
       ui.autopilot?.enabled &&
       !ui.autopilot.paused &&
       ui.autopilot.pendingCount > 0;
-    if (ui.shown && (ui.data?.syncing || runsElsewhere || aiEvaluating || scanning || deferred)) {
+    // Hidden, only the search for `gh` is waited for: nothing tells of its end, and a sync's end
+    // is told (`changed`).
+    const waits = ui.data?.syncing || runsElsewhere || aiEvaluating || deferred;
+    if (scanning || (ui.shown && waits)) {
       const base = scanning
         ? 400
         : ui.data?.syncing
@@ -512,53 +537,117 @@ export function hubView({
     void markEventsRead(ev.id);
   }
 
-  function buildTreesByRepo() {
-    const all = ui.data?.items ?? [];
-    const byRepo = new Map();
-    for (const item of all) {
-      const list = byRepo.get(item.repoPath) ?? [];
-      list.push(item);
-      byRepo.set(item.repoPath, list);
+  function gatherRunsForModel() {
+    const known = getRuns?.() ?? [];
+    const idx = getRunIndex?.() ?? [];
+    if (idx.length === 0) return known;
+    const seen = new Set(known.map((r) => r?.id).filter(Boolean));
+    const merged = [...known];
+    for (const entry of idx) {
+      if (entry?.id && !seen.has(entry.id)) merged.push(entry);
     }
-    const trees = new Map();
-    const filter = { kind: ui.kind, priority: ui.priority, query: ui.query };
-    for (const [repoPath, repoItems] of byRepo) {
-      trees.set(repoPath, buildRepoHubTree(repoItems, filter));
-    }
-    return trees;
+    return merged;
   }
 
-  function orderedVisibleFromTrees(treesByRepo) {
-    const flat = [];
-    let firstDirect = null;
-    const seenRepos = new Set();
-    const visit = (repoPath) => {
-      if (seenRepos.has(repoPath)) return;
-      seenRepos.add(repoPath);
-      const entries = treesByRepo.get(repoPath) ?? [];
-      for (const entry of entries) {
-        if (!firstDirect) {
-          firstDirect = entry.matchedSelf ? entry.item : (entry.children[0] ?? entry.item);
-        }
+  function collectPinnedWorkKeys(threads) {
+    const pinned = new Set();
+    const runsMain = getRunsMain?.();
+    if (runsMain?.hasDraft?.()) {
+      const holder = runsMain.draftHolderInfo?.();
+      if (holder?.key) pinned.add(holder.key);
+    }
+    if (ui.pinnedWorkKey) pinned.add(ui.pinnedWorkKey);
+    // Keep the currently selected synthesized pipeline across transient `forgetThreads()`
+    // re-fetches so background thread reloads never unmount an active follow-up box mid-edit.
+    if (ui.selectedSynthesizedPipeId && threads?.[ui.selectedSynthesizedPipeId] === undefined) {
+      pinned.add(`pipeline:${ui.selectedSynthesizedPipeId}`);
+    }
+    return pinned;
+  }
+
+  // `opened` are work keys whose items are in the model though they are finished.
+  function buildModel(nowMs = Date.now(), opened = []) {
+    const threads = getThreads?.() ?? {};
+    return buildUnifiedHubModel({
+      hubView: ui.data,
+      activeRepoPath: getActiveRepoPath?.() ?? null,
+      pipelines: getPipelines?.() ?? [],
+      threads,
+      runs: gatherRunsForModel(),
+      plans: getPlans?.() ?? [],
+      notes: getNotes?.() ?? [],
+      pinnedWorkKeys: [...collectPinnedWorkKeys(threads), ...opened],
+      nowMs,
+    });
+  }
+
+  function activeUnifiedItem(model) {
+    if (!model || model.flatItems.length === 0) return null;
+    if (ui.selectedId && model.flatItems.some((it) => it.id === ui.selectedId)) {
+      return model.byId.get(ui.selectedId) ?? null;
+    }
+    return null;
+  }
+
+  function getLocalPipelineIds() {
+    return new Set((getPipelines?.() ?? []).map((p) => p?.id).filter(Boolean));
+  }
+
+  function requestThreadsForItem(item, localPipelineIds = null) {
+    if (!item || !item.isActiveRepo || !requestThread) return;
+    const ids = localPipelineIds ?? getLocalPipelineIds();
+    if (item.pipeline?.id && !item.pipeline.runsElsewhere && ids.has(item.pipeline.id)) {
+      requestThread(item.pipeline.id);
+    }
+    if (
+      item.prReviewPipeline?.id &&
+      !item.prReviewPipeline.runsElsewhere &&
+      ids.has(item.prReviewPipeline.id)
+    ) {
+      requestThread(item.prReviewPipeline.id);
+    }
+    if (item.threadId) requestThread(item.threadId);
+  }
+
+  function pruneItemMaps(model) {
+    if (!ui.data || !model?.byId) return;
+    for (const map of [
+      ui.manualStageByItem,
+      ui.planSubModeByItem,
+      ui.reviewSubModeByItem,
+      ui.mergeSubModeByItem,
+    ]) {
+      for (const id of map.keys()) {
+        if (!model.byId.has(id)) map.delete(id);
       }
-      flat.push(...flattenRepoHubTree(entries));
-    };
-    for (const repo of ui.data?.repos ?? []) {
-      visit(repo.path);
     }
-    for (const repoPath of treesByRepo.keys()) {
-      visit(repoPath);
-    }
-    return { items: flat, firstDirect };
   }
 
-  function visibleItems() {
-    return orderedVisibleFromTrees(buildTreesByRepo()).items;
-  }
-
-  function activeItem(items, fallback = null) {
-    if (items.length === 0) return null;
-    return items.find((item) => itemKey(item) === ui.selectedKey) ?? fallback ?? items[0];
+  function selectUnifiedItem(unified, { resetStage = true, fromUser = false } = {}) {
+    if (!unified) return;
+    if (fromUser) {
+      ui.pendingSelectIssue = null;
+      ui.pendingSelectPlan = null;
+      ui.pendingSelectWork = null;
+      ui.pinnedWorkKey = null;
+    }
+    const prevId = ui.selectedId;
+    ui.selectedId = unified.id;
+    if (resetStage && prevId !== unified.id) {
+      ui.manualStageByItem.delete(unified.id);
+    }
+    if (unified.hubItem) {
+      const key = itemKey(unified.hubItem);
+      if (ui.selectedKey !== key) {
+        choose(unified.hubItem, getSettingsView?.() ?? null);
+      }
+      retryFailedPreview();
+      void autoEvaluateIfStale(unified.hubItem);
+    } else {
+      ui.selectedKey = null;
+    }
+    requestThreadsForItem(unified);
+    render();
   }
 
   function linkedOpenIssuesForPr(prItem) {
@@ -575,12 +664,6 @@ export function hubView({
     return out;
   }
 
-  function expandParentIssuesForPr(prItem) {
-    for (const { issue } of linkedOpenIssuesForPr(prItem)) {
-      ui.collapsedIssues.delete(itemKey(issue));
-    }
-  }
-
   function applyLaneState(next, { userEdit = false } = {}) {
     ui.chosenLane = next.chosenLane;
     ui.baseLane = next.baseLane;
@@ -591,10 +674,18 @@ export function hubView({
     if (userEdit) ui.laneEditSeq += 1;
   }
 
-  // Makes `item` the one inspected, with its recommended lane and the settings' gate. The
-  // stage preview is kept: it is read by lane and kind (`fetchStagePreview`), not by item.
+  // Makes `item` the one inspected, with its recommended lane and the settings' gate, or with
+  // what was chosen for it when it is the one shown last: a look at the timeline undoes no
+  // choice. The stage preview is kept: it is read by lane and kind (`fetchStagePreview`), not
+  // by item.
   function choose(item, settingsView) {
-    ui.selectedKey = itemKey(item);
+    const key = itemKey(item);
+    ui.selectedKey = key;
+    if (ui.choicesFor === key) {
+      applyLaneState(syncRecommendedLane(ui, item.recommendedLane));
+      return;
+    }
+    ui.choicesFor = key;
     applyLaneState(initialLaneState(item.recommendedLane), { userEdit: true });
     ui.humanGate = settingsView?.settings?.lanes?.hardHumanGate ?? true;
   }
@@ -607,7 +698,11 @@ export function hubView({
 
   function selectItem(item) {
     const key = itemKey(item);
-    expandParentIssuesForPr(item);
+    const nextId = hubItemToUnifiedId(item);
+    if (ui.selectedId !== nextId) {
+      ui.manualStageByItem.delete(nextId);
+    }
+    ui.selectedId = nextId;
     if (ui.selectedKey !== key) {
       choose(item, getSettingsView?.() ?? null);
     }
@@ -621,7 +716,15 @@ export function hubView({
    * cached evaluation is missing or past the freshness timer (independent of Autopilot).
    */
   async function autoEvaluateIfStale(item) {
-    if (!item || item.kind !== "issue" || item.aiEvaluating || issueHasReadyPr(item)) return;
+    if (
+      !item ||
+      item.kind !== "issue" ||
+      item.synthetic ||
+      item.aiEvaluating ||
+      issueHasReadyPr(item)
+    ) {
+      return;
+    }
     const key = itemKey(item);
     if (ui.autoEvaluating.has(key)) return;
     ui.autoEvaluating.add(key);
@@ -741,13 +844,19 @@ export function hubView({
    * Starts `lane` on `item`. A writable PR run is told its failing CI by the server, as the Hub
    * read it, apart from `extraInstructions`, which are the engineer's.
    */
-  async function startSelected(item, lane, extraInstructions = null, { writablePr = null } = {}) {
+  async function startSelected(
+    item,
+    lane,
+    extraInstructions = null,
+    { writablePr = null, resolveConflicts = null } = {},
+  ) {
     if (ui.launching) return;
     ui.launching = true;
     render();
     try {
       const stages = activeStages();
       const isWritablePr = writablePr ?? (item.kind === "pullRequest" && ui.prMode === "fix");
+      const shouldResolveConflicts = isWritablePr && (resolveConflicts ?? isConflictingPr(item));
       const payload = {
         repoPath: item.repoPath,
         lane,
@@ -763,6 +872,7 @@ export function hubView({
         humanGate: hasPlanJudge(lane, stages, ui.baseLane) ? ui.humanGate : false,
         memories: item.memories ?? [],
         writablePr: isWritablePr,
+        resolveConflicts: shouldResolveConflicts,
         isDraft: item.kind === "pullRequest" ? Boolean(item.isDraft) : null,
       };
       if (extraInstructions) {
@@ -788,8 +898,9 @@ export function hubView({
 
   async function markHubPrReady(item, button) {
     button.disabled = true;
-    const prev = button.textContent;
-    button.textContent = "Marking ready…";
+    const labelEl = button.querySelector("span") ?? button;
+    const prev = labelEl.textContent;
+    labelEl.textContent = "Marking ready…";
     try {
       await fetchJson("api/pr/ready", {
         method: "POST",
@@ -810,398 +921,261 @@ export function hubView({
     } catch (error) {
       onError(String(error?.message ?? error));
       button.disabled = false;
-      button.textContent = prev;
+      labelEl.textContent = prev;
     }
   }
 
-  function openCreateIssueDialog() {
+  const newPlan = (typed) => onCreatePlan(typed);
+
+  // `typed` is what the new plan's sheet held, when the engineer changed their mind there.
+  function openCreateIssueDialog(typed = {}) {
     const dialog = issueDialogEl;
     if (!dialog) return;
     const repos = (ui.data?.repos ?? []).filter((r) => r.exists);
     if (repos.length === 0) return;
 
-    const currentSelected = activeItem(visibleItems());
+    const currentSelected = activeUnifiedItem(buildModel());
     const defaultRepo =
-      (currentSelected && repos.find((r) => r.path === currentSelected.repoPath)?.path) ||
+      repos.find((r) => r.path === typed.repo)?.path ||
+      (currentSelected?.repoPath && repos.find((r) => r.path === currentSelected.repoPath)?.path) ||
       repos.find((r) => r.selected)?.path ||
       repos[0].path;
 
-    openCreateIssueModal({
+    openNewSheet({
       dialog,
+      kind: "issue",
       repos,
-      defaultRepo,
-      fetchJson,
-      onCreated(reply, repoPath) {
+      ...typed,
+      repo: defaultRepo,
+      switchKind: onCreatePlan && newPlan,
+      async create({ repo, title, body, labels }) {
+        const reply = await fetchJson("api/hub/issues", {
+          method: "POST",
+          body: JSON.stringify({ repo, title, body, labels }),
+        });
         ++ui.loadSeq;
         setHub(reply.hub);
-        ui.kind = "all";
-        ui.priority = "all";
-        ui.query = "";
-        ui.collapsedRepos.delete(repoPath);
-        if (ui.dom) ui.dom.searchInput.value = "";
         ui.lastAutoSyncMs = Date.now();
-        onUnreadChange?.(reply.hub.unreadEvents ?? 0);
         syncPoll();
-        if (reply.item) {
-          selectItem(reply.item);
+        if (reply.item) selectItem(reply.item);
+        else render();
+      },
+    });
+  }
+
+  function openCloseIssueDialog(item) {
+    const dialog = issueDialogEl;
+    if (!dialog || !item || item.kind !== "issue") return;
+    const closedKey = itemKey(item);
+    const closedId = hubItemToUnifiedId(item);
+    openCloseIssueModal({
+      dialog,
+      item,
+      fetchJson,
+      onClosed(reply, { postedComment }) {
+        ++ui.loadSeq;
+        if (reply?.hub) setHub(reply.hub);
+        ui.manualStageByItem.delete(closedId);
+        ui.reviewSubModeByItem.delete(closedId);
+        ui.mergeSubModeByItem.delete(closedId);
+        if (ui.selectedKey === closedKey) ui.selectedKey = null;
+        if (ui.choicesFor === closedKey) ui.choicesFor = null;
+        if (ui.selectedId === closedId) ui.selectedId = null;
+        ui.lastAutoSyncMs = Date.now();
+        syncPoll();
+        render();
+        if (reply?.commentError) {
+          onError(
+            `Closed #${item.number} on GitHub, but posting the closing comment failed: ${reply.commentError}`,
+          );
+        } else if (postedComment) {
+          onNotice?.(`Closed #${item.number} and posted closing comment.`);
         } else {
-          render();
+          onNotice?.(`Closed #${item.number} on GitHub.`);
         }
       },
     });
   }
 
+  function clearEmbeddedWork({ keepKind = null } = {}) {
+    const runsMain = getRunsMain?.();
+    if (keepKind !== "runs" && runsMain?.isEmbedded?.()) {
+      runsMain.unmountEmbedded();
+    }
+    const planMain = getPlanView?.();
+    if (keepKind !== "plan" && planMain?.isEmbedded?.()) {
+      planMain.unmountEmbedded();
+    }
+    if (!keepKind) {
+      ui.embeddedSelectionKey = null;
+      if (ui.dom) {
+        ui.dom.wbEmbedded.hidden = true;
+        ui.dom.wbScroll.hidden = false;
+      }
+    }
+  }
+
   function ensureShell() {
     if (ui.dom) return ui.dom;
 
-    // ---- Left Rail Sidebar (#hub-sidebar): Filters + Synced Repos & Issues/PRs Tree ----
-    const sideFilters = el("div", "hub-side-controls");
-    const kindTabs = el("div", "hub-kind-tabs");
-    kindTabs.setAttribute("role", "radiogroup");
-    kindTabs.setAttribute("aria-label", "Work type");
-    const kindButtons = new Map();
-    const kindCounts = new Map();
-    for (const [value, label] of [
-      ["all", "All"],
-      ["issue", "Issues"],
-      ["pullRequest", "PRs"],
-    ]) {
-      const btn = el("button", "hub-kind-tab");
-      btn.type = "button";
-      btn.setAttribute("role", "radio");
-      btn.setAttribute("aria-checked", String(ui.kind === value));
-      btn.append(el("span", "hub-kind-label", label));
-      if (value !== "all") {
-        const countEl = el("span", "hub-kind-count", "0");
-        kindCounts.set(value, countEl);
-        btn.append(countEl);
-      }
-      btn.addEventListener("click", () => {
-        if (ui.kind === value) return;
-        ui.kind = value;
-        render();
-      });
-      kindButtons.set(value, btn);
-      kindTabs.append(btn);
-    }
-    radioArrowKeys([...kindButtons.values()]);
-
-    const searchRow = el("div", "hub-side-search-row");
-    const searchInput = el("input", "field hub-search");
-    searchInput.type = "text";
-    searchInput.setAttribute("aria-label", "Filter issues and pull requests");
-    searchInput.placeholder = "Filter repos, #number, title…";
-    searchInput.autocomplete = "off";
-    searchInput.spellcheck = false;
-    searchInput.addEventListener("input", () => {
-      ui.query = searchInput.value;
-      render();
-    });
-    // Escape clears what is typed, and in an empty box lets go of it, so the next Escape
-    // leaves the Hub (app.js leaves a key typed in a box to the box).
-    searchInput.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
-      if (searchInput.value) {
-        searchInput.value = "";
-        ui.query = "";
-        render();
-      } else {
-        searchInput.blur();
-      }
-    });
-
-    const prioSelect = el("select", "select hub-prio-select");
-    prioSelect.setAttribute("aria-label", "Filter by priority");
-    for (const [val, label] of [
-      ["all", "All"],
-      ["P0", "P0"],
-      ["P1", "P1"],
-      ["P2", "P2"],
-      ["P3", "P3"],
-    ]) {
-      const opt = el("option", "", label);
-      opt.value = val;
-      prioSelect.append(opt);
-    }
-    prioSelect.addEventListener("change", () => {
-      ui.priority = prioSelect.value;
-      render();
-    });
-    searchRow.append(searchInput, prioSelect);
-    sideFilters.append(searchRow, kindTabs);
-
-    const sideTree = el("div", "hub-side-tree");
-    const sideFoot = el("div", "hub-side-foot");
-    if (sidebarEl) {
-      sidebarEl.replaceChildren(sideFilters, sideTree, sideFoot);
-    }
-
-    // ---- Main Canvas (#hub): Single Full-Width Pane for the Selected Issue or PR ----
     const shell = el("div", "hub-shell");
-    const mainPane = el("section", "pane hub-main");
-    mainPane.id = "hub-inspector";
-
-    const topBar = el("header", "hub-head hub-top-bar");
-    topBar.dataset.drag = "";
-    const titleRow = el("div", "hub-head-row");
-    const crumbWrap = el("div", "hub-top-left");
-    const topCrumb = el("span", "hub-top-crumb");
-    topCrumb.hidden = true;
-
-    const autopilotBtn = el("button", "hub-autopilot-pill");
-    autopilotBtn.type = "button";
-    autopilotBtn.dataset.state = "off";
-    autopilotBtn.setAttribute("aria-haspopup", "dialog");
-    autopilotBtn.setAttribute("aria-expanded", "false");
-    const autopilotDot = el("span", "hub-autopilot-dot");
-    autopilotDot.setAttribute("aria-hidden", "true");
-    const autopilotLabel = el("span", "hub-autopilot-label", "Autopilot: Off");
-    autopilotBtn.append(autopilotDot, autopilotLabel);
-    autopilotBtn.addEventListener("click", () => {
-      ui.autopilotOpen = !ui.autopilotOpen;
-      if (ui.autopilotOpen) ui.eventsOpen = false;
-      renderTopBar(ui.dom);
-    });
-    crumbWrap.append(el("h1", "hub-title", "Triage"), topCrumb, autopilotBtn);
-
-    const controls = el("div", "hub-queue-controls");
-    const activityBtn = el("button", "button hub-icon-btn hub-activity-btn");
-    activityBtn.type = "button";
-    activityBtn.setAttribute("aria-haspopup", "dialog");
-    activityBtn.setAttribute("aria-expanded", "false");
-    const activityLabel = el("span", "", "Activity");
-    const activityBadge = el("span", "hub-activity-count");
-    activityBadge.hidden = true;
-    activityBtn.append(activityLabel, activityBadge);
-    activityBtn.addEventListener("click", () => {
-      ui.eventsOpen = !ui.eventsOpen;
-      if (ui.eventsOpen) ui.autopilotOpen = false;
-      renderTopBar(ui.dom);
-    });
-
-    const syncBtn = el("button", "button hub-icon-btn");
-    syncBtn.type = "button";
-    const syncIcon = uiIcon("refresh");
-    const syncLabel = el("span", "", "Sync");
-    syncBtn.append(syncIcon, syncLabel);
-    syncBtn.addEventListener("click", () => void load({ sync: true }));
-
-    const newIssueBtn = el("button", "button primary hub-icon-btn hub-new-issue-btn");
-    newIssueBtn.type = "button";
-    newIssueBtn.title = "Create a new GitHub issue";
-    newIssueBtn.setAttribute("aria-label", "New Issue");
-    newIssueBtn.append(uiIcon("plus"), el("span", "hub-new-issue-label", "New Issue"));
-    newIssueBtn.addEventListener("click", () => openCreateIssueDialog());
-
-    const wbToggleBtn = el("button", "icon-button pane-toggle-btn");
-    wbToggleBtn.id = "hub-toggle-workbench";
-    wbToggleBtn.type = "button";
-    wbToggleBtn.title = "Toggle launch workbench (⌥⌘B)";
-    wbToggleBtn.append(uiIcon("panelRight"));
-    wbToggleBtn.addEventListener("click", () => setWorkbenchOpen(!ui.workbenchOpen));
-
-    controls.append(activityBtn, syncBtn, newIssueBtn, wbToggleBtn);
-    titleRow.append(crumbWrap, controls);
-    topBar.append(titleRow);
-
+    shell.id = "hub-inspector";
     const ghBanner = el("div", "hub-banner hub-main-banner");
     ghBanner.hidden = true;
-    const autopilotPanel = el("div", "hub-drawer-panel");
-    autopilotPanel.hidden = true;
-    const eventsPanel = el("div", "hub-drawer-panel");
-    eventsPanel.hidden = true;
 
-    const inspBody = el("div", "hub-detail-stage");
-    mainPane.append(topBar, ghBanner, autopilotPanel, eventsPanel, inspBody);
+    const home = el("div", "hub-home");
+    const line = lineView({
+      host: home,
+      onOpen: openLane,
+      onClear: clearDone ? wireClear : null,
+      onRange(rangeId) {
+        ui.rangeId = rangeId;
+        saveChoice(RANGE_KEY, rangeId);
+        render();
+      },
+    });
+    const syncBtn = iconButton("refresh", "Sync", () => void load({ sync: true }));
+    syncBtn.classList.add("hub-sync-btn");
+    const reposBtn = iconButton("layers", "Repositories", () => openSheet("repos"));
+    reposBtn.classList.add("hub-repos-btn");
+    const reposDot = el("span", "top-dot is-critical");
+    reposDot.hidden = true;
+    reposBtn.append(reposDot);
+    line.toolsEl.append(syncBtn, reposBtn);
+    const homeDock = el("footer", "dock");
+    home.append(homeDock);
 
-    shell.append(mainPane);
+    const itemView = el("div", "hub-item");
+    itemView.hidden = true;
+    const head = el("header", "item-head");
+    const spineHost = el("div", "item-stages");
+    const spine = spineView({
+      host: spineHost,
+      onSelect: (stageId) => selectStageForItem(ui.selectedId, stageId),
+    });
+    const workbenchCol = el("section", "hub-stage-workbench");
+    workbenchCol.setAttribute("aria-label", "Stage");
+    const wbScroll = el("div", "hub-stage-wb-body");
+    const wbEmbedded = el("div", "hub-stage-wb-embedded");
+    wbEmbedded.hidden = true;
+    const wbFooter = el("footer", "dock");
+    wbFooter.hidden = true;
+    workbenchCol.append(wbScroll, wbEmbedded, wbFooter);
+    itemView.append(head, spineHost, workbenchCol);
+
+    shell.append(ghBanner, home, itemView);
     hubEl.replaceChildren(shell);
 
     ui.dom = {
       shell,
-      sideTree,
-      sideFoot,
-      kindButtons,
-      kindCounts,
-      topCrumb,
-      newIssueBtn,
-      wbToggleBtn,
-      autopilotBtn,
-      autopilotLabel,
-      autopilotPanel,
-      activityBtn,
-      activityBadge,
-      eventsPanel,
-      prioSelect,
-      syncBtn,
-      syncIcon,
-      syncLabel,
-      searchInput,
       ghBanner,
-      inspBody,
+      home,
+      line,
+      homeDock,
+      syncBtn,
+      reposBtn,
+      reposDot,
+      itemView,
+      head,
+      spine,
+      workbenchCol,
+      wbScroll,
+      wbEmbedded,
+      wbFooter,
     };
-    syncWorkbenchDom();
     return ui.dom;
   }
 
-  function syncWorkbenchDom() {
-    if (!ui.dom) return;
-    const open = ui.workbenchOpen;
-    ui.dom.wbToggleBtn.setAttribute("aria-pressed", String(open));
-    ui.dom.wbToggleBtn.setAttribute(
-      "aria-label",
-      open ? "Hide launch workbench" : "Show launch workbench",
-    );
-    const grid = ui.dom.inspBody.querySelector(".hub-detail-grid");
-    if (grid) grid.classList.toggle("workbench-collapsed", !open);
+  function syncTimelineClock(isActive) {
+    if (!isActive || !ui.shown) {
+      clearInterval(ui.timelineClock);
+      ui.timelineClock = null;
+      return;
+    }
+    if (!ui.timelineClock) {
+      ui.timelineClock = setInterval(() => {
+        if (!ui.shown || document.hidden) return;
+        render();
+      }, 1000);
+    }
   }
 
-  function setWorkbenchOpen(open) {
-    if (ui.workbenchOpen === open) return;
-    ui.workbenchOpen = open;
-    saveHubWorkbenchOpen(open);
-    syncWorkbenchDom();
+  function scheduleLiveRefresh() {
+    if (ui.liveRaf !== null) return;
+    ui.liveRaf = requestAnimationFrame(() => {
+      ui.liveRaf = null;
+      render();
+    });
   }
 
   function render() {
-    if (!ui.shown) return;
+    const localPipelineIds = getLocalPipelineIds();
+    if (requestThread) {
+      for (const pid of localPipelineIds) requestThread(pid);
+    }
+    const nowMs = Date.now();
+    const model = buildModel(nowMs);
+    if (!ui.shown) {
+      ui.lanes = currentLanes(model, nowMs);
+      onHiddenChange?.();
+      return;
+    }
     const dom = ensureShell();
     const settingsView = getSettingsView?.() ?? null;
     if (settingsView?.settings) {
       models.request(settingsView.settings);
     }
-    const treesByRepo = buildTreesByRepo();
-    const { items, firstDirect } = orderedVisibleFromTrees(treesByRepo);
-    const selected = activeItem(items, firstDirect);
+    pruneItemMaps(model);
+    const selected = activeUnifiedItem(model);
     if (selected) {
-      const key = itemKey(selected);
-      if (ui.selectedKey !== key) {
-        expandParentIssuesForPr(selected);
-        choose(selected, settingsView);
-        void autoEvaluateIfStale(selected);
+      const prevId = ui.selectedId;
+      if (prevId !== selected.id) {
+        ui.selectedId = selected.id;
+        ui.manualStageByItem.delete(selected.id);
+      }
+      ui.selectedSynthesizedPipeId =
+        selected.hubItem?.synthetic && selected.pipeline?.id ? selected.pipeline.id : null;
+      requestThreadsForItem(selected, localPipelineIds);
+      if (selected.hubItem) {
+        const key = itemKey(selected.hubItem);
+        if (ui.selectedKey !== key) {
+          choose(selected.hubItem, settingsView);
+          void autoEvaluateIfStale(selected.hubItem);
+        } else {
+          // Follow updated backend recommendation (e.g. after background AI evaluation finishes)
+          // only when the engineer has not manually overridden the lane.
+          applyLaneState(syncRecommendedLane(ui, selected.hubItem.recommendedLane));
+        }
+        const lane = ui.chosenLane ?? selected.hubItem.recommendedLane;
+        if (!isPipelineActive(selected.hubItem.pipeline)) {
+          void fetchStagePreview(
+            lane,
+            selected.hubItem.kind,
+            selected.hubItem.kind === "pullRequest" && ui.prMode === "fix",
+          );
+        }
       } else {
-        // Follow updated backend recommendation (e.g. after background AI evaluation finishes)
-        // only when the engineer has not manually overridden the lane.
-        applyLaneState(syncRecommendedLane(ui, selected.recommendedLane));
+        ui.selectedKey = null;
       }
-      const lane = ui.chosenLane ?? selected.recommendedLane;
-      if (!isPipelineActive(selected.pipeline)) {
-        void fetchStagePreview(
-          lane,
-          selected.kind,
-          selected.kind === "pullRequest" && ui.prMode === "fix",
-        );
-      }
+    } else {
+      ui.selectedId = null;
+      ui.selectedKey = null;
+      ui.selectedSynthesizedPipeId = null;
     }
 
-    const minuteBucket = Math.floor(Date.now() / 60_000);
-    const kindTotals = countItemsByKind(ui.data?.items);
-    const topBarDigest = JSON.stringify([
-      minuteBucket,
-      ui.eventsOpen,
-      ui.autopilotOpen,
-      ui.autopilot !== null,
-      ui.autopilot?.enabled ?? false,
-      ui.autopilot?.paused ?? false,
-      ui.autopilot?.activeCount ?? 0,
-      ui.autopilot?.pendingCount ?? 0,
-      ui.autopilot?.entries?.length ?? 0,
-      ui.autopilot?.entries?.[0]?.id ?? null,
-      ui.data?.unreadEvents ?? 0,
-      (ui.data?.events ?? []).slice(0, 20).map((e) => [e.id, e.read]),
-      Boolean(ui.data?.syncing),
-      Boolean(ui.data?.ghAvailable),
-      Boolean(ui.data?.ghScanning),
-      Boolean(ui.data?.listNotSaved),
-      (ui.data?.repos ?? []).length,
-      (ui.data?.repos ?? []).some((r) => r.exists),
-    ]);
-    const sidebarDigest = [
-      JSON.stringify([
-        ui.kind,
-        ui.priority,
-        ui.query,
-        kindTotals,
-        [...ui.collapsedRepos],
-        [...ui.collapsedIssues],
-        ui.data?.repos ?? [],
-        ui.recent,
-        Boolean(ui.data?.syncing),
-        selected ? itemKey(selected) : null,
-      ]),
-      ...items.map(itemDigest),
-    ].join("\n");
-    const linkedPlanId =
-      selected?.kind === "issue"
-        ? (findPlanForIssue?.(selected.repoPath, selected.number)?.id ?? null)
-        : null;
-    const linkedPrIssuesKey =
-      selected?.kind === "pullRequest"
-        ? linkedOpenIssuesForPr(selected).map(({ issue, closes }) => [
-            issue.number,
-            issue.title,
-            closes,
-          ])
-        : null;
-    const hasActiveFilters = Boolean(ui.query.trim()) || ui.priority !== "all" || ui.kind !== "all";
-    const hasRepos = (ui.data?.repos?.length ?? 0) > 0;
-    const inspDigest = JSON.stringify([
-      ui.chosenLane,
-      ui.baseLane,
-      ui.prMode,
-      ui.rosterExpanded,
-      selected ? null : [hasRepos, Boolean(ui.data?.syncing), hasActiveFilters],
-      [...ui.discarding],
-      ui.customStages,
-      ui.humanGate,
-      ui.stagePreview,
-      ui.stagePreviewError,
-      ui.evaluatingKey,
-      ui.launching,
-      ui.modelsSeq,
-      linkedPlanId,
-      linkedPrIssuesKey,
-      settingsView?.settings?.enabledAgents ?? [],
-    ]).concat("\n", selected ? itemDigest(selected) : "");
+    syncTimelineClock(Boolean(selected?.timeline?.isActive));
 
-    if (topBarDigest !== ui.topBarDigest) {
-      ui.topBarDigest = topBarDigest;
-      renderTopBar(dom);
-    }
-    if (sidebarDigest !== ui.sidebarDigest) {
-      ui.sidebarDigest = sidebarDigest;
-      const treeScroll = dom.sideTree.scrollTop;
-      const focusedKey = dom.sideTree.contains(document.activeElement)
-        ? document.activeElement.closest("[data-key]")?.dataset.key
-        : undefined;
-      keepFocus(dom.sideTree, () => renderSidebarContent(dom, treesByRepo, selected, kindTotals));
-      dom.sideTree.scrollTop = treeScroll;
-      if (focusedKey !== undefined) {
-        const card = [...dom.sideTree.querySelectorAll("[data-key]")].find(
-          (each) => each.dataset.key === focusedKey,
-        );
-        card?.focus();
-      }
-    }
-    const inspFocused = dom.inspBody.contains(document.activeElement);
-    const ageMoved = minuteBucket !== ui.inspMinute && !inspFocused;
-    if (inspDigest !== ui.inspDigest || ageMoved) {
-      ui.inspDigest = inspDigest;
-      ui.inspMinute = minuteBucket;
-      const nextKey = selected ? itemKey(selected) : null;
-      const sameItem = nextKey !== null && nextKey === ui.lastInspKey;
-      ui.lastInspKey = nextKey;
-      const readScroll = sameItem
-        ? (dom.inspBody.querySelector(".hub-reading-col")?.scrollTop ?? 0)
-        : 0;
-      const wbScroll = sameItem
-        ? (dom.inspBody.querySelector(".hub-workbench-body")?.scrollTop ?? 0)
-        : 0;
-      keepFocus(dom.inspBody, () => renderInspectorContent(dom, selected, settingsView));
-      const nextRead = dom.inspBody.querySelector(".hub-reading-col");
-      const nextWb = dom.inspBody.querySelector(".hub-workbench-body");
-      if (nextRead) nextRead.scrollTop = readScroll;
-      if (nextWb) nextWb.scrollTop = wbScroll;
+    const minuteBucket = Math.floor(nowMs / 60_000);
+    ui.lanes = currentLanes(model, nowMs);
+    renderTopBar(dom);
+    dom.home.hidden = Boolean(selected);
+    dom.itemView.hidden = !selected;
+    if (selected) {
+      dom.line.stop();
+      renderItem(dom, selected, settingsView, minuteBucket, localPipelineIds);
+    } else {
+      clearEmbeddedWork();
+      renderHome(dom);
     }
   }
 
@@ -1243,1051 +1217,1121 @@ export function hubView({
     }
   }
 
+  // ---- The sheets and the bell ---------------------------------------------------------------
+
+  const sheets = {
+    repos: sheet({ dialogEl: reposDialogEl, title: "Repositories" }),
+    autopilot: sheet({ dialogEl: autopilotDialogEl, title: "Autopilot" }),
+    events: sheet({ dialogEl: eventsDialogEl, title: "Activity" }),
+  };
+
+  const bell = iconButton("bell", "Activity", () => {
+    if (!ui.shown) showSelf();
+    openSheet("events");
+  });
+  bell.classList.add("hub-activity-btn");
+  const bellDot = el("span", "top-dot");
+  bellDot.hidden = true;
+  bell.append(bellDot);
+  activityEl.append(bell);
+
+  function drawBell(unread) {
+    bellDot.hidden = unread === 0;
+    const label = unread > 0 ? `Activity (${unread} new)` : "Activity";
+    bell.title = label;
+    bell.setAttribute("aria-label", label);
+  }
+
+  function openSheet(name) {
+    fillSheet(name);
+    sheets[name].open();
+  }
+
+  function fillSheet(name) {
+    const panel = sheets[name];
+    const scroll = panel.body.scrollTop;
+    keepFocus(panel.body.parentElement, () => {
+      if (name === "repos") {
+        fillRepos(panel, {
+          repos: ui.data?.repos ?? [],
+          recent: ui.recent,
+          items: ui.data?.items ?? [],
+          openRepo,
+          mutate: mutateRepo,
+          chooseFolder: () => chooseFolderForHub(),
+        });
+      } else if (name === "autopilot") {
+        fillAutopilot(panel, {
+          ap: ui.autopilot,
+          busy: ui.autopilotBusy,
+          change: (change) => void mutateAutopilot(change),
+          openRules() {
+            panel.close();
+            openSettings?.("autopilot");
+          },
+        });
+      } else {
+        fillEvents(panel, {
+          events: ui.data?.events ?? [],
+          openEvent: (event) => void openEvent(event),
+          markAllRead: () => void markEventsRead(null),
+        });
+      }
+    });
+    panel.body.scrollTop = scroll;
+  }
+
+  // Draws again what stands around the timeline and the items: the banner, the sync button, and
+  // the sheet that is open, when what it shows changed.
   function renderTopBar(dom) {
     const syncing = Boolean(ui.data?.syncing);
-    const hasExistingRepo = Boolean(ui.data?.repos?.some((r) => r.exists));
-    const ghAvailable = Boolean(ui.data?.ghAvailable);
-    dom.newIssueBtn.disabled = !hasExistingRepo || !ghAvailable;
-    dom.newIssueBtn.title = !hasExistingRepo
-      ? "Add a repository first to create an issue"
-      : !ghAvailable
-        ? "Install and authenticate GitHub CLI (`gh`) to create issues"
-        : "Create a new GitHub issue";
+    const open = Object.keys(sheets).find((name) => sheets[name].isOpen()) ?? null;
+    const digest = JSON.stringify([
+      Math.floor(Date.now() / 60_000),
+      syncing,
+      Boolean(ui.data?.ghAvailable),
+      Boolean(ui.data?.ghScanning),
+      Boolean(ui.data?.listNotSaved),
+      open,
+      open === "repos" ? [ui.data?.repos, ui.recent, ui.data?.items?.length] : null,
+      open === "autopilot" ? [ui.autopilot, ui.autopilotBusy] : null,
+      open === "events" ? ui.data?.events : null,
+      (ui.data?.repos ?? []).map((repo) => [repo.name, repo.selected, repo.error]),
+    ]);
+    if (digest === ui.topBarDigest) return;
+    ui.topBarDigest = digest;
 
-    const ap = ui.autopilot;
-    dom.autopilotBtn.setAttribute("aria-expanded", String(ui.autopilotOpen));
-    if (!ap?.enabled) {
-      dom.autopilotBtn.dataset.state = "off";
-      dom.autopilotLabel.textContent = "Autopilot: Off";
-      dom.autopilotBtn.title = "Open Autopilot controls and activity log";
-    } else if (ap.paused) {
-      dom.autopilotBtn.dataset.state = "paused";
-      dom.autopilotLabel.textContent =
-        ap.pendingCount > 0
-          ? `Autopilot: Paused · ${ap.pendingCount} waiting`
-          : "Autopilot: Paused";
-      dom.autopilotBtn.title = "Open Autopilot controls, pending queue, and activity log";
-    } else {
-      dom.autopilotBtn.dataset.state = "active";
-      const counts = [
-        ap.activeCount > 0 ? `${ap.activeCount} active` : "",
-        ap.pendingCount > 0 ? `${ap.pendingCount} waiting` : "",
-      ].filter(Boolean);
-      dom.autopilotLabel.textContent =
-        counts.length > 0 ? `Autopilot · ${counts.join(", ")}` : "Autopilot: Active";
-      dom.autopilotBtn.title = "Open Autopilot controls and recent decisions";
-    }
-
-    if (ui.autopilotOpen) {
-      dom.autopilotPanel.hidden = false;
-      const prevApScroll = dom.autopilotPanel.querySelector(".hub-events-list")?.scrollTop ?? 0;
-      const head = el("div", "hub-drawer-head");
-      const statusText = !ap
-        ? "Loading Autopilot status…"
-        : !ap.enabled
-          ? "Autopilot is turned off."
-          : ap.paused
-            ? `Paused · ${ap.pendingCount ?? 0} queued`
-            : `Active · ${ap.activeCount ?? 0} running, ${ap.pendingCount ?? 0} queued`;
-      head.append(el("span", "hub-drawer-title", `Autopilot — ${statusText}`));
-      const apActions = el("div", "hub-drawer-actions");
-      if (!ap) {
-        // Still loading status; only Rules and Close are shown.
-      } else if (ap.enabled) {
-        const pauseBtn = el("button", "button primary", ap.paused ? "Resume" : "Pause");
-        pauseBtn.type = "button";
-        pauseBtn.dataset.focusKey = "ap-pause";
-        pauseBtn.disabled = ui.autopilotBusy;
-        pauseBtn.addEventListener("click", () => void mutateAutopilot({ paused: !ap.paused }));
-        const offBtn = el("button", "button", "Turn Off");
-        offBtn.type = "button";
-        offBtn.dataset.focusKey = "ap-off";
-        offBtn.disabled = ui.autopilotBusy;
-        offBtn.addEventListener(
-          "click",
-          () => void mutateAutopilot({ enabled: false, paused: false }),
-        );
-        apActions.append(pauseBtn, offBtn);
-      } else {
-        const onBtn = el("button", "button primary", "Enable Autopilot");
-        onBtn.type = "button";
-        onBtn.dataset.focusKey = "ap-on";
-        onBtn.disabled = ui.autopilotBusy;
-        onBtn.addEventListener(
-          "click",
-          () => void mutateAutopilot({ enabled: true, paused: false }),
-        );
-        apActions.append(onBtn);
-      }
-      const cfgBtn = el("button", "button", "Rules…");
-      cfgBtn.type = "button";
-      cfgBtn.dataset.focusKey = "ap-rules";
-      cfgBtn.addEventListener("click", () => {
-        ui.autopilotOpen = false;
-        renderTopBar(dom);
-        openSettings?.("autopilot");
-      });
-      const closeBtn = el("button", "icon-button");
-      closeBtn.type = "button";
-      closeBtn.dataset.focusKey = "ap-close";
-      closeBtn.setAttribute("aria-label", "Close Autopilot panel");
-      closeBtn.append(uiIcon("close"));
-      closeBtn.addEventListener("click", () => {
-        ui.autopilotOpen = false;
-        renderTopBar(dom);
-      });
-      apActions.append(cfgBtn, closeBtn);
-      head.append(apActions);
-
-      const entries = ap?.entries ?? [];
-      const body = el("div", "hub-events-list");
-      if (!ap) {
-        body.append(el("p", "hub-insp-hint", "Loading Autopilot status…"));
-      } else if (entries.length === 0) {
-        body.append(el("p", "hub-insp-hint", "No Autopilot decisions recorded yet."));
-      } else {
-        for (const entry of entries.slice(0, 12)) {
-          const row = el("div", "hub-ap-entry");
-          const actionText = sentenceCase(entry.outcome || "event");
-          const isWarn = /defer|skip|fail|block|error/i.test(actionText);
-          const itemRef = [entry.repoName, entry.number ? `#${entry.number}` : ""]
-            .filter(Boolean)
-            .join(" ");
-          const heading = [itemRef, entry.title].filter(Boolean).join(" · ");
-          const label = [heading, entry.detail].filter(Boolean).join(" — ") || entry.rule || "";
-          row.append(
-            el("span", `hub-event-tag${isWarn ? " is-alert" : ""}`, actionText),
-            el("span", "hub-event-title", label),
-            el("span", "hub-event-meta", formatAge(entry.timestamp ?? "")),
-          );
-          body.append(row);
-        }
-      }
-      keepFocus(dom.autopilotPanel, () => dom.autopilotPanel.replaceChildren(head, body));
-      const nextApList = dom.autopilotPanel.querySelector(".hub-events-list");
-      if (nextApList) nextApList.scrollTop = prevApScroll;
-    } else {
-      dom.autopilotPanel.hidden = true;
-      dom.autopilotPanel.replaceChildren();
-    }
-
+    dom.syncBtn.closest(".line-ruler")?.classList.toggle("is-reading", syncing);
+    const last = ui.lastAutoSyncMs ? formatAge(Math.floor(ui.lastAutoSyncMs / 1000)) : "";
     dom.syncBtn.disabled = syncing || (ui.data?.repos?.length ?? 0) === 0;
-    dom.syncIcon.classList.toggle("spinning", syncing);
-    dom.syncLabel.textContent = syncing ? "Syncing…" : "Sync";
-    const syncIntervalSecs =
-      getSettingsView?.()?.settings?.autopilot?.syncIntervalSecs ?? AUTO_SYNC_INTERVAL_MS / 1000;
-    const intervalLabel =
-      syncIntervalSecs < 60 ? `${syncIntervalSecs}s` : `${Math.round(syncIntervalSecs / 60)}m`;
-    const lastAge = ui.lastAutoSyncMs ? formatAge(Math.floor(ui.lastAutoSyncMs / 1000)) : "";
-    dom.syncBtn.title = lastAge
-      ? `Sync now · Auto-syncs every ${intervalLabel} · Last synced ${lastAge}`
-      : `Sync now · Auto-syncs every ${intervalLabel}`;
+    dom.syncBtn.title = syncing ? "Syncing" : last ? `Sync · last ${last}` : "Sync";
+    dom.syncBtn.firstElementChild.classList.toggle("spinning", syncing);
 
-    if (ui.data?.listNotSaved) {
-      dom.ghBanner.hidden = false;
-      dom.ghBanner.textContent =
-        "A newer Postil wrote this list: changes made to it here last only until this window closes.";
-    } else if (ui.data && !ui.data.ghAvailable && !ui.data.ghScanning) {
-      dom.ghBanner.hidden = false;
-      dom.ghBanner.textContent =
-        "GitHub CLI (`gh`) was not found on PATH. Install `gh` and run `gh auth login` to sync open issues and pull requests.";
+    const failed = (ui.data?.repos ?? []).filter((repo) => repo.selected && repo.error);
+    const named = failed.map((repo) => repo.name).join(", ");
+    dom.reposDot.hidden = failed.length === 0;
+    dom.reposBtn.title = named ? `Repositories · could not read ${named}` : "Repositories";
+    dom.reposBtn.setAttribute("aria-label", dom.reposBtn.title);
+
+    const missing = ui.data && !ui.data.ghAvailable && !ui.data.ghScanning;
+    dom.ghBanner.hidden = !ui.data?.listNotSaved && !missing;
+    dom.ghBanner.textContent = ui.data?.listNotSaved
+      ? "A newer Postil wrote this list: changes made to it here last only until this window closes."
+      : missing
+        ? "GitHub CLI (`gh`) was not found. Install it and run `gh auth login` to see issues and pull requests."
+        : "";
+    if (open) fillSheet(open);
+  }
+
+  // ---- The timeline --------------------------------------------------------------------------
+
+  // Focus goes to the item's name and not to a button, so Space still opens the next one.
+  function openLane(lane) {
+    eased(() => {
+      if (lane.item) selectUnifiedItem(lane.item, { fromUser: true });
+      else selectWorkKeyInternal(lane.node.key, { pin: true });
+      ui.dom.head.querySelector(".item-title")?.focus({ preventScroll: true });
+    });
+  }
+
+  function backToLine() {
+    const left = ui.selectedId;
+    eased(() => {
+      ui.selectedId = null;
+      ui.selectedKey = null;
+      ui.pinnedWorkKey = null;
+      ui.pendingSelectIssue = null;
+      ui.pendingSelectPlan = null;
+      ui.pendingSelectWork = null;
+      render();
+      const lane = [...hubEl.querySelectorAll("[data-unified-id]")].find(
+        (node) => node.dataset.unifiedId === left,
+      );
+      lane?.focus({ preventScroll: true });
+    });
+  }
+
+  // The first lane waiting for the engineer, after the item on screen when that waits too.
+  function nextLane() {
+    const waiting = ui.lanes.filter((lane) => lane.group === "you");
+    const at = waiting.findIndex((lane) => lane.id === ui.selectedId);
+    return waiting[(at + 1) % waiting.length] ?? null;
+  }
+
+  function wireClear(button, lane) {
+    const name = (text) => {
+      button.title = text;
+      button.setAttribute("aria-label", `${text}: ${lane.title}`);
+    };
+    const disarm = () => {
+      button.classList.remove("armed");
+      name("Delete it and its logs from disk (click twice)");
+    };
+    disarm();
+    actOnSecondClick(button, {
+      arm() {
+        button.classList.add("armed");
+        name("Click again to delete");
+      },
+      disarm,
+      async act() {
+        disarm();
+        button.disabled = true;
+        try {
+          await clearDone(lane.node.meta?.pipelineId ?? lane.node.meta?.threadId, lane.title);
+        } finally {
+          // Gone with its lane if it worked; to be tried again if not.
+          button.disabled = false;
+        }
+      },
+    });
+  }
+
+  function currentLanes(model, nowMs) {
+    const runById = new Map(gatherRunsForModel().map((run) => [run?.id, run]));
+    const tree = getActiveRepoPath?.() ? getRunsMain?.()?.inboxData?.().tree : null;
+    const done = tree?.done ?? [];
+    const shown = new Set(
+      model.flatItems.flatMap((item) => [item.pipeline?.id, item.threadId]).filter(Boolean),
+    );
+    const idOf = (node) => node.meta?.pipelineId ?? node.meta?.threadId ?? node.key.split(":")[1];
+    let finished = done.filter((node) => !shown.has(idOf(node)));
+    if (finished.length > 0) {
+      // One that could not be opened has no lane: its project's items are not shown, or a newer
+      // try at the same item took its place.
+      const all = buildModel(
+        nowMs,
+        finished.map((node) => node.key),
+      );
+      const opens = new Set(
+        all.flatItems.flatMap((item) => [
+          item.pipeline?.id,
+          item.prReviewPipeline?.id,
+          item.threadId,
+        ]),
+      );
+      finished = finished.filter((node) => opens.has(idOf(node)));
+    }
+    // What the tree left out of `done` for being older than the latest few.
+    ui.doneCount = finished.length + Math.max(0, (tree?.doneCount ?? 0) - done.length);
+    return lanesOf(model, { done: finished, runById, nowMs });
+  }
+
+  // How it is with the timeline when nothing on it waits: only GitHub read without an error
+  // says that all is clear. `act` is what helps, or null.
+  function lineState() {
+    const repos = ui.data?.repos ?? [];
+    const broken = repos.find((repo) => repo.selected && repo.error);
+    const say = (tone, icon, title, text = "", act = null) => ({ tone, icon, title, text, act });
+    const choose = () => openSheet("repos");
+    if (!ui.data && ui.loadError) {
+      const again = { icon: "refresh", label: "Try again", run: () => void load() };
+      return say("fail", "alertCircle", "Could not read the Hub", ui.loadError, again);
+    }
+    if (!ui.data || ui.data.syncing) {
+      return say("work", "refresh", "Reading GitHub…");
+    }
+    if (repos.length === 0) {
+      const add = { icon: "plus", label: "Add repository", run: () => chooseFolderForHub() };
+      const text = "Its issues and pull requests appear here.";
+      return say("work", "layers", "Add a repository", text, add);
+    }
+    if (!repos.some((repo) => repo.selected)) {
+      const pick = { icon: "layers", label: "Repositories", run: choose };
+      return say("work", "layers", "No repository is shown", "", pick);
+    }
+    if (broken) {
+      const look = { icon: "layers", label: "Repositories", run: choose };
+      return say("fail", "alertCircle", `Could not read ${broken.name}`, broken.error, look);
+    }
+    if (ui.data.ghScanning) return say("work", "refresh", "Reading GitHub…");
+    if (!ui.data.ghAvailable) return say("fail", "alertCircle", "GitHub could not be read");
+    return say("work", "check", "All clear", "Nothing needs you.");
+  }
+
+  // What the timeline shows where what waits would stand, when nothing does.
+  function calmNode() {
+    const state = lineState();
+    const node = el("div", "line-all-clear");
+    node.dataset.digest = JSON.stringify([state.title, state.text]);
+    const orb = el("span", `orb tone-${state.tone}${state.icon === "refresh" ? " is-busy" : ""}`);
+    orb.append(uiIcon(state.icon));
+    node.append(orb, el("strong", "", state.title), el("span", "", state.text));
+    if (state.act) {
+      const button = el("button", "pill is-main");
+      button.type = "button";
+      button.append(uiIcon(state.act.icon), el("span", "", state.act.label));
+      button.addEventListener("click", state.act.run);
+      node.append(button);
+    }
+    return node;
+  }
+
+  function renderHome(dom) {
+    ui.headDigest = null;
+    ui.wbDigest = null;
+    ui.lastStageKey = null;
+    dom.line.render(ui.lanes, {
+      rangeId: ui.rangeId,
+      onlyMine: ui.onlyMine,
+      manyRepos: (ui.data?.repos ?? []).filter((repo) => repo.selected).length > 1,
+      calm: calmNode(),
+      doneCount: ui.doneCount,
+    });
+    renderHomeDock(dom);
+  }
+
+  function newMenu(button) {
+    const box = button.getBoundingClientRect();
+    const canIssue = Boolean(ui.data?.repos?.some((repo) => repo.exists) && ui.data?.ghAvailable);
+    const actions = [
+      {
+        label: "New issue",
+        icon: uiIcon("issue"),
+        run: () => openCreateIssueDialog(),
+        disabled: !canIssue,
+      },
+    ];
+    if (onCreatePlan) {
+      actions.push({ label: "New plan", icon: uiIcon("plan"), run: () => newPlan() });
+    }
+    // Over the button: the menu is moved up by what it would cross of the window's bottom.
+    openMenu(box.left, box.top - 8 - actions.length * 32 - 16, actions);
+  }
+
+  function paletteButton() {
+    const button = el("button", "dock-find");
+    button.type = "button";
+    button.title = "Find or do anything (⌘K)";
+    button.dataset.focusKey = "dock-find";
+    button.append(el("span", "", "Find or do anything"), el("kbd", "", "⌘K"));
+    button.addEventListener("click", () => openPalette());
+    return button;
+  }
+
+  // What the dock's way to the next lane shows of it, for a digest.
+  function nextKey() {
+    const next = nextLane();
+    return next ? [next.id, next.ask, next.tone, next.title] : lineState().title;
+  }
+
+  function renderHomeDock(dom) {
+    const ap = ui.autopilot;
+    const apState = !ap?.enabled ? "off" : ap.paused ? "paused" : "active";
+    const apCount = (ap?.activeCount ?? 0) + (ap?.pendingCount ?? 0);
+    const digest = JSON.stringify([ui.onlyMine, apState, apCount, nextKey()]);
+    if (digest === dom.homeDock.dataset.digest) return;
+    dom.homeDock.dataset.digest = digest;
+
+    const tools = el("div", "dock-tools");
+    const add = iconButton("plus", "New", () => newMenu(add));
+    add.classList.add("hub-new-btn");
+    add.dataset.focusKey = "dock-new";
+    const mine = iconButton("target", "Only what needs you", () => {
+      ui.onlyMine = !ui.onlyMine;
+      saveChoice(ONLY_MINE_KEY, String(ui.onlyMine));
+      render();
+    });
+    mine.dataset.focusKey = "dock-mine";
+    mine.setAttribute("aria-pressed", String(ui.onlyMine));
+    const auto = iconButton("bolt", "", () => openSheet("autopilot"));
+    auto.classList.add("hub-autopilot-btn");
+    auto.dataset.focusKey = "dock-auto";
+    auto.dataset.state = apState;
+    const label =
+      apState === "active" && apCount > 0
+        ? `Autopilot: ${apCount} in hand`
+        : `Autopilot: ${apState}`;
+    auto.title = label;
+    auto.setAttribute("aria-label", label);
+    tools.append(add, mine, auto);
+
+    const acts = el("div", "dock-acts");
+    acts.append(nextButton());
+    keepFocus(dom.homeDock, () => dom.homeDock.replaceChildren(tools, paletteButton(), acts));
+  }
+
+  // The dock's main action where nothing on screen has one of its own: the next thing that
+  // waits for the engineer.
+  function nextButton() {
+    const next = nextLane();
+    const go = el("button", "pill dock-main");
+    go.type = "button";
+    go.dataset.focusKey = "dock-main";
+    // Seen from Code or the Map, what it opens is in the Hub.
+    const here = (act) => () => {
+      if (!ui.shown) showSelf();
+      act();
+    };
+    if (next && (next.id !== ui.selectedId || !ui.shown)) {
+      go.classList.add("is-hot", `tone-${next.tone}`);
+      go.append(el("span", "", `${next.ask} ${laneTag(next)}`.trim()), uiIcon("arrowRight"));
+      go.title = ui.shown ? `${next.title} (space)` : next.title;
+      go.addEventListener(
+        "click",
+        here(() => openLane(next)),
+      );
     } else {
-      dom.ghBanner.hidden = true;
-      dom.ghBanner.textContent = "";
+      // The item on screen may be the one thing that waits.
+      const state = next ? null : lineState();
+      go.classList.add("is-calm");
+      go.disabled = !state?.act;
+      go.title = state?.text ?? "";
+      if (state) go.append(uiIcon(state.act?.icon ?? state.icon));
+      go.append(el("span", "", state?.act?.label ?? state?.title ?? "Nothing else"));
+      if (state?.act) go.addEventListener("click", here(state.act.run));
+    }
+    return go;
+  }
+
+  // What else a lane is found by.
+  function searchWords({ item, repoName }) {
+    const words = [repoName, item?.hubItem?.priority, ...(item?.hubItem?.labels ?? [])];
+    words.push(item?.hubItem?.headRef, item?.hubItem?.author, item?.plan?.document?.goal);
+    for (const note of item?.openNotes ?? []) words.push(note.path, note.text);
+    return words.filter((word) => typeof word === "string").join(" ");
+  }
+
+  // What the palette finds in the Hub: the work first, then what can be done.
+  function paletteEntries() {
+    const model = buildModel();
+    const lanes = currentLanes(model, Date.now());
+    const icons = { pr: "pr", plan: "plan", thread: "terminal", "open-notes": "note" };
+    const run = (action) => () => {
+      if (!ui.shown) showSelf();
+      action();
+    };
+    // A pull request its issue speaks for has no lane, and is found by its own name.
+    const held = new Set(lanes.map((lane) => lane.id));
+    for (const item of model.flatItems) if (!held.has(item.id)) lanes.push(laneOf(item));
+    const work = lanes.map((lane, index) => ({
+      id: lane.id,
+      icon: icons[lane.kind] ?? "issue",
+      label: lane.title,
+      tag: laneTag(lane),
+      words: searchWords(lane),
+      quiet: index >= 4,
+      run: run(() => openLane(lane)),
+    }));
+    const canIssue = Boolean(ui.data?.repos?.some((repo) => repo.exists) && ui.data?.ghAvailable);
+    const acts = [
+      canIssue && {
+        id: "new-issue",
+        icon: "issue",
+        label: "New issue",
+        run: () => openCreateIssueDialog(),
+      },
+      onCreatePlan && { id: "new-plan", icon: "plan", label: "New plan", run: () => newPlan() },
+      { id: "repos", icon: "layers", label: "Repositories", run: () => openSheet("repos") },
+      { id: "autopilot", icon: "bolt", label: "Autopilot", run: () => openSheet("autopilot") },
+      {
+        id: "activity",
+        icon: "bell",
+        label: "Activity",
+        quiet: true,
+        run: () => openSheet("events"),
+      },
+      { id: "sync", icon: "refresh", label: "Sync", quiet: true, run: () => load({ sync: true }) },
+    ];
+    return [...work, ...acts.filter(Boolean).map((entry) => ({ ...entry, run: run(entry.run) }))];
+  }
+
+  function selectStageForItem(unifiedId, stageId) {
+    if (!unifiedId) return;
+    if (stageId) ui.manualStageByItem.set(unifiedId, stageId);
+    else ui.manualStageByItem.delete(unifiedId);
+    ui.headDigest = null;
+    ui.wbDigest = null;
+    render();
+  }
+
+  // ---- One item ------------------------------------------------------------------------------
+
+  // Draws the stages of `selected` and, under them, the one shown.
+  function renderItem(dom, selected, settingsView, minuteBucket, localPipelineIds = null) {
+    const timeline = selected.timeline;
+    const manualStageId = ui.manualStageByItem.get(selected.id) ?? null;
+    const { stage: activeStage } = resolveInspectedStage(timeline, manualStageId);
+    dom.spine.render(selected.id, timeline, activeStage);
+
+    const planSubMode = ui.planSubModeByItem.get(selected.id) ?? "gate";
+    const reviewSubMode = ui.reviewSubModeByItem.get(selected.id) ?? "embedded";
+    const mergeSubMode = ui.mergeSubModeByItem.get(selected.id) ?? "checklist";
+    const embeddedTarget = resolveEmbeddedTarget(selected, activeStage, {
+      planSubMode,
+      reviewSubMode,
+      mergeSubMode,
+      localPipelineIds,
+    });
+    const availEmbedKey = availableEmbeddedKeyForStage(selected, activeStage, {
+      localPipelineIds,
+    });
+    const showPlanToggle = hasDualPlanModes(selected, activeStage, { localPipelineIds });
+    const hasPrForSubToggle = Boolean(
+      selected.kind === "pr" ? selected.hubItem : selected.linkedPrItem,
+    );
+    const showReviewToggle =
+      activeStage?.id === "review_ci" && Boolean(availEmbedKey) && hasPrForSubToggle;
+    const showMergeToggle = activeStage?.id === "merge" && Boolean(availEmbedKey);
+
+    const modes = stageModes(selected, {
+      plan: showPlanToggle ? planSubMode : null,
+      review: showReviewToggle ? reviewSubMode : null,
+      merge: showMergeToggle ? mergeSubMode : null,
+    });
+    renderItemHead(dom, selected, modes);
+    dom.itemView.classList.toggle("is-embedded", Boolean(embeddedTarget));
+
+    if (embeddedTarget?.kind === "plan") {
+      const planMain = getPlanView?.();
+      if (planMain?.mountEmbedded) {
+        clearEmbeddedWork({ keepKind: "plan" });
+        dom.wbScroll.hidden = true;
+        dom.wbFooter.hidden = true;
+        dom.wbEmbedded.hidden = false;
+        ui.embeddedSelectionKey = `plan:${embeddedTarget.key}`;
+        ui.wbDigest = null;
+        planMain.mountEmbedded(dom.wbEmbedded, embeddedTarget.key);
+        return;
+      }
     }
 
-    const allEvents = ui.data?.events ?? [];
-    const unreadEvents = allEvents.filter((ev) => !ev.read);
-    dom.activityBtn.setAttribute("aria-expanded", String(ui.eventsOpen));
-    dom.activityBadge.hidden = unreadEvents.length === 0;
-    dom.activityBadge.textContent = unreadEvents.length > 99 ? "99+" : String(unreadEvents.length);
+    if (embeddedTarget?.kind === "runs") {
+      const runsMain = getRunsMain?.();
+      if (runsMain?.mountEmbedded) {
+        clearEmbeddedWork({ keepKind: "runs" });
+        dom.wbScroll.hidden = true;
+        dom.wbFooter.hidden = true;
+        dom.wbEmbedded.hidden = false;
+        ui.embeddedSelectionKey = embeddedTarget.key;
+        ui.wbDigest = null;
+        runsMain.mountEmbedded(dom.wbEmbedded, embeddedTarget.key, {
+          prViewTab: embeddedTarget.prViewTab,
+        });
+        return;
+      }
+    }
 
-    if (ui.eventsOpen) {
-      dom.eventsPanel.hidden = false;
-      const prevEvScroll = dom.eventsPanel.querySelector(".hub-events-list")?.scrollTop ?? 0;
-      const head = el("div", "hub-drawer-head");
-      head.append(
-        el(
-          "span",
-          "hub-drawer-title",
-          unreadEvents.length > 0 ? `Activity · ${unreadEvents.length} unread` : "Recent Activity",
-        ),
+    clearEmbeddedWork();
+    dom.itemView.classList.remove("is-embedded");
+
+    const item = selected.hubItem;
+    const linkedPlanId =
+      item?.kind === "issue"
+        ? (findPlanForIssue?.(item.repoPath, item.number)?.id ?? selected.plan?.id ?? null)
+        : (selected.plan?.id ?? null);
+    const linkedPrIssuesKey =
+      item?.kind === "pullRequest"
+        ? linkedOpenIssuesForPr(item).map(({ issue, closes }) => [
+            issue.number,
+            issue.title,
+            closes,
+          ])
+        : null;
+    const stageKey = `${selected.id}::${activeStage?.id ?? ""}`;
+    const wbDigest = JSON.stringify([
+      stageKey,
+      nextKey(),
+      reviewSubMode,
+      mergeSubMode,
+      ui.chosenLane,
+      ui.baseLane,
+      ui.prMode,
+      ui.rosterExpanded,
+      [...ui.discarding],
+      ui.customStages,
+      ui.humanGate,
+      ui.stagePreview,
+      ui.stagePreviewError,
+      ui.evaluatingKey,
+      ui.launching,
+      ui.modelsSeq,
+      linkedPlanId,
+      linkedPrIssuesKey,
+      Boolean(ui.data?.ghAvailable),
+      settingsView?.settings?.enabledAgents ?? [],
+      selected.isActiveRepo,
+      selected.plan?.updatedAt ?? null,
+      selected.plan?.status ?? null,
+      selected.plan?.title ?? null,
+      selected.plan?.document?.goal ?? null,
+      selected.plan?.document?.steps?.length ?? 0,
+      selected.plan?.judge?.verdict ?? null,
+      selected.plan?.judge?.summary ?? null,
+      selected.plan?.lastError ?? null,
+      selected.pipeline?.id ?? null,
+      selected.pipeline?.status ?? null,
+      selected.pipeline?.currentStage ?? null,
+      (selected.pipeline?.stages ?? []).map((s) => [s.status, s.runId ?? null]),
+      selected.prReviewPipeline?.id ?? null,
+      selected.prReviewPipeline?.status ?? null,
+      selected.prReviewPipeline?.currentStage ?? null,
+      (selected.prReviewPipeline?.stages ?? []).map((s) => [s.status, s.runId ?? null]),
+      selected.thread?.state ?? null,
+      selected.thread?.tip ?? null,
+      selected.thread?.pullRequest ?? null,
+      activeStage?.headline ?? null,
+      Boolean(availEmbedKey),
+    ]).concat(
+      "\n",
+      item ? itemDigest(item) : "",
+      "\n",
+      selected.linkedPrItem ? itemDigest(selected.linkedPrItem) : "",
+    );
+
+    const wbFocused = dom.workbenchCol.contains(document.activeElement);
+    const ageMoved = minuteBucket !== ui.inspMinute && !wbFocused;
+    if (wbDigest !== ui.wbDigest || ageMoved) {
+      ui.wbDigest = wbDigest;
+      ui.inspMinute = minuteBucket;
+      const sameStage = stageKey === ui.lastStageKey;
+      ui.lastStageKey = stageKey;
+      const prevScroll = sameStage ? dom.wbScroll.scrollTop : 0;
+      keepFocus(dom.workbenchCol, () =>
+        renderNativeStageWorkbench(dom, selected, activeStage, settingsView, localPipelineIds),
       );
-      const evActs = el("div", "hub-drawer-actions");
-      if (unreadEvents.length > 0) {
-        const markAllBtn = el("button", "button hub-icon-btn", "Mark all read");
-        markAllBtn.type = "button";
-        markAllBtn.dataset.focusKey = "ev-mark-all";
-        markAllBtn.addEventListener("click", () => void markEventsRead(null));
-        evActs.append(markAllBtn);
-      }
-      const closeEv = el("button", "icon-button");
-      closeEv.type = "button";
-      closeEv.dataset.focusKey = "ev-close";
-      closeEv.setAttribute("aria-label", "Close Activity");
-      closeEv.append(uiIcon("close"));
-      closeEv.addEventListener("click", () => {
-        ui.eventsOpen = false;
-        renderTopBar(dom);
-      });
-      evActs.append(closeEv);
-      head.append(evActs);
-
-      const list = el("div", "hub-events-list");
-      const shownEvents = unreadEvents.length > 0 ? unreadEvents : allEvents.slice(0, 12);
-      if (shownEvents.length === 0) {
-        list.append(el("p", "hub-insp-hint", "No recent repository events."));
-      } else {
-        for (const ev of shownEvents.slice(0, 20)) {
-          const row = el("button", `hub-event-row${ev.read ? " is-read" : ""}`);
-          row.type = "button";
-          const isAlert =
-            ev.eventKind === "prCiFailed" ||
-            ev.eventKind === "prConflicting" ||
-            ev.eventKind === "prChangesRequested" ||
-            ev.priority === "P0";
-          row.append(
-            el("span", `hub-event-tag${isAlert ? " is-alert" : ""}`, ev.summary),
-            el("span", "hub-event-title", `${ev.repoName} #${ev.number} · ${ev.title}`),
-            el("span", "hub-event-meta", formatAge(ev.timestamp ?? ev.createdAt)),
-          );
-          row.addEventListener("click", () => {
-            ui.eventsOpen = false;
-            renderTopBar(dom);
-            void openEvent(ev);
-          });
-          list.append(row);
-        }
-      }
-      keepFocus(dom.eventsPanel, () => dom.eventsPanel.replaceChildren(head, list));
-      const nextEvList = dom.eventsPanel.querySelector(".hub-events-list");
-      if (nextEvList) nextEvList.scrollTop = prevEvScroll;
-    } else {
-      dom.eventsPanel.hidden = true;
-      dom.eventsPanel.replaceChildren();
+      dom.wbScroll.scrollTop = prevScroll;
     }
   }
 
-  // Renders the left rail's Hub Tree: each synced repository as an expandable root node with
-  // its matching Issues & Pull Requests nested underneath (open PRs connected beneath their
-  // parent issue on the `all` tab), plus Add repository below.
-  function renderSidebarContent(dom, treesByRepo, selected, kindTotals) {
-    for (const [value, btn] of dom.kindButtons.entries()) {
-      btn.setAttribute("aria-checked", String(ui.kind === value));
+  // The two ways to look at a stage that has two, `[{ label, on, pick }]`, or an empty list.
+  // Each argument is the mode its map holds, or null for a stage without the choice.
+  function stageModes(selected, { plan, review, merge }) {
+    const choice = (map, id, label, on) => ({
+      label,
+      on,
+      pick() {
+        map.set(selected.id, id);
+        render();
+      },
+    });
+    if (plan) {
+      return [
+        choice(ui.planSubModeByItem, "gate", "Gate", plan !== "plan"),
+        choice(ui.planSubModeByItem, "plan", "Plan", plan === "plan"),
+      ];
     }
-    for (const [value, countEl] of dom.kindCounts.entries()) {
-      countEl.textContent = String(kindTotals[value] ?? 0);
+    if (review) {
+      return [
+        choice(ui.reviewSubModeByItem, "embedded", "Review", review !== "ci"),
+        choice(ui.reviewSubModeByItem, "ci", "Checks", review === "ci"),
+      ];
     }
-    dom.prioSelect.value = ui.priority;
+    if (merge) {
+      return [
+        choice(ui.mergeSubModeByItem, "checklist", "Merge", merge !== "embedded"),
+        choice(ui.mergeSubModeByItem, "embedded", "Work", merge === "embedded"),
+      ];
+    }
+    return [];
+  }
 
-    const buildTreeItemButton = (
-      item,
-      { isChildPr = false, hideLinkedPrBadge = false, collapsedPrs = [], isContext = false } = {},
-    ) => {
-      const key = itemKey(item);
-      const isSelected = selected && itemKey(selected) === key;
-      const prioMeta = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
-      const pipe = item.pipeline ?? null;
-      const activePipe = isPipelineActive(pipe);
-      const needsDecision = !activePipe && pipe?.status === "needsDecision";
-      const stateClass = activePipe
-        ? pipe.status === "awaitingGate"
-          ? " is-gate"
-          : " is-working"
-        : needsDecision
-          ? " is-gate"
-          : "";
-      const btn = el(
-        "button",
-        `inbox-sub-row hub-tree-item hub-card${isChildPr ? " hub-tree-pr-child" : ""}${isContext ? " hub-tree-context" : ""}${stateClass}${isSelected ? " selected" : ""}`,
-      );
-      btn.type = "button";
-      btn.dataset.key = key;
-      btn.dataset.focusKey = `hub-item:${key}`;
-      btn.setAttribute(
-        "aria-label",
-        `${item.kind === "pullRequest" ? "PR" : "Issue"} #${item.number}: ${item.title}`,
-      );
-      if (isSelected) btn.setAttribute("aria-current", "true");
-      btn.title = `#${item.number} · ${item.title}`;
-
-      const topLine = el("div", "hub-tree-item-top");
-      const idGroup = el("span", "hub-tree-item-id");
-      idGroup.append(
-        uiIcon(
-          item.kind === "pullRequest" ? "pr" : "issue",
-          `hub-tree-kind-icon${item.kind === "pullRequest" ? " is-pr" : ""}`,
-        ),
-        el("span", "hub-tree-num", `#${item.number}`),
-      );
-      topLine.append(idGroup);
-      const rightBadges = el("span", "hub-tree-right-badges");
-      const treeIssuePr = !activePipe && issueHasOpenPr(item) ? openPrInfo(item) : null;
-      if (activePipe) {
-        const liveBadge = el(
-          "span",
-          `hub-tree-live ${pipe.status === "awaitingGate" ? "tone-attention" : "tone-live"}`,
-        );
-        liveBadge.append(
-          el("span", pipe.status === "running" ? "hub-run-spinner" : "inbox-dot tone-attention"),
-          el("span", "", pipe.status === "awaitingGate" ? "Gate" : "Live"),
-        );
-        rightBadges.append(liveBadge);
-      } else if (needsDecision) {
-        const decBadge = el("span", "hub-tree-live tone-attention");
-        decBadge.append(el("span", "inbox-dot tone-attention"), el("span", "", "Decision"));
-        rightBadges.append(decBadge);
-      } else if (collapsedPrs.length > 0) {
-        const badgeText =
-          collapsedPrs.length > 1 ? `${collapsedPrs.length} PRs` : `PR #${collapsedPrs[0].number}`;
-        rightBadges.append(el("span", "hub-tree-prio tone-done", badgeText));
-      } else if (treeIssuePr && !hideLinkedPrBadge) {
-        rightBadges.append(
-          el(
-            "span",
-            "hub-tree-prio tone-done",
-            treeIssuePr.number ? `PR #${treeIssuePr.number}` : "PR",
-          ),
-        );
-      } else if (item.aiEvaluating) {
-        const evalBadge = el("span", "hub-tree-live tone-muted");
-        evalBadge.append(el("span", "hub-run-spinner"), el("span", "", "Eval"));
-        rightBadges.append(evalBadge);
-      } else if (item.kind === "pullRequest" && (item.checks ?? []).some(isFailingCheck)) {
-        rightBadges.append(el("span", "hub-tree-prio tone-failed", "CI"));
-      } else if (item.kind === "pullRequest" && item.mergeable === "CONFLICTING") {
-        rightBadges.append(el("span", "hub-tree-prio tone-failed", "Conflicts"));
-      } else if (item.kind === "pullRequest" && item.reviewDecision === "APPROVED") {
-        rightBadges.append(el("span", "hub-tree-prio tone-done", "Approved"));
-      } else if (item.kind === "pullRequest" && item.reviewDecision === "CHANGES_REQUESTED") {
-        rightBadges.append(el("span", "hub-tree-prio tone-attention", "Changes"));
-      } else if (item.kind === "pullRequest" && item.isDraft) {
-        rightBadges.append(el("span", "hub-tree-prio tone-muted", "Draft"));
-      } else if (
-        item.aiEvaluation?.relevance === "possiblyFixed" ||
-        item.aiEvaluation?.relevance === "irrelevant"
-      ) {
-        rightBadges.append(
-          el(
-            "span",
-            "hub-tree-prio tone-muted",
-            item.aiEvaluation.relevance === "possiblyFixed" ? "Fixed?" : "Stale",
-          ),
-        );
+  // The item's name between the way back and, for a stage with two ways to look at it, the two.
+  function renderItemHead(dom, selected, modes) {
+    const tag = laneTag({
+      number: selected.number ?? null,
+      kind: selected.kind,
+      item: selected,
+    });
+    const where = [selected.repoName, tag].filter(Boolean).join(" ");
+    const digest = JSON.stringify([selected.id, selected.title, where, modes]);
+    if (digest === ui.headDigest) return;
+    ui.headDigest = digest;
+    const back = iconButton("chevronLeft", "Timeline (esc)", backToLine);
+    back.classList.add("item-back");
+    back.dataset.focusKey = "item-back";
+    const title = el("h1", "item-title", selected.title);
+    title.title = selected.title;
+    title.tabIndex = -1;
+    title.dataset.focusKey = "item-title";
+    const end = el("div", "item-end");
+    if (modes.length > 0) {
+      const group = el("div", "segmented");
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", "Show");
+      for (const mode of modes) {
+        const button = el("button", "segment", mode.label);
+        button.type = "button";
+        button.dataset.focusKey = `mode:${mode.label}`;
+        button.setAttribute("aria-pressed", String(mode.on));
+        button.addEventListener("click", mode.pick);
+        group.append(button);
       }
-      // Always keep P0-P3 priority visible alongside status badges.
-      rightBadges.append(el("span", `hub-tree-prio tone-${prioMeta.tone}`, item.priority));
-      topLine.append(rightBadges);
-      btn.append(topLine, el("div", "hub-tree-item-title", item.title));
-      btn.addEventListener("click", () => selectItem(item));
-      return btn;
+      end.append(group);
+    }
+    end.append(el("span", "item-tag num", where));
+    keepFocus(dom.head, () => dom.head.replaceChildren(back, title, end));
+  }
+
+  function renderNativeStageWorkbench(dom, selected, stage, settingsView, localPipelineIds = null) {
+    const show = ({ nodes, acts }) => {
+      const inner = el("div", "hub-stage-wb-inner");
+      inner.append(...nodes);
+      dom.wbScroll.replaceChildren(inner);
+      fillItemDock(dom.wbFooter, selected, acts.length > 0 ? acts : [nextButton()]);
     };
 
-    const repos = ui.data?.repos ?? [];
-    const treeFrag = document.createDocumentFragment();
-    if (repos.length === 0) {
-      treeFrag.append(
-        el("div", "inbox-empty", "Add a repository below to sync its issues and pull requests."),
+    const jumpToStage = (stageId) => selectStageForItem(selected.id, stageId);
+    const onFixCi = (prItem, ciLane, fixAction) => {
+      void startSelected(prItem, ciLane, fixAction.extraInstructions, {
+        writablePr: true,
+        resolveConflicts: fixAction.resolveConflicts,
+      });
+    };
+    const onSwitchRepoPipeline = (pipe) => {
+      if (!pipe) return;
+      goToPipeline(selected.repoPath, pipe.id, pipe.activeRunId ?? null);
+    };
+
+    // Draft Plan track (`draft` / `judge` / `publish`)
+    if (selected.kind === "plan") {
+      show(
+        buildPlanBridgeStage(selected, stage, {
+          onOpenPlanSession: (planId) => onOpenPlanSession?.(planId),
+        }),
       );
-    } else {
-      const head = el("div", "hub-side-section-head");
-      head.append(
-        el("span", "", "Repositories"),
-        el("span", "hub-side-section-count", String(repos.length)),
-      );
-      treeFrag.append(head);
-      for (const repo of repos) {
-        const repoTree = treesByRepo.get(repo.path) ?? [];
-        const repoVisibleCount = repoTree.reduce(
-          (sum, entry) => sum + (entry.matchedSelf ? 1 : 0) + entry.children.length,
-          0,
-        );
-        const expanded = repo.selected && !ui.collapsedRepos.has(repo.path);
-
-        const node = el("div", "inbox-node hub-repo-node");
-        const row = el(
-          "div",
-          `hub-tree-repo-row${repo.selected ? " selected" : ""}${repo.error ? " has-error" : ""}`,
-        );
-
-        const disclosure = el("button", `inbox-disclosure${expanded ? " expanded" : ""}`, "▸");
-        disclosure.type = "button";
-        disclosure.tabIndex = -1;
-        disclosure.disabled = !repo.selected;
-        disclosure.setAttribute(
-          "aria-label",
-          expanded ? `Collapse ${repo.name}` : `Expand ${repo.name}`,
-        );
-        disclosure.setAttribute("aria-expanded", String(expanded));
-        disclosure.addEventListener("click", (event) => {
-          event.stopPropagation();
-          if (ui.collapsedRepos.has(repo.path)) ui.collapsedRepos.delete(repo.path);
-          else ui.collapsedRepos.add(repo.path);
-          render();
-        });
-
-        const toggle = postilCheckbox({
-          checked: repo.selected,
-          ariaLabel: `Include ${repo.name} in Hub`,
-          title: "Include in Hub sync",
-          onChange: (checked) =>
-            mutateRepo({ action: "select", path: repo.path, selected: checked }),
-        });
-        toggle.dataset.focusKey = `repo:${repo.path}`;
-
-        const nameBtn = el("button", "hub-tree-repo-btn");
-        nameBtn.type = "button";
-        nameBtn.dataset.focusKey = `repo-toggle:${repo.path}`;
-        const branch = repo.branch || (repo.exists ? "detached" : "missing");
-        nameBtn.title = repo.error
-          ? `${repo.error}\n${repo.path} (${branch})`
-          : `${repo.path} (${branch})`;
-        nameBtn.append(el("span", "hub-tree-repo-name", repo.name));
-        nameBtn.addEventListener("click", () => {
-          if (!repo.selected) {
-            void mutateRepo({ action: "select", path: repo.path, selected: true });
-            return;
-          }
-          if (ui.collapsedRepos.has(repo.path)) ui.collapsedRepos.delete(repo.path);
-          else ui.collapsedRepos.add(repo.path);
-          render();
-        });
-
-        let statusBadge = null;
-        if (repo.syncing) {
-          statusBadge = el("span", "hub-tree-repo-count tone-live", "syncing…");
-        } else if (repo.error) {
-          statusBadge = el("span", "hub-tree-repo-count tone-failed", "error");
-        } else if (repo.selected) {
-          statusBadge = el("span", "hub-tree-repo-count", String(repoVisibleCount));
-        }
-
-        const repoActions = el("div", "hub-tree-repo-actions");
-        const openBtn = el("button", "icon-button hub-tree-repo-act");
-        openBtn.type = "button";
-        openBtn.disabled = !repo.exists;
-        openBtn.title = `Open ${repo.name} in Code`;
-        openBtn.setAttribute("aria-label", `Open ${repo.name} in Code`);
-        openBtn.append(uiIcon("arrowRight"));
-        openBtn.addEventListener("click", (event) => {
-          event.stopPropagation();
-          openRepo(repo.path);
-        });
-
-        const removeBtn = el("button", "icon-button hub-tree-repo-act hub-repo-remove");
-        removeBtn.type = "button";
-        removeBtn.append(uiIcon("close"));
-        removeBtn.setAttribute("aria-label", `Stop monitoring ${repo.name}`);
-        removeBtn.title = "Stop monitoring (click twice to confirm)";
-        const resetRemove = () => {
-          removeBtn.classList.remove("armed");
-          removeBtn.replaceChildren(uiIcon("close"));
-        };
-        actOnSecondClick(removeBtn, {
-          area: row,
-          arm: () => {
-            removeBtn.classList.add("armed");
-            removeBtn.textContent = "Remove?";
-          },
-          disarm: resetRemove,
-          act: () => {
-            resetRemove();
-            void mutateRepo({ action: "remove", path: repo.path });
-          },
-        });
-        removeBtn.addEventListener("click", (event) => event.stopPropagation());
-        repoActions.append(openBtn, removeBtn);
-
-        row.append(disclosure, toggle, nameBtn);
-        if (statusBadge) row.append(statusBadge);
-        row.append(repoActions);
-        node.append(row);
-
-        if (expanded) {
-          const childWrap = el("div", "inbox-children hub-tree-children");
-          if (repoTree.length === 0) {
-            const emptyMsg = repo.syncing
-              ? "Syncing issues & PRs…"
-              : ui.query.trim() || ui.priority !== "all" || ui.kind !== "all"
-                ? "No matching items"
-                : "No open issues or PRs";
-            childWrap.append(el("div", "hub-tree-empty", emptyMsg));
-          } else {
-            for (const entry of repoTree) {
-              if (entry.children.length === 0) {
-                childWrap.append(buildTreeItemButton(entry.item));
-                continue;
-              }
-              const issueKey = itemKey(entry.item);
-              const isCollapsed = entry.matchedSelf && ui.collapsedIssues.has(issueKey);
-              const hasSelectedChild = Boolean(
-                selected && entry.children.some((c) => itemKey(c) === itemKey(selected)),
-              );
-              const branch = el(
-                "div",
-                `hub-issue-branch${hasSelectedChild ? " has-selected-child" : ""}${isCollapsed ? " is-collapsed" : ""}`,
-              );
-              const parentRow = el("div", "hub-issue-parent-row");
-              const issueToggle = el(
-                "button",
-                `inbox-disclosure hub-issue-disclosure${isCollapsed ? "" : " expanded"}`,
-                "▸",
-              );
-              issueToggle.type = "button";
-              issueToggle.disabled = !entry.matchedSelf;
-              issueToggle.dataset.focusKey = `hub-issue-toggle:${issueKey}`;
-              issueToggle.setAttribute(
-                "aria-label",
-                isCollapsed
-                  ? `Expand linked pull requests for #${entry.item.number}`
-                  : `Collapse linked pull requests for #${entry.item.number}`,
-              );
-              issueToggle.setAttribute("aria-expanded", String(!isCollapsed));
-              issueToggle.addEventListener("click", (event) => {
-                event.stopPropagation();
-                if (!entry.matchedSelf) return;
-                if (ui.collapsedIssues.has(issueKey)) ui.collapsedIssues.delete(issueKey);
-                else ui.collapsedIssues.add(issueKey);
-                render();
-              });
-              parentRow.append(
-                issueToggle,
-                buildTreeItemButton(entry.item, {
-                  hideLinkedPrBadge: !isCollapsed,
-                  collapsedPrs: isCollapsed ? entry.children : [],
-                  isContext: !entry.matchedSelf,
-                }),
-              );
-              branch.append(parentRow);
-              if (!isCollapsed) {
-                const prList = el("div", "hub-issue-prs");
-                for (const childPr of entry.children) {
-                  const childSelected = Boolean(selected && itemKey(selected) === itemKey(childPr));
-                  const prNode = el("div", `hub-tree-pr-branch${childSelected ? " selected" : ""}`);
-                  prNode.append(buildTreeItemButton(childPr, { isChildPr: true }));
-                  prList.append(prNode);
-                }
-                branch.append(prList);
-              }
-              childWrap.append(branch);
-            }
-          }
-          node.append(childWrap);
-        }
-        treeFrag.append(node);
-      }
-    }
-    dom.sideTree.replaceChildren(treeFrag);
-
-    // Compact footer: unmonitored recent projects, plus Add repo & hippius-mem action bar.
-    const footFrag = document.createDocumentFragment();
-    const monitoredPaths = new Set(repos.map((r) => r.path));
-    const recentUnmonitored = ui.recent
-      .filter((p) => p.exists && !monitoredPaths.has(p.path))
-      .slice(0, 2);
-    if (recentUnmonitored.length > 0) {
-      const recentWrap = el("div", "hub-side-recent");
-      for (const proj of recentUnmonitored) {
-        const row = el("button", "hub-chip hub-recent-btn");
-        row.type = "button";
-        row.title = `Monitor ${proj.path}`;
-        row.append(uiIcon("plus", "hub-meta-icon"), el("span", "", proj.name));
-        row.addEventListener("click", () => void mutateRepo({ action: "add", path: proj.path }));
-        recentWrap.append(row);
-      }
-      footFrag.append(recentWrap);
-    }
-
-    const footBar = el("div", "hub-side-foot-bar");
-    const addBtn = el("button", "hub-chip hub-add-repo");
-    addBtn.type = "button";
-    addBtn.title = "Add a repository from a folder";
-    addBtn.append(uiIcon("plus", "hub-meta-icon"), el("span", "", "Add repository"));
-    addBtn.addEventListener("click", () => chooseFolderForHub());
-    footBar.append(addBtn);
-    footFrag.append(footBar);
-
-    dom.sideFoot.replaceChildren(footFrag);
-  }
-
-  function renderInspectorContent(dom, item, settingsView) {
-    if (!item) {
-      dom.topCrumb.hidden = true;
-      dom.topCrumb.replaceChildren();
-      const emptyWrap = el("div", "hub-empty-stage");
-      const emptyCard = el("div", "hub-empty-card");
-      const hasRepos = (ui.data?.repos?.length ?? 0) > 0;
-      const hasActiveFilters =
-        Boolean(ui.query.trim()) || ui.priority !== "all" || ui.kind !== "all";
-      const headline = !hasRepos
-        ? "Connect a repository to get started"
-        : ui.data?.syncing
-          ? "Syncing issues and pull requests…"
-          : hasActiveFilters
-            ? "No issues or pull requests match your filters"
-            : "Select an issue or pull request";
-      const sub = !hasRepos
-        ? "Add a local git repository in the left sidebar to sync its open GitHub issues, pull requests, and CI status."
-        : ui.data?.syncing
-          ? "Fetching open issues, pull requests, and priority triage from GitHub."
-          : hasActiveFilters
-            ? "Adjust or clear the sidebar search, kind, or priority filters to see open items."
-            : "Pick any issue or pull request from the repository tree on the left to read its full context and configure a run.";
-      emptyCard.append(el("h2", "hub-empty-title", headline), el("p", "hub-empty-sub", sub));
-      if (!hasRepos) {
-        const addBtn = el("button", "button primary hub-icon-btn");
-        addBtn.type = "button";
-        addBtn.append(uiIcon("plus"), el("span", "", "Add repository"));
-        addBtn.addEventListener("click", () => chooseFolderForHub());
-        emptyCard.append(addBtn);
-      } else if (hasActiveFilters) {
-        const clearBtn = el("button", "button", "Clear filters");
-        clearBtn.type = "button";
-        clearBtn.addEventListener("click", () => {
-          ui.query = "";
-          ui.priority = "all";
-          ui.kind = "all";
-          dom.searchInput.value = "";
-          dom.prioSelect.value = "all";
-          render();
-        });
-        emptyCard.append(clearBtn);
-      }
-      emptyWrap.append(emptyCard);
-      dom.inspBody.replaceChildren(emptyWrap);
       return;
     }
 
-    const pipe = item.pipeline ?? null;
+    const item = selected.hubItem;
+    if (!item) {
+      show(
+        buildStageFallbackCard({
+          title: stage?.title || selected.title,
+          hint: stage?.headline || "No inline details available for this item.",
+        }),
+      );
+      return;
+    }
+
+    const pipe = selected.pipeline ?? item.pipeline ?? null;
     const activePipe = isPipelineActive(pipe);
     const lane = ui.chosenLane ?? item.recommendedLane;
     const prioMeta = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
     const tone = prioMeta.tone;
 
-    // Top bar breadcrumb: `postil / #80`
-    dom.topCrumb.hidden = false;
-    dom.topCrumb.replaceChildren(
-      el("span", "hub-crumb-sep", "/"),
-      el("span", "hub-crumb-repo", item.repoName),
-      el("span", "hub-crumb-sep", "/"),
-      el("span", "hub-crumb-num", `#${item.number}`),
-    );
-
-    // ---- Two-column Editorial Layout: Reading Document (left) + Launch Workbench (right) ----
-    const grid = el(
-      "div",
-      ui.workbenchOpen ? "hub-detail-grid" : "hub-detail-grid workbench-collapsed",
-    );
-    const readingCol = el("div", "hub-reading-col");
-    const readingInner = el("div", "hub-reading-inner");
-
-    // 1. Hero Header
-    const hero = el("header", "hub-hero");
-    const eyebrow = el("div", "hub-hero-eyebrow");
-    const badges = el("div", "hub-hero-badges");
-    badges.append(
-      el("span", `hub-prio-badge tone-${tone}`, item.priority),
-      kindPill(item),
-      el("span", "hub-repo-pill", item.repoName),
-    );
-    if (item.kind === "pullRequest") {
-      if (item.isDraft) badges.append(el("span", "hub-draft-pill", "Draft"));
-      if (item.isFork) badges.append(el("span", "hub-label-chip", "Fork"));
-      if (item.mergeable === "CONFLICTING") {
-        badges.append(el("span", "hub-prio-badge tone-failed", "Conflicts"));
-      }
-      if (item.reviewDecision === "APPROVED") {
-        badges.append(el("span", "hub-prio-badge tone-done", "Approved"));
-      } else if (item.reviewDecision === "CHANGES_REQUESTED") {
-        badges.append(el("span", "hub-prio-badge tone-attention", "Changes requested"));
-      }
-      const checks = item.checks ?? [];
-      if (checks.length > 0) {
-        const failingCount = checks.filter(isFailingCheck).length;
-        badges.append(
-          el(
-            "span",
-            `hub-prio-badge ${failingCount > 0 ? "tone-failed" : "tone-done"}`,
-            failingCount > 0 ? `CI failing (${failingCount})` : `CI passing (${checks.length})`,
-          ),
-        );
-      }
-      badges.append(
-        el(
-          "span",
-          "hub-diff-stat",
-          `+${item.additions} −${item.deletions} · ${item.changedFiles}f`,
-        ),
+    // Issue Plan stage
+    if (stage?.id === "plan") {
+      show(
+        buildPlanBridgeStage(selected, stage, {
+          hasOpenPr: issueHasOpenPr(item),
+          onOpenPlanSession: (planId) => onOpenPlanSession?.(planId),
+          onPlanIssue: (hubIt) => onPlanIssue?.(hubIt),
+          onSwitchRepo: () => onSwitchRepoPipeline(pipe),
+        }),
       );
-      for (const { issue: linkedIssue, closes } of linkedOpenIssuesForPr(item)) {
-        const issueChip = el("button", "hub-linked-issue-btn");
-        issueChip.type = "button";
-        issueChip.title = `Jump to Issue #${linkedIssue.number}: ${linkedIssue.title}`;
-        issueChip.append(
-          uiIcon("issue", "hub-meta-icon"),
-          el("span", "", `${closes ? "Closes" : "Issue"} #${linkedIssue.number}`),
+      return;
+    }
+
+    // Issue Implement stage (only reached natively when no active-repo pipeline is mounted)
+    if (stage?.id === "implement") {
+      if (pipe && !selected.isActiveRepo) {
+        show(
+          buildStageFallbackCard({
+            icon: "bolt",
+            title: `It runs in ${selected.repoName}`,
+            hint: `Pipeline ${pipe.id}, ${laneLabel(pipe.lane)} Lane. Switch to that repository to follow it and answer it.`,
+            primaryLabel: `Switch to ${selected.repoName}`,
+            onPrimary: () => onSwitchRepoPipeline(pipe),
+            secondaryLabel: "Triage",
+            onSecondary: () => jumpToStage("triage"),
+          }),
         );
-        issueChip.addEventListener("click", () => revealItem(linkedIssue));
-        badges.append(issueChip);
+        return;
       }
-    }
-    for (const lbl of (item.labels ?? []).slice(0, 5)) {
-      badges.append(el("span", "hub-label-chip", lbl));
-    }
-
-    const heroRight = el("div", "hub-hero-right");
-    const age = formatAge(item.updatedAt);
-    const bylineParts = [item.author ? `@${item.author}` : "", age].filter(Boolean);
-    if (bylineParts.length) {
-      heroRight.append(el("span", "hub-hero-byline", bylineParts.join(" · ")));
-    }
-    if (webUrl(item.url)) {
-      const ghLink = el("a", "hub-gh-link", "GitHub ↗");
-      ghLink.href = webUrl(item.url);
-      ghLink.title = "Open on GitHub";
-      ghLink.rel = "noopener noreferrer";
-      heroRight.append(ghLink);
-    }
-    eyebrow.append(badges, heroRight);
-
-    const titleEl = el("h2", "hub-insp-title", item.title);
-    hero.append(eyebrow, titleEl);
-
-    if (item.kind === "pullRequest" && (item.headRef || item.baseRef)) {
-      const branchLine = el("div", "hub-branch-line");
-      branchLine.append(
-        uiIcon("branch", "hub-meta-icon"),
-        el("code", "hub-branch-ref", item.headRef || "head"),
-        el("span", "hub-branch-arrow", "→"),
-        el("code", "hub-branch-ref", item.baseRef || "base"),
+      if (selected.linkedPrItem || issueHasOpenPr(item)) {
+        const prNum = selected.linkedPrItem?.number ?? openPrInfo(item)?.number;
+        show(
+          buildStageFallbackCard({
+            icon: "pr",
+            title: prNum ? `Built in PR #${prNum}` : "A pull request is open",
+            hint: "Its checks and its review are in the next stage.",
+            primaryLabel: "Review and CI",
+            onPrimary: () => jumpToStage("review_ci"),
+            secondaryLabel: "Triage",
+            onSecondary: () => jumpToStage("triage"),
+          }),
+        );
+        return;
+      }
+      show(
+        buildStageFallbackCard({
+          icon: "bolt",
+          title: "Nothing built yet",
+          hint: "Pick a lane in Triage and start it there.",
+          primaryLabel: "Pick a lane",
+          onPrimary: () => jumpToStage("triage"),
+        }),
       );
-      hero.append(branchLine);
+      return;
     }
-    readingInner.append(hero);
 
-    // 2. PR Readiness Signal Strip & Polished CI Checks (top of PR triage so critical signals
-    //    are immediately visible without scrolling past the PR body)
+    // PR Fix stage (only reached natively for non-active-repo pipelines)
+    if (stage?.id === "fix") {
+      show(
+        buildStageFallbackCard({
+          icon: "bolt",
+          title: pipe ? `The fix runs in ${selected.repoName}` : "No fix yet",
+          hint: pipe
+            ? `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`
+            : "Start one from Review and CI.",
+          primaryLabel: pipe ? `Switch to ${selected.repoName}` : "Review and CI",
+          onPrimary: () => (pipe ? onSwitchRepoPipeline(pipe) : jumpToStage("review_ci")),
+        }),
+      );
+      return;
+    }
+
+    // Issue Open PR stage (reached natively when PR is already open, cross-repo, or upcoming)
+    if (stage?.id === "open_pr") {
+      const prHub = selected.linkedPrItem;
+      const prMeta = prHub ?? openPrInfo(item);
+      if (prMeta) {
+        show(
+          buildStageFallbackCard({
+            icon: prMeta.isDraft ? "prDraft" : "pr",
+            title: prMeta.number
+              ? `PR #${prMeta.number} is open${prMeta.isDraft ? ", a draft" : ""}`
+              : "A pull request is open",
+            hint: prHub
+              ? `${prHub.headRef || "branch"} → ${prHub.baseRef || "main"} · +${prHub.additions} −${prHub.deletions} (${prHub.changedFiles} files)`
+              : "Its checks and its review are in the next stage.",
+            primaryLabel: "Review and CI",
+            onPrimary: () => jumpToStage("review_ci"),
+            secondaryLabel: prHub ? `Open PR #${prHub.number}` : null,
+            onSecondary: prHub ? () => revealItem(prHub) : null,
+          }),
+        );
+        return;
+      }
+      if (pipe && !selected.isActiveRepo) {
+        show(
+          buildStageFallbackCard({
+            icon: "pr",
+            title: `Ready for a pull request in ${selected.repoName}`,
+            hint: `Pipeline ${pipe.id} is done. Switch to that repository to open its draft.`,
+            primaryLabel: `Switch to ${selected.repoName}`,
+            onPrimary: () => onSwitchRepoPipeline(pipe),
+          }),
+        );
+        return;
+      }
+      show(
+        buildStageFallbackCard({
+          icon: "pr",
+          title: "No pull request yet",
+          hint: "When the work is done, its draft is opened from here.",
+          primaryLabel: pipe ? "See the work" : "Pick a lane",
+          onPrimary: () => jumpToStage(pipe ? "implement" : "triage"),
+        }),
+      );
+      return;
+    }
+
+    // Review & CI stage (native PR Readiness + CI Checks + Launch controls when no embedded run)
+    if (stage?.id === "review_ci") {
+      const prHub = selected.kind === "pr" ? item : selected.linkedPrItem;
+      if (!prHub) {
+        show(
+          buildStageFallbackCard({
+            icon: "shieldCheck",
+            title: "Nothing to review yet",
+            hint: "Checks and reviews show here once a pull request is open.",
+            primaryLabel: "Pick a lane",
+            onPrimary: () => jumpToStage("triage"),
+          }),
+        );
+        return;
+      }
+      const prPipe = selected.kind === "pr" ? pipe : selected.prReviewPipeline;
+      const prActive = isPipelineActive(prPipe);
+      const readiness = buildPrReadiness(prHub, {
+        activePipe: prActive,
+        lane,
+        launching: ui.launching,
+        onFixCi,
+        onMarkReady: markHubPrReady,
+      });
+      if (selected.kind !== "pr") {
+        const open = pill(`Open PR #${prHub.number}`, () => revealItem(prHub), {
+          main: true,
+          tone: "cyan",
+          icon: "pr",
+          key: "dock-main",
+        });
+        open.classList.add("dock-main");
+        show({ nodes: readiness.nodes, acts: [...readiness.acts, open] });
+        return;
+      }
+      const options = { onJumpToStage: jumpToStage, isActiveRepo: selected.isActiveRepo };
+      show({
+        nodes: [
+          ...readiness.nodes,
+          ...buildLaunchWorkbenchSections(prHub, prPipe, prActive, lane, settingsView, options),
+        ],
+        acts: [...readiness.acts, ...launchActs(prHub, prPipe, prActive, lane, options)],
+      });
+      return;
+    }
+
+    // Merge stage (Merge Readiness Checklist)
+    if (stage?.id === "merge") {
+      const canEmbedMerge = Boolean(
+        availableEmbeddedKeyForStage(selected, stage, { localPipelineIds }),
+      );
+      show(
+        buildMergeChecklistStage(selected, {
+          launching: ui.launching,
+          canOpenEmbedded: canEmbedMerge,
+          onMarkReady: markHubPrReady,
+          onFixConflicts: (prHub) => {
+            const ciLane = lane === "custom" ? "easy" : lane;
+            void startSelected(prHub, ciLane, null, {
+              writablePr: true,
+              resolveConflicts: true,
+            });
+          },
+          onOpenEmbeddedControls: () => {
+            ui.mergeSubModeByItem.set(selected.id, "embedded");
+            render();
+          },
+          onSwitchRepo: () => onSwitchRepoPipeline(pipe),
+        }),
+      );
+      return;
+    }
+
+    // Triage: how much care it needs, then what there is to know, behind an icon each.
+    const options = { onJumpToStage: jumpToStage, isActiveRepo: selected.isActiveRepo };
+    const readiness = buildPrReadiness(item, {
+      activePipe,
+      lane,
+      launching: ui.launching,
+      onFixCi,
+      onMarkReady: markHubPrReady,
+    });
+    const last = buildLastRun(item, pipe, activePipe, { selected, ...options });
+    show({
+      nodes: [
+        ...readiness.nodes.slice(0, 1),
+        ...(last ? [last] : []),
+        ...buildLaunchWorkbenchSections(item, pipe, activePipe, lane, settingsView, options),
+        ...peekRow(triagePeeks(item, pipe, activePipe, tone), ui.triagePeek, (key) => {
+          ui.triagePeek = key;
+          ui.wbDigest = null;
+          render();
+        }),
+      ],
+      acts: [...readiness.acts, ...launchActs(item, pipe, activePipe, lane, options)],
+    });
+  }
+
+  // What there is to know before the work starts.
+  function triagePeeks(item, pipe, activePipe, tone) {
+    const peeks = [
+      {
+        key: "about",
+        icon: item.kind === "pullRequest" ? "pr" : "issue",
+        label: item.kind === "pullRequest" ? "The pull request" : "The issue",
+        draw: () => buildAbout(item),
+      },
+      {
+        key: "why",
+        icon: "compass",
+        label: "Why this lane and priority",
+        draw: () => buildTriageEvalSection(item, pipe, activePipe, tone),
+      },
+    ];
+    if (item.memories?.length) {
+      const draw = () => {
+        const list = el("div", "hub-mem-list");
+        for (const hit of item.memories) {
+          const card = el("div", "hub-mem-hit");
+          card.append(
+            el("span", "hub-mem-id", hit.id),
+            fillInlineMarkdown(el("span"), hit.summary, { files: false }),
+          );
+          list.append(card);
+        }
+        return list;
+      };
+      peeks.push({ key: "memory", icon: "database", label: "What the team remembers", draw });
+    }
+    if (item.affectedComponents?.length) {
+      const draw = () => {
+        const chips = el("div", "hub-chip-row");
+        for (const comp of item.affectedComponents) chips.append(el("span", "hub-map-chip", comp));
+        return chips;
+      };
+      peeks.push({ key: "parts", icon: "layers", label: "Parts it touches", draw });
+    }
+    return peeks;
+  }
+
+  function buildAbout(item) {
+    const about = el("div", "about");
+    const facts = el("div", "about-facts");
+    facts.append(el("span", "hub-label-chip", item.priority));
+    for (const label of (item.labels ?? []).slice(0, 4)) {
+      facts.append(el("span", "hub-label-chip", label));
+    }
     if (item.kind === "pullRequest") {
-      const readiness = summarizePrReadiness(item);
-      const signalSec = el("section", "hub-doc-section");
-      const signalGrid = el("div", "hub-pr-signals");
-      const signalDefs = [
-        { title: "Review", data: readiness.review },
-        { title: "Status", data: readiness.failures },
-        { title: "Tests", data: readiness.tests },
-        { title: "E2E Tests", data: readiness.e2e },
-      ];
-      for (const { title, data } of signalDefs) {
-        const tile = el("div", `hub-pr-signal tone-${data.tone}`);
-        const top = el("div", "hub-pr-signal-top");
-        top.append(
-          el("span", "hub-pr-signal-label", title),
-          el("span", `hub-pr-signal-dot tone-${data.tone}`),
-        );
-        const val = el("div", `hub-pr-signal-value tone-${data.tone}`, data.label);
-        const sub = el("div", "hub-pr-signal-detail", data.detail);
-        sub.title = data.detail;
-        tile.append(top, val, sub);
-        signalGrid.append(tile);
+      if (item.isFork) facts.append(el("span", "hub-label-chip", "Fork"));
+      for (const { issue, closes } of linkedOpenIssuesForPr(item)) {
+        const label = `${closes ? "Closes" : "Issue"} #${issue.number}`;
+        const open = pill(label, () => revealItem(issue), { icon: "issue" });
+        open.title = issue.title;
+        facts.append(open);
       }
-      signalSec.append(signalGrid);
-      readingInner.append(signalSec);
-
-      if (readiness.counts.total > 0 || item.isDraft) {
-        const ciSec = el("section", "hub-doc-section");
-        const ciHead = el("div", "hub-roster-head");
-        const ciHeadLeft = el("div", "hub-ci-head-left");
-        ciHeadLeft.append(
-          el(
-            "div",
-            "hub-subhead",
-            readiness.counts.total > 0 ? "CI Checks" : "Pull Request Readiness",
-          ),
-        );
-        if (readiness.counts.total > 0) {
-          const pills = el("div", "hub-ci-summary-pills");
-          if (readiness.counts.failed > 0) {
-            pills.append(
-              el("span", "hub-ci-pill tone-failed", `${readiness.counts.failed} failed`),
-            );
-          }
-          if (readiness.counts.action > 0) {
-            pills.append(
-              el(
-                "span",
-                "hub-ci-pill tone-attention",
-                `${readiness.counts.action} action required`,
-              ),
-            );
-          }
-          if (readiness.counts.running > 0) {
-            pills.append(
-              el("span", "hub-ci-pill tone-attention", `${readiness.counts.running} running`),
-            );
-          }
-          if (readiness.counts.passed > 0) {
-            pills.append(el("span", "hub-ci-pill tone-done", `${readiness.counts.passed} passed`));
-          }
-          if (readiness.counts.skipped > 0) {
-            pills.append(
-              el("span", "hub-ci-pill tone-muted", `${readiness.counts.skipped} skipped`),
-            );
-          }
-          ciHeadLeft.append(pills);
-        }
-        ciHead.append(ciHeadLeft);
-
-        const failingChecks = readiness.sortedChecks.filter(isFailingCheck);
-        const quickBar = el("div", "runs-thread-actions");
-        if (failingChecks.length > 0 && !activePipe && !item.isFork) {
-          const ciLane = lane === "custom" ? "easy" : lane;
-          const fixCiBtn = el("button", "button", `Fix Failing CI (${laneLabel(ciLane)})`);
-          fixCiBtn.type = "button";
-          fixCiBtn.disabled = ui.launching;
-          fixCiBtn.addEventListener("click", () => {
-            void startSelected(
-              item,
-              ciLane,
-              `Fix the failing CI checks on PR #${item.number}, and verify locally with tests and lints so the PR is ready to merge.`,
-              { writablePr: true },
-            );
-          });
-          quickBar.append(fixCiBtn);
-        }
-        if (item.isDraft) {
-          const readyBtn = el("button", "button", "Mark Ready for Review");
-          readyBtn.type = "button";
-          readyBtn.addEventListener("click", () => void markHubPrReady(item, readyBtn));
-          quickBar.append(readyBtn);
-        }
-        if (quickBar.childElementCount > 0) ciHead.append(quickBar);
-        ciSec.append(ciHead);
-
-        if (readiness.counts.total > 0) {
-          const ciCard = el("div", "hub-ci-card");
-          const bar = el("div", "hub-ci-bar");
-          const total = readiness.counts.total;
-          const segs = [
-            ["failed", readiness.counts.failed],
-            ["action", readiness.counts.action],
-            ["running", readiness.counts.running],
-            ["passed", readiness.counts.passed],
-            ["skipped", readiness.counts.skipped],
-          ];
-          for (const [kind, count] of segs) {
-            if (count <= 0) continue;
-            const seg = el("span", `hub-ci-bar-seg seg-${kind}`);
-            seg.style.width = `${(count / total) * 100}%`;
-            bar.append(seg);
-          }
-          ciCard.append(bar);
-
-          const rows = el("div", "hub-ci-rows");
-          const catLabels = { e2e: "E2E", test: "Tests", lint: "Lint" };
-          const bucketGlyph = { failed: "✕", action: "!", running: "●", passed: "✓", skipped: "–" };
-          for (const chk of readiness.sortedChecks) {
-            const bucket = checkBucket(chk);
-            const cat = classifyCheck(chk);
-            const row = el("div", `hub-ci-row bucket-${bucket}`);
-            const badge = el("span", `hub-ci-glyph bucket-${bucket}`, bucketGlyph[bucket]);
-            const main = el("div", "hub-ci-row-main");
-            main.append(el("span", "hub-ci-row-name", chk.name));
-            if (chk.workflowName) {
-              main.append(el("span", "hub-ci-row-wf", chk.workflowName));
-            }
-            const right = el("div", "hub-ci-row-right");
-            if (cat && catLabels[cat]) {
-              right.append(el("span", `hub-ci-cat cat-${cat}`, catLabels[cat]));
-            }
-            if (webUrl(chk.detailsUrl)) {
-              const link = el("a", "md-link hub-ci-log-link", "Log ↗");
-              link.href = webUrl(chk.detailsUrl);
-              link.rel = "noopener noreferrer";
-              right.append(link);
-            }
-            row.append(badge, main, right);
-            rows.append(row);
-          }
-          ciCard.append(rows);
-          ciSec.append(ciCard);
-        }
-        if (item.ciFailureExcerpt) {
-          ciSec.append(el("pre", "hub-ci-excerpt", item.ciFailureExcerpt));
-        }
-        readingInner.append(ciSec);
-      }
+      const size = `+${item.additions} −${item.deletions} · ${item.changedFiles} files`;
+      const branches = [item.headRef || "head", item.baseRef || "base"].join(" → ");
+      facts.append(el("span", "num", size), el("code", "", branches));
     }
+    const by = [item.author ? `@${item.author}` : "", formatAge(item.updatedAt)];
+    facts.append(el("span", "about-by", by.filter(Boolean).join(" · ")));
+    const body = el("div", "hub-insp-desc hub-prose");
+    if (item.body?.trim()) {
+      fillMarkdown(body, item.body.trim().slice(0, 12000), { files: false });
+    } else {
+      body.append(el("p", "hub-doc-empty", "Nothing written."));
+    }
+    about.append(facts, body);
+    return about;
+  }
 
-    // 3. Pipeline Status Callout (if a pipeline ran or is running for this item)
+  // The row over the lanes that says how the last try at it ended, or null.
+  function buildLastRun(item, pipe, activePipe, { selected, onJumpToStage, isActiveRepo }) {
+    const row = (tone, text, detail, act) => {
+      const line = el("div", `row-card row-line tone-${tone}`);
+      const end = el("span", "row-end");
+      end.append(el("span", "num", detail), ...(act ? [act] : []));
+      line.append(uiIcon("bolt"), el("span", "row-name", text), end);
+      return line;
+    };
     if (pipe && !activePipe) {
-      const lastCard = el("div", `hub-last-run status-${pipe.status}`);
-      const lastText = el("div", "hub-last-run-info");
-      const pr = pipe.pullRequest;
+      const pr = effectiveStagePr(selected, pipe);
+      const threadState =
+        selected?.thread?.state ?? pipe.threadState ?? item.pipeline?.threadState ?? null;
+      const prSubmitted = Boolean(pipe.prReviewSubmitted ?? item.pipeline?.prReviewSubmitted);
       const prNum = prNumberOf(pr?.url);
       const linkedOpenPr = item.kind === "issue" && !pr ? (item.linkedPr ?? null) : null;
+      const readyWritablePr =
+        pipe.status === "completed" &&
+        item.kind === "pullRequest" &&
+        pipe.writablePr &&
+        threadState === "open" &&
+        pr?.state === "open" &&
+        hasUnpushedStageCommits(selected, pr);
       let summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)}`;
       if (pipe.status === "needsDecision") {
         summaryText = `${laneLabel(pipe.lane)} Lane · Needs your decision`;
+      } else if (readyWritablePr) {
+        summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Review & Push`;
       } else if (pr) {
         const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";
         summaryText = `${laneLabel(pipe.lane)} Lane · ${prNum ? `PR #${prNum}` : "PR"} (${pr.state}${draftSuffix})`;
       } else if (linkedOpenPr) {
         const suffix = linkedOpenPr.isDraft ? "open · draft" : "open";
         summaryText = `${laneLabel(pipe.lane)} Lane · PR #${linkedOpenPr.number} (${suffix})`;
-      } else if (
-        pipe.status === "completed" &&
-        item.kind === "issue" &&
-        pipe.threadState === "open"
-      ) {
+      } else if (pipe.status === "completed" && item.kind === "issue" && threadState === "open") {
         summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Open PR`;
       } else if (pipe.status === "completed" && item.kind === "pullRequest" && !pipe.writablePr) {
-        summaryText = pipe.prReviewSubmitted
+        summaryText = prSubmitted
           ? `${laneLabel(pipe.lane)} Lane · Review Submitted`
           : `${laneLabel(pipe.lane)} Lane · Completed — Ready to Submit Review`;
-      }
-      lastText.append(el("span", "hub-last-run-id", pipe.id), el("span", "", summaryText));
-      const calloutPrUrl = pr?.url ?? linkedOpenPr?.url ?? null;
-      const calloutPrNum = pr ? prNum : (linkedOpenPr?.number ?? null);
-      if (webUrl(calloutPrUrl)) {
-        const prLink = el("a", "md-link", `${calloutPrNum ? `PR #${calloutPrNum}` : "PR"} ↗`);
-        prLink.href = webUrl(calloutPrUrl);
-        prLink.rel = "noopener noreferrer";
-        lastText.append(prLink);
       }
       const needsDecisionCallout = pipe.status === "needsDecision";
       const readyForAction =
         needsDecisionCallout ||
+        readyWritablePr ||
         (pipe.status === "completed" &&
-          ((item.kind === "issue" && !pr && !linkedOpenPr && pipe.threadState === "open") ||
-            (item.kind === "pullRequest" && !pipe.writablePr && !pipe.prReviewSubmitted)));
-      const viewBtn = el(
-        "button",
-        readyForAction
-          ? "button primary hub-icon-btn hub-eval-refresh"
-          : "button hub-icon-btn hub-eval-refresh",
-      );
-      viewBtn.type = "button";
+          ((item.kind === "issue" && !pr && !linkedOpenPr && threadState === "open") ||
+            (item.kind === "pullRequest" && !pipe.writablePr && !prSubmitted)));
       const btnLabel = needsDecisionCallout
         ? "Answer Decision"
-        : readyForAction && item.kind === "issue"
-          ? "Review & Open PR"
-          : readyForAction && item.kind === "pullRequest"
-            ? "Review & Submit"
-            : "Open Pipeline";
-      viewBtn.append(el("span", "", btnLabel), uiIcon("arrowRight"));
-      viewBtn.addEventListener("click", () => {
-        goToPipeline(item.repoPath, pipe.id, null);
-      });
-      lastCard.append(lastText, viewBtn);
-      readingInner.append(lastCard);
-    } else if (!pipe && item.kind === "issue" && item.linkedPr) {
-      const pr = item.linkedPr;
-      const prCard = el("div", "hub-last-run status-completed");
-      const prText = el("div", "hub-last-run-info");
-      const suffix = pr.isDraft ? "open · draft" : "open";
-      prText.append(
-        el("span", "hub-last-run-id", `PR #${pr.number}`),
-        el("span", "", `Pull request already open (${suffix})`),
+        : readyWritablePr
+          ? "Review & Push"
+          : readyForAction && item.kind === "issue"
+            ? "Review & Open PR"
+            : readyForAction && item.kind === "pullRequest"
+              ? "Review & Submit"
+              : "Open Pipeline";
+      const view = () => {
+        if (isActiveRepo && onJumpToStage) {
+          const targetStage =
+            item.kind === "pullRequest"
+              ? pipe.writablePr
+                ? "fix"
+                : "review_ci"
+              : pr || linkedOpenPr
+                ? "review_ci"
+                : pipe.status === "completed" && threadState === "open"
+                  ? "open_pr"
+                  : "implement";
+          onJumpToStage(targetStage);
+        } else {
+          goToPipeline(item.repoPath, pipe.id, null);
+        }
+      };
+      return row(
+        needsDecisionCallout ? "you" : (PIPE_TONE[pipe.status] ?? "rest"),
+        summaryText,
+        pipe.id,
+        pill(btnLabel, view, { key: "last-run" }),
       );
-      if (webUrl(pr.url)) {
-        const prLink = el("a", "md-link", `PR #${pr.number} ↗`);
-        prLink.href = webUrl(pr.url);
-        prLink.rel = "noopener noreferrer";
-        prText.append(prLink);
-      }
+    }
+    if (!pipe && item.kind === "issue" && item.linkedPr) {
+      const pr = item.linkedPr;
       const linkedItem = (ui.data?.items ?? []).find(
         (each) =>
           each.kind === "pullRequest" &&
           each.repoPath === item.repoPath &&
           each.number === pr.number,
       );
-      prCard.append(prText);
-      if (linkedItem) {
-        const openPrBtn = el("button", "button hub-icon-btn hub-eval-refresh");
-        openPrBtn.type = "button";
-        openPrBtn.append(el("span", "", `Open PR #${pr.number}`), uiIcon("arrowRight"));
-        openPrBtn.addEventListener("click", () => revealItem(linkedItem));
-        prCard.append(openPrBtn);
-      }
-      readingInner.append(prCard);
+      return row(
+        "done",
+        `PR #${pr.number} is open`,
+        pr.isDraft ? "draft" : "",
+        linkedItem ? pill("Open", () => revealItem(linkedItem), { key: "last-run" }) : null,
+      );
     }
+    return null;
+  }
 
-    // 4. Description Document (full natural height, comfortable reading measure, Markdown + HTML)
-    const descSec = el("section", "hub-doc-section");
-    const descBody = el("div", "hub-insp-desc hub-doc-card hub-prose");
-    if (item.body?.trim()) {
-      fillMarkdown(descBody, item.body.trim().slice(0, 12000), { files: false });
-    } else {
-      descBody.append(el("p", "hub-doc-empty", "No description provided."));
-    }
-    descSec.append(descBody);
-    readingInner.append(descSec);
+  function buildTriageEvalSection(item, pipe, activePipe, tone) {
+    // Compact AI Assessment Brief (score bar + relevance + summary + icon-only re-evaluate)
+    const triageSec = el("section", "hub-wb-section hub-eval-brief");
+    const evalCard = el("div", `hub-eval-card tone-${tone}`);
+    const evalTop = el("div", "hub-eval-top");
+    const score = Math.max(0, Math.min(100, item.priorityScore ?? 0));
+    const scoreWrap = el("span", `hub-eval-score tone-${tone}`);
+    scoreWrap.title = `Priority score: ${score}/100`;
+    scoreWrap.setAttribute("aria-label", `Priority score ${score} out of 100`);
+    const scoreTrack = el("span", "hub-score-track");
+    const scoreFill = el("span", `hub-score-fill tone-${tone}`);
+    scoreFill.style.width = `${score}%`;
+    scoreTrack.append(scoreFill);
+    scoreWrap.append(scoreTrack, el("span", "", `${score}`));
 
-    // 5. Team Memory & Affected Architecture Context
-    if (item.memories?.length) {
-      const memSec = el("section", "hub-doc-section");
-      memSec.append(el("div", "hub-subhead", `Team Memory (${item.memories.length})`));
-      const memList = el("div", "hub-mem-list");
-      for (const hit of item.memories) {
-        const card = el("div", "hub-mem-hit");
-        card.append(
-          el("span", "hub-mem-id", hit.id),
-          fillInlineMarkdown(el("span"), hit.summary, { files: false }),
-        );
-        memList.append(card);
-      }
-      memSec.append(memList);
-      readingInner.append(memSec);
-    }
-
-    if (item.affectedComponents?.length) {
-      const mapSec = el("section", "hub-doc-section");
-      mapSec.append(el("div", "hub-subhead", "Affected Architecture"));
-      const chips = el("div", "hub-chip-row");
-      for (const comp of item.affectedComponents) {
-        chips.append(el("span", "hub-map-chip", comp));
-      }
-      mapSec.append(chips);
-      readingInner.append(mapSec);
-    }
-
-    readingCol.append(readingInner);
-
-    // ---- Right Column: Launch Workbench (fixed ergonomic width, sticky launch dock) ----
-    const workbench = el("aside", "hub-workbench-col");
-    const wbBody = el("div", "hub-workbench-body");
-
-    // Workbench 1: Triage & Priority
-    const triageSec = el("section", "hub-wb-section");
-    const evalHead = el("div", "hub-roster-head");
-    evalHead.append(el("div", "hub-subhead", "Triage"));
-    const evalBtn = el("button", "button hub-icon-btn hub-eval-refresh");
+    const evalBtn = el("button", "icon-button hub-eval-icon-btn");
     evalBtn.type = "button";
     evalBtn.dataset.focusKey = "evaluate";
     const evalBusy = ui.evaluatingKey === itemKey(item) || Boolean(item.aiEvaluating);
     const hasReadyPr = issueHasReadyPr(item);
     evalBtn.disabled = evalBusy || activePipe;
+    const evalLabel = evalBusy ? "Evaluating…" : "Re-evaluate";
+    evalBtn.setAttribute("aria-label", evalLabel);
     evalBtn.title = activePipe
       ? `Locked while ${pipe.id} is in progress`
       : hasReadyPr
-        ? "Auto-evaluation paused while a PR is open or ready — click to re-evaluate manually"
-        : "Re-evaluate relevance, priority & lane with a read-only AI agent";
-    evalBtn.append(
-      uiIcon("refresh", evalBusy ? "spinning" : ""),
-      el("span", "", evalBusy ? "Evaluating…" : "Re-evaluate"),
-    );
+        ? "Auto-evaluation paused while a PR is open — click to re-evaluate manually"
+        : "Re-evaluate relevance, priority & lane";
+    evalBtn.append(uiIcon("refresh", evalBusy ? "spinning" : ""));
     evalBtn.addEventListener("click", () => void reEvaluate(item));
-    evalHead.append(evalBtn);
 
-    const evalCard = el("div", `hub-eval-card tone-${tone}`);
-    const evalTop = el("div", "hub-eval-top");
-    const scoreWrap = el("span", `hub-eval-score tone-${tone}`);
-    const scoreTrack = el("span", "hub-score-track");
-    const scoreFill = el("span", `hub-score-fill tone-${tone}`);
-    scoreFill.style.width = `${Math.max(0, Math.min(100, item.priorityScore ?? 0))}%`;
-    scoreTrack.append(scoreFill);
-    scoreWrap.append(scoreTrack, el("span", "", `${item.priorityScore}/100`));
-    evalTop.append(el("span", "hub-insp-text", sentenceCase(item.priorityReason)), scoreWrap);
+    const evalRight = el("div", "hub-eval-top-right");
+    evalRight.append(scoreWrap, evalBtn);
+    evalTop.append(el("span", "hub-insp-text", sentenceCase(item.priorityReason)), evalRight);
     evalCard.append(evalTop);
     if (item.laneReason) evalCard.append(el("p", "hub-insp-hint", item.laneReason));
 
@@ -2319,6 +2363,31 @@ export function hubView({
         }
         evalCard.append(list);
       }
+      if (
+        item.kind === "issue" &&
+        (aiEval.relevance === "possiblyFixed" || aiEval.relevance === "irrelevant")
+      ) {
+        const closeBar = el("div", "hub-ai-close-bar");
+        const closePrompt =
+          aiEval.relevance === "possiblyFixed"
+            ? "Already fixed in the repository?"
+            : "No longer applicable?";
+        closeBar.append(el("span", "hub-ai-close-label", closePrompt));
+        const closeIssueBtn = el("button", "button hub-ai-close-btn", "Close Issue & Comment…");
+        closeIssueBtn.type = "button";
+        closeIssueBtn.dataset.focusKey = "close-issue";
+        closeIssueBtn.disabled = activePipe || ui.launching || !ui.data?.ghAvailable;
+        closeIssueBtn.title = activePipe
+          ? `Locked while ${pipe.id} is in progress`
+          : ui.launching
+            ? "Locked while a lane launch is in progress"
+            : !ui.data?.ghAvailable
+              ? "Install and sign in to GitHub CLI (`gh`) to close issues"
+              : `Close #${item.number} on GitHub with an explanatory comment`;
+        closeIssueBtn.addEventListener("click", () => openCloseIssueDialog(item));
+        closeBar.append(closeIssueBtn);
+        evalCard.append(closeBar);
+      }
     }
     if (item.aiEvaluating) {
       const progress = el("div", "hub-ai-eval-progress");
@@ -2337,165 +2406,120 @@ export function hubView({
       const errRow = el("p", "hub-ai-eval-error", `Last AI evaluation failed: ${item.aiEvalError}`);
       evalCard.append(errRow);
     }
-    triageSec.append(evalHead, evalCard);
-    wbBody.append(triageSec);
+    triageSec.append(evalCard);
+    return triageSec;
+  }
+
+  // The steps of a lane as icons, for its card.
+  function lanePath(lane, kind) {
+    if (lane === "custom") return ["sliders"];
+    const check = "shieldCheck";
+    if (kind === "pullRequest") {
+      return { easy: [check], middle: [check, check], hard: [check, check, "scale"] }[lane];
+    }
+    const hard = ["plan", "scale", "bolt", check, check, "scale"];
+    return { easy: ["bolt"], middle: ["bolt", check, "scale"], hard }[lane];
+  }
+
+  function buildLaunchWorkbenchSections(
+    item,
+    pipe,
+    activePipe,
+    lane,
+    settingsView,
+    { onJumpToStage, isActiveRepo },
+  ) {
+    const sections = [];
+    const wbBody = {
+      append: (...nodes) => sections.push(...nodes),
+    };
 
     const issuePr = !activePipe && issueHasOpenPr(item) ? openPrInfo(item) : null;
-    const linkedPrHubItem =
-      issuePr?.number != null
-        ? (ui.data?.items ?? []).find(
-            (each) =>
-              each.kind === "pullRequest" &&
-              each.repoPath === item.repoPath &&
-              each.number === issuePr.number,
-          )
-        : null;
 
     if (activePipe) {
-      // Active run live progress inside workbench
-      const activeSec = el("section", "hub-wb-section");
-      const activeHead = el("div", "hub-roster-head");
-      activeHead.append(el("div", "hub-subhead", `Active Run · ${pipe.id}`));
-      const activeHeadRight = el("span", "hub-card-badges");
-      activeHeadRight.append(
-        el("span", `hub-lane-chip lane-${pipe.lane}`, `${laneLabel(pipe.lane)} Lane`),
-      );
-      if (pipe.status === "awaitingGate") {
+      const current = pipe.stages?.[pipe.currentStage];
+      const waits = pipe.status === "awaitingGate";
+      const end = [];
+      if (waits) {
         const discardKey = `${item.repoPath}\n${pipe.id}`;
-        const discardBtn = el("button", "button hub-roster-reset", "Discard Gate");
-        discardBtn.type = "button";
-        discardBtn.disabled = ui.discarding.has(discardKey);
-        discardBtn.title = `Stop ${pipe.id} and unlock launching a new run`;
-        actOnSecondClick(discardBtn, {
-          arm: () => {
-            discardBtn.textContent = "Confirm Discard";
-          },
-          disarm: () => {
-            discardBtn.textContent = "Discard Gate";
-          },
-          act: () => {
-            ui.discarding.add(discardKey);
-            render();
-            void discardGate(item, pipe).then((ok) => {
-              ui.discarding.delete(discardKey);
-              if (!ok) render();
-            });
-          },
-        });
-        activeHeadRight.append(discardBtn);
-      }
-      activeHead.append(activeHeadRight);
-
-      const banner = el("div", `hub-active-run-card status-${activeTone(pipe)}`);
-      const bannerTop = el("div", "hub-active-run-top");
-      bannerTop.append(
-        el("span", pipe.status === "running" ? "hub-run-spinner" : "hub-run-dot"),
-        el(
-          "span",
-          "hub-active-run-title",
-          pipe.status === "awaitingGate"
-            ? "Paused at Plan Gate — awaiting approval"
-            : (() => {
-                const st = pipe.stages?.[pipe.currentStage];
-                return st
-                  ? `Stage ${pipe.currentStage + 1}/${pipe.stages.length} · ${st.label}`
-                  : "Pipeline is working";
-              })(),
-        ),
-      );
-      banner.append(
-        bannerTop,
-        el(
-          "p",
-          "hub-insp-hint",
-          `Launches are locked while ${pipe.id} runs. Click any stage to inspect live output.`,
-        ),
-      );
-
-      const liveStages = el("div", "hub-wb-stage-list");
-      for (const [idx, st] of (pipe.stages ?? []).entries()) {
-        const isCurrent = idx === pipe.currentStage && st.status === "running";
-        const clickable = Boolean(st.runId);
-        const row = el(
-          clickable ? "button" : "div",
-          `hub-wb-stage-card hub-live-stage stage-${st.status} lane-${pipe.lane}${isCurrent ? " current" : ""}${clickable ? " clickable" : ""}`,
-        );
-        if (clickable) {
-          row.type = "button";
-          row.title = `Open ${st.runId} (${st.label})`;
-          row.addEventListener("click", () => {
-            goToPipeline(item.repoPath, pipe.id, st.runId);
+        const discard = () => {
+          ui.discarding.add(discardKey);
+          render();
+          void discardGate(item, pipe).then((ok) => {
+            ui.discarding.delete(discardKey);
+            if (!ok) render();
           });
-        }
-        const top = el("div", "hub-wb-stage-top");
-        const indicator = el("span", `hub-stage-num stage-${st.status}`);
-        if (st.status === "running") {
-          indicator.append(el("span", "hub-run-spinner"));
-        } else if (st.status === "completed") {
-          indicator.textContent = "✓";
-        } else if (st.status === "failed") {
-          indicator.textContent = "✕";
-        } else {
-          indicator.textContent = `${idx + 1}`;
-        }
-        top.append(indicator, el("span", "hub-stage-name", st.label));
-        const sub = el("div", "hub-wb-live-sub");
-        const logo = agentLogoIcon(st.agent);
-        if (logo) sub.append(logo);
-        sub.append(
-          el("span", "hub-live-agent-name", st.agent),
-          el("span", "hub-wb-sep", "·"),
-          el("span", `hub-live-model${st.model ? "" : " muted"}`, st.model || "default"),
+        };
+        end.push(
+          holdButton("trash", "Discard the plan", discard, {
+            key: "discard-gate",
+            disabled: ui.discarding.has(discardKey),
+          }),
         );
-        row.append(top, sub);
-        liveStages.append(row);
       }
+      const jump = (kind) => {
+        if (item.kind === "pullRequest") return pipe.writablePr ? "fix" : "review_ci";
+        return kind === "plan" || kind === "planJudge" ? "plan" : "implement";
+      };
+      const stages = el("div", "runs-stage-stepper");
+      for (const stage of pipe.stages ?? []) {
+        const toneName = { completed: "done", running: "work", failed: "fail" }[stage.status];
+        const button = pill(stage.label, () => {
+          if (isActiveRepo && onJumpToStage) onJumpToStage(jump(stage.kind));
+          else goToPipeline(item.repoPath, pipe.id, stage.runId);
+        });
+        button.classList.add(`tone-${toneName ?? "rest"}`);
+        button.disabled = !stage.runId;
+        button.title = `${stage.label}: ${stage.agent}, ${stage.model || "default model"}, ${stage.status}`;
+        button.setAttribute("aria-label", `${stage.label}, ${stage.status}`);
+        const logo = agentLogoIcon(stage.agent);
+        if (logo) button.prepend(logo);
+        stages.append(button);
+      }
+      return [
+        hero({
+          tone: waits ? "you" : "work",
+          icon: waits ? "plan" : "bolt",
+          agent: current?.agent,
+          title: waits ? "The plan waits for you" : (current?.label ?? "Starting"),
+          sub: [`${laneLabel(pipe.lane)} lane`, pipe.id],
+          end,
+          busy: !waits,
+        }),
+        stages,
+      ];
+    }
+    if (issuePr) {
+      const name = issuePr.number ? `PR #${issuePr.number}` : "A pull request";
+      return [
+        hero({
+          tone: "done",
+          icon: issuePr.isDraft ? "prDraft" : "pr",
+          title: `${name} is ${issuePr.state === "merged" ? "merged" : "open"}`,
+          sub: issuePr.isDraft ? "Draft" : [],
+        }),
+      ];
+    }
+    {
+      // Compact Factory Execution Strip: PR Mode (if PR) + 1-row icon Lane Bar + inline Stages.
+      const factorySec = el("section", "lanes");
+      const controlsRowTop = el("div", "lane-controls");
 
-      activeSec.append(activeHead, banner, liveStages);
-      wbBody.append(activeSec);
-    } else if (issuePr) {
-      // Issue already has an open/merged PR: hide Implement, Plan, and Execution Lane controls.
-      const prSec = el("section", "hub-wb-section");
-      const prHead = el("div", "hub-roster-head");
-      const prLabel = issuePr.number ? `PR #${issuePr.number}` : "Pull Request";
-      prHead.append(
-        el("div", "hub-subhead", "Implementation"),
-        el(
-          "span",
-          "hub-prio-badge tone-done",
-          issuePr.isDraft ? `${prLabel} · Draft` : `${prLabel} · ${issuePr.state}`,
-        ),
-      );
-      const prBanner = el("div", "hub-open-pr-card");
-      const prVerb = issuePr.state === "merged" ? "merged" : "open";
-      prBanner.append(
-        el("div", "hub-open-pr-title", `${prLabel} is already ${prVerb} for this issue`),
-        el(
-          "p",
-          "hub-insp-hint",
-          "Auto-evaluation, planning, and new implementations are paused while a pull request exists. Review or update the PR directly.",
-        ),
-      );
-      prSec.append(prHead, prBanner);
-      wbBody.append(prSec);
-    } else {
-      // PR Mode segmented control
       if (item.kind === "pullRequest") {
-        const modeSec = el("section", "hub-wb-section");
-        modeSec.append(el("div", "hub-subhead", "PR Mode"));
-        const modeGroup = el("div", "hub-mode-seg");
+        const modeGroup = el("div", "mode-pills");
         const prModes = [
-          { id: "review", label: "Review PR" },
-          { id: "fix", label: "Fix PR", disabled: Boolean(item.isFork) },
+          { id: "review", label: "Review", icon: "shieldCheck" },
+          { id: "fix", label: "Fix", icon: "bolt", disabled: Boolean(item.isFork) },
         ];
         for (const m of prModes) {
           const active = ui.prMode === m.id;
-          const opt = el("button", `hub-mode-opt${active ? " active" : ""}`, m.label);
+          const opt = el("button", "pill");
           opt.type = "button";
           opt.disabled = Boolean(m.disabled);
           if (m.disabled) opt.title = "Fork PRs can only be reviewed read-only";
           opt.dataset.focusKey = `pr-mode:${m.id}`;
           opt.setAttribute("aria-pressed", String(active));
+          opt.append(uiIcon(m.icon), el("span", "", m.label));
           opt.addEventListener("click", () => {
             if (ui.prMode === m.id) return;
             applyLaneState(switchPrMode(ui, m.id, item.recommendedLane), { userEdit: true });
@@ -2504,25 +2528,34 @@ export function hubView({
           });
           modeGroup.append(opt);
         }
-        modeSec.append(modeGroup);
-        wbBody.append(modeSec);
+        controlsRowTop.append(modeGroup);
       }
 
-      // Execution Lane 2x2 tile grid
-      const laneSec = el("section", "hub-wb-section");
-      const laneHead = el("div", "hub-roster-head");
-      laneHead.append(
-        el("div", "hub-subhead", "Execution Lane"),
-        el("span", `hub-lane-chip lane-${lane}`, `${laneLabel(lane)}`),
-      );
-      const laneGrid = el("div", "hub-lane-grid");
+      const laneBar = el("div", "lane-cards");
+      laneBar.setAttribute("role", "group");
+      laneBar.setAttribute("aria-label", "Execution lane");
+      const summaryKind = item.kind === "pullRequest" && ui.prMode === "fix" ? "issue" : item.kind;
       for (const candidate of LANES) {
         const active = lane === candidate;
         const rec = item.recommendedLane === candidate;
-        const opt = el("button", `hub-lane-opt lane-${candidate}${active ? " active" : ""}`);
+        const opt = el("button", "lane-card");
         opt.type = "button";
         opt.dataset.focusKey = `lane:${candidate}`;
         opt.setAttribute("aria-pressed", String(active));
+        const desc = laneSummary(candidate, summaryKind);
+        opt.title = rec
+          ? `${laneLabel(candidate)} Lane (Recommended) — ${desc}`
+          : `${laneLabel(candidate)} Lane — ${desc}`;
+        const path = el("span", "lane-path");
+        path.setAttribute("aria-hidden", "true");
+        for (const icon of lanePath(candidate, summaryKind)) {
+          const step = el("span", "lane-step");
+          step.append(uiIcon(icon));
+          path.append(step);
+        }
+        const name = el("strong", "lane-name", laneLabel(candidate));
+        if (rec) name.append(uiIcon("sparkles", "lane-rec"));
+        opt.append(path, name, el("span", "lane-says", LANE_SAYS[summaryKind]?.[candidate] ?? ""));
         opt.addEventListener("click", () => {
           applyLaneState(
             selectLaneOption(ui, candidate, item.recommendedLane, ui.stagePreview?.stages ?? null),
@@ -2531,91 +2564,94 @@ export function hubView({
           if (candidate !== "custom") retryFailedPreview();
           render();
         });
-        const head = el("div", "hub-lane-opt-head");
-        const nameWrap = el("span", "hub-lane-opt-name");
-        nameWrap.append(
-          el("span", `hub-lane-dot lane-${candidate}`),
-          el("span", "", laneLabel(candidate)),
-        );
-        head.append(nameWrap);
-        if (rec) {
-          const badge = el("span", "hub-rec-badge", "Rec");
-          badge.title = "Recommended lane";
-          head.append(badge);
-        }
-        const summaryKind =
-          item.kind === "pullRequest" && ui.prMode === "fix" ? "issue" : item.kind;
-        opt.append(head, el("div", "hub-lane-opt-desc", laneSummary(candidate, summaryKind)));
-        laneGrid.append(opt);
+        laneBar.append(opt);
       }
-      laneSec.append(laneHead, laneGrid);
-      wbBody.append(laneSec);
+      controlsRowTop.append(laneBar);
+      factorySec.append(controlsRowTop);
 
-      // Stage Roster: collapsed into a crisp 1-line summary unless Custom lane or expanded.
-      const rosterSec = el("section", "hub-wb-section");
+      // Compact 1-line Stage Preview + inline Gate switch + Customize icon button.
       const stages = activeStages();
       const enabledAgents = settingsView?.settings?.enabledAgents ?? [];
       if (ui.stagePreviewError && !ui.customStages) {
-        rosterSec.append(el("div", "hub-subhead", "Stages"));
-        const err = el("div", "hub-roster-error", ui.stagePreviewError);
-        const cfg = el("button", "button", "Configure Model Tiers…");
+        const errWrap = el("div", "row-card team-row");
+        errWrap.append(el("span", "hub-roster-error", ui.stagePreviewError));
+        const cfg = el("button", "button", "Models…");
         cfg.type = "button";
-        cfg.addEventListener("click", () => openSettings("tiers"));
-        rosterSec.append(err, cfg);
+        cfg.addEventListener("click", () => openSettings("models"));
+        errWrap.append(cfg);
+        factorySec.append(errWrap);
       } else if (stages) {
         const showCards = lane === "custom" || ui.rosterExpanded;
-        const rosterHead = el("div", "hub-roster-head");
-        const rosterTitle = el("div", "hub-roster-title-wrap");
-        const uniqueAgents = [...new Set(stages.map((s) => s.agent).filter(Boolean))].join(" + ");
-        rosterTitle.append(
-          el("div", "hub-subhead", lane === "custom" ? "Stages · Custom" : "Stages"),
-          el(
-            "span",
-            "hub-roster-count",
-            `${stages.length}${uniqueAgents ? ` · ${uniqueAgents}` : ""}`,
-          ),
-        );
-        rosterHead.append(rosterTitle);
-        const rosterBtns = el("div", "hub-drawer-actions");
+        const inlineBar = el("div", "row-card team-row");
+        const customize = () => {
+          if (lane === "custom") return;
+          ui.rosterExpanded = !ui.rosterExpanded;
+          render();
+        };
+        const chain = el("div", "beads");
+        chain.setAttribute("role", "group");
+        chain.setAttribute("aria-label", "Who does what");
+        for (const [index, st] of stages.entries()) {
+          const bead = el("button", "bead");
+          bead.type = "button";
+          bead.title = `${st.label}: ${st.agent}, ${st.model || "default model"}`;
+          bead.setAttribute("aria-label", bead.title);
+          bead.dataset.focusKey = `team:${index}`;
+          bead.append(agentLogoIcon(st.agent) ?? uiIcon("bolt"));
+          bead.addEventListener("click", customize);
+          chain.append(bead);
+        }
+        inlineBar.append(chain);
+
+        const inlineRight = el("div", "row-end");
+        if (
+          hasPlanJudge(lane, stages, ui.baseLane) &&
+          (item.kind === "issue" || ui.prMode === "fix")
+        ) {
+          const gateWrap = el("span", "team-gate");
+          gateWrap.title = "Pause for plan approval before implementing";
+          const gateSwitch = toggleSwitch(
+            "hub-hard-human-gate",
+            ui.humanGate,
+            () => {
+              ui.humanGate = !ui.humanGate;
+              render();
+            },
+            { label: "Pause for plan approval before implementing" },
+          );
+          gateWrap.append(el("span", "", "Plan Gate"), gateSwitch);
+          inlineRight.append(gateWrap);
+        }
+
         if (lane === "custom") {
-          const resetBtn = el("button", "button hub-roster-reset", "Reset");
+          const resetBtn = el("button", "icon-button");
           resetBtn.type = "button";
           resetBtn.dataset.focusKey = "roster-reset";
+          resetBtn.setAttribute("aria-label", "Reset custom stages");
           resetBtn.title = `Reset to ${laneLabel(ui.baseLane ?? item.recommendedLane)} Lane defaults`;
+          resetBtn.append(uiIcon("refresh"));
           resetBtn.addEventListener("click", () => {
             applyLaneState(resetCustomLane(ui, item.recommendedLane), { userEdit: true });
             render();
           });
-          rosterBtns.append(resetBtn);
+          inlineRight.append(resetBtn);
         } else {
-          const toggleRosterBtn = el(
-            "button",
-            "button hub-roster-reset",
-            showCards ? "Hide" : "Customize ▾",
-          );
-          toggleRosterBtn.type = "button";
-          toggleRosterBtn.dataset.focusKey = "roster-toggle";
-          toggleRosterBtn.setAttribute("aria-expanded", String(showCards));
-          toggleRosterBtn.addEventListener("click", () => {
-            ui.rosterExpanded = !ui.rosterExpanded;
-            render();
+          const toggleRosterBtn = iconButton("sliders", "Agents and models", customize, {
+            key: "roster-toggle",
           });
-          rosterBtns.append(toggleRosterBtn);
+          toggleRosterBtn.setAttribute("aria-expanded", String(showCards));
+          inlineRight.append(toggleRosterBtn);
         }
-        rosterHead.append(rosterBtns);
-        rosterSec.append(rosterHead);
+        inlineBar.append(inlineRight);
+        factorySec.append(inlineBar);
 
         if (showCards) {
-          const stageList = el("div", "hub-wb-stage-list");
+          const stageList = el("div", "row-card");
           for (const [idx, st] of stages.entries()) {
-            const tierClass = st.tier ? ` tier-${st.tier}` : "";
-            const card = el("div", `hub-wb-stage-card lane-${lane}${tierClass}`);
-            const top = el("div", "hub-wb-stage-top");
-            const nameEl = el("span", "hub-stage-name", st.label);
-            nameEl.title = st.label;
-            top.append(el("span", `hub-stage-num lane-${lane}`, `${idx + 1}`), nameEl);
-
-            const controlsRow = el("div", "hub-wb-stage-controls");
+            const card = el("div", "row-line team-member");
+            const name = el("span", "row-name", st.label);
+            name.title = st.label;
+            const controlsRow = el("div", "row-end hub-wb-stage-controls");
             const agentChoices = enabledAgents.includes(st.agent)
               ? enabledAgents
               : [st.agent, ...enabledAgents];
@@ -2639,170 +2675,405 @@ export function hubView({
             );
 
             controlsRow.append(agentCell, modelCell);
-            card.append(top, controlsRow);
+            card.append(el("span", "row-number num", `${idx + 1}`), name, controlsRow);
             stageList.append(card);
           }
-          rosterSec.append(stageList);
+          factorySec.append(stageList);
         }
       } else {
-        rosterSec.append(
-          el("div", "hub-subhead", "Stages"),
-          el("div", "hub-insp-hint", "Loading stages…"),
-        );
+        factorySec.append(el("div", "hub-insp-hint", "Loading stages…"));
       }
-
-      if (
-        hasPlanJudge(lane, stages, ui.baseLane) &&
-        (item.kind === "issue" || ui.prMode === "fix")
-      ) {
-        const gateRow = el("div", "hub-gate-toggle");
-        const gateSwitch = toggleSwitch(
-          "hub-hard-human-gate",
-          ui.humanGate,
-          () => {
-            ui.humanGate = !ui.humanGate;
-            render();
-          },
-          { label: "Pause for plan approval before implementing" },
-        );
-        gateRow.append(
-          el("span", "hub-gate-label", "Pause for plan approval before implementing"),
-          gateSwitch,
-        );
-        rosterSec.append(gateRow);
-      }
-      wbBody.append(rosterSec);
+      wbBody.append(factorySec);
     }
 
-    // Workbench Pinned Launch Footer
-    const inspFoot = el("footer", "hub-insp-foot");
+    return sections;
+  }
 
+  // The dock's actions for starting work on `item`, the main one last.
+  function launchActs(item, pipe, activePipe, lane, { onJumpToStage, isActiveRepo }) {
+    const issuePr = !activePipe && issueHasOpenPr(item) ? openPrInfo(item) : null;
+    const linkedPrHubItem =
+      issuePr?.number != null
+        ? (ui.data?.items ?? []).find(
+            (each) =>
+              each.kind === "pullRequest" &&
+              each.repoPath === item.repoPath &&
+              each.number === issuePr.number,
+          )
+        : null;
+    const acts = [];
     if (activePipe) {
-      const goBtn = el("button", "button primary hub-icon-btn hub-foot-primary");
+      const goBtn = el("button", "pill dock-main is-main");
       goBtn.type = "button";
       goBtn.append(
+        uiIcon(pipe.status === "awaitingGate" ? "plan" : "activity"),
         el(
           "span",
           "",
           pipe.status === "awaitingGate"
             ? `Review Plan Gate (${pipe.id})`
-            : `Open Active Run (${pipe.id})`,
+            : `Open Run (${pipe.id})`,
         ),
-        uiIcon("arrowRight"),
       );
-      goBtn.addEventListener("click", () => goToActive(item, pipe));
-      inspFoot.append(goBtn);
+      goBtn.addEventListener("click", () => {
+        if (isActiveRepo && onJumpToStage) {
+          const targetStage =
+            item.kind === "pullRequest"
+              ? pipe.writablePr
+                ? "fix"
+                : "review_ci"
+              : pipe.status === "awaitingGate"
+                ? "plan"
+                : "implement";
+          onJumpToStage(targetStage);
+        } else {
+          goToActive(item, pipe);
+        }
+      });
+      acts.push(goBtn);
     } else if (issuePr) {
       const prLabel = issuePr.number ? `PR #${issuePr.number}` : "Pull Request";
+      if (pipe) {
+        const pipeBtn = el("button", "pill");
+        pipeBtn.type = "button";
+        pipeBtn.append(uiIcon("terminal"), el("span", "", pipe.id));
+        pipeBtn.title = `Open pipeline ${pipe.id}`;
+        pipeBtn.addEventListener("click", () => {
+          if (isActiveRepo && onJumpToStage) onJumpToStage("implement");
+          else goToPipeline(item.repoPath, pipe.id, null);
+        });
+        acts.push(pipeBtn);
+      }
       if (linkedPrHubItem) {
-        const openPrBtn = el("button", "button primary hub-icon-btn hub-foot-primary");
+        const openPrBtn = el("button", "pill dock-main is-main tone-cyan");
         openPrBtn.type = "button";
-        openPrBtn.append(el("span", "", `Open ${prLabel}`), uiIcon("arrowRight"));
+        openPrBtn.append(uiIcon("pr"), el("span", "", `Open ${prLabel}`));
         openPrBtn.addEventListener("click", () => revealItem(linkedPrHubItem));
-        inspFoot.append(openPrBtn);
+        acts.push(openPrBtn);
       } else if (webUrl(issuePr.url)) {
-        const ghPrLink = el("a", "button primary hub-icon-btn hub-foot-primary");
+        const ghPrLink = el("a", "pill dock-main is-main tone-cyan");
         ghPrLink.href = webUrl(issuePr.url);
         ghPrLink.rel = "noopener noreferrer";
-        ghPrLink.append(el("span", "", `View ${prLabel} on GitHub ↗`));
-        inspFoot.append(ghPrLink);
-      }
-      if (pipe) {
-        const pipeBtn = el("button", "button hub-foot-secondary", `Open Pipeline (${pipe.id})`);
-        pipeBtn.type = "button";
-        pipeBtn.addEventListener("click", () => goToPipeline(item.repoPath, pipe.id, null));
-        inspFoot.append(pipeBtn);
+        ghPrLink.append(uiIcon("externalLink"), el("span", "", `View ${prLabel}`));
+        acts.push(ghPrLink);
       }
     } else {
-      const verb =
-        item.kind === "pullRequest" ? (ui.prMode === "fix" ? "Fix PR" : "Review PR") : "Implement";
-      const startBtn = el("button", "button primary hub-icon-btn hub-foot-primary");
-      startBtn.type = "button";
-      startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
-      startBtn.append(
-        el("span", "", ui.launching ? "Starting…" : `${verb} in ${laneLabel(lane)} Lane`),
-        uiIcon("arrowRight"),
-      );
-      startBtn.addEventListener("click", () => void startSelected(item, lane));
-      inspFoot.append(startBtn);
       if (item.kind === "issue" && onPlanIssue) {
         const existingPlan = findPlanForIssue?.(item.repoPath, item.number);
-        const planBtn = el(
-          "button",
-          "button hub-foot-secondary",
-          existingPlan ? "Open Plan" : "Plan First",
-        );
+        const planBtn = el("button", "pill");
         planBtn.type = "button";
         planBtn.title = existingPlan
           ? `Open planning session ${existingPlan.id} for #${item.number}`
           : `Collaborate on an architecture plan before implementing #${item.number}`;
+        planBtn.append(uiIcon("plan"), el("span", "", existingPlan ? "Open Plan" : "Plan"));
         planBtn.addEventListener("click", () => onPlanIssue(item));
-        inspFoot.append(planBtn);
+        acts.push(planBtn);
       }
+      const verb =
+        item.kind === "pullRequest" ? (ui.prMode === "fix" ? "Fix PR" : "Review PR") : "Implement";
+      const startBtn = el("button", "pill dock-main is-main");
+      startBtn.type = "button";
+      startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
+      startBtn.append(
+        uiIcon(item.kind === "pullRequest" && ui.prMode !== "fix" ? "shieldCheck" : "play"),
+        el("span", "", ui.launching ? "Starting…" : `${verb} · ${laneLabel(lane)}`),
+      );
+      startBtn.addEventListener("click", () => void startSelected(item, lane));
+      acts.push(startBtn);
     }
 
-    workbench.append(wbBody, inspFoot);
-    grid.append(readingCol, workbench);
-    dom.inspBody.replaceChildren(grid);
+    return acts;
   }
 
-  // Selects `target` while clearing any active Hub filter or collapsed repo/issue group that would
-  // otherwise hide it from the visible list (so `activeItem()` never snaps back to another item).
+  // The dock under one item: where else it is, the way to anything, and `acts`, the stage's own
+  // actions, the main one last.
+  function fillItemDock(dock, selected, acts) {
+    const tools = el("div", "dock-tools");
+    tools.append(...itemLinks(selected));
+    const right = el("div", "dock-acts");
+    right.append(...acts);
+    dock.replaceChildren(tools, paletteButton(), right);
+    dock.hidden = false;
+  }
+
+  // Where else an item is: its repository in Code, and itself on GitHub.
+  function itemLinks(selected) {
+    const links = [];
+    const item = selected.hubItem;
+    if (selected.repoPath && openRepo) {
+      const repo = (ui.data?.repos ?? []).find((each) => each.path === selected.repoPath);
+      const label = `Open ${selected.repoName || "the project"} in Code`;
+      const code = iconButton("code", label, () => openRepo(selected.repoPath));
+      code.disabled = repo ? !repo.exists : false;
+      links.push(code);
+    }
+    const url = webUrl(item?.url);
+    if (url) {
+      const link = el("a", "icon-button");
+      link.href = url;
+      link.rel = "noopener noreferrer";
+      link.title = "Open on GitHub";
+      link.setAttribute("aria-label", "Open on GitHub");
+      link.append(uiIcon("externalLink"));
+      links.push(link);
+    }
+    return links;
+  }
+
   function revealItem(target) {
-    ui.kind = "all";
-    ui.priority = "all";
-    ui.query = "";
-    if (ui.dom?.searchInput) ui.dom.searchInput.value = "";
-    if (ui.dom?.prioSelect) ui.dom.prioSelect.value = "all";
-    ui.collapsedRepos.delete(target.repoPath);
-    expandParentIssuesForPr(target);
     selectItem(target);
   }
 
+  function resolveRunIdToWorkKey(rawKey) {
+    if (!rawKey?.startsWith("thread:")) return { key: rawKey, runId: null };
+    const parts = rawKey.split(":");
+    const id = parts[1];
+    if (!id) return { key: rawKey, runId: null };
+    const pipelines = getPipelines?.() ?? [];
+    for (const pipe of pipelines) {
+      if (!pipe?.id) continue;
+      if (pipe.id === id) return { key: `pipeline:${pipe.id}`, runId: null };
+      if ((pipe.stages ?? []).some((s) => s.runId === id)) {
+        return { key: `pipeline:${pipe.id}`, runId: id };
+      }
+    }
+    const allRuns = gatherRunsForModel();
+    const byId = new Map(allRuns.filter((r) => r?.id).map((r) => [r.id, r]));
+    let cur = byId.get(id);
+    const seen = new Set([id]);
+    let rootId = id;
+    while (cur) {
+      const parentId =
+        cur.followUpOf ??
+        cur.parent ??
+        cur.entries?.find((e) => e.kind === "prompt")?.followUpOf ??
+        null;
+      if (!parentId || seen.has(parentId)) break;
+      seen.add(parentId);
+      rootId = parentId;
+      cur = byId.get(parentId);
+    }
+    if (rootId !== id) {
+      for (const pipe of pipelines) {
+        if (!pipe?.id) continue;
+        if (pipe.id === rootId || (pipe.stages ?? []).some((s) => s.runId === rootId)) {
+          return { key: `pipeline:${pipe.id}`, runId: id };
+        }
+      }
+      return { key: `thread:${rootId}`, runId: id };
+    }
+    return { key: rawKey, runId: null };
+  }
+
+  function selectPlanInternal(planId, { fromPending = false } = {}) {
+    if (!planId) return false;
+    const model = buildModel();
+    // Prefer an attached GitHub Issue item if Hub data has already linked this plan.
+    for (const item of model.byId.values()) {
+      if (item.kind !== "plan" && item.plan?.id === planId) {
+        ui.pendingSelectPlan = null;
+        ui.planSubModeByItem.set(item.id, "plan");
+        selectUnifiedItem(item, { resetStage: false });
+        selectStageForItem(item.id, "plan");
+        return true;
+      }
+    }
+    const draftId = unifiedItemId("plan", planId);
+    const draft = model.byId.get(draftId);
+    if (draft) {
+      // If `ui.data` hasn't loaded yet, keep pending so an issue-linked plan re-resolves on load.
+      ui.pendingSelectPlan = ui.data ? null : planId;
+      selectUnifiedItem(draft);
+      return true;
+    }
+    if (!fromPending) {
+      ui.pendingSelectPlan = planId;
+      ui.selectedId = draftId;
+      render();
+    }
+    return false;
+  }
+
+  function selectWorkKeyInternal(
+    key,
+    { prViewTab = null, runId = null, pin = false, fromPending = false } = {},
+  ) {
+    if (!key) return false;
+    const resolved = resolveRunIdToWorkKey(key);
+    const effectiveKey = resolved.key;
+    const effectiveRunId = runId ?? resolved.runId;
+    if (pin) ui.pinnedWorkKey = effectiveKey;
+
+    // Ensure thread data is requested for local pipelines/threads so they synthesize cleanly.
+    if (
+      requestThread &&
+      (effectiveKey.startsWith("pipeline:") || effectiveKey.startsWith("thread:"))
+    ) {
+      const id = effectiveKey.split(":")[1];
+      if (id) requestThread(id);
+    }
+
+    const model = buildModel();
+    let targetItem = null;
+    let targetStageId = null;
+
+    if (effectiveKey === "open-notes" || effectiveKey.startsWith("note:")) {
+      targetItem = model.byId.get("open-notes") ?? null;
+      targetStageId = "notes";
+    } else if (effectiveKey.startsWith("pipeline:")) {
+      const parts = effectiveKey.split(":");
+      const pipeId = parts[1];
+      for (const item of model.byId.values()) {
+        if (item.pipeline?.id === pipeId) {
+          targetItem = item;
+          if (item.kind === "pr") {
+            targetStageId =
+              item.pipeline.writablePr && prViewTab !== "review" ? "fix" : "review_ci";
+          } else {
+            targetStageId = item.pipeline.status === "awaitingGate" ? "plan" : "implement";
+          }
+          break;
+        }
+        if (item.prReviewPipeline?.id === pipeId) {
+          targetItem = item;
+          targetStageId = "review_ci";
+          break;
+        }
+      }
+    } else if (effectiveKey.startsWith("thread:")) {
+      const parts = effectiveKey.split(":");
+      const threadId = parts[1];
+      targetItem = model.byId.get(unifiedItemId("thread", threadId)) ?? null;
+      if (targetItem) {
+        targetStageId = parts[2] === "review" ? "peer_review" : "run";
+      } else {
+        // Prefer the actual PR item over a parent Issue that inherited `primaryPr.thread`.
+        for (const item of model.byId.values()) {
+          if (item.kind === "pr" && item.thread?.id === threadId) {
+            targetItem = item;
+            targetStageId = "review_ci";
+            break;
+          }
+        }
+        if (!targetItem) {
+          for (const item of model.byId.values()) {
+            if (item.thread?.id === threadId) {
+              targetItem = item;
+              targetStageId = "review_ci";
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (targetItem) {
+      ui.pendingSelectWork = null;
+      if (targetStageId === "review_ci") ui.reviewSubModeByItem.set(targetItem.id, "embedded");
+      if (targetStageId === "plan" && effectiveKey.startsWith("pipeline:")) {
+        ui.planSubModeByItem.set(targetItem.id, "gate");
+      }
+      selectUnifiedItem(targetItem, { resetStage: false });
+      if (targetStageId) selectStageForItem(targetItem.id, targetStageId);
+      // Forward deep sub-node selection (`note:N1`, `pipeline:R10:stage:0`, or `runId`).
+      const runsMain = getRunsMain?.();
+      if (runsMain?.isEmbedded?.()) {
+        if (effectiveRunId) {
+          runsMain.selectRun(effectiveRunId);
+        } else if (prViewTab && effectiveKey.startsWith("pipeline:")) {
+          runsMain.selectPrReview(effectiveKey.split(":")[1]);
+        } else {
+          runsMain.selectKey(effectiveKey);
+        }
+      }
+      return true;
+    }
+
+    if (!fromPending) {
+      ui.pendingSelectWork = { key: effectiveKey, prViewTab, runId: effectiveRunId, pin };
+      render();
+    }
+    return false;
+  }
+
+  function flushPendingSelections() {
+    if (ui.pendingSelectIssue && ui.data) {
+      const target = ui.pendingSelectIssue;
+      const found = (ui.data.items ?? []).find(
+        (it) =>
+          it.kind === "issue" && it.repoPath === target.repoPath && it.number === target.number,
+      );
+      if (found) {
+        ui.pendingSelectIssue = null;
+        revealItem(found);
+        if (target.stageId) {
+          selectStageForItem(hubItemToUnifiedId(found), target.stageId);
+        }
+      }
+    }
+    if (ui.pendingSelectPlan) {
+      selectPlanInternal(ui.pendingSelectPlan, { fromPending: true });
+    }
+    if (ui.pendingSelectWork) {
+      const pending = ui.pendingSelectWork;
+      selectWorkKeyInternal(pending.key, {
+        prViewTab: pending.prViewTab,
+        runId: pending.runId,
+        pin: pending.pin,
+        fromPending: true,
+      });
+    }
+  }
+
   return {
+    openCreateIssue: openCreateIssueDialog,
     show() {
       ui.shown = true;
       document.body.classList.add("hub-mode");
       hubEl.hidden = false;
       render();
-      // Keep already-loaded Hub data, models, and DOM intact across view switches; only fetch
-      // on first show or when the server notified us of a change while Hub was hidden.
-      if (ui.data === null || ui.dirtyWhenHidden) {
-        ui.dirtyWhenHidden = false;
-        void load({ background: ui.data !== null });
-      } else {
-        syncPoll();
-      }
+      // What is known shows at once and is read again: while the Hub was hidden nothing told of
+      // what another Postil's runs did.
+      void load({ background: ui.data !== null });
     },
     hide() {
-      const hadPendingRefresh = ui.refreshTimer !== null || ui.refreshAgain || ui.refreshing;
       ui.shown = false;
-      clearTimeout(ui.pollTimer);
-      clearTimeout(ui.refreshTimer);
-      ui.refreshTimer = null;
-      ui.refreshAgain = false;
+      syncPoll();
+      clearInterval(ui.timelineClock);
+      ui.timelineClock = null;
+      ui.dom?.line.stop();
+      clearEmbeddedWork();
       document.body.classList.remove("hub-mode");
       hubEl.hidden = true;
-      if (hadPendingRefresh) {
-        ui.dirtyWhenHidden = true;
-        void syncBadge();
-      }
     },
     isShown: () => ui.shown,
-    toggleWorkbench() {
-      setWorkbenchOpen(!ui.workbenchOpen);
+    onLiveWorkChange() {
+      if (ui.pendingSelectPlan || ui.pendingSelectWork) {
+        flushPendingSelections();
+      }
+      scheduleLiveRefresh();
     },
-    closePopovers() {
-      if (!ui.eventsOpen && !ui.autopilotOpen) return false;
-      ui.eventsOpen = false;
-      ui.autopilotOpen = false;
-      if (ui.dom) renderTopBar(ui.dom);
+    // Back to the timeline from an item. False when the timeline is what shows.
+    back() {
+      if (!ui.selectedId) return false;
+      backToLine();
       return true;
     },
-    isWorkbenchOpen: () => ui.workbenchOpen,
+    // Opens the first thing that waits for the engineer, after the one on screen.
+    openNext() {
+      const next = nextLane();
+      if (next) openLane(next);
+    },
+    paletteEntries,
+    findButton: paletteButton,
+    nextButton,
+    nextKey,
+    dockLinks() {
+      const selected = activeUnifiedItem(buildModel());
+      return selected ? itemLinks(selected) : [];
+    },
     preferredRepoPath() {
-      const items = visibleItems();
-      const selected = activeItem(items);
+      const selected = activeUnifiedItem(buildModel());
       const repos = ui.data?.repos ?? [];
       if (selected?.repoPath) {
         const match = repos.find((r) => r.path === selected.repoPath && r.exists);
@@ -2818,9 +3089,9 @@ export function hubView({
     async ensureLoaded() {
       if (!ui.data) await load({ background: true });
     },
-    selectIssue(repoPath, number) {
+    selectIssue(repoPath, number, stageId = null) {
       if (!ui.data) {
-        ui.pendingSelectIssue = { repoPath, number };
+        ui.pendingSelectIssue = { repoPath, number, stageId };
         return;
       }
       const items = ui.data.items ?? [];
@@ -2830,19 +3101,32 @@ export function hubView({
       if (found) {
         ui.pendingSelectIssue = null;
         revealItem(found);
+        if (stageId) {
+          selectStageForItem(hubItemToUnifiedId(found), stageId);
+        }
       } else {
         // Hub data may be stale (e.g. a newly published issue): remember target for next reload.
-        ui.pendingSelectIssue = { repoPath, number };
+        ui.pendingSelectIssue = { repoPath, number, stageId };
       }
     },
-    // The Hub changed on the server: shown, it is read again, which brings the badge's count
-    // too; hidden, mark dirty for next show and update only the badge's count.
-    changed() {
-      if (ui.shown) refreshInBackground();
-      else {
-        ui.dirtyWhenHidden = true;
-        void syncBadge();
-      }
+    selectPlan(planId) {
+      selectPlanInternal(planId);
+    },
+    selectWorkKey(key, opts) {
+      selectWorkKeyInternal(key, opts);
+    },
+    // The Hub changed on the server: it is read again, shown or not.
+    changed: refreshInBackground,
+    findPrItem(repoPath, number) {
+      if (!repoPath || !number) return null;
+      const norm = (p) => (p ? p.replace(/^\/private(?=\/)/, "") : "");
+      const target = norm(repoPath);
+      const items = ui.data?.items ?? [];
+      return (
+        items.find(
+          (it) => it.kind === "pullRequest" && norm(it.repoPath) === target && it.number === number,
+        ) ?? null
+      );
     },
     async addMonitoredRepo(path) {
       await mutateRepo({ action: "add", path });

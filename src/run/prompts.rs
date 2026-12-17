@@ -46,7 +46,8 @@ pub(super) fn edited_once(thread: &[Arc<Run>]) -> Vec<String> {
 const DRAFT_ASK: &str = "The engineer wants to record what this work taught as a team memory: \
      a note that teammates and their agents recall later, without this conversation. Draft it \
      from the note below and what you know of the work on it.\nDo not edit, create or delete \
-     any file, do not run a command that changes one, do not commit, and do not call any tool \
+     any file, do not run shell or terminal commands (shell execution is disabled in read-only \
+     mode), do not commit, and do not call any tool \
      that writes team memory: the engineer reads your draft, edits it, and saves it.\nWrite one \
      self-contained fact: a decision, a convention, a gotcha, a reference, or context, with its \
      reason and where it applies. End your reply with a ```json block holding one object: \

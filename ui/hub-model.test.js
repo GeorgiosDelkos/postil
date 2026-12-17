@@ -1,0 +1,480 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
+
+test("joins issues with linked PRs, attaches linked plans (preferring parent role), and avoids double-counting", () => {
+  const hubView = {
+    repos: [
+      { path: "/repo", name: "postil", selected: true },
+      { path: "/unselected", name: "muted-repo", selected: false },
+    ],
+    items: [
+      {
+        repoPath: "/repo",
+        repoName: "postil",
+        kind: "issue",
+        number: 82,
+        title: "Stabilize E2E tests",
+        priority: "P1",
+        priorityScore: 80,
+        linkedPr: { number: 165 },
+      },
+      {
+        repoPath: "/repo",
+        repoName: "postil",
+        kind: "pullRequest",
+        number: 165,
+        title: "Stabilize E2E tests (#82)",
+        priority: "P1",
+        priorityScore: 82,
+        isDraft: true,
+        linkedIssues: [82],
+        checks: [],
+      },
+      {
+        repoPath: "/repo",
+        repoName: "postil",
+        kind: "pullRequest",
+        number: 170,
+        title: "Standalone docs polish",
+        priority: "P3",
+        priorityScore: 30,
+        isDraft: false,
+        reviewDecision: "APPROVED",
+        linkedIssues: [],
+        checks: [],
+      },
+      // Item belonging to a deselected repo must not inflate counts or appear in flatItems.
+      {
+        repoPath: "/unselected",
+        repoName: "muted-repo",
+        kind: "issue",
+        number: 1,
+        title: "Should be excluded",
+        priority: "P0",
+      },
+    ],
+  };
+
+  const plans = [
+    {
+      id: "P1",
+      repoPath: "/repo",
+      repoName: "postil",
+      title: "Plan for #82",
+      status: "published",
+      publishedIssues: [
+        { role: "subIssue", number: 999 },
+        { role: "parent", number: 82 },
+      ],
+      document: {
+        summary: "Eliminate timing waits",
+        steps: [{ path: "tests/e2e/page.test.js", change: "wait" }],
+      },
+    },
+    {
+      id: "P2",
+      repoPath: "/repo",
+      repoName: "postil",
+      title: "Unified Timeline Hub",
+      status: "ready",
+      document: {
+        summary: "3-column Hub",
+        approach: "Timeline center",
+        steps: [{ path: "ui/app.js", change: "unify" }],
+      },
+    },
+  ];
+
+  const pipelines = [
+    {
+      id: "R10",
+      kind: "issue",
+      number: 82,
+      lane: "easy",
+      status: "completed",
+      currentStage: 0,
+      stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: "R10" }],
+      implementRunId: "R10",
+    },
+    {
+      id: "R12",
+      kind: "pullRequest",
+      number: 165,
+      lane: "middle",
+      writablePr: false,
+      status: "failed",
+      currentStage: 0,
+      stages: [
+        {
+          kind: "reviewPropose",
+          label: "Primary Reviewer",
+          status: "failed",
+          error: "blocked tool",
+          runId: "R12",
+        },
+      ],
+    },
+  ];
+
+  const model = buildUnifiedHubModel({
+    hubView,
+    pipelines,
+    threads: {
+      R10: {
+        id: "R10",
+        branch: "postil/r10",
+        state: "open",
+        tip: "abc",
+        pullRequest: {
+          url: "https://github.com/o/r/pull/165",
+          state: "open",
+          isDraft: true,
+          lastPushed: "abc",
+        },
+      },
+    },
+    plans,
+    activeRepoPath: "/repo",
+  });
+
+  // Unselected repo stays in `repos` (so user can re-enable it) with zero entries.
+  assert.equal(model.repos.length, 2);
+  assert.equal(model.repos[1].entries.length, 0);
+
+  // Repo tree nests PR #165 under Issue #82 and keeps PR #170 standalone.
+  assert.equal(model.repos[0].entries.length, 2);
+  const issueEntry = model.repos[0].entries[0];
+  assert.equal(issueEntry.item.id, unifiedItemId("issue", "/repo", 82));
+  assert.equal(issueEntry.children.length, 1);
+  assert.equal(issueEntry.children[0].id, unifiedItemId("pr", "/repo", 165));
+  assert.equal(issueEntry.children[0].parentIssueId, issueEntry.item.id);
+
+  // Plan P1 attaches to Issue #82 via parent published issue; P2 stays in draftPlans.
+  assert.equal(issueEntry.item.plan?.id, "P1");
+  assert.deepEqual(
+    model.draftPlans.map((p) => p.id),
+    ["plan:P2"],
+  );
+
+  // Issue #82 + nested PR #165 counts ONCE in attention, plus PR #170 (Merge) + P2 (Ready):
+  // #82 (failed review_ci), #170 (merge attention), P2 (publish attention) = 3, NOT 4.
+  assert.equal(issueEntry.item.timeline.defaultStageId, "review_ci");
+  assert.equal(issueEntry.item.timeline.stages.find((s) => s.id === "review_ci").state, "failed");
+  assert.equal(issueEntry.item.timeline.microBadge.label, "Review failed");
+  assert.equal(model.counts.attention, 3);
+  assert.equal(model.badge.openCount, 3);
+  assert.equal(model.counts.github, 3);
+});
+
+test("uses real Note wire shape, handles RunIndexEntry safely, prevents resurrecting closed pipelines, and deduplicates open-PR threads", () => {
+  const model = buildUnifiedHubModel({
+    hubView: {
+      repos: [{ path: "/repo", name: "postil", selected: true }],
+      items: [
+        {
+          repoPath: "/repo",
+          repoName: "postil",
+          kind: "pullRequest",
+          number: 200,
+          title: "Standalone thread PR",
+          priority: "P2",
+          isDraft: true,
+          checks: [],
+        },
+      ],
+    },
+    pipelines: [
+      // Active/gated missing pipeline IS synthesized.
+      {
+        id: "R1",
+        kind: "issue",
+        number: 99,
+        title: "Offline gated issue",
+        lane: "hard",
+        status: "awaitingGate",
+        currentStage: 1,
+        stages: [
+          { kind: "plan", label: "Architect", status: "completed", runId: "R1" },
+          { kind: "planJudge", label: "Plan Judge", status: "completed", runId: "R2" },
+        ],
+        plan: { summary: "Refactor locks", steps: [] },
+      },
+      // Historical completed closed-issue pipeline (not in hubView.items) MUST NOT be resurrected!
+      {
+        id: "R3",
+        kind: "issue",
+        number: 50,
+        title: "Old closed issue",
+        lane: "easy",
+        status: "completed",
+        currentStage: 0,
+        stages: [{ kind: "implement", label: "Implementer", status: "completed", runId: "R3" }],
+      },
+    ],
+    // Mix RunIndexEntry (`followUpOf`, `reviewOf`, no `.entries`) with branched follow-ups.
+    runs: [
+      { id: "R1", status: "ended", title: "plan #99" },
+      { id: "R2", status: "ended", followUpOf: "R1", title: "judge #99" },
+      // Branched retry: R4 also follows R1 (stays owned by R1, never leaks to localWork).
+      { id: "R4", status: "ended", followUpOf: "R1", title: "retry branch" },
+      { id: "R5", status: "running", prompt: "Fix local typo" },
+      // RunIndexEntry peer review on thread root R5 (must not crash `reviewOf`!).
+      { id: "R6", status: "running", reviewOf: "R5", title: "Review R5" },
+      // Ended read-only Ask thread must be retired from localWork.
+      { id: "R7", status: "ended", readOnly: true, prompt: "How does lock work?" },
+      // Standalone thread that opened PR #200 already in hubView attaches to PR #200.
+      { id: "R8", status: "ended", prompt: "Standalone PR work" },
+    ],
+    threads: {
+      R5: { id: "R5", state: "open", mode: "work", branch: "postil/r5", fork: "a", tip: "b" },
+      R7: { id: "R7", state: "open", mode: "read", branch: "postil/r7" },
+      R8: {
+        id: "R8",
+        state: "open",
+        mode: "work",
+        branch: "postil/r8",
+        fork: "a",
+        tip: "b",
+        pullRequest: {
+          url: "https://github.com/o/r/pull/200",
+          state: "open",
+          isDraft: true,
+          lastPushed: "b",
+        },
+      },
+    },
+    // Real `Note` wire contract (`state.kind` + `intent`).
+    notes: [
+      { id: "N1", body: "Split slot lock", intent: "change", state: { kind: "open" } },
+      { id: "N2", body: "Already sent", intent: "change", state: { kind: "sent", run: "R5" } },
+      { id: "N3", body: "Resolved note", intent: "change", state: { kind: "resolved", run: "R5" } },
+      { id: "N4", body: "Open ask note", intent: "ask", state: { kind: "open" } },
+    ],
+    activeRepoPath: "/repo",
+  });
+
+  // Historical closed pipeline R3 (#50) is NOT resurrected; gated #99 and PR #200 are shown.
+  const repoIds = model.repos[0].entries.map((e) => e.item.id);
+  assert.ok(repoIds.includes("issue:/repo::99"), `${repoIds}`);
+  assert.ok(repoIds.includes("pr:/repo::200"), `${repoIds}`);
+  assert.ok(!repoIds.includes("issue:/repo::50"), `closed pipeline resurrected: ${repoIds}`);
+
+  // Standalone thread R8 attached to PR #200 rather than duplicating in localWork.
+  assert.equal(model.byId.get("pr:/repo::200").thread?.id, "R8");
+
+  // Local work keeps open-notes (N1) + live R5 (R2/R4 owned, R7 retired ask, R8 deduped).
+  assert.deepEqual(
+    model.localWork.map((item) => item.id),
+    ["open-notes", "thread:R5"],
+  );
+  assert.deepEqual(
+    model.localWork[0].openNotes.map((n) => n.id),
+    ["N1"],
+  );
+  assert.equal(model.byId.get("thread:R5").postFixReview?.live, true);
+});
+
+test("buildUnifiedHubModel never resurrects closed PRs and honours pinnedWorkKeys", () => {
+  const closedPipe = {
+    id: "R30",
+    kind: "issue",
+    number: 30,
+    lane: "middle",
+    status: "completed",
+    title: "Closed PR work",
+  };
+  const inFlightPipe = {
+    id: "R31",
+    kind: "issue",
+    number: 31,
+    lane: "middle",
+    status: "completed",
+    title: "Selected work during thread reload",
+  };
+  const endedAsk = {
+    id: "R32",
+    status: "ended",
+    readOnly: true,
+    prompt: "Explain lock order",
+    entries: [],
+  };
+
+  // Without pinning: closed PR, undefined-thread completed pipeline, and ended Ask stay out.
+  const base = buildUnifiedHubModel({
+    hubView: { repos: [{ path: "/repo", name: "repo", selected: true }], items: [] },
+    pipelines: [closedPipe, inFlightPipe],
+    runs: [endedAsk],
+    threads: {
+      R30: { id: "R30", state: "open", pullRequest: { state: "closed" } },
+    },
+    activeRepoPath: "/repo",
+  });
+  assert.equal(base.byId.get("issue:/repo::30"), undefined);
+  assert.equal(base.byId.get("issue:/repo::31"), undefined);
+  assert.equal(base.byId.get("thread:R32"), undefined);
+
+  // With pinning (e.g. active draft or in-flight thread reload): pinned keys stay mounted.
+  const pinned = buildUnifiedHubModel({
+    hubView: { repos: [{ path: "/repo", name: "repo", selected: true }], items: [] },
+    pipelines: [closedPipe, inFlightPipe],
+    runs: [endedAsk],
+    threads: {
+      R30: { id: "R30", state: "open", pullRequest: { state: "closed" } },
+    },
+    pinnedWorkKeys: new Set(["pipeline:R31", "thread:R32"]),
+    activeRepoPath: "/repo",
+  });
+  assert.equal(pinned.byId.get("issue:/repo::30"), undefined);
+  assert.ok(pinned.byId.get("issue:/repo::31"));
+  assert.ok(pinned.byId.get("thread:R32"));
+});
+
+test("buildUnifiedHubModel preserves submitted read-only PR review alongside writable Fix PR and advances to Merge", () => {
+  const olderFailedReview = {
+    id: "R39",
+    kind: "pullRequest",
+    number: 18,
+    lane: "easy",
+    writablePr: false,
+    status: "failed",
+    title: "Fix lock order",
+    createdAt: 50,
+  };
+  const submittedReview = {
+    id: "R40",
+    kind: "pullRequest",
+    number: 18,
+    lane: "easy",
+    writablePr: false,
+    status: "completed",
+    title: "Fix lock order",
+    prReviewSubmitted: { verdict: "requestChanges", commentsCount: 2, submittedAt: 150 },
+    createdAt: 100,
+  };
+  const writableFix = {
+    id: "R41",
+    kind: "pullRequest",
+    number: 18,
+    lane: "easy",
+    writablePr: true,
+    status: "completed",
+    title: "Fix lock order",
+    createdAt: 200,
+  };
+  const model = buildUnifiedHubModel({
+    hubView: {
+      repos: [{ path: "/repo", name: "repo", selected: true }],
+      items: [
+        {
+          repoPath: "/repo",
+          repoName: "repo",
+          kind: "pullRequest",
+          number: 18,
+          title: "Fix lock order",
+          isDraft: false,
+          reviewDecision: "CHANGES_REQUESTED",
+          checks: [],
+        },
+      ],
+    },
+    pipelines: [olderFailedReview, submittedReview, writableFix],
+    threads: {
+      R41: {
+        id: "R41",
+        state: "open",
+        fork: "aaa",
+        tip: "bbb",
+        pullRequest: {
+          url: "https://github.com/o/r/pull/18",
+          state: "open",
+          isDraft: false,
+          lastPushed: "bbb",
+        },
+      },
+    },
+    activeRepoPath: "/repo",
+  });
+  const pr = model.byId.get("pr:/repo::18");
+  assert.equal(pr.pipeline.id, "R41");
+  assert.equal(pr.prReviewPipeline.id, "R40");
+  assert.equal(pr.submittedPrReview.submittedAt, 150);
+  assert.equal(pr.timeline.defaultStageId, "merge");
+  assert.equal(pr.timeline.stages.find((s) => s.id === "review_ci").state, "done");
+  assert.equal(pr.timeline.stages.find((s) => s.id === "merge").state, "attention");
+
+  // Issue with linked PR whose writable Fix PR has unpushed commits surfaces ahead on Review & CI
+  // instead of reading the parent Issue's already-pushed thread and jumping to Merge.
+  const issueModel = buildUnifiedHubModel({
+    hubView: {
+      repos: [{ path: "/repo", name: "repo", selected: true }],
+      items: [
+        {
+          repoPath: "/repo",
+          repoName: "repo",
+          kind: "issue",
+          number: 10,
+          title: "Parent issue",
+          checks: [],
+        },
+        {
+          repoPath: "/repo",
+          repoName: "repo",
+          kind: "pullRequest",
+          number: 18,
+          title: "Fix lock order",
+          isDraft: false,
+          linkedIssues: [10],
+          checks: [],
+        },
+      ],
+    },
+    pipelines: [
+      {
+        id: "R10",
+        kind: "issue",
+        number: 10,
+        lane: "easy",
+        status: "completed",
+        title: "Parent issue",
+        createdAt: 10,
+      },
+      submittedReview,
+      writableFix,
+    ],
+    threads: {
+      R10: {
+        id: "R10",
+        state: "open",
+        fork: "aaa",
+        tip: "bbb",
+        pullRequest: {
+          url: "https://github.com/o/r/pull/18",
+          state: "open",
+          isDraft: false,
+          lastPushed: "bbb",
+        },
+      },
+      R41: {
+        id: "R41",
+        state: "open",
+        fork: "bbb",
+        tip: "ccc",
+        pullRequest: {
+          url: "https://github.com/o/r/pull/18",
+          state: "open",
+          isDraft: false,
+          lastPushed: "bbb",
+        },
+      },
+    },
+    activeRepoPath: "/repo",
+  });
+  const issue = issueModel.byId.get("issue:/repo::10");
+  assert.equal(issue.prThread.id, "R41");
+  assert.equal(issue.timeline.defaultStageId, "review_ci");
+  assert.equal(issue.timeline.stages.find((s) => s.id === "review_ci").state, "attention");
+  assert.match(issue.timeline.stages.find((s) => s.id === "review_ci").headline, /Unpushed fixes/);
+  assert.equal(issue.timeline.stages.find((s) => s.id === "merge").state, "upcoming");
+});

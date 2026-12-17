@@ -10,11 +10,13 @@ import {
   reportNotice,
   withoutReport,
   groupNotes,
+  liveRunActivity,
   noteDialogKey,
   noteHistory,
   noteStatus,
   pipelineSummary,
   planProgress,
+  prLiveRunKey,
   runSummary,
   runStatus,
   replyText,
@@ -853,4 +855,115 @@ test("stageReason and reviewOutcome explain stopped and failed reviews instead o
   };
   assert.equal(stageReason(cleanStage), null);
   assert.equal(reviewOutcome(reviewOf("R2", [cleanStage])).label, "Clean");
+});
+
+test("liveRunActivity extracts active tool title, step counts, reasoning, and startup text", () => {
+  assert.equal(liveRunActivity(null), "Starting agent…");
+  assert.equal(
+    liveRunActivity({
+      status: "running",
+      entries: [
+        { kind: "tool", id: "t1", tool: "execute", title: "cargo test", status: "in_progress" },
+      ],
+    }),
+    "cargo test",
+  );
+  assert.equal(
+    liveRunActivity({
+      status: "running",
+      entries: [
+        { kind: "tool", id: "t1", tool: "edit", title: "src/run.rs", status: "completed" },
+        { kind: "tool", id: "t2", tool: "execute", title: "cargo check", status: "completed" },
+      ],
+    }),
+    "2 steps · 1 edit · 1 command",
+  );
+  assert.equal(
+    liveRunActivity({
+      status: "running",
+      entries: [{ kind: "thought", text: "Checking lock ordering across runners" }],
+    }),
+    "Reasoning…",
+  );
+});
+
+test("prLiveRunKey ignores streaming chunks on Review tab and reacts to stop/attention/audit", () => {
+  assert.equal(prLiveRunKey(null), null);
+
+  const base = {
+    id: "R9",
+    status: "running",
+    entries: [{ kind: "thought", text: "Reading diff…", at: 1 }],
+  };
+  const withToolsAndText = {
+    id: "R9",
+    status: "running",
+    entries: [
+      { kind: "thought", text: "Reading diff…", at: 1 },
+      {
+        kind: "tool",
+        id: "t1",
+        title: "Read src/a.rs",
+        tool: "read",
+        status: "in_progress",
+        places: [],
+        output: [],
+        at: 2,
+      },
+      { kind: "toolUpdate", id: "t1", status: "completed", at: 3 },
+      { kind: "message", text: "Checking edge cases…", at: 4 },
+      { kind: "plan", steps: [{ content: "Inspect patch", status: "in_progress" }], at: 5 },
+    ],
+  };
+
+  // Review & Diff tab (`includeActivity: false`) stays stable across streaming chunks/tools/plans.
+  assert.deepEqual(
+    prLiveRunKey(base, { includeActivity: false }),
+    prLiveRunKey(withToolsAndText, { includeActivity: false }),
+  );
+
+  // Audit Log tab (`includeActivity: true`) updates when the active tool/step summary changes.
+  assert.notDeepEqual(
+    prLiveRunKey(base, { includeActivity: true }),
+    prLiveRunKey(withToolsAndText, { includeActivity: true }),
+  );
+
+  // Stopping state updates on Review tab, ignoring millisecond forceIn countdown ticks until 0.
+  const cancelling = { ...withToolsAndText, status: "cancelling", forceIn: 3000 };
+  const cancellingLater = { ...withToolsAndText, status: "cancelling", forceIn: 1200 };
+  const cancellingForceReady = { ...withToolsAndText, status: "cancelling", forceIn: 0 };
+  assert.notDeepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(cancelling));
+  assert.deepEqual(prLiveRunKey(cancelling), prLiveRunKey(cancellingLater));
+  assert.notDeepEqual(prLiveRunKey(cancelling), prLiveRunKey(cancellingForceReady));
+
+  // Open permission and question cards invalidate the Review tab immediately.
+  const withPerm = {
+    ...withToolsAndText,
+    entries: [
+      ...withToolsAndText.entries,
+      { kind: "permission", request: 1, toolCall: "t1", title: "Run git diff", options: [], at: 6 },
+    ],
+  };
+  assert.notDeepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(withPerm));
+
+  const permAnswered = {
+    ...withPerm,
+    entries: [...withPerm.entries, { kind: "answer", request: 1, option: "allow", at: 7 }],
+  };
+  assert.deepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(permAnswered));
+
+  const withQuestion = {
+    ...withToolsAndText,
+    entries: [
+      ...withToolsAndText.entries,
+      { kind: "question", request: 2, message: "Focus on perf?", fields: [], at: 8 },
+    ],
+  };
+  assert.notDeepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(withQuestion));
+
+  const questionReplied = {
+    ...withQuestion,
+    entries: [...withQuestion.entries, { kind: "reply", request: 2, content: "Yes", at: 9 }],
+  };
+  assert.deepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(questionReplied));
 });

@@ -1,15 +1,23 @@
-// The Usage report dialog: shows live provider account quotas and filtered Postil activity
-// (per agent and per underlying model) from `api/usage`.
+// The Usage sheet: an agent each in a ring of what is left of its quota, and under them what
+// Postil's runs used (`api/usage`). A click on an agent shows its quota windows and its models.
 //
 // Polls while the agent scan or any live provider quota probe is in flight, and redraws only
 // when the reply changes so focus and scroll position stay put.
 
+import { iconButton } from "./cockpit-parts.js";
 import { agentLogoIcon, asCloseButton, el } from "./dom.js";
-import { controlButton, fetchSettingsJson as request, segmented } from "./settings-controls.js";
+import {
+  controlButton,
+  fetchSettingsJson as request,
+  rowCard,
+  segmented,
+  settingRow,
+} from "./settings-controls.js";
 import { sameJson } from "./settings.js";
-import { creditRow, noQuotaNote, noteParagraph, quotaTrack } from "./usage-bar.js";
+import { noQuotaNote, noteParagraph, quotaTrack, ringSvg, ringTone } from "./usage-bar.js";
 import {
   formatCost,
+  formatCredits,
   formatDuration,
   formatPercent,
   formatReset,
@@ -17,8 +25,9 @@ import {
   hasQuotaData,
   highestQuotaTone,
   mergeUsageView,
-  rangeLabel,
   summaryItems,
+  tightestQuotaText,
+  tightestQuotaWindow,
   tokenBreakdownTitle,
   usageUrl,
 } from "./usage.js";
@@ -32,6 +41,8 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     view: null,
     error: null,
     refreshing: false,
+    // The agent whose windows and models show under the rings, or null.
+    open: null,
     pollTimer: null,
     // Monotonic request number so replies to an older filter never overwrite a newer one.
     asked: 0,
@@ -150,7 +161,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
 
   function panel() {
     const node = el("div", "settings-panel");
-    node.append(header(), toolbar(), body(), footer());
+    node.append(header(), body(), footer());
     return node;
   }
 
@@ -158,204 +169,146 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     const node = el("header", "settings-header");
     const title = el("h2", "settings-title", "Usage");
     title.id = "usage-title";
-    const right = el("div", "usage-header-actions");
-    const busy = ui.refreshing || Boolean(ui.view?.scanning || ui.view?.polling);
-    const refresh = controlButton(
-      busy ? "Refreshing…" : "Refresh",
-      "usage-refresh",
-      triggerRefresh,
-    );
-    refresh.disabled = busy;
+    const hasProject = ui.view ? ui.view.hasProject : true;
+    const scopes = [
+      ["project", "This project", !hasProject],
+      ["all", "All projects", false],
+    ];
     const close = asCloseButton(
       controlButton("", "usage-close", () => dialogEl.close(), "icon-button"),
     );
-    right.append(refresh, close);
-    node.append(title, right);
+    const scope = segmented("scope", scopes, ui.scope, setScope, { label: "Project scope" });
+    node.append(title, scope, close);
     return node;
-  }
-
-  function toolbar() {
-    const bar = el("div", "usage-toolbar");
-    const hasProject = ui.view ? ui.view.hasProject : true;
-    const projectLabel = ui.view?.projectName ? ui.view.projectName : "This project";
-    const scopes = [
-      ["project", hasProject ? projectLabel : "This project", !hasProject],
-      ["all", "All projects", false],
-    ];
-    const ranges = [
-      ["24h", "24h", false],
-      ["7d", "7d", false],
-      ["30d", "30d", false],
-      ["all", "All", false],
-    ];
-    bar.append(
-      segmented("scope", scopes, ui.scope, setScope, { label: "Project scope" }),
-      segmented("range", ranges, ui.range, setRange, { label: "Time range" }),
-    );
-    return bar;
   }
 
   function body() {
-    const node = el("div", "settings-body usage-body");
-    if (!ui.view) {
-      node.append(el("p", "settings-hint scanning", "Loading usage…"));
+    const node = el("div", "settings-body");
+    if (!ui.view || ui.view.scanning || ui.view.agents === null) {
+      node.append(el("p", "sheet-none scanning", "Looking for installed agents…"));
       return node;
     }
-    if (ui.view.scanning || ui.view.agents === null) {
-      node.append(el("p", "settings-hint scanning", "Looking for installed agents…"));
-      return node;
-    }
-
-    node.append(summaryStrip(ui.view.summary, ui.view.agents.length));
-
     if (ui.view.agents.length === 0) {
-      node.append(emptyState());
+      node.append(
+        el("p", "sheet-none", "No agent yet."),
+        controlButton("Open Settings", "usage-open-settings", () => openSettings?.()),
+      );
       return node;
     }
 
-    const cards = el("div", "usage-cards");
-    for (const agent of ui.view.agents) {
-      cards.append(agentCard(agent));
-    }
+    const many = ui.view.agents.length > 3;
+    const cards = el("div", `tiles usage-tiles${many ? " is-many" : ""}`);
+    for (const agent of ui.view.agents) cards.append(agentCard(agent));
     node.append(cards);
+    const open = ui.view.agents.find((agent) => agent.name === ui.open);
+    if (open) node.append(quotaRows(open.quota), modelRows(open.activity));
+    else node.append(summaryRows(ui.view.summary));
     return node;
   }
 
-  function summaryStrip(summary, agentCount) {
-    const strip = el("div", "usage-summary");
-    for (const item of summaryItems(summary, agentCount)) {
-      const stat = el("div", "usage-stat");
-      stat.append(
-        el("span", "usage-stat-value", item.value),
-        el("span", "usage-stat-label", item.label),
-      );
-      strip.append(stat);
-    }
-    return strip;
-  }
+  const SUMMARY_ICONS = {
+    tokens: ["layers", "Tokens"],
+    reported: ["scale", "Cost"],
+    active: ["clock", "Time"],
+  };
 
-  function emptyState() {
-    const box = el("div", "usage-empty");
-    box.append(
-      el("p", "usage-empty-title", "No autodetected agents found."),
-      el(
-        "p",
-        "settings-hint",
-        "Install Claude, Codex, Antigravity (agy), Grok, or OpenCode, or add a custom ACP agent in Settings.",
-      ),
-    );
-    const actions = el("div", "settings-actions");
-    actions.append(controlButton("Open Settings…", "usage-open-settings", () => openSettings?.()));
-    box.append(actions);
-    return box;
-  }
-
-  function agentCard(agent) {
-    const card = el("section", "usage-card");
-
-    const head = el("header", "usage-card-header");
-    const left = el("div", "usage-card-title");
-    const logo = agentLogoIcon(agent.name);
-    if (logo) left.append(logo);
-    left.append(el("span", "usage-agent-name", agent.name));
-    if (!agent.builtIn) left.append(el("span", "agent-badge", "custom"));
-
-    const badges = el("div", "usage-card-badges");
-    if (agent.quota?.plan) badges.append(el("span", "usage-pill plan", agent.quota.plan));
-    const stateLabel = agent.enabled ? "Enabled" : agent.found ? "Installed" : "Not installed";
-    badges.append(el("span", `usage-pill${agent.enabled ? " enabled" : ""}`, stateLabel));
-    head.append(left, badges);
-    card.append(head);
-
-    card.append(quotaBlock(agent.quota));
-    card.append(activityBlock(agent.activity));
+  function summaryRows(summary) {
+    const rows = summaryItems(summary).map(({ label, value }) => {
+      const [icon, name] = SUMMARY_ICONS[label] ?? ["play", "Runs"];
+      return settingRow(name, null, el("span", "row-value num", value), { icon });
+    });
+    const card = rowCard(...rows);
+    card.classList.add("usage-summary");
     return card;
   }
 
-  function quotaBlock(quota) {
-    const block = el("div", "usage-sub");
-    block.append(el("div", "usage-sub-heading", "Account quota · live"));
-    if (!hasQuotaData(quota)) {
-      block.append(noQuotaNote(quota));
-      return block;
-    }
-
-    const nowSecs = Date.now() / 1000;
-    const list = el("div", "quota-list");
-    for (const win of quota.windows ?? []) {
-      const row = el("div", "quota-row");
-      const label = el("span", "quota-label", win.label);
-      label.title = win.label;
-      const track = quotaTrack(win.usedPercent);
-      const pct = el("span", "quota-pct", formatPercent(win.usedPercent));
-      const reset = el("span", "quota-reset", formatReset(win.resetsAt, nowSecs));
-      row.append(label, track, pct, reset);
-      list.append(row);
-    }
-    if (quota.credits) list.append(creditRow(quota.credits));
-    block.append(list);
-    if (quota.status === "error" && quota.message) {
-      block.append(noteParagraph(quota.message, true));
-    }
-    return block;
+  // An agent as a tile: its logo in the ring of its fullest window, and what is left of it.
+  function agentCard(agent) {
+    const win = tightestQuotaWindow(agent.quota);
+    const card = controlButton(
+      "",
+      `usage-agent-${agent.name}`,
+      () => {
+        ui.open = ui.open === agent.name ? null : agent.name;
+        render();
+        // With many agents what was asked for may be under the fold.
+        dialogEl.querySelector(".usage-tiles")?.nextElementSibling?.scrollIntoView({
+          block: "nearest",
+        });
+      },
+      `tile usage-card tone-${win ? ringTone(win.tone) : "rest"}`,
+    );
+    card.setAttribute("aria-expanded", String(ui.open === agent.name));
+    const gauge = el("span", "gauge");
+    if (win) gauge.append(ringSvg(100 - win.usedPercent));
+    gauge.append(agentLogoIcon(agent.name) ?? el("span", "gauge-letter", agent.name[0]));
+    const text = el("span", "gauge-text");
+    const left = win
+      ? `${formatPercent(100 - win.usedPercent)} left`
+      : tightestQuotaText(agent.quota);
+    text.append(el("strong", "", left || "—"), el("span", "tile-name", agent.name));
+    card.title = [agent.quota?.plan, win?.fullLabel, agent.found ? null : "Not installed"]
+      .filter(Boolean)
+      .join("\n");
+    card.append(gauge, text);
+    return card;
   }
 
-  function activityBlock(activity) {
-    const block = el("div", "usage-sub");
-    // The scope and range of the numbers below, which a newer choice still being read is not.
-    const scopeName =
-      ui.view?.scope === "project" ? (ui.view.projectName ?? "This project") : "All projects";
-    const range = ui.view?.range ?? ui.range;
-    block.append(el("div", "usage-sub-heading", `Activity · ${scopeName} · ${rangeLabel(range)}`));
-    if (!activity || activity.runs === 0) {
-      block.append(el("p", "usage-note", "No runs recorded in this period."));
-      return block;
+  function quotaRows(quota) {
+    if (!hasQuotaData(quota)) {
+      const note = noQuotaNote(quota);
+      note.classList.add("sheet-note");
+      return note;
     }
+    const nowSecs = Date.now() / 1000;
+    const rows = (quota.windows ?? []).map((win) => {
+      const end = el("span", "quota-end");
+      end.append(quotaTrack(win.usedPercent), el("span", "num", formatPercent(win.usedPercent)));
+      return settingRow(win.label, formatReset(win.resetsAt, nowSecs), end, { icon: "clock" });
+    });
+    if (quota.credits) {
+      const value = el("span", "row-value num", formatCredits(quota.credits));
+      rows.push(settingRow(quota.credits.label, null, value, { icon: "scale" }));
+    }
+    const card = rowCard(...rows);
+    if (quota.status === "error" && quota.message) card.append(noteParagraph(quota.message, true));
+    return card;
+  }
 
-    const table = el("div", "usage-models");
-    const headerRow = el("div", "usage-model-row usage-model-head");
-    headerRow.append(
-      el("span", "usage-col-model", "Model"),
-      el("span", "usage-col-num", "Runs"),
-      el("span", "usage-col-num", "Tokens"),
-      el("span", "usage-col-num", "Cost"),
-      el("span", "usage-col-num", "Time"),
-    );
-    table.append(headerRow);
-
-    for (const model of activity.models ?? []) {
-      const row = el("div", "usage-model-row");
-      const name = el("span", "usage-col-model", model.model);
-      name.title = model.model;
-      const runs = el("span", "usage-col-num", String(model.runs));
-      const tokens = el("span", "usage-col-num", formatTokens(model.totalTokens));
-      const breakdown = tokenBreakdownTitle(model);
-      if (breakdown) tokens.title = breakdown;
-      const cost = el(
-        "span",
-        "usage-col-num",
+  function modelRows(activity) {
+    if (!activity || activity.runs === 0) return el("p", "sheet-note", "No runs in this time.");
+    const rows = (activity.models ?? []).map((model) => {
+      const value = [
+        `${model.runs} ${model.runs === 1 ? "run" : "runs"}`,
+        formatTokens(model.totalTokens),
         formatCost(model.cost?.amount, model.cost?.currency),
-      );
-      const time = el("span", "usage-col-num", formatDuration(model.durationSecs));
-      row.append(name, runs, tokens, cost, time);
-      table.append(row);
-    }
-    block.append(table);
-    return block;
+      ].join(" · ");
+      const detail = [formatDuration(model.durationSecs), tokenBreakdownTitle(model)];
+      const end = el("span", "row-value num", value);
+      return settingRow(model.model, detail.filter(Boolean).join("\n"), end, { icon: "layers" });
+    });
+    return rowCard(...rows);
   }
 
   function footer() {
     const node = el("footer", "settings-footer");
-    const hint = el(
-      "span",
-      "usage-footer-hint",
-      "Quotas are account-wide; activity combines Postil runs and local CLI sessions.",
-    );
-    if (ui.view?.ledgerFile) hint.title = ui.view.ledgerFile;
+    const ranges = [
+      ["24h", "24h"],
+      ["7d", "7d"],
+      ["30d", "30d"],
+      ["all", "All"],
+    ];
+    const range = segmented("range", ranges, ui.range, setRange, { label: "Time range" });
     const statusText = ui.error ?? updatedLabel(ui.view?.agents);
     const status = el("span", `settings-status${ui.error ? " failed" : ""}`, statusText);
     status.setAttribute("role", "status");
-    node.append(hint, status);
+    const busy = ui.refreshing || Boolean(ui.view?.scanning || ui.view?.polling);
+    const refresh = iconButton("refresh", busy ? "Refreshing…" : "Refresh", triggerRefresh, {
+      disabled: busy,
+    });
+    refresh.dataset.key = "usage-refresh";
+    refresh.classList.toggle("is-busy", busy);
+    node.append(range, status, refresh);
     return node;
   }
 
@@ -387,6 +340,7 @@ export function usageDialog(dialogEl, { openSettings, onTone, onView }) {
     async open() {
       if (dialogEl.open) return;
       ui.error = null;
+      ui.open = null;
       // Each opening polls afresh: a probe that ran past the cap before does not keep this
       // one from following it.
       polls = 0;

@@ -31,6 +31,8 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/styles/changes.css", "text/css"),
     page_file!("/styles/map.css", "text/css"),
     page_file!("/styles/hub.css", "text/css"),
+    page_file!("/styles/timeline.css", "text/css"),
+    page_file!("/styles/cockpit.css", "text/css"),
     page_file!("/styles/work.css", "text/css"),
     page_file!("/styles/plan.css", "text/css"),
     page_file!("/styles/reduced-motion.css", "text/css"),
@@ -82,12 +84,28 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/welcome.js", "text/javascript"),
     page_file!("/welcome-quotes.js", "text/javascript"),
     page_file!("/hub.js", "text/javascript"),
+    page_file!("/hub-model.js", "text/javascript"),
+    page_file!("/timeline-model.js", "text/javascript"),
+    page_file!("/sheet.js", "text/javascript"),
+    page_file!("/palette.js", "text/javascript"),
+    page_file!("/hub-sheets.js", "text/javascript"),
+    page_file!("/line-model.js", "text/javascript"),
+    page_file!("/line-view.js", "text/javascript"),
+    page_file!("/spine-view.js", "text/javascript"),
+    page_file!("/cockpit-parts.js", "text/javascript"),
+    page_file!("/item-frame.js", "text/javascript"),
+    page_file!("/code-dock.js", "text/javascript"),
+    page_file!("/file-history.js", "text/javascript"),
+    page_file!("/notes-margin.js", "text/javascript"),
     page_file!("/inbox.js", "text/javascript"),
     page_file!("/work-tree.js", "text/javascript"),
     page_file!("/hub-dialogs.js", "text/javascript"),
+    page_file!("/hub-stages.js", "text/javascript"),
     page_file!("/hub-view.js", "text/javascript"),
     page_file!("/plan-helpers.js", "text/javascript"),
-    page_file!("/plan-dialogs.js", "text/javascript"),
+    page_file!("/new-sheet.js", "text/javascript"),
+    page_file!("/form-sheet.js", "text/javascript"),
+    page_file!("/hints.js", "text/javascript"),
     page_file!("/plan-view.js", "text/javascript"),
     page_file!("/plan-gate.js", "text/javascript"),
     page_file!("/runs-overview.js", "text/javascript"),
@@ -354,6 +372,13 @@ pub(super) fn not_allowed(takes: &'static str) -> Reply {
 /// 400, saying what the request lacks.
 pub(super) fn bad_request(problem: &'static str) -> Reply {
     reply(StatusCode::BAD_REQUEST, "text/plain", problem.as_bytes())
+}
+
+/// The value of `key` in `query`, which the route cannot do without.
+pub(super) fn required(query: &str, key: &str) -> Result<String> {
+    query_param(query, key)?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::BadRequest(format!("expected ?{key}=<percent-encoded>")))
 }
 
 /// [`query_value`], with a value given but not percent-encoded UTF-8 an error, not as if

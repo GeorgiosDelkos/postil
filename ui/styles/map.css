@@ -764,7 +764,7 @@
 
 .map-edge-label-text {
   fill: var(--text-soft);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   font-weight: 500;
   text-anchor: middle;
   transition: fill 120ms ease;
@@ -880,7 +880,7 @@
 
 .map-node-label {
   fill: var(--text-strong);
-  font-size: 12.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: -0.005em;
 }
@@ -969,7 +969,7 @@
 
 .map-node-step {
   fill: var(--map);
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   text-anchor: middle;
 }
