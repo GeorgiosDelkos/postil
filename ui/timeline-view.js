@@ -1,8 +1,7 @@
-// Middle-column Rich Interactive Timeline view for the Unified Hub.
-// Renders the selected item's Hero strip + vertical milestone cards (each showing live status,
-// subline telemetry, Review/CI/Tests/Judge chips, previews, and action hints), supports
-// ArrowUp/ArrowDown stage selection, "Jump to active stage" recovery, and a slim 56px clickable
-// milestone rail mode when the engineer expands the Right Action Workbench.
+// Middle-column Smart-Density Interactive Timeline view for the Unified Hub.
+// Renders a compact item header + vertical factory milestones: completed and upcoming stages
+// stay razor-thin (1 row) while the active, needs-you, failed, or selected stage opens into a
+// luminous card with semantic icons, telemetry chips, previews, and action hints.
 
 import { el, uiIcon, webUrl } from "./dom.js";
 import {
@@ -11,40 +10,65 @@ import {
   resolveInspectedStage,
 } from "./timeline-model.js";
 
-const STATE_GLYPH = {
-  done: "✓",
-  active: "●",
-  attention: "!",
-  failed: "✕",
-  upcoming: "○",
-  skipped: "–",
+const STAGE_ICON = {
+  triage: "compass",
+  plan: "plan",
+  draft: "plan",
+  implement: "bolt",
+  fix: "bolt",
+  run: "terminal",
+  open_pr: "pr",
+  publish: "rocket",
+  review_ci: "shieldCheck",
+  judge: "sparkles",
+  peer_review: "shieldCheck",
+  merge: "gitMerge",
+  notes: "note",
+  deliver: "rocket",
 };
 
-const STATE_LABEL = {
-  done: "Done",
+const ACTIVE_STATE_LABEL = {
   active: "Live",
   attention: "Needs you",
   failed: "Failed",
-  upcoming: "Upcoming",
-  skipped: "Skipped",
 };
+
+function stageIconName(stage) {
+  if (stage.state === "done") return "check";
+  if (stage.state === "failed") return "close";
+  if (stage.state === "attention") return "alertCircle";
+  return STAGE_ICON[stage.id] ?? "issue";
+}
+
+function railIconName(stage) {
+  return STAGE_ICON[stage.id] ?? stageIconName(stage);
+}
 
 function heroKindMeta(item) {
   if (item.kind === "pr") {
     return item.hubItem?.isDraft
-      ? { icon: "prDraft", cls: "kind-pr kind-pr-draft", label: `Draft PR #${item.number}` }
-      : { icon: "pr", cls: "kind-pr", label: `PR #${item.number}` };
+      ? { icon: "prDraft", cls: "kind-pr kind-pr-draft", label: `Draft #${item.number}` }
+      : { icon: "pr", cls: "kind-pr", label: `#${item.number}` };
   }
   if (item.kind === "issue") {
-    return { icon: "issue", cls: "kind-issue", label: `Issue #${item.number}` };
+    return { icon: "issue", cls: "kind-issue", label: `#${item.number}` };
   }
   if (item.kind === "plan") {
-    return { icon: "plan", cls: "kind-plan", label: `Plan ${item.plan?.id ?? ""}`.trim() };
+    return { icon: "plan", cls: "kind-plan", label: item.plan?.id ?? "Plan" };
   }
   if (item.kind === "open-notes") {
-    return { icon: "note", cls: "kind-local", label: "Margin Notes" };
+    return { icon: "note", cls: "kind-local", label: "Notes" };
   }
-  return { icon: "terminal", cls: "kind-local", label: item.threadId ?? "Local Run" };
+  return { icon: "terminal", cls: "kind-local", label: item.threadId ?? "Run" };
+}
+
+function compactMetaText(stage) {
+  if (stage.chips?.length) return stage.chips[0].label;
+  if (stage.state === "done" && stage.subline) {
+    const short = stage.subline.split("·")[0]?.trim();
+    if (short && short.length <= 20) return short;
+  }
+  return "";
 }
 
 // Renders the Middle Column content (`hero` + vertical `<ol class="hub-timeline-list">`) into
@@ -68,7 +92,7 @@ export function renderTimelineColumn(
       el(
         "div",
         "hub-timeline-empty",
-        "Pick an issue, PR, plan, or local task on the left to see its lifecycle timeline.",
+        "Pick an issue, PR, plan, or local task on the left to inspect its factory timeline.",
       ),
     );
     return null;
@@ -79,7 +103,7 @@ export function renderTimelineColumn(
 
   const frag = document.createDocumentFragment();
 
-  // Slim 56px Milestone Rail mode: compact expand toggle at top + clickable numbered medallions.
+  // Slim 48px Milestone Rail mode: compact expand toggle at top + clickable icon medallions.
   if (collapsed) {
     const expandBtn = el("button", "icon-button hub-timeline-rail-toggle");
     expandBtn.type = "button";
@@ -108,7 +132,7 @@ export function renderTimelineColumn(
       btn.setAttribute("aria-selected", String(stage.id === selectedId));
       btn.title = `${stage.index}. ${stage.title} — ${stage.headline}`;
       btn.setAttribute("aria-label", `${stage.index}. ${stage.title}: ${stage.headline}`);
-      btn.append(el("span", "hub-timeline-glyph", STATE_GLYPH[stage.state] ?? "○"));
+      btn.append(uiIcon(railIconName(stage), "hub-timeline-icon"));
       btn.addEventListener("click", () => onSelectStage?.(stage.id));
       btn.addEventListener("keydown", (event) => {
         if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -127,6 +151,7 @@ export function renderTimelineColumn(
         const connector = el("span", "hub-timeline-rail-connector");
         connector.setAttribute("aria-hidden", "true");
         if (stage.state === "done") connector.classList.add("is-done");
+        else if (stage.state === "active") connector.classList.add("is-active");
         li.append(connector);
       }
       railList.append(li);
@@ -137,7 +162,7 @@ export function renderTimelineColumn(
     return selectedStage;
   }
 
-  // Full Middle Timeline Header (Hero Strip): item kind, repo, title, overall status, collapse btn.
+  // Compact Timeline Header: kind badge, external link icon, title, and live status line.
   const hero = el("header", "hub-timeline-hero");
   const heroTop = el("div", "hub-timeline-hero-top");
   const meta = heroKindMeta(item);
@@ -145,27 +170,18 @@ export function renderTimelineColumn(
   kindBadge.append(uiIcon(meta.icon, "hub-meta-icon"), el("span", "", meta.label));
   heroTop.append(kindBadge);
 
-  if (item.repoName) {
-    heroTop.append(el("span", "hub-timeline-repo", item.repoName));
-  }
-
   const heroActions = el("div", "hub-timeline-hero-actions");
   const ghUrl = webUrl(item.hubItem?.url || item.linkedPrItem?.url || "");
   if (ghUrl) {
-    const ext = el("a", "hub-timeline-ext-link", "GitHub ↗");
+    const ext = el("a", "icon-button hub-timeline-ext-btn");
     ext.href = ghUrl;
     ext.rel = "noopener noreferrer";
+    ext.title = "Open on GitHub";
+    ext.setAttribute("aria-label", "Open on GitHub");
+    ext.append(uiIcon("externalLink"));
     heroActions.append(ext);
   }
-  const collapseBtn = el("button", "icon-button hub-timeline-collapse-btn");
-  collapseBtn.type = "button";
-  collapseBtn.dataset.focusKey = "timeline-collapse";
-  collapseBtn.title = "Collapse timeline to milestone rail (⌥⌘B)";
-  collapseBtn.setAttribute("aria-label", "Collapse timeline to milestone rail");
-  collapseBtn.append(uiIcon("chevronLeft"));
-  collapseBtn.addEventListener("click", () => onToggleCollapse?.(true));
-  heroActions.append(collapseBtn);
-  heroTop.append(heroActions);
+  if (heroActions.childElementCount > 0) heroTop.append(heroActions);
 
   const heroTitle = el("h2", "hub-timeline-title", item.title || meta.label);
   const heroStatus = el("div", `hub-timeline-status tone-${timeline.tone}`);
@@ -179,80 +195,106 @@ export function renderTimelineColumn(
   if (isManual) {
     const activeObj = timeline.stages.find((s) => s.id === timeline.defaultStageId);
     const jumpBar = el("div", "hub-timeline-jump-bar");
-    const jumpBtn = el(
-      "button",
-      "button hub-timeline-jump-btn",
-      `Jump to active: ${activeObj?.title ?? "Current stage"} →`,
-    );
+    const jumpBtn = el("button", "button hub-timeline-jump-btn");
     jumpBtn.type = "button";
     jumpBtn.dataset.focusKey = "timeline-jump";
+    jumpBtn.append(
+      uiIcon("arrowRight", "hub-meta-icon"),
+      el("span", "", activeObj?.title ?? "Current stage"),
+    );
+    jumpBtn.title = `Jump back to active stage: ${activeObj?.title ?? "Current stage"}`;
     jumpBtn.addEventListener("click", () => onJumpActive?.());
     jumpBar.append(jumpBtn);
     hero.append(jumpBar);
   }
 
-  // Spacious vertical timeline cards.
+  // Smart-density vertical factory milestones.
   const list = el("ol", "hub-timeline-list");
   list.setAttribute("role", "listbox");
   list.setAttribute("aria-label", "Item lifecycle timeline");
 
   const stageButtons = [];
   timeline.stages.forEach((stage, idx) => {
-    const li = el("li", `hub-timeline-step state-${stage.state}`);
+    const isSelected = stage.id === selectedId;
+    const isExpanded =
+      isSelected ||
+      stage.state === "active" ||
+      stage.state === "attention" ||
+      stage.state === "failed";
+
+    const li = el(
+      "li",
+      `hub-timeline-step state-${stage.state}${isExpanded ? " is-expanded" : " is-compact"}`,
+    );
     li.setAttribute("role", "presentation");
-    if (stage.id === selectedId) li.classList.add("is-selected");
+    if (isSelected) li.classList.add("is-selected");
     if (stage.id === timeline.activeStageId) li.setAttribute("aria-current", "step");
 
-    // Left vertical rail track: medallion + vertical connector line to next milestone.
+    // Left vertical rail track: semantic icon medallion + connector line to next milestone.
     const rail = el("div", "hub-timeline-rail");
     rail.setAttribute("aria-hidden", "true");
     const dot = el("span", `hub-timeline-dot state-${stage.state}`);
-    dot.textContent = STATE_GLYPH[stage.state] ?? "○";
+    dot.append(uiIcon(stageIconName(stage), "hub-timeline-dot-icon"));
     rail.append(dot);
     if (idx < timeline.stages.length - 1) {
       const line = el("span", "hub-timeline-line");
       if (stage.state === "done") line.classList.add("is-done");
+      else if (stage.state === "active") line.classList.add("is-active");
       rail.append(line);
     }
 
-    // Clickable rich milestone card.
-    const card = el("button", `hub-timeline-card state-${stage.state}`);
+    // Clickable milestone card (1-line row when compact, luminous card when expanded).
+    const card = el(
+      "button",
+      `hub-timeline-card state-${stage.state}${isExpanded ? " is-expanded" : " is-compact"}`,
+    );
     card.type = "button";
     card.setAttribute("role", "option");
     card.dataset.stageId = stage.id;
     card.dataset.focusKey = `timeline-stage:${stage.id}`;
-    card.setAttribute("aria-selected", String(stage.id === selectedId));
-    if (stage.id === selectedId) card.classList.add("is-selected");
+    card.setAttribute("aria-selected", String(isSelected));
+    if (isSelected) card.classList.add("is-selected");
+    if (!isExpanded && stage.headline) {
+      card.title = `${stage.title}: ${stage.headline}`;
+    }
 
     const cardHead = el("div", "hub-timeline-card-head");
-    const stepNum = el("span", "hub-timeline-step-num", `${stage.index}.`);
     const titleEl = el("span", "hub-timeline-card-title", stage.title);
-    const pill = el(
-      "span",
-      `hub-timeline-state-pill state-${stage.state}`,
-      STATE_LABEL[stage.state] ?? "",
-    );
-    cardHead.append(stepNum, titleEl, pill);
-    card.append(cardHead);
+    cardHead.append(titleEl);
 
-    if (stage.headline) {
-      card.append(el("div", "hub-timeline-card-headline", stage.headline));
-    }
-    if (stage.subline) {
-      card.append(el("div", "hub-timeline-card-subline", stage.subline));
-    }
-    if (stage.chips?.length > 0) {
-      const chipRow = el("div", "hub-timeline-chips");
-      for (const chip of stage.chips) {
-        chipRow.append(el("span", `hub-timeline-chip tone-${chip.tone || "neutral"}`, chip.label));
+    if (isExpanded) {
+      const stateLabel = ACTIVE_STATE_LABEL[stage.state];
+      if (stateLabel) {
+        cardHead.append(el("span", `hub-timeline-state-pill state-${stage.state}`, stateLabel));
       }
-      card.append(chipRow);
-    }
-    if (stage.preview) {
-      card.append(el("p", "hub-timeline-card-preview", stage.preview));
-    }
-    if (stage.actionHint) {
-      card.append(el("div", "hub-timeline-card-cta", stage.actionHint));
+      card.append(cardHead);
+      if (stage.headline) {
+        card.append(el("div", "hub-timeline-card-headline", stage.headline));
+      }
+      if (stage.subline) {
+        card.append(el("div", "hub-timeline-card-subline", stage.subline));
+      }
+      if (stage.chips?.length > 0) {
+        const chipRow = el("div", "hub-timeline-chips");
+        for (const chip of stage.chips) {
+          chipRow.append(
+            el("span", `hub-timeline-chip tone-${chip.tone || "neutral"}`, chip.label),
+          );
+        }
+        card.append(chipRow);
+      }
+      if (stage.preview) {
+        card.append(el("p", "hub-timeline-card-preview", stage.preview));
+      }
+      if (stage.actionHint) {
+        card.append(el("div", "hub-timeline-card-cta", stage.actionHint));
+      }
+    } else {
+      const hint = compactMetaText(stage);
+      if (hint) {
+        cardHead.append(el("span", "hub-timeline-compact-meta", hint));
+      }
+      card.append(cardHead);
     }
 
     card.addEventListener("click", () => onSelectStage?.(stage.id));

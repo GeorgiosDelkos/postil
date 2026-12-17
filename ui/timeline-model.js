@@ -13,12 +13,12 @@ import { liveRunActivity, reviewOutcome, runFailure } from "./status.js";
 export const STAGE_STATES = ["done", "active", "attention", "failed", "upcoming", "skipped"];
 
 // Middle-column timeline width bounds and slim milestone rail width (px).
-export const TIMELINE_DEFAULT_WIDTH = 380;
-export const TIMELINE_MIN_WIDTH = 300;
-export const TIMELINE_MAX_WIDTH = 520;
-export const TIMELINE_RAIL_WIDTH = 56;
-export const WORKBENCH_MIN_WIDTH = 440;
-export const TIMELINE_GAP = 10;
+export const TIMELINE_DEFAULT_WIDTH = 268;
+export const TIMELINE_MIN_WIDTH = 220;
+export const TIMELINE_MAX_WIDTH = 380;
+export const TIMELINE_RAIL_WIDTH = 48;
+export const WORKBENCH_MIN_WIDTH = 420;
+export const TIMELINE_GAP = 8;
 
 // Clamps a persisted or dragged middle-timeline width inside `[min, max]` while leaving at least
 // `WORKBENCH_MIN_WIDTH` px for the right Action Workbench when `shellWidth` is known.

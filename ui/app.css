@@ -58,10 +58,12 @@
     inset 0 1px 0 rgb(255 255 255 / 8%);
   --note: #d9a66b;
   --note-wash: rgb(217 166 107 / 10%);
+  --note-border: rgb(217 166 107 / 34%);
 
   /* Lines a run added and removed, and a run that needs the engineer. */
   --added: #a8c98c;
   --added-wash: rgb(168 201 140 / 9%);
+  --added-border: rgb(168 201 140 / 34%);
   --removed: #d98c8c;
   --removed-wash: rgb(217 140 140 / 9%);
   --removed-border: rgb(217 140 140 / 34%);
@@ -73,6 +75,37 @@
   --map-border: rgb(217 160 201 / 34%);
   --attention: #e59956;
   --attention-border: rgb(229 153 86 / 36%);
+
+  /* Subtle Raycast/Linear luminous washes, specular hairlines, and soft glow rings. */
+  --specular-top: inset 0 1px 0 rgb(255 255 255 / 6%);
+  --glow-accent:
+    0 0 0 1px rgb(156 196 178 / 38%), 0 4px 16px -4px rgb(156 196 178 / 26%),
+    inset 0 1px 0 rgb(255 255 255 / 8%);
+  --glow-attention:
+    0 0 0 1px rgb(229 153 86 / 44%), 0 4px 16px -4px rgb(229 153 86 / 26%),
+    inset 0 1px 0 rgb(255 255 255 / 8%);
+  --glow-failed:
+    0 0 0 1px rgb(217 140 140 / 40%), 0 4px 14px -4px rgb(217 140 140 / 24%),
+    inset 0 1px 0 rgb(255 255 255 / 7%);
+  --glow-done: 0 0 0 1px rgb(168 201 140 / 34%), 0 2px 12px -4px rgb(168 201 140 / 20%);
+  --glow-info: 0 0 0 1px rgb(122 184 232 / 38%), 0 4px 14px -4px rgb(122 184 232 / 22%);
+  --glow-map: 0 0 0 1px rgb(217 160 201 / 38%), 0 4px 14px -4px rgb(217 160 201 / 22%);
+  --wash-accent-grad: linear-gradient(135deg, rgb(156 196 178 / 13%) 0%, rgb(156 196 178 / 3%) 100%);
+  --wash-attention-grad: linear-gradient(
+    135deg,
+    rgb(229 153 86 / 14%) 0%,
+    rgb(229 153 86 / 3%) 100%
+  );
+  --wash-failed-grad: linear-gradient(135deg, rgb(217 140 140 / 13%) 0%, rgb(217 140 140 / 3%) 100%);
+  --wash-done-grad: linear-gradient(135deg, rgb(168 201 140 / 10%) 0%, rgb(168 201 140 / 2%) 100%);
+  --wash-selected-grad: linear-gradient(
+    135deg,
+    rgb(156 196 178 / 10%) 0%,
+    rgb(122 184 232 / 4%) 100%
+  );
+  --wash-pr-grad: linear-gradient(135deg, rgb(217 160 201 / 12%) 0%, rgb(122 184 232 / 3%) 100%);
+  --wash-plan-grad: linear-gradient(135deg, rgb(217 166 107 / 12%) 0%, rgb(229 153 86 / 3%) 100%);
+  --motion-fast: 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 
   --syntax-keyword: #c5a3d9;
   --syntax-function: #a9bfe0;
@@ -108,33 +141,33 @@
   --fs-display: 28px;
 
   /* Radii: badges and chips; controls and rows; cards; panes, dialogs and floating panels. */
-  --radius-xs: 8px;
-  --radius-sm: 12px;
-  --radius-md: 14px;
-  --radius-lg: 18px;
+  --radius-xs: 6px;
+  --radius-sm: 9px;
+  --radius-md: 11px;
+  --radius-lg: 14px;
   /* Buttons are pills: half their height, whatever the height. */
   --radius-control: 999px;
 
   /* Heights: an inline action inside a card or row; every button, field, select and
      segmented control; the send bar's and the welcome screen's main actions. */
-  --control-sm: 24px;
-  --control: 28px;
-  --control-lg: 36px;
+  --control-sm: 22px;
+  --control: 26px;
+  --control-lg: 32px;
 
   /* Bars: the unified top pill bar, every pane's header (shared horizontal horizon), and
      a dialog's header and footer. */
-  --titlebar-height: 44px;
-  --header-height: 44px;
-  --dialog-header-height: 50px;
-  --dialog-footer-height: 54px;
+  --titlebar-height: 40px;
+  --header-height: 40px;
+  --dialog-header-height: 48px;
+  --dialog-footer-height: 50px;
 
   /* Spacing: the outer gutter & gap between floating panes; every pane's shared vertical
      content rail; a card's inset; a dialog's inset. */
   --gap: 10px;
-  --pane-pad: 16px;
-  --card-pad-y: 12px;
-  --card-pad-x: 14px;
-  --dialog-pad: 20px;
+  --pane-pad: 14px;
+  --card-pad-y: 10px;
+  --card-pad-x: 12px;
+  --dialog-pad: 18px;
 
   /* Dialog widths: a single text box; a form or report; a note's or run's detail. */
   --dialog-narrow: 520px;
@@ -183,9 +216,11 @@
       inset 0 1px 0 rgb(255 255 255 / 80%);
     --note: #a35f1c;
     --note-wash: rgb(163 95 28 / 9%);
+    --note-border: rgb(163 95 28 / 28%);
 
     --added: #4d7a1f;
     --added-wash: rgb(77 122 31 / 9%);
+    --added-border: rgb(77 122 31 / 28%);
     --removed: #b23e45;
     --removed-wash: rgb(178 62 69 / 8%);
     --removed-border: rgb(178 62 69 / 30%);
@@ -197,6 +232,35 @@
     --map-border: rgb(160 69 127 / 28%);
     --attention: #bf5419;
     --attention-border: rgb(191 84 25 / 28%);
+
+    --specular-top: inset 0 1px 0 rgb(255 255 255 / 80%);
+    --glow-accent:
+      0 0 0 1px rgb(61 122 98 / 32%), 0 4px 14px -4px rgb(61 122 98 / 20%),
+      inset 0 1px 0 rgb(255 255 255 / 85%);
+    --glow-attention:
+      0 0 0 1px rgb(191 84 25 / 34%), 0 4px 14px -4px rgb(191 84 25 / 20%),
+      inset 0 1px 0 rgb(255 255 255 / 85%);
+    --glow-failed:
+      0 0 0 1px rgb(178 62 69 / 34%), 0 4px 14px -4px rgb(178 62 69 / 18%),
+      inset 0 1px 0 rgb(255 255 255 / 85%);
+    --glow-done: 0 0 0 1px rgb(77 122 31 / 28%), 0 2px 10px -4px rgb(77 122 31 / 16%);
+    --glow-info: 0 0 0 1px rgb(37 104 168 / 30%), 0 4px 14px -4px rgb(37 104 168 / 18%);
+    --glow-map: 0 0 0 1px rgb(160 69 127 / 30%), 0 4px 14px -4px rgb(160 69 127 / 18%);
+    --wash-accent-grad: linear-gradient(135deg, rgb(61 122 98 / 11%) 0%, rgb(61 122 98 / 2%) 100%);
+    --wash-attention-grad: linear-gradient(
+      135deg,
+      rgb(191 84 25 / 11%) 0%,
+      rgb(191 84 25 / 2%) 100%
+    );
+    --wash-failed-grad: linear-gradient(135deg, rgb(178 62 69 / 10%) 0%, rgb(178 62 69 / 2%) 100%);
+    --wash-done-grad: linear-gradient(135deg, rgb(77 122 31 / 9%) 0%, rgb(77 122 31 / 2%) 100%);
+    --wash-selected-grad: linear-gradient(
+      135deg,
+      rgb(61 122 98 / 9%) 0%,
+      rgb(37 104 168 / 3%) 100%
+    );
+    --wash-pr-grad: linear-gradient(135deg, rgb(160 69 127 / 10%) 0%, rgb(37 104 168 / 2%) 100%);
+    --wash-plan-grad: linear-gradient(135deg, rgb(163 95 28 / 10%) 0%, rgb(191 84 25 / 2%) 100%);
 
     --syntax-keyword: #7d4e9e;
     --syntax-function: #3c5f9c;
