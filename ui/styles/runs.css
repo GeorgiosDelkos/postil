@@ -1225,7 +1225,7 @@
 
 .divider {
   position: fixed;
-  top: var(--gap);
+  top: var(--titlebar-height);
   bottom: var(--gap);
   z-index: 3;
   width: var(--gap);

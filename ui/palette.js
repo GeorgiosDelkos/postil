@@ -1,0 +1,117 @@
+// Find or do anything (Cmd-K): one box over the page that finds work, files and commands, and
+// runs the one picked.
+
+import { el, isComposing, uiIcon } from "./dom.js";
+import { rank } from "./fuzzy.js";
+
+const SHOWN = 9;
+
+// The entries matching `query`, best first: those that name it in order of `entries` when it
+// is empty. An entry is `{ id, icon, label, tag?, key?, words?, run }`.
+export function matchEntries(query, entries, limit = SHOWN) {
+  if (!query.trim()) return entries.filter((entry) => !entry.quiet).slice(0, limit);
+  const byText = new Map();
+  for (const entry of entries) {
+    // A name shared by two entries keeps both: the second is told apart by a trailing space,
+    // which no query contains once `rank` has dropped its spaces.
+    let text = [entry.label, entry.tag, entry.words].filter(Boolean).join(" ");
+    while (byText.has(text)) text += " ";
+    byText.set(text, entry);
+  }
+  return rank(query, [...byText.keys()], limit).map((match) => byText.get(match.path));
+}
+
+// `entries()` returns what can be found now.
+export function palette({ dialogEl, entries, onError }) {
+  let found = [];
+  let at = 0;
+
+  dialogEl.className = "palette";
+  dialogEl.setAttribute("aria-label", "Find or do anything");
+  const input = el("input", "palette-input");
+  input.type = "text";
+  input.placeholder = "Find or do anything";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-label", "Find or do anything");
+  input.setAttribute("aria-expanded", "true");
+  input.setAttribute("aria-controls", "palette-list");
+  const list = el("div", "palette-list");
+  list.id = "palette-list";
+  list.setAttribute("role", "listbox");
+  dialogEl.replaceChildren(input, list);
+
+  function mark(index) {
+    at = index;
+    [...list.children].forEach((row, i) => {
+      row.setAttribute("aria-selected", String(i === at));
+      if (i === at) {
+        input.setAttribute("aria-activedescendant", row.id);
+        row.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+
+  function draw() {
+    found = matchEntries(input.value, entries());
+    const rows = found.map((entry, index) => {
+      const row = el("div", "palette-row");
+      row.id = `palette-${index}`;
+      row.setAttribute("role", "option");
+      row.append(uiIcon(entry.icon), el("span", "palette-label", entry.label));
+      if (entry.tag) row.append(el("span", "palette-tag num", entry.tag));
+      if (entry.key) row.append(el("kbd", "", entry.key));
+      row.addEventListener("mousemove", () => {
+        if (at !== index) mark(index);
+      });
+      row.addEventListener("click", () => run(index));
+      return row;
+    });
+    list.replaceChildren(...rows);
+    if (rows.length === 0) {
+      input.removeAttribute("aria-activedescendant");
+      list.append(el("p", "palette-none", "Nothing by that name"));
+    } else {
+      mark(0);
+    }
+  }
+
+  function run(index) {
+    const entry = found[index];
+    if (!entry) return;
+    dialogEl.close();
+    Promise.resolve()
+      .then(() => entry.run())
+      .catch((error) => onError(String(error?.message ?? error)));
+  }
+
+  input.addEventListener("input", draw);
+  input.addEventListener("keydown", (event) => {
+    if (isComposing(event)) return;
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (step && found.length > 0) {
+      event.preventDefault();
+      mark((at + step + found.length) % found.length);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      run(at);
+    } else if (event.metaKey && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      dialogEl.close();
+    }
+  });
+  dialogEl.addEventListener("click", (event) => {
+    if (event.target === dialogEl) dialogEl.close();
+  });
+
+  return {
+    open() {
+      if (dialogEl.open) return;
+      input.value = "";
+      draw();
+      dialogEl.showModal();
+      input.focus();
+    },
+  };
+}

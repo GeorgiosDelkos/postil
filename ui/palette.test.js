@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { matchEntries } from "./palette.js";
+
+const entry = (id, label, extra = {}) => ({ id, label, icon: "note", run() {}, ...extra });
+const ids = (entries) => entries.map((each) => each.id);
+
+test("an empty query lists what is not quiet, in order", () => {
+  const entries = [entry("a", "One"), entry("b", "Two", { quiet: true }), entry("c", "Three")];
+  assert.deepEqual(ids(matchEntries("  ", entries)), ["a", "c"]);
+});
+
+test("a query finds by label, tag and extra words, quiet ones too", () => {
+  const entries = [
+    entry("lock", "Slot lock", { tag: "#128", words: "aurora" }),
+    entry("sync", "Sync", { quiet: true }),
+  ];
+  assert.deepEqual(ids(matchEntries("sync", entries)), ["sync"]);
+  assert.deepEqual(ids(matchEntries("#128", entries)), ["lock"]);
+  assert.deepEqual(ids(matchEntries("aurora", entries)), ["lock"]);
+  assert.deepEqual(ids(matchEntries("zzz", entries)), []);
+});
+
+test("two entries of one name are both found", () => {
+  const entries = [entry("a", "Same"), entry("b", "Same"), entry("c", "Same")];
+  assert.deepEqual(ids(matchEntries("same", entries)).toSorted(), ["a", "b", "c"]);
+});

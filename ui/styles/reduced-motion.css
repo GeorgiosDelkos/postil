@@ -23,33 +23,31 @@
   .status-icon.starting,
   .status-icon.working,
   .hub-run-spinner,
-  .quota-popover:not([hidden]) {
+  .quota-popover:not([hidden]),
+  .sheet[open],
+  .palette[open],
+  .line-span.is-live::after,
+  .line-head::after,
+  .spine-head::after,
+  .orb::after {
     animation: none;
   }
-
   body.panes-moving > .left-rail,
   body.panes-moving > .tray,
   body.panes-moving .sidebar,
   body.panes-moving.focus-mode > .left-rail,
   body.panes-moving.focus-mode > .tray,
   body.panes-moving.files-collapsed .sidebar,
+  .quota-ring *,
+  .line-lane,
   .switch,
   .switch::after,
   .map-edge,
   .map-edge-line,
   .map-node,
   .map-node-box,
-  .map-group-head,
-  .hub-tree-kind-badge {
+  .map-group-head {
     transition: none;
-  }
-
-  .hub-tree-item:hover .hub-tree-kind-badge,
-  .hub-tree-item.selected .hub-tree-kind-badge,
-  .hub-timeline-medallion:hover,
-  .hub-top-primary-icon:hover:not(:disabled),
-  .hub-foot-primary:hover:not(:disabled) {
-    transform: none;
   }
 
   .run-progress.indeterminate .run-progress-fill {

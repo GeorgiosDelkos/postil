@@ -696,12 +696,6 @@
   justify-content: center;
 }
 
-.plan-handoff-hint {
-  font-size: 11px;
-  color: var(--text-muted);
-  line-height: 1.45;
-}
-
 .plan-error-banner {
   display: flex;
   align-items: center;

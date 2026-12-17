@@ -264,6 +264,11 @@ const UI_ICON_PATHS = {
     '<path d="M3.5 5.5 2.25 8.75a1.75 1.75 0 0 0 2.5 0L3.5 5.5Z"/>',
     '<path d="M12.5 5.5 11.25 8.75a1.75 1.75 0 0 0 2.5 0L12.5 5.5Z"/>',
   ],
+  target: [
+    '<circle cx="8" cy="8" r="5.5"/>',
+    '<circle cx="8" cy="8" r="2.25"/>',
+    '<path d="M8 1.25v2.5M8 12.25v2.5M1.25 8h2.5M12.25 8h2.5"/>',
+  ],
   alertCircle: [
     '<circle cx="8" cy="8" r="5.5"/>',
     '<path d="M8 5.25v3.25"/>',
@@ -464,9 +469,17 @@ export function showToast(text) {
   const toast = $("toast");
   toast.textContent = text;
   toast.hidden = false;
+  // Over the dialogs too, which are in the top layer: shown again, it is the last one there.
+  if (toast.hidePopover && toast.isConnected) {
+    if (toast.matches(":popover-open")) toast.hidePopover();
+    toast.showPopover();
+  }
   clearTimeout(showToast.timer);
   showToast.timer = setTimeout(() => {
     toast.hidden = true;
+    if (toast.hidePopover && toast.isConnected && toast.matches(":popover-open")) {
+      toast.hidePopover();
+    }
   }, 5000);
 }
 

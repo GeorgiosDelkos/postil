@@ -2,15 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  TIMELINE_DEFAULT_WIDTH,
-  TIMELINE_MAX_WIDTH,
-  TIMELINE_MIN_WIDTH,
   buildItemTimeline,
-  clampTimelineWidth,
   defaultStageForTimeline,
   formatElapsed,
   resolveInspectedStage,
-  shouldAutoCollapseTimeline,
 } from "./timeline-model.js";
 
 function issueItem(overrides = {}) {
@@ -394,7 +389,7 @@ test("draft plan uses plan.live.activity, handles empty publishedIssues, and loc
   assert.match(noEditsThread.stages[2].headline, /No committed changes/);
 });
 
-test("defaultStageForTimeline advances to next upcoming stage, and timeline layout math clamps at exact boundary", () => {
+test("defaultStageForTimeline advances to the next upcoming stage, and elapsed times read short", () => {
   const afterDone = defaultStageForTimeline([
     { id: "triage", state: "done" },
     { id: "plan", state: "done" },
@@ -410,13 +405,6 @@ test("defaultStageForTimeline advances to next upcoming stage, and timeline layo
   assert.equal(fallback.stage.id, "triage");
   assert.equal(fallback.isManual, false);
 
-  assert.equal(clampTimelineWidth(NaN), TIMELINE_DEFAULT_WIDTH);
-  assert.equal(clampTimelineWidth(120), TIMELINE_MIN_WIDTH);
-  assert.equal(clampTimelineWidth(900), TIMELINE_MAX_WIDTH);
-  assert.equal(clampTimelineWidth(500, 740), 312);
-  // Boundary: TIMELINE_MIN (220) + WORKBENCH_MIN (420) + GAP (8) = 648.
-  assert.equal(shouldAutoCollapseTimeline(647), true);
-  assert.equal(shouldAutoCollapseTimeline(648), false);
   assert.equal(formatElapsed(100, 145_000), "45s");
   assert.equal(formatElapsed(100, 290_000), "3m 10s");
   assert.equal(formatElapsed(100, 3_820_000), "1h 02m");

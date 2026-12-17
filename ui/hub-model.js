@@ -10,15 +10,6 @@ import { isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { reviewOf } from "./status.js";
 import { buildItemTimeline } from "./timeline-model.js";
 
-export const HUB_FILTERS = [
-  { id: "all", label: "All" },
-  { id: "attention", label: "Needs you" },
-  { id: "active", label: "Active" },
-  { id: "github", label: "Issues & PRs" },
-  { id: "plans", label: "Plans" },
-  { id: "local", label: "Local" },
-];
-
 const MAX_CHAIN_NODES = 256;
 
 // Canonical stable ID for every selectable item in the Unified Hub Left Bar.
