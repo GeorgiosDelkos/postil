@@ -43,7 +43,8 @@ edits in isolated worktrees.
    files that are not ignored.
 2. **Read.** A file tree on the left, a fuzzy finder on `Cmd-P`, one code pane with syntax colors.
    Diff in the dock shows every uncommitted change against `HEAD` (against nothing before the first
-   commit), new files included, in the Changes view, from `GET /api/working-diff`, or with `?path=` those of one
+   commit), new files included unless git cannot read them all, which the view then says, in the
+   Changes view, from `GET /api/working-diff`, or with `?path=` those of one
    file, read and bounded as a run's diff is (section "The changes view"). The line over the
    code has a bead for each of the last 24 commits that touched the file
    (`GET /api/file/commits?path=`) and an amber one at its end for what is not committed; a

@@ -290,6 +290,7 @@ impl DiffFilter {
             },
             too_large: self.too_large,
             cut_short: self.cut_short,
+            new_files_left_out: false,
         }
     }
 }

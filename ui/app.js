@@ -8,7 +8,7 @@
 
 import { createMruSwitcher } from "./app-mru.js";
 import { runBench } from "./bench.js";
-import { changesView } from "./changes-view.js";
+import { NEW_FILES_LEFT_OUT, changesView } from "./changes-view.js";
 import { codeDock } from "./code-dock.js";
 import { codeView } from "./code-view.js";
 import { contextMenu } from "./context-menu.js";
@@ -425,7 +425,8 @@ async function openDiff(url, title, nothing) {
     const diff = await response.json();
     if (isLate()) return;
     if (!diff.patch.trim()) {
-      showToast(nothing);
+      if (diff.newFilesLeftOut) showError(NEW_FILES_LEFT_OUT);
+      else showToast(nothing);
       return;
     }
     if (guardDraft("showing other changes") || composerHolds("showing other changes")) return;

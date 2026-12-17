@@ -566,6 +566,31 @@ test("a run's changes close an empty note box, and wait for one with text", asyn
   assert.equal(await box.count(), 0);
 });
 
+test("what is not committed says when git could not read the new files", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.route("**/api/repo", async (route) => {
+    const response = await route.fetch();
+    const repo = { ...(await response.json()), fileStatus: { "src/a.rs": "M" } };
+    await route.fulfill({ response, json: repo });
+  });
+  let patch = "";
+  await page.route("**/api/working-diff", (route) =>
+    route.fulfill({ json: { patch, tooLarge: [], cutShort: false, newFilesLeftOut: true } }),
+  );
+  const why = "Git could not read every new file here";
+  // The files' status is read again as the window takes the focus.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await dockTool(page, "diff").click();
+  await page.locator("#toast", { hasText: why }).waitFor();
+  assert.equal(await page.locator("#changes-view").isVisible(), false);
+
+  patch =
+    "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n" +
+    "@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n";
+  await dockTool(page, "diff").click();
+  await page.locator("#changes-view .changes-notice", { hasText: why }).waitFor();
+});
+
 test("Recent files finds a file by its path", async (t) => {
   const { page } = await openProject(t, "plain");
   await page.locator('#files .dir[data-path="src"]').click();
@@ -619,9 +644,32 @@ test("the judge and publishing wait for a plan's edits to be saved", async (t) =
   await openWorkView(page);
   await openLane(page, "plan:");
   const item = page.locator("#hub .hub-stage-wb-embedded");
+  const judge = item.locator('[data-focus-key="plan-judge"]');
   await item.getByRole("button", { name: "Edit the plan" }).click();
+  await item.getByLabel("Summary").waitFor();
+
+  // Nothing typed, and the plan changed meanwhile: nothing holds the judge, and the editor
+  // shows the plan as it is now.
+  await item.getByRole("button", { name: "The plan", exact: true }).click();
+  const changed = { ...document, summary: "Load later." };
+  await api("api/plans/update", {
+    method: "PUT",
+    body: JSON.stringify({ id: plan.id, document: changed }),
+  });
+  await page.evaluate(() => window.postil.hubChanged());
+  await item.getByText("Load later.").waitFor();
+  const request = page.waitForRequest("**/api/plans/judge");
+  await judge.click();
+  await request;
+  await page.waitForFunction(
+    () => document.querySelector('#hub [data-focus-key="plan-judge"]')?.disabled === false,
+  );
+  await item.getByRole("button", { name: "Edit the plan" }).click();
+  assert.equal(await item.getByLabel("Summary").inputValue(), "Load later.");
+
   await item.getByLabel("Summary").fill("Load nothing.");
-  await item.locator('[data-focus-key="plan-judge"]').click();
+  asked = 0;
+  await judge.click();
   await page.getByText("Save or cancel your edits of the plan first.").waitFor();
   assert.equal(asked, 0);
 });

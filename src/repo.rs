@@ -108,6 +108,9 @@ pub(crate) struct PageDiff {
     /// Whether the diff went on past what is read of one: the files after the last in
     /// `patch` are not in it, and that last one's counts stop where the reading did.
     pub(crate) cut_short: bool,
+    /// Whether new files may be missing from it: git could not read all of the working tree, so
+    /// only the changes to tracked files are in `patch` ([`Repo::working_diff`]).
+    pub(crate) new_files_left_out: bool,
 }
 
 /// A file of a [`PageDiff`] whose diff is too large to show, with the line counts its hunks
@@ -2263,7 +2266,8 @@ impl Repo {
     /// All uncommitted changes in the working tree against `HEAD` (or against nothing when the
     /// repository has no commits yet), as the page reads them ([`PageDiff`]), or only those to
     /// `file` when given. An untracked file that is not ignored is a new file in it, unless git
-    /// cannot snapshot the working tree: then only the changes to tracked files are.
+    /// cannot snapshot the working tree: then only the changes to tracked files are, and the
+    /// reply says so.
     ///
     /// # Errors
     ///
@@ -2293,7 +2297,11 @@ impl Repo {
         against.extend(after.as_deref());
         against.push("--");
         against.extend(file.as_deref());
-        page_diff(&self.root, &against, limits)
+        let diff = page_diff(&self.root, &against, limits)?;
+        Ok(PageDiff {
+            new_files_left_out: after.is_none(),
+            ..diff
+        })
     }
 
     /// The ignored folders of the working tree that are on disk, such as `target`,

@@ -404,13 +404,15 @@ fn working_diff_shows_the_tracked_changes_beside_what_git_cannot_add() {
     assert!(matches!(repo.snapshot(), Err(Error::Git { .. })));
 
     for file in [None, Some("a.txt")] {
-        let diff = repo.working_diff(file).unwrap().patch;
-        assert!(diff.contains("-one\n+two\n"), "{diff}");
+        let diff = repo.working_diff(file).unwrap();
+        assert!(diff.patch.contains("-one\n+two\n"), "{diff:?}");
+        assert!(diff.new_files_left_out);
     }
     // Once git can read it all again, so are the new files.
     fs::remove_dir_all(nested.join(".git")).unwrap();
-    let diff = repo.working_diff(None).unwrap().patch;
-    assert!(diff.contains("+++ b/nested/b.txt\n"), "{diff}");
+    let diff = repo.working_diff(None).unwrap();
+    assert!(diff.patch.contains("+++ b/nested/b.txt\n"), "{diff:?}");
+    assert!(!diff.new_files_left_out);
 }
 
 /// A repository whose working tree changes `small.txt` (one line), `large.txt` (400
