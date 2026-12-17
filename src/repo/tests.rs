@@ -406,8 +406,13 @@ fn working_diff_shows_the_tracked_changes_beside_what_git_cannot_add() {
     for file in [None, Some("a.txt")] {
         let diff = repo.working_diff(file).unwrap();
         assert!(diff.patch.contains("-one\n+two\n"), "{diff:?}");
-        assert!(diff.new_files_left_out);
+        assert_eq!(diff.new_files_left_out, file.is_none());
     }
+    // A new file asked for by name is not said to be committed.
+    fs::write(dir.path().join("new.txt"), "new\n").unwrap();
+    let diff = repo.working_diff(Some("new.txt")).unwrap();
+    assert_eq!(diff.patch, "");
+    assert!(diff.new_files_left_out);
     // Once git can read it all again, so are the new files.
     fs::remove_dir_all(nested.join(".git")).unwrap();
     let diff = repo.working_diff(None).unwrap();

@@ -2298,8 +2298,14 @@ impl Repo {
         against.push("--");
         against.extend(file.as_deref());
         let diff = page_diff(&self.root, &against, limits)?;
+        // The diff of one file git tracks is whole without the new ones.
+        let new_files_left_out = after.is_none()
+            && match file.as_deref() {
+                Some(file) => git(&self.root, &["ls-files", "--", file])?.is_empty(),
+                None => true,
+            };
         Ok(PageDiff {
-            new_files_left_out: after.is_none(),
+            new_files_left_out,
             ..diff
         })
     }
