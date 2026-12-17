@@ -275,11 +275,24 @@ fn init_inside_a_repository_opens_it_and_makes_no_repository_within() {
     assert_eq!(info["root"], site_root(&repo.root));
 }
 
+fn percent_encode_query(text: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            write!(out, "%{byte:02X}").unwrap();
+        }
+    }
+    out
+}
+
 #[test]
 fn a_recent_project_that_was_moved_is_listed_as_missing() {
     let repo = TempRepo::new("recent-moved");
     let site = repo.empty_site();
-    let folder = plain_folder("moved");
+    let folder = plain_folder("moved+a & b");
     let (status, body) = post(&site, "postil://localhost/api/init", &open_request(&folder));
     assert_eq!(status, StatusCode::OK, "{body}");
     fs::remove_dir_all(&folder).unwrap();
@@ -288,11 +301,29 @@ fn a_recent_project_that_was_moved_is_listed_as_missing() {
     assert_eq!(recent[0]["exists"], false);
 
     let gone = recent[0]["path"].as_str().unwrap();
-    let encoded = gone
-        .replace('%', "%25")
-        .replace('/', "%2F")
-        .replace(' ', "%20");
-    let uri = format!("postil://localhost/api/recent?path={encoded}");
+    let uri = format!(
+        "postil://localhost/api/recent?path={}",
+        percent_encode_query(gone)
+    );
+
+    // Bench mode leaves the user's real recent.json untouched.
+    let bench_site = Site::new(
+        Some(&repo.config()),
+        None,
+        Some("src/a.rs"),
+        no_agents(),
+        quiet(),
+    );
+    let (status, _) = delete(&bench_site, &uri);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        get_json(&site, "postil://localhost/api/recent")
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
     let (status, body) = delete(&site, &uri);
     assert_eq!(status, StatusCode::OK, "{body}");
     let after: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -303,6 +334,8 @@ fn a_recent_project_that_was_moved_is_listed_as_missing() {
     );
 
     let (status, _) = delete(&site, "postil://localhost/api/recent");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = delete(&site, "postil://localhost/api/recent?path=");
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 

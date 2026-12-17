@@ -53,11 +53,19 @@
 }
 
 .top-start,
+.top-start {
+  container-type: inline-size;
+}
+
 .top-end {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.top-start {
+  container-type: inline-size;
 }
 
 .top-end {
@@ -242,7 +250,7 @@
 
 .pill.is-main,
 .pill.is-hot {
-  background: color-mix(in srgb, var(--c) 16%, var(--surface));
+  background: color-mix(in srgb, var(--c) var(--glow-fill), var(--surface));
   box-shadow:
     inset 0 0 0 1.5px var(--c),
     0 0 18px color-mix(in srgb, var(--c) 34%, transparent);
@@ -251,7 +259,7 @@
 
 .pill.is-main:hover:not(:disabled),
 .pill.is-hot:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--c) 24%, var(--surface));
+  background: color-mix(in srgb, var(--c) var(--glow-fill-hover), var(--surface));
   box-shadow:
     inset 0 0 0 1.5px var(--c),
     0 0 24px color-mix(in srgb, var(--c) 46%, transparent);
@@ -2082,7 +2090,7 @@ button.sheet-row:hover {
 .icon-button.is-armed,
 .pill.is-armed,
 .pill.is-armed:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--removed) 18%, var(--surface));
+  background: color-mix(in srgb, var(--removed) var(--glow-fill), var(--surface));
   box-shadow:
     inset 0 0 0 1.5px var(--removed),
     0 0 18px color-mix(in srgb, var(--removed) 34%, transparent);
@@ -2446,6 +2454,7 @@ body.welcome-mode > .hub {
 
 .project-slot {
   position: relative;
+  min-width: 0;
 }
 
 .project-remove {
@@ -2460,12 +2469,13 @@ body.welcome-mode > .hub {
   padding: 0;
   border: 0;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--c) 16%, var(--surface));
+  background: color-mix(in srgb, var(--c) var(--glow-fill), var(--surface));
   box-shadow:
     inset 0 0 0 1.5px var(--c),
     0 0 14px color-mix(in srgb, var(--c) 34%, transparent);
   color: var(--c);
   opacity: 0;
+  pointer-events: none;
   transition:
     opacity 120ms ease,
     background-color 120ms ease,
@@ -2476,18 +2486,20 @@ body.welcome-mode > .hub {
 .project-slot:hover .project-remove,
 .project-slot:focus-within .project-remove {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .project-remove:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--c) 26%, var(--surface));
+  background: color-mix(in srgb, var(--c) var(--glow-fill-hover), var(--surface));
   box-shadow:
     inset 0 0 0 1.5px var(--c),
     0 0 20px color-mix(in srgb, var(--c) 48%, transparent);
   color: var(--c);
 }
 
-.project-remove:disabled {
+.project-slot .project-remove:disabled {
   opacity: var(--disabled-opacity);
+  pointer-events: none;
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 70%, transparent);
 }
 

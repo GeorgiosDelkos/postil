@@ -238,6 +238,8 @@ pub(crate) struct Site {
     pool_uses: AtomicU64,
     /// Serializes `save_settings` and `reset_settings` across the 4-thread worker pool.
     settings_lock: Mutex<()>,
+    /// Serializes reads and writes of `recent.json` across the worker pool.
+    recent_lock: Mutex<()>,
     highlighter: Highlighter,
     highlight_cache: Mutex<HighlightCache>,
     /// The file the benchmark opens, when this is a benchmark run.
@@ -378,6 +380,7 @@ impl Site {
             open_lock: Mutex::new(()),
             pool_uses: AtomicU64::new(0),
             settings_lock: Mutex::new(()),
+            recent_lock: Mutex::new(()),
             highlighter: Highlighter::new(),
             highlight_cache: Mutex::new(HighlightCache::default()),
             bench: bench.map(str::to_owned),
@@ -933,6 +936,7 @@ impl Site {
     }
 
     fn record_recent(&self, root: &Path) -> Option<String> {
+        let _recent = lock(&self.recent_lock);
         match (&self.recent_file, &self.bench) {
             (_, Some(_)) => None,
             (None, None) => Some(format!("recent projects are off: {}", Error::NoHome)),
@@ -1496,6 +1500,11 @@ impl Site {
     }
 
     fn recent(&self) -> Vec<u8> {
+        let _recent = lock(&self.recent_lock);
+        self.recent_unlocked()
+    }
+
+    fn recent_unlocked(&self) -> Vec<u8> {
         let listed = self.recent_file.as_deref().map(recent::list);
         // `exists` checks each folder on the request thread. A folder on a network volume that
         // is gone can make that slow; accepted, as ten checks on local disks take microseconds.
@@ -1517,10 +1526,13 @@ impl Site {
     }
 
     fn remove_recent(&self, path: &str) -> Result<Vec<u8>> {
-        if let Some(file) = self.recent_file.as_deref() {
+        let _recent = lock(&self.recent_lock);
+        if self.bench.is_none()
+            && let Some(file) = self.recent_file.as_deref()
+        {
             recent::remove(file, path)?;
         }
-        Ok(self.recent())
+        Ok(self.recent_unlocked())
     }
 
     /// The reply to `GET /api/welcome/quote`: the user's first name for the Welcome greeting.

@@ -37,6 +37,8 @@ export function welcomeScreen({
   let quoteLoadedOnce = false;
   let quoteBusy = false;
   let recentProjects = [];
+  let recentGen = 0;
+  const removing = new Set();
   // Checked before the dialog opens too, so a folder is never chosen only to be refused.
   function chooseFolder() {
     if (!guardDraft("opening another project")) window.ipc.postMessage("choose-folder");
@@ -272,6 +274,14 @@ export function welcomeScreen({
   }
 
   async function removeRecent(path, button) {
+    if (removing.has(path)) return;
+    const recentEl = $("recent");
+    const slot = button.parentElement;
+    const active = document.activeElement;
+    const hadFocus = active === button || (slot && (active === slot || slot.contains?.(active)));
+    const focusAt = hadFocus ? [...recentEl.children].indexOf(slot) : -1;
+    removing.add(path);
+    const gen = ++recentGen;
     button.disabled = true;
     try {
       const response = await fetch(`api/recent?path=${encodeURIComponent(path)}`, {
@@ -279,20 +289,29 @@ export function welcomeScreen({
       });
       if (!response.ok) {
         const why = await response.text().catch(() => `HTTP ${response.status}`);
+        removing.delete(path);
         showToast(why || "Could not remove project.", "fail");
-        button.disabled = false;
+        drawProjects(focusAt);
         return;
       }
-      recentProjects = await response.json();
-      drawProjects();
+      const next = await response.json();
+      removing.delete(path);
+      if (gen === recentGen && removing.size === 0) {
+        recentProjects = next;
+      } else {
+        recentProjects = recentProjects.filter((project) => project.path !== path);
+      }
+      drawProjects(focusAt);
+      if (gen !== recentGen && removing.size === 0) void loadRecent();
     } catch (error) {
+      removing.delete(path);
       showToast(`Could not remove project: ${error}`, "fail");
-      button.disabled = false;
+      drawProjects(focusAt);
     }
   }
 
   // The tiles: the open project first, the others as they were opened last, and Open.
-  function drawProjects() {
+  function drawProjects(restoreFocusAt = -1) {
     const recentEl = $("recent");
     const here = state.projectOpen ? state.repo : null;
     const isHere = ({ path }) => path === here?.root;
@@ -309,6 +328,7 @@ export function welcomeScreen({
       node.disabled = !project.exists;
       const remove = el("button", "project-remove");
       remove.type = "button";
+      remove.disabled = removing.has(project.path);
       const label = `Remove ${project.name} from recent projects`;
       remove.title = label;
       remove.setAttribute("aria-label", label);
@@ -337,11 +357,20 @@ export function welcomeScreen({
       (child) => child === document.activeElement || child.contains?.(document.activeElement),
     );
     recentEl.replaceChildren(...tiles);
-    if (at >= 0) focusTile(tiles[Math.min(at, tiles.length - 1)]);
+    if (at >= 0) {
+      focusTile(tiles[Math.min(at, tiles.length - 1)]);
+    } else if (
+      restoreFocusAt >= 0 &&
+      (!document.activeElement || document.activeElement === document.body)
+    ) {
+      focusTile(tiles[Math.min(restoreFocusAt, tiles.length - 1)]);
+    }
   }
 
   async function loadRecent() {
+    const gen = ++recentGen;
     const response = await fetch("api/recent");
+    if (gen !== recentGen || removing.size > 0) return;
     recentProjects = response.ok ? await response.json() : [];
     drawProjects();
   }

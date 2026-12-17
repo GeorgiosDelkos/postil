@@ -3,6 +3,20 @@
 
 .send-bar {
   display: flex;
+  border-radius: 999px;
+}
+
+.send-bar.split {
+  --c: var(--cyan);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--c) 34%, transparent);
+}
+
+.send-bar.split:hover:not(:has(.send:disabled)) {
+  box-shadow: 0 0 24px color-mix(in srgb, var(--c) 46%, transparent);
+}
+
+.send-bar.split:has(.send:disabled) {
+  box-shadow: none;
 }
 
 .send-bar .send {
@@ -18,6 +32,11 @@
 
 .send-bar.split .send {
   border-radius: 999px 0 0 999px;
+}
+
+.send-bar.split .pill.is-main:not(:disabled),
+.send-bar.split .pill.is-main:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1.5px var(--c);
 }
 
 .send-bar .send kbd {

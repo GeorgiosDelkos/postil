@@ -68,7 +68,8 @@
   --attention: #e59956;
   --attention-border: rgb(229 153 86 / 36%);
 
-  /* Subtle Raycast/Linear luminous washes, specular hairlines, and soft glow rings. */
+  --glow-fill: 16%;
+  --glow-fill-hover: 24%;
 
   --syntax-keyword: #c5a3d9;
   --syntax-function: #a9bfe0;
@@ -165,28 +166,31 @@
     --text-muted: #6b6862;
     --line-number: #827f78;
 
-    --accent: #3d7a62;
+    --accent: #2f6952;
     --accent-text: #ffffff;
     --line-on-accent: rgb(255 255 255 / 35%);
-    --selection: rgb(61 122 98 / 11%);
-    --accent-border: rgb(61 122 98 / 34%);
+    --selection: rgb(47 105 82 / 11%);
+    --accent-border: rgb(47 105 82 / 34%);
     --note: #a35f1c;
     --note-wash: rgb(163 95 28 / 9%);
 
-    --added: #4d7a1f;
-    --added-wash: rgb(77 122 31 / 9%);
-    --removed: #b23e45;
-    --removed-wash: rgb(178 62 69 / 8%);
-    --removed-border: rgb(178 62 69 / 30%);
-    --info: #2568a8;
-    --info-wash: rgb(37 104 168 / 8%);
-    --info-border: rgb(37 104 168 / 28%);
-    --cyan: #127280;
-    --map: #a0457f;
-    --map-wash: rgb(160 69 127 / 8%);
-    --map-border: rgb(160 69 127 / 28%);
-    --attention: #bf5419;
-    --attention-border: rgb(191 84 25 / 28%);
+    --added: #406a18;
+    --added-wash: rgb(64 106 24 / 9%);
+    --removed: #a3333a;
+    --removed-wash: rgb(163 51 58 / 8%);
+    --removed-border: rgb(163 51 58 / 30%);
+    --info: #1d5b99;
+    --info-wash: rgb(29 91 153 / 8%);
+    --info-border: rgb(29 91 153 / 28%);
+    --cyan: #0d626e;
+    --map: #8f3770;
+    --map-wash: rgb(143 55 112 / 8%);
+    --map-border: rgb(143 55 112 / 28%);
+    --attention: #a64611;
+    --attention-border: rgb(166 70 17 / 28%);
+
+    --glow-fill: 7%;
+    --glow-fill-hover: 12%;
 
     --syntax-keyword: #7d4e9e;
     --syntax-function: #3c5f9c;
@@ -354,6 +358,7 @@ body > * {
   height: 32px;
   padding: 0 10px;
   min-width: 0;
+  overflow: hidden;
   cursor: pointer;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -385,12 +390,12 @@ body > * {
 
 /* The project name keeps its room in the pill: it does not shrink, so a long branch is cut
    before the name is (a shrink factor, however small, still takes a pixel from it). Only a
-   name too long for the pill is cut, leaving the separator and the branch's least width; a
-   fixed cap rather than a percentage keeps a short name whole when a short branch shrinks the
-   pill. */
+   name too long for the pill is cut, leaving the separator and the branch's least width; the
+   cap reads the top-start container rather than the shrink-wrapped pill, so a short name stays
+   whole beside a short branch and still fits inside a narrow window. */
 .repo-pill > .repo-name {
   flex: none;
-  max-width: 192px;
+  max-width: min(192px, max(48px, calc(100cqi - 78px)));
 }
 
 .repo-pill:has(#repo-branch:empty) > .repo-name {
@@ -1381,7 +1386,7 @@ body.map-alone > .composer-host {
 
 .button.primary {
   --c: var(--info);
-  background: color-mix(in srgb, var(--c) 16%, var(--surface));
+  background: color-mix(in srgb, var(--c) var(--glow-fill), var(--surface));
   border-color: var(--c);
   box-shadow:
     inset 0 0 0 0.5px var(--c),
@@ -1391,7 +1396,7 @@ body.map-alone > .composer-host {
 }
 
 .button.primary:hover {
-  background: color-mix(in srgb, var(--c) 24%, var(--surface));
+  background: color-mix(in srgb, var(--c) var(--glow-fill-hover), var(--surface));
   border-color: var(--c);
   box-shadow:
     inset 0 0 0 0.5px var(--c),

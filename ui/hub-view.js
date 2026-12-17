@@ -2081,6 +2081,7 @@ export function hubView({
       if (selected.kind !== "pr") {
         const open = pill(`Open PR #${prHub.number}`, () => revealItem(prHub), {
           main: true,
+          tone: "cyan",
           icon: "pr",
           key: "dock-main",
         });
