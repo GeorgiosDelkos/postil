@@ -8,7 +8,6 @@ import {
   flattenVisibleTree,
   stepTreeKey,
   workBadgeState,
-  workSummary,
 } from "./work-tree.js";
 
 function issuePipeline(overrides = {}) {
@@ -324,12 +323,7 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     });
   });
 
-  it("summarizes rail footer text and unified badge state", () => {
-    const tree = buildWorkTree({
-      pipelines: [issuePipeline(), prPipeline({ id: "R20", status: "running" })],
-    });
-    assert.equal(workSummary(tree), "1 needs you · 1 working");
-
+  it("says the badge state", () => {
     const badge = workBadgeState({
       pipelines: [issuePipeline(), prPipeline()],
       liveRuns: [

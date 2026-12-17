@@ -1,68 +1,13 @@
-/* The tray's tabs: borderless underline tabs flush with the pane header's bottom hairline. */
-
-.tray-tabs {
-  display: inline-flex;
-  align-items: stretch;
-  height: 100%;
-  gap: 6px;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-}
-
-.tray-tab {
-  display: inline-flex;
-  align-items: center;
-  height: 100%;
-  padding: 0 6px;
-  margin-bottom: -1px;
-  background: transparent;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    color 140ms ease,
-    border-bottom-color 140ms ease;
-}
-
-.tray-tab:hover {
-  background: transparent;
-  color: var(--text-strong);
-}
-
-.tray-tab[aria-selected="true"] {
-  background: transparent;
-  border-color: transparent;
-  border-bottom-color: var(--accent);
-  color: var(--text-strong);
-  font-weight: 600;
-  box-shadow: none;
-}
-
-/* The send step: a checkbox on each note, the agent and the Send button under them, and the
-   prompt in the code pane. */
+/* The send step: a checkbox on each note, and in the dock the agent beside Send, the two sharing
+   one shape. */
 
 .send-bar {
-  flex: none;
   display: flex;
-  gap: 8px;
-  padding: var(--pane-pad);
-  border-top: 1px solid var(--border);
-}
-
-.send-bar .button {
-  height: var(--control-lg);
 }
 
 .send-bar .send {
-  flex: 1;
-  min-width: 0;
+  min-width: 176px;
+  max-width: 280px;
   gap: 10px;
 }
 
@@ -71,27 +16,23 @@
   text-overflow: ellipsis;
 }
 
-/* The send step's split button: the send part and the agent part share one shape. */
-.send-bar.split {
-  gap: 0;
-}
-
 .send-bar.split .send {
-  border-radius: var(--radius-control) 0 0 var(--radius-control);
+  border-radius: 999px 0 0 999px;
 }
 
 .send-bar .send kbd {
-  border-color: var(--line-on-accent);
+  border: 0;
   color: inherit;
   font-weight: 400;
+  opacity: 0.6;
 }
 
 .send-bar .agent-picker {
-  flex: none;
   width: var(--control-lg);
+  min-width: 0;
   padding: 0;
-  border-left-color: var(--line-on-accent);
-  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  border-left: 1px solid var(--line-on-accent);
+  border-radius: 0 999px 999px 0;
 }
 
 .note-item:has(.note-tick) {
@@ -1016,53 +957,6 @@
   overflow-wrap: anywhere;
 }
 
-/* The agent's state at the foot of the sidebar; clicking it shows the run. */
-
-.agent-status {
-  width: 100%;
-  height: var(--control);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 2px;
-  padding: 0 8px;
-  background: none;
-  border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--text-soft);
-  font: inherit;
-  font-size: var(--fs-sm);
-  text-align: left;
-}
-
-.agent-status:hover,
-.agent-status:focus-visible {
-  background: var(--hover);
-  outline: none;
-}
-
-.status-text {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-/* The dot is filled with its text colour, so the shared tone classes colour it. */
-.status-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: currentColor;
-  color: var(--text-muted);
-}
-
-.status-dot.tone-busy {
-  color: var(--accent);
-  animation: pulse 3.6s ease-in-out infinite;
-}
-
 @keyframes pulse {
   50% {
     opacity: 0.35;
@@ -1075,7 +969,7 @@
 .divider {
   position: fixed;
   top: var(--titlebar-height);
-  bottom: var(--gap);
+  bottom: calc(var(--gap) + var(--dock-room, 0px));
   z-index: 3;
   width: var(--gap);
   cursor: col-resize;

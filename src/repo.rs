@@ -79,6 +79,19 @@ impl DiffLimits {
     };
 }
 
+/// How many of a file's commits the page shows above its code.
+const FILE_COMMITS: usize = 24;
+
+/// A commit that touched a file ([`Repo::file_commits`]).
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct FileCommit {
+    pub(crate) id: String,
+    pub(crate) author: String,
+    /// When it was committed, in ISO 8601 with its offset.
+    pub(crate) at: String,
+    pub(crate) subject: String,
+}
+
 /// A diff as the page reads it (`ui/patch.js`), in the format [`PAGE_DIFF`] fixes and within
 /// the page's bounds. Every changed file is in `patch` with its header lines (`diff --git`
 /// to `+++`, or `Binary files ... differ`); the files in `too_large` have no hunks after
@@ -1416,6 +1429,75 @@ impl Repo {
         Ok(log.lines().map(str::to_owned).collect())
     }
 
+    /// The last [`FILE_COMMITS`] commits that touched `file`, newest first. Empty for a file
+    /// with no commit yet, and in a repository with none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutsideRepository`] as for [`Repo::read`], and the git errors.
+    pub(crate) fn file_commits(&self, file: &str) -> Result<Vec<FileCommit>> {
+        self.check_path(file)?;
+        if self.head()?.is_none() {
+            return Ok(Vec::new());
+        }
+        let count = format!("--max-count={FILE_COMMITS}");
+        // NUL between the fields and after each commit: no name or subject holds one.
+        let format = "--format=%H%x00%an%x00%cI%x00%s%x00";
+        let log = [
+            // A name such as `a[1].txt` is that file, not a pattern.
+            "--literal-pathspecs",
+            "log",
+            "--no-show-signature",
+            "--no-color",
+            &count,
+            format,
+            "HEAD",
+            "--",
+            file,
+        ];
+        let log = git(&self.root, &log)?;
+        let fields: Vec<&str> = log.split('\0').collect();
+        Ok(fields
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[id, author, at, subject]| FileCommit {
+                id: id.trim_start().to_owned(),
+                author: author.to_owned(),
+                at: at.to_owned(),
+                subject: subject.to_owned(),
+            })
+            .collect())
+    }
+
+    /// What commit `id` changed in `file`, against its first parent; the whole file for a
+    /// commit with none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `id` is not a hexadecimal object id, and the errors of
+    /// [`Repo::file_commits`].
+    pub(crate) fn file_commit_diff(&self, file: &str, id: &str) -> Result<PageDiff> {
+        check_object_id("commit", id)?;
+        self.check_path(file)?;
+        let parents = git(
+            &self.root,
+            &["log", "--no-show-signature", "-1", "--format=%P", id, "--"],
+        )?;
+        let before = match parents.split_whitespace().next() {
+            Some(parent) => parent.to_owned(),
+            None => self.empty_tree()?,
+        };
+        let file = format!(":(literal){file}");
+        page_diff(&self.root, &[&before, id, "--", &file], DiffLimits::PAGE)
+    }
+
+    /// The id of the empty tree, whatever the repository's hash.
+    fn empty_tree(&self) -> Result<String> {
+        let id = git(&self.root, &["hash-object", "-t", "tree", "/dev/null"])?;
+        Ok(id.trim().to_owned())
+    }
+
     /// Pushes `commit` to `remote`'s `remote_branch` (strict fast-forward). The commit, not a
     /// local branch: what is recorded as pushed is what was, whatever a commit made on the
     /// branch meanwhile moved it to. The login shell's `search_path` is git's `PATH`: git runs
@@ -2178,26 +2260,31 @@ impl Repo {
         }
     }
 
-    /// All uncommitted changes in the working tree against `HEAD` (or the index when the
-    /// repository has no commits yet), as the page reads them ([`PageDiff`]). Untracked files
-    /// are not in it.
+    /// All uncommitted changes in the working tree against `HEAD` (or against nothing when the
+    /// repository has no commits yet), as the page reads them ([`PageDiff`]), or only those to
+    /// `file` when given. An untracked file that is not ignored is a new file in it.
     ///
     /// # Errors
     ///
-    /// The git errors.
-    pub(crate) fn working_diff(&self) -> Result<PageDiff> {
-        self.working_diff_within(DiffLimits::PAGE)
+    /// [`Error::OutsideRepository`] as for [`Repo::read`], and those of [`Repo::snapshot`].
+    pub(crate) fn working_diff(&self, file: Option<&str>) -> Result<PageDiff> {
+        self.working_diff_within(file, DiffLimits::PAGE)
     }
 
     /// [`Repo::working_diff`] within `limits`, which the tests make small.
-    fn working_diff_within(&self, limits: DiffLimits) -> Result<PageDiff> {
-        // `--`: a file named `HEAD` (or `head`, the file system ignoring case) is no revision.
-        let against: &[&str] = if self.head()?.is_some() {
-            &["HEAD", "--"]
-        } else {
-            &["--"]
+    fn working_diff_within(&self, file: Option<&str>, limits: DiffLimits) -> Result<PageDiff> {
+        if let Some(file) = file {
+            self.check_path(file)?;
+        }
+        let file = file.map(|file| format!(":(literal){file}"));
+        let before = match self.head()? {
+            Some(head) => head,
+            None => self.empty_tree()?,
         };
-        page_diff(&self.root, against, limits)
+        let after = self.snapshot()?;
+        let between = [before.as_str(), after.as_str(), "--"];
+        let against = [&between, file.as_deref().as_slice()].concat();
+        page_diff(&self.root, &against, limits)
     }
 
     /// The ignored folders of the working tree that are on disk, such as `target`,

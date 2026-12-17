@@ -42,26 +42,32 @@ edits in isolated worktrees.
    leads back to the welcome screen. The file list comes from `git ls-files` plus untracked
    files that are not ignored.
 2. **Read.** A file tree on the left, a fuzzy finder on `Cmd-P`, one code pane with syntax colors.
-   The file list's working-diff button shows every uncommitted change against `HEAD` (the
-   index before the first commit) in the Changes view, from `GET /api/working-diff`, read and
-   bounded as a run's diff is (section "The changes view").
+   Diff in the dock shows every uncommitted change against `HEAD` (the index before the first
+   commit) in the Changes view, from `GET /api/working-diff`, or with `?path=` those of one
+   file, read and bounded as a run's diff is (section "The changes view"). The line over the
+   code has a bead for each of the last 24 commits that touched the file
+   (`GET /api/file/commits?path=`) and an amber one at its end for what is not committed; a
+   bead shows what it changed (`GET /api/file/commit?path=&id=`, `ui/file-history.js`).
 3. **Note.** Select lines (drag in the gutter, drag across the code text, or move with
    `j`/`k`/`ArrowDown`/`ArrowUp`, `gg`/`G`, `Shift` extend, and `v` visual mode),
    press `c` or right-click and choose Add note, type, `Cmd-Enter`. The note composer opens
-   under the selected lines, inside the code, so the eyes do not move. The right-click menu
+   in the margin beside the selected lines, or over the code's right edge while the margin is
+   closed, and stays in sight when its lines scroll away. The right-click menu
    also copies the selection (code only, never the line numbers) and its `path:lines`
    reference. `Cmd-E` opens the MRU recent-files switcher; `Cmd-F` supports case-sensitive (`Aa`)
    and regex (`.*`) search with inline match highlights in both Code and Changes views.
    A note can also be on a whole file or folder: right-click its row in the file list and
    choose Add Note (or press `c` on a focused row). A dialog takes the text and saves the note to
-   the tray (`Save note` or `Cmd-Enter`, `Discard` or `Esc`), just like the inline composer, so
+   the tray (`Save note` or `Cmd-Enter`, `Discard` or `Esc`), just like the composer in the code, so
    the engineer decides when and how to send it from the tray or its detail dialog.
-   Asked for by the owner on 2026-11-24, as a modal over the window rather than the inline
-   composer, which belongs to lines of code.
-4. **Collect.** Notes list in the tray on the right, grouped by file. Clicking one jumps to its
-   lines. Notes survive restarts.
-5. **Send.** Pick an agent, press `Cmd-Shift-Enter`. The prompt preview shows the exact text the
-   agent receives before it is sent.
+   Asked for by the owner on 2026-11-24, as a modal over the window rather than the
+   composer in the code, which belongs to lines of code.
+4. **Collect.** Each note of the open file stands in the margin on the right, level with its
+   line, and moves with the code (`ui/notes-margin.js`). Those of other files are one button
+   away, which lists every note by its state; so does a margin with no file open. Notes survive
+   restarts.
+5. **Send.** Pick an agent, press `Cmd-Shift-Enter`, and again to send. The eye in the dock
+   shows the exact text the agent receives.
 6. **Watch.** The tray becomes the run panel: the agent's plan, its tool calls, its messages.
    Postil allows the agent's tool calls itself; only a question the agent asks stops for the
    engineer, answered in the note's or the run's dialog. `Esc` cancels the run when no
@@ -131,9 +137,10 @@ Rules for this app:
   a double-click resets one. The rail holds the file list and its filter, in Code only;
   `Cmd-B` and focus mode hide it. The code pane
   keeps at least 420 px: in a narrow window the tray gives way first, then the file list. The
-  map (View > Map, `Cmd-Shift-M`) opens inside the code pane, left of the code, 320 to 960 px
-  wide with a third divider; while it is open the tray gives way first, then the map, then the
-  file list. A window too narrow for the map at 320 px beside the code at 420 px shows one of
+  map (View > Map, `Cmd-Shift-M`, or `Cmd-3`) is a view of its own, across the window; its last tool puts
+  it beside the code instead, a choice the window remembers. There it sits inside the code
+  pane, left of the code, 320 to 960 px wide with a third divider; while it is open the tray
+  gives way first, then the map, then the file list. A window too narrow for the map at 320 px beside the code at 420 px shows one of
   them across the pane, and `Cmd-Shift-M` switches. Whether the map is open is kept for the
   window's session only. The widths are kept per Mac in `~/.config/postil/layout.json`
   (version 2), chosen by the owner on 2026-11-23 over per project; like `recent.json` it is a
@@ -256,7 +263,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/highlight.rs` | tree-sitter highlighting: single-file and batched (`POST /api/highlight/batch`) coloring with a shared lazy watchdog thread (1.5 s budget) and `HighlightCache`. |
 | `src/definitions.rs` | Jump to definition: an index from a name to where it is defined, built from the grammars' tags queries on a thread per open project (`index-definitions`), using the shared watchdog budget. |
 | `ui/index.html`, `ui/app.css`, `ui/styles/*.css`, `ui/app.js`, `ui/app-mru.js` | The page. `app.css` holds the two palettes and base chrome; `ui/styles/` holds feature partials with `reduced-motion.css` loaded last; `app.js` wires the views and `app-mru.js` drives the `⌘E` recent-files switcher. |
-| `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the right-click menu, the welcome screen and daily quotes, the pane dividers. |
+| `ui/code-view.js`, `ui/file-list.js`, `ui/notes-tray.js`, `ui/notes-margin.js`, `ui/file-history.js`, `ui/code-dock.js`, `ui/context-menu.js`, `ui/welcome.js`, `ui/welcome-quotes.js`, `ui/dividers.js` | One view each: the code pane with its selection, composer, and the map's stripes and chips, the file tree, the tray's notes and the send step, the notes level with their lines and the file's commits (both tested with `node --test`), the dock of Code and Map, the right-click menu, the welcome screen and daily quotes, the pane dividers. |
 | `ui/dom.js`, `ui/dialog-parts.js`, `ui/question-form.js` | Helpers the views share: `el()`, icons, the toast and two-click delete; the parts both dialogs draw; the question form. |
 | `ui/settings.js`, `ui/settings-controls.js`, `ui/settings-dialog.js` | The settings dialog: its rules (tested with `node --test`), shared controls, and drawing. |
 | `ui/wizard.js`, `ui/wizard-dialog.js` | The first-run startup wizard: its rules (tested with `node --test`) and 4-step dialog. |
@@ -290,7 +297,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-turns.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
 | `ui/reviews-overview.js` | Pure PR diff comment, staleness pruning, and note-detail digest rules shared by the inline PR Review and Notes panels. |
 | `ui/run-store.js`, `ui/run-tab.js`, `ui/run-dialog.js` | Reading the runs and following the live ones; the tray's Run tab; a run's dialog. |
-| `ui/inbox.js` | The rail's inbox: the runs and pipelines as Needs you, Working and Done, and its summary under the file list. |
+| `ui/inbox.js` | The rail's inbox: the runs and pipelines as Needs you, Working and Done. |
 | `ui/changes-view.js`, `ui/diff-parts.js`, `ui/patch.js` | The changes view ("The changes view"), shared syntax-highlighted diff line rendering, and the unified diff parser with intraline pairs (tested with `node --test`). |
 | `ui/tree.js`, `ui/icons.js`, `ui/fuzzy.js` | The file tree's rows, the icon a row shows, and the fuzzy finder's ranking (tested with `node --test`). |
 | `ui/note-place.js`, `ui/path-note-dialog.js` | What a note is on and how the page names it; the dialog that writes a note on a file or folder. |
@@ -721,7 +728,7 @@ One source of run state, the log, so the Rust process has no second summary to k
   file list (`ui/note-place.js`, `covers`).
 - **Sending one note:** the arrow on a card, or Send in the detail, sends that note alone to
   the default agent at once and stays on the notes; Shift-click opens the send step with only
-  it ticked. Decided with the owner on 2026-11-23. A run that starts no longer takes the tray
+  it ticked and the prompt shown. Decided with the owner on 2026-11-23. A run that starts no longer takes the tray
   to the Run tab unless it came from the send step; one that needs the engineer still does.
 
 ### Reviews
@@ -1979,16 +1986,17 @@ retired; the measured numbers above are the baseline to not regress.
    (Edit, then Save or Cmd-Enter; `PATCH /api/notes?id=N1 {body}`); its state stays, its
    lines are saved where it is found then, and a run it was sent in keeps the text it got.
 3. **Send.** The ACP connection, the prompt preview, the run panel, permissions, cancel.
-   Built (section "Runs" has the core). `Cmd-Shift-Enter`, or Send under the notes, opens
-   the send step: the open notes whose lines are still there are ticked, the code pane shows
-   the prompt exactly as the agent receives it, and the agent can be changed for this send.
+   Built (section "Runs" has the core). `Cmd-Shift-Enter`, or Send in the dock, opens
+   the send step: the open notes whose lines are still there are ticked, the eye in the dock
+   shows the prompt in the code pane exactly as the agent receives it, and the agent can be
+   changed for this send.
    `Cmd-Shift-Enter` again sends. The tray's Run tab then lists the runs, each opening a
    dialog with its plan, notes, steps and reply (section "The Run tab"); permission requests
    are answered with `a`, `Shift-a` or `r`, and the agent's messages are drawn from a small
    Markdown subset (built as elements, never parsed as HTML). `Esc` stops the run when no
    dialog is open (a dialog's Escape closes it; the thread's dialog has Stop). A run
-   sent from the send step takes the front, and so does one that needs the engineer; the
-   foot of the sidebar shows the agent's state. The open file and the notes are read again when the run moves on and when
+   sent from the send step takes the front, and so does one that needs the engineer; a light on the Run tab and its
+   hover text say the agent's state. The open file and the notes are read again when the run moves on and when
    an edit finishes. The follow-up box came in milestone 4.
 4. **Verify.** Snapshots, the changes view, resolving notes, follow-up prompts in the same session.
    Built: resolving notes, from the note's dialog (Resolve, Reopen); follow-ups (section

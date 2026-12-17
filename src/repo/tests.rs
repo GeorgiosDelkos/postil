@@ -263,22 +263,22 @@ fn a_linked_worktree_s_head_is_read_from_the_common_git_dir() {
 }
 
 #[test]
-fn working_diff_is_against_head_or_the_index() {
+fn working_diff_is_against_head_or_nothing_and_shows_new_files() {
     let dir = TempDir::new("repo-working-diff");
     init_repo(dir.path());
     let repo = Repo::open(dir.path()).unwrap();
     let working_diff = || {
-        let diff = repo.working_diff().unwrap();
+        let diff = repo.working_diff(None).unwrap();
         assert_eq!(diff.too_large, []);
         diff.patch
     };
     fs::write(dir.path().join("a.txt"), "one\n").unwrap();
     git(dir.path(), &["add", "a.txt"]).unwrap();
-    // No commit yet: against the index, which already has a.txt.
-    assert_eq!(working_diff(), "");
-    fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+    // No commit yet: all of it is new, staged or not.
     let unborn = working_diff();
-    assert!(unborn.contains("-one\n+two\n"), "{unborn}");
+    assert!(unborn.contains("--- /dev/null\n+++ b/a.txt\n"), "{unborn}");
+    assert!(unborn.contains("+one\n"), "{unborn}");
+    fs::write(dir.path().join("a.txt"), "two\n").unwrap();
 
     repo.commit_all("first").unwrap();
     assert_eq!(working_diff(), "");
@@ -295,12 +295,69 @@ fn working_diff_is_against_head_or_the_index() {
     git(dir.path(), &["mv", "a.txt", "b.txt"]).unwrap();
     let moved = working_diff();
     assert!(!moved.contains("rename from"), "{moved}");
-    // A file named like the revision is no revision.
+    // An untracked file is new, also one named like the revision; an ignored one is not shown.
     fs::write(dir.path().join("head"), "a file\n").unwrap();
-    assert_eq!(working_diff(), moved);
+    fs::write(dir.path().join(".git/info/exclude"), "secret\n").unwrap();
+    fs::write(dir.path().join("secret"), "no\n").unwrap();
+    let new = working_diff();
+    assert!(new.contains("--- /dev/null\n+++ b/head\n"), "{new}");
+    assert!(!new.contains("secret"), "{new}");
+    let alone = repo.working_diff(Some("head")).unwrap();
+    assert!(alone.patch.contains("+a file\n"), "{alone:?}");
+    assert!(!alone.patch.contains("b.txt"), "{alone:?}");
     fs::remove_file(dir.path().join("head")).unwrap();
     assert!(moved.contains("--- a/a.txt\n+++ /dev/null\n"), "{moved}");
     assert!(moved.contains("--- /dev/null\n+++ b/b.txt\n"), "{moved}");
+}
+
+#[test]
+fn a_file_s_commits_are_its_own_and_each_shows_what_it_changed() {
+    let dir = TempDir::new("repo-file-commits");
+    init_repo(dir.path());
+    let repo = Repo::open(dir.path()).unwrap();
+    let write = |file: &str, text: &str| fs::write(dir.path().join(file), text).unwrap();
+    write("a[1].txt", "one\n");
+    assert_eq!(repo.file_commits("a[1].txt").unwrap(), []);
+    repo.commit_all("first").unwrap();
+    // `a[1].txt` as a pattern names this file.
+    write("a1.txt", "other\n");
+    repo.commit_all("another file").unwrap();
+    write("a[1].txt", "two\n");
+    write("a1.txt", "more\n");
+    repo.commit_all("second").unwrap();
+
+    let commits = repo.file_commits("a[1].txt").unwrap();
+    let subjects: Vec<&str> = commits.iter().map(|commit| &*commit.subject).collect();
+    assert_eq!(subjects, ["second", "first"]);
+    assert_eq!(commits[0].id.len(), 40);
+    assert!(commits[0].at.contains('T'), "{}", commits[0].at);
+
+    let second = repo.file_commit_diff("a[1].txt", &commits[0].id).unwrap();
+    assert!(second.patch.contains("-one\n+two\n"), "{}", second.patch);
+    assert!(!second.patch.contains("a1.txt"), "{}", second.patch);
+    write("a[1].txt", "three\n");
+    write("a1.txt", "most\n");
+    let uncommitted = repo.working_diff(Some("a[1].txt")).unwrap();
+    assert!(
+        uncommitted.patch.contains("-two\n+three\n"),
+        "{uncommitted:?}"
+    );
+    assert!(!uncommitted.patch.contains("a1.txt"), "{uncommitted:?}");
+    // The first commit has no parent: the file is new in it.
+    let first = repo.file_commit_diff("a[1].txt", &commits[1].id).unwrap();
+    assert!(
+        first.patch.contains("--- /dev/null\n+++ b/a[1].txt\n"),
+        "{}",
+        first.patch
+    );
+    assert!(matches!(
+        repo.file_commit_diff("a[1].txt", "--output=x"),
+        Err(Error::BadRequest(_))
+    ));
+    assert!(matches!(
+        repo.file_commits("../a.txt"),
+        Err(Error::OutsideRepository { .. })
+    ));
 }
 
 /// A tracked file saved again with the same text has new stat data and no change. `git
@@ -317,7 +374,6 @@ fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
     let index = dir.path().join(".git/index");
     for against_head in [true, false] {
         if !against_head {
-            // No commit: the diff is of the index and the working tree.
             fs::remove_dir_all(dir.path().join(".git/refs/heads")).unwrap();
             assert_eq!(repo.head().unwrap(), None);
         }
@@ -326,7 +382,8 @@ fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
         opened.set_modified(touched).unwrap();
         drop(opened);
         let before = fs::read(&index).unwrap();
-        assert_eq!(repo.working_diff().unwrap(), PageDiff::default());
+        let diff = repo.working_diff(None).unwrap();
+        assert_eq!(diff.patch.is_empty(), against_head, "{diff:?}");
         assert!(fs::read(&index).unwrap() == before, "the index was written");
     }
 }
@@ -375,7 +432,7 @@ fn a_diff_within_the_total_is_whole_whatever_one_file_takes() {
         file: 1_000,
         read: u64::MAX,
     };
-    let diff = repo.working_diff_within(limits).unwrap();
+    let diff = repo.working_diff_within(None, limits).unwrap();
     assert_eq!(diff.too_large, []);
     assert_eq!(diff.patch.matches("\n+xxx").count(), 400);
     assert_eq!(
@@ -406,7 +463,7 @@ fn a_diff_over_the_total_drops_the_hunks_of_the_file_over_its_bound() {
         file: 5_000,
         read: u64::MAX,
     };
-    let diff = repo.working_diff_within(limits).unwrap();
+    let diff = repo.working_diff_within(None, limits).unwrap();
     assert_eq!(
         diff.too_large,
         [TooLarge {
@@ -455,7 +512,7 @@ fn a_file_read_before_the_total_was_passed_is_held_to_its_bound_too() {
         file: 5_000,
         read: u64::MAX,
     };
-    let diff = repo.working_diff_within(limits).unwrap();
+    let diff = repo.working_diff_within(None, limits).unwrap();
     assert_eq!(
         diff.too_large,
         [TooLarge {
@@ -478,13 +535,13 @@ fn a_diff_over_the_total_in_small_files_keeps_those_that_fit_and_lists_the_rest(
     fs::write(dir.path().join("large.txt"), "third\n").unwrap();
     // No file is over its bound, and the total is passed at the end of `old.txt`: the
     // files before it keep their hunks, and it and those after it their counts alone.
-    let whole = repo.working_diff().unwrap().patch;
+    let whole = repo.working_diff(None).unwrap().patch;
     let limits = DiffLimits {
         total: whole.find("diff --git a/small.txt").unwrap() as u64 - 1,
         file: 5_000,
         read: u64::MAX,
     };
-    let diff = repo.working_diff_within(limits).unwrap();
+    let diff = repo.working_diff_within(None, limits).unwrap();
     assert_eq!(files_with_hunks(&diff.patch), ["large.txt", "new.txt"]);
     let counts = |file, added, removed| TooLarge {
         file,
@@ -557,7 +614,7 @@ fn a_diff_past_what_is_read_is_cut_short_and_says_so() {
         file: u64::MAX,
         read: 3 * 1024 * 1024,
     };
-    let diff = repo.working_diff_within(limits).unwrap();
+    let diff = repo.working_diff_within(None, limits).unwrap();
     assert!(diff.cut_short);
     assert!(diff.patch.contains("+++ b/a.txt\n@@"), "a.txt is whole");
     assert!(
@@ -568,7 +625,7 @@ fn a_diff_past_what_is_read_is_cut_short_and_says_so() {
     assert_eq!(diff.too_large.len(), 1);
     assert_eq!(diff.too_large[0].file, 1);
 
-    let whole = repo.working_diff_within(DiffLimits::PAGE).unwrap();
+    let whole = repo.working_diff_within(None, DiffLimits::PAGE).unwrap();
     assert!(!whole.cut_short);
     assert!(whole.patch.contains("c.txt"));
 }
@@ -588,7 +645,7 @@ fn working_diff_shows_a_latin_1_change_and_outlasts_a_warning_for_every_file() {
     }
     repo.commit_all("first").unwrap();
     fs::write(dir.path().join("latin.txt"), b"th\xe9\n").unwrap();
-    let diff = repo.working_diff().unwrap().patch;
+    let diff = repo.working_diff(None).unwrap().patch;
     assert!(diff.contains("+th\u{fffd}\n"), "{diff}");
 
     // Each changed file has git warn that its line endings will change.
@@ -602,7 +659,7 @@ fn working_diff_shows_a_latin_1_change_and_outlasts_a_warning_for_every_file() {
         let repo = Repo::open(&root).unwrap();
         drop(
             done.send(
-                repo.working_diff()
+                repo.working_diff(None)
                     .map(|diff| diff.patch.matches("+two").count()),
             ),
         );

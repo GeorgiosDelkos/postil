@@ -9,6 +9,7 @@
 import { createMruSwitcher } from "./app-mru.js";
 import { runBench } from "./bench.js";
 import { changesView } from "./changes-view.js";
+import { codeDock } from "./code-dock.js";
 import { codeView } from "./code-view.js";
 import { contextMenu } from "./context-menu.js";
 import { palette } from "./palette.js";
@@ -31,14 +32,13 @@ import {
   keepClicksAcrossRedraws,
   loadIcons,
   showToast,
-  uiIcon,
 } from "./dom.js";
+import { fileHistory } from "./file-history.js";
 import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
 import { memoryBackendSummary } from "./hub.js";
 import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
-import { stateMark } from "./settings-controls.js";
 import { inboxView } from "./inbox.js";
 import { fileIndex } from "./markdown.js";
 import { memoryDialog, rememberDialog } from "./memory-dialog.js";
@@ -144,30 +144,6 @@ const files = fileList({
   codeEl,
   openFile: (path) => code.openFile(path),
   openFileAtLine: openAtLine,
-  openWorkingDiff: (() => {
-    let seq = 0;
-    return async () => {
-      if (guardDraft("viewing working tree changes")) return;
-      const mySeq = ++seq;
-      try {
-        const res = await fetch("api/working-diff");
-        if (mySeq !== seq) return;
-        if (!res.ok) throw new Error(await res.text());
-        const data = await res.json();
-        if (mySeq !== seq) return;
-        if (!data.patch.trim()) {
-          showToast("No uncommitted working-tree diff against HEAD.");
-          return;
-        }
-        if (guardDraft("viewing working tree changes")) return;
-        tray.closeSend();
-        showCode();
-        changes.showRawDiff("Working tree changes", data);
-      } catch (error) {
-        if (mySeq === seq) showToast(String(error?.message ?? error));
-      }
-    };
-  })(),
   menu,
   writeNote: (path, target, options) => pathNote.open(path, target, options),
   analyzeDeeper: (path) => {
@@ -200,7 +176,12 @@ const code = codeView({
     tray.closeSend();
     return true;
   },
-  headerHeld: () => changes.isOpen() || Boolean(state.send),
+  headerHeld: () => changes.isOpen() || Boolean(state.send?.preview),
+  marginBox: () => tray.marginBox(),
+  onFileShown: () => {
+    void history.show(state.file?.path ?? null);
+    dock.draw();
+  },
   onComposerClosed: () => {
     tray.render();
     files.render();
@@ -211,6 +192,7 @@ const code = codeView({
   onAsked: () => runs.sync(),
   onFileOpened: () => {
     mru.record(state.file?.path);
+    tray.render();
     memory.fileOpened();
   },
 });
@@ -232,7 +214,8 @@ function reviewerChoices() {
 const runs = runPanel({
   panelEl: $("run"),
   headerEl: $("run-header"),
-  statusEl: $("agent-status"),
+  tabEl: $("tab-run"),
+  dotEl: $("run-dot"),
   detailEl: $("run-detail"),
   onChange: followRun,
   // An older run was read: the notes sent in it show its status, and the map reads an
@@ -244,7 +227,7 @@ const runs = runPanel({
   onError: showToast,
   noteOf: (id) => state.notes.find((note) => note.id === id) ?? null,
   openNote: (id) => noteDetail.open(id),
-  openFile: (path) => code.openFile(path),
+  openFile: (path) => openAtLine(path),
   reviewers: reviewerNames,
   reviewerChoices,
   openMemory: (id) => memoryDetail.open(id),
@@ -318,18 +301,14 @@ const tray = notesTray({
   deleteNote,
   openSettings: (section) => settings.open(section),
   beforeSend,
-  restoreHeader: () => code.restoreHeader(),
+  restoreHeader,
+  holdHeader,
+  code,
+  codeEl,
+  isCodeShown: () =>
+    Boolean(state.file) && trayOpen && !inFocus() && !changes.isOpen() && !isMapAlone(),
+  onSendChange: () => dock.draw(),
   onTab: (tab) => (tab === "memory" ? memory.show() : memory.hide()),
-  onAgentStatus: () => {
-    if (hub.isShown()) {
-      const live = runs.liveRuns().at(-1);
-      if (live) hub.selectWorkKey(`thread:${live.id}`);
-      return;
-    }
-    leaveFocus();
-    setTrayOpen(true);
-    tray.showTab("run");
-  },
 });
 
 // Team memory: the tray's Memory tab and a memory's dialog.
@@ -369,6 +348,7 @@ function showNoteInCode(note) {
     showFiles();
     files.showFolder(note.path);
   } else {
+    showCode();
     code.showNote(note);
   }
 }
@@ -377,8 +357,11 @@ function showNoteInCode(note) {
 const changes = changesView({
   viewEl: $("changes-view"),
   setHeader: (title, meta, controls) => {
-    const close = backButton(() => changes.close(), "Back to the file", "changes-close");
-    $("crumbs").replaceChildren(close, el("b", "", title));
+    holdHeader(
+      title,
+      backButton(() => changes.close(), "Back to the file", "changes-close"),
+    );
+    tray.render();
     $("file-meta").replaceChildren(...controls, el("span", "meta-counts", meta));
   },
   notes: () => state.notes,
@@ -401,9 +384,73 @@ const changes = changesView({
     return null;
   },
   onError: showToast,
-  onClose: () => code.restoreHeader(),
+  onClose: () => {
+    restoreHeader();
+    tray.render();
+  },
   openMemory: (id) => memoryDetail.open(id),
   backToRuns: () => showHub(),
+});
+
+// The code pane's header names what covers the code, `back` being the way out of it, and has no
+// history to show; `restoreHeader` gives it to the open file again.
+function holdHeader(title, back = null) {
+  $("file-history").hidden = true;
+  $("crumbs").replaceChildren(...(back ? [back] : []), el("b", "", title));
+}
+
+function restoreHeader() {
+  $("file-history").hidden = false;
+  code.restoreHeader();
+}
+
+// Opens a diff that is not a run's over the code: the reply of `url`, titled `title`, or
+// `nothing` as a notice when it has no change.
+let diffAsked = 0;
+async function openDiff(url, title, nothing) {
+  if (guardDraft("showing other changes")) return;
+  const mine = ++diffAsked;
+  // Another file or view opened meanwhile: the diff is not wanted over it.
+  const place = () => JSON.stringify([state.file?.path, inWorkspace(), isMapAlone()]);
+  const from = place();
+  const isLate = () => mine !== diffAsked || place() !== from;
+  try {
+    const response = await fetch(url);
+    if (isLate()) return;
+    if (!response.ok) throw new Error(await response.text());
+    const diff = await response.json();
+    if (isLate()) return;
+    if (!diff.patch.trim()) {
+      showToast(nothing);
+      return;
+    }
+    if (guardDraft("showing other changes")) return;
+    tray.closeSend();
+    showCode();
+    changes.showRawDiff(title, diff);
+  } catch (error) {
+    if (!isLate()) showToast(String(error?.message ?? error));
+  }
+}
+
+const openWorkingDiff = (path = null) =>
+  openDiff(
+    path ? `api/working-diff?path=${encodeURIComponent(path)}` : "api/working-diff",
+    "Not committed yet",
+    "All is committed.",
+  );
+
+const history = fileHistory({
+  hostEl: $("file-history"),
+  isChanged: (path) => Boolean(state.repo.fileStatus?.[path]),
+  openUncommitted: (path) => openWorkingDiff(path),
+  openCommit: (path, { id, subject }) =>
+    openDiff(
+      `api/file/commit?path=${encodeURIComponent(path)}&id=${id}`,
+      subject,
+      "This commit left the file's text as it was.",
+    ),
+  onError: showToast,
 });
 
 const noteDetail = noteDialog($("note-dialog"), {
@@ -483,9 +530,10 @@ const pathNote = pathNoteDialog($("path-note-dialog"), {
   },
 });
 
-// Whether the map shows (View > Map, Cmd-Shift-M), for this window's session, and which of
-// the map and the code a window too narrow for both shows (ui/panes.js, `fit`).
-const mapMode = { open: false, shows: "map" };
+// Whether the map shows (View > Map, Cmd-Shift-M), for this window's session, whether beside
+// the code or alone, and which of the two shows while they do not share the window.
+const MAP_BESIDE_KEY = "postil.mapBeside";
+const mapMode = { open: false, shows: "map", beside: readStorage(MAP_BESIDE_KEY) === "true" };
 
 // Whether the file list drawer shows beside the activity bar (View > Files, Cmd-B).
 const MODE_STORAGE_KEY = "postil.appMode";
@@ -512,7 +560,7 @@ let trayOpen = readStorage(READER_TRAY_STORAGE_KEY) !== "false";
 let hubOpenCount = 0;
 let planActivity = { active: false, attention: false };
 
-const layout = dividers({ onNarrow: drawMapMode });
+const layout = dividers({ onNarrow: drawMapMode, mapBeside: mapMode.beside });
 
 const map = diagramView({
   mapEl: $("map"),
@@ -523,7 +571,10 @@ const map = diagramView({
   notes: () => state.notes,
   noteCard: (note) => tray.noteCard(tray.cardOf(note), () => noteDetail.open(note.id)),
   showAnchor: (anchor) => {
+    const alone = isMapAlone();
     showCode();
+    // The map went, and the focus with it: the code has it next.
+    if (alone) codeEl.focus();
     if (anchor.target === "folder") {
       showFiles();
       files.showFolder(anchor.path);
@@ -533,13 +584,13 @@ const map = diagramView({
   },
   writeNote: writeOnAnchor,
   showChangesAt,
-  alone: () => mapMode.open && layout.isNarrow(),
   // A new analysis, or a flow opened or closed, changes the stripes, chips and step numbers,
   // and whether a run's dialog offers Change map.
   onChange: () => {
     indexMarks();
     code.redecorate();
     runs.drawDialog();
+    dock.draw();
   },
   onError: showToast,
 });
@@ -805,6 +856,35 @@ const hub = hubView({
   onError: showToast,
 });
 
+// The dock under Code and Map.
+const dock = codeDock({
+  view: () => ({
+    send: Boolean(state.send),
+    preview: Boolean(state.send?.preview),
+    map: isMapAlone(),
+    mapOpen: mapMode.open && !layout.isNarrow(),
+    beside: mapMode.beside,
+    trace: map.canTrace(),
+    refresh: map.refreshState(),
+    changed: Object.keys(state.repo.fileStatus ?? {}).length > 0,
+    file: Boolean(state.file) && !changes.isOpen(),
+  }),
+  actions: {
+    cancel: () => tray.closeSend(),
+    preview: () => tray.togglePreview(),
+    note: () => code.noteHere("change", (path) => pathNote.open(path, "file")),
+    ask: () => code.noteHere("ask", (path) => pathNote.open(path, "file", { intent: "ask" })),
+    diff: () => openWorkingDiff(),
+    trace: () => map.traceFrom(null),
+    fit: () => map.fit(),
+    refresh: () => map.refresh(),
+    beside: () => setMapBeside(!mapMode.beside),
+  },
+  findButton: () => hub.findButton(),
+  nextButton: () => hub.nextButton(),
+  nextKey: () => hub.nextKey(),
+});
+
 // Find or do anything (Cmd-K): the Hub's work and actions, the views, and the open project's
 // files, which show once something is typed.
 const finder = palette({
@@ -814,7 +894,7 @@ const finder = palette({
     const go = [
       { id: "timeline", icon: "activity", label: "Timeline", key: "⌘1", run: goToTimeline },
       { id: "code", icon: "code", label: "Code", key: "⌘2", run: () => goToCode() },
-      { id: "map", icon: "layers", label: "Map", key: "⇧⌘M", run: () => toggleMap() },
+      { id: "map", icon: "layers", label: "Map", key: "⌘3", run: () => goToMap() },
       { id: "settings", icon: "sliders", label: "Settings", key: "⌘,", run: () => settings.open() },
       { id: "usage", icon: "activity", label: "Usage", key: "⇧⌘U", run: () => usage.open() },
       { id: "setup", icon: "rocket", label: "Set up agents", run: () => wizard.open() },
@@ -1028,11 +1108,11 @@ function drawViews() {
   inbox?.render();
   updateHubActivityDot();
   hub.onLiveWorkChange();
+  dock.draw();
 }
 
 inbox = inboxView({
   listEl: $("inbox"),
-  summaryEl: $("inbox-summary"),
   data: () =>
     state.projectOpen
       ? runsMain.inboxData()
@@ -1053,7 +1133,6 @@ inbox = inboxView({
   },
   onDeleteItem: (id, label) => runsMain.deleteWorkItem(id, label),
   onClearDone: () => runsMain.clearDoneWork(),
-  showInbox: () => showHub(),
 });
 
 runs.onRender(drawViews);
@@ -1093,8 +1172,21 @@ function pressWorkspace({ persist = true } = {}) {
   syncModeNav("reader");
   if (persist) saveMode("reader");
   if (!state.projectOpen) return;
-  $("toggle-files").setAttribute("aria-pressed", "true");
-  $("toggle-map").setAttribute("aria-pressed", String(mapMode.open));
+  pressViews();
+  dock.draw();
+}
+
+// Presses Code and Map for what of them is in sight.
+function pressViews() {
+  const there = inWorkspace() && state.projectOpen;
+  $("toggle-files").setAttribute("aria-pressed", String(there && !isMapAlone()));
+  const map = mapMode.open && (!layout.isNarrow() || mapMode.shows === "map");
+  $("toggle-map").setAttribute("aria-pressed", String(there && map));
+}
+
+// Whether the map has the window to itself.
+function isMapAlone() {
+  return mapMode.open && !inFocus() && layout.isNarrow() && mapMode.shows === "map";
 }
 
 function showHub({ persist = true } = {}) {
@@ -1350,6 +1442,8 @@ function beforeSend() {
     showToast("Three agents are already working: wait for one to end, or stop one.");
     return false;
   }
+  // The notes to send are beside the code, which the map alone covers.
+  showCode();
   // The prompt covers the code, and with it a note being written.
   if (guardDraft("sending", { views: false })) return false;
   if (state.composer) code.closeComposer({ save: false });
@@ -1431,7 +1525,7 @@ function followRun(run, previous, { liveEnded } = {}) {
 // ---- MRU Recent-Files Switcher (Cmd-E) ----------------------------------------------------
 const mru = createMruSwitcher({
   state,
-  openFile: (path) => code.openFile(path),
+  openFile: (path) => openAtLine(path),
   beforeOpen: () => {
     hideViews();
     welcome.hide();
@@ -1458,6 +1552,11 @@ window.addEventListener("keydown", (event) => {
   if (event.metaKey && event.key === "2") {
     event.preventDefault();
     goToCode();
+    return;
+  }
+  if (event.metaKey && event.key === "3") {
+    event.preventDefault();
+    goToMap();
     return;
   }
   if (event.metaKey && !event.shiftKey && event.key?.toLowerCase() === "k") {
@@ -1507,10 +1606,16 @@ window.addEventListener("keydown", (event) => {
     return;
   }
 
-  // Cmd-F finds in the open file (or open diff), and Cmd-G goes to one of its lines.
+  // Cmd-F finds in the open file (or open diff, or the map alone), and Cmd-G goes to a line.
   // A `keydown` a script made, not a key, has no `key`: it is no command, and must not throw.
   const find = { f: "", g: ":" }[event.key?.toLowerCase()];
-  if (event.metaKey && !event.shiftKey && find === "" && changes.isOpen() && !state.send) {
+  const prompting = Boolean(state.send?.preview);
+  if (event.metaKey && !event.shiftKey && find !== undefined && isMapAlone()) {
+    event.preventDefault();
+    if (find === "") map.openFind();
+    return;
+  }
+  if (event.metaKey && !event.shiftKey && find === "" && changes.isOpen() && !prompting) {
     event.preventDefault();
     changes.openFind();
     return;
@@ -1521,7 +1626,7 @@ window.addEventListener("keydown", (event) => {
     find !== undefined &&
     state.file &&
     !changes.isOpen() &&
-    !state.send
+    !prompting
   ) {
     event.preventDefault();
     code.openFind(find);
@@ -1544,11 +1649,13 @@ window.addEventListener("keydown", (event) => {
   // Claimed even when they do nothing, so WebKit never takes them for page history.
   if (event.metaKey && (event.key === "[" || event.key === "]")) {
     event.preventDefault();
-    if (!typing && !state.send && !changes.isOpen()) code.stepHistory(event.key === "[" ? -1 : 1);
+    if (!typing && !prompting && !changes.isOpen() && !isMapAlone())
+      code.stepHistory(event.key === "[" ? -1 : 1);
     return;
   }
   // `a`, Shift-`a` and `r` answer a permission request only while the Run tab is visible.
-  const runKeys = !typing && !state.composer && state.tab === "run" && !inFocus() && trayOpen;
+  const runKeys =
+    !typing && !state.composer && state.tab === "run" && !inFocus() && trayOpen && !isMapAlone();
   if (runKeys && runs.keydown(event)) return;
   if (event.key === "Escape") {
     if (code.closeFind() || changes.closeFind()) {
@@ -1557,6 +1664,14 @@ window.addEventListener("keydown", (event) => {
     }
     // A jump still waiting for the index is not wanted any more.
     code.cancelJump();
+    // Behind the map alone, a note being written or a diff is not closed unseen: it comes back.
+    if (isMapAlone() && !typing && !map.showsChangeMap() && (state.composer || changes.isOpen())) {
+      event.preventDefault();
+      showCode();
+      if (state.composer) state.composer.node.querySelector("textarea").focus();
+      else codeEl.focus();
+      return;
+    }
     // In another text box (the map's search) Escape is that box's: a note being written is
     // not thrown away by it. An empty composer may close from anywhere.
     const composerHeld =
@@ -1581,8 +1696,8 @@ window.addEventListener("keydown", (event) => {
     else if (action === "leave-change-map") map.leaveChangeMap();
     else if (action === "clear-selection") code.clearSelection();
     else if (action === "stop") runs.stop();
-  } else if (state.send) {
-    // The page is covered by the prompt: no key acts on what is behind it.
+  } else if (prompting || isMapAlone()) {
+    // The prompt, or the map, covers the code: no key acts on what is behind it.
   } else if (
     event.key === "c" &&
     event.metaKey &&
@@ -1915,6 +2030,7 @@ function guardDraft(action, { views = true } = {}) {
   if (!state.composer?.text.trim()) return false;
   // The note must be in view to be saved or discarded.
   uncoverWorkspace();
+  showCode();
   const label = state.composer.node.querySelector(".composer-label");
   const draft =
     state.composer.intent === "ask" ? "Ask or discard this question" : "Save or discard this note";
@@ -2257,6 +2373,7 @@ function setTrayOpen(open, { animate = true, persist = true } = {}) {
       btn.setAttribute("aria-label", open ? "Hide review sidebar" : "Show review sidebar");
     }
     layout.setTrayOpen(open);
+    tray.render();
   };
   if (animate && prev !== open) movePanes(apply);
   else apply();
@@ -2282,6 +2399,8 @@ function setFilesOpen(open, { animate = true } = {}) {
 
 function showFiles() {
   leaveFocus();
+  // The files are beside the code, not beside the map alone.
+  if (isMapAlone()) showCode();
   setFilesOpen(true, { animate: false });
 }
 
@@ -2306,6 +2425,12 @@ function toggleFiles() {
   if (backToWorkspace(false)) return;
   const hidden = inFocus();
   leaveFocus();
+  // From the map alone, Code is where the code is.
+  if (isMapAlone()) {
+    showCode();
+    codeEl.focus();
+    return;
+  }
   if (hidden) setFilesOpen(true);
   else setFilesOpen(!filesOpen);
 }
@@ -2344,29 +2469,56 @@ function setMapOpen(open) {
 $("toggle-map").addEventListener("click", () => {
   if (backToWorkspace(true)) return;
   leaveFocus();
-  setMapOpen(!mapMode.open);
+  if (mapMode.open && layout.isNarrow() && mapMode.shows !== "map") showMap();
+  else setMapOpen(!mapMode.open);
 });
+
+// Beside the code, with its own divider, or in a view of its own.
+function setMapBeside(beside) {
+  mapMode.beside = beside;
+  mapMode.shows = "map";
+  writeStorage(MAP_BESIDE_KEY, String(beside));
+  layout.setMapBeside(beside);
+}
 
 // Cmd-2: the Code workspace, over whatever covers it.
 function goToCode() {
   if (state.projectOpen) {
     hideViews();
     welcome.hide();
+    if (isMapAlone()) showCode();
   } else {
     void openWorkspaceFromHub({ openMap: false });
+  }
+}
+
+// Cmd-3: the map, over whatever covers it.
+function goToMap() {
+  if (state.projectOpen) {
+    hideViews();
+    welcome.hide();
+    showMap();
+    map.focus();
+  } else {
+    void openWorkspaceFromHub({ openMap: true });
   }
 }
 
 // Shows the map beside the code, or, in a narrow window, the one of them `mapMode.shows`.
 // Focus mode shows the code alone, whatever the window: the map waits, open, for its end.
 function drawMapMode(narrow = layout.isNarrow()) {
+  // The notes to send go out of sight with the code.
+  if (state.send && isMapAlone()) tray.closeSend();
   const open = mapMode.open && !inFocus();
   const shown = open && (!narrow || mapMode.shows === "map");
   $("map").hidden = !shown;
   $("code-pane").classList.toggle("map-full", open && narrow && mapMode.shows === "map");
-  $("toggle-map").setAttribute("aria-pressed", String(mapMode.open && inWorkspace()));
+  document.body.classList.toggle("map-alone", isMapAlone());
+  pressViews();
   map.setShown(shown);
   syncCodeToMap();
+  tray.render();
+  dock.draw();
 }
 
 // Shows the map: out of focus mode, opened, and in a narrow window in place of the code.
@@ -2448,13 +2600,15 @@ function applySettings(settings) {
   root.setProperty("--line-height", `${metrics.lineHeight}px`);
   root.setProperty("--tab-width", String(settings.tabWidth));
   code.setLineHeight(metrics.lineHeight);
+  // The notes beside the lines go with them.
+  tray.render();
   // The first settings are the ones the window started with.
   if (appliedTheme !== null && settings.theme !== appliedTheme) {
     window.ipc.postMessage(`theme:${settings.theme}`);
   }
   appliedTheme = settings.theme;
   liveQuotas.setSettings(settings);
-  renderRailMemory();
+  showMemoryState();
   if (effects.workflow) {
     tray.renderSendBar();
     hub.invalidateStages();
@@ -2473,64 +2627,14 @@ const liveQuotas = usageBar({
   openUsage: () => usage.open(),
 });
 
-const railMemEl = $("rail-mem-pill");
-const RAIL_MEMORY_KEY = "postil.railMemory";
-
-function readCachedRailMemory() {
-  try {
-    const raw = sessionStorage.getItem(RAIL_MEMORY_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function renderRailMemory(memoryView = settings?.view?.()?.memory) {
-  if (!railMemEl) return;
-  if (memoryView?.state) {
-    try {
-      sessionStorage.setItem(RAIL_MEMORY_KEY, JSON.stringify(memoryView));
-    } catch {
-      // Ignore storage quota / privacy errors.
-    }
-  } else if (memoryView && !memoryView.pending) {
-    try {
-      sessionStorage.removeItem(RAIL_MEMORY_KEY);
-    } catch {
-      // Ignore storage errors.
-    }
-  }
-  const useCache = !memoryView || memoryView.pending === true;
-  const effective = memoryView?.state
-    ? memoryView
-    : useCache
-      ? (readCachedRailMemory() ?? memoryView)
-      : memoryView;
-  const mem = memoryBackendSummary(effective);
-  const shortDetail =
-    mem.kind === "unchecked"
-      ? mem.detail.startsWith("Checking")
-        ? "Checking…"
-        : "Setup"
-      : mem.kind === "absent"
-        ? "Missing"
-        : mem.kind === "missing"
-          ? "Error"
-          : mem.storage === "s3"
-            ? "S3"
-            : mem.storage === "local"
-              ? "Local"
-              : "Ready";
-  railMemEl.className = `rail-mem-pill ${mem.kind}`;
-  railMemEl.title = `${mem.title}: ${mem.detail}. Configure hippius-mem in Settings`;
-  const storageIcon =
-    mem.storage === "s3" ? uiIcon("cloud", "hub-meta-icon") : uiIcon("database", "hub-meta-icon");
-  railMemEl.replaceChildren(
-    stateMark({ kind: mem.kind, label: `${mem.title}: ${mem.detail}` }),
-    storageIcon,
-    el("span", "rail-mem-title", mem.title),
-    el("span", "rail-mem-state", shortDetail),
-  );
+// Lights the settings button while team memory is set up and cannot work.
+function showMemoryState(memoryView = settings?.view?.()?.memory) {
+  const mem = memoryBackendSummary(memoryView);
+  const isBroken = mem.kind === "missing";
+  $("memory-dot").hidden = !isBroken;
+  $("open-settings").title = isBroken
+    ? `Settings (⌘,). ${mem.title}: ${mem.detail}`
+    : "Settings (⌘,)";
 }
 
 const settings = settingsDialog($("settings"), {
@@ -2538,14 +2642,14 @@ const settings = settingsDialog($("settings"), {
   openWizard: () => wizard.open(),
   quotaBadge: (name) => liveQuotas.inlineBadge(name),
   onMemoryChanged: () => {
-    renderRailMemory();
+    showMemoryState();
   },
 });
 const wizard = wizardDialog($("wizard"), {
   apply: applySettings,
   onSaved: (view) => {
     settings.sync(view);
-    renderRailMemory(view?.memory);
+    showMemoryState(view?.memory);
   },
   openFolder: () => {
     welcome.chooseFolder();
@@ -2554,12 +2658,7 @@ const wizard = wizardDialog($("wizard"), {
   openSettings: () => settings.open(),
   quotaBadge: (name) => liveQuotas.inlineBadge(name),
 });
-renderRailMemory();
-railMemEl?.addEventListener("click", () => {
-  liveQuotas.closePopover();
-  wizard.close();
-  settings.open("memory");
-});
+showMemoryState();
 $("open-settings").addEventListener("click", () => {
   liveQuotas.closePopover();
   wizard.close();
@@ -2588,7 +2687,7 @@ async function start() {
     layout.load().catch(() => {}),
     fetch("api/repo"),
   ]);
-  renderRailMemory(settingsView?.memory);
+  showMemoryState(settingsView?.memory);
   if (!response.ok) {
     $("code-empty").textContent = await response.text();
     return;

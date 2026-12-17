@@ -94,6 +94,9 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/spine-view.js", "text/javascript"),
     page_file!("/cockpit-parts.js", "text/javascript"),
     page_file!("/item-frame.js", "text/javascript"),
+    page_file!("/code-dock.js", "text/javascript"),
+    page_file!("/file-history.js", "text/javascript"),
+    page_file!("/notes-margin.js", "text/javascript"),
     page_file!("/inbox.js", "text/javascript"),
     page_file!("/work-tree.js", "text/javascript"),
     page_file!("/hub-dialogs.js", "text/javascript"),
@@ -367,6 +370,13 @@ pub(super) fn not_allowed(takes: &'static str) -> Reply {
 /// 400, saying what the request lacks.
 pub(super) fn bad_request(problem: &'static str) -> Reply {
     reply(StatusCode::BAD_REQUEST, "text/plain", problem.as_bytes())
+}
+
+/// The value of `key` in `query`, which the route cannot do without.
+pub(super) fn required(query: &str, key: &str) -> Result<String> {
+    query_param(query, key)?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::BadRequest(format!("expected ?{key}=<percent-encoded>")))
 }
 
 /// [`query_value`], with a value given but not percent-encoded UTF-8 an error, not as if

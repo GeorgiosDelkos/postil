@@ -1575,11 +1575,19 @@ export function hubView({
     const go = el("button", "pill dock-main");
     go.type = "button";
     go.dataset.focusKey = "dock-main";
-    if (next && next.id !== ui.selectedId) {
+    // Seen from Code or the Map, what it opens is in the Hub.
+    const here = (act) => () => {
+      if (!ui.shown) showSelf();
+      act();
+    };
+    if (next && (next.id !== ui.selectedId || !ui.shown)) {
       go.classList.add("is-hot", `tone-${next.tone}`);
       go.append(el("span", "", `${next.ask} ${laneTag(next)}`.trim()), uiIcon("arrowRight"));
-      go.title = `${next.title} (space)`;
-      go.addEventListener("click", () => openLane(next));
+      go.title = ui.shown ? `${next.title} (space)` : next.title;
+      go.addEventListener(
+        "click",
+        here(() => openLane(next)),
+      );
     } else {
       // The item on screen may be the one thing that waits.
       const state = next ? null : lineState();
@@ -1588,7 +1596,7 @@ export function hubView({
       go.title = state?.text ?? "";
       if (state) go.append(uiIcon(state.act?.icon ?? state.icon));
       go.append(el("span", "", state?.act?.label ?? state?.title ?? "Nothing else"));
-      if (state?.act) go.addEventListener("click", state.act.run);
+      if (state?.act) go.addEventListener("click", here(state.act.run));
     }
     return go;
   }

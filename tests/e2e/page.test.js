@@ -56,6 +56,15 @@ const init = () => {
   });
 };
 
+// Most tests want every note in sight and the map beside the code, whatever file is open:
+// both are choices the page remembers, made here before it loads. A test of what a new window
+// shows asks for `asShipped`.
+const listsAndMap = () => {
+  for (const key of ["postil.listAllNotes", "postil.mapBeside"]) {
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, "true");
+  }
+};
+
 let browser;
 before(async () => {
   browser = await webkit.launch();
@@ -65,7 +74,7 @@ after(() => browser?.close());
 // A page for test `t`, closed after it, with the page's script. What the page said went wrong
 // (an error it logged or threw, a request the server refused) is shown with the test's result,
 // so a wait that times out says why.
-async function newPage(t) {
+async function newPage(t, { asShipped = false } = {}) {
   const page = await browser.newPage();
   const said = [];
   const pageErrors = [];
@@ -105,6 +114,7 @@ async function newPage(t) {
   });
   page.setDefaultTimeout(WAIT);
   await page.addInitScript(init);
+  if (!asShipped) await page.addInitScript(listsAndMap);
   return page;
 }
 
@@ -112,7 +122,7 @@ async function newPage(t) {
 // a map of path to text, instead), open in a new page, its agent in the fake agent's
 // `scenario`. `api` calls its routes from the test, as the page does. `route` is the bridge's
 // route that makes the site (src/site/tests/page_e2e.rs).
-async function openProject(t, scenario = "flood", route = "new", { files } = {}) {
+async function openProject(t, scenario = "flood", route = "new", { files, asShipped } = {}) {
   const body = JSON.stringify({ scenario, files });
   const created = await fetch(new URL(route, bridge), { method: "POST", body });
   const site = new URL((await created.json()).base, bridge);
@@ -120,7 +130,7 @@ async function openProject(t, scenario = "flood", route = "new", { files } = {})
   // page before the backend site is removed.
   let page;
   try {
-    page = await newPage(t);
+    page = await newPage(t, { asShipped });
   } catch (error) {
     await fetch(site, { method: "DELETE" }).catch(() => {});
     throw error;
@@ -137,6 +147,11 @@ async function openProject(t, scenario = "flood", route = "new", { files } = {})
     return JSON.parse(text);
   };
   return { page, api };
+}
+
+// A tool of the dock of Code and Map.
+function dockTool(page, name) {
+  return page.locator(`#code-dock [data-focus-key="code-dock:${name}"]`);
 }
 
 // Writes a note on the first line of src/a.rs, as the composer does, and returns it.
@@ -761,7 +776,7 @@ test("a click on a line number in Changes opens the composer on that line (JS19)
   await inline.locator(".composer-label").filter({ hasText: "Note on src/a.rs:2" }).waitFor();
   await inline.getByRole("button", { name: "Open in file" }).click();
   await page.locator("#changes-view").waitFor({ state: "hidden" });
-  await page.locator("#code-rows label").filter({ hasText: "Note on line 2" }).waitFor();
+  await page.locator("#composer-host label").filter({ hasText: "Note on line 2" }).waitFor();
 });
 
 // The fake agent's `report` run, ended, with its changes open in Walkthrough order: it edits
@@ -823,7 +838,7 @@ test("a click on a line number in a walkthrough's hunk opens the composer on tha
   await inline.locator(".composer-label").filter({ hasText: "Note on a.txt:1" }).waitFor();
   await inline.getByRole("button", { name: "Open in file" }).click();
   await changes.waitFor({ state: "hidden" });
-  await page.locator("#code-rows label").filter({ hasText: "Note on line 1" }).waitFor();
+  await page.locator("#composer-host label").filter({ hasText: "Note on line 1" }).waitFor();
 });
 
 test("a review's finding shows beside its line, unfolds its hunk as eyes, and one on no file tops the view", async (t) => {
@@ -1171,7 +1186,8 @@ test("the Changed list drawn again keeps its focus, and Show in files leaves Sea
   writeFileSync(join(root, "src/a.rs"), "changed\n");
   writeFileSync(join(root, "src/b.rs"), "changed\n");
   await page.evaluate(() => dispatchEvent(new Event("focus")));
-  await page.locator("#mode-changed").filter({ hasText: "Changed (2)" }).waitFor();
+  await page.locator('#mode-changed[aria-label="Changed (2)"]').waitFor();
+  assert.ok(await page.locator("#changed-dot").isVisible(), "the mode is lit");
   await page.locator("#mode-changed").click();
   await page.locator('#files .file[data-path="src/b.rs"]').focus();
   writeFileSync(join(root, "src/c.rs"), "changed\n");
@@ -1284,7 +1300,7 @@ test("q on a line asks about it, read-only, and its answer becomes a note on req
   await page.locator("#code-rows .n").filter({ hasText: /^1$/ }).click();
   await page.keyboard.press("q");
 
-  const composer = page.locator("#code-rows .composer");
+  const composer = page.locator("#composer-host .composer");
   await composer.locator("label").filter({ hasText: "Ask on line 1" }).waitFor();
   const warning = composer.locator(".send-warning");
   await warning.filter({ hasText: "1 change since the last commit" }).waitFor();
@@ -1840,13 +1856,13 @@ test("Set up a trial vault shows what quickstart printed and turns team memory o
   assert.equal((await api("api/settings")).settings.agentMemory, true);
 });
 
-test("the Memory tab recalls only while it shows, keeps the send bar hidden, and opens a memory", async (t) => {
+test("the Memory tab recalls only while it shows, keeps Send in the dock, and opens a memory", async (t) => {
   const { page, api } = await openProject(t, "plain", "new-memory-server");
   const recalls = [];
   page.on("request", (request) => {
     if (request.url().includes("api/memory/recall")) recalls.push(request.url());
   });
-  // An open note puts the send bar on the Review tab.
+  // An open note puts Send in the dock.
   await addNote(api, "check this");
   await page.reload();
   await page.locator("#send-bar").waitFor();
@@ -1856,7 +1872,7 @@ test("the Memory tab recalls only while it shows, keeps the send bar hidden, and
   assert.deepEqual(recalls, [], "no recall while the Memory tab is closed");
 
   await page.locator("#tab-memory").click();
-  assert.equal(await page.locator("#send-bar").isVisible(), false);
+  assert.ok(await page.locator("#send-bar").isVisible(), "whatever tab is open");
   const cards = page.locator("#memory .memory-card");
   await cards.first().waitFor();
   assert.equal(recalls.length >= 1 && recalls[0].endsWith("path=src%2Fb.rs"), true, recalls.join());
@@ -1874,9 +1890,6 @@ test("the Memory tab recalls only while it shows, keeps the send bar hidden, and
   assert.equal(await dialog.locator(".run-message em").textContent(), "is");
   await dialog.getByText("Edit · 5CrAuthor · anchored in the vault").waitFor();
   await page.keyboard.press("Escape");
-
-  await page.locator("#tab-notes").click();
-  await page.locator("#send-bar").waitFor();
 });
 
 test("a run's dialog shows what the team recorded about its notes and changes", async (t) => {
@@ -2675,7 +2688,7 @@ test("a note being dictated outlives its line scrolled out of the drawn lines", 
     element.scrollTop = element.scrollHeight;
   });
   await token(page, LONG_FILLER + 1, "helper").waitFor();
-  assert.equal(await page.locator("#code-rows .composer").count(), 0, "out of the drawn lines");
+  assert.ok(await textarea.isVisible(), "beside the code, its line out of sight");
   await page.evaluate(() => {
     window.postil.dictation.emit({ type: "transcript", text: "talking on", isFinal: true });
     window.postil.dictation.emit({ type: "state", state: "idle" });
@@ -2684,7 +2697,6 @@ test("a note being dictated outlives its line scrolled out of the drawn lines", 
   await code.evaluate((element) => {
     element.scrollTop = 0;
   });
-  await page.locator("#code-rows .composer").waitFor();
   assert.equal(await textarea.inputValue(), "Keep talking on");
   assert.ok(await textarea.evaluate((box) => box === document.activeElement), "focus back");
 });
@@ -2962,23 +2974,24 @@ test("a window too narrow for the map and the code shows one at a time", async (
   await page.locator("#map").waitFor({ state: "hidden" });
   assert.ok(await page.locator("#code").isVisible(), "Cmd-Shift-M switches to the code");
   await page.evaluate(() => window.postil.menu("map"));
-  // A click opens the node's dialog, so a double-click is not cut short by the switch; its
-  // Show in code gives the pane to the code.
-  await node(page, "Parser").click();
+  // The node's dialog leaves the map where it is, and a click on the node goes to its code.
+  await node(page, "Parser").press("Enter");
   const dialog = page.locator("#node-dialog");
   await dialog.waitFor();
-  assert.ok(await page.locator("#map").isVisible(), "the map stays until asked");
-  await dialog.getByRole("button", { name: "Show in code" }).click();
+  assert.ok(await page.locator("#map").isVisible(), "the map stays");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await node(page, "Parser").click();
   await page.locator('#code-rows .ln.mapped[data-line="1"]').waitFor();
   assert.ok(!(await page.locator("#map").isVisible()));
 });
 
-test("a double click on a node in a narrow window leaves its dialog open", async (t) => {
+test("a node's dialog outlives the second click of a double click", async (t) => {
   const { page } = await openMapped(t);
   await page.setViewportSize({ width: 1100, height: 720 });
   await page.evaluate(() => window.postil.menu("map"));
   await node(page, "Parser").waitFor();
-  await node(page, "Parser").click();
+  await node(page, "Parser").press("Enter");
   const dialog = page.locator("#node-dialog");
   await dialog.waitFor();
   // A double click's second click, on a card outside the dialog's panel, lands on the backdrop
@@ -3434,19 +3447,13 @@ test("a stripe's node keeps the focus when the map, opened by the stripe, reads 
   assert.equal(await page.evaluate(() => document.activeElement?.dataset?.nodeId), "D1.3");
 });
 
-test("the stripe continues past the composer, and a note on a striped line shows both", async (t) => {
+test("a note being written moves no line, and a note on a striped line shows both", async (t) => {
   const { page } = await openMarked(t);
+  const before = await row(page, 3).boundingBox();
   await row(page, 2).locator(".n").click();
   await page.keyboard.press("c");
   await page.locator("#note-body").waitFor();
-  // Down to the parser's next line, once the composer is measured (code-view.js).
-  await page.waitForFunction(() => {
-    const stripe = document.querySelector('.ln[data-line="2"] .map-stripe.continues');
-    const next = document.querySelector('.ln[data-line="3"]');
-    if (!stripe || !next) return false;
-    return Math.abs(stripe.getBoundingClientRect().bottom - next.getBoundingClientRect().top) <= 1;
-  });
-  assert.equal(await row(page, 3).locator(".map-stripe:not(.continues)").count(), 1);
+  assert.deepEqual(await row(page, 3).boundingBox(), before);
 
   await page.locator("#note-body").fill("On three.");
   await page.keyboard.press("Meta+Enter");
@@ -3459,8 +3466,8 @@ test("the stripe continues past the composer, and a note on a striped line shows
         .filter((name) => ["map-chip", "map-chip-more", "note-chip"].includes(name)),
     );
   assert.match(await row(page, 2).getAttribute("class"), /\bnoted\b/);
-  assert.equal(await row(page, 2).locator(".map-stripe:not(.continues)").count(), 1);
-  assert.equal(await row(page, 2).locator(".note-stripe:not(.continues)").count(), 1);
+  assert.equal(await row(page, 2).locator(".map-stripe").count(), 1);
+  assert.equal(await row(page, 2).locator(".note-stripe").count(), 1);
   assert.deepEqual(await order(), ["map-chip", "map-chip-more", "note-chip"]);
   await page.evaluate(() => window.postil.menu("map-markers"));
   assert.deepEqual(await order(), ["note-chip"]);
@@ -3613,7 +3620,7 @@ test("Trace from here on a node starts at its id, its chip clears, and a flow's 
   await page.locator("#notes").getByText("Rename one.").waitFor();
   await page.locator("#send-button").click();
   await problem.filter({ hasText: /^Trace or clear this question before sending\.$/ }).waitFor();
-  assert.ok(await page.locator("#prompt-preview").isHidden(), "the send step did not open");
+  assert.equal(await dockTool(page, "cancel").count(), 0, "the send step did not open");
 
   await question.fill("");
   await page.evaluate(() => window.postil.menu("quit"));
@@ -4165,8 +4172,10 @@ test("a ticked note deleted in the send step leaves it, and a double click sends
   await page.locator("#notes").getByText("Rename two.").waitFor();
 
   await page.locator("#send-button").click();
-  await page.locator("#prompt-preview").filter({ hasText: "Rename two." }).waitFor();
   await page.locator("#note-count").filter({ hasText: "2 of 2 selected" }).waitFor();
+  assert.ok(await page.locator("#prompt-preview").isHidden(), "the prompt is behind its button");
+  await dockTool(page, "preview").click();
+  await page.locator("#prompt-preview").filter({ hasText: "Rename two." }).waitFor();
   const second = page.locator("#notes .note-item").filter({ hasText: "Rename two." });
   await second.locator(".note-delete").click();
   await second.locator(".note-delete").click();
@@ -4269,7 +4278,7 @@ test("voice commands: 'next' moves the walkthrough and 'send' twice sends", asyn
     window.postil.dictation.emit({ type: "state", state: "idle" });
   });
   await page.keyboard.up("AltRight");
-  await page.locator("#prompt-preview").waitFor({ state: "visible" });
+  await dockTool(page, "cancel").waitFor();
   assert.equal(await page.locator("#tab-run").isHidden(), true, "first send only opens send step");
 
   // Second "send" while in the send step sends the run.
@@ -4319,7 +4328,7 @@ test("a spoken 'open' of several files lists them in the files' mode, from Searc
   });
   await page.keyboard.up("AltRight");
   await page.locator('#files .file[data-path="src/b.rs"]').waitFor();
-  assert.equal(await page.locator("#mode-files").getAttribute("class"), "sidebar-mode-btn active");
+  assert.match(await page.locator("#mode-files").getAttribute("class"), /\bactive\b/);
   assert.equal(await page.locator("#filter").inputValue(), "rs");
 });
 
@@ -4388,7 +4397,6 @@ test("every view keeps the 10 px gutter and starts one gap after the rail", asyn
   assert.equal((await inset(page, "#tray")).right, 10);
 
   // The Hub takes the window's width: the rail belongs to Code.
-  assert.ok(await page.locator("#rail-mem-pill").isVisible(), "Code: rail-mem-pill");
   await page.locator("#toggle-hub").click();
   await page.locator("#hub").waitFor();
   assert.deepEqual(await inset(page, "#hub"), { left: 10, right: 10 }, "#hub");
@@ -5154,7 +5162,7 @@ test("a review's summary does not hold the send step", async (t) => {
   await page.locator("#toggle-files").click();
   await page.locator("#notes").getByText("Rename.").waitFor();
   await page.locator("#send-button").click();
-  await page.locator("#prompt-preview").waitFor();
+  await dockTool(page, "cancel").waitFor();
   assert.equal(await page.getByText(/before sending/).count(), 0);
 });
 
@@ -5226,9 +5234,9 @@ test("a note written past the first page of a diff outlives a file ticked Viewed
   const changed = Array.from({ length: 900 }, (_, i) => (i % 2 ? `b${i + 1}` : `c${i + 1}`));
   writeFileSync(join(root, "big.txt"), `${changed.join("\n")}\n`);
   writeFileSync(join(root, "a.txt"), "z\n");
-  // Edited outside: the window's next focus reads their status, which shows the Diff button.
+  // Edited outside: the window's next focus reads their status, which offers Diff.
   await page.evaluate(() => dispatchEvent(new Event("focus")));
-  await page.locator("#btn-working-diff").click();
+  await dockTool(page, "diff").click();
   const changes = page.locator("#changes-view");
   const big = changes.locator('.changes-file:has([data-path="big.txt"])');
   await big.locator(".changes-more").click();
@@ -5267,7 +5275,7 @@ test("a note being written outlives more of its file shown", async (t) => {
   const changed = Array.from({ length: 900 }, (_, i) => (i % 2 ? `b${i + 1}` : `c${i + 1}`));
   writeFileSync(join(root, "big.txt"), `${changed.join("\n")}\n`);
   await page.evaluate(() => dispatchEvent(new Event("focus")));
-  await page.locator("#btn-working-diff").click();
+  await dockTool(page, "diff").click();
   const changes = page.locator("#changes-view");
   await changes.locator('.changes-number.new[data-line="10"]').click();
   const inline = changes.locator(".changes-inline-composer");
@@ -5291,7 +5299,7 @@ test("a note being written in the changes view holds them until it is saved or d
   const { root } = await api("api/repo");
   writeFileSync(join(root, "a.txt"), "z\n");
   await page.evaluate(() => dispatchEvent(new Event("focus")));
-  await page.locator("#btn-working-diff").click();
+  await dockTool(page, "diff").click();
   const changes = page.locator("#changes-view");
   await changes.locator('.changes-number.new[data-line="1"]').click();
   const inline = changes.locator(".changes-inline-composer");
@@ -5904,4 +5912,195 @@ test("a lane opens its item at the stage that waits, the stages step by click an
   await hub.locator(".hub-stage-wb-embedded .work-crumb-btn", { hasText: "Open Notes" }).waitFor();
   await page.evaluate(() => window.postil.runChanged());
   await hub.locator(".hub-stage-wb-embedded .work-crumb-btn", { hasText: "Open Notes" }).waitFor();
+});
+
+// Whether `card` stands level with line `line` (0-based) of the code, within a pixel.
+async function isLevel(page, card, line) {
+  const row = await page.locator(`#code-rows .ln[data-line="${line}"]`).boundingBox();
+  const box = await card.boundingBox();
+  return Math.abs(row.y - box.y) <= 1;
+}
+
+test("a note stands beside its line and goes with the code, and the composer opens there", async (t) => {
+  const text = Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join("\n");
+  const files = { "long.txt": `${text}\n`, "b.txt": "b\n" };
+  const { page, api } = await openProject(t, "plain", "new", { files, asShipped: true });
+  const save = (path, line, snippet, body) =>
+    api("api/notes", {
+      method: "POST",
+      body: JSON.stringify({ path, lines: { start: line, end: line }, snippet, body }),
+    });
+  await save("long.txt", 12, "line 12", "About twelve.");
+  await save("b.txt", 1, "b", "Elsewhere.");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await openFile(page, "long.txt");
+
+  const card = page.locator("#notes .note-item").filter({ hasText: "About twelve." });
+  await card.waitFor();
+  assert.ok(await isLevel(page, card, 11), "level with its line");
+  assert.equal(await page.locator("#notes").getByText("Elsewhere.").count(), 0);
+  await page.locator("#code").evaluate((code) => (code.scrollTop = 110));
+  await page.locator('#code-rows .ln[data-line="11"]').waitFor();
+  assert.ok(await isLevel(page, card, 11), "and it goes with the code");
+
+  // The composer stands where the card will, whatever else is in the margin.
+  await page.locator('#code-rows .ln[data-line="19"] .n').click();
+  await dockTool(page, "note").click();
+  const composer = page.locator("#composer-host .composer");
+  await composer.waitFor();
+  assert.ok(await isLevel(page, page.locator("#composer-host"), 19), "beside its line");
+  await composer.locator("textarea").fill("About twenty.");
+  await composer.locator("textarea").press("Meta+Enter");
+  const added = page.locator("#notes .note-item").filter({ hasText: "About twenty." });
+  await added.waitFor();
+  assert.ok(await isLevel(page, added, 19));
+
+  // The notes of other files are one button away, and that choice is kept.
+  await page.locator("#notes").getByRole("button", { name: "1 in other files" }).click();
+  await page.locator("#notes").getByText("Elsewhere.").waitFor();
+  assert.equal(await page.locator("#notes-all").getAttribute("aria-pressed"), "true");
+  await page.reload();
+  await openFile(page, "long.txt");
+  await page.locator("#notes").getByText("Elsewhere.").waitFor();
+  await page.locator("#notes-all").click();
+  await page.locator("#notes").getByText("Elsewhere.").waitFor({ state: "detached" });
+});
+
+test("with the margin closed the composer stands over the code, clear of its lines", async (t) => {
+  const { page } = await openProject(t, "plain", "new", { asShipped: true });
+  await openFile(page, "src/a.rs");
+  await page.locator("#toggle-tray").click();
+  await page.locator("#tray").waitFor({ state: "hidden" });
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  const composer = page.locator("#composer-host .composer");
+  await composer.waitFor();
+  const box = await composer.boundingBox();
+  const line = await page.locator("#code-rows .ln").first().boundingBox();
+  const pane = await page.locator("#code-pane").boundingBox();
+  assert.ok(box.y >= line.y + line.height, "under the line it is about");
+  assert.ok(box.x + box.width <= pane.x + pane.width, "inside the code's pane");
+});
+
+test("the line over the code has a bead per commit, and one for what is not committed", async (t) => {
+  const files = { "a.txt": "one\n", "b.txt": "b\n" };
+  const { page, api } = await openProject(t, "plain", "new", { files, asShipped: true });
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "a.txt"), "two\n");
+  execFileSync("git", ["-C", root, "commit", "-q", "-am", "Say two"]);
+  await openFile(page, "a.txt");
+  const beads = page.locator("#file-history .file-bead");
+  await page.locator("#file-history .file-bead[title^='Say two']").waitFor();
+  const before = await beads.count();
+  writeFileSync(join(root, "a.txt"), "three\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  const open = page.locator("#file-history .file-bead[title='Not committed yet']");
+  await open.waitFor();
+  assert.equal(await beads.count(), before + 1);
+
+  const changes = page.locator("#changes-view");
+  await page.locator("#file-history .file-bead[title^='Say two']").click();
+  await changes.getByText("two", { exact: true }).waitFor();
+  assert.equal(await changes.getByText("three", { exact: true }).count(), 0);
+  await changes.press("Escape");
+  await changes.waitFor({ state: "hidden" });
+  await open.click();
+  await changes.getByText("three", { exact: true }).waitFor();
+});
+
+test("the map alone fills the window, and what is behind it is not lost or acted on unseen", async (t) => {
+  const { page } = await openMapped(t, "plain", { asShipped: true });
+  await openFile(page, "src/b.rs");
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  const box = page.locator("#composer-host textarea");
+  await box.fill("A draft");
+  await page.locator("#toggle-map").click();
+  await node(page, "Parser").waitFor();
+  assert.ok(await box.isHidden());
+
+  // Escape brings the draft back rather than throwing it away unseen.
+  await page.keyboard.press("Escape");
+  await box.waitFor();
+  assert.equal(await box.inputValue(), "A draft");
+  assert.ok(await page.locator("#map").isHidden());
+
+  // What the draft holds up says so where it can be read.
+  await page.keyboard.press("Meta+3");
+  await node(page, "Parser").waitFor();
+  await page.evaluate(() => window.postil.menu("quit"));
+  await page.locator(".composer-label.failed", { hasText: "before quitting" }).waitFor();
+  await box.fill("");
+  await page.keyboard.press("Escape");
+
+  // Without the notes' pane the map has the whole width all the same.
+  await page.locator("#toggle-tray").click();
+  await page.keyboard.press("Meta+3");
+  await node(page, "Parser").waitFor();
+  const width = (await page.locator("#map").boundingBox()).width;
+  assert.ok(width > 0.9 * page.viewportSize().width, `the map is ${width} px wide`);
+
+  // What finds a file brings the files back; Cmd-F finds a node here.
+  await page.keyboard.press("Meta+f");
+  assert.ok(await page.locator(".map-search").evaluate((el) => el === document.activeElement));
+  await page.evaluate(() => window.postil.menu("go-to-file"));
+  await page.locator("#filter").waitFor();
+  assert.ok(await page.locator("#filter").evaluate((el) => el === document.activeElement));
+});
+
+test("a file not in git yet shows as new from its bead", async (t) => {
+  const { page, api } = await openProject(t, "plain", "new", { asShipped: true });
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "fresh.txt"), "brand new\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#files").getByText("fresh.txt").waitFor();
+  await openFile(page, "fresh.txt");
+  await page.locator("#file-history .file-bead[title='Not committed yet']").click();
+  await page.locator("#changes-view").getByText("brand new", { exact: true }).waitFor();
+});
+
+test("the cards drawn anew leave the code where it was scrolled", async (t) => {
+  const files = { "long.txt": "line\n".repeat(400) };
+  const { page, api } = await openProject(t, "plain", "new", { files, asShipped: true });
+  await openFile(page, "long.txt");
+  await page.locator("#code-rows .ln .n").first().click();
+  await page.keyboard.press("c");
+  await page.locator(".composer textarea").fill("At the top.");
+  await page.keyboard.press("Meta+Enter");
+  const card = page.locator('#notes [data-focus-key^="card:"]').first();
+  await card.waitFor();
+  await card.focus();
+  const scroll = () => page.locator("#code").evaluate((el) => el.scrollTop);
+  await page.locator("#code").evaluate((el) => (el.scrollTop = 1500));
+  // Another window's note: the cards are drawn again.
+  const { snippet } = (await api("api/notes")).notes[0];
+  await api("api/notes", {
+    method: "POST",
+    body: JSON.stringify({ path: "long.txt", lines: { start: 1, end: 1 }, snippet, body: "Two." }),
+  });
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator("#notes").getByText("Two.").waitFor();
+  assert.equal(await scroll(), 1500);
+});
+
+test("the map is a view of its own, a node opens the code, and it can be put beside it", async (t) => {
+  const { page } = await openMapped(t, "plain", { asShipped: true });
+  await openFile(page, "src/b.rs");
+  await page.locator("#toggle-map").click();
+  await node(page, "Parser").waitFor();
+  assert.ok(await page.locator("#code").isHidden(), "the map alone");
+  assert.equal(await page.locator("#toggle-files").getAttribute("aria-pressed"), "false");
+  const dock = await page.locator("#code-dock").boundingBox();
+
+  await node(page, "Parser").click();
+  await page.locator("#crumbs b").filter({ hasText: "a.rs" }).waitFor();
+  await page.locator("#code").waitFor();
+  assert.ok(await page.locator("#map").isHidden(), "the code alone");
+  assert.deepEqual(await page.locator("#code-dock").boundingBox(), dock, "one dock, one place");
+
+  await page.keyboard.press("Meta+3");
+  await node(page, "Parser").waitFor();
+  await dockTool(page, "beside").click();
+  await page.locator("#code").waitFor();
+  assert.ok(await page.locator("#map").isVisible(), "both");
 });

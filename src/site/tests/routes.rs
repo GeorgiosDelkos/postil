@@ -223,6 +223,12 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         "GET the pane widths or PUT new ones",
     ),
     ("/api/file", &[Method::GET], "GET"),
+    ("/api/file/commits", &[Method::GET], "GET ?path=<path>"),
+    (
+        "/api/file/commit",
+        &[Method::GET],
+        "GET ?path=<path>&id=<commit>",
+    ),
     (
         "/api/analysis",
         &[Method::GET, Method::POST, Method::DELETE],

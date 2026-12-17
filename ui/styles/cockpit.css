@@ -2021,3 +2021,216 @@ button.sheet-row:hover {
     display: none;
   }
 }
+
+/* ---- Code and Map ---------------------------------------------------------------------- */
+
+body {
+  --dock-room: 78px;
+}
+
+body.hub-mode,
+body.welcome-mode {
+  --dock-room: 0px;
+}
+
+/* The dock has a row of its own here, under the panes: it covers no line of code. */
+.code-dock {
+  position: static;
+  grid-row: 3;
+  grid-column: 1 / -1;
+  align-self: end;
+  justify-self: center;
+  width: min(880px, 100%);
+  margin-bottom: 4px;
+  transform: none;
+}
+
+body.hub-mode > .code-dock,
+body.welcome-mode > .code-dock {
+  display: none;
+}
+
+.code-dock .dock-acts > [hidden] {
+  display: none;
+}
+
+/* The files and the notes stand on the canvas, beside the one card that is the code. */
+.left-rail > .sidebar > .pane-header,
+body > .tray > .pane-header {
+  border-bottom-color: transparent;
+}
+
+body > .tray {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.sidebar-modes,
+.tray-tabs {
+  display: flex;
+  gap: 8px;
+}
+
+.pane-header .icon-button {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--control-lg);
+  height: var(--control-lg);
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+}
+
+.pane-header .icon-button[hidden] {
+  display: none;
+}
+
+.pane-header .icon-button .ui-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.sidebar-mode-btn.active,
+.tray-tab[aria-selected="true"],
+#notes-all[aria-pressed="true"] {
+  background: var(--pill-active);
+  color: var(--text-strong);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+/* Who changed the open file: a line through time, now at its right end. */
+.file-history {
+  position: relative;
+  flex: 1;
+  align-self: stretch;
+  min-width: 0;
+  margin: 0 20px;
+}
+
+.file-history[hidden] {
+  display: none;
+}
+
+.file-history::before {
+  content: "";
+  position: absolute;
+  top: calc(50% - 1px);
+  right: -8px;
+  left: -8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--border-strong);
+}
+
+.file-history.is-empty::before {
+  content: none;
+}
+
+.file-bead {
+  position: absolute;
+  top: 50%;
+  width: 20px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  transform: translate(-50%, -50%);
+}
+
+.file-bead::before {
+  content: "";
+  display: block;
+  width: 8px;
+  height: 8px;
+  margin: auto;
+  border-radius: 999px;
+  background: var(--c);
+  box-shadow: 0 0 0 4px var(--surface);
+  transition:
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+
+.file-bead.tone-you::before {
+  box-shadow:
+    0 0 0 4px var(--surface),
+    0 0 12px 4px color-mix(in srgb, var(--c) 50%, transparent);
+}
+
+.file-bead:hover::before,
+.file-bead:focus-visible::before {
+  box-shadow:
+    0 0 0 4px var(--surface),
+    0 0 12px 4px color-mix(in srgb, var(--c) 60%, transparent);
+  transform: scale(1.25);
+}
+
+/* Notes beside their lines. The lines carry a stripe; their words are here, not in the code. */
+body.notes-margin .notes#notes {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  padding: 0;
+}
+
+.margin-track {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+}
+
+.margin-track > .note-item {
+  position: absolute;
+  right: 0;
+  left: 0;
+}
+
+.margin-foot {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  background: var(--raised);
+  transform: translateX(-50%);
+}
+
+body.notes-margin #notes > .empty {
+  padding: 16px 8px;
+}
+
+body.notes-margin:has(.composer) #notes > .empty {
+  visibility: hidden;
+}
+
+body.notes-margin .ln .note-chip,
+body.notes-margin .ln .note-chip-more {
+  display: none;
+}
+
+/* The map in a view of its own: nothing beside it, and no card around it. */
+body.map-alone {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+body.map-alone > .left-rail,
+body.map-alone > .tray,
+body.map-alone > .divider {
+  display: none;
+}
+
+/* The dock has these here. */
+body.map-alone .map-tools .map-update,
+body.map-alone .map-tool-btn,
+body.map-alone .map-flow-form:not(:focus-within) .map-flow-trace:disabled {
+  display: none;
+}
+
+/* A node an agent is changing now. */
+.map-node.is-live .map-node-box {
+  stroke: var(--accent);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 45%, transparent));
+}

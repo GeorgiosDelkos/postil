@@ -195,6 +195,14 @@ export function changedFiles(note, run) {
   return [...byPath].map(([path, diffs]) => ({ path, ...diffStats(diffs) }));
 }
 
+// The files a run's tool calls have changed so far, each once.
+export function changedPaths(run) {
+  const paths = foldRun(run.entries ?? [])
+    .items.filter((item) => item.type === "tool")
+    .flatMap((tool) => tool.output.filter((part) => part.type === "diff").map((part) => part.path));
+  return [...new Set(paths)];
+}
+
 // The tray's groups, each in the tray's order: the notes of the live run, the open ones, the
 // ones whose run is over, newest run first, and the resolved ones last. `statusOf(note)`
 // gives a note's status.
