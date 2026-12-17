@@ -567,7 +567,7 @@ export function prLiveRunKey(liveRun, { includeActivity = false } = {}) {
   return [
     liveRun.id,
     liveRun.status,
-    liveRun.status === "cancelling" ? (liveRun.forceIn ?? null) : null,
+    liveRun.status === "cancelling" ? (liveRun.forceIn ?? 0) === 0 : null,
     items ? (openPermission(items)?.request ?? null) : null,
     items ? (openQuestion(items)?.request ?? null) : null,
     includeActivity ? liveRunActivity(liveRun) : null,

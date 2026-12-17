@@ -1087,9 +1087,13 @@ test("prLiveRunKey ignores streaming chunks on Review tab and reacts to stop/att
     prLiveRunKey(withToolsAndText, { includeActivity: true }),
   );
 
-  // Stopping state and forceIn update on Review tab so the Stop button refreshes.
+  // Stopping state updates on Review tab, ignoring millisecond forceIn countdown ticks until 0.
   const cancelling = { ...withToolsAndText, status: "cancelling", forceIn: 3000 };
+  const cancellingLater = { ...withToolsAndText, status: "cancelling", forceIn: 1200 };
+  const cancellingForceReady = { ...withToolsAndText, status: "cancelling", forceIn: 0 };
   assert.notDeepEqual(prLiveRunKey(withToolsAndText), prLiveRunKey(cancelling));
+  assert.deepEqual(prLiveRunKey(cancelling), prLiveRunKey(cancellingLater));
+  assert.notDeepEqual(prLiveRunKey(cancelling), prLiveRunKey(cancellingForceReady));
 
   // Open permission and question cards invalidate the Review tab immediately.
   const withPerm = {

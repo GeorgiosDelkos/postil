@@ -4757,7 +4757,11 @@ const PR_DIFF = {
 test("a diff comment being written outlives Escape, another line and a hidden diff", async (t) => {
   const { page } = await openProject(t, "plain");
   await page.route("**/api/pipelines", (route) => route.fulfill({ json: [PR_REVIEW] }));
-  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
+  const diffWithTrailingBlank = {
+    ...PR_DIFF,
+    diff: "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@\n-a\n+b\n c\n \n",
+  };
+  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: diffWithTrailingBlank }));
   await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
@@ -4881,7 +4885,11 @@ test("PR diff stays highlighted without flashing while a PR review streams and f
       },
     });
   });
-  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: PR_DIFF }));
+  const diffWithTrailingBlank = {
+    ...PR_DIFF,
+    diff: "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@\n-a\n+b\n c\n \n",
+  };
+  await page.route(/api\/pr\/diff/, (route) => route.fulfill({ json: diffWithTrailingBlank }));
   await page.route(/api\/pr\/draft-comments/, (route) => route.fulfill({ json: [] }));
   await page.route("**/api/highlight/batch", (route) => {
     highlightCalls += 1;
@@ -4901,6 +4909,8 @@ test("PR diff stays highlighted without flashing while a PR review streams and f
   await page.evaluate(() => {
     const sec = document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section");
     if (sec) sec.__stableDiffTag = "keep";
+    const submit = document.querySelector("#hub .hub-stage-wb-embedded .work-pr-submit-card");
+    if (submit) submit.__stableSubmitTag = "keep";
   });
 
   // Let several live-run streaming updates arrive while the review is still running.
@@ -4918,25 +4928,30 @@ test("PR diff stays highlighted without flashing while a PR review streams and f
   }
   await draws(page, 3);
   assert.equal(highlightCalls, 1);
-  assert.equal(
-    await page.evaluate(
-      () =>
-        document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section")?.__stableDiffTag,
-    ),
-    "keep",
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      diff: document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section")
+        ?.__stableDiffTag,
+      submit: document.querySelector("#hub .hub-stage-wb-embedded .work-pr-submit-card")
+        ?.__stableSubmitTag,
+    })),
+    { diff: "keep", submit: "keep" },
   );
 
-  // Finish the PR review: findings appear, while the highlighted diff DOM is preserved intact.
+  // Finish the PR review: findings appear, while the highlighted diff DOM is preserved intact
+  // (even with a trailing blank diff line, no second highlight pass is triggered).
   running = false;
   await page.evaluate(() => window.postil.runChanged());
   await view.getByText("Needs a test.").waitFor();
   assert.equal(highlightCalls, 1);
-  assert.equal(
-    await page.evaluate(
-      () =>
-        document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section")?.__stableDiffTag,
-    ),
-    "keep",
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      diff: document.querySelector("#hub .hub-stage-wb-embedded .work-diff-section")
+        ?.__stableDiffTag,
+      submit: document.querySelector("#hub .hub-stage-wb-embedded .work-pr-submit-card")
+        ?.__stableSubmitTag,
+    })),
+    { diff: "keep", submit: undefined },
   );
 });
 

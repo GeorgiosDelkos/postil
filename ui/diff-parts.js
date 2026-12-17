@@ -128,7 +128,13 @@ export function highlightDiffContainer(container, { isStale, onDone } = {}) {
         const lines = payload.results[groupIdx]?.lines;
         if (!lines) return;
         groupSpans.forEach((span, idx) => {
-          if (!span.isConnected || !lines[idx]) return;
+          if (!span.isConnected) return;
+          if (!lines[idx]) {
+            // `Lines::finish` omits a trailing blank line after `\n`; mark empty spans done so
+            // cached diff views do not re-request highlighting for blank lines on later redraws.
+            if ((span.dataset.rawText ?? "") === "") span.dataset.highlighted = "1";
+            return;
+          }
           const start = span.dataset.intraStart ? Number(span.dataset.intraStart) : null;
           const end = span.dataset.intraEnd ? Number(span.dataset.intraEnd) : null;
           const range = start !== null && end !== null ? { start, end } : null;

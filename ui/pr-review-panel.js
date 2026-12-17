@@ -87,6 +87,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     view.cachedLoading = null;
     view.cachedError = null;
     view.highlighted = false;
+    view.highlightPending = 0;
   }
 
   function highlightDiffView(view, container, rootEl) {
@@ -97,12 +98,16 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
     }
     view.highlightPending += 1;
     void highlightDiffContainer(container, {
-      isStale: () => !container.isConnected,
+      isStale: () => !container.isConnected || view.cachedEl !== rootEl,
       onDone: () => {
-        if (!rootEl.querySelector(unhighlightedSel)) view.highlighted = true;
+        if (view.cachedEl === rootEl && !rootEl.querySelector(unhighlightedSel)) {
+          view.highlighted = true;
+        }
       },
     }).finally(() => {
-      view.highlightPending = Math.max(0, view.highlightPending - 1);
+      if (view.cachedEl === rootEl) {
+        view.highlightPending = Math.max(0, view.highlightPending - 1);
+      }
     });
   }
 
@@ -441,6 +446,7 @@ export function prReviewPanel({ openFileAtLine, onPrSubmitted, onRedraw }) {
       view.cachedLoading = view.loading;
       view.cachedError = view.error;
       view.highlighted = highlighted;
+      view.highlightPending = 0;
     };
 
     if (view.loading) {
