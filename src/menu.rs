@@ -18,6 +18,7 @@ pub(crate) enum Command {
     Settings,
     Usage,
     SetupWizard,
+    CheckForUpdates,
     Quit,
     FocusMode,
     Files,
@@ -26,7 +27,7 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::OpenFolder,
         Self::SwitchProject,
         Self::GoToFile,
@@ -34,6 +35,7 @@ impl Command {
         Self::Settings,
         Self::Usage,
         Self::SetupWizard,
+        Self::CheckForUpdates,
         Self::Quit,
         Self::FocusMode,
         Self::Files,
@@ -51,6 +53,7 @@ impl Command {
             Self::Settings => "settings",
             Self::Usage => "usage",
             Self::SetupWizard => "setup-wizard",
+            Self::CheckForUpdates => "check-for-updates",
             Self::Quit => "quit",
             Self::FocusMode => "focus-mode",
             Self::Files => "files",
@@ -103,6 +106,7 @@ fn build() -> muda::Result<Menu> {
         true,
         &[
             &PredefinedMenuItem::about(Some("About Postil"), Some(about)),
+            &Command::CheckForUpdates.plain_item("Check for Updates…"),
             &separator(),
             &Command::Settings.item("Settings…", command(Code::Comma)),
             &Command::SetupWizard.plain_item("Setup Wizard…"),
