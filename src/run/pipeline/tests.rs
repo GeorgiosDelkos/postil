@@ -3689,36 +3689,39 @@ fn a_pipeline_the_engineer_s_answer_completed_is_left_to_them() {
     runner.set_autopilot_ended_callback(Arc::new(move |_, pipeline| {
         lock(&tell).push(pipeline.autopilot_end.clone());
     }));
-    let mut pipe = sample(
-        "R1",
-        WorkKind::Issue,
-        PipelineStatus::NeedsDecision,
-        &[StageKind::Implement],
-    );
-    pipe.stages[0].run_id = Some("R1".to_owned());
-    pipe.implement_run_id = Some("R1".to_owned());
-    pipe.autopilot = Some(AutopilotRule::ImplementEasyIssue);
-    insert(&runner, pipe);
     let runs_dir = runner.repo.runs_dir();
     fs::create_dir_all(&runs_dir).unwrap();
-    let header = serde_json::json!({
-        "version": 10, "id": "R2", "agent": "Claude", "notes": [], "prompt": "do it",
-        "startedAt": 2, "followUp": {"of": "R1", "text": "do it"},
-    });
-    fs::write(
-        runs_dir.join("R2.jsonl"),
-        format!(
-            "{header}\n{{\"kind\":\"message\",\"text\":\"Done.\"}}\n\
-             {{\"kind\":\"ended\",\"reason\":\"end_turn\"}}\n"
-        ),
-    )
-    .unwrap();
-    runner.advance_pipeline("R1", &runner.run_by_id("R2").unwrap(), true);
+    // Pipeline `id`, stopped for a decision, answered in follow-up `answer` that replies
+    // `reply`; the pipeline after it.
+    let answered = |id: &str, answer: &str, autopilot: bool, reply: &str| {
+        let mut pipe = sample(
+            id,
+            WorkKind::Issue,
+            PipelineStatus::NeedsDecision,
+            &[StageKind::Implement],
+        );
+        pipe.stages[0].run_id = Some(id.to_owned());
+        pipe.implement_run_id = Some(id.to_owned());
+        pipe.autopilot = autopilot.then_some(AutopilotRule::ImplementEasyIssue);
+        insert(&runner, pipe);
+        let header = serde_json::json!({
+            "version": 10, "id": answer, "agent": "Claude", "notes": [], "prompt": "do it",
+            "startedAt": 2, "followUp": {"of": id, "text": "do it"},
+        });
+        let message = serde_json::json!({"kind": "message", "text": reply});
+        fs::write(
+            runs_dir.join(format!("{answer}.jsonl")),
+            format!("{header}\n{message}\n{{\"kind\":\"ended\",\"reason\":\"end_turn\"}}\n"),
+        )
+        .unwrap();
+        runner.advance_pipeline(id, &runner.run_by_id(answer).unwrap(), true);
+        runner.pipeline(id).unwrap()
+    };
 
+    let done = answered("R1", "R2", true, "Done.");
     let left = Some(AutopilotEnd::Left {
         why: "it stopped for your decision".to_owned(),
     });
-    let done = runner.pipeline("R1").unwrap();
     assert_eq!(done.status, PipelineStatus::Completed);
     assert_eq!(done.autopilot_end, left);
     assert_eq!(
@@ -3726,6 +3729,22 @@ fn a_pipeline_the_engineer_s_answer_completed_is_left_to_them() {
         left
     );
     assert_eq!(*lock(&told), [left]);
+
+    // An engineer's own pipeline has no step of Autopilot's to leave.
+    let own = answered("R3", "R4", false, "Done.");
+    assert_eq!(own.status, PipelineStatus::Completed);
+    assert_eq!(own.autopilot_end, None);
+    // Nor has one that stops for a decision again.
+    let again = answered(
+        "R5",
+        "R6",
+        true,
+        "Still unsure.\n```json\n{\"needsDecision\":true,\"reason\":\"Which code\",\
+         \"questions\":[\"400 or 422?\"],\"options\":[\"400\",\"422\"]}\n```",
+    );
+    assert_eq!(again.status, PipelineStatus::NeedsDecision);
+    assert_eq!(again.autopilot_end, None);
+    assert_eq!(lock(&told).len(), 1);
 }
 
 /// A step Postil closed on is said so wherever the file is read, and a Postil that loads it
@@ -3740,7 +3759,11 @@ fn a_step_postil_closed_on_is_marked_on_every_read_and_told_once_loaded() {
     cut.autopilot = Some(AutopilotRule::ImplementEasyIssue);
     cut.autopilot_end = Some(AutopilotEnd::UnderWay);
     cut.owner_pid = None;
-    write_file(&file, &[cut]);
+    // A step that ended is not told again.
+    let mut ended = cut.clone();
+    ended.id = "R5".to_owned();
+    ended.autopilot_end = Some(AutopilotEnd::Done);
+    write_file(&file, &[cut, ended]);
     let failed = |end: &Option<AutopilotEnd>| matches!(end, Some(AutopilotEnd::Failed { why }) if why.starts_with("Postil closed"));
     assert!(failed(&read_pipelines_summary(&file)[0].autopilot_end));
 
@@ -3836,4 +3859,64 @@ fn a_judge_s_verdicts_are_not_read_from_its_pull_request() {
     let verdict = done.findings[0].verdict.as_ref().unwrap();
     assert_eq!(verdict.word, Ruling::Accepted, "{verdict:?}");
     assert_eq!(done.pull_text.unwrap().title, "Hold it less");
+}
+
+/// A pipeline read again from the file that a Postil which closed left under way, running
+/// or with Autopilot's step being taken, replaces this window's copy of it, now stopped or
+/// failed; a copy this window knows ended is kept.
+#[test]
+fn a_pipeline_read_again_that_a_closed_postil_left_under_way_replaces_this_copy() {
+    let dir = TempDir::new("pipeline-refresh-interrupted");
+    let runner = runner(&dir);
+    let file = runner.repo.pipelines_file();
+    let gone = std::process::id() + 7;
+    let mut stepping = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &[]);
+    stepping.autopilot = Some(AutopilotRule::ImplementEasyIssue);
+    stepping.autopilot_end = Some(AutopilotEnd::UnderWay);
+    stepping.owner_pid = Some(gone);
+    let mut ran = running("R2", gone);
+    ran.autopilot = None;
+    let mut done = stepping.clone();
+    done.id = "R3".to_owned();
+    write_file(&file, &[stepping.clone(), ran.clone(), done.clone()]);
+    // This window read each as the file holds it, and has since seen R3's step end.
+    let mut map = HashMap::new();
+    for mut mine in [stepping, ran, done] {
+        mine.seen = Some(fingerprint(&mine));
+        if mine.id == "R3" {
+            mine.autopilot_end = Some(AutopilotEnd::Done);
+        }
+        map.insert(mine.id.clone(), mine);
+    }
+    for id in ["R1", "R2", "R3"] {
+        let refreshed = runner.load_pipeline_from_file(id);
+        Runner::apply_refreshed_pipeline(&mut map, id, refreshed);
+    }
+    assert!(
+        matches!(&map["R1"].autopilot_end, Some(AutopilotEnd::Failed { why }) if why.starts_with("Postil closed")),
+        "{:?}",
+        map["R1"].autopilot_end
+    );
+    assert_eq!(map["R2"].status, PipelineStatus::Stopped);
+    assert_eq!(map["R3"].autopilot_end, Some(AutopilotEnd::Done));
+}
+
+/// The pipelines another window saved are merged in with a step a closed Postil left under
+/// way said failed.
+#[test]
+fn pipelines_merged_from_the_file_say_a_step_postil_closed_on_failed() {
+    let dir = TempDir::new("pipeline-merge-interrupted");
+    let file = dir.path().join("postil/pipelines.json");
+    let mut stepping = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &[]);
+    stepping.autopilot = Some(AutopilotRule::ImplementEasyIssue);
+    stepping.autopilot_end = Some(AutopilotEnd::UnderWay);
+    stepping.owner_pid = Some(std::process::id() + 7);
+    write_file(&file, &[stepping]);
+    let mut map = HashMap::new();
+    Runner::refresh_pipelines_from_disk(&file, &mut map);
+    assert!(
+        store::step_interrupted(&map["R1"]),
+        "{:?}",
+        map["R1"].autopilot_end
+    );
 }

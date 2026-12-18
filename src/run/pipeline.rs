@@ -273,7 +273,8 @@ impl PipelineRun {
     }
 
     /// Whether the pipeline, one Autopilot launched for a step, completed with no step taken:
-    /// by the engineer's answer to its decision, which made the work theirs.
+    /// by the engineer's answer to its decision, which made the work theirs, as a pipeline
+    /// that runs to its end marks its step under way in the save that completes it.
     fn completed_by_its_engineer(&self) -> bool {
         self.status == PipelineStatus::Completed
             && self.autopilot_step().is_some()
@@ -2855,7 +2856,7 @@ impl Runner {
                         ended_well && writable_follow_up,
                         unimplemented,
                     );
-                let decided = decision_updated && pipeline.completed_by_its_engineer();
+                let decided = pipeline.completed_by_its_engineer();
                 if decision_updated || history_updated || text_updated {
                     self.persist_pipelines(&mut map);
                     drop(map);

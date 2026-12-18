@@ -1677,7 +1677,7 @@ impl RunState {
     pub(super) fn reply_without_pull_text(&self) -> String {
         let reply = self.reply();
         let block = self.entries.iter().rev().find_map(|entry| match entry {
-            Entry::PullText { block, .. } if !block.is_empty() => Some(block.as_str()),
+            Entry::PullText { block, .. } => Some(block.as_str()),
             _ => None,
         });
         match block.and_then(|block| Some((reply.rfind(block)?, block.len()))) {
