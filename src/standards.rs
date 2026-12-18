@@ -204,17 +204,17 @@ fn rules_file(root: &Path, rel: &str) -> Option<std::path::PathBuf> {
 /// by architecture: arm64's is `0o100000`, and its `0x10000` is `O_DIRECT`, which follows a link
 /// and fails the open on a file system without direct reads.
 #[cfg(target_os = "macos")]
-const O_NONBLOCK: i32 = 0x0004;
+pub(crate) const O_NONBLOCK: i32 = 0x0004;
 #[cfg(target_os = "macos")]
-const O_NOFOLLOW: i32 = 0x0100;
+pub(crate) const O_NOFOLLOW: i32 = 0x0100;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const O_NONBLOCK: i32 = 0x0800;
+pub(crate) const O_NONBLOCK: i32 = 0x0800;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const O_NOFOLLOW: i32 = 0x8000;
+pub(crate) const O_NOFOLLOW: i32 = 0x8000;
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
-const O_NONBLOCK: i32 = 0x0800;
+pub(crate) const O_NONBLOCK: i32 = 0x0800;
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
-const O_NOFOLLOW: i32 = 0x20000;
+pub(crate) const O_NOFOLLOW: i32 = 0x20000;
 
 /// Reads at most [`MAX_CUSTOM_RULES_BYTES`] + 1 bytes from `.postil/rules.md` and caps the
 /// content to [`MAX_CUSTOM_RULES_BYTES`] on a UTF-8 char boundary, so an oversized file is never

@@ -7706,9 +7706,18 @@ test("A Markdown file joins its lines and shows front matter, <details>, the rep
   // The repository's images are drawn from the app, no wider than the column; a file that
   // is no image, a missing one and one on the web are the labels they were.
   const images = markdown.locator("img");
-  await until(page, () =>
-    [...document.querySelectorAll("#code-markdown img")].every((img) => img.complete),
-  );
+  // Each is loaded once it is near the view (`loading="lazy"`): brought there, then waited
+  // for by itself.
+  assert.equal(await images.count(), 3);
+  for (const image of await images.all()) {
+    await image.scrollIntoViewIfNeeded();
+    await until(page, (img) => img.complete && img.naturalWidth > 0, await image.elementHandle());
+  }
+  assert.deepEqual(await images.evaluateAll((all) => all.map((img) => img.draggable)), [
+    false,
+    false,
+    false,
+  ]);
   assert.deepEqual(
     await images.evaluateAll((all) =>
       all.map((img) => [

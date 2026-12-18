@@ -5,9 +5,10 @@
 //! reading a file ([`Repo::inside`]) and, unlike a file shown as text, must still be under
 //! the repository's root once every link in it is followed. Its name must end as an image's
 //! does and its first bytes must be those of that kind, so no other file is sent to the
-//! page under an image's type.
+//! page under an image's type. The file is opened once, and it is what was opened that is
+//! checked and read.
 
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::PathBuf;
 
@@ -20,6 +21,7 @@ use super::Site;
 use super::http::{Reply, not_allowed, reply, required, status_of};
 use crate::error::{Error, Result, error_chain};
 use crate::repo::Repo;
+use crate::standards::{O_NOFOLLOW, O_NONBLOCK};
 
 /// The largest image served, in bytes. Arbitrary: far past a screenshot or a diagram, and
 /// short of what would hold a page worker and the webview's memory for long.
@@ -153,32 +155,45 @@ impl Site {
     }
 
     /// The image file `path` of the open repository: its kind and its bytes.
+    ///
+    /// The file is opened once, and everything after is asked of what was opened: that it is
+    /// a regular file, its size, its bytes. It is opened without waiting and without
+    /// following a link, as another file could take its place after the path was resolved: a
+    /// pipe put there does not hold the worker, and a link put there fails the open. What
+    /// remains is a folder above it replaced by a link in that moment, which would need
+    /// the opened file's own path to see (`F_GETPATH`), and so code this crate does not
+    /// allow; whoever can do that can already read the file it would point to.
     fn image(&self, path: &str) -> Result<(Kind, Vec<u8>)> {
+        use std::os::unix::fs::OpenOptionsExt;
+
         let repo = self.repo()?;
         let named = Kind::named(path)
             .ok_or_else(|| Error::BadRequest(format!("not an image by its name: {path}")))?;
         let real = inside_root(&repo, path)?;
-        // A named pipe would hold the open until something wrote to it, and a folder is no
-        // image: only a file is opened.
-        let is_file = fs::metadata(&real).is_ok_and(|meta| meta.is_file());
-        if !is_file {
-            return Err(not_an_image(real, "not a regular file"));
-        }
-        let opened = File::open(&real).map_err(|source| Error::Read {
+        let read_error = |source| Error::Read {
             path: real.clone(),
             source,
-        })?;
+        };
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK | O_NOFOLLOW)
+            .open(&real)
+            .map_err(read_error)?;
+        let meta = opened.metadata().map_err(read_error)?;
+        if !meta.is_file() {
+            return Err(not_an_image(real, "not a regular file"));
+        }
+        if too_large(meta.len()) {
+            return Err(not_an_image(real, "larger than the largest image shown"));
+        }
         // One byte past the limit at most is read, so a file that grows while it is read
         // is refused as one that was too large from the start.
         let mut bytes = Vec::new();
         opened
             .take(MAX_IMAGE + 1)
             .read_to_end(&mut bytes)
-            .map_err(|source| Error::Read {
-                path: real.clone(),
-                source,
-            })?;
-        if bytes.len() as u64 > MAX_IMAGE {
+            .map_err(read_error)?;
+        if too_large(bytes.len() as u64) {
             return Err(not_an_image(real, "larger than the largest image shown"));
         }
         if Kind::sniffed(&bytes) != Some(named) {
@@ -186,6 +201,11 @@ impl Site {
         }
         Ok((named, bytes))
     }
+}
+
+/// Whether a file of `bytes` bytes is more than is served.
+fn too_large(bytes: u64) -> bool {
+    bytes > MAX_IMAGE
 }
 
 /// `path` on disk with every link in it followed, once that is known to be under the

@@ -1367,22 +1367,25 @@ test("<details> that never close, or close out of step, are read in no time", ()
     const blocks = markdownBlocks(source);
     return [performance.now() - started, blocks];
   };
+  // Ten times the text that took a second or more when each opening searched the lines
+  // after it: read in one pass it takes a few dozen milliseconds, and the bounds leave room
+  // for a machine busy with other tests.
   for (const source of [
-    `${"<details>x\n".repeat(4000)}</details>`,
-    "<details> a </details> <details>\n".repeat(3000),
-    "<details>\n".repeat(20_000),
-    `${"<details>\n".repeat(4000)}</details>`,
-    "<details><summary>a</summary>\n".repeat(4000),
+    `${"<details>x\n".repeat(40_000)}</details>`,
+    "<details> a </details> <details>\n".repeat(30_000),
+    "<details>\n".repeat(40_000),
+    `${"<details>\n".repeat(40_000)}</details>`,
+    "<details><summary>a</summary>\n".repeat(40_000),
   ]) {
     const [took] = timed(source);
-    assert.ok(took < 250, `${took} ms for ${source.slice(0, 40)}`);
+    assert.ok(took < 5000, `${took} ms for ${source.slice(0, 40)}`);
   }
-  // Two open and one closes, six thousand times: each inner one folds, and each outer one,
-  // which nothing closes, is text. Seconds before the pairs were matched in one pass.
-  const [took, blocks] = timed("<details>\n<details>\nx\n</details>\n".repeat(6000));
-  assert.ok(took < 1500, `${took} ms`);
-  assert.equal(blocks.filter((block) => block.type === "details").length, 6000);
-  assert.equal(blocks.filter((block) => block.type === "paragraph").length, 6000);
+  // Two open and one closes, sixty thousand times: each inner one folds, and each outer
+  // one, which nothing closes, is text.
+  const [took, blocks] = timed("<details>\n<details>\nx\n</details>\n".repeat(60_000));
+  assert.ok(took < 10_000, `${took} ms`);
+  assert.equal(blocks.filter((block) => block.type === "details").length, 60_000);
+  assert.equal(blocks.filter((block) => block.type === "paragraph").length, 60_000);
   // What a block's closing tag left on its line is a line of its own, and the pairs found
   // before it still hold for the lines after it.
   const mixed = markdownBlocks(
