@@ -316,6 +316,8 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
         )));
     }
     pipeline.status = PipelineStatus::Stopped;
+    // Kept for a planner that plans again, and none will.
+    pipeline.revised_plan = None;
     if !save_pipelines_unlocked(file, &mut map) {
         return Err(Error::PipelineConflict(format!(
             "could not save pipelines.json while discarding {pipeline_id}"

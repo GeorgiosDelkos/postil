@@ -79,9 +79,12 @@ pub(super) fn fresh_follow_up(
     pipeline: Option<&str>,
 ) -> String {
     let mut prompt = thread_so_far(thread, mode, pipeline);
-    let ending = match mode {
-        Mode::Work => report_ask(&thread[0].state().header.prompt),
-        Mode::Read => notes::ASK_RULES,
+    let ending = match (mode, pipeline) {
+        // The whole ask: the thread's first run is a stage, whose prompt this agent is not
+        // shown (`thread_so_far`), so there is no first request to be reminded of.
+        (Mode::Work, Some(_)) => report::ASK,
+        (Mode::Work, None) => report_ask(&thread[0].state().header.prompt),
+        (Mode::Read, _) => notes::ASK_RULES,
     };
     write!(prompt, "\nThe engineer now asks:\n\n{text}\n\n{ending}")
         .expect("writing to a String cannot fail");

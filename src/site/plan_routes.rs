@@ -409,7 +409,7 @@ impl Site {
                     .find_item(&plan.repo_path, WorkKind::Issue, src.number)
             })
             .as_ref()
-            .and_then(crate::hub::eval::EvaluationNote::of);
+            .and_then(crate::hub::eval::evaluation_note);
         let base_prompt = planning_turn_prompt(
             &plan,
             prompt_text,

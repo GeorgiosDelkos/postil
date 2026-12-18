@@ -231,6 +231,16 @@ fn revising_a_plan_gate_plans_again_with_the_feedback_and_gates_again() {
     assert!(!first_runs.contains(&stages[0]["runId"]), "{again}");
     assert_eq!(stages[1]["status"], "completed");
     assert_eq!(stages[2]["status"], "pending");
+
+    // Kept until the plan is approved, for a planner sent back again; and let go with a gate
+    // that is discarded, after which nothing plans.
+    assert!(!again["revisedPlan"].is_null(), "{again}");
+    let discard = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_DISCARD, &discard);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stopped = pipeline(&site, &id);
+    assert_eq!(stopped["status"], "stopped");
+    assert!(stopped["revisedPlan"].is_null(), "{stopped}");
 }
 
 #[test]
@@ -1191,15 +1201,24 @@ fn a_follow_up_after_a_clean_review_never_goes_on_in_the_reviewer_s_conversation
             done["implementRunId"].as_str().unwrap()
         ),
         "Implemented changes.\n",
+        // What the run the engineer followed up said, as data: it only read.
+        &format!(
+            "The stage this follow-up names, {}, which only read and was told to change \
+             nothing, (Fake, {reviewer}) answered:\n\n",
+            last["label"].as_str().unwrap()
+        ),
+        "No issues found.",
         "Files the thread's branch changed since it started (1), A added, D deleted, M \
-         modified:\n\n```text\nA implemented.txt\n```\n",
+         modified, T changed type:\n\n```text\nA implemented.txt\n```\n",
         "The engineer now asks:\n\nFix the failing check.",
     ] {
         assert!(got.contains(part), "{part:?} in {got}");
     }
-    // No stage's own prompt: the reviewer's tells its reader to change nothing.
+    // No stage's run as a turn of the thread: the reviewer's prompt tells its reader to
+    // change nothing. (Its reply is quoted, and the fake agent's reply quotes its prompt.)
     assert!(!got.contains("was asked:"), "{got}");
-    assert!(!got.contains("Do not change any file"), "{got}");
+    // No finding, so no list of them.
+    assert!(!got.contains("The reviewers' findings"), "{got}");
 
     // That agent may write, and is the thread's now: the next follow-up goes on with it.
     let next = fixed["id"].as_str().unwrap();
@@ -1252,4 +1271,119 @@ fn a_fresh_follow_up_of_a_pipeline_s_implementation_is_told_the_pipeline() {
     // The task is told once, as its reviewers read it, and no stage's run as a turn of the
     // thread (the fake agent's reply quotes its own prompt, which is why that is in there).
     assert!(!got.contains("was asked:"), "{got}");
+    // The implementer's standing rules, which its prompt held and this agent never read.
+    let prompt = fresh["prompt"].as_str().unwrap();
+    for rule in [
+        "Leave your changes in this working tree, on the branch it has checked out",
+        "Do not run `git fetch`",
+        "do not run `git rebase`",
+        "Never merge any pull request or branch",
+        "needsDecision (true)",
+    ] {
+        assert!(prompt.contains(rule), "{rule:?} in {prompt}");
+    }
+    // The whole ask for a report, not a reminder of a first request it was never shown.
+    assert!(
+        prompt.ends_with(&format!(
+            "The engineer now asks:\n\nAdd a test.\n\n{}",
+            crate::report::ASK
+        )),
+        "{prompt}"
+    );
+    assert!(!prompt.contains(crate::report::ASK_AGAIN), "{prompt}");
+}
+
+/// A judge that fixes may write: its agent is the thread's, and a follow-up of its run goes on
+/// in that conversation. A follow-up of the implementation then starts a fresh agent, told
+/// the reviewers' findings by id with the judge's ruling, and what the judge answered.
+#[test]
+fn a_follow_up_of_a_judge_that_fixed_goes_on_with_it_and_a_fresh_one_reads_the_findings() {
+    let repo = TempRepo::new("lane-follow-judge");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-finds");
+    let id = start(&site, &issue("middle", 53, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let last = done["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|stage| !stage["runId"].is_null())
+        .unwrap();
+    assert_eq!(last["kind"], "reviewJudge", "{done}");
+    assert_eq!(last["readOnly"], false, "{done}");
+    let judge = last["runId"].as_str().unwrap();
+
+    let tidied = followed(&site, &nudges, judge, "Tidy it.");
+    assert!(
+        kinds(&tidied).contains(&"message:prompt 2".to_owned()),
+        "the judge's own conversation: {tidied}"
+    );
+    assert_eq!(
+        tidied["prompt"].as_str().unwrap(),
+        format!("Tidy it.\n\n{}", crate::report::ASK_AGAIN)
+    );
+
+    let implement = done["implementRunId"].as_str().unwrap();
+    let body = serde_json::json!({ "of": implement, "text": "Fix F1 another way." }).to_string();
+    let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let number: u64 = judge.trim_start_matches('R').parse().unwrap();
+    let fresh = wait_for_run(&site, &nudges, &format!("R{}", number + 2));
+    assert!(
+        kinds(&fresh).contains(&"message:prompt 1".to_owned()),
+        "{fresh}"
+    );
+    let prompt = fresh["prompt"].as_str().unwrap();
+    for part in [
+        &format!("The implementer (Fake, {implement}) answered:\n\n"),
+        &format!(
+            "A later stage that could change files, {}, (Fake, {judge}) answered:\n\n",
+            last["label"].as_str().unwrap()
+        ),
+        "The reviewers' findings (1), with what the judge ruled on each:\n\n```text\n- F1 \
+         [accepted] implemented.txt:1: It is read eagerly Proposed fix: Read it lazily\n```\n",
+        "```text\nA fixed.txt\nA implemented.txt\n```\n",
+        "The engineer now asks:\n\nFix F1 another way.",
+    ] {
+        assert!(prompt.contains(part), "{part:?} in {prompt}");
+    }
+}
+
+/// At its Plan Gate a pipeline holds a plan nobody approved, and its last run is the plan
+/// judge's. A follow-up there started an agent that may write, told to go on with the work:
+/// it is refused, as one is while a stage runs, and the gate is how the plan is answered.
+#[test]
+fn a_follow_up_at_the_plan_gate_is_refused_and_starts_no_run() {
+    let repo = TempRepo::new("lane-follow-gate");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("hard", 54, true));
+    let gated = wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
+    for stage in &gated["stages"].as_array().unwrap()[..2] {
+        let of = stage["runId"].as_str().unwrap();
+        let body = serde_json::json!({ "of": of, "text": "Go on." }).to_string();
+        let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body.contains("waits at its Plan Gate: approve the plan there"),
+            "{body}"
+        );
+    }
+    let still = pipeline(&site, &id);
+    assert_eq!(still["status"], "awaitingGate");
+    assert_eq!(still["stages"], gated["stages"], "no run was started");
+
+    // Past the gate and done, a follow-up is taken.
+    let approve = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_APPROVE, &approve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let body = serde_json::json!({
+        "of": done["implementRunId"],
+        "text": "Add a test.",
+    })
+    .to_string();
+    let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

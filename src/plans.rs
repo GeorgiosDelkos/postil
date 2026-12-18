@@ -16,8 +16,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{Error, Record, Result};
 use crate::files::{self, Stored, load_versioned_migrating, save_json};
-use crate::hub::eval::{EVALUATION_NOTE_LEAD, EvaluationNote};
-use crate::lane::{PlanDocument, PlanJudgeResult, PlanStep, parse_plan};
+use crate::lane::{
+    EVALUATION_NOTE_LEAD, EvaluationNote, PlanDocument, PlanJudgeResult, PlanStep, parse_plan,
+};
 use crate::memory::HubMemoryHit;
 use crate::sync::lock;
 use crate::usage::now_secs;

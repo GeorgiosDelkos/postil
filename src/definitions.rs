@@ -159,18 +159,19 @@ impl Definitions {
     ///
     /// # Panics
     ///
-    /// When they take longer than ten seconds: a test's repository takes milliseconds.
+    /// When they take longer than a minute: a test's repository takes milliseconds, and a
+    /// machine busy with other builds has held one up for over ten seconds.
     #[cfg(test)]
     pub(crate) fn wait(&self) {
         let state = self.shared.lock();
         let (_state, waited) = self
             .shared
             .changed
-            .wait_timeout_while(state, std::time::Duration::from_secs(10), |state| {
+            .wait_timeout_while(state, std::time::Duration::from_secs(60), |state| {
                 state.completed < state.requested
             })
             .unwrap_or_else(PoisonError::into_inner);
-        assert!(!waited.timed_out(), "the definitions index took over 10 s");
+        assert!(!waited.timed_out(), "the definitions index took over 60 s");
     }
 }
 

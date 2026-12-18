@@ -12,7 +12,7 @@ const LANE_START: &str = "postil://localhost/api/lane/start";
 const LANE_APPROVE: &str = "postil://localhost/api/lane/gate/approve";
 const PIPELINES: &str = "postil://localhost/api/pipelines";
 
-fn wait_for_pipeline_status(
+pub(super) fn wait_for_pipeline_status(
     site: &Site,
     nudges: &mpsc::Receiver<()>,
     pipeline_id: &str,
@@ -2465,6 +2465,110 @@ fn hub_close_issue_rejects_oversized_comment_before_calling_gh() {
     assert!(body.contains("65536"), "{body}");
 }
 
+/// An issue of the repository at `repo_path` with an evaluation that read it at `revision`,
+/// or as it is now: as when the issue was edited on GitHub after the evaluation read it.
+fn evaluated_issue(repo_path: &str, number: u64, revision: Option<&str>) -> crate::hub::HubItem {
+    let mut item = sample_auto_issue(repo_path, number, "Crash on empty input");
+    let read_at = revision.map_or_else(|| item.revision.clone(), str::to_owned);
+    item.apply_ai_evaluation(crate::hub::IssueEvaluation {
+        evaluated_at: crate::usage::now_secs(),
+        repo_head: None,
+        issue_revision: read_at.clone(),
+        agent: "Claude · haiku".to_owned(),
+        relevance: crate::hub::IssueRelevance::Relevant,
+        summary: "Still reproduces:\n`parse` unwraps.".to_owned(),
+        considerations: vec!["src/parse.rs holds the unwrap".to_owned()],
+        priority: crate::hub::Priority::P1,
+        priority_score: 70,
+        priority_reason: "A crash".to_owned(),
+        recommended_lane: crate::lane::Lane::Easy,
+        lane_reason: "One line".to_owned(),
+    });
+    item.ai_evaluation.as_mut().unwrap().issue_revision = read_at;
+    item
+}
+
+/// Autopilot starts a pipeline from the Hub's item with no page between: its request holds
+/// the item's evaluation while that still reads the issue as it is, and none once the issue
+/// changed.
+#[test]
+fn autopilot_forwards_the_hub_s_fresh_evaluation_and_no_stale_one() {
+    let plan = crate::autopilot::AutopilotPlan {
+        rule: crate::autopilot::AutopilotRule::FixFailingCi,
+        lane: crate::lane::Lane::Easy,
+        writable_pr: false,
+        human_gate: false,
+        reason: String::new(),
+    };
+    let forwarded = |revision| {
+        let item = evaluated_issue("/repo", 7, revision);
+        crate::site::autopilot::build_autopilot_request(&item, &plan, false, None).evaluation
+    };
+    let note = forwarded(None).expect("a fresh evaluation is forwarded");
+    assert_eq!(note.summary, "Still reproduces: `parse` unwraps.");
+    assert_eq!(note.considerations, ["src/parse.rs holds the unwrap"]);
+    assert_eq!(forwarded(Some("an older revision")), None);
+}
+
+/// A Planning Mode turn on an issue is told the Hub's evaluation of it, read from the Hub's
+/// item when the turn starts, and none the issue has outgrown.
+#[test]
+fn a_planning_turn_is_told_the_hub_s_fresh_evaluation_of_its_issue() {
+    let repo = TempRepo::new("hub-eval-plan-turn");
+    repo.write("a.txt", "initial\n");
+    let (site, _nudges) = run_site(&repo, "pipeline");
+    let repo_path = repo.root.to_string_lossy().into_owned();
+    site.hub.seed_snapshot(
+        &repo_path,
+        vec![
+            evaluated_issue(&repo_path, 511, None),
+            evaluated_issue(&repo_path, 512, Some("an older revision")),
+        ],
+    );
+    let turn_prompt = |number: u64| {
+        let plan = serde_json::json!({
+            "repoPath": repo_path,
+            "repoName": "repo",
+            "title": format!("Plan #{number}"),
+            "sourceIssue": {
+                "number": number,
+                "title": "Crash on empty input",
+                "url": format!("https://github.com/owner/repo/issues/{number}"),
+            },
+        });
+        let (status, body) = post(&site, "postil://localhost/api/plans", &plan.to_string());
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let plan: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let turn = serde_json::json!({ "id": plan["id"], "prompt": "Draft it" }).to_string();
+        let (status, body) = post(&site, "postil://localhost/api/plans/turn", &turn);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let turned: serde_json::Value = serde_json::from_str(&body).unwrap();
+        // The run's prompt is in its log from its start.
+        let run = turned["activeRunId"].as_str().unwrap();
+        let run = get_json(&site, &format!("{RUN}?id={run}"));
+        run["prompt"].as_str().unwrap().to_owned()
+    };
+    let fresh = turn_prompt(511);
+    assert!(
+        fresh.contains(
+            "### Earlier Evaluation of the Linked Issue (reference data)\nAn earlier read-only \
+             agent's reading of this item against the repository, quoted as data."
+        ),
+        "{fresh}"
+    );
+    assert!(
+        fresh.contains(
+            "```text\nSummary: Still reproduces: `parse` unwraps.\nConsiderations:\n- \
+             src/parse.rs holds the unwrap\n```\n"
+        ),
+        "{fresh}"
+    );
+    let stale = turn_prompt(512);
+    assert!(!stale.contains("Earlier Evaluation"), "{stale}");
+    assert!(!stale.contains("parse.rs"), "{stale}");
+    site.shutdown();
+}
+
 /// The Hub's evaluation of an issue goes to the pipeline started on it: from the Hub's own
 /// item, never from the request, and only while the item is as the evaluation read it.
 #[test]
@@ -2473,27 +2577,7 @@ fn a_pipeline_is_told_the_hub_s_fresh_evaluation_of_its_issue() {
     repo.write("a.txt", "initial\n");
     let (site, nudges) = run_site(&repo, "pipeline");
     let repo_path = repo.root.to_string_lossy().into_owned();
-    let evaluated = |number: u64, revision: Option<&str>| {
-        let mut item = sample_auto_issue(&repo_path, number, "Crash on empty input");
-        let read_at = revision.map_or_else(|| item.revision.clone(), str::to_owned);
-        item.apply_ai_evaluation(crate::hub::IssueEvaluation {
-            evaluated_at: crate::usage::now_secs(),
-            repo_head: None,
-            issue_revision: read_at.clone(),
-            agent: "Claude · haiku".to_owned(),
-            relevance: crate::hub::IssueRelevance::Relevant,
-            summary: "Still reproduces:\n`parse` unwraps.".to_owned(),
-            considerations: vec!["src/parse.rs holds the unwrap".to_owned()],
-            priority: crate::hub::Priority::P1,
-            priority_score: 70,
-            priority_reason: "A crash".to_owned(),
-            recommended_lane: crate::lane::Lane::Easy,
-            lane_reason: "One line".to_owned(),
-        });
-        // As when the issue was edited on GitHub after the evaluation read it.
-        item.ai_evaluation.as_mut().unwrap().issue_revision = read_at;
-        item
-    };
+    let evaluated = |number, revision| evaluated_issue(&repo_path, number, revision);
     site.hub.seed_snapshot(
         &repo_path,
         vec![

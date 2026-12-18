@@ -299,13 +299,29 @@ async function prompt(id, params) {
     case "pipeline-branches":
     case "pipeline-reverts":
     case "pipeline-locks-index":
+    case "pipeline-finds":
     case "pipeline-planner-edits": {
       const promptText = blocks[0] ?? "";
       // A planner, which may only read, that changes a file all the same.
       if (scenario === "pipeline-planner-edits" && promptText.includes("Lead Architect")) {
         writeFileSync(`${process.cwd()}/a.txt`, "planned\n");
       }
-      if (promptText.includes("You are an independent Principal Engineer judging")) {
+      if (scenario === "pipeline-finds" && promptText.includes("You are the last reviewer")) {
+        // The judge that fixes: it may write, and rules on the one finding it was given.
+        writeFileSync(`${process.cwd()}/fixed.txt`, "fixed\n");
+        say("F1: accepted - read it lazily");
+      } else if (scenario === "pipeline-finds" && promptText.includes("Do not change any file")) {
+        // A reviewer that finds something, so the judge after it runs.
+        const findings = [
+          {
+            path: "implemented.txt",
+            line: 1,
+            finding: "It is read\neagerly",
+            fix: "Read it lazily",
+          },
+        ];
+        say(`Found one.\n\n\`\`\`json\n${JSON.stringify(findings)}\n\`\`\``);
+      } else if (promptText.includes("You are an independent Principal Engineer judging")) {
         say(
           'Plan looks solid.\n\n```json\n{"verdict":"approve","summary":"Looks good.","critique":"The lock order holds.","proposals":[]}\n```',
         );

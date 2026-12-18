@@ -278,8 +278,10 @@ impl MemoryBlock {
 }
 
 /// `text` on one line: each run of line breaks and other control characters becomes a space.
+/// Unicode's line and paragraph separators are no control characters, and break a line all
+/// the same where text is shown.
 pub(crate) fn one_line(text: &str) -> String {
-    text.split(char::is_control)
+    text.split(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
@@ -713,6 +715,8 @@ mod tests {
             "{prompt}"
         );
         assert_eq!(one_line("a\u{7}b\tc"), "a b c");
+        // Unicode's line and paragraph separators start a line where text is shown.
+        assert_eq!(one_line("a\u{2028}b\u{2029}\nc"), "a b c");
     }
 
     /// The findings in `reply` for a review with no team memory.
