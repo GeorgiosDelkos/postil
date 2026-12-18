@@ -2793,6 +2793,13 @@ impl Runner {
             .count()
     }
 
+    /// Whether a pipeline this runner holds waits at its Plan Gate for the engineer.
+    pub(crate) fn has_pipeline_at_gate(&self) -> bool {
+        lock(&self.pipelines)
+            .values()
+            .any(|pipeline| pipeline.status == pipeline::PipelineStatus::AwaitingGate)
+    }
+
     /// Stops every agent, running or starting, and ignores anything they would still report:
     /// the project is closing, or the app quits. A run under way ends as failed, saying so, so
     /// it does not read as another window's.

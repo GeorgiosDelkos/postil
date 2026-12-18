@@ -153,7 +153,8 @@ const BACKGROUND_POOL: usize = 8;
 /// `None` when there is room, or when every project in it is busy.
 fn evict_idle_when_full(bg: &mut std::collections::HashMap<PathBuf, Project>) -> Option<Project> {
     // A pipeline waiting at its gate is no run, but it keeps its project: closed, the gate
-    // would leave Autopilot's count, and a second pipeline could start in that repository.
+    // could not be answered here, and would no longer own its item in this process, so a
+    // second pipeline could start for it.
     evict_when_full(
         bg,
         |project| project.used,
@@ -846,6 +847,16 @@ impl Site {
             }
         }
         (total, running_repos)
+    }
+
+    /// The repositories, open or kept in the background, with a pipeline that waits at its
+    /// Plan Gate.
+    fn repos_with_a_gate_waiting(&self) -> std::collections::HashSet<PathBuf> {
+        self.live_runners()
+            .into_iter()
+            .filter(|(_, runner)| runner.has_pipeline_at_gate())
+            .map(|(root, _)| root)
+            .collect()
     }
 
     /// Replaces the memory; it runs in the open project, when one is open, which is opened

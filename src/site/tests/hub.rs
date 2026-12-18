@@ -1423,10 +1423,7 @@ fn a_running_pipeline_holds_its_repository_and_a_slot() {
     // The agent asks a question and waits: its pipelines run for as long as the test does.
     let (site, _nudges) = run_site(&repo_a, "cancel");
     enable_autopilot(&site, &[]);
-    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
-    settings["autopilot"]["maxConcurrentPipelines"] = serde_json::json!(2);
-    let (status, reply) = save(&site, &settings.to_string());
-    assert_eq!(status, StatusCode::OK, "{reply}");
+    autopilot_limits(&site, 2, false);
 
     let launch = |repo: &TempRepo, number: u64| {
         let path = repo.root.to_string_lossy().into_owned();
@@ -1467,6 +1464,147 @@ fn a_running_pipeline_holds_its_repository_and_a_slot() {
     );
     assert_eq!(
         view["entries"][0]["detail"], "Deferred: 2/2 running pipelines (max 1 per repo)",
+        "{view}"
+    );
+}
+
+/// An issue the planning rule picks: urgent, and without the label the build rule goes by.
+fn sample_urgent_issue(repo_path: &str, number: u64, title: &str) -> crate::hub::HubItem {
+    let mut item = sample_auto_issue(repo_path, number, title);
+    item.labels.clear();
+    item.priority = crate::hub::Priority::P0;
+    item
+}
+
+/// Sets how many pipelines Autopilot runs at once, and whether it plans urgent issues.
+fn autopilot_limits(site: &Site, max: u8, plans: bool) {
+    let mut settings = get_json(site, SETTINGS)["settings"].clone();
+    settings["autopilot"]["maxConcurrentPipelines"] = serde_json::json!(max);
+    settings["autopilot"]["autoPlanHighPriorityIssues"] = serde_json::json!(plans);
+    let (status, reply) = save(site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+/// Hands `item` to Autopilot as an issue just opened, and returns what Autopilot shows after.
+fn autopilot_sees(site: &Site, item: &crate::hub::HubItem) -> serde_json::Value {
+    site.process_autopilot_events(
+        &[sample_opened_event(&format!("ev-{}", item.number), item)],
+        std::slice::from_ref(item),
+    );
+    get_json(site, AUTOPILOT)
+}
+
+/// Plans stop at the Plan Gate for the engineer, who reads one at a time: while one of a
+/// repository waits there, Autopilot starts no second plan in it, however many urgent issues
+/// it has, and launches it once the first is answered. Work that stops at no gate is not held.
+#[test]
+fn a_second_plan_waits_for_the_first_one_s_gate_and_other_work_does_not() {
+    let repo = TempRepo::new("autopilot-one-gate");
+    repo.write("a.txt", "initial\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    enable_autopilot(&site, &[]);
+    autopilot_limits(&site, 2, true);
+    let path = repo.root.to_string_lossy().into_owned();
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+
+    let first = sample_urgent_issue(&path, 301, "Crash on start");
+    let view = autopilot_sees(&site, &first);
+    assert_eq!(view["entries"][0]["rule"], "planIssue", "{view}");
+    assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
+    let gated = view["entries"][0]["pipelineId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for_pipeline_status(&site, &nudges, &gated, "awaitingGate");
+
+    let second = sample_urgent_issue(&path, 302, "Data lost on save");
+    site.hub
+        .seed_snapshot(&path, vec![first.clone(), second.clone()]);
+    let view = autopilot_sees(&site, &second);
+    assert_eq!(view["entries"][0]["number"], 302, "{view}");
+    assert_eq!(
+        view["entries"][0]["outcome"], "deferredConcurrency",
+        "{view}"
+    );
+    assert_eq!(
+        view["entries"][0]["detail"], "Deferred: a plan in this repository waits for your approval",
+        "{view}"
+    );
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    // Tried again while the gate waits, it waits on, and is not written down again.
+    assert!(site.drain_pending_autopilot(), "still waiting");
+    let again = get_json(&site, AUTOPILOT);
+    assert_eq!(again["entries"], view["entries"]);
+    assert_eq!(again["pendingCount"], 1, "{again}");
+
+    // An issue to build stops at no gate, and is not held by one.
+    let easy = sample_auto_issue(&path, 303, "Fix typo in tooltip");
+    let view = autopilot_sees(&site, &easy);
+    assert_eq!(view["entries"][0]["number"], 303, "{view}");
+    assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
+    wait_until_completed(&runner, 303);
+
+    // The first plan answered and built, the second is started.
+    let approve = serde_json::json!({ "pipeline": gated, "acceptedProposals": [] }).to_string();
+    let (status, body) = post(&site, LANE_APPROVE, &approve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for_pipeline_status(&site, &nudges, &gated, "completed");
+    assert!(!site.drain_pending_autopilot(), "nothing waits");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["entries"][0]["number"], 302, "{view}");
+    assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
+    let next = view["entries"][0]["pipelineId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for_pipeline_status(&site, &nudges, &next, "awaitingGate");
+}
+
+/// A plan the engineer approves starts building beside a pipeline Autopilot launched in its
+/// repository while it waited: the repository then has two running, and Autopilot waits.
+#[test]
+fn a_plan_approved_beside_autopilot_s_pipeline_runs_and_holds_the_next_launch() {
+    let repo = TempRepo::new("autopilot-gate-approved");
+    repo.write("a.txt", "initial\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let start = serde_json::json!({
+        "lane": "hard",
+        "kind": "issue",
+        "number": 99,
+        "title": "Refactor lock ordering in runner",
+        "body": "Ensure no deadlock between worker threads.",
+        "humanGate": true,
+    })
+    .to_string();
+    let (status, body) = post(&site, LANE_START, &start);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let gated = started["id"].as_str().unwrap().to_owned();
+    wait_for_pipeline_status(&site, &nudges, &gated, "awaitingGate");
+
+    // From here the agent asks a question and waits: what starts runs for as long as the
+    // test does, so nothing below depends on when a pipeline ends.
+    set_agents(&site, &[("Fake", &fake_agent("cancel"))], "Fake");
+    enable_autopilot(&site, &[]);
+    autopilot_limits(&site, 3, false);
+    let path = repo.root.to_string_lossy().into_owned();
+    let view = autopilot_sees(&site, &sample_auto_issue(&path, 101, "Fix typo in tooltip"));
+    assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
+    assert_eq!(view["activeCount"], 1, "{view}");
+
+    let approve = serde_json::json!({ "pipeline": gated, "acceptedProposals": [] }).to_string();
+    let (status, body) = post(&site, LANE_APPROVE, &approve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(get_json(&site, AUTOPILOT)["activeCount"], 2);
+
+    let view = autopilot_sees(&site, &sample_auto_issue(&path, 102, "Fix typo in readme"));
+    assert_eq!(view["entries"][0]["number"], 102, "{view}");
+    assert_eq!(
+        view["entries"][0]["outcome"], "deferredConcurrency",
+        "{view}"
+    );
+    assert_eq!(
+        view["entries"][0]["detail"], "Deferred: 2/3 running pipelines (max 1 per repo)",
         "{view}"
     );
 }

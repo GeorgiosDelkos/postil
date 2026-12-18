@@ -1347,8 +1347,9 @@ impl Runner {
     }
 
     /// Whether any pipeline this process runs is under way: running, or waiting at its Plan
-    /// Gate. A project with one is kept open: closed, its gate would no longer count toward
-    /// Autopilot's limit of one pipeline per repository.
+    /// Gate. A project with one is kept open: closed, its gate could not be answered from this
+    /// process, would no longer own its issue or pull request here, and would no longer hold
+    /// back Autopilot's next plan for that repository.
     pub(crate) fn has_active_pipeline(&self) -> bool {
         lock(&self.pipelines)
             .values()
