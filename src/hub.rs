@@ -509,6 +509,32 @@ fn merge_created(pending: &mut Vec<(HubItem, u64)>, items: &mut Vec<HubItem>, no
     });
 }
 
+/// Draws ready in `items`, a full fetch, the pull requests marked ready here less than
+/// [`CREATED_GRACE_SECS`] ago that it still lists as drafts: a sync under way read GitHub
+/// before the change, and GitHub's list can lag behind it. Drawn a draft and then ready by the
+/// next fetch, the pull request would raise a second [`HubEventKind::PrReadyForReview`] after
+/// the one raised as it was marked ([`HubManager::mark_ready`]). An entry is let go once a
+/// fetch lists the pull request ready or leaves it out, or the grace is over: from then on a
+/// fetch says what GitHub holds, a draft again included.
+fn keep_ready(pending: &mut Vec<(u64, u64)>, items: &mut [HubItem], now: u64) {
+    pending.retain(|&(number, at)| {
+        let Some(item) = items
+            .iter_mut()
+            .find(|i| i.kind == WorkKind::PullRequest && i.number == number && i.is_draft)
+        else {
+            return false;
+        };
+        if now
+            .checked_sub(at)
+            .is_none_or(|passed| passed >= CREATED_GRACE_SECS)
+        {
+            return false;
+        }
+        item.is_draft = false;
+        true
+    });
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent facts of one repository's sync, each read on its own"
@@ -522,6 +548,10 @@ struct RepoSyncState {
     /// Issues or PRs closed/merged here, with when: stripped from an in-flight full fetch until
     /// GitHub omits them or [`CREATED_GRACE_SECS`] passes ([`prune_closed`]).
     pending_closed: Vec<(WorkKind, u64, u64)>,
+    /// Pull requests marked ready here, by number, with when: drawn ready in a full fetch that
+    /// still lists them as drafts, until one lists them ready or [`CREATED_GRACE_SECS`]
+    /// passes ([`keep_ready`]).
+    marked_ready: Vec<(u64, u64)>,
     syncing: bool,
     generation: u64,
     last_synced: Option<u64>,
@@ -1033,13 +1063,19 @@ impl HubManager {
     /// Draws the pull request of `repo_path` that `target` names (its URL or number) ready,
     /// once GitHub took the change (`POST api/pr/ready`): a sync whose events check finds nothing
     /// new keeps the items it holds, and would keep showing a draft, with Mark ready, until the
-    /// next full fetch. A later fetch says what GitHub holds, a draft again included.
+    /// next full fetch. A fetch that read GitHub before the change does not draw it a draft
+    /// again ([`keep_ready`]); a later one says what GitHub holds, a draft again included.
+    ///
+    /// The snapshot now says ready, so no sync will find the change: the event a sync would
+    /// have made of it is raised here, once ([`Self::raise_here`]), only when the snapshot
+    /// held a draft to draw ready.
     pub(crate) fn mark_ready(&self, repo_path: &str, target: &str) {
         let number = pr_number_of_target(target);
         // A full fetch under way read the draft before GitHub took the change, and its items
         // would replace these: the next sync reads GitHub again rather than trust the events feed,
         // which does not list the change. And marked ready, its checks may start only now.
         self.follow(repo_path, target, None);
+        let mut marked = None;
         self.change_item(
             repo_path,
             |i| {
@@ -1054,7 +1090,78 @@ impl HubManager {
                     let components = slot.affected_components.clone();
                     *slot = triage::re_score_item(slot.clone(), memories, &components);
                 }
+                marked = Some(slot.number);
             },
+        );
+        let Some(marked) = marked else {
+            return;
+        };
+        let canonical = canonical_or_raw(repo_path);
+        {
+            let mut inner = lock(&self.inner);
+            let key = inner.state_key(&canonical, repo_path).map(str::to_owned);
+            if let Some(state) = key.and_then(|key| inner.by_path.get_mut(&key)) {
+                state.marked_ready.retain(|&(number, _)| number != marked);
+                state.marked_ready.push((marked, now_secs()));
+            }
+        }
+        self.raise_here(repo_path, marked, HubEventKind::PrReadyForReview);
+    }
+
+    /// Raises `event_kind` for pull request `number` of `repo_path` as the snapshot holds it,
+    /// for a change Postil made on GitHub itself and drew in the snapshot at once: no sync
+    /// will find a difference to make the event of. It joins the events feed already read, as
+    /// the engineer made the change and is not to be told of it (nor is a desktop
+    /// notification sent for a read event), and goes to the listener as a sync's events do,
+    /// on a thread of its own: the caller is answering a request, and the listener may launch
+    /// a pipeline. Nothing is raised for a repository that is not selected or was never
+    /// synced, as a sync raises none for it either.
+    fn raise_here(&self, repo_path: &str, number: u64, event_kind: HubEventKind) {
+        let canonical = canonical_or_raw(repo_path);
+        let writing_events = lock(&self.events_writes);
+        let (event, items, to_save) = {
+            let mut inner = lock(&self.inner);
+            let Some(key) = inner.state_key(&canonical, repo_path).map(str::to_owned) else {
+                return;
+            };
+            if !inner.repos.iter().any(|r| r.selected && r.path == key) {
+                return;
+            }
+            let Some(state) = inner.by_path.get(&key) else {
+                return;
+            };
+            if !state.has_synced_once || state.unwatched {
+                return;
+            }
+            let Some(item) = state
+                .items
+                .iter()
+                .find(|i| i.kind == WorkKind::PullRequest && i.number == number)
+            else {
+                return;
+            };
+            let items = state.items.clone();
+            let mut seq = inner.event_seq;
+            let mut event = events::make_event(item, event_kind, now_secs(), &mut seq);
+            event.read = true;
+            inner.event_seq = seq;
+            inner.events.push_many(vec![event.clone()]);
+            (event, items, inner.events.snapshot())
+        };
+        if let Some(snapshot) = to_save
+            && let Some(file) = &self.events_file
+        {
+            events::save_events_file(file, snapshot, &[]);
+        }
+        drop(writing_events);
+        (self.notify)();
+        let Some(listener) = lock(&self.on_events).clone() else {
+            return;
+        };
+        drop(
+            std::thread::Builder::new()
+                .name("hub-raise".to_owned())
+                .spawn(move || listener(&[event], &items)),
         );
     }
 
@@ -2048,6 +2155,11 @@ impl HubManager {
         drop(writing);
         if inserted {
             (self.notify)();
+            // Opened ready for review: in the snapshot already, so no sync will make the
+            // event of its opening. A draft raises none until it is marked ready.
+            if !opened.is_draft {
+                self.raise_here(&matched_key, opened.number, HubEventKind::PrOpened);
+            }
         }
         Some(matched_key)
     }
@@ -2365,6 +2477,7 @@ impl HubManager {
                     let now = now_secs();
                     merge_created(&mut state.pending_created, &mut items, now);
                     prune_closed(&mut state.pending_closed, &mut items, now);
+                    keep_ready(&mut state.marked_ready, &mut items, now);
                     // What the items held as this sync lands, an excerpt stored while it
                     // fetched included: kept for a pull request at the same head.
                     carry_sync_state(&state.items, &mut items, use_memory);

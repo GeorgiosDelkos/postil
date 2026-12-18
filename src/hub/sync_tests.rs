@@ -1950,3 +1950,221 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
     assert!(synced[0].ai_evaluation.is_none());
     assert_eq!(synced[0].priority_score, failing_fresh.priority_score);
 }
+
+/// The pull requests `gh pr list` answers with: number 5, a draft or not.
+fn one_pr(draft: bool) -> String {
+    format!(
+        r#"[{{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","isDraft":{draft},"headRefOid":"abc","updatedAt":"2026-12-01T00:00:00Z"}}]"#
+    )
+}
+
+/// A fake whose repository is selected and synced once, holding draft pull request 5.
+fn watching_a_draft(name: &str) -> Fake {
+    let fake = Fake::new(name);
+    monitor(&fake);
+    lock(&fake.hub.inner).repos[0].selected = true;
+    fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+    fake.answer("issues", "[]", "", 0);
+    fake.answer("prs", &one_pr(true), "", 0);
+    fake.sync(true);
+    assert!(fake.events.try_recv().is_err(), "a first sync raises none");
+    fake
+}
+
+/// The kinds of the events the listener was given, waiting a moment for the first.
+fn raised(fake: &Fake) -> Vec<HubEventKind> {
+    let mut kinds = Vec::new();
+    let mut wait = std::time::Duration::from_secs(5);
+    while let Ok(events) = fake.events.recv_timeout(wait) {
+        kinds.extend(events.iter().map(|event| event.event_kind));
+        wait = std::time::Duration::from_millis(50);
+    }
+    kinds
+}
+
+#[test]
+fn marking_ready_here_raises_the_event_once_already_read_and_no_fetch_raises_it_again() {
+    let fake = watching_a_draft("hub-ready-event");
+    fake.hub.mark_ready(&fake.repo, "5");
+    assert_eq!(raised(&fake), [HubEventKind::PrReadyForReview]);
+    let feed = lock(&fake.hub.inner).events.all();
+    assert_eq!(feed.len(), 1);
+    assert!(feed[0].read, "the engineer's own click is not news");
+    assert_eq!((feed[0].kind, feed[0].number), (WorkKind::PullRequest, 5));
+
+    // Marked again, with nothing to draw ready: no second event.
+    fake.hub.mark_ready(&fake.repo, "5");
+    // A fetch that read GitHub before the change still lists a draft: it stays ready here,
+    // so the fetch after it finds no draft turned ready.
+    let state = fake.sync(true);
+    assert!(!state.items[0].is_draft);
+    fake.answer("prs", &one_pr(false), "", 0);
+    let state = fake.sync(true);
+    assert!(!state.items[0].is_draft);
+    assert_eq!(raised(&fake), []);
+    assert_eq!(lock(&fake.hub.inner).events.all().len(), 1);
+    assert!(
+        lock(&fake.hub.inner).by_path[&fake.repo]
+            .marked_ready
+            .is_empty(),
+        "listed ready, it is let go"
+    );
+
+    // From then on a fetch says what GitHub holds: a draft again, and ready again is news.
+    fake.answer("prs", &one_pr(true), "", 0);
+    assert!(fake.sync(true).items[0].is_draft);
+    fake.answer("prs", &one_pr(false), "", 0);
+    fake.sync(true);
+    assert_eq!(raised(&fake), [HubEventKind::PrReadyForReview]);
+    assert!(!lock(&fake.hub.inner).events.all()[0].read);
+}
+
+#[test]
+fn a_pull_request_marked_ready_here_is_kept_ready_only_within_the_grace() {
+    let draft = || {
+        let mut item = evaluate_pr(
+            "/r",
+            "r",
+            serde_json::from_str::<Vec<github::GhPr>>(&one_pr(true))
+                .unwrap()
+                .remove(0),
+            Vec::new(),
+            &[],
+        );
+        item.is_draft = true;
+        vec![item]
+    };
+    let now = 10_000;
+    // Within the grace: drawn ready, and kept for the next fetch.
+    let (mut pending, mut items) = (vec![(5, now - CREATED_GRACE_SECS + 1)], draft());
+    keep_ready(&mut pending, &mut items, now);
+    assert!(!items[0].is_draft);
+    assert_eq!(pending.len(), 1);
+    // The grace over, or a clock set back: GitHub's draft stands, and the entry goes.
+    for at in [now - CREATED_GRACE_SECS, now + 1] {
+        let (mut pending, mut items) = (vec![(5, at)], draft());
+        keep_ready(&mut pending, &mut items, now);
+        assert!(items[0].is_draft, "{at}");
+        assert!(pending.is_empty(), "{at}");
+    }
+    // Another pull request's entry, or one left out of the fetch, changes nothing and goes.
+    let (mut pending, mut items) = (vec![(6, now)], draft());
+    keep_ready(&mut pending, &mut items, now);
+    assert!(items[0].is_draft);
+    assert_eq!(pending, []);
+    // An issue of the same number is not the pull request.
+    let (mut pending, mut items) = (vec![(5, now)], draft());
+    items[0].kind = WorkKind::Issue;
+    keep_ready(&mut pending, &mut items, now);
+    assert!(items[0].is_draft);
+}
+
+#[test]
+fn nothing_is_raised_here_for_a_repository_not_watched_or_a_pull_request_not_held() {
+    // Not selected: a sync raises no events for it either.
+    let fake = watching_a_draft("hub-ready-unwatched");
+    lock(&fake.hub.inner).repos[0].selected = false;
+    fake.hub.mark_ready(&fake.repo, "5");
+    // Selected, but its snapshot is from while it was not.
+    let other = watching_a_draft("hub-ready-stale");
+    lock(&other.hub.inner)
+        .by_path
+        .get_mut(&other.repo)
+        .unwrap()
+        .unwatched = true;
+    other.hub.mark_ready(&other.repo, "5");
+    // Never synced.
+    let cold = watching_a_draft("hub-ready-cold");
+    lock(&cold.hub.inner)
+        .by_path
+        .get_mut(&cold.repo)
+        .unwrap()
+        .has_synced_once = false;
+    cold.hub.mark_ready(&cold.repo, "5");
+    // Not in the snapshot.
+    let absent = watching_a_draft("hub-ready-absent");
+    absent
+        .hub
+        .raise_here(&absent.repo, 9, HubEventKind::PrReadyForReview);
+    for fake in [&fake, &other, &cold, &absent] {
+        assert!(
+            fake.events
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err()
+        );
+        assert_eq!(lock(&fake.hub.inner).events.all().len(), 0);
+    }
+}
+
+#[test]
+fn a_pull_request_opened_here_ready_raises_its_opening_once_and_a_draft_raises_none() {
+    let fake = watching_a_draft("hub-opened-event");
+    let opened = |number: u64, is_draft| crate::run::OpenedPullRequest {
+        number,
+        url: format!("https://github.com/o/r/pull/{number}"),
+        title: "Add".to_owned(),
+        body: String::new(),
+        head_ref: "postil/R1".to_owned(),
+        head_oid: "def".to_owned(),
+        base_ref: "main".to_owned(),
+        is_draft,
+        changed_files: 1,
+    };
+    fake.hub
+        .record_opened_pr(Path::new(&fake.repo), &opened(7, true));
+    assert_eq!(raised(&fake), [], "a draft waits to be marked ready");
+    fake.hub
+        .record_opened_pr(Path::new(&fake.repo), &opened(8, false));
+    assert_eq!(raised(&fake), [HubEventKind::PrOpened]);
+    // One the Hub holds already (`gh pr create` found it open) is not opened again.
+    fake.hub
+        .record_opened_pr(Path::new(&fake.repo), &opened(8, false));
+    assert_eq!(raised(&fake), []);
+
+    // The fetch that lists it finds it in the snapshot: no second opening.
+    fake.answer(
+        "prs",
+        r#"[{"number":5,"title":"Fix","url":"https://github.com/o/r/pull/5","isDraft":true,"headRefOid":"abc","updatedAt":"2026-12-01T00:00:00Z"},{"number":7,"title":"Add","url":"https://github.com/o/r/pull/7","isDraft":true,"headRefOid":"def","updatedAt":"2026-12-01T00:00:00Z"},{"number":8,"title":"Add","url":"https://github.com/o/r/pull/8","isDraft":false,"headRefOid":"def","updatedAt":"2026-12-01T00:00:00Z"}]"#,
+        "",
+        0,
+    );
+    fake.sync(true);
+    assert_eq!(raised(&fake), []);
+}
+
+/// Each pull request marked ready here is kept ready on its own: marking a second one does
+/// not let go of the first, and marking one again keeps one entry for it.
+#[test]
+fn pull_requests_marked_ready_here_are_each_kept_once() {
+    let fake = Fake::new("hub-ready-two");
+    monitor(&fake);
+    lock(&fake.hub.inner).repos[0].selected = true;
+    fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+    fake.answer("issues", "[]", "", 0);
+    let five = one_pr(true);
+    let six = five
+        .replace("\"number\":5", "\"number\":6")
+        .replace("pull/5", "pull/6");
+    let both = format!(
+        "{},{}",
+        five.trim_end_matches(']'),
+        six.trim_start_matches('[')
+    );
+    fake.answer("prs", &both, "", 0);
+    fake.sync(true);
+
+    let kept = || {
+        let mut numbers: Vec<u64> = lock(&fake.hub.inner).by_path[&fake.repo]
+            .marked_ready
+            .iter()
+            .map(|&(number, _)| number)
+            .collect();
+        numbers.sort_unstable();
+        numbers
+    };
+    fake.hub.mark_ready(&fake.repo, "5");
+    fake.hub.mark_ready(&fake.repo, "6");
+    assert_eq!(kept(), [5, 6]);
+    fake.hub.mark_ready(&fake.repo, "5");
+    assert_eq!(kept(), [5, 6]);
+}

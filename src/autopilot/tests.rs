@@ -321,8 +321,19 @@ fn notifications_follow_the_level_and_batch_into_one() {
     .unwrap();
     assert_eq!(title, "Postil · postil");
     assert!(body.contains("#42 Fix worker"), "{body}");
-    let (title, _) = notification_for(&[updated, failed], NotificationLevel::All).unwrap();
+    let (title, _) =
+        notification_for(&[updated.clone(), failed.clone()], NotificationLevel::All).unwrap();
     assert_eq!(title, "Postil · 2 updates");
+    // One that came already read is the engineer's own doing: not told, nor counted.
+    let mut mine = sample_event(&pr, HubEventKind::PrReadyForReview);
+    mine.read = true;
+    assert_eq!(
+        notification_for(std::slice::from_ref(&mine), NotificationLevel::All),
+        None
+    );
+    let (title, body) = notification_for(&[mine, failed], NotificationLevel::All).unwrap();
+    assert_eq!(title, "Postil · postil");
+    assert!(body.starts_with("CI checks failing"), "{body}");
 }
 
 /// A busy repository's skips fill the history: they go before a launch does, so the

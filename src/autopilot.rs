@@ -1375,6 +1375,8 @@ fn compact_ci_excerpt(raw: &str) -> String {
 }
 
 /// Sends a single batched native macOS desktop notification for `events` matching `level`.
+/// An event that came already read is of a change the engineer made here
+/// ([`HubManager`]'s `raise_here`), and notifies of nothing.
 pub(crate) fn notify_events(events: &[HubEvent], level: NotificationLevel) {
     if let Some((title, body)) = notification_for(events, level) {
         send_native_notification(&title, &body);
@@ -1389,6 +1391,7 @@ fn notification_for(events: &[HubEvent], level: NotificationLevel) -> Option<(St
     }
     let matching: Vec<&HubEvent> = events
         .iter()
+        .filter(|ev| !ev.read)
         .filter(|ev| match level {
             NotificationLevel::Off => false,
             NotificationLevel::HighSignal => ev.event_kind.is_high_signal(ev.priority),

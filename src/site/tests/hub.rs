@@ -2494,7 +2494,8 @@ fn a_hub_change_nudges_the_hub_s_signal_and_not_the_runs() {
     pr.is_draft = true;
     site.hub.seed_snapshot(&path, vec![pr]);
     site.hub.mark_ready(&path, "7");
-    assert_eq!(hubs.load(Ordering::SeqCst), 2);
+    // Once for the item, and once for the event raised of it in the feed.
+    assert_eq!(hubs.load(Ordering::SeqCst), 3);
     assert_eq!(runs.load(Ordering::SeqCst), 0, "no run changed");
 }
 

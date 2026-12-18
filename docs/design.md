@@ -1515,8 +1515,10 @@ engineer turns on one by one.
   for weeks, which would end the shortcut for good: it is seen at the next full fetch, within
   15 minutes, and its review waits until then. One marked ready from the Hub is drawn ready at
   once, in the cache too (`HubManager::mark_ready`), so Mark ready does not come back in the
-  meantime, and it is followed as above, so a fetch that read the draft before GitHub
-  took the change is corrected. So is one marked ready from its thread. A Re-evaluate that ends while a sync fetches keeps its
+  meantime, and it is followed as above, so its checks are read as they start. So is one
+  marked ready from its thread. A fetch that read the draft before GitHub took the change
+  does not draw it a draft again: for 5 minutes after the click a fetch that still lists a
+  draft is drawn ready, until one lists it ready. A Re-evaluate that ends while a sync fetches keeps its
   memories and score through that sync when the item's revision is the same
   (`carry_sync_state`); one that finds a newer revision keeps the item's own memories and
   leaves it to be asked again. The events check sends its `ETag` whether or not the shortcut
@@ -1575,6 +1577,17 @@ engineer turns on one by one.
   cancelled or runs. A run cancelled (most often for a newer push) or awaiting a maintainer's
   approval fails nothing. A pull request first seen with its checks failing is opened and
   failing.
+- **A change made here** is in the snapshot before any sync, so no comparison finds it: a
+  pull request marked ready in Postil, and one Postil opens that is not a draft, raise their
+  event (marked ready, opened) themselves, once, as the snapshot is changed
+  (`HubManager::raise_here`). It goes where a sync's events go, so the rules see it, and it
+  joins the events feed already read: the engineer made the change, so it neither counts as
+  unread nor sends a desktop notification, which no event that comes read does. The fetch
+  that follows finds the snapshot ready already and raises nothing; nor does one that read
+  GitHub before the click (above). A second click on a pull request already drawn ready
+  raises nothing, nor does a repository that is not selected or was never synced, nor a
+  pull request `gh pr create` found already open and the Hub already holds. A draft Postil
+  opens raises nothing until it is marked ready.
 - **CI logs.** When a pull request's checks fail, the log of its first failing check that
   links to a GitHub Actions run is fetched in the background, its last 40 non-blank lines (at
   most 2400 bytes) kept with the item. Third-party statuses have no log. While another job of
