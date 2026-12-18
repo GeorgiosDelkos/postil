@@ -351,6 +351,12 @@ class FakeNode {
     this.childNodes = [];
     this.append(...nodes);
   }
+  replaceWith(node) {
+    const siblings = this.parentNode.childNodes;
+    siblings[siblings.indexOf(this)] = node;
+    node.parentNode = this.parentNode;
+    this.parentNode = null;
+  }
   remove() {
     if (!this.parentNode) return;
     const idx = this.parentNode.childNodes.indexOf(this);
@@ -1027,9 +1033,11 @@ test("<details> never closed, or written to do harm, is read as text", () =>
       const view = new FakeNode("div");
       fillMarkdown(view, hostile, { document });
       const [details] = view.childNodes;
+      // The `<img>` names no image of the repository: its tag in a reply, its label in a file.
+      const image = document ? "span.md-ref(image)" : "<img src=x onerror=alert(4)>";
       assert.equal(
         outline(view),
-        "div(details.md-details(summary.md-details-summary(<img src=x onerror=alert(4)>" +
+        `div(details.md-details(summary.md-details-summary(${image}` +
           "Sum<script>x</script>)div.md-details-body(p(<script>alert(5)</script>))))",
       );
       assert.equal(details.open, true);
@@ -1043,4 +1051,95 @@ test("<details> never closed, or written to do harm, is read as text", () =>
     const started = Date.now();
     markdownBlocks("<details>\n".repeat(20_000));
     assert.ok(Date.now() - started < 2000);
+  }));
+
+test("a file's images: one of the repository is drawn, and any other is its label", () =>
+  withDocument(() => {
+    const opened = [];
+    setFileLinks({
+      resolve: fileIndex(["docs/guide.md", "docs/pic.png", "docs/notes.txt", "art/logo.SVG"]),
+      open: (path) => opened.push(path),
+    });
+    try {
+      const draw = (source, options = { document: true, basePath: "docs/guide.md" }) => {
+        const view = new FakeNode("div");
+        fillMarkdown(view, source, options);
+        return view.childNodes[0];
+      };
+      const para = draw("![A pic](pic.png) and ![](../art/logo.SVG \"a title\")");
+      assert.equal(outline(para), "p(img.md-image() and img.md-image())");
+      const [pic, , logo] = para.childNodes;
+      assert.equal(pic.src, "api/image?path=docs%2Fpic.png");
+      assert.equal(pic.alt, "A pic");
+      assert.equal(pic.loading, "lazy");
+      assert.deepEqual(pic.attrs, {});
+      assert.equal(pic.width, undefined);
+      assert.equal(logo.src, "api/image?path=art%2Flogo.SVG");
+      assert.equal(logo.alt, "");
+      // One the app will not serve becomes the label it would have been, which opens the file.
+      pic.listeners.error();
+      assert.equal(outline(para), "p(button.md-file(A pic) and img.md-image())");
+      para.childNodes[0].listeners.click();
+      assert.deepEqual(opened, ["docs/pic.png"]);
+
+      // No image of the repository: out of it, missing, no image by its name, at a line, or
+      // an address with a scheme. Remote images stay the links they were.
+      for (const [written, drawn] of [
+        ["![x](../../etc/passwd.png)", "span.md-ref(x)"],
+        ["![x](../../docs/pic.png)", "span.md-ref(x)"],
+        ["![x](/etc/pic.png)", "span.md-ref(x)"],
+        ["![x](./missing.png)", "span.md-ref(x)"],
+        ["![x](notes.txt)", "button.md-file(x)"],
+        ["![x](pic.png#L3)", "button.md-file(x)"],
+        ["![x](javascript:alert(1))", "span.md-ref(x)"],
+        ["![x](data:image/png;base64,iVBORw0KGgo=)", "span.md-ref(x)"],
+        ["![x](http://a.example/pic.png)", "span.md-ref(x)"],
+        ["![x](//a.example/pic.png)", "span.md-ref(x)"],
+        ["![x](file:///etc/pic.png)", "span.md-ref(x)"],
+        ["![](./missing.png)", "span.md-ref(image)"],
+        ["![x](https://a.example/pic.png)", "a.md-link(x)"],
+      ]) {
+        assert.equal(outline(draw(written)), `p(${drawn})`, written);
+      }
+
+      // `<img>` as HTML: its size when it is a number, and nothing else it says.
+      const html = draw(
+        '<img src="pic.png" alt="Shot" width="120" height=80 onerror="alert(1)" ' +
+          'style="position:fixed" srcset="https://a.example/x.png 2x" id="app">',
+      ).childNodes[0];
+      assert.equal(html.tag, "img");
+      assert.equal(html.src, "api/image?path=docs%2Fpic.png");
+      assert.deepEqual([html.alt, html.width, html.height], ["Shot", 120, 80]);
+      assert.deepEqual(html.attrs, {});
+      assert.deepEqual(html.style, {});
+      assert.deepEqual(Object.keys(html.listeners), ["error"]);
+      const sized = draw('<img src="pic.png" width="100%" height="-1">').childNodes[0];
+      assert.deepEqual([sized.width, sized.height], [undefined, undefined]);
+      assert.equal(outline(draw('<img src="javascript:alert(1)">')), "p(span.md-ref(image))");
+      assert.equal(
+        outline(draw('<p align="center"><img src="pic.png" width="64"></p>')),
+        "p(img.md-image())",
+      );
+
+      // In a link's label the image is drawn, and the link is what a click follows.
+      assert.equal(
+        outline(draw("[![Pic](pic.png)](https://a.example) [![CI](https://a.example/ci.svg)](https://a.example)")),
+        "p(a.md-link(img.md-image()) a.md-link(CI))",
+      );
+
+      // A reply draws none: its images are their labels, as before, and a badge its words.
+      const reply = draw("![A pic](docs/pic.png) <img src=\"docs/pic.png\">", {});
+      assert.equal(outline(reply), 'p(button.md-file(A pic) <img src="docs/pic.png">)');
+      assert.deepEqual(inline("[![CI](https://a.example/ci.svg)](https://a.example) ![x](pic.png)"), [
+        { type: "link", href: "https://a.example", parts: [text("CI")] },
+        text(" "),
+        { type: "ref", href: "pic.png", parts: [text("x")] },
+      ]);
+    } finally {
+      setFileLinks(null);
+    }
+    // With no project there is no file to draw.
+    const view = new FakeNode("div");
+    fillMarkdown(view, "![x](pic.png)", { document: true, basePath: "docs/guide.md" });
+    assert.equal(outline(view), "div(p(span.md-ref(x)))");
   }));

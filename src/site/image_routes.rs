@@ -1,0 +1,208 @@
+//! `GET /api/image?path=<path>`: an image file of the repository as its bytes, for a Markdown
+//! file shown in the code pane (`ui/markdown-view.js`), which draws it in an `<img>`.
+//!
+//! Only an image is served, and only one of the repository: the path passes the rule of
+//! reading a file ([`Repo::inside`]) and, unlike a file shown as text, must still be under
+//! the repository's root once every link in it is followed. Its name must end as an image's
+//! does and its first bytes must be those of that kind, so no other file is sent to the
+//! page under an image's type.
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::PathBuf;
+
+use wry::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+};
+use wry::http::{Method, Response, StatusCode};
+
+use super::Site;
+use super::http::{Reply, not_allowed, reply, required, status_of};
+use crate::error::{Error, Result, error_chain};
+use crate::repo::Repo;
+
+/// The largest image served, in bytes. Arbitrary: far past a screenshot or a diagram, and
+/// short of what would hold a page worker and the webview's memory for long.
+pub(crate) const MAX_IMAGE: u64 = 10_000_000;
+
+/// What an image's reply lets it do when it is opened as a document of its own, which the
+/// page never does: nothing but its own inline styles. An SVG drawn in an `<img>` runs no
+/// script and loads nothing whatever this says; this holds for one reached any other way.
+const IMAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+/// The kinds of image served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Avif,
+    Svg,
+}
+
+impl Kind {
+    /// The kind a file named `path` says it is, by its extension in any case.
+    fn named(path: &str) -> Option<Self> {
+        let (_, extension) = path.rsplit_once('.')?;
+        match extension.to_ascii_lowercase().as_str() {
+            "png" => Some(Self::Png),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "gif" => Some(Self::Gif),
+            "webp" => Some(Self::Webp),
+            "avif" => Some(Self::Avif),
+            "svg" => Some(Self::Svg),
+            _ => None,
+        }
+    }
+
+    /// The kind `bytes` are, by how a file of each kind starts.
+    fn sniffed(bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(Self::Png)
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            Some(Self::Jpeg)
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            Some(Self::Gif)
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            Some(Self::Webp)
+        } else if bytes.get(4..8) == Some(b"ftyp")
+            && matches!(bytes.get(8..12), Some(b"avif" | b"avis"))
+        {
+            Some(Self::Avif)
+        } else if is_svg(bytes) {
+            Some(Self::Svg)
+        } else {
+            None
+        }
+    }
+
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+            Self::Avif => "image/avif",
+            Self::Svg => "image/svg+xml",
+        }
+    }
+}
+
+/// Whether `bytes` are an SVG document: UTF-8 text whose first element is `<svg`, after at
+/// most a byte order mark, an XML declaration, comments and a `<!DOCTYPE>` with no
+/// declarations of its own.
+fn is_svg(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        let skipped = if rest.starts_with("<?xml") {
+            rest.split_once("?>")
+        } else if rest.starts_with("<!--") {
+            rest.split_once("-->")
+        } else if rest.starts_with("<!DOCTYPE") || rest.starts_with("<!doctype") {
+            rest.split_once('>')
+                .filter(|(doctype, _)| !doctype.contains('['))
+        } else {
+            break;
+        };
+        match skipped {
+            Some((_, after)) => rest = after.trim_start(),
+            None => return false,
+        }
+    }
+    rest.strip_prefix("<svg")
+        .and_then(|after| after.chars().next())
+        .is_some_and(|next| next.is_whitespace() || next == '>' || next == '/')
+}
+
+/// `problem` with `path`, as the error of a file that is there and is no image to show.
+fn not_an_image(path: PathBuf, problem: &'static str) -> Error {
+    Error::Read {
+        path,
+        source: io::Error::new(io::ErrorKind::InvalidData, problem),
+    }
+}
+
+impl Site {
+    /// The reply to `/api/image`, as [`Site::respond`] gives it: the image's bytes under its
+    /// type, never kept by the webview, so a file drawn again is read again; or why not, as
+    /// text. 400 for a path outside the repository or a name that is no image's, 404 for a
+    /// missing file, 422 for one too large or whose bytes are not its kind's.
+    pub(super) fn respond_image(&self, method: &Method, query: &str) -> Reply {
+        if *method != Method::GET {
+            return not_allowed("GET ?path=<path>");
+        }
+        match required(query, "path").and_then(|path| self.image(&path)) {
+            Ok((kind, bytes)) => Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, kind.content_type())
+                .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .header(CACHE_CONTROL, "no-store")
+                .header(CONTENT_SECURITY_POLICY, IMAGE_CSP)
+                .body(bytes.into())
+                .expect("a status code and static headers always make a valid response"),
+            Err(error) => reply(
+                status_of(&error),
+                "text/plain",
+                error_chain(&error).into_bytes(),
+            ),
+        }
+    }
+
+    /// The image file `path` of the open repository: its kind and its bytes.
+    fn image(&self, path: &str) -> Result<(Kind, Vec<u8>)> {
+        let repo = self.repo()?;
+        let named = Kind::named(path)
+            .ok_or_else(|| Error::BadRequest(format!("not an image by its name: {path}")))?;
+        let real = inside_root(&repo, path)?;
+        // A named pipe would hold the open until something wrote to it, and a folder is no
+        // image: only a file is opened.
+        let is_file = fs::metadata(&real).is_ok_and(|meta| meta.is_file());
+        if !is_file {
+            return Err(not_an_image(real, "not a regular file"));
+        }
+        let opened = File::open(&real).map_err(|source| Error::Read {
+            path: real.clone(),
+            source,
+        })?;
+        // One byte past the limit at most is read, so a file that grows while it is read
+        // is refused as one that was too large from the start.
+        let mut bytes = Vec::new();
+        opened
+            .take(MAX_IMAGE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|source| Error::Read {
+                path: real.clone(),
+                source,
+            })?;
+        if bytes.len() as u64 > MAX_IMAGE {
+            return Err(not_an_image(real, "larger than the largest image shown"));
+        }
+        if Kind::sniffed(&bytes) != Some(named) {
+            return Err(not_an_image(real, "not an image of the kind it is named"));
+        }
+        Ok((named, bytes))
+    }
+}
+
+/// `path` on disk with every link in it followed, once that is known to be under the
+/// repository's root, itself with its links followed: a link that leaves the repository is
+/// refused as a path written to leave it is.
+fn inside_root(repo: &Repo, path: &str) -> Result<PathBuf> {
+    let full = repo.inside(path)?;
+    let root = fs::canonicalize(repo.root()).map_err(|source| Error::Read {
+        path: repo.root().to_path_buf(),
+        source,
+    })?;
+    let real = fs::canonicalize(&full).map_err(|source| Error::Read { path: full, source })?;
+    if real.starts_with(&root) {
+        Ok(real)
+    } else {
+        Err(Error::OutsideRepository {
+            path: path.to_owned(),
+        })
+    }
+}

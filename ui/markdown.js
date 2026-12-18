@@ -11,7 +11,10 @@
 // Inline parts: `text`, `code`, `br`, `strong`, `em` and `del` (`parts`), `link` (`href`,
 // `parts`) and `ref` (`href`, `parts`): a link whose address is not an `https://` one, which
 // the page does not follow (docs/design.md, "Architecture"). It shows as its label, and one
-// that names a file of the repository opens it in the code pane (`fileTarget`).
+// that names a file of the repository opens it in the code pane (`fileTarget`). An image is
+// a link or a ref to it under its label; in a Markdown file, one whose address is not an
+// `https://` one is an `image` (`href`, `alt`, and the `width` and `height` an `<img>` gave),
+// which the page draws when it is a file of the repository.
 
 // The deepest a list or a quote nests before what is inside is read as one paragraph: text
 // someone else wrote must not be able to exhaust the stack.
@@ -857,8 +860,15 @@ function inlineHtmlAt(text, index, { depth, inLink, unclosed }) {
   const afterOpen = index + open[0].length;
 
   if (tag === "img") {
-    if (inLink) return null;
     const src = attrs.src?.trim() ?? "";
+    if (file && src && !isWeb(src)) {
+      const part = { type: "image", href: src, alt: attrs.alt?.trim() ?? "" };
+      for (const side of ["width", "height"]) {
+        if (/^[1-9]\d{0,3}$/.test(attrs[side] ?? "")) part[side] = Number(attrs[side]);
+      }
+      return { part, next: afterOpen };
+    }
+    if (inLink) return null;
     const alt = attrs.alt?.trim() || "image";
     if (!isWeb(src)) return null;
     return {
@@ -1136,6 +1146,19 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
           index += 1;
         }
       }
+    } else if (ch === "!" && text[index + 1] === "[" && inLink) {
+      // An image in a link's label, as a badge is written: what it says, and in a file the
+      // image itself. The link around it is what a click follows.
+      const link = linkAt(text, index + 1);
+      if (link) {
+        const alt = link.label || "image";
+        if (file && !isWeb(link.href)) push({ type: "image", href: link.href, alt });
+        else plain += alt;
+        index = link.next;
+      } else {
+        plain += ch;
+        index += 1;
+      }
     } else if (!inLink && (ch === "[" || (ch === "!" && text[index + 1] === "["))) {
       const image = ch === "!";
       const open = image ? index + 1 : index;
@@ -1144,7 +1167,10 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
         const lineEnd = text.indexOf("\n", open);
         noLabelBefore = lineEnd === -1 ? text.length : lineEnd;
       }
-      if (link) {
+      if (link && image && file && !isWeb(link.href)) {
+        push({ type: "image", href: link.href, alt: link.label });
+        index = link.next;
+      } else if (link) {
         const label = image
           ? [{ type: "text", text: link.label || "image" }]
           : link.label
@@ -1248,6 +1274,7 @@ export function inlinePlainText(parts) {
   let out = "";
   for (const part of parts) {
     if (part.type === "br") out += " ";
+    else if (part.type === "image") out += part.alt;
     else if (part.text !== undefined) out += part.text;
     else if (part.parts) out += inlinePlainText(part.parts);
   }

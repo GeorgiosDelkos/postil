@@ -12,6 +12,7 @@ mod autopilot;
 mod cache;
 mod http;
 mod hub_routes;
+mod image_routes;
 mod issue_routes;
 mod plan_routes;
 mod run_routes;
@@ -1236,6 +1237,7 @@ impl Site {
                 },
                 _ => not_allowed("GET"),
             },
+            "/api/image" => self.respond_image(method, query),
             "/api/file/commits" => on(method, &Method::GET, "GET ?path=<path>", || {
                 self.file_commits(query)
             }),

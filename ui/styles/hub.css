@@ -548,6 +548,19 @@ body.hub-mode > .divider {
   margin-top: 0;
 }
 
+/* An image file of the repository a Markdown file shows (markdown-view.js, `imageNode`): no
+   wider than the column, at its own shape when that narrows it. A height given alone is
+   kept. */
+.code-markdown .md-image {
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.code-markdown .md-image:not([height]),
+.code-markdown .md-image[width][height] {
+  height: auto;
+}
+
 /* The front matter a Markdown file starts with (markdown-view.js, `frontMatterBlock`): its
    keys and values in a small quiet table over the document, as GitHub shows them. */
 .code-markdown .md-frontmatter {

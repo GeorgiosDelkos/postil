@@ -306,6 +306,33 @@ function anchorButton(rawHref, ctx) {
   return button;
 }
 
+// The image files the page draws, by how their names end: those `GET /api/image` serves
+// (src/site/image_routes.rs).
+const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+
+// An image a Markdown file shows (`part`, an `image` of ui/markdown.js): the file of the
+// repository its address names, found as a link's file is, drawn from `GET /api/image`.
+// One that names no image file here, and one the app will not serve (missing, too large,
+// not an image by its bytes), is its label, as an image of any other address is.
+function imageNode(part, ctx, links) {
+  const label = () => {
+    const parts = [{ type: "text", text: part.alt || "image" }];
+    const holder = appendInline(el("span"), [{ type: "ref", href: part.href, parts }], ctx, links);
+    return holder.childNodes[0];
+  };
+  const named = fileLinks ? fileNamed(part.href, ctx.basePath) : null;
+  if (!named || named.line !== null || !IMAGE_FILE.test(named.path)) return label();
+  const image = el("img", "md-image");
+  image.alt = part.alt;
+  image.loading = "lazy";
+  image.decoding = "async";
+  if (part.width) image.width = part.width;
+  if (part.height) image.height = part.height;
+  image.addEventListener("error", () => image.replaceWith(label()), { once: true });
+  image.src = `api/image?path=${encodeURIComponent(named.path)}`;
+  return image;
+}
+
 // ---- Code blocks ---------------------------------------------------------------------------
 
 // Code blocks already colored, by language and text, the one used longest ago first: a view
@@ -729,6 +756,8 @@ function appendInline(node, parts, context, links = true) {
         if (part.href) ref.title = part.href;
         node.append(ref);
       }
+    } else if (part.type === "image") {
+      node.append(imageNode(part, ctx, links));
     } else if (part.type === "span") {
       appendInline(node, part.parts, ctx, links);
     } else {
