@@ -294,6 +294,9 @@ async function prompt(id, params) {
   say(`prompt ${prompts}`);
   switch (scenario) {
     case "pipeline":
+    case "pipeline-describes":
+    case "pipeline-writes-outside":
+    case "pipeline-branches":
     case "pipeline-planner-edits": {
       const promptText = blocks[0] ?? "";
       // A planner, which may only read, that changes a file all the same.
@@ -313,7 +316,27 @@ async function prompt(id, params) {
         promptText.includes("Do not change any files")
       ) {
         say("No issues found.\n\n```json\n[]\n```");
+      } else if (scenario === "pipeline-describes") {
+        // An implementer that says what it would change, and changes no file.
+        say("I would split the slot lock in src/run.rs.");
+      } else if (scenario === "pipeline-writes-outside") {
+        // An implementer whose only file is beside its worktree, not in it.
+        writeFileSync(`${process.cwd()}/../outside-${process.pid}.txt`, "implemented\n");
+        say("Implemented changes.");
+      } else if (scenario === "pipeline-branches") {
+        // An implementer that commits its change on a branch of its own.
+        const git = (...args) => execFileSync("git", args, { cwd: process.cwd() });
+        git("checkout", "--quiet", "-b", "agents-own");
+        writeFileSync(`${process.cwd()}/a.txt`, "implemented\n");
+        const who = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com"];
+        git(...who, "commit", "--quiet", "--all", "--message", "Implement");
+        say("Implemented changes.");
       } else {
+        // An implementer leaves its change in its worktree, uncommitted, as agents do. The
+        // judges of a pull request, which only read, get here too.
+        if (promptText.includes("You are implementing a GitHub issue")) {
+          writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
+        }
         say("Implemented changes.");
       }
       return send({ id, result: { stopReason: "end_turn" } });

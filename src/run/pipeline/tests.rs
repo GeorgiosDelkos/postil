@@ -2999,3 +2999,26 @@ fn denied_tool_diagnostics_use_neutral_wording_on_writable_stages_and_ignore_non
         PipelineStatus::Completed
     );
 }
+
+/// What a stage says of an implementer that left no change: the start of its reply, on one
+/// line, or that it gave none, and the tool call turned down when its turn ended on one.
+#[test]
+fn an_implementer_that_left_no_change_is_quoted_with_what_was_refused() {
+    let described = unimplemented("I would split\nthe lock.", None);
+    assert!(
+        described.starts_with("the implementer ended its turn and left no change"),
+        "{described}"
+    );
+    assert!(
+        described.contains("its reply begins: I would split the lock."),
+        "{described}"
+    );
+    let refused = unimplemented("  ", Some("tool call `git merge abc` was rejected"));
+    assert!(
+        refused.starts_with(
+            "the implementer ended its turn after tool call `git merge abc` was rejected and"
+        ),
+        "{refused}"
+    );
+    assert!(refused.contains("it gave no reply"), "{refused}");
+}

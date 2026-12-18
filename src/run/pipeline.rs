@@ -679,6 +679,27 @@ fn unjudged(findings: &[Finding], reply: &str) -> Option<String> {
     ))
 }
 
+/// Why an implementer whose turn ended well implemented nothing: its thread's branch is where
+/// it started, so no file was changed in its worktree, or none could be committed. One that
+/// only described the change, wrote outside its worktree, or stopped to ask without the
+/// `needsDecision` block says so in its `reply`; marked completed, the pipeline would have
+/// its reviewers read nothing and offer a pull request with no commit. `refused` is the tool
+/// call Postil turned down last, when its turn ended on that.
+fn unimplemented(reply: &str, refused: Option<&str>) -> String {
+    let start: String = review::one_line(reply.trim()).chars().take(200).collect();
+    let said = if start.is_empty() {
+        "it gave no reply".to_owned()
+    } else {
+        format!("its reply begins: {start}")
+    };
+    let after = refused.map_or_else(String::new, |refused| format!(" after {refused}"));
+    format!(
+        "the implementer ended its turn{after} and left no change on the thread's branch, so \
+         there is nothing to review or to open a pull request from; {said} — click Retry to \
+         run again"
+    )
+}
+
 /// Whether a line of `reply` gives finding `id` (`F1`) a verdict: names it, as a word of its
 /// own, and says accepted or rejected. Looser than the `F1: accepted` the judge is asked for,
 /// which [`lane::parse_verdicts`] reads: a judge that did the work and wrote its verdicts as
@@ -2409,6 +2430,14 @@ impl Runner {
             )
         };
 
+        // Read before the pipelines are locked: the run's end is committed by now
+        // ([`Runner::record_end_snapshot`]), so the thread's tip is where its work is.
+        let nothing_changed = ended_well
+            && crate::thread::find(&self.repo, thread_id)
+                .ok()
+                .flatten()
+                .is_some_and(|thread| thread.tip == thread.fork);
+
         let step = {
             let mut map = lock(&self.pipelines);
             let Some(pipeline) = map.get_mut(thread_id) else {
@@ -2442,13 +2471,24 @@ impl Runner {
                 return;
             }
             let outcome = if ended_well {
-                evaluate_stage_turn(
+                let outcome = evaluate_stage_turn(
                     pipeline,
                     &ended_id,
                     &reply_text,
                     is_read_only,
                     denied.as_ref(),
-                )
+                );
+                if outcome == StageOutcome::Continue
+                    && nothing_changed
+                    && pipeline.stages[current].kind == StageKind::Implement
+                {
+                    let refused = denied.as_ref().map(|denied| denied.describe(is_read_only));
+                    pipeline.stages[current].error =
+                        Some(unimplemented(&reply_text, refused.as_deref()));
+                    StageOutcome::Failed
+                } else {
+                    outcome
+                }
             } else {
                 // The run's own account when it has one: a read-only stage whose edits were
                 // put back says so, and which files.

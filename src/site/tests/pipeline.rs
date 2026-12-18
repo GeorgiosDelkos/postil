@@ -950,3 +950,129 @@ fn discarding_a_pipeline_while_its_stage_runs_stops_the_agent_and_discards_the_t
         assert_eq!(pipeline(&site, &id)["status"], "stopped", "{scenario}");
     }
 }
+
+/// The record of thread `id`, from the repository's `threads.json`.
+fn thread_record(repo: &TempRepo, id: &str) -> serde_json::Value {
+    let threads: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(repo.root.join(".git/postil/threads.json")).unwrap(),
+    )
+    .unwrap();
+    threads["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["id"] == id)
+        .unwrap_or_else(|| panic!("no thread {id}: {threads}"))
+        .clone()
+}
+
+/// An implementer leaves its changes uncommitted, and Postil commits them as its turn ends:
+/// the stage completes with them on the thread's branch, the worktree clean, and the
+/// reviewer after it reads them.
+#[test]
+fn an_implementer_s_uncommitted_changes_end_committed_on_the_thread_s_branch() {
+    let repo = TempRepo::new("lane-impl-writes");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("middle", 61, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(done["stages"][0]["kind"], "implement", "{done}");
+    assert_eq!(done["stages"][0]["status"], "completed", "{done}");
+    assert_eq!(done["stages"][1]["status"], "completed", "{done}");
+
+    let thread = thread_record(&repo, &id);
+    assert_ne!(thread["tip"], thread["fork"], "{thread}");
+    let branch = thread["branch"].as_str().unwrap();
+    assert_eq!(git_out(&repo.root, &["rev-parse", branch]), thread["tip"]);
+    assert_eq!(
+        git_out(
+            &repo.root,
+            &[
+                "diff",
+                "--name-only",
+                thread["fork"].as_str().unwrap(),
+                branch
+            ]
+        ),
+        "implemented.txt"
+    );
+    let worktree = Path::new(thread["path"].as_str().unwrap());
+    assert_eq!(git_out(worktree, &["status", "--porcelain"]), "");
+}
+
+/// An implementer that ends its turn well with nothing changed (it described the change, or
+/// asked a question in prose) did not implement: its stage fails and says what it replied,
+/// no reviewer reads the nothing it left, and the pipeline does not complete.
+#[test]
+fn an_implementer_that_changes_no_file_fails_its_stage() {
+    let repo = TempRepo::new("lane-impl-nothing");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-describes");
+    let id = start(&site, &issue("middle", 62, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    assert_eq!(failed["stages"][0]["status"], "failed", "{failed}");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("left no change on the thread's branch"),
+        "{failed}"
+    );
+    assert!(error.contains("its reply begins: "), "{failed}");
+    assert!(failed["stages"][1]["runId"].is_null(), "{failed}");
+    let thread = thread_record(&repo, &id);
+    assert_eq!(thread["tip"], thread["fork"], "{thread}");
+}
+
+/// A file written beside the worktree is in no commit of the thread: an implementer whose
+/// only change is there implemented nothing a pull request would hold.
+#[test]
+fn an_implementer_that_writes_only_outside_its_worktree_fails_its_stage() {
+    let repo = TempRepo::new("lane-impl-outside");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-writes-outside");
+    let id = start(&site, &issue("easy", 63, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("left no change on the thread's branch"),
+        "{failed}"
+    );
+}
+
+/// An implementer that commits on a branch of its own did change the worktree, so its stage
+/// completes, and its pull request is refused: the thread's branch, which is the one
+/// pushed, does not hold the commit.
+#[test]
+fn an_implementer_s_commit_on_a_branch_of_its_own_is_not_opened_as_a_pull_request() {
+    let repo = TempRepo::new("lane-impl-branches");
+    repo.write("a.txt", "a\n");
+    let gh = fake_gh(&repo);
+    let (site, nudges) = site_with(&repo, "pipeline-branches", std::slice::from_ref(&gh));
+    let bare = repo.home().join("remote.git");
+    git_out(
+        &repo.root,
+        &["init", "--quiet", "--bare", bare.to_str().unwrap()],
+    );
+    repo.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
+    repo.git(&["push", "--quiet", "origin", "trunk"]);
+    let id = start(&site, &issue("easy", 64, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+
+    let body = serde_json::json!({ "thread": id }).to_string();
+    let (status, reply) = post(&site, "postil://localhost/api/thread/pr", &body);
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert!(
+        reply.contains("branch agents-own, not the thread's"),
+        "{reply}"
+    );
+    let calls = fs::read_to_string(gh.join("calls")).unwrap_or_default();
+    assert!(!calls.contains("pr create"), "{calls}");
+    let branch = thread_record(&repo, &id)["branch"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        git_out(&bare, &["branch", "--list", &branch]),
+        "",
+        "nothing was pushed"
+    );
+}
