@@ -139,6 +139,7 @@ export function fillMarkdown(
       spare,
       built,
       files,
+      images: files && isDocument,
       isDocument,
       basePath,
       headingSlugs,
@@ -258,21 +259,20 @@ function fileNamed(written, basePath = null) {
   }
   const target = fileTarget(candidate);
   if (!target) return null;
-  let path = null;
-  if (basePath) {
-    const rel = resolveRelativePath(basePath, target.path);
-    if (rel) {
-      const exact = fileLinks.resolve(rel);
-      if (exact === rel) path = exact;
-    }
-  }
-  if (!path) {
-    const found = fileLinks.resolve(target.path);
-    const explicit = /^(?:\.{1,2}\/|\/)/.test(target.path);
-    const whole = target.path.startsWith("/") && found && target.path.endsWith(`/${found}`);
-    if (!basePath || !explicit || whole) path = found;
-  }
+  const path = pathNamed(target.path, basePath);
   return path ? { path, line: target.line, anchor } : null;
+}
+
+// The repository's path for `written`, a path alone, as `fileNamed` finds it; or null.
+function pathNamed(written, basePath) {
+  if (basePath) {
+    const rel = resolveRelativePath(basePath, written);
+    if (rel && fileLinks.resolve(rel) === rel) return rel;
+  }
+  const found = fileLinks.resolve(written);
+  const explicit = /^(?:\.{1,2}\/|\/)/.test(written);
+  const whole = written.startsWith("/") && found && written.endsWith(`/${found}`);
+  return !basePath || !explicit || whole ? found : null;
 }
 
 // A button that reads as part of the text and opens `file` in the code pane.
@@ -311,26 +311,46 @@ function anchorButton(rawHref, ctx, title = `Jump to ${rawHref}`) {
 // (src/site/image_routes.rs).
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 
+// The image file of the repository the address `href` of a file's image names, or null. The
+// address is one as GitHub takes them: `%20` for a space, and a `?query` or `#fragment` that
+// is no part of the file's name (`pic.png?raw=true`, `logo.png#gh-dark-mode-only`). An
+// address with a scheme or a host names no file, and neither does one the repository's
+// index does not know.
+function imageFile(href, basePath) {
+  let written = href.replace(/[?#].*$/s, "");
+  try {
+    written = decodeURIComponent(written);
+  } catch {
+    // Not percent-encoded after all: the name as written.
+  }
+  if (!written || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(written)) return null;
+  const path = pathNamed(written, basePath);
+  return path && IMAGE_FILE.test(path) ? path : null;
+}
+
 // An image a Markdown file shows (`part`, an `image` of ui/markdown.js): the file of the
 // repository its address names, found as a link's file is, drawn from `GET /api/image`.
 // One that names no image file here, and one the app will not serve (missing, too large,
-// not an image by its bytes), is its label, as an image of any other address is.
+// not an image by its bytes), is its label, as an image of any other address is; so is
+// every image of a view that draws no files (`ctx.images`).
 function imageNode(part, ctx, links) {
   const label = () => {
     const parts = [{ type: "text", text: part.alt || "image" }];
     const holder = appendInline(el("span"), [{ type: "ref", href: part.href, parts }], ctx, links);
     return holder.childNodes[0];
   };
-  const named = fileLinks ? fileNamed(part.href, ctx.basePath) : null;
-  if (!named || named.line !== null || !IMAGE_FILE.test(named.path)) return label();
+  const path = ctx.images && fileLinks ? imageFile(part.href, ctx.basePath) : null;
+  if (!path) return label();
   const image = el("img", "md-image");
   image.alt = part.alt;
   image.loading = "lazy";
   image.decoding = "async";
+  // Not to be dragged out of the page as a file, or onto its own text.
+  image.draggable = false;
   if (part.width) image.width = part.width;
   if (part.height) image.height = part.height;
   image.addEventListener("error", () => image.replaceWith(label()), { once: true });
-  image.src = `api/image?path=${encodeURIComponent(named.path)}`;
+  image.src = `api/image?path=${encodeURIComponent(path)}`;
   return image;
 }
 
@@ -664,10 +684,15 @@ function frontMatterBlock(block) {
 const noteAnchor = (number) => `fn:${number}`;
 const citeAnchor = (number, ref) => (ref === 1 ? `fnref:${number}` : `fnref:${number}:${ref}`);
 
-// A footnote cited in the text: its number, raised, which jumps to the note.
-function footnoteRef(part, ctx) {
+// A footnote cited in the text: its number, raised, which jumps to the note. In a link's
+// label (`links` false) it is the number alone, as the link is what a click follows there.
+function footnoteRef(part, ctx, links) {
   const mark = el("sup", "md-footnote-ref");
   mark.setAttribute("data-md-anchor", citeAnchor(part.number, part.ref));
+  if (!links) {
+    mark.textContent = String(part.number);
+    return mark;
+  }
   const jump = anchorButton(`#${noteAnchor(part.number)}`, ctx, `Footnote ${part.number}`);
   jump.textContent = String(part.number);
   mark.append(jump);
@@ -758,7 +783,14 @@ function appendInline(node, parts, context, links = true) {
   const ctx =
     typeof context === "object" && context !== null
       ? context
-      : { files: Boolean(context), isDocument: false, basePath: null, onAnchor: null, view: null };
+      : {
+          files: Boolean(context),
+          images: false,
+          isDocument: false,
+          basePath: null,
+          onAnchor: null,
+          view: null,
+        };
   const files = Boolean(ctx.files);
   const plainCtx = { ...ctx, files: false };
   for (const part of parts) {
@@ -806,7 +838,7 @@ function appendInline(node, parts, context, links = true) {
     } else if (part.type === "image") {
       node.append(imageNode(part, ctx, links));
     } else if (part.type === "footnote") {
-      node.append(footnoteRef(part, ctx));
+      node.append(footnoteRef(part, ctx, links));
     } else if (part.type === "span") {
       appendInline(node, part.parts, ctx, links);
     } else {

@@ -26,13 +26,21 @@ const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)([^\n]*)$/;
 const RULE = /^\s*([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
 const QUOTE = /^\s*>[ \t]?(.*)$/;
+// The line under a file's paragraph that makes it a heading: of `=` a first level, of `-` a
+// second.
+const SETEXT = /^ {0,3}(=+|-+)[ \t]*$/;
 // An item's marker, then its text. The text may be yet to come (`- `, `2.`), as it is for a
 // moment in every list that streams; a number alone on its line is an item only when it is
 // short, so a sentence that ends `in\n2024.` stays one.
 const ITEM = /^(\s*)([-*+]|(\d{1,9})[.)])(?:(\s+)(\S.*))?\s*$/;
-const DETAILS_OPEN = /^\s*<details(?:\s+([^>]*))?>/i;
-const SUMMARY = /^\s*<summary(?:\s+[^>]*)?>([\s\S]*?)<\/summary\s*>/i;
+// A `<details>` opens as GitHub's own forms write it: its tag at the start of a line, with
+// nothing after it or its `<summary>`. A sentence that starts with the word (`<details>
+// blocks are folded`) opens none.
+const DETAILS_OPEN = /^(\s*<details(?:\s+([^>]*))?>)\s*(?:$|<summary[\s>])/i;
 const DETAILS_CLOSE = /^\s*<\/details>\s*$/i;
+const DETAILS_CLOSE_TAG = /<\/details\s*>/iy;
+const SUMMARY_OPEN = /^\s*<summary(?:\s+[^>]*)?>/i;
+const SUMMARY_CLOSE_TAG = /<\/summary\s*>/iy;
 const HTML_HR = /^\s*<hr(?:\s+[^>]*)?\s*\/?>\s*$/i;
 const HTML_HEADING_OPEN = /^\s*<h([1-6])(?:\s+[^>]*)?>/i;
 const HTML_PRE_OPEN = /^\s*<pre(?:\s+[^>]*)?>/i;
@@ -106,7 +114,7 @@ function startsBlock(line) {
     RULE.test(line) ||
     HEADING.test(line) ||
     QUOTE.test(line) ||
-    DETAILS_OPEN.test(line) ||
+    detailsOpening(line) !== null ||
     DETAILS_CLOSE.test(line) ||
     HTML_HR.test(line) ||
     HTML_HEADING_OPEN.test(line) ||
@@ -176,11 +184,15 @@ function footnotes(lines) {
     }
     const own = [defined[2]];
     let next = index + 1;
+    // Only its first paragraph goes on unindented: after a blank line, what is not indented
+    // is the text's again, also right under an indented block.
+    let lazy = true;
     for (;;) {
-      while (next < lines.length && carriesOn(lines[next])) {
+      while (next < lines.length && carriesOn(lines[next], lazy)) {
         own.push(outdent(lines[next], 4));
         next += 1;
       }
+      lazy = false;
       let ahead = next;
       while (ahead < lines.length && lines[ahead].trim() === "") ahead += 1;
       if (ahead === next || ahead >= lines.length || indentOf(lines[ahead]) < 4) break;
@@ -193,11 +205,11 @@ function footnotes(lines) {
   return { rest, notes };
 }
 
-// Whether `line` is more of the footnote above it: indented under it, or the next line of
-// its paragraph.
-function carriesOn(line) {
+// Whether `line` is more of the footnote above it: indented under it, or, when `lazy`, the
+// next line of its paragraph.
+function carriesOn(line, lazy) {
   if (line.trim() === "" || FOOTNOTE.test(line)) return false;
-  return indentOf(line) >= 4 || !(startsBlock(line) || itemOf(line));
+  return indentOf(line) >= 4 || (lazy && !(startsBlock(line) || itemOf(line)));
 }
 
 // The citation of a footnote the file defines that starts at `index`, as `{ part, next }`,
@@ -217,18 +229,28 @@ function citedAt(text, index) {
   };
 }
 
+const FRONT_MATTER_KEY = /^[A-Za-z_][\w.-]*:(?:\s|$)/;
 const FRONT_MATTER_ENTRY = /^([A-Za-z_][\w.-]*):[ \t]+(\S.*)$/;
 
 // The YAML front matter a file starts with: the lines between a first line of `---` and the
 // next of `---` or `...`, as `{ block, next }`, `next` the index of the first line after it,
 // or null when the file starts with none. Lines of `key: value` are its `entries`; anything
-// more (a list, a nested map, a block of text) is shown as it is written, as `text`. An
-// empty one has no block.
+// more (a list, a nested map, a block of text) is shown as it is written, as `text`. A file
+// that starts with a rule has none: a blank line under the first `---`, or no line that
+// names a key, and the lines are the document's; nor does a `---` inside fenced code close it.
 function frontMatter(lines) {
-  if (!/^---[ \t]*$/.test(lines[0])) return null;
-  const end = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)[ \t]*$/.test(line));
+  if (!/^---[ \t]*$/.test(lines[0]) || (lines[1] ?? "").trim() === "") return null;
+  let end = -1;
+  let fence = null;
+  for (let index = 1; index < lines.length && end === -1; index += 1) {
+    if (fence) {
+      if (fence.close.test(lines[index])) fence = null;
+    } else if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[index])) end = index;
+    else fence = fenceOpen(lines[index]);
+  }
   if (end === -1) return null;
   const written = lines.slice(1, end);
+  if (!written.some((line) => FRONT_MATTER_KEY.test(line))) return null;
   const entries = [];
   let plain = true;
   for (const line of written) {
@@ -243,10 +265,9 @@ function frontMatter(lines) {
     const quoted = value.match(/^(["'])(.*)\1$/);
     entries.push([entry[1], quoted ? quoted[2] : value]);
   }
-  const text = written.join("\n").trim();
-  let block = null;
-  if (plain && entries.length > 0) block = { type: "frontmatter", entries };
-  else if (text !== "") block = { type: "frontmatter", text };
+  const block = plain
+    ? { type: "frontmatter", entries }
+    : { type: "frontmatter", text: written.join("\n").trim() };
   return { block, next: end + 1 };
 }
 
@@ -255,7 +276,7 @@ function frontMatter(lines) {
 const proseLine = (line) => (file ? line.trimStart() : line.trim());
 
 // The lines of a file's paragraph as one text. A line that ends in two spaces or a backslash
-// breaks there, and is written with the backslash `inline` reads as a break; any other is
+// breaks there, and keeps them and its line break for `inline` to read as one; any other is
 // joined to the next with a space.
 function unwrapped(lines) {
   return lines
@@ -263,7 +284,7 @@ function unwrapped(lines) {
       const bare = line.trimEnd();
       if (index === lines.length - 1) return bare;
       if (/(?:^|[^\\])(?:\\\\)*\\$/.test(bare)) return `${bare}\n`;
-      return line.length - bare.length >= 2 ? `${bare}\\\n` : `${bare} `;
+      return line.length - bare.length >= 2 ? `${bare}  \n` : `${bare} `;
     })
     .join("");
 }
@@ -275,6 +296,20 @@ function blocksOf(inputLines, depth) {
   }
   const lines = [...inputLines];
   const unclosedHtml = new Set();
+  // Which line closes the `<details>` each line opens, found once for all of them and only
+  // when one opens; `added` counts the lines put in since the start, and `addedAt` those
+  // before the pairs were found, as every line still to come has moved down by that many.
+  let pairs = null;
+  let added = 0;
+  let addedAt = 0;
+  let addedLine = -1;
+  // Puts what followed a block's closing tag on its line back as the line after `at`.
+  const putBack = (at, text) => {
+    if (!text?.trim()) return;
+    lines.splice(at + 1, 0, text);
+    added += 1;
+    addedLine = at + 1;
+  };
   const blocks = [];
   let paragraph = [];
   const flush = () => {
@@ -296,6 +331,14 @@ function blocksOf(inputLines, depth) {
       blocks.push({ type: "code", lang: fence.lang, text: code.join("\n") });
       continue;
     }
+    const under = file && paragraph.length > 0 ? line.match(SETEXT) : null;
+    if (under) {
+      // Before a rule is looked for: `---` under a file's text is its heading's line.
+      const level = under[1][0] === "=" ? 1 : 2;
+      blocks.push({ type: "heading", level, inline: inline(unwrapped(paragraph)) });
+      paragraph = [];
+      continue;
+    }
     if (COMMENT_OPEN.test(line)) {
       // A comment, to the line that closes it, or to the end while a reply still streams it.
       let end = index;
@@ -315,18 +358,23 @@ function blocksOf(inputLines, depth) {
       blocks.push({ type: "hr" });
       continue;
     }
-    const detailsOpen = line.match(DETAILS_OPEN);
-    if (detailsOpen) {
-      const attrs = parseHtmlAttrs(detailsOpen[1] ?? "");
-      const open = Object.hasOwn(attrs, "open");
-      const parsed = detailsBlock(lines, index, open, depth, unclosedHtml);
-      if (parsed) {
-        flush();
-        blocks.push(parsed.block);
-        if (parsed.trailing?.trim()) {
-          lines.splice(parsed.endIndex + 1, 0, parsed.trailing);
+    const opening = detailsOpening(line);
+    if (opening) {
+      let close = index;
+      if (!opening.close) {
+        if (!pairs) {
+          pairs = detailsPairs(lines);
+          addedAt = added;
         }
-        index = parsed.endIndex;
+        // A line put back was no line when the pairs were found: it opens nothing.
+        const moved = added - addedAt;
+        const found = index === addedLine ? undefined : pairs.get(index - moved);
+        close = found === undefined ? -1 : found + moved;
+      }
+      if (close !== -1) {
+        flush();
+        blocks.push(detailsBlock(lines, index, close, opening, depth));
+        index = close;
         continue;
       }
     }
@@ -335,9 +383,7 @@ function blocksOf(inputLines, depth) {
       if (parsed) {
         flush();
         blocks.push(parsed.block);
-        if (parsed.trailing?.trim()) {
-          lines.splice(parsed.endIndex + 1, 0, parsed.trailing);
-        }
+        putBack(parsed.endIndex, parsed.trailing);
         index = parsed.endIndex;
         continue;
       }
@@ -347,9 +393,7 @@ function blocksOf(inputLines, depth) {
       if (parsed) {
         flush();
         blocks.push(parsed.block);
-        if (parsed.trailing?.trim()) {
-          lines.splice(parsed.endIndex + 1, 0, parsed.trailing);
-        }
+        putBack(parsed.endIndex, parsed.trailing);
         index = parsed.endIndex;
         continue;
       }
@@ -367,9 +411,7 @@ function blocksOf(inputLines, depth) {
       if (parsed) {
         flush();
         blocks.push(...parsed.blocks);
-        if (parsed.trailing?.trim()) {
-          lines.splice(parsed.endIndex + 1, 0, parsed.trailing);
-        }
+        putBack(parsed.endIndex, parsed.trailing);
         index = parsed.endIndex;
         continue;
       }
@@ -380,6 +422,9 @@ function blocksOf(inputLines, depth) {
       if (headerCells.length > 0 && headerCells.length === sepCells.length) {
         flush();
         const align = sepCells.map(tableCellAlign);
+        // Read before the rows, as it is written before them: a file's footnotes are
+        // numbered in the order they are read.
+        const header = headerCells.map(inline);
         const rows = [];
         index += 1;
         while (index + 1 < lines.length) {
@@ -391,7 +436,7 @@ function blocksOf(inputLines, depth) {
           for (let col = 0; col < align.length; col += 1) row.push(inline(cells[col] ?? ""));
           rows.push(row);
         }
-        blocks.push({ type: "table", align, header: headerCells.map(inline), rows });
+        blocks.push({ type: "table", align, header, rows });
         continue;
       }
     }
@@ -817,26 +862,88 @@ function htmlContainerBlock(lines, startIndex, tag, attrs, depth, unclosedHtml) 
   };
 }
 
-// The `<details>` that opens on `lines[startIndex]`, to the `</details>` that closes it: its
-// `<summary>`, when it starts with one, and the Markdown after it as blocks. The tags may
-// share their lines with the text (`<details><summary>More</summary>`), as GitHub's own
-// form writes them, and another `<details>` may be inside. Null when nothing closes it, and
-// its lines are then read as the text they are.
-function detailsBlock(lines, startIndex, open, depth, unclosedHtml) {
-  const collected = collectHtmlTag(lines, startIndex, "details", unclosedHtml);
-  if (!collected) return null;
-  const summary = collected.inner.match(SUMMARY);
-  const said = summary ? summary[1].replace(/\s*\n\s*/g, " ").trim() : "";
-  const body = summary ? collected.inner.slice(summary[0].length) : collected.inner;
+// Where the first tag `pattern` matches starts and ends in `text` from `from` on, as
+// `{ index, end }`, or null. A tag inside a code span is the code it is, and an escaped `<`
+// starts none.
+function tagOutsideCode(text, pattern, from) {
+  let index = from;
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === "\\") {
+      index += 2;
+    } else if (ch === "`") {
+      const run = runOf(text, index);
+      index = codeSpan(text, index + run, run)?.next ?? index + run;
+    } else {
+      const match = ch === "<" ? at(pattern, text, index) : null;
+      if (match) return { index, end: index + match[0].length };
+      index += 1;
+    }
+  }
+  return null;
+}
+
+// How `line` opens a `<details>`, as `{ open, from, close }`, or null when it opens none:
+// `from` is where what it holds starts, and `close` where its closing tag is when that ends
+// this same line (`<details><summary>One</summary>text</details>`), else null. A line that
+// goes on after a closing tag is a sentence about the tags.
+function detailsOpening(line) {
+  const match = line.match(DETAILS_OPEN);
+  if (!match) return null;
+  const from = match[1].length;
+  const close = tagOutsideCode(line, DETAILS_CLOSE_TAG, from);
+  if (close && line.slice(close.end).trim() !== "") return null;
+  return { open: Object.hasOwn(parseHtmlAttrs(match[2] ?? ""), "open"), from, close };
+}
+
+// The line that closes the `<details>` each line of `lines` opens, by the opening line's
+// index: a closing tag alone on its line closes the last one still open. Read in one pass,
+// so a text of many that never close is not searched again for each. Fenced code holds no
+// tags.
+function detailsPairs(lines) {
+  const pairs = new Map();
+  const open = [];
+  let fence = null;
+  lines.forEach((line, index) => {
+    if (fence) {
+      if (fence.close.test(line)) fence = null;
+      return;
+    }
+    fence = fenceOpen(line);
+    if (fence) return;
+    if (DETAILS_CLOSE.test(line)) {
+      if (open.length > 0) pairs.set(open.pop(), index);
+    } else if (detailsOpening(line)?.close === null) {
+      open.push(index);
+    }
+  });
+  return pairs;
+}
+
+// The `<details>` that `lines[start]` opens (`opening`, from `detailsOpening`) and
+// `lines[close]` closes: its `<summary>`, when it starts with one, and the Markdown after it
+// as blocks, which may hold other `<details>`.
+function detailsBlock(lines, start, close, opening, depth) {
+  const first = lines[start];
+  const inner = opening.close
+    ? first.slice(opening.from, opening.close.index)
+    : [first.slice(opening.from), ...lines.slice(start + 1, close)].join("\n");
+  let said = "";
+  let body = inner;
+  const summary = inner.match(SUMMARY_OPEN);
+  const ends = summary ? tagOutsideCode(inner, SUMMARY_CLOSE_TAG, summary[0].length) : null;
+  if (ends) {
+    said = inner
+      .slice(summary[0].length, ends.index)
+      .replace(/\s*\n\s*/g, " ")
+      .trim();
+    body = inner.slice(ends.end);
+  }
   return {
-    endIndex: collected.endIndex,
-    trailing: collected.trailing,
-    block: {
-      type: "details",
-      open,
-      summary: inline(said || "Details"),
-      blocks: blocksOf(body.split("\n"), depth + 1),
-    },
+    type: "details",
+    open: opening.open,
+    summary: inline(said || "Details"),
+    blocks: blocksOf(body.split("\n"), depth + 1),
   };
 }
 
@@ -1195,7 +1302,9 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
       const run = runOf(text, index);
       const span = unclosed.has(`\`${run}`) ? null : codeSpan(text, index + run, run);
       if (span) {
-        let code = text.slice(index + run, span.end).replaceAll("\n", " ");
+        // A line that ends inside code ends in a space, whatever a file's line ended with.
+        const written = text.slice(index + run, span.end);
+        let code = file ? written.replace(/ *\n/g, " ") : written.replaceAll("\n", " ");
         if (code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "")
           code = code.slice(1, -1);
         push({ type: "code", text: code });
@@ -1226,6 +1335,12 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
           index += 1;
         }
       }
+    } else if (file && inLink && text.startsWith("[^", index)) {
+      // A footnote cited in a link's label is cited all the same, and its note listed.
+      const cited = citedAt(text, index);
+      if (cited) push(cited.part);
+      else plain += ch;
+      index = cited ? cited.next : index + 1;
     } else if (ch === "!" && text[index + 1] === "[" && inLink) {
       // An image in a link's label, as a badge is written: what it says, and in a file the
       // image itself. The link around it is what a click follows.
@@ -1316,6 +1431,11 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
         plain += "~~";
         index += 2;
       }
+    } else if (file && ch === "\n" && plain.endsWith("  ")) {
+      // A file's line that ended in two spaces: a break, as the backslash above is.
+      plain = plain.trimEnd();
+      push({ type: "br" });
+      index += 1;
     } else if (ch === "&") {
       const entity = at(ENTITY, text, index);
       const name = entity?.[1].toLowerCase();

@@ -947,7 +947,7 @@ test("a file's front matter is a table of its keys, and its text when it is more
     { type: "heading", level: 1, inline: [text("Guide")] },
   ]);
   // A list, a nested map or a block of text is shown as it is written.
-  for (const yaml of ["tags:\n  - a\n  - b", "title: Guide\nnote: |\n  two\n  lines", "- a"]) {
+  for (const yaml of ["tags:\n  - a\n  - b", "title: Guide\nnote: |\n  two\n  lines"]) {
     assert.deepEqual(fileBlocks(`---\n${yaml}\n...\nText`), [
       { type: "frontmatter", text: yaml },
       paragraph(text("Text")),
@@ -957,14 +957,33 @@ test("a file's front matter is a table of its keys, and its text when it is more
   assert.deepEqual(fileBlocks("---\ntitle: Guide\n---"), [
     { type: "frontmatter", entries: [["title", "Guide"]] },
   ]);
-  assert.deepEqual(fileBlocks("---\n---\nText"), [paragraph(text("Text"))]);
+  assert.deepEqual(
+    fileBlocks("---\ntitle: Guide\n```\n---\n```\n---\nText").map((block) => block.type),
+    ["frontmatter", "paragraph"],
+  );
+  // A document that starts with a rule keeps its text: a blank line under the first `---`,
+  // or no line that names a key, and it is no front matter.
+  assert.deepEqual(types(fileBlocks("---\n\nIntro para\n\n---\n\nSecond")), [
+    "hr",
+    "paragraph",
+    "hr",
+    "paragraph",
+  ]);
+  assert.deepEqual(types(fileBlocks("---\n\ntitle: Guide\n---")), ["hr", "heading"]);
+  assert.deepEqual(types(fileBlocks("---\n- a\n- b\n---\nText")), [
+    "hr",
+    "list",
+    "hr",
+    "paragraph",
+  ]);
+  assert.deepEqual(types(fileBlocks("---\n---\nText")), ["hr", "hr", "paragraph"]);
   // Only what the file starts with, closed, is front matter: anything else is a rule.
   assert.deepEqual(types(fileBlocks("---\ntitle: Guide\n\nnever closed")), [
     "hr",
     "paragraph",
     "paragraph",
   ]);
-  assert.deepEqual(types(fileBlocks("Intro\n\n---\ntitle: Guide\n---")), [
+  assert.deepEqual(types(fileBlocks("Intro\n\n---\ntitle: Guide\n\n---")), [
     "paragraph",
     "hr",
     "paragraph",
@@ -1006,10 +1025,9 @@ test("<details> over several blocks: tags on the text's lines, Markdown inside, 
     assert.deepEqual(details.blocks[3].summary, [text("Inner")]);
     assert.deepEqual(types(details.blocks[3].blocks), ["heading"]);
   }
-  // All of it on one line, and text after the closing tag.
-  assert.deepEqual(markdownBlocks("<details><summary>One</summary>line</details> then"), [
+  // All of it on one line.
+  assert.deepEqual(markdownBlocks("<details><summary>One</summary>line</details>"), [
     { type: "details", open: false, summary: [text("One")], blocks: [paragraph(text("line"))] },
-    paragraph(text("then")),
   ]);
   // With no summary it is named as the browser would name it.
   assert.deepEqual(markdownBlocks("<details>\n\nBody\n\n</details>")[0].summary, [text("Details")]);
@@ -1088,7 +1106,6 @@ test("a file's images: one of the repository is drawn, and any other is its labe
         ["![x](/etc/pic.png)", "span.md-ref(x)"],
         ["![x](./missing.png)", "span.md-ref(x)"],
         ["![x](notes.txt)", "button.md-file(x)"],
-        ["![x](pic.png#L3)", "button.md-file(x)"],
         ["![x](javascript:alert(1))", "span.md-ref(x)"],
         ["![x](data:image/png;base64,iVBORw0KGgo=)", "span.md-ref(x)"],
         ["![x](http://a.example/pic.png)", "span.md-ref(x)"],
@@ -1278,4 +1295,230 @@ test("fillMarkdown draws footnotes as jumps between the text and the notes, with
       outline(view.childNodes[1]),
       "section.md-footnotes(ol(li(p(Note. button.md-file.md-anchor.md-footnote-back(↩\uFE0E)))))",
     );
+  }));
+
+test("a sentence about <details> is a sentence: only GitHub's forms of the tags fold", () =>
+  withDocument(() => {
+    const about =
+      "<details> blocks are now parsed in block form.\n\nImportant finding: X is broken.\n\n" +
+      "The closing `</details>` tag may share a line.\n\nAfter.";
+    const told = [
+      paragraph(text("<details> blocks are now parsed in block form.")),
+      paragraph(text("Important finding: X is broken.")),
+      paragraph(
+        text("The closing "),
+        { type: "code", text: "</details>" },
+        text(" tag may share a line."),
+      ),
+      paragraph(text("After.")),
+    ];
+    const oneLine = "<details> is an HTML tag. Close with </details> always.";
+    for (const read of [markdownBlocks, fileBlocks]) {
+      assert.deepEqual(read(about), told);
+      assert.deepEqual(read(oneLine), [paragraph(text(oneLine))]);
+      // Text after a closing tag, a closing tag that only ends a later line, and a closing
+      // tag in code on the line that opens: none closes anything.
+      for (const source of [
+        "<details><summary>One</summary>line</details> then",
+        "<details>\n<summary>One</summary>\n\nBody ends in </details>\n\nAfter.",
+        "<details><summary>One</summary> see `</details>`",
+      ]) {
+        assert.equal(types(read(source)).includes("details"), false, source);
+      }
+      // A `</summary>` in code does not end the summary, on its line or over several.
+      for (const source of [
+        "<details><summary>The `</summary>` tag</summary>\n\nBody `</details>` here.\n\n</details>",
+        "<details>\n<summary>\nThe `</summary>`\ntag\n</summary>\n\nBody `</details>` here.\n\n</details>",
+      ]) {
+        assert.deepEqual(read(source), [
+          {
+            type: "details",
+            open: false,
+            summary: [text("The "), { type: "code", text: "</summary>" }, text(" tag")],
+            blocks: [
+              paragraph(text("Body "), { type: "code", text: "</details>" }, text(" here.")),
+            ],
+          },
+        ]);
+      }
+      // A summary never closed is no summary: all of it is the body.
+      const [unsummed] = read("<details>\n<summary>Never closed\n\nBody\n</details>");
+      assert.deepEqual(unsummed.summary, [text("Details")]);
+      assert.deepEqual(types(unsummed.blocks), ["paragraph", "paragraph"]);
+    }
+    // As a reply streams, the sentence stays paragraphs, also once a later line holds the
+    // closing tag in its prose.
+    const stream = `${about}\n\nClose with </details> always.\n\n</details> is the tag.`;
+    const whole = new FakeNode("div");
+    fillMarkdown(whole, stream);
+    const streamed = new FakeNode("div");
+    for (let end = 9; end < stream.length + 9; end += 9) {
+      fillMarkdown(streamed, stream.slice(0, end));
+      const drawn = JSON.stringify(serialize(streamed));
+      assert.equal(drawn.includes('"details"'), false, stream.slice(0, end));
+    }
+    assert.deepEqual(serialize(streamed), serialize(whole));
+    assert.equal(whole.childNodes.length, 6);
+  }));
+
+test("<details> that never close, or close out of step, are read in no time", () => {
+  const timed = (source) => {
+    const started = performance.now();
+    const blocks = markdownBlocks(source);
+    return [performance.now() - started, blocks];
+  };
+  for (const source of [
+    `${"<details>x\n".repeat(4000)}</details>`,
+    "<details> a </details> <details>\n".repeat(3000),
+    "<details>\n".repeat(20_000),
+    `${"<details>\n".repeat(4000)}</details>`,
+    "<details><summary>a</summary>\n".repeat(4000),
+  ]) {
+    const [took] = timed(source);
+    assert.ok(took < 250, `${took} ms for ${source.slice(0, 40)}`);
+  }
+  // Two open and one closes, six thousand times: each inner one folds, and each outer one,
+  // which nothing closes, is text. Seconds before the pairs were matched in one pass.
+  const [took, blocks] = timed("<details>\n<details>\nx\n</details>\n".repeat(6000));
+  assert.ok(took < 1500, `${took} ms`);
+  assert.equal(blocks.filter((block) => block.type === "details").length, 6000);
+  assert.equal(blocks.filter((block) => block.type === "paragraph").length, 6000);
+  // What a block's closing tag left on its line is a line of its own, and the pairs found
+  // before it still hold for the lines after it.
+  const mixed = markdownBlocks(
+    "<details>\n\nA\n\n</details>\n<div>x</div> <details>\n<details>\n\nB\n\n</details>",
+  );
+  assert.deepEqual(types(mixed), ["details", "paragraph", "paragraph", "details"]);
+  assert.deepEqual(mixed[3].blocks, [paragraph(text("B"))]);
+});
+
+test("a file's code spans, setext headings and rules", () => {
+  // A line that ends inside code ends in a space, whatever it ended with.
+  assert.deepEqual(fileBlocks("x `a  \nb` y  \nz **b**  \nq `c\\\nd`"), [
+    paragraph(
+      text("x "),
+      { type: "code", text: "a b" },
+      text(" y"),
+      { type: "br" },
+      text("z "),
+      { type: "strong", parts: [text("b")] },
+      { type: "br" },
+      text("q "),
+      { type: "code", text: "c\\ d" },
+    ),
+  ]);
+  const heading = (level, ...parts) => ({ type: "heading", level, inline: parts });
+  assert.deepEqual(
+    fileBlocks("Title\n=====\n\nSub\ntitle\n---\n\n---\n\n- a\n---\n\n===\ntext\n\nEnd\n- - -"),
+    [
+      heading(1, text("Title")),
+      heading(2, text("Sub title")),
+      { type: "hr" },
+      {
+        type: "list",
+        ordered: false,
+        loose: false,
+        items: [{ task: null, blocks: [paragraph(text("a"))] }],
+      },
+      { type: "hr" },
+      paragraph(text("=== text")),
+      paragraph(text("End")),
+      { type: "hr" },
+    ],
+  );
+  // A reply has no such headings: a line of dashes under its text is the rule it was.
+  assert.deepEqual(markdownBlocks("Title\n=====\n\nSub\n---"), [
+    paragraph(text("Title\n=====")),
+    paragraph(text("Sub")),
+    { type: "hr" },
+  ]);
+});
+
+test("a file's footnotes: where a note ends, tables in reading order, and a link's label", () =>
+  withDocument(() => {
+    const cite = (number, ref) => ({ type: "footnote", number, ref });
+    // What is not indented after a note's indented block is the text's, with no blank line
+    // between them either.
+    const ended = fileBlocks(
+      "A[^a]\n\n[^a]: First\ngoes on.\n\n    More.\nNot the note's.\n\nAfter.",
+    );
+    assert.deepEqual(ended, [
+      paragraph(text("A"), cite(1, 1)),
+      paragraph(text("Not the note's.")),
+      paragraph(text("After.")),
+      {
+        type: "footnotes",
+        notes: [{ refs: 1, blocks: [paragraph(text("First goes on.")), paragraph(text("More."))] }],
+      },
+    ]);
+    // A table's header is read before its rows.
+    const table = fileBlocks("| h[^b] | x |\n|---|---|\n| r[^a] | r[^b] |\n\n[^a]: A\n[^b]: B");
+    assert.deepEqual(table[0].header[0], [text("h"), cite(1, 1)]);
+    assert.deepEqual(table[0].rows[0], [
+      [text("r"), cite(2, 1)],
+      [text("r"), cite(1, 2)],
+    ]);
+    assert.deepEqual(table[1].notes, [
+      { refs: 2, blocks: [paragraph(text("B"))] },
+      { refs: 1, blocks: [paragraph(text("A"))] },
+    ]);
+    // Cited in a link's label, the note is listed, and its number there is no button.
+    const view = new FakeNode("div");
+    fillMarkdown(view, "[see[^a]](https://a.example)\n\n[^a]: A", { document: true });
+    assert.equal(
+      outline(view),
+      "div(p(a.md-link(seesup.md-footnote-ref(1)))" +
+        "section.md-footnotes(ol(li(p(A button.md-file.md-anchor.md-footnote-back(↩\uFE0E))))))",
+    );
+    const mark = view.childNodes[0].childNodes[0].childNodes[1];
+    assert.equal(mark.attrs["data-md-anchor"], "fnref:1");
+    assert.equal(mark.childNodes.length, 0);
+  }));
+
+test("a file's images as they are commonly written, and none in a view that draws no files", () =>
+  withDocument(() => {
+    setFileLinks({
+      resolve: fileIndex(["docs/guide.md", "docs/my pic.png", "docs/pic.png", "art/a#b.png"]),
+      open: () => {},
+    });
+    try {
+      const draw = (source, options = {}) => {
+        const view = new FakeNode("div");
+        fillMarkdown(view, source, { document: true, basePath: "docs/guide.md", ...options });
+        return view.childNodes[0].childNodes[0];
+      };
+      for (const [written, path] of [
+        ["![x](my%20pic.png)", "docs%2Fmy%20pic.png"],
+        ["![x](<my pic.png>)", "docs%2Fmy%20pic.png"],
+        ["![x](pic.png?raw=true)", "docs%2Fpic.png"],
+        ["![x](pic.png#gh-dark-mode-only)", "docs%2Fpic.png"],
+        ["![x](./pic.png?raw=true#L3)", "docs%2Fpic.png"],
+        ["![x](../art/a%23b.png)", "art%2Fa%23b.png"],
+        ['<img src="my%20pic.png?raw=true">', "docs%2Fmy%20pic.png"],
+      ]) {
+        const image = draw(written);
+        assert.equal(image.tag, "img", written);
+        assert.equal(image.src, `api/image?path=${path}`, written);
+        assert.equal(image.draggable, false);
+      }
+      // Still only a file the repository's index knows, by a path that stays inside it.
+      for (const written of [
+        "![x](%2e%2e/%2e%2e/etc/pic.png)",
+        "![x](..%2F..%2Fdocs%2Fpic.png)",
+        "![x](missing%20pic.png)",
+        "![x](%E0%A4%A.png)",
+        "![x](?raw=true)",
+        "![x](javascript%3Aalert(1).png)",
+        "![x](JAVASCRIPT:alert(1)//pic.png)",
+        "![x](//a.example/pic.png?x=docs/pic.png)",
+        "![x](https%3A//a.example/pic.png)",
+      ]) {
+        assert.notEqual(draw(written).tag, "img", written);
+      }
+      // A view told to draw no files asks for none.
+      const off = draw('![x](pic.png) <img src="pic.png">', { files: false });
+      assert.equal(outline(off.parentNode), "p(span.md-ref(x) span.md-ref(image))");
+    } finally {
+      setFileLinks(null);
+    }
   }));
