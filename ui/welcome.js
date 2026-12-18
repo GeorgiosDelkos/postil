@@ -1,15 +1,20 @@
 // The projects screen.
 //
-// One window shows one project. Without one, or to switch, this screen shows the projects as
-// tiles, the open one lit by how it stands, and Open Folder; a folder dropped on the window
-// opens too. Opening another project replaces the current one in the Rust process; the page
-// then reloads, which resets everything it drew.
+// One window shows one project. Without one, or to switch, this screen opens like a book: on
+// the left page the greeting and the day's quote, on the right the projects as a table of
+// contents, the open one lit by how it stands, and Open a folder; a folder dropped on the
+// window opens too. Opening another project replaces the current one in the Rust process; the
+// page then reloads, which resets everything it drew.
 
 import { $, el, showToast, uiIcon } from "./dom.js";
-import { dailyFallbackQuote, nextFallbackQuote } from "./welcome-quotes.js";
+import { dailyFallbackQuote, dayLine, nextFallbackQuote, partOfDay } from "./welcome-quotes.js";
 
 // How long an open waits for what must be saved first (`beforeSwitch`).
 const SAVE_WAIT_MS = 2000;
+// How long the screen's parts take to come in as it shows (cockpit.css, `.is-arriving`).
+const ARRIVE_MS = 900;
+// The projects a digit opens.
+const NUMBERED = 9;
 
 // `state` is the page's state: the screen reads `projectOpen` and `repo`, and sets
 // `switching` while a project opens. `guardDraft(action)` returns true when a draft must be
@@ -41,6 +46,7 @@ export function welcomeScreen({
   let recentKnown = false;
   let recentGen = 0;
   const removing = new Set();
+  let arriving = null;
   // Checked before the dialog opens too, so a folder is never chosen only to be refused.
   function chooseFolder() {
     if (!guardDraft("opening another project")) window.ipc.postMessage("choose-folder");
@@ -188,7 +194,35 @@ export function welcomeScreen({
     const said = recentProjects.length === 0 && recentKnown ? "Welcome" : "Where were we";
     const mark = said === "Welcome" ? "." : "?";
     $("welcome-title").textContent = userName ? `${said}, ${userName}${mark}` : `${said}${mark}`;
-    $("welcome-quote").textContent = `“${currentQuote.quote}” ${currentQuote.author}`;
+    drawQuote();
+  }
+
+  // The quote as an epigraph: its words, who said them, and that another can be asked for.
+  // Drawn only when it changed, so that what comes in with it comes in once.
+  let quoteDrawn = null;
+  function drawQuote() {
+    const words = `${currentQuote.quote}\n${currentQuote.author}`;
+    if (quoteDrawn === words) return;
+    quoteDrawn = words;
+    const by = el("span", "welcome-quote-by");
+    by.append(
+      el("span", "welcome-quote-author", `— ${currentQuote.author}`),
+      el("span", "welcome-quote-more", "Another"),
+    );
+    $("welcome-quote").replaceChildren(
+      el("span", "welcome-quote-text", `“${currentQuote.quote}”`),
+      by,
+    );
+  }
+
+  // The hour colours the page, and the day stands over the greeting.
+  function drawDay(now = new Date()) {
+    const part = partOfDay(now);
+    for (const each of ["morning", "afternoon", "evening", "night"]) {
+      welcomeEl.classList.remove(`at-${each}`);
+    }
+    welcomeEl.classList.add(`at-${part}`);
+    $("welcome-day").textContent = dayLine(now);
   }
 
   // Reads the day's quote, or with `fresh` another; one of the page's own without an answer.
@@ -212,12 +246,24 @@ export function welcomeScreen({
   function showWelcome() {
     leaveFocus();
     document.body.classList.add("welcome-mode");
+    const wasHidden = welcomeEl.hidden;
     welcomeEl.hidden = false;
     // A question hidden with the screen (a draft to save first) still stands.
     if (asking !== null) $("welcome-error").hidden = false;
+    // The parts come in one after another, once: what is drawn again later stands still, as
+    // does a screen shown again while it shows (an open that failed).
+    if (wasHidden) {
+      welcomeEl.classList.add("is-arriving");
+      clearTimeout(arriving);
+      arriving = setTimeout(() => welcomeEl.classList.remove("is-arriving"), ARRIVE_MS);
+      arriving.unref?.();
+    }
+    drawDay();
     drawGreeting();
     if (loadQuote && !quoteLoadedOnce) void refreshQuote();
-    drawProjects();
+    // With no project open, the list waits to be read: Open a folder alone would look like a
+    // first run for a moment.
+    if (recentKnown || state.projectOpen) drawProjects();
     void loadRecent();
     onToggle();
     focusTile($("recent").firstElementChild);
@@ -241,6 +287,8 @@ export function welcomeScreen({
   // `keepQuestion` hid it for), nor while an answer is on its way: its outcome decides.
   function hideWelcome({ keepQuestion = false } = {}) {
     const wasShown = !welcomeEl.hidden;
+    clearTimeout(arriving);
+    welcomeEl.classList.remove("is-arriving");
     if (!keepQuestion && wasShown && !state.switching) dropQuestion();
     document.body.classList.remove("welcome-mode");
     welcomeEl.hidden = true;
@@ -254,16 +302,67 @@ export function welcomeScreen({
     return path.replace(/^\/Users\/[^/]+(?=\/|$)/, "~");
   }
 
-  // A light with `icon` in it over `name`; the rest is `title`, its hover text.
-  function tile({ icon, tone = "rest", name, title, run }) {
-    const node = el("button", `tile project-tile tone-${tone}`);
+  // The folder `path` is in: the name stands before it on the line already.
+  function folderOf(path) {
+    return path.replace(/\/[^/]*\/?$/, "") || "/";
+  }
+
+  // A line of the contents: `number` (the digit that opens it, or none), a light with `icon`
+  // in it, `name`, and after the dots `where` it is or how it stands; `title` is its hover
+  // text.
+  function tile({ icon, tone = "rest", number = "", name, where = "", title, run }) {
+    const node = el("button", `project-tile tone-${tone}`);
     node.type = "button";
     node.title = title;
     const light = el("span", "orb");
     light.append(uiIcon(icon));
-    node.append(light, el("span", "tile-name", name));
+    const dots = el("span", "project-dots");
+    dots.setAttribute("aria-hidden", "true");
+    node.append(
+      el("span", "project-number", number),
+      light,
+      el("span", "tile-name", name),
+      dots,
+      el("span", "project-where", where),
+    );
     node.addEventListener("click", run);
     return node;
+  }
+
+  // The button of a line of the contents: the line itself, or the one in its slot.
+  function tileOf(entry) {
+    return entry?.classList?.contains?.("project-slot") ? entry.firstElementChild : entry;
+  }
+
+  // The keys of the screen: a digit opens the project it numbers, and the arrows move down and
+  // up the contents. Returns whether the key was one of them.
+  function key(event) {
+    if (event.metaKey || event.ctrlKey || event.altKey) return false;
+    // A key typed into a field is the field's.
+    const target = event.target;
+    if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "")) {
+      return false;
+    }
+    const entries = [...$("recent").children];
+    if (/^[1-9]$/.test(event.key)) {
+      // A key held down opens once, and nothing opens over a project that is opening.
+      if (event.repeat || state.switching) return false;
+      const node = tileOf(entries[Number(event.key) - 1]);
+      // The last line is Open a folder, which has no number.
+      if (!node || node === entries.at(-1) || node.disabled) return false;
+      event.preventDefault?.();
+      node.click();
+      return true;
+    }
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step || entries.length === 0) return false;
+    event.preventDefault?.();
+    const at = entries.findIndex(
+      (entry) => entry === document.activeElement || entry.contains?.(document.activeElement),
+    );
+    const next = at < 0 ? (step > 0 ? 0 : entries.length - 1) : at + step;
+    focusTile(entries[Math.max(0, Math.min(entries.length - 1, next))]);
+    return true;
   }
 
   function focusTile(entry) {
@@ -316,18 +415,23 @@ export function welcomeScreen({
     }
   }
 
-  // The tiles: the open project first, the others as they were opened last, and Open.
+  // The contents: the open project first, the others as they were opened last, and Open a
+  // folder. With none of them yet, opening one is all the page asks for (`is-first`).
   function drawProjects(restoreFocusAt = -1) {
     const recentEl = $("recent");
     const here = state.projectOpen ? state.repo : null;
     const isHere = ({ path }) => path === here?.root;
     const others = recentProjects.filter((project) => !isHere(project)).slice(0, here ? 10 : 11);
-    const tiles = others.map((project) => {
+    // The open project takes the first number.
+    const numberAt = (index) => (index < NUMBERED ? String(index + 1) : "");
+    const tiles = others.map((project, index) => {
       const path = homeShort(project.path);
       const slot = el("div", `project-slot${project.exists ? "" : " is-missing"}`);
       const node = tile({
         icon: "folder",
+        number: numberAt(index + (here ? 1 : 0)),
         name: project.name,
+        where: project.exists ? folderOf(path) : "Moved or deleted",
         title: project.exists ? path : `${path}\nMoved or deleted`,
         run: () => requestProject("api/open", project.path),
       });
@@ -347,13 +451,15 @@ export function welcomeScreen({
       const { tone, text } = projectState();
       const title = [homeShort(here.root ?? ""), text].filter(Boolean).join("\n");
       const run = () => hideWelcome();
-      const node = tile({ icon: "folder", tone, name: here.name, title, run });
+      const where = text ? `Open · ${text}` : "Open";
+      const node = tile({ icon: "folder", tone, number: "1", name: here.name, where, title, run });
       node.setAttribute("aria-current", "true");
       tiles.unshift(node);
     }
     const open = tile({
       icon: "plus",
-      name: "Open",
+      name: "Open a folder…",
+      where: "⌘O",
       title: "Open a folder, or drop one on the window (⌘O)",
       run: chooseFolder,
     });
@@ -363,6 +469,11 @@ export function welcomeScreen({
       (child) => child === document.activeElement || child.contains?.(document.activeElement),
     );
     recentEl.replaceChildren(...tiles);
+    const first = recentKnown && tiles.length === 1;
+    if (first) welcomeEl.classList.add("is-first");
+    else welcomeEl.classList.remove("is-first");
+    $("welcome-label").textContent = first ? "Begin" : "Projects";
+    $("welcome-keys").replaceChildren(...keyHints(first, Boolean(here)));
     if (at >= 0) {
       focusTile(tiles[Math.min(at, tiles.length - 1)]);
     } else if (
@@ -373,14 +484,30 @@ export function welcomeScreen({
     }
   }
 
+  // What the keys do here, under the contents.
+  function keyHints(first, open) {
+    const hint = (keys, text) => {
+      const node = el("span", "welcome-key");
+      node.append(...keys.map((each) => el("kbd", "", each)), text);
+      return node;
+    };
+    if (first) return [hint(["⌘O"], "or drop a folder anywhere on the window")];
+    const hints = [hint(["1–9"], "open"), hint(["↑", "↓"], "move")];
+    if (open) hints.push(hint(["esc"], "back"));
+    return hints;
+  }
+
   async function loadRecent() {
     const gen = ++recentGen;
     const response = await fetch("api/recent");
     if (gen !== recentGen || removing.size > 0) return;
     recentProjects = response.ok ? await response.json() : [];
+    const waited = !recentKnown && !state.projectOpen;
     recentKnown = response.ok;
     drawGreeting();
     drawProjects();
+    // Nothing was drawn to take the focus as the screen showed.
+    if (waited && !welcomeEl.hidden) focusTile($("recent").firstElementChild);
   }
 
   $("welcome-quote").addEventListener("click", () => void refreshQuote({ fresh: true }));
@@ -398,6 +525,7 @@ export function welcomeScreen({
     show: showWelcome,
     hide: hideWelcome,
     isShown: () => !welcomeEl.hidden,
+    key,
     // The open project may stand another way now.
     refresh() {
       if (!welcomeEl.hidden) drawProjects();

@@ -142,3 +142,20 @@ export function nextFallbackQuote(currentText = "") {
   const next = idx >= 0 ? (idx + 1) % CURATED_QUOTES.length : 0;
   return CURATED_QUOTES[next];
 }
+
+// The part of the day at `date`, by its hour: the screen greets and colours by it.
+export function partOfDay(date = new Date()) {
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 12) return "morning";
+  if (hour >= 12 && hour < 18) return "afternoon";
+  if (hour >= 18 && hour < 23) return "evening";
+  return "night";
+}
+
+// What stands over the greeting: the part of the day, and the day, in the page's language.
+export function dayLine(date = new Date(), locale = "en") {
+  const day = date.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long" });
+  const part = partOfDay(date);
+  const said = part === "night" ? "Late night" : `Good ${part}`;
+  return `${said} · ${day}`;
+}

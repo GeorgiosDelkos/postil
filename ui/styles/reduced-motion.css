@@ -20,6 +20,13 @@
   .line-ruler.is-reading::after,
   .spine-head::after,
   .orb::after,
+  .welcome.is-arriving
+    :is(
+      .welcome-epigraph > *,
+      .welcome-contents > :not(.project-tiles),
+      .project-tiles > *
+    ),
+  .welcome-quote > span,
   .is-holding,
   .hover-hint:popover-open,
   .icon-button.is-busy .ui-icon {
@@ -36,6 +43,9 @@
   .switch,
   .switch::after,
   .tile,
+  .project-tile,
+  .project-number,
+  .welcome-quote-more,
   .agent-tile-actions,
   .project-remove,
   .wizard-step,
