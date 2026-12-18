@@ -46,6 +46,7 @@ mod sync;
 #[cfg(test)]
 mod testing;
 mod thread;
+mod update;
 mod usage;
 
 pub use crate::dictation::preflight_bundle;

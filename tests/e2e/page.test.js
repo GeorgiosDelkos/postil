@@ -6944,3 +6944,51 @@ test("the map is a view of its own, a node opens the code, and it can be put bes
   await page.locator("#code").waitFor();
   assert.ok(await page.locator("#map").isVisible(), "both");
 });
+
+test("Check for Updates… says why it failed, offers a release, installs it and relaunches", async (t) => {
+  const { page } = await openProject(t, "plain");
+  await page.evaluate(() => {
+    window.posted = [];
+    window.ipc.postMessage = (message) => window.posted.push(message);
+  });
+  const sheet = page.locator("#update-sheet");
+
+  // The test's site has no tools to ask GitHub with (src/update.rs, `NoTools`): the check
+  // fails, and the sheet says so instead of calling the app up to date.
+  await page.evaluate(() => window.postil.menu("check-for-updates"));
+  await sheet.getByText("Postil could not check for updates.").waitFor();
+  await sheet.getByRole("alert").filter({ hasText: "is not run in a test" }).waitFor();
+
+  const url = "https://github.com/GeorgiosDelkos/postil/releases/tag/v9.9.9";
+  const offer = { version: "9.9.9", notes: "## New\n\nFaster **maps**.", url, why: null };
+  const view = { current: "0.1.0", checked: true, update: null, installed: null };
+  let reply = { ...view, update: { ...offer, canInstall: false, why: "This copy is unsigned." } };
+  const asked = [];
+  await page.route(/\/api\/update\/(check|install|relaunch)$/, (route) => {
+    const path = new URL(route.request().url()).pathname;
+    asked.push(path.split("/").at(-1));
+    if (path.endsWith("/install")) {
+      return route.fulfill({ json: { ...view, update: reply.update, installed: "9.9.9" } });
+    }
+    return route.fulfill({ json: path.endsWith("/relaunch") ? {} : reply });
+  });
+
+  // A copy that cannot install is told of the release, and given its page only.
+  await sheet.getByRole("button", { name: "Try again" }).click();
+  await sheet.getByText("Postil 9.9.9 is available. You have 0.1.0.").waitFor();
+  await sheet.getByText("This copy is unsigned. Download it instead.").waitFor();
+  await sheet.locator(".update-notes strong").filter({ hasText: "maps" }).waitFor();
+  assert.equal(await sheet.getByRole("link", { name: /Release page/ }).getAttribute("href"), url);
+  assert.equal(await sheet.getByRole("button", { name: "Install" }).count(), 0);
+  await sheet.getByRole("button", { name: "Close" }).click();
+
+  // One that can installs on a click, and only relaunches on another.
+  reply = { ...view, update: { ...offer, canInstall: true } };
+  await page.evaluate(() => window.postil.menu("check-for-updates"));
+  await sheet.getByRole("button", { name: "Install" }).click();
+  await sheet.getByText("Postil 9.9.9 is installed. Relaunch to use it.").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.posted), []);
+  await sheet.getByRole("button", { name: "Relaunch" }).click();
+  await page.waitForFunction(() => window.posted.includes("quit"));
+  assert.deepEqual(asked, ["check", "check", "install", "relaunch"]);
+});

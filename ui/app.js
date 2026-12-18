@@ -67,6 +67,7 @@ import { codeMetrics, formatSlot, settingsEffects } from "./settings.js";
 import { reportOf, reviewOf } from "./status.js";
 import { buildTree } from "./tree.js";
 import { usageBar } from "./usage-bar.js";
+import { updateDialog } from "./update-dialog.js";
 import { usageDialog } from "./usage-dialog.js";
 import { command as voiceCommand, normalize as normalizeVoice } from "./voice.js";
 import { welcomeScreen } from "./welcome.js";
@@ -870,6 +871,12 @@ const finder = palette({
       { id: "settings", icon: "sliders", label: "Settings", key: "⌘,", run: () => settings.open() },
       { id: "usage", icon: "activity", label: "Usage", key: "⇧⌘U", run: () => usage.open() },
       { id: "setup", icon: "rocket", label: "Set up agents", run: () => wizard.open() },
+      {
+        id: "updates",
+        icon: "arrowDown",
+        label: "Check for updates",
+        run: () => void updates.check(),
+      },
       {
         id: "projects",
         icon: "grid",
@@ -2261,6 +2268,7 @@ window.postil = {
       settings.close();
       wizard.open();
     } else if (command === "usage") usage.open();
+    else if (command === "check-for-updates") void updates.check();
     else if (command === "focus-mode") toggleFocus();
     else if (command === "files") toggleFiles();
     else if (command === "map") toggleMap();
@@ -2665,6 +2673,8 @@ const usage = usageDialog($("usage"), {
   onView: (view) => liveQuotas.syncView(view),
 });
 $("usage").addEventListener("close", () => liveQuotas.refresh());
+
+const updates = updateDialog($("update-sheet"), { quit });
 $("open-usage").addEventListener("click", () => {
   usage.open();
 });
@@ -2814,6 +2824,8 @@ async function start() {
     return;
   }
   liveQuotas.start();
+  // Not in a benchmark, above: it measures the window, and asks no one anything.
+  updates.watch();
   // Commits made while Postil was closed are checked once it opens.
   void map.check().catch((error) => showError(error));
   if (settingsView?.firstRun) wizard.open({ firstRun: true, view: settingsView });

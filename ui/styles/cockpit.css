@@ -1285,6 +1285,29 @@ button.sheet-row:hover {
   grid-row: 3;
 }
 
+/* The update sheet (ui/update-dialog.js): what it says, then the release's own notes. */
+.update-say {
+  margin: 0;
+  padding: 12px 12px 0;
+  overflow-wrap: anywhere;
+  color: var(--text-strong);
+}
+
+.update-say.is-failed {
+  color: var(--removed);
+}
+
+.update-notes {
+  margin: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.update-link {
+  margin-right: auto;
+}
+
 .sheet-error {
   max-height: 96px;
   margin: 0;
