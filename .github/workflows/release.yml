@@ -10,7 +10,8 @@
 # - sign: in the Environment `release`, with the secrets, on a fresh runner. It runs no cargo and
 #   no other build code: it downloads the app, signs it with the hardened runtime, notarizes and
 #   staples it with scripts/sign.sh, checks that Gatekeeper sees a notarized Developer ID app of
-#   this team, uploads a zip of it to a draft release and publishes that last.
+#   this team, uploads a zip of it and the zip's SHA-256 (SHA256SUMS.txt) to a draft release
+#   and publishes that last.
 # Ordering steps within one job would not isolate the secrets: a process a build script forks
 # outlives its step and would see the unlocked keychain and the .p8 key. Each job runs on a
 # runner of its own, so the build's processes are gone before any secret is decrypted.
@@ -272,27 +273,73 @@ jobs:
             || { echo "::error::Gatekeeper does not see the app as notarized"; exit 1; }
           xcrun stapler validate "${APP}"
 
-      # A zip made by ditto keeps the bundle's signature and stapled ticket. The release is a
-      # draft until the zip is on it, then published, so no one downloads a half-made release.
+      # A zip made by ditto keeps the bundle's signature and stapled ticket. SHA256SUMS.txt lists
+      # its SHA-256 as `shasum -a 256` prints it, under the zip's bare name: the app's updater
+      # installs no release without it (src/update.rs, `SUMS`, and docs/updates.md), and
+      # `shasum -a 256 -c SHA256SUMS.txt` checks a download by hand.
+      #
+      # Then the zip is held to what the updater will require of it, on a copy unpacked from
+      # the zip as the updater unpacks it, so a release it would refuse is never published:
+      # the list names the zip with its digest (all `shasum -c` shows here is that the list is
+      # well formed, the file being the one it was just made from); the zip holds Postil.app
+      # alone; `codesign` accepts it against the updater's own requirement, for this team (a
+      # test in src/update/tests.rs holds the two texts to each other); Gatekeeper sees a
+      # notarized Developer ID app; and its version is the tag's. A dry run does all of it too.
+      - name: Zip the app, and prove the zip as the updater will (fail-closed)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          version="$(plutil -extract CFBundleShortVersionString raw -o - "${APP}/Contents/Info.plist")"
+          if [ -n "${RELEASE_TAG}" ] && [ "${RELEASE_TAG}" != "v${version}" ]; then
+            echo "::error::the app is version ${version}, and the tag is ${RELEASE_TAG}"
+            exit 1
+          fi
+          zip="Postil-v${version}-macos-arm64.zip"
+          ditto -c -k --keepParent "${APP}" "${zip}"
+          shasum -a 256 "${zip}" > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+          unpacked="${RUNNER_TEMP}/unpacked"
+          rm -rf "${unpacked}"
+          ditto -x -k "${zip}" "${unpacked}"
+          if [ "$(ls -A "${unpacked}")" != "Postil.app" ] || [ -L "${unpacked}/Postil.app" ] \
+            || [ ! -d "${unpacked}/Postil.app" ]; then
+            echo "::error::the zip does not unpack to Postil.app alone"
+            exit 1
+          fi
+          codesign --verify --deep --strict --verbose=2 "-R=anchor apple generic and identifier \"io.github.georgiosdelkos.postil\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"${APPLE_TEAM_ID}\"" "${unpacked}/Postil.app"
+          spctl --assess --type execute --verbose=2 "${unpacked}/Postil.app" 2>&1 | tee unpacked-gatekeeper.txt
+          grep -q 'source=Notarized Developer ID' unpacked-gatekeeper.txt \
+            || { echo "::error::Gatekeeper does not see the unpacked app as notarized"; exit 1; }
+          unpacked_version="$(plutil -extract CFBundleShortVersionString raw -o - "${unpacked}/Postil.app/Contents/Info.plist")"
+          if [ "${unpacked_version}" != "${version}" ]; then
+            echo "::error::the unpacked app is version ${unpacked_version}, not ${version}"
+            exit 1
+          fi
+          echo "RELEASE_ZIP=${zip}" >> "${GITHUB_ENV}"
+
+      # The release is a draft until the zip and its checksum are on it, then published, so no
+      # one downloads a half-made release.
       - name: Publish the release
         if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          zip="Postil-${RELEASE_TAG}-macos-arm64.zip"
-          ditto -c -k --keepParent "${APP}" "${zip}"
-          # A re-run after a failed publish finds its own draft and replaces the zip on it; a
-          # release already published is never replaced.
+          zip="${RELEASE_ZIP}"
+          # A re-run after a failed publish finds its own draft and replaces the zip and its
+          # checksum on it; a release already published is never replaced.
           if draft="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" \
               --json isDraft --jq .isDraft 2>/dev/null)"; then
             if [ "${draft}" != "true" ]; then
               echo "::error::release ${RELEASE_TAG} is already published"
               exit 1
             fi
-            gh release upload "${RELEASE_TAG}" "${zip}" --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release upload "${RELEASE_TAG}" "${zip}" SHA256SUMS.txt \
+              --repo "${GITHUB_REPOSITORY}" --clobber
           else
-            gh release create "${RELEASE_TAG}" "${zip}" --repo "${GITHUB_REPOSITORY}" \
+            gh release create "${RELEASE_TAG}" "${zip}" SHA256SUMS.txt \
+              --repo "${GITHUB_REPOSITORY}" \
               --draft --title "Postil ${RELEASE_TAG}" \
               --notes "Unzip, and move Postil to Applications. For Apple Silicon Macs; signed and notarized."
           fi
