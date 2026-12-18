@@ -1020,7 +1020,8 @@ fn resolving_the_conflicts_of_a_pull_request_with_no_thread_runs_one_stage_only(
         said.contains("The merge Postil started stopped on these conflicted paths:\\n- `a.txt`"),
         "{said}"
     );
-    assert!(said.contains("merge no"), "{said}");
+    assert!(said.contains("merge --abort: no"), "{said}");
+    assert!(said.contains("reset: no"), "{said}");
 
     // The stage's commit concluded the merge of the base into the pull request's head.
     let record = super::threads::thread(&site, &id);
@@ -1030,7 +1031,8 @@ fn resolving_the_conflicts_of_a_pull_request_with_no_thread_runs_one_stage_only(
     assert_eq!(parents, format!("{tip} {head} {trunk}"), "{record}");
     assert_eq!(
         fs::read_to_string(worktree.join("a.txt")).unwrap(),
-        "resolved\n"
+        "feature\ntrunk\n",
+        "both sides are kept"
     );
     assert_eq!(git_out(&worktree, &["status", "--porcelain"]), "");
 
@@ -1042,6 +1044,111 @@ fn resolving_the_conflicts_of_a_pull_request_with_no_thread_runs_one_stage_only(
     assert_eq!(again["followUp"]["thread"], id.as_str(), "{again}");
     assert_eq!(again["followUp"]["latestRun"], id.as_str(), "{again}");
     assert_eq!(get_json(&site, PIPELINES).as_array().unwrap().len(), 1);
+}
+
+/// A conflict that needs the engineer's decision leaves the merge under way: the turn that
+/// answers goes on with it, where it is refused a `git merge` of its own, and concludes it.
+#[test]
+fn a_conflict_that_needs_a_decision_keeps_the_merge_for_the_turn_that_answers() {
+    let repo = TempRepo::new("lane-conflicts-decision");
+    repo.write("a.txt", "a\n");
+    let gh = fake_gh(&repo);
+    let (site, nudges) = site_with(&repo, "resolves-asks", std::slice::from_ref(&gh));
+    repo.git(&["checkout", "--quiet", "-b", "feature/fix"]);
+    repo.write("a.txt", "feature\n");
+    repo.commit();
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "--quiet", "trunk"]);
+    repo.write("a.txt", "trunk\n");
+    repo.commit();
+    let trunk = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    fs::write(gh.join("head"), &head).unwrap();
+    fs::write(gh.join("branch"), "feature/fix").unwrap();
+
+    let request = serde_json::json!({
+        "lane": "hard",
+        "kind": "pullRequest",
+        "number": 12,
+        "title": "Make a say b",
+        "url": "https://github.com/org/repo/pull/12",
+        "baseBranch": "trunk",
+        "headBranch": "feature/fix",
+        "headOid": head,
+    });
+    let (status, body) = post(&site, LANE_RESOLVE, &request.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = started["pipeline"]["id"].as_str().unwrap().to_owned();
+    wait_for_pipeline(&site, &nudges, &id, "needsDecision");
+
+    // Nothing committed, nothing undone: the merge waits as git left it.
+    let record = super::threads::thread(&site, &id);
+    let worktree = PathBuf::from(record["path"].as_str().unwrap());
+    assert_eq!(git_out(&worktree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git_out(&worktree, &["rev-parse", "MERGE_HEAD"]), trunk);
+    assert_eq!(
+        record["mergeUnderWay"],
+        serde_json::json!(["a.txt"]),
+        "{record}"
+    );
+
+    // The engineer answers in the thread; that turn resolves, and its commit is the merge.
+    let answer = serde_json::json!({ "of": id, "text": "Keep both names." }).to_string();
+    let (status, body) = post(&site, &format!("{RUN}/follow"), &answer);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    let record = super::threads::thread(&site, &id);
+    let tip = record["tip"].as_str().unwrap();
+    let parents = git_out(&worktree, &["rev-list", "--parents", "-n", "1", tip]);
+    assert_eq!(parents, format!("{tip} {head} {trunk}"), "{record}");
+    assert_eq!(
+        fs::read_to_string(worktree.join("a.txt")).unwrap(),
+        "feature\ntrunk\n"
+    );
+    assert_eq!(git_out(&worktree, &["status", "--porcelain"]), "");
+    assert!(record.get("mergeUnderWay").is_none(), "{record}");
+}
+
+/// A pull request whose branch has its base already has nothing to merge: the one stage
+/// fails before its agent starts, saying so, as the thread's own action does.
+#[test]
+fn resolving_conflicts_with_no_thread_and_nothing_to_merge_says_so() {
+    let repo = TempRepo::new("lane-conflicts-none");
+    repo.write("a.txt", "a\n");
+    let gh = fake_gh(&repo);
+    let (site, nudges) = site_with(&repo, "resolves", std::slice::from_ref(&gh));
+    let trunk = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "--quiet", "-b", "feature/fix"]);
+    repo.write("a.txt", "feature\n");
+    repo.commit();
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "--quiet", "trunk"]);
+    fs::write(gh.join("head"), &head).unwrap();
+    fs::write(gh.join("branch"), "feature/fix").unwrap();
+
+    let request = serde_json::json!({
+        "lane": "hard",
+        "kind": "pullRequest",
+        "number": 12,
+        "title": "Make a say b",
+        "url": "https://github.com/org/repo/pull/12",
+        "baseBranch": "trunk",
+        "headBranch": "feature/fix",
+        "headOid": head,
+    });
+    let (status, body) = post(&site, LANE_RESOLVE, &request.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = started["pipeline"]["id"].as_str().unwrap().to_owned();
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let said = failed.to_string();
+    assert!(
+        said.contains(&format!(
+            "has trunk ({trunk}) already: there is nothing to merge"
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("left no commit"), "{said}");
 }
 
 /// The record of thread `id`, from the repository's `threads.json`.

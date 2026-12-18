@@ -670,7 +670,9 @@ async function startLaneInCurrentRepo(payload) {
     // Conflicts: the thread that holds the pull request was asked, or one stage started.
     const thread = answer.followUp?.thread ?? answer.pipeline?.id;
     if (thread) hub.selectWorkKey(answer.followUp ? `thread:${thread}` : `pipeline:${thread}`);
-    showToast(`Resolving the conflicts of #${body.number}`);
+    // Said of the merge, not of an agent: one that stops on nothing needs none, and is
+    // committed as it is.
+    showToast(`Merging the base branch into #${body.number}: an agent resolves what conflicts`);
     return;
   }
   const started = answer;

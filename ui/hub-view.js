@@ -2834,16 +2834,26 @@ export function hubView({
       const startBtn = el("button", "pill dock-main is-main");
       startBtn.type = "button";
       startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
-      startBtn.append(
-        uiIcon(item.kind === "pullRequest" && ui.prMode !== "fix" ? "shieldCheck" : "play"),
-        el("span", "", ui.launching ? "Starting…" : `${verb} · ${laneLabel(lane)}`),
-      );
       // What is red is named in the prompt, as the quick Fix of the review mode names it.
       const fix = ui.prMode === "fix" ? prQuickFixAction(item) : null;
-      if (fix) startBtn.title = fix.labelBase;
+      // Conflicts alone are never a lane's work: one turn of the pull request's own agent,
+      // and the button says so rather than naming a lane it does not start.
+      const conflictsOnly = fix?.kind === "conflicts";
+      const startLabel = conflictsOnly ? fix.labelBase : `${verb} · ${laneLabel(lane)}`;
+      startBtn.append(
+        uiIcon(item.kind === "pullRequest" && ui.prMode !== "fix" ? "shieldCheck" : "play"),
+        el("span", "", ui.launching ? "Starting…" : startLabel),
+      );
+      if (fix) {
+        startBtn.title =
+          fix.kind === "conflicts_and_ci" ? "Resolve Conflicts & Fix CI" : fix.labelBase;
+      }
       startBtn.addEventListener(
         "click",
-        () => void startSelected(item, lane, fix?.extraInstructions ?? null),
+        () =>
+          void (conflictsOnly
+            ? resolveConflictsOf(item, lane)
+            : startSelected(item, lane, fix?.extraInstructions ?? null)),
       );
       acts.push(startBtn);
     }

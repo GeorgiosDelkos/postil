@@ -2423,6 +2423,43 @@ export function runsView({
         ...options,
       });
 
+    // A merge of the base branch that Postil started and a turn left unfinished: the thread
+    // is not pushed, applied or discarded half merged, so the ways on are here.
+    if (actionable && Array.isArray(record.mergeUnderWay)) {
+      const left = record.mergeUnderWay;
+      const box = el("div", "row-card runs-findings-list");
+      box.append(
+        el(
+          "p",
+          "hub-insp-hint",
+          left.length === 0
+            ? "A merge of the base branch is under way, with every path resolved and nothing committed yet."
+            : `A merge of the base branch is under way, with conflicts left in ${left.join(", ")}.`,
+        ),
+      );
+      if (pr?.state === "open") {
+        box.append(
+          pill(
+            "Resolve conflicts",
+            () =>
+              void runThreadPrAction(root.id, "api/thread/resolve-conflicts", {
+                thread: root.id,
+                latestRun: latest.id,
+              }),
+            { main: true, tone: "magenta", disabled, icon: "bolt", key: `resolve:${root.id}` },
+          ),
+        );
+      }
+      const back = confirmPill(
+        "Take the merge back",
+        () => void runThreadPrAction(root.id, "api/thread/take-back-merge", { thread: root.id }),
+        { key: `take-back:${root.id}`, disabled, icon: "trash" },
+      );
+      back.title = "Abort the merge: the branch goes back to where it was, resolutions and all";
+      box.append(back);
+      sections.push(box);
+    }
+
     if (actionable && isReadOnly) {
       more.push(cleanup("Clean up"));
     } else if (actionable && !pr && !busy && record.tip && record.tip === record.fork) {

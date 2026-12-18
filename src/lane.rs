@@ -769,7 +769,8 @@ pub(crate) fn issue_implement_prompt(
              this prompt; `git diff --name-only --diff-filter=U` lists them too. {} If a \
              conflict requires an ambiguous product, UX, API, security, or architectural \
              decision rather than a clear code merge, stop with the `needsDecision` JSON block \
-             below: Postil then takes the merge back.\n",
+             below: the merge stays under way in this worktree, with what you resolved so \
+             far, until the engineer answers.\n",
             crate::run::CONFLICT_RULES,
         )
         .expect("writing to String cannot fail");

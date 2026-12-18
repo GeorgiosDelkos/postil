@@ -70,6 +70,11 @@ impl Site {
             "/api/thread/resolve-conflicts" => on(method, &Method::POST, "POST", || {
                 self.resolve_pull_request_conflicts(body)
             }),
+            "/api/thread/take-back-merge" => on(method, &Method::POST, "POST", || {
+                self.on_thread(body, |runner, thread| {
+                    runner.take_back_conflict_merge(thread)
+                })
+            }),
             "/api/thread/address-comments" => on(method, &Method::POST, "POST", || {
                 self.address_pr_comments(body)
             }),
@@ -365,6 +370,7 @@ impl Site {
         self.runner()?.resolve_pull_request_conflicts(
             &request.thread,
             &request.latest_run,
+            None,
             &settings,
         )?;
         Ok(b"{}".to_vec())

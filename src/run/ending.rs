@@ -99,6 +99,10 @@ impl Runner {
             )));
         }
         thread::check_place(&self.repo, home, &thread)?;
+        if !applying {
+            // Discarding throws the thread's work away, a merge Postil left under way with it.
+            self.drop_merge(&thread);
+        }
         let tip = thread::check(&self.repo, home, &thread)?;
         let mut clashed = Clashes::default();
         if applying {
@@ -602,6 +606,8 @@ impl Runner {
         if let Some(stored) = &existing_thread {
             let actual_tip = if let Some(home) = self.home.as_deref() {
                 thread::check_place(&self.repo, home, stored)?;
+                // A merge Postil left under way is not work to keep the item for.
+                self.drop_merge(stored);
                 thread::check(&self.repo, home, stored)?
             } else {
                 stored.tip.clone()

@@ -886,7 +886,8 @@ function buildReviewAndCiStage({
       byChecks = true;
       headline = "Merge conflicts & failing CI";
       preview = truncateText(prItem?.ciFailureExcerpt ?? "", 140);
-      actionHint = "Resolve Conflicts & Fix CI →";
+      // The conflicts alone: fixing the checks is the step after, on the merged branch.
+      actionHint = "Resolve Conflicts →";
     } else if (hasConflicts) {
       state = "failed";
       byChecks = true;

@@ -1789,6 +1789,40 @@ impl Repo {
         Ok(self.ref_commit("MERGE_HEAD")?.is_some())
     }
 
+    /// The commit being merged into this worktree (`MERGE_HEAD`), or `None` with no merge
+    /// under way.
+    ///
+    /// # Errors
+    ///
+    /// The git error if `git rev-parse` fails unexpectedly.
+    pub(crate) fn merge_head(&self) -> Result<Option<String>> {
+        self.ref_commit("MERGE_HEAD")
+    }
+
+    /// The content one side of the merge under way has at the unmerged `path`: stage 2 is the
+    /// checked-out branch's, stage 3 the merged commit's. `None` when that side has no such
+    /// file (it deleted it, or never had it), or the path is not unmerged.
+    pub(crate) fn conflict_side(&self, stage: u8, path: &str) -> Option<Vec<u8>> {
+        run_git_bytes(&self.root, None, &["show", &format!(":{stage}:{path}")]).ok()
+    }
+
+    /// How many characters long git writes the conflict markers of `path`: its
+    /// `conflict-marker-size` attribute, or git's seven without one that is a number.
+    pub(crate) fn conflict_marker_size(&self, path: &str) -> usize {
+        const USUAL: usize = 7;
+        let attribute = "conflict-marker-size";
+        git(&self.root, &["check-attr", "-z", attribute, "--", path])
+            .ok()
+            .and_then(|listed| {
+                listed
+                    .split_terminator('\0')
+                    .nth(2)
+                    .and_then(|value| value.parse().ok())
+            })
+            .filter(|size| *size > 0)
+            .unwrap_or(USUAL)
+    }
+
     /// Sorted unique repository-relative paths currently marked unmerged (conflicted) in the
     /// index.
     ///

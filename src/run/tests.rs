@@ -116,6 +116,66 @@ fn a_read_only_run_reads_taste_and_never_writes_it() {
     ));
 }
 
+/// While a merge Postil started is under way, what would end it or commit it is refused,
+/// and what a resolution needs is not.
+#[test]
+fn ends_merge_tool_call_blocks_what_ends_or_commits_a_merge_and_allows_resolving_it() {
+    let exec = |cmd: &str| {
+        ends_merge_tool_call(
+            Some(ToolKind::Execute),
+            Some("Bash"),
+            Some(&serde_json::json!({ "command": cmd })),
+        )
+    };
+    for blocked in [
+        "git reset",
+        "git reset HEAD a.txt",
+        "git reset --soft HEAD~1",
+        "git -C /tmp/worktree reset --mixed",
+        "git stash",
+        "git stash push --include-untracked",
+        "git stash pop",
+        "git commit --all --message merged",
+        "git add -A && git commit -m merged",
+        "bash -c 'git commit --no-edit'",
+        "git cherry-pick abc1234",
+        "git revert HEAD",
+        "git rebase origin/main",
+        "git pull",
+        "git am patch.mbox",
+        "git switch main",
+        "git checkout main",
+        "git checkout -b mine",
+        "git checkout HEAD~1",
+        "git checkout .",
+    ] {
+        assert!(exec(blocked), "{blocked}");
+    }
+    for allowed in [
+        "git add a.txt",
+        "git rm gone.txt",
+        "git status",
+        "git diff --name-only --diff-filter=U",
+        "git checkout --ours a.txt",
+        "git checkout --theirs -- a.txt",
+        "git checkout -- a.txt",
+        "git stash list",
+        "git stash show",
+        "git log --oneline -5",
+        "git show :2:a.txt",
+        "cargo test",
+        "echo git reset",
+    ] {
+        assert!(!exec(allowed), "{allowed}");
+    }
+    // An edit is never a shell command, whatever its title says.
+    assert!(!ends_merge_tool_call(
+        Some(ToolKind::Edit),
+        Some("git reset"),
+        None
+    ));
+}
+
 #[test]
 fn is_merge_tool_call_blocks_pr_and_git_merges_and_allows_safe_commands() {
     let exec = |cmd: &str| {

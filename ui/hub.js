@@ -721,9 +721,11 @@ export function prQuickFixAction(item) {
   const hasFailingCi = (item.checks ?? []).some(isFailingCheck);
   if (!hasConflicts && !hasFailingCi) return null;
   if (hasConflicts && hasFailingCi) {
+    // The conflicts first, and they alone: the checks run again on the merged branch, and
+    // fixing what still fails is the next step, offered then.
     return {
       kind: "conflicts_and_ci",
-      labelBase: "Resolve Conflicts & Fix CI",
+      labelBase: "Resolve Conflicts",
       resolveConflicts: true,
       extraInstructions: `Resolve the merge conflicts with the base branch and fix the failing CI checks on PR #${item.number}, then verify locally with tests and lints so the PR is ready to merge.`,
     };

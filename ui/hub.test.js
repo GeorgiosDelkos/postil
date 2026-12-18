@@ -795,7 +795,8 @@ test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and fork
     checks: [failingCheck],
   });
   assert.equal(both.kind, "conflicts_and_ci");
-  assert.equal(both.labelBase, "Resolve Conflicts & Fix CI");
+  // The conflicts are resolved first, alone: the label promises no more than that.
+  assert.equal(both.labelBase, "Resolve Conflicts");
   assert.equal(both.resolveConflicts, true);
 });
 

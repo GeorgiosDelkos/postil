@@ -387,7 +387,9 @@ export function buildPrReadiness(
       : pill("Fix", run, { icon: "bolt", key: "fix-ci" });
     fix.disabled = launching;
     fix.title = fixAction.resolveConflicts
-      ? "Postil merges the base branch, and the pull request's own agent resolves the conflicts"
+      ? fixAction.kind === "conflicts_and_ci"
+        ? "Postil merges the base branch, and the pull request's own agent resolves the conflicts. Fixing the failing checks is the next step"
+        : "Postil merges the base branch, and the pull request's own agent resolves the conflicts"
       : `${fixAction.labelBase} in ${laneLabel(ciLane)} Lane`;
     if (!fixIsMain) acts.push(fix);
   }

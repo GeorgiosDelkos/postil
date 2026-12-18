@@ -141,8 +141,8 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     // blocks other live runs; still answered before the request is logged.
     // While a merge Postil started is under way in the worktree too: an abort or a commit of
     // the agent's would take it out of Postil's hands (`run/conflicts.rs`).
-    let forbid_merge = matches!(event, Event::Permission(_))
-        && (runner.is_pipeline(id) || super::conflicts::merging_in(&root_path));
+    let merging = matches!(event, Event::Permission(_)) && super::conflicts::merging_in(&root_path);
+    let forbid_merge = matches!(event, Event::Permission(_)) && (runner.is_pipeline(id) || merging);
     let known_kind = match (&event, &run) {
         (Event::Permission(req), Some(run)) if req.tool_call.kind.is_none() => {
             run.state().kind_of(&req.tool_call.tool_call_id)
@@ -154,7 +154,10 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         &event,
         known_kind,
         read_only,
-        forbid_merge,
+        Forbidden {
+            merge: forbid_merge,
+            ending_merge: merging,
+        },
     );
     // Run `undo_read_only` outside `runner.slots()` so 4-6 synchronous git subprocesses never
     // stall concurrent API requests or other live agents. The run is still live and still holds
@@ -182,8 +185,12 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         let escalates = runner.may_escalate_decision(id, &run_id)
             && crate::lane::parse_decision_request(&reply).is_some();
         if escalates {
-            // Undoing the edits takes the merge back with them: the engineer decides first.
-            if !undo_speculative_decision_edits(&runner, run, thread) {
+            // A merge Postil started stays under way while the engineer decides, with what
+            // the agent resolved so far and nothing committed: undoing the edits would take
+            // it back, and the turn that answers is refused `git merge` to start it again.
+            if merge_kept_for_decision(&runner, run, thread)
+                || !undo_speculative_decision_edits(&runner, run, thread)
+            {
                 skip_end_snapshot = true;
             }
         } else if run.state().live() {
@@ -269,6 +276,17 @@ fn unfinished_merge(runner: &Runner, thread: &Thread) -> Option<String> {
     super::conflicts::unfinished(&tree)
 }
 
+/// Whether a merge Postil started is under way in `thread`'s worktree as the live `run`
+/// ends its turn asking the engineer for a decision ([`super::conflicts::kept_for_decision`]).
+fn merge_kept_for_decision(runner: &Runner, run: &Run, thread: &Thread) -> bool {
+    run.state().live()
+        && runner
+            .home
+            .as_deref()
+            .and_then(|home| thread::open(&runner.repo, home, thread).ok())
+            .is_some_and(|tree| super::conflicts::kept_for_decision(&tree))
+}
+
 /// Releases the slot's agent if needed and decides whether a review chain advances to its next
 /// stage, as the turn ends, under `runner.slots()` after any read-only undo has finished outside
 /// the lock.
@@ -351,15 +369,27 @@ fn decide(slot: &mut Slot, run: &Run, stage: &Stage, undone: Option<String>) -> 
     goes
 }
 
+/// What a run's place forbids its agent's tool calls, beyond what a run that only reads is.
+#[derive(Clone, Copy)]
+struct Forbidden {
+    /// Merging a pull request or a branch: a pipeline's run, or one beside a merge of
+    /// Postil's.
+    merge: bool,
+    /// Ending or committing the merge Postil started in the run's worktree.
+    ending_merge: bool,
+}
+
 /// Answers `event` when it is a permission request to `held`, a ready agent, as Postil does on
 /// the engineer's behalf (docs/design.md, "Runs", decided with the owner on 2026-11-23: only a
 /// question stops for the engineer), and returns the entry that logs the answer. A run that
 /// may only read (a proposing reviewer's, a memory draft's, or one in a thread that only
 /// reads) is kept so: only its reads, searches and thinking are allowed (`Fetch` is rejected to
-/// prevent exfiltrating local files while processing untrusted text). When `forbid_merge` is set
-/// (all Hub/Autopilot pipelines), any tool call that attempts to merge a pull request or branch
-/// (`gh pr merge`, `git merge`, GitHub merge API calls, or merge MCP tools) is always rejected
-/// so PRs and branches remain open for the engineer to merge. `None` for
+/// prevent exfiltrating local files while processing untrusted text). When `forbidden.merge`
+/// is set (all Hub/Autopilot pipelines), any tool call that attempts to merge a pull request
+/// or branch (`gh pr merge`, `git merge`, GitHub merge API calls, or merge MCP tools) is
+/// always rejected so PRs and branches remain open for the engineer to merge. While a merge
+/// Postil started is under way in the run's worktree (`forbidden.ending_merge`), so is any
+/// git command that would end it or commit it ([`ends_merge_tool_call`]). `None` for
 /// any other event, when no option fits, or when a Stop already answered the request (and
 /// logged that) or the agent is gone; the run then shows the request open until it ends.
 fn auto_answer(
@@ -367,20 +397,19 @@ fn auto_answer(
     event: &Event,
     known_kind: Option<ToolKind>,
     read_only: bool,
-    forbid_merge: bool,
+    forbidden: Forbidden,
 ) -> Option<Entry> {
     let (Event::Permission(request), Some(responder)) = (event, responder) else {
         return None;
     };
     let call = &request.tool_call;
     let effective_kind = call.kind.or(known_kind);
-    let kinds = permission_kinds(
-        effective_kind,
-        call.title.as_deref(),
-        call.raw_input.as_ref(),
-        read_only,
-        forbid_merge,
-    );
+    let (title, input) = (call.title.as_deref(), call.raw_input.as_ref());
+    let kinds = if forbidden.ending_merge && ends_merge_tool_call(effective_kind, title, input) {
+        [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
+    } else {
+        permission_kinds(effective_kind, title, input, read_only, forbidden.merge)
+    };
     let option = first_option(&request.options, kinds)?;
     responder.answer_permission(request.number, &option).ok()?;
     Some(Entry::Answer {
@@ -423,6 +452,59 @@ enum ShellGuard {
     /// Irreversible git commands (`git reset --hard`, force/delete `git push`, `git clean -f`,
     /// `git stash drop/clear`), plus `git rebase` when `forbid_rebase` is true.
     Destructive { forbid_rebase: bool },
+    /// What ends or commits a merge under way: `git reset`, `git stash`, `git commit`,
+    /// `git cherry-pick`, `git revert`, `git rebase`, `git pull`, `git am`, `git switch`,
+    /// and a `git checkout` of anything but named paths.
+    EndsMerge,
+}
+
+/// Whether an ACP tool permission request runs a git command that would take a merge under
+/// way out of Postil's hands: end it (`git reset` in any form, `git stash`, a checkout of
+/// another commit or branch), commit it (`git commit`), or start another operation on the
+/// branch (`git cherry-pick`, `git revert`, `git rebase`, `git pull`, `git am`). What a
+/// resolution needs stays allowed: `git add`, `git rm`, `git status`, `git diff`, and
+/// `git checkout --ours`/`--theirs`/`-- <paths>`. `git merge` is the merge guard's.
+pub(super) fn ends_merge_tool_call(
+    kind: Option<ToolKind>,
+    title: Option<&str>,
+    input: Option<&Value>,
+) -> bool {
+    if matches!(
+        kind,
+        Some(
+            ToolKind::Read
+                | ToolKind::Search
+                | ToolKind::Think
+                | ToolKind::Edit
+                | ToolKind::Delete
+                | ToolKind::Move
+                | ToolKind::SwitchMode
+                | ToolKind::Fetch
+        )
+    ) {
+        return false;
+    }
+    tool_call_matches_shell_guard(kind, title, input, ShellGuard::EndsMerge)
+}
+
+/// Whether `git <cmd>` would end or commit a merge under way ([`ShellGuard::EndsMerge`]).
+fn git_tokens_end_merge(cmd: &GitCommand<'_>) -> bool {
+    let sub = cmd.subcommand.to_ascii_lowercase();
+    match sub.as_str() {
+        "reset" | "commit" | "cherry-pick" | "revert" | "rebase" | "pull" | "am" | "switch" => true,
+        // Listing and showing the stash touch nothing; every other form saves or restores.
+        "stash" => !cmd
+            .rest
+            .first()
+            .is_some_and(|action| matches!(action.as_str(), "list" | "show")),
+        // A checkout of named paths, or of one side of a conflict, is how a path is
+        // resolved; any other form moves `HEAD` or the whole working tree.
+        "checkout" => !cmd
+            .rest
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--" | "--ours" | "--theirs")),
+        _ => false,
+    }
 }
 
 /// Whether an ACP tool permission request attempts an irreversible or history-rewriting git
@@ -900,7 +982,9 @@ fn tokens_match_guard(tokens: &[String], guard: ShellGuard, depth: usize) -> boo
             "curl" | "http" | "wget" => rest.iter().any(|t| is_github_merge_api_arg(t)),
             _ => false,
         },
-        ShellGuard::Destructive { .. } => bin == "git" && git_matches_guard(rest, guard, depth),
+        ShellGuard::Destructive { .. } | ShellGuard::EndsMerge => {
+            bin == "git" && git_matches_guard(rest, guard, depth)
+        }
     }
 }
 
@@ -1048,6 +1132,7 @@ fn git_matches_guard(args: &[String], guard: ShellGuard, depth: usize) -> bool {
     }
     match guard {
         ShellGuard::Merge => cmd.subcommand.eq_ignore_ascii_case("merge"),
+        ShellGuard::EndsMerge => git_tokens_end_merge(&cmd),
         ShellGuard::Destructive { forbid_rebase } => {
             git_tokens_are_destructive(&cmd, forbid_rebase)
         }

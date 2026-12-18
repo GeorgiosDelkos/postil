@@ -304,10 +304,7 @@ impl Runner {
         // After the worktree is there and the snapshot before the run is taken, so the run's
         // changes are the merge's, and before the agent starts, which never merges itself.
         if let Err(error) = self.merge_for_stage(pending) {
-            let error = format!(
-                "the merge of the base branch could not be started: {}",
-                error_chain(&error)
-            );
+            let error = error_chain(&error);
             pending.run.record(Entry::Failed {
                 error: error.clone(),
             });
@@ -548,7 +545,10 @@ impl Runner {
                 stderr,
             });
         } else {
-            repo.commit_all(&message)?
+            let commit = repo.commit_all(&message)?;
+            // The commit concluded the merge, when one was under way: its note goes now.
+            super::conflicts::settle(&repo);
+            commit
         };
         thread::update(&self.repo, &thread.id, |stored| {
             stored.tip.clone_from(&commit);

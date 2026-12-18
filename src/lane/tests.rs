@@ -909,19 +909,16 @@ fn resolve_conflicts_implement_prompt_leaves_the_merge_to_postil_and_never_merge
         conflict_base_oid: Some("deadbeef1234"),
     };
     let prompt = issue_implement_prompt(&pr_task, &MemoryBlock::default(), &conflict_inputs);
-    assert!(prompt.contains("Pull request diff:"), "{prompt}");
-    assert!(
-        prompt.contains("diff --git a/ui/dom.js b/ui/dom.js"),
-        "{prompt}"
-    );
-    assert!(prompt.contains("Merge conflict resolution:"), "{prompt}");
-    // Postil merges, before the agent's turn; a pipeline's agent is refused `git merge`, so
-    // a prompt that told it to run one could not be followed.
+    // Postil merges, before the agent's turn: a pipeline's agent is refused `git merge`.
     for told in [
+        "Pull request diff:",
+        "diff --git a/ui/dom.js b/ui/dom.js",
+        "Merge conflict resolution:",
         "Postil has already started the merge of the base branch's latest commit \
          (`deadbeef1234`) into the PR branch",
         "lists the conflicted paths at the end of this prompt",
-        "Do not run `git merge`, `git rebase`, `git commit`, `git reset` or `git stash`",
+        "`git reset`, `git stash`",
+        "the merge stays under way in this worktree",
         "mark it with `git add <path>`",
     ] {
         assert!(prompt.contains(told), "{told}: {prompt}");

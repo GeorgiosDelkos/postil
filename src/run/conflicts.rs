@@ -48,11 +48,20 @@ const NOTE_FILE: &str = "merge.json";
 /// recognise them in a line of the page.
 const NAMED_PATHS: usize = 8;
 
+/// How long git writes a conflict marker with no `conflict-marker-size` attribute.
+const fn usual_marker() -> usize {
+    7
+}
+
 /// The merge Postil started in a worktree and has not seen concluded.
 #[derive(Debug, Serialize, Deserialize)]
 struct MergeNote {
     /// The commit being merged in.
     base: String,
+    /// The commit the merge started on, and the branch checked out then: where the worktree
+    /// is put back when the merge is taken out of Postil's hands ([`standing`]).
+    head: String,
+    branch: String,
     /// The paths the merge stopped on.
     paths: Vec<NotedPath>,
 }
@@ -64,6 +73,104 @@ struct NotedPath {
     /// Whether git wrote conflict markers in the file. Only such a file is resolved by
     /// editing alone: one deleted on a side, or binary, has none to remove.
     marked: bool,
+    /// Whether a side's own content has a line that reads as a marker (a test fixture, a
+    /// document about merging). The file then cannot say whether it is resolved: the agent's
+    /// `git add` does.
+    #[serde(default)]
+    own: bool,
+    /// Whether a side's own content has a line of `=` as long as a marker (a heading's
+    /// underline): such a line is then not taken for the one between a conflict's sides.
+    #[serde(default)]
+    bars: bool,
+    /// How long git wrote the markers of this path ([`Repo::conflict_marker_size`]).
+    #[serde(default = "usual_marker")]
+    size: usize,
+}
+
+impl NotedPath {
+    /// What git left at `path` when the merge of `tree` stopped on it.
+    fn of(tree: &Repo, path: &str) -> Self {
+        let size = tree.conflict_marker_size(path);
+        let mut sides = Markers::default();
+        for stage in [2, 3] {
+            if let Some(content) = tree.conflict_side(stage, path) {
+                let found = Markers::in_bytes(&content, size);
+                sides.sides |= found.sides;
+                sides.bars |= found.bars;
+            }
+        }
+        Self {
+            path: path.to_owned(),
+            marked: Markers::in_file(tree.root(), path, size).sides,
+            own: sides.sides,
+            bars: sides.bars,
+            size,
+        }
+    }
+
+    /// Whether the file still holds a conflict git wrote, as far as its content can say.
+    fn conflicted(&self, root: &Path) -> bool {
+        if self.own {
+            return false;
+        }
+        let found = Markers::in_file(root, &self.path, self.size);
+        found.sides || (found.bars && !self.bars)
+    }
+
+    /// Whether the agent resolved this path by editing alone, with no `git add`: Postil then
+    /// marks it resolved. Never a path whose resolution the file cannot show.
+    fn resolved_by_editing(&self, root: &Path) -> bool {
+        self.marked
+            && !self.own
+            && fs::symlink_metadata(root.join(&self.path)).is_ok_and(|meta| meta.is_file())
+            && !self.conflicted(root)
+    }
+}
+
+/// The conflict marker lines a content holds.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Markers {
+    /// A line that opens or closes a conflict, or starts its common ancestor: the marker's
+    /// character repeated, then a space or the line's end.
+    sides: bool,
+    /// A line of `=` alone, as long as a marker: what stands between a conflict's two sides.
+    bars: bool,
+}
+
+impl Markers {
+    fn in_bytes(bytes: &[u8], size: usize) -> Self {
+        let mut found = Self::default();
+        for line in bytes.split(|&byte| byte == b'\n') {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let Some(&first) = line.first() else {
+                continue;
+            };
+            let run = line.iter().take_while(|&&byte| byte == first).count();
+            if run != size {
+                continue;
+            }
+            match (first, line.get(size)) {
+                (b'<' | b'>' | b'|', None | Some(b' ')) => found.sides = true,
+                (b'=', None) => found.bars = true,
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// Those of the file at `path` under `root`. A folder, a link or a missing file has none.
+    fn in_file(root: &Path, path: &str, size: usize) -> Self {
+        let file = root.join(path);
+        if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
+            return Self::default();
+        }
+        fs::read(&file).map_or_else(|_| Self::default(), |bytes| Self::in_bytes(&bytes, size))
+    }
+}
+
+/// Whether `id` reads as a commit's full or shortened object id.
+fn is_object_id(id: &str) -> bool {
+    id.len() >= 7 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 impl MergeNote {
@@ -71,19 +178,34 @@ impl MergeNote {
         tree.postil_dir().join(NOTE_FILE)
     }
 
-    /// The note of `tree`'s worktree; `None` with none, or one that cannot be read.
+    /// The note of `tree`'s worktree; `None` with none, or one that cannot be read or that
+    /// names what no note of Postil's does: a path outside the worktree, or a commit that is
+    /// no object id. Its paths and commits go to git and to the file system as they are.
     fn read(tree: &Repo) -> Option<Self> {
-        serde_json::from_slice(&fs::read(Self::file(tree)).ok()?).ok()
+        let note: Self = serde_json::from_slice(&fs::read(Self::file(tree)).ok()?).ok()?;
+        let inside = |noted: &NotedPath| {
+            let path = Path::new(&noted.path);
+            !noted.path.is_empty()
+                && path
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+        };
+        (is_object_id(&note.base) && is_object_id(&note.head) && note.paths.iter().all(inside))
+            .then_some(note)
     }
 
+    /// Writes the note whole or not at all: to a file beside it first, then renamed over it.
     fn write(&self, tree: &Repo) -> Result<()> {
         let file = Self::file(tree);
-        let written = fs::create_dir_all(tree.postil_dir()).and_then(|()| {
-            fs::write(
-                &file,
-                serde_json::to_vec(self).expect("a merge note is plain JSON"),
-            )
-        });
+        let beside = file.with_extension("json.new");
+        let written = fs::create_dir_all(tree.postil_dir())
+            .and_then(|()| {
+                fs::write(
+                    &beside,
+                    serde_json::to_vec(self).expect("a merge note is plain JSON"),
+                )
+            })
+            .and_then(|()| fs::rename(&beside, &file));
         written.map_err(|source| Error::WriteWorktree { path: file, source })
     }
 
@@ -91,35 +213,85 @@ impl MergeNote {
         fs::remove_file(Self::file(tree)).ok();
     }
 
+    /// The noted paths whose file still holds a conflict git wrote.
+    fn conflicted(&self, tree: &Repo) -> Vec<String> {
+        self.paths
+            .iter()
+            .filter(|noted| noted.conflicted(tree.root()))
+            .map(|noted| noted.path.clone())
+            .collect()
+    }
+
     /// The paths still to resolve: those unmerged in the index, and those whose file still
     /// holds conflict markers though the index says resolved (`git add` of a file not
     /// edited), which a commit would put in the branch.
     fn open_paths(&self, tree: &Repo) -> Result<Vec<String>> {
         let mut open = tree.unmerged_paths()?;
-        open.extend(
-            self.paths
-                .iter()
-                .filter(|noted| has_markers(tree.root(), &noted.path))
-                .map(|noted| noted.path.clone()),
-        );
+        open.extend(self.conflicted(tree));
         open.sort_unstable();
         open.dedup();
         Ok(open)
     }
 }
 
-/// Whether the file at `path` under `root` holds a conflict marker git wrote: a line that
-/// starts with seven `<` or `>` and a space. The `=======` between the sides is not looked
-/// for: a heading's underline reads the same. A folder, a link or a missing file holds none.
-fn has_markers(root: &Path, path: &str) -> bool {
-    let file = root.join(path);
-    if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
-        return false;
+/// Where the merge a worktree's note names stands.
+#[derive(Debug)]
+enum Standing {
+    /// No note: no merge of Postil's. A merge under way then is one made by hand.
+    None,
+    /// Under way, as Postil started it.
+    UnderWay(MergeNote),
+    /// Committed since, with no conflict left in the noted paths.
+    Merged,
+    /// Taken out of Postil's hands and not merged (an abort, `git reset`, `git stash`), of
+    /// this commit.
+    TakenBack(String),
+    /// Committed with conflict markers left in these paths, and taken back for it.
+    Spoiled(Vec<String>),
+}
+
+/// Reads where the merge `tree`'s note names stands, and drops a note that is no longer
+/// true, so every caller sees a merge of Postil's under way or none.
+///
+/// A merge that is gone and not in the branch was taken back by other means than Postil's:
+/// `git reset` and `git stash` end a merge and leave its files, conflict markers and the
+/// base's new files among them, as ordinary changes the next commit of the worktree would
+/// put in the branch. The worktree is then put back to the commit the merge started on. As
+/// a turn ends (`turn_end`) that is done whatever is found, since the turn's agent did it.
+/// Between turns a commit made since is the engineer's and is kept, unless it holds the
+/// markers.
+///
+/// # Errors
+///
+/// The git errors; the note is then kept, for the next caller to settle.
+fn standing(tree: &Repo, turn_end: bool) -> Result<Standing> {
+    let Some(note) = MergeNote::read(tree) else {
+        return Ok(Standing::None);
+    };
+    match tree.merge_head()? {
+        Some(merging) if merging == note.base => return Ok(Standing::UnderWay(note)),
+        Some(_) => {
+            // Another merge, started by hand since: the note is of one that is gone.
+            MergeNote::forget(tree);
+            return Ok(Standing::None);
+        }
+        None => {}
     }
-    fs::read(&file).is_ok_and(|bytes| {
-        bytes
-            .split(|&byte| byte == b'\n')
-            .any(|line| line.starts_with(b"<<<<<<< ") || line.starts_with(b">>>>>>> "))
+    let head = tree.head()?.ok_or(Error::NoCommit)?;
+    let merged = tree.is_ancestor(&note.base, &head)?;
+    let spoiled = note.conflicted(tree);
+    if merged && spoiled.is_empty() {
+        MergeNote::forget(tree);
+        return Ok(Standing::Merged);
+    }
+    if turn_end || merged || head == note.head || !spoiled.is_empty() {
+        tree.reset_to(&note.branch, &note.head)?;
+    }
+    MergeNote::forget(tree);
+    Ok(if merged {
+        Standing::Spoiled(spoiled)
+    } else {
+        Standing::TakenBack(note.base)
     })
 }
 
@@ -157,14 +329,7 @@ fn merge_message(label: &str, base: &str) -> String {
 fn prepare(tree: &Repo, base: &str, label: &str) -> Result<Prepared> {
     let message = merge_message(label, base);
     let mut concluded = false;
-    if tree.has_merge_head()? {
-        let Some(note) = MergeNote::read(tree) else {
-            return Err(Error::BadRequest(
-                "the worktree has an unfinished merge Postil did not start: commit or abort \
-                 it there (`git merge --abort`), then resolve the conflicts again"
-                    .to_owned(),
-            ));
-        };
+    if let Standing::UnderWay(note) = standing(tree, false)? {
         let open = note.open_paths(tree)?;
         if !open.is_empty() {
             return Ok(Prepared::Conflicts {
@@ -174,6 +339,12 @@ fn prepare(tree: &Repo, base: &str, label: &str) -> Result<Prepared> {
         }
         tree.commit_all(&merge_message(label, &note.base))?;
         concluded = true;
+    } else if tree.has_merge_head()? {
+        return Err(Error::BadRequest(
+            "the worktree has an unfinished merge Postil did not start: commit or abort it \
+             there (`git merge --abort`), then resolve the conflicts again"
+                .to_owned(),
+        ));
     } else {
         // git refuses a merge over changes it would overwrite, and the commit that concludes
         // it must hold the merge alone.
@@ -188,19 +359,16 @@ fn prepare(tree: &Repo, base: &str, label: &str) -> Result<Prepared> {
             Prepared::UpToDate
         });
     }
+    let branch = tree.branch()?;
     match tree.merge_no_commit(base)? {
         MergeStart::UpToDate => Ok(Prepared::UpToDate),
         MergeStart::Clean => Ok(Prepared::Merged(tree.commit_all(&message)?)),
         MergeStart::Conflicts(paths) => {
             let note = MergeNote {
                 base: base.to_owned(),
-                paths: paths
-                    .iter()
-                    .map(|path| NotedPath {
-                        path: path.clone(),
-                        marked: has_markers(tree.root(), path),
-                    })
-                    .collect(),
+                head,
+                branch,
+                paths: paths.iter().map(|path| NotedPath::of(tree, path)).collect(),
             };
             if let Err(error) = note.write(tree) {
                 // Without its note the merge would read as one made by hand, which no turn
@@ -233,20 +401,17 @@ fn named(paths: &[String]) -> String {
 
 /// The commit a run starts from in `tree` when a merge of Postil's waits there with paths
 /// still to resolve: `HEAD`, since nothing can be committed until they are. `None` when the
-/// worktree is to be committed as any other, a note whose merge is gone dropped first.
+/// worktree is to be committed as any other, a note whose merge is gone settled first
+/// ([`standing`]).
 ///
 /// # Errors
 ///
 /// [`Error::BadRequest`] for a run that only reads: its edits are undone by going back to
 /// the commit it started from, which would take the merge with them.
 pub(super) fn waits_at(tree: &Repo, header: &Header) -> Result<Option<String>> {
-    let Some(note) = MergeNote::read(tree) else {
+    let Standing::UnderWay(note) = standing(tree, false)? else {
         return Ok(None);
     };
-    if !tree.has_merge_head()? {
-        MergeNote::forget(tree);
-        return Ok(None);
-    }
     let open = note.open_paths(tree)?;
     if open.is_empty() {
         return Ok(None);
@@ -267,50 +432,46 @@ pub(super) fn waits_at(tree: &Repo, header: &Header) -> Result<Option<String>> {
 /// Why the merge Postil started in `tree` cannot be committed as a turn that ended well ends
 /// there, or `None` when the turn's commit is to go on: with no merge of Postil's, or with
 /// every path resolved. A path whose markers the agent removed without `git add` is marked
-/// resolved here, so only what is still conflicted stands in the way. Nothing is committed
-/// or taken back: the merge stays under way for the next turn to go on with.
+/// resolved here, so only what is still conflicted stands in the way. A merge still under
+/// way is left so, with nothing committed, for the next turn to go on with; one the turn
+/// took back or committed with its markers is undone to the commit it started on
+/// ([`standing`]).
 pub(super) fn unfinished(tree: &Repo) -> Option<String> {
-    let note = MergeNote::read(tree)?;
     let unread = |error: &Error| {
         Some(format!(
             "the merge Postil started could not be checked: {}",
             error_chain(error)
         ))
     };
-    match tree.has_merge_head() {
-        Ok(true) => {}
-        Ok(false) => {
-            MergeNote::forget(tree);
-            // Committed by the agent, though it was told not to: the merge is in the branch.
-            let merged = tree
-                .head()
-                .ok()
-                .flatten()
-                .is_some_and(|head| tree.is_ancestor(&note.base, &head).unwrap_or(false));
-            return (!merged).then(|| {
-                format!(
-                    "the merge of {} that Postil started is no longer under way in the \
-                     worktree: it was taken back, so the conflicts are not resolved. Resolve \
-                     the conflicts again to start it over",
-                    note.base
-                )
-            });
+    let again = "Postil put the worktree back to the commit the merge started on: resolve \
+                 the conflicts again to start it over";
+    let note = match standing(tree, true) {
+        Ok(Standing::UnderWay(note)) => note,
+        Ok(Standing::None | Standing::Merged) => return None,
+        Ok(Standing::TakenBack(base)) => {
+            return Some(format!(
+                "the merge of {base} that Postil started was taken back during the turn (an \
+                 abort, `git reset` or `git stash`), so the conflicts are not resolved. {again}"
+            ));
+        }
+        Ok(Standing::Spoiled(paths)) => {
+            return Some(format!(
+                "the merge was committed during the turn with conflict markers left in {}. \
+                 {again}",
+                named(&paths)
+            ));
         }
         Err(error) => return unread(&error),
-    }
+    };
     let unmerged = match tree.unmerged_paths() {
         Ok(unmerged) => unmerged,
         Err(error) => return unread(&error),
     };
-    let resolved: Vec<String> = unmerged
-        .into_iter()
-        .filter(|path| {
-            note.paths
-                .iter()
-                .any(|noted| noted.marked && noted.path == *path)
-                && fs::symlink_metadata(tree.root().join(path)).is_ok_and(|meta| meta.is_file())
-                && !has_markers(tree.root(), path)
-        })
+    let resolved: Vec<String> = note
+        .paths
+        .iter()
+        .filter(|noted| unmerged.contains(&noted.path) && noted.resolved_by_editing(tree.root()))
+        .map(|noted| noted.path.clone())
         .collect();
     if let Err(error) = tree.stage(&resolved) {
         return unread(&error);
@@ -330,7 +491,7 @@ pub(super) fn unfinished(tree: &Repo) -> Option<String> {
     Some(format!(
         "the merge is not finished: {count} {verb} still conflicted ({}). Nothing was \
          committed, and the merge is left under way in the worktree: resolve the conflicts \
-         again, or follow up, to go on with it",
+         again to go on with it, or take the merge back",
         named(&open)
     ))
 }
@@ -338,21 +499,92 @@ pub(super) fn unfinished(tree: &Repo) -> Option<String> {
 /// Why a commit of everything in `tree` must not be made now: a merge Postil started waits
 /// there with paths still to resolve, one of them marked resolved with its conflict markers
 /// in it perhaps, which the commit would put in the branch. A turn that ends well is checked
-/// before its commit ([`unfinished`]); this keeps the commit of one stopped by force out too.
+/// before its commit ([`unfinished`]); this keeps the commit of one stopped by force out too,
+/// and settles a merge that turn took back ([`standing`]), whose leftovers must not be
+/// committed either.
 pub(super) fn blocks_commit(tree: &Repo) -> Option<String> {
-    let note = MergeNote::read(tree)?;
-    if !tree.has_merge_head().unwrap_or(false) {
-        return None;
+    match standing(tree, true) {
+        Ok(Standing::UnderWay(note)) => {
+            let open = note.open_paths(tree).ok()?;
+            (!open.is_empty()).then(|| format!("unresolved merge conflicts in {}", named(&open)))
+        }
+        Ok(_) => None,
+        Err(error) => Some(format!(
+            "the merge Postil started could not be checked: {}",
+            error_chain(&error)
+        )),
     }
-    let open = note.open_paths(tree).ok()?;
-    (!open.is_empty()).then(|| format!("unresolved merge conflicts in {}", named(&open)))
 }
 
-/// Whether a merge Postil started is under way in the worktree at `path`: its agent is then
-/// refused `git merge`, as a pipeline's is, since an abort or a commit of its own would take
-/// the merge out of Postil's hands.
+/// Whether the worktree at `path` may have a note, read from its files alone: no git runs
+/// for the worktrees that have none, which is nearly all of them at any time.
+fn noted(path: &Path) -> bool {
+    let Ok(pointer) = fs::read_to_string(path.join(".git")) else {
+        // The repository's own folder, or none: a thread's worktree is a linked one.
+        return path.join(".git").join("postil").join(NOTE_FILE).is_file();
+    };
+    pointer
+        .trim()
+        .strip_prefix("gitdir: ")
+        .is_some_and(|dir| Path::new(dir).join("postil").join(NOTE_FILE).is_file())
+}
+
+/// Whether a merge Postil started is in the worktree at `path`, for the agent working
+/// there: it is then refused the git commands that would take the merge out of Postil's
+/// hands or commit it ([`super::events`]). Read without settling anything, as the agent is at
+/// work: a note whose merge is gone still counts, since the turn that took it back is failed
+/// at its end, and only a merge of another commit, made by hand since, does not.
 pub(super) fn merging_in(path: &Path) -> bool {
-    Repo::open(path).is_ok_and(|tree| MergeNote::file(&tree).is_file())
+    noted(path)
+        && Repo::open(path).is_ok_and(|tree| {
+            MergeNote::read(&tree).is_some_and(|note| {
+                tree.merge_head()
+                    .map_or(true, |merging| merging.is_none_or(|oid| oid == note.base))
+            })
+        })
+}
+
+/// The paths still conflicted in the merge Postil started in the worktree at `path`, for the
+/// page; `None` with no such merge under way. Reads only.
+pub(super) fn under_way_in(path: &Path) -> Option<Vec<String>> {
+    if !noted(path) {
+        return None;
+    }
+    let tree = Repo::open(path).ok()?;
+    let note = MergeNote::read(&tree)?;
+    if tree.merge_head().ok()?.as_deref() != Some(note.base.as_str()) {
+        return None;
+    }
+    note.open_paths(&tree).ok()
+}
+
+/// Takes back the merge Postil started in `tree` (`git merge --abort`), its resolutions with
+/// it, and forgets its note. Whether there was one: a merge made by hand is left alone.
+///
+/// # Errors
+///
+/// The git errors.
+pub(super) fn take_back(tree: &Repo) -> Result<bool> {
+    match standing(tree, false)? {
+        Standing::UnderWay(_) => {
+            tree.abort_merge()?;
+            MergeNote::forget(tree);
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Drops the note of a merge that is no longer under way in `tree`, once a commit of the
+/// worktree may have concluded it.
+pub(super) fn settle(tree: &Repo) {
+    standing(tree, false).ok();
+}
+
+/// Whether a merge Postil started is still under way in `tree` as its turn ends asking for
+/// a decision: it is then kept as it is, with nothing committed, for the turn that answers.
+pub(super) fn kept_for_decision(tree: &Repo) -> bool {
+    matches!(standing(tree, true), Ok(Standing::UnderWay(_)))
 }
 
 /// What the agent is told of the paths a merge stopped on, as a list.
@@ -373,8 +605,11 @@ pub(crate) const CONFLICT_RULES: &str = "Resolve each conflict in its file, keep
      Remove every conflict marker. When a path is resolved, mark it with `git add <path>`, or \
      with `git rm <path>` when the resolution is to delete it. Then run the project's relevant \
      checks and tests, and fix what the merge broke.\n\n\
-     Do not run `git merge`, `git rebase`, `git commit`, `git reset` or `git stash`: Postil \
-     started the merge, and commits it when your turn ends, once no path is left conflicted.";
+     Do not run `git merge`, `git rebase`, `git commit`, `git reset`, `git stash`, \
+     `git cherry-pick` or `git revert`, and do not switch branches: Postil started the merge, \
+     refuses what would end it, and commits it when your turn ends, once no path is left \
+     conflicted. `git checkout --ours <path>` and `git checkout --theirs <path>` take one \
+     side of a path.";
 
 /// The conflict follow-up's text: the merge Postil started of commit `base`, the branch
 /// `label`, and the `paths` it stopped on.
@@ -389,7 +624,7 @@ fn follow_up_prompt(label: &str, base: &str, paths: &[String], started: bool) ->
          Conflicted paths:\n{}\n{CONFLICT_RULES} If a conflict needs a product or design \
          decision that is not yours to make, leave that path conflicted and say which and \
          why: the turn then ends as failed with the merge still under way, and the engineer \
-         decides. Summarize how you resolved each path.",
+         decides whether to go on with it or take it back. Summarize how you resolved each path.",
         one_line(label),
         listed(paths),
     )
@@ -408,11 +643,19 @@ fn stage_note(prepared: &Prepared) -> String {
              (`{commit}`): no path is conflicted. Run the project's relevant checks and tests \
              on the merged code, and fix what the merge broke.\n"
         ),
-        Prepared::UpToDate => "\n\nThis branch has the base branch's commit already: there \
-             was nothing to merge, and no path is conflicted. Run the project's relevant \
-             checks and tests, and say so.\n"
-            .to_owned(),
+        // Refused before the agent starts ([`Runner::merge_for_stage`]).
+        Prepared::UpToDate => String::new(),
     }
+}
+
+/// What asking to merge commit `base`, the branch `label`, into a branch that has it already
+/// is answered: nothing was merged, whoever asked. `whose` names the branch.
+pub(super) fn has_base_already(whose: &str, label: &str, base: &str) -> String {
+    format!(
+        "{whose} has {} ({base}) already: there is nothing to merge. Push the thread's commits \
+         if GitHub still shows conflicts",
+        one_line(label)
+    )
 }
 
 /// What asking to resolve a pull request's conflicts started.
@@ -447,9 +690,12 @@ impl Runner {
                 "only a pull request has merge conflicts to resolve".to_owned(),
             ));
         }
-        if let Some(thread) = self.writable_thread_of(request.number)? {
+        if let Some(thread) = self.writable_thread_of(request.number, &request.url)? {
             let latest_run = self.latest_turn(&thread.id)?;
-            self.resolve_pull_request_conflicts(&thread.id, &latest_run, settings)?;
+            // The base GitHub names now: a pull request retargeted since its thread started
+            // merges into another branch than the thread recorded.
+            let base = request.base_branch.as_deref();
+            self.resolve_pull_request_conflicts(&thread.id, &latest_run, base, settings)?;
             return Ok(ConflictRun::FollowUp {
                 thread: thread.id,
                 latest_run,
@@ -470,9 +716,13 @@ impl Runner {
             .map(|pipeline| ConflictRun::Pipeline(Box::new(pipeline)))
     }
 
-    /// The open thread whose pull request is number `number` and whose runs may change files:
-    /// the one a conflict follow-up goes to. The one that ran last when there are several.
-    fn writable_thread_of(&self, number: u64) -> Result<Option<Thread>> {
+    /// The open thread whose pull request is the one at `url`, number `number`, and whose
+    /// runs may change files: the one a conflict follow-up goes to. The one that ran last when
+    /// there are several. Told by the address when the request gives one, since a fork's pull
+    /// request and the repository's own can have one number; by the number alone otherwise.
+    fn writable_thread_of(&self, number: u64, url: &str) -> Result<Option<Thread>> {
+        let address = |url: &str| url.trim().trim_end_matches('/').to_ascii_lowercase();
+        let asked = address(url);
         Ok(thread::all(&self.repo)?
             .into_iter()
             .filter(|thread| {
@@ -481,6 +731,7 @@ impl Runner {
                     && thread.pull_request.as_ref().is_some_and(|pull| {
                         matches!(pull.state, PullState::Open)
                             && github::pr_number_from_url(&pull.url) == Some(number)
+                            && (asked.is_empty() || address(&pull.url) == asked)
                     })
             })
             .max_by_key(|thread| thread.last_run))
@@ -512,16 +763,22 @@ impl Runner {
     /// The remote and the branch there that thread `thread`'s pull request merges into, as a
     /// push to it works them out (`Runner::check_pushing`): the base GitHub named to a pull
     /// request's pipeline, else the branch the thread started from. No remote when the
-    /// repository has none: the base is then the local branch.
+    /// repository has none: the base is then the local branch. `current`, the base the Hub
+    /// read from GitHub for this request, comes before both when it is given.
     ///
     /// # Errors
     ///
-    /// [`Error::BadRequest`] when neither names a branch; the git errors.
-    pub(super) fn pull_base(&self, thread: &Thread) -> Result<(Option<String>, String)> {
-        let named = self
-            .pipeline_or_on_disk(&thread.id)
-            .filter(|pipeline| pipeline.kind == WorkKind::PullRequest)
-            .and_then(|pipeline| pipeline.base_branch);
+    /// [`Error::BadRequest`] when none names a branch; the git errors.
+    pub(super) fn pull_base(
+        &self,
+        thread: &Thread,
+        current: Option<&str>,
+    ) -> Result<(Option<String>, String)> {
+        let named = current.map(str::to_owned).or_else(|| {
+            self.pipeline_or_on_disk(&thread.id)
+                .filter(|pipeline| pipeline.kind == WorkKind::PullRequest)
+                .and_then(|pipeline| pipeline.base_branch)
+        });
         let local = named
             .or_else(|| thread.base.clone())
             .filter(|base| !base.trim().is_empty())
@@ -583,10 +840,52 @@ impl Runner {
         };
         if let Ok(Some(thread)) = thread::find(&self.repo, id)
             && let Ok(tree) = thread::open(&self.repo, home, &thread)
-            && tree.abort_merge().is_ok()
         {
-            MergeNote::forget(&tree);
+            take_back(&tree).ok();
         }
+    }
+
+    /// Takes back the merge Postil started in thread `id`'s worktree and left under way
+    /// after a turn that did not finish it: the worktree goes back to the commit the merge
+    /// started on, the resolutions made so far with it, and the thread can be pushed, applied,
+    /// discarded or evicted again. The engineer's way out when the conflicts are not to be
+    /// resolved here after all.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] with no such merge under way, or while pull request work is;
+    /// [`Error::TurnRunning`] while a run of the thread is; as [`Runner::open_thread`].
+    pub(crate) fn take_back_conflict_merge(&self, id: &str) -> Result<()> {
+        self.refuse_during_pull_work(id)?;
+        let _held = self.hold_idle_thread(id)?;
+        let (_, opened) = self.open_thread_with_repo(id, true)?;
+        if opened.map(|tree| take_back(&tree)).transpose()? == Some(true) {
+            (self.notify)();
+            return Ok(());
+        }
+        Err(Error::BadRequest(format!(
+            "no merge Postil started is under way in {id}"
+        )))
+    }
+
+    /// Takes back the merge Postil started in `thread`'s worktree, if one is under way, before
+    /// the thread is discarded, deleted or evicted: its unfinished merge would otherwise
+    /// refuse each of them ([`thread::check`]), and the thread would keep its worktree for
+    /// good. The caller holds the thread's lock. A merge made by hand is left, and refused.
+    pub(super) fn drop_merge(&self, thread: &Thread) {
+        if let Some(home) = self.home.as_deref()
+            && thread.path.is_dir()
+            && noted(&thread.path)
+            && let Ok(tree) = thread::open(&self.repo, home, thread)
+        {
+            take_back(&tree).ok();
+        }
+    }
+
+    /// The paths still conflicted in the merge Postil started in thread `thread`'s worktree;
+    /// `None` with none under way.
+    pub(super) fn merge_under_way(thread: &Thread) -> Option<Vec<String>> {
+        under_way_in(&thread.path)
     }
 
     /// The conflict follow-up's prompt for a merge that stopped on `paths`, with the
@@ -640,16 +939,33 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// [`Error::NoHome`]; as [`thread::open`] and [`prepare`]. The stage then fails, saying
-    /// why, with its worktree as it was.
+    /// [`Error::BadRequest`], saying why the stage cannot start: the merge could not be
+    /// started ([`Error::NoHome`], [`thread::open`], [`prepare`]), or the branch has the base
+    /// already, as [`Runner::resolve_pull_request_conflicts`] says it. The stage then fails
+    /// with that, with its worktree as it was.
     pub(super) fn merge_for_stage(&self, pending: &mut Pending) -> Result<()> {
         let run_id = pending.run.state().header.id.clone();
         let Some((base, label)) = self.stage_merge(&pending.thread.id, &run_id) else {
             return Ok(());
         };
-        let home = self.home.as_deref().ok_or(Error::NoHome)?;
-        let tree = thread::open(&self.repo, home, &pending.thread)?;
-        let prepared = prepare(&tree, &base, &label)?;
+        let prepared = (|| {
+            let home = self.home.as_deref().ok_or(Error::NoHome)?;
+            let tree = thread::open(&self.repo, home, &pending.thread)?;
+            prepare(&tree, &base, &label)
+        })()
+        .map_err(|error| {
+            Error::BadRequest(format!(
+                "the merge of the base branch could not be started: {}",
+                error_chain(&error)
+            ))
+        })?;
+        if prepared == Prepared::UpToDate {
+            return Err(Error::BadRequest(has_base_already(
+                "the pull request's branch",
+                &label,
+                &base,
+            )));
+        }
         pending.prompt.text.push_str(&stage_note(&prepared));
         Ok(())
     }
@@ -675,8 +991,8 @@ mod tests {
     }
 
     /// A repository on `feature`, where `a.txt` says "ours" and `gone.txt` is deleted, and
-    /// the commit of `upstream`, where `a.txt` says "theirs" and `gone.txt` is changed: a
-    /// merge of it stops on both, with markers in `a.txt` alone.
+    /// the commit of `upstream`, where `a.txt` says "theirs", `gone.txt` is changed and
+    /// `added.txt` is new: a merge of it stops on the first two, with markers in `a.txt` alone.
     fn parted(name: &str) -> (TempDir, Repo, String) {
         let dir = TempDir::new(name);
         let root = dir.path();
@@ -693,6 +1009,7 @@ mod tests {
         git(root, &["checkout", "--quiet", "-b", "upstream"]);
         fs::write(root.join("a.txt"), "theirs\n").unwrap();
         fs::write(root.join("gone.txt"), "changed\n").unwrap();
+        fs::write(root.join("added.txt"), "added\n").unwrap();
         let theirs = repo.commit_all("theirs").unwrap();
         git(root, &["checkout", "--quiet", "-b", "feature", "trunk"]);
         fs::write(root.join("a.txt"), "ours\n").unwrap();
@@ -756,7 +1073,7 @@ mod tests {
     }
 
     #[test]
-    fn a_path_git_left_no_markers_in_is_the_agent_s_to_mark_and_an_abort_is_said() {
+    fn a_path_git_left_no_markers_in_is_the_agent_s_to_mark_with_git_add() {
         let (dir, repo, theirs) = parted("conflicts-unmarked");
         let root = dir.path();
         prepare(&repo, &theirs, "upstream").unwrap();
@@ -771,11 +1088,224 @@ mod tests {
         );
         assert_eq!(repo.unmerged_paths().unwrap(), ["gone.txt"]);
 
-        // The merge taken back under Postil: the turn fails, saying so, and the note goes.
-        repo.abort_merge().unwrap();
-        let left = unfinished(&repo).unwrap();
-        assert!(left.contains("is no longer under way"), "{left}");
+        // Kept after all, and marked so: the side that changed it wins, and nothing is left.
+        git(root, &["add", "gone.txt"]);
         assert_eq!(unfinished(&repo), None);
+        let merged = repo.commit_all("merge").unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("gone.txt")).unwrap(),
+            "changed\n"
+        );
+        assert!(
+            git(root, &["rev-list", "--parents", "-n", "1", &merged]).ends_with(&theirs),
+            "a merge commit"
+        );
+    }
+
+    /// What `git reset` leaves of a merge: its files as ordinary changes, the markers and
+    /// the base's new file among them, which the next commit would put in the branch.
+    #[test]
+    fn a_merge_reset_away_is_said_and_the_worktree_is_put_back_where_it_started() {
+        let (dir, repo, theirs) = parted("conflicts-reset");
+        let root = dir.path();
+        let ours = repo.head().unwrap().unwrap();
+        prepare(&repo, &theirs, "upstream").unwrap();
+        git(root, &["reset", "--quiet"]);
+        assert!(!repo.has_merge_head().unwrap());
+        assert!(
+            root.join("added.txt").exists(),
+            "left untracked by the reset"
+        );
+        assert!(
+            fs::read_to_string(root.join("a.txt"))
+                .unwrap()
+                .contains("<<<<<<< ")
+        );
+        // Still the agent's to be refused: the turn that did it is not over.
+        assert!(merging_in(root));
+
+        let left = unfinished(&repo).unwrap();
+        assert!(left.contains("was taken back during the turn"), "{left}");
+        assert_eq!(repo.head().unwrap().unwrap(), ours);
+        assert_eq!(repo.changed().unwrap(), Vec::<String>::new());
+        assert!(!root.join("added.txt").exists());
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "ours\n");
+        assert!(!merging_in(root));
+        assert_eq!(unfinished(&repo), None);
+
+        // The same found by the commit of a turn stopped by force, and by the next start.
+        prepare(&repo, &theirs, "upstream").unwrap();
+        git(root, &["reset", "--quiet"]);
+        assert_eq!(blocks_commit(&repo), None);
+        assert_eq!(repo.changed().unwrap(), Vec::<String>::new());
+        assert_eq!(repo.head().unwrap().unwrap(), ours);
+        assert!(MergeNote::read(&repo).is_none());
+    }
+
+    #[test]
+    fn a_merge_committed_with_its_markers_is_taken_back_and_one_without_stands() {
+        let (dir, repo, theirs) = parted("conflicts-committed");
+        let root = dir.path();
+        let ours = repo.head().unwrap().unwrap();
+        prepare(&repo, &theirs, "upstream").unwrap();
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "--quiet", "--message", "by the agent"]);
+        assert_ne!(repo.head().unwrap().unwrap(), ours);
+        let left = unfinished(&repo).unwrap();
+        assert!(
+            left.contains("committed during the turn with conflict markers left in a.txt"),
+            "{left}"
+        );
+        assert_eq!(repo.head().unwrap().unwrap(), ours);
+        assert_eq!(repo.changed().unwrap(), Vec::<String>::new());
+
+        // Resolved first, the agent's own commit of the merge is the merge.
+        prepare(&repo, &theirs, "upstream").unwrap();
+        fs::write(root.join("a.txt"), "both\n").unwrap();
+        git(root, &["add", "--all"]);
+        git(root, &["commit", "--quiet", "--message", "by the agent"]);
+        assert_eq!(unfinished(&repo), None);
+        let head = repo.head().unwrap().unwrap();
+        assert!(repo.is_ancestor(&theirs, &head).unwrap());
+        assert!(MergeNote::read(&repo).is_none());
+    }
+
+    /// Between turns, what is found is the engineer's: a commit made since the merge was
+    /// aborted by hand is kept, and a merge started by hand is not taken for Postil's.
+    #[test]
+    fn a_note_whose_merge_is_gone_is_dropped_and_the_engineer_s_work_since_is_kept() {
+        let (dir, repo, theirs) = parted("conflicts-stale");
+        let root = dir.path();
+        prepare(&repo, &theirs, "upstream").unwrap();
+        git(root, &["merge", "--abort"]);
+        fs::write(root.join("mine.txt"), "mine\n").unwrap();
+        git(root, &["add", "mine.txt"]);
+        git(root, &["commit", "--quiet", "--message", "by hand"]);
+        let mine = repo.head().unwrap().unwrap();
+        assert!(matches!(
+            standing(&repo, false).unwrap(),
+            Standing::TakenBack(_)
+        ));
+        assert_eq!(repo.head().unwrap().unwrap(), mine);
+        assert!(MergeNote::read(&repo).is_none());
+
+        // A note left behind, then a merge by hand of another commit: not Postil's.
+        prepare(&repo, &theirs, "upstream").unwrap();
+        let note = fs::read(MergeNote::file(&repo)).unwrap();
+        git(root, &["merge", "--abort"]);
+        git(root, &["checkout", "--quiet", "-b", "other", "trunk"]);
+        fs::write(root.join("a.txt"), "another\n").unwrap();
+        let other = repo.commit_all("another").unwrap();
+        git(root, &["checkout", "--quiet", "feature"]);
+        fs::write(MergeNote::file(&repo), note).unwrap();
+        git(root, &["merge", "--quiet", &other]);
+        assert!(repo.has_merge_head().unwrap());
+        assert!(!merging_in(root));
+        assert_eq!(under_way_in(root), None);
+        assert_eq!(unfinished(&repo), None);
+        assert!(!take_back(&repo).unwrap(), "a merge by hand is left alone");
+        assert!(repo.has_merge_head().unwrap());
+        let refused = prepare(&repo, &theirs, "upstream").unwrap_err();
+        assert!(
+            refused.to_string().contains("Postil did not start"),
+            "{refused}"
+        );
+    }
+
+    /// A file whose own content has marker lines cannot say whether it is resolved: only the
+    /// agent's `git add` does, and the lines stay in the merge.
+    #[test]
+    fn a_file_with_marker_lines_of_its_own_is_resolved_by_git_add_alone() {
+        let dir = TempDir::new("conflicts-own-markers");
+        let root = dir.path();
+        git(root, &["init", "--quiet", "-b", "trunk"]);
+        git(root, &["config", "user.name", "Postil Test"]);
+        git(
+            root,
+            &["config", "user.email", "postil-test@example.invalid"],
+        );
+        let fixture = "<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\n";
+        fs::write(root.join("fixture.txt"), format!("base\n{fixture}")).unwrap();
+        fs::write(root.join("doc.md"), "Title\n=======\nbase\n").unwrap();
+        let repo = Repo::open(root).unwrap();
+        repo.commit_all("base").unwrap();
+        git(root, &["checkout", "--quiet", "-b", "upstream"]);
+        fs::write(root.join("fixture.txt"), format!("theirs\n{fixture}")).unwrap();
+        fs::write(root.join("doc.md"), "Title\n=======\ntheirs\n").unwrap();
+        let theirs = repo.commit_all("theirs").unwrap();
+        git(root, &["checkout", "--quiet", "-b", "feature", "trunk"]);
+        fs::write(root.join("fixture.txt"), format!("ours\n{fixture}")).unwrap();
+        fs::write(root.join("doc.md"), "Title\n=======\nours\n").unwrap();
+        repo.commit_all("ours").unwrap();
+
+        prepare(&repo, &theirs, "upstream").unwrap();
+        let note = MergeNote::read(&repo).unwrap();
+        let noted = |path: &str| note.paths.iter().find(|noted| noted.path == path).unwrap();
+        assert!(noted("fixture.txt").own);
+        assert!(!noted("doc.md").own);
+        assert!(noted("doc.md").bars);
+
+        // Edited alone: the heading's underline is not a conflict's, so `doc.md` is resolved;
+        // the fixture's own lines look like one, so only `git add` says it is.
+        fs::write(root.join("fixture.txt"), format!("both\n{fixture}")).unwrap();
+        fs::write(root.join("doc.md"), "Title\n=======\nboth\n").unwrap();
+        let left = unfinished(&repo).unwrap();
+        assert!(
+            left.contains("1 path is still conflicted (fixture.txt)"),
+            "{left}"
+        );
+        git(root, &["add", "fixture.txt"]);
+        assert_eq!(unfinished(&repo), None);
+        let merged = repo.commit_all("merge").unwrap();
+        assert!(
+            git(root, &["rev-list", "--parents", "-n", "1", &merged]).ends_with(&theirs),
+            "a merge commit"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("fixture.txt")).unwrap(),
+            format!("both\n{fixture}")
+        );
+    }
+
+    #[test]
+    fn marker_lines_are_told_by_their_length_and_a_note_that_names_a_path_outside_is_not_read() {
+        let sides = Markers {
+            sides: true,
+            bars: false,
+        };
+        let bars = Markers {
+            sides: false,
+            bars: true,
+        };
+        assert_eq!(Markers::in_bytes(b"a\n<<<<<<< HEAD\nb\n", 7), sides);
+        assert_eq!(Markers::in_bytes(b">>>>>>> abc\r\n", 7), sides);
+        assert_eq!(Markers::in_bytes(b"||||||| base\n", 7), sides);
+        // The line between the sides, left behind when only the others were removed.
+        assert_eq!(Markers::in_bytes(b"ours\n=======\ntheirs\n", 7), bars);
+        for none in [
+            &b"<<<<<<<< eight\n"[..],
+            b"<<<<<<<seven and no space\n",
+            b"======== eight\n========\n",
+            b"======= trailing\n",
+            b"text <<<<<<< HEAD\n",
+        ] {
+            assert_eq!(Markers::in_bytes(none, 7), Markers::default(), "{none:?}");
+        }
+        // As long as the path's `conflict-marker-size` says.
+        assert_eq!(Markers::in_bytes(b"<<<<<<<<< HEAD\n", 9), sides);
+        assert_eq!(Markers::in_bytes(b"<<<<<<< HEAD\n", 9), Markers::default());
+
+        let (_dir, repo, theirs) = parted("conflicts-note-paths");
+        prepare(&repo, &theirs, "upstream").unwrap();
+        let file = MergeNote::file(&repo);
+        let written = fs::read_to_string(&file).unwrap();
+        assert!(MergeNote::read(&repo).is_some());
+        for outside in ["../a.txt", "/etc/hosts", "sub/../../a.txt"] {
+            fs::write(&file, written.replace("\"a.txt\"", &format!("{outside:?}"))).unwrap();
+            assert!(MergeNote::read(&repo).is_none(), "{outside}");
+        }
+        fs::write(&file, written.replace(&theirs, "--upload-pack=x")).unwrap();
+        assert!(MergeNote::read(&repo).is_none());
     }
 
     #[test]

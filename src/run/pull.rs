@@ -117,6 +117,11 @@ pub(crate) struct ThreadView {
     #[serde(flatten)]
     thread: Thread,
     pull_request_work: Option<PullWork>,
+    /// The paths still conflicted in a merge of the base branch Postil started in the
+    /// thread's worktree and a turn left unfinished; absent with none under way. The page
+    /// then offers to go on with it or to take it back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_under_way: Option<Vec<String>>,
 }
 
 /// Metadata for a draft pull request just opened by [`Runner::open_pull_request`], forwarded to
@@ -179,6 +184,7 @@ impl Runner {
     pub(crate) fn thread_view(&self, id: &str) -> Result<Option<ThreadView>> {
         let work = lock(&self.pull_work).get(id).cloned();
         Ok(thread::find(&self.repo, id)?.map(|thread| ThreadView {
+            merge_under_way: Self::merge_under_way(&thread),
             thread,
             pull_request_work: work,
         }))
@@ -790,7 +796,8 @@ impl Runner {
     ///
     /// A merge that applies with no conflict is committed there with no agent. A branch that
     /// has the base already is said so, as the work's failure: nothing was merged. A
-    /// follow-up that cannot start takes the merge back.
+    /// follow-up that cannot start takes the merge back. `current_base` is the branch GitHub
+    /// says the pull request merges into now, when the asker knows it.
     ///
     /// # Errors
     ///
@@ -801,6 +808,7 @@ impl Runner {
         self: &Arc<Self>,
         thread_id: &str,
         latest_run_id: &str,
+        current_base: Option<&str>,
         settings: &Settings,
     ) -> Result<()> {
         let thread = thread::find(&self.repo, thread_id)?
@@ -831,7 +839,7 @@ impl Runner {
                 pull.url
             ))
         })?;
-        let (remote, base) = self.pull_base(&thread)?;
+        let (remote, base) = self.pull_base(&thread, current_base)?;
         // Refused here rather than as the work's failure a moment later.
         if self.thread_busy(thread_id) {
             return Err(Error::TurnRunning);
@@ -869,9 +877,10 @@ impl Runner {
                     sent
                 }
                 Prepared::Merged(_) => Ok(()),
-                Prepared::UpToDate => Err(Error::BadRequest(format!(
-                    "{id}'s branch has {base} ({oid}) already: there is nothing to merge. Push \
-                     the thread's commits if GitHub still shows conflicts"
+                Prepared::UpToDate => Err(Error::BadRequest(super::conflicts::has_base_already(
+                    &format!("{id}'s branch"),
+                    &base,
+                    &oid,
                 ))),
             }
         });
@@ -1110,7 +1119,7 @@ impl Runner {
     ///
     /// [`Error::TurnRunning`] while the thread is busy in this window, and as
     /// [`hold_thread_lock`].
-    fn hold_idle_thread(&self, id: &str) -> Result<File> {
+    pub(super) fn hold_idle_thread(&self, id: &str) -> Result<File> {
         // Check busyness before taking the thread's lock (never holding `slots` across
         // `hold_thread_lock`, matching `room.rs::take_idle` and avoiding lock-order inversion),
         // then re-check once the lock is held to close the TOCTOU window.
