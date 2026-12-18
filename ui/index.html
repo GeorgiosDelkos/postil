@@ -381,19 +381,28 @@
 
     <section class="welcome" id="welcome" aria-labelledby="welcome-title" hidden>
       <div class="welcome-body">
-        <span class="orb tone-work welcome-mark" aria-hidden="true">¶</span>
-        <h1 class="welcome-title" id="welcome-title">Where were we?</h1>
-        <div class="welcome-error" id="welcome-error" role="alert" hidden>
-          <p class="welcome-error-text" id="welcome-error-text"></p>
-          <div class="welcome-error-actions" id="welcome-error-actions"></div>
+        <div class="welcome-page welcome-epigraph">
+          <span class="orb tone-work welcome-mark" aria-hidden="true">¶</span>
+          <p class="welcome-day" id="welcome-day"></p>
+          <h1 class="welcome-title" id="welcome-title">Where were we?</h1>
+          <button type="button" class="welcome-quote" id="welcome-quote"></button>
+          <p class="welcome-colophon">
+            <b>postil</b>, <i>n.</i> A note written in the margin of a text.
+          </p>
         </div>
-        <div class="tiles project-tiles" id="recent"></div>
-        <button
-          type="button"
-          class="welcome-quote"
-          id="welcome-quote"
-          title="Show another"
-        ></button>
+        <div class="welcome-page welcome-contents">
+          <div class="welcome-error" id="welcome-error" role="alert" hidden>
+            <p class="welcome-error-text" id="welcome-error-text"></p>
+            <div class="welcome-error-actions" id="welcome-error-actions"></div>
+          </div>
+          <h2 class="welcome-label" id="welcome-label">Projects</h2>
+          <p class="welcome-pitch">
+            Open a repository to read it, note what you see in its margin, and hand the notes to
+            an agent.
+          </p>
+          <div class="project-tiles" id="recent"></div>
+          <p class="welcome-keys" id="welcome-keys"></p>
+        </div>
       </div>
     </section>
 

@@ -1572,6 +1572,7 @@ window.addEventListener("keydown", (event) => {
   }
   if (welcome.isShown()) {
     if (event.key === "Escape" && state.projectOpen) welcome.hide();
+    else welcome.key(event);
     return;
   }
   if (event.metaKey && event.altKey && event.code === "KeyB") {

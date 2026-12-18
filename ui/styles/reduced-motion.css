@@ -20,6 +20,8 @@
   .line-ruler.is-reading::after,
   .spine-head::after,
   .orb::after,
+  .welcome.is-arriving *,
+  .welcome-quote > span,
   .is-holding,
   .hover-hint:popover-open,
   .icon-button.is-busy .ui-icon {

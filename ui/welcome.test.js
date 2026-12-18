@@ -73,6 +73,9 @@ function fakeElement(tag = "div") {
     focus() {
       if (!isDisabled && globalThis.document) globalThis.document.activeElement = node;
     },
+    click() {
+      this.listeners.click?.();
+    },
     listeners: {},
     addEventListener(type, listener) {
       this.listeners[type] = listener;
@@ -122,11 +125,12 @@ async function screen({
   guardDraft = () => false,
   onQuestionDropped = () => {},
   state = { projectOpen: true, repo: { name: "here" }, switching: false },
+  welcomeEl = fakeElement(),
 } = {}) {
   const { welcomeScreen } = await import("./welcome.js");
   return welcomeScreen({
     state,
-    welcomeEl: fakeElement(),
+    welcomeEl,
     codeEl: fakeElement(),
     guardDraft,
     leaveFocus() {},
@@ -490,7 +494,12 @@ test("a moved or deleted recent project can be removed from its tile", async () 
     { route: "api/recent?path=%2Fwork%2Fgone", method: "DELETE" },
   ]);
   assert.equal(recent.children.length, 2);
-  assert.equal(recent.children[0].children[0].children[1].textContent, "kept");
+  // A line reads: its number, its light, its name, the dots, and the folder it is in.
+  const line = recent.children[0].children[0].children;
+  assert.deepEqual(
+    [line[0], line[2], line[4]].map((part) => part.textContent),
+    ["1", "kept", "/work"],
+  );
 });
 
 test("removing a focused recent project restores focus, guards races, and handles errors", async (t) => {
@@ -555,4 +564,32 @@ test("removing a focused recent project restores focus, guards races, and handle
   resolveSlowGet();
   await slowLoad;
   assert.equal(recent.children.length, 2, "stale GET did not resurrect removed project");
+});
+
+test("a digit opens the project it numbers, and the arrows move down and up the contents", async () => {
+  setUp([]);
+  const welcomeEl = fakeElement();
+  const welcome = await screen({ welcomeEl });
+  welcome.show();
+  const [here, open] = document.getElementById("recent").children;
+  assert.equal(document.activeElement, here);
+
+  // Open a folder is the second line, and has no number.
+  assert.equal(welcome.key({ key: "2" }), false);
+  assert.equal(welcome.key({ key: "x" }), false);
+  assert.equal(welcome.key({ key: "ArrowDown" }), true);
+  assert.equal(document.activeElement, open);
+  assert.equal(welcome.key({ key: "ArrowDown" }), true, "the last line keeps the focus");
+  assert.equal(document.activeElement, open);
+  assert.equal(welcome.key({ key: "ArrowUp" }), true);
+  assert.equal(document.activeElement, here);
+
+  // A key with Command is the menu's, and one typed into a field is the field's.
+  assert.equal(welcome.key({ key: "1", metaKey: true }), false);
+  assert.equal(welcome.key({ key: "1", target: { tagName: "INPUT" } }), false);
+  assert.equal(welcomeEl.hidden, false);
+
+  // The open project is the first: its number leads back to it.
+  assert.equal(welcome.key({ key: "1" }), true);
+  assert.equal(welcomeEl.hidden, true);
 });

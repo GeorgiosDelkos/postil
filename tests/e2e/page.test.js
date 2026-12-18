@@ -6042,19 +6042,37 @@ test("the projects screen greets by name, shows the project's light, and leads b
   await welcome.locator("#welcome-title", { hasText: "Where were we, Georgios?" }).waitFor();
   const quote = welcome.locator("#welcome-quote");
   await quote.filter({ hasText: "Calm water reflects clearly." }).waitFor();
+  assert.equal(await quote.locator(".welcome-quote-author").innerText(), "— TEST SAGE");
   await quote.click();
   await quote.filter({ hasText: "Small steps go far." }).waitFor();
+  assert.match(await welcome.locator("#welcome-day").innerText(), /^(GOOD|LATE) \w+ · \S/);
 
   // The open project comes first, Open last; the bar stays where it is in every view.
   const tiles = welcome.locator(".project-tile");
   assert.equal(await tiles.first().getAttribute("aria-current"), "true");
   assert.equal(await tiles.last().getAttribute("id"), "open-folder");
-  const boxes = await tiles.evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().top));
-  assert.equal(new Set(boxes).size, 1, "in one row");
+  // They read down the page like a table of contents, beside the greeting.
+  const boxes = await tiles.evaluateAll((nodes) =>
+    nodes.map((n) => n.getBoundingClientRect().toJSON()),
+  );
+  assert.ok(
+    boxes.every((box, index) => index === 0 || box.top >= boxes[index - 1].bottom),
+    "one under another",
+  );
+  const title = await welcome.locator("#welcome-title").boundingBox();
+  assert.ok(title.x + title.width <= boxes[0].left, "the greeting on the left page");
+  assert.equal(await tiles.first().locator(".project-number").innerText(), "1");
+  assert.equal(await tiles.last().locator(".project-number").innerText(), "");
   assert.equal((await page.locator(".top-bar").boundingBox()).height, 56);
 
-  // Its tile, and Code in the bar, both lead back.
+  // Its tile, its number, and Code in the bar, all lead back.
   await tiles.first().click();
+  await welcome.waitFor({ state: "hidden" });
+  await page.locator("#repo-name").click();
+  await welcome.waitFor({ state: "visible" });
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "open-folder");
+  await page.keyboard.press("1");
   await welcome.waitFor({ state: "hidden" });
   await page.locator("#repo-name").click();
   await welcome.waitFor({ state: "visible" });
