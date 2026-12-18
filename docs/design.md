@@ -1670,7 +1670,12 @@ engineer turns on one by one.
   engineer's own too, and none that waits at its Plan Gate, as the limit does) and the
   launches waiting. While any wait, Autopilot is
   not paused and the window is shown, the page looks again every 10 seconds (less often after
-  failed reads, to 15), so one that starts shows without a reload.
+  failed reads, to 15), so one that starts shows without a reload. Its sheet lists the last
+  12 things Autopilot did, each a row that opens its item: the item, then what the rule was
+  for, in the words of its switch in Settings, and the server's reason, drawn as one line of
+  Markdown; then the outcome in plain words ("Started", "Waiting for a free slot", "Skipped:
+  label") and its age. An outcome or rule of a newer server that the page has no words for is
+  said by its name, spaced out (`ui/hub-sheets.js`, `autopilotOutcome`).
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
   kept in the background: opened without a window of its own, with no symbol index. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too
