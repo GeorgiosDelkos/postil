@@ -36,13 +36,17 @@ function decodeAnchor(raw) {
   return text.trim().toLowerCase();
 }
 
-// Scrolls to the heading inside `view` whose `data-md-anchor` matches `rawAnchor`.
-// Returns whether a matching heading was found.
+// Scrolls to the heading inside `view` whose `data-md-anchor` matches `rawAnchor`, opening
+// what is folded over it. Returns whether a matching heading was found.
 export function scrollToMarkdownAnchor(view, rawAnchor, scroller = null) {
   const slug = decodeAnchor(rawAnchor);
   if (!slug || !view?.querySelectorAll) return false;
   for (const heading of view.querySelectorAll("[data-md-anchor]")) {
     if (heading.getAttribute("data-md-anchor") !== slug) continue;
+    // One inside a closed `<details>` has no place on the page until that is open.
+    for (let above = heading.parentNode; above && above !== view; above = above.parentNode) {
+      if (above.tagName === "DETAILS") above.open = true;
+    }
     if (scroller) {
       const targetTop =
         scroller.scrollTop +
@@ -83,7 +87,8 @@ export function fillMarkdown(
   text,
   { files = true, document: isDocument = false, basePath = null, onAnchor = null } = {},
 ) {
-  const trimmed = String(text ?? "").trim();
+  // A file keeps its first line as its first: front matter is only what it starts with.
+  const trimmed = isDocument ? String(text ?? "").trimEnd() : String(text ?? "").trim();
   const prev = drawnBlocks.get(view);
   // Nodes someone else moved or removed since, or files named that are no longer the
   // repository's: start over.
@@ -608,6 +613,23 @@ function listBlock(block, reuse) {
   return list;
 }
 
+// The front matter a Markdown file starts with, as GitHub shows it: a small table of its
+// keys and values, or its text as written when it holds more than such lines.
+function frontMatterBlock(block) {
+  if (block.text !== undefined) return el("pre", "md-frontmatter md-frontmatter-text", block.text);
+  const table = el("table", "md-frontmatter");
+  const body = el("tbody");
+  for (const [key, value] of block.entries) {
+    const row = el("tr");
+    const name = el("th", "", key);
+    name.setAttribute("scope", "row");
+    row.append(name, el("td", "", value));
+    body.append(row);
+  }
+  table.append(body);
+  return table;
+}
+
 function appendBlocks(view, blocks, reuse) {
   for (const block of blocks) {
     if (block.type === "code") {
@@ -634,6 +656,8 @@ function appendBlocks(view, blocks, reuse) {
       view.append(details);
     } else if (block.type === "list") {
       view.append(listBlock(block, reuse));
+    } else if (block.type === "frontmatter") {
+      view.append(frontMatterBlock(block));
     } else if (block.type === "heading") {
       if (reuse.isDocument) {
         const tag = `h${Math.max(1, Math.min(block.level, 6))}`;

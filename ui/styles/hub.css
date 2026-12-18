@@ -548,6 +548,39 @@ body.hub-mode > .divider {
   margin-top: 0;
 }
 
+/* The front matter a Markdown file starts with (markdown-view.js, `frontMatterBlock`): its
+   keys and values in a small quiet table over the document, as GitHub shows them. */
+.code-markdown .md-frontmatter {
+  margin: 0 0 18px;
+  border-collapse: collapse;
+  font: var(--fs-xs) / 1.5 var(--font-mono);
+  color: var(--text-muted);
+}
+
+.code-markdown .md-frontmatter th,
+.code-markdown .md-frontmatter td {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.code-markdown .md-frontmatter th {
+  color: var(--text-soft);
+  background: var(--canvas);
+  white-space: nowrap;
+}
+
+.code-markdown .md-frontmatter-text {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  white-space: pre-wrap;
+}
+
 .hub-prose p {
   margin: 0 0 10px;
   white-space: pre-wrap;

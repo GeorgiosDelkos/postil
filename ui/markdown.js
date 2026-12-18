@@ -5,7 +5,8 @@
 // (`align`, `header`, `rows`), `quote` (`alert`, `blocks`), `details` (`open`, `summary`,
 // `blocks`) and `list` (`ordered`, `start`, `loose`, `items` of `{ task, blocks }`). A list
 // item and a quote hold blocks of their own, so a numbered step keeps its code and its
-// bullets, and the numbers after it carry on.
+// bullets, and the numbers after it carry on. A Markdown file (`document`) has one more:
+// `frontmatter` (`entries` of `[key, value]`, or `text` when it is more than such lines).
 //
 // Inline parts: `text`, `code`, `br`, `strong`, `em` and `del` (`parts`), `link` (`href`,
 // `parts`) and `ref` (`href`, `parts`): a link whose address is not an `https://` one, which
@@ -24,7 +25,8 @@ const QUOTE = /^\s*>[ \t]?(.*)$/;
 // moment in every list that streams; a number alone on its line is an item only when it is
 // short, so a sentence that ends `in\n2024.` stays one.
 const ITEM = /^(\s*)([-*+]|(\d{1,9})[.)])(?:(\s+)(\S.*))?\s*$/;
-const DETAILS_OPEN = /^\s*<details(?:\s+([^>]*))?>\s*$/i;
+const DETAILS_OPEN = /^\s*<details(?:\s+([^>]*))?>/i;
+const SUMMARY = /^\s*<summary(?:\s+[^>]*)?>([\s\S]*?)<\/summary\s*>/i;
 const DETAILS_CLOSE = /^\s*<\/details>\s*$/i;
 const HTML_HR = /^\s*<hr(?:\s+[^>]*)?\s*\/?>\s*$/i;
 const HTML_HEADING_OPEN = /^\s*<h([1-6])(?:\s+[^>]*)?>/i;
@@ -121,12 +123,48 @@ let file = null;
 export function markdownBlocks(text, { document = false } = {}) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   if (!document) return blocksOf(lines, 0);
+  const front = frontMatter(lines);
   file = {};
   try {
-    return blocksOf(lines, 0);
+    const blocks = blocksOf(front ? lines.slice(front.next) : lines, 0);
+    if (front?.block) blocks.unshift(front.block);
+    return blocks;
   } finally {
     file = null;
   }
+}
+
+const FRONT_MATTER_ENTRY = /^([A-Za-z_][\w.-]*):[ \t]+(\S.*)$/;
+
+// The YAML front matter a file starts with: the lines between a first line of `---` and the
+// next of `---` or `...`, as `{ block, next }`, `next` the index of the first line after it,
+// or null when the file starts with none. Lines of `key: value` are its `entries`; anything
+// more (a list, a nested map, a block of text) is shown as it is written, as `text`. An
+// empty one has no block.
+function frontMatter(lines) {
+  if (!/^---[ \t]*$/.test(lines[0])) return null;
+  const end = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)[ \t]*$/.test(line));
+  if (end === -1) return null;
+  const written = lines.slice(1, end);
+  const entries = [];
+  let plain = true;
+  for (const line of written) {
+    if (line.trim() === "" || /^\s*#/.test(line)) continue;
+    const entry = line.match(FRONT_MATTER_ENTRY);
+    // `key: |` and `key: >` start a block of text on the lines below.
+    if (!entry || /^[|>][+-]?$/.test(entry[2].trim())) {
+      plain = false;
+      break;
+    }
+    const value = entry[2].trim();
+    const quoted = value.match(/^(["'])(.*)\1$/);
+    entries.push([entry[1], quoted ? quoted[2] : value]);
+  }
+  const text = written.join("\n").trim();
+  let block = null;
+  if (plain && entries.length > 0) block = { type: "frontmatter", entries };
+  else if (text !== "") block = { type: "frontmatter", text };
+  return { block, next: end + 1 };
 }
 
 // A paragraph's line as it is kept until the paragraph ends: a file's with the spaces at its
@@ -197,10 +235,14 @@ function blocksOf(inputLines, depth) {
     const detailsOpen = line.match(DETAILS_OPEN);
     if (detailsOpen) {
       const attrs = parseHtmlAttrs(detailsOpen[1] ?? "");
-      const parsed = detailsBlock(lines, index, Object.hasOwn(attrs, "open"), depth);
+      const open = Object.hasOwn(attrs, "open");
+      const parsed = detailsBlock(lines, index, open, depth, unclosedHtml);
       if (parsed) {
         flush();
         blocks.push(parsed.block);
+        if (parsed.trailing?.trim()) {
+          lines.splice(parsed.endIndex + 1, 0, parsed.trailing);
+        }
         index = parsed.endIndex;
         continue;
       }
@@ -692,58 +734,25 @@ function htmlContainerBlock(lines, startIndex, tag, attrs, depth, unclosedHtml) 
   };
 }
 
-function detailsBlock(lines, startIndex, open, depth) {
-  let nested = 1;
-  let endIndex = -1;
-  let fence = null;
-  for (let i = startIndex + 1; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (fence) {
-      if (fence.close.test(line)) fence = null;
-      continue;
-    }
-    fence = fenceOpen(line);
-    if (fence) continue;
-    if (DETAILS_OPEN.test(line)) nested += 1;
-    else if (DETAILS_CLOSE.test(line)) {
-      nested -= 1;
-      if (nested === 0) {
-        endIndex = i;
-        break;
-      }
-    }
-  }
-  if (endIndex === -1) return null;
-  const innerLines = lines.slice(startIndex + 1, endIndex);
-  let summaryText = "Details";
-  let bodyStart = 0;
-  while (bodyStart < innerLines.length && innerLines[bodyStart].trim() === "") bodyStart += 1;
-  if (bodyStart < innerLines.length) {
-    const singleSummary = innerLines[bodyStart].match(/^\s*<summary>([\s\S]*?)<\/summary>\s*$/i);
-    if (singleSummary) {
-      summaryText = singleSummary[1].trim() || "Details";
-      bodyStart += 1;
-    } else if (/^\s*<summary>\s*$/i.test(innerLines[bodyStart])) {
-      const closeIdx = innerLines.findIndex(
-        (l, idx) => idx > bodyStart && /^\s*<\/summary>\s*$/i.test(l),
-      );
-      if (closeIdx !== -1) {
-        summaryText =
-          innerLines
-            .slice(bodyStart + 1, closeIdx)
-            .join(" ")
-            .trim() || "Details";
-        bodyStart = closeIdx + 1;
-      }
-    }
-  }
+// The `<details>` that opens on `lines[startIndex]`, to the `</details>` that closes it: its
+// `<summary>`, when it starts with one, and the Markdown after it as blocks. The tags may
+// share their lines with the text (`<details><summary>More</summary>`), as GitHub's own
+// form writes them, and another `<details>` may be inside. Null when nothing closes it, and
+// its lines are then read as the text they are.
+function detailsBlock(lines, startIndex, open, depth, unclosedHtml) {
+  const collected = collectHtmlTag(lines, startIndex, "details", unclosedHtml);
+  if (!collected) return null;
+  const summary = collected.inner.match(SUMMARY);
+  const said = summary ? summary[1].replace(/\s*\n\s*/g, " ").trim() : "";
+  const body = summary ? collected.inner.slice(summary[0].length) : collected.inner;
   return {
-    endIndex,
+    endIndex: collected.endIndex,
+    trailing: collected.trailing,
     block: {
       type: "details",
       open,
-      summary: inline(summaryText),
-      blocks: blocksOf(innerLines.slice(bodyStart), depth + 1),
+      summary: inline(said || "Details"),
+      blocks: blocksOf(body.split("\n"), depth + 1),
     },
   };
 }

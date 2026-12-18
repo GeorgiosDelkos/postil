@@ -930,3 +930,117 @@ test("a file's list items, quotes and alerts join their wrapped lines too", () =
   assert.equal(blocks[2].alert, "note");
   assert.deepEqual(blocks[2].blocks, [paragraph(text("an alert on two lines"))]);
 });
+
+test("a file's front matter is a table of its keys, and its text when it is more than that", () => {
+  assert.deepEqual(fileBlocks("---\ntitle: Guide\n# a comment\n\nowner: \"docs\"\n---\n# Guide"), [
+    {
+      type: "frontmatter",
+      entries: [
+        ["title", "Guide"],
+        ["owner", "docs"],
+      ],
+    },
+    { type: "heading", level: 1, inline: [text("Guide")] },
+  ]);
+  // A list, a nested map or a block of text is shown as it is written.
+  for (const yaml of ["tags:\n  - a\n  - b", "title: Guide\nnote: |\n  two\n  lines", "- a"]) {
+    assert.deepEqual(fileBlocks(`---\n${yaml}\n...\nText`), [
+      { type: "frontmatter", text: yaml },
+      paragraph(text("Text")),
+    ]);
+  }
+  // A file that is only front matter, and one whose front matter is empty.
+  assert.deepEqual(fileBlocks("---\ntitle: Guide\n---"), [
+    { type: "frontmatter", entries: [["title", "Guide"]] },
+  ]);
+  assert.deepEqual(fileBlocks("---\n---\nText"), [paragraph(text("Text"))]);
+  // Only what the file starts with, closed, is front matter: anything else is a rule.
+  assert.deepEqual(types(fileBlocks("---\ntitle: Guide\n\nnever closed")), [
+    "hr",
+    "paragraph",
+    "paragraph",
+  ]);
+  assert.deepEqual(types(fileBlocks("Intro\n\n---\ntitle: Guide\n---")), [
+    "paragraph",
+    "hr",
+    "paragraph",
+    "hr",
+  ]);
+  // A reply has none.
+  assert.deepEqual(types(markdownBlocks("---\ntitle: Guide\n---")), ["hr", "paragraph", "hr"]);
+});
+
+test("fillMarkdown draws front matter as text, never as elements of its own", () =>
+  withDocument(() => {
+    const view = new FakeNode("div");
+    fillMarkdown(view, "---\ntitle: <img src=x onerror=alert(1)>\n---\n\nBody", { document: true });
+    assert.equal(
+      outline(view),
+      "div(table.md-frontmatter(tbody(tr(th(title)td(<img src=x onerror=alert(1)>))))p(Body))",
+    );
+    assert.equal(view.childNodes[0].childNodes[0].childNodes[0].childNodes[0].attrs.scope, "row");
+    fillMarkdown(view, "---\na:\n  - b\n---", { document: true });
+    assert.equal(outline(view), "div(pre.md-frontmatter.md-frontmatter-text(a:\n  - b))");
+    // A blank line before it: no front matter.
+    fillMarkdown(view, "\n---\ntitle: Guide\n---", { document: true });
+    assert.equal(view.childNodes[0].tag, "hr");
+  }));
+
+test("<details> over several blocks: tags on the text's lines, Markdown inside, another inside", () => {
+  const source =
+    "<details><summary>More <b>here</b></summary>\n\nHidden text.\n\n- one\n- two\n\n" +
+    "```sh\nls </details>\n```\n\n<details open>\n<summary>Inner</summary>\n\n## Deep\n\n</details>\n\n" +
+    "</details>\n\nAfter.";
+  for (const blocks of [markdownBlocks(source), fileBlocks(source)]) {
+    assert.deepEqual(types(blocks), ["details", "paragraph"]);
+    const [details] = blocks;
+    assert.equal(details.open, false);
+    assert.deepEqual(details.summary, [text("More "), { type: "strong", parts: [text("here")] }]);
+    assert.deepEqual(types(details.blocks), ["paragraph", "list", "code", "details"]);
+    assert.equal(details.blocks[2].text, "ls </details>");
+    assert.equal(details.blocks[3].open, true);
+    assert.deepEqual(details.blocks[3].summary, [text("Inner")]);
+    assert.deepEqual(types(details.blocks[3].blocks), ["heading"]);
+  }
+  // All of it on one line, and text after the closing tag.
+  assert.deepEqual(markdownBlocks("<details><summary>One</summary>line</details> then"), [
+    { type: "details", open: false, summary: [text("One")], blocks: [paragraph(text("line"))] },
+    paragraph(text("then")),
+  ]);
+  // With no summary it is named as the browser would name it.
+  assert.deepEqual(markdownBlocks("<details>\n\nBody\n\n</details>")[0].summary, [text("Details")]);
+});
+
+test("<details> never closed, or written to do harm, is read as text", () =>
+  withDocument(() => {
+    const unclosed = "<details><summary>More</summary>\n\nnever closed\n\n<details>\n\n# Title";
+    for (const blocks of [markdownBlocks(unclosed), fileBlocks(unclosed)]) {
+      assert.deepEqual(types(blocks), ["paragraph", "paragraph", "paragraph", "heading"]);
+      assert.deepEqual(blocks[0], paragraph(text("<details><summary>More</summary>")));
+    }
+    // Attributes are read for `open` alone, and none is put on an element.
+    const hostile =
+      '<details open ontoggle="alert(1)" onclick=alert(2) style="position:fixed" id=app>\n' +
+      '<summary onclick="alert(3)" class="x"><img src=x onerror=alert(4)>Sum<script>x</script></summary>\n\n' +
+      "<script>alert(5)</script>\n\n</details>";
+    for (const document of [false, true]) {
+      const view = new FakeNode("div");
+      fillMarkdown(view, hostile, { document });
+      const [details] = view.childNodes;
+      assert.equal(
+        outline(view),
+        "div(details.md-details(summary.md-details-summary(<img src=x onerror=alert(4)>" +
+          "Sum<script>x</script>)div.md-details-body(p(<script>alert(5)</script>))))",
+      );
+      assert.equal(details.open, true);
+      for (const node of [details, ...details.childNodes]) {
+        assert.deepEqual(node.attrs, {});
+        assert.equal(node.listeners, undefined);
+        assert.deepEqual(node.style, {});
+      }
+    }
+    // Many that open and none that closes: read once, not once for each.
+    const started = Date.now();
+    markdownBlocks("<details>\n".repeat(20_000));
+    assert.ok(Date.now() - started < 2000);
+  }));
