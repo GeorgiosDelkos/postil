@@ -337,6 +337,13 @@ impl Runner {
         }
         // Nothing left uncommitted, which the push would leave out.
         let tip = thread::check(&self.repo, home, &thread)?;
+        // The commit it started from: GitHub opens no pull request with no commit, and the
+        // push before it would leave a branch on the remote for nothing.
+        if tip == thread.fork {
+            return Err(Error::PullRequestRefused(
+                "the thread changed no file, so it has no commit for a pull request".to_owned(),
+            ));
+        }
         let changed = self
             .repo
             .changed_paths(&thread.fork, &tip)
