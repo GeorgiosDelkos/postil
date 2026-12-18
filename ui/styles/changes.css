@@ -105,6 +105,8 @@ body.keyboard-input .changes-view:focus-visible {
 }
 
 button.changes-number {
+  /* On the first row of a line that wraps, beside its sign, not halfway down it. */
+  align-self: start;
   border: 0;
   background: none;
   font: inherit;

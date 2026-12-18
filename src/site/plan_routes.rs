@@ -81,6 +81,9 @@ struct LaunchPlanRun<'a> {
     role: PlanTurnRole,
     user_prompt: &'a str,
     full_prompt: String,
+    /// The commit whose files the prompt lists, for the run to start from; `None` when it
+    /// could not be chosen, and the run's start says why.
+    fork: Option<String>,
 }
 
 impl Site {
@@ -265,6 +268,7 @@ impl Site {
             role,
             user_prompt,
             full_prompt,
+            fork,
         } = launch;
         let settings = self.current_settings();
         let agent_name = choice.name.clone();
@@ -298,6 +302,7 @@ impl Site {
             title: run_title,
             prompt: full_prompt,
             memory: settings.team_memory(),
+            fork,
             on_done: Box::new(move |run_id, ok, reply, err| {
                 if plans_store
                     .finish_run(FinishPlanRun {
@@ -387,7 +392,7 @@ impl Site {
         } else {
             Vec::new()
         };
-        let repo_files = runner.repo().files().unwrap_or_default();
+        let (fork, repo_files) = plan_base(&runner);
         // Re-read the session after slow repo/memory/git I/O so concurrent edits are reflected
         // in the prompt rather than overwritten with a stale pre-I/O snapshot.
         let plan = self
@@ -409,6 +414,7 @@ impl Site {
             role: PlanTurnRole::Planner,
             user_prompt: prompt_text,
             full_prompt,
+            fork,
         })
     }
 
@@ -451,7 +457,7 @@ impl Site {
         } else {
             Vec::new()
         };
-        let repo_files = runner.repo().files().unwrap_or_default();
+        let (fork, repo_files) = plan_base(&runner);
         let plan = self
             .plans
             .get(&req.id)
@@ -480,6 +486,7 @@ impl Site {
             role: PlanTurnRole::Judge,
             user_prompt: "",
             full_prompt: judge_prompt,
+            fork,
         })
     }
 
@@ -797,6 +804,16 @@ impl Site {
             "issues": [link],
             "mode": "issue",
         })))
+    }
+}
+
+/// The commit a plan's run starts from and the files its prompt lists
+/// ([`crate::run::Runner::plan_base`]). When no commit can be chosen, none and the checkout's
+/// files: the run's start, which chooses again, says why.
+fn plan_base(runner: &crate::run::Runner) -> (Option<String>, Vec<String>) {
+    match runner.plan_base() {
+        Ok((fork, files)) => (Some(fork), files),
+        Err(_) => (None, runner.repo().files().unwrap_or_default()),
     }
 }
 

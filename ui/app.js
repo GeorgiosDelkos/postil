@@ -2571,8 +2571,7 @@ function goToFile() {
   if (hub.isShown()) hideHub();
   // The filter is in the file list, which focus mode or a collapsed drawer hides.
   showFiles();
-  filterEl.focus();
-  filterEl.select();
+  files.openFilter();
 }
 
 // ---- Settings -----------------------------------------------------------------------------
@@ -2680,7 +2679,9 @@ async function start() {
   ]);
   showMemoryState(settingsView?.memory);
   if (!response.ok) {
-    $("code-empty").textContent = await response.text();
+    // In the part for it: the pane's hints stay for the file list to come.
+    $("code-empty").classList.add("has-problem");
+    $("code-empty").querySelector(".problem").textContent = await response.text();
     return;
   }
   const repo = await response.json();

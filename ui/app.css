@@ -297,7 +297,9 @@ kbd {
 
 /* Focus mode hides the file list, so no file is to be picked there. */
 body.focus-mode .out-of-focus,
-body:not(.focus-mode) .in-focus {
+body:not(.focus-mode) .in-focus,
+#code-empty.has-problem > :not(.problem),
+#code-empty:not(.has-problem) > .problem {
   display: none;
 }
 
@@ -965,6 +967,9 @@ body.tray-collapsed > #divider-tray {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 0 24px;
+  text-align: center;
+  overflow-wrap: anywhere;
   font-family: "Geist", system-ui, sans-serif;
 }
 

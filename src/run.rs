@@ -275,6 +275,9 @@ pub(crate) struct PlanRunRequest {
     pub(crate) title: String,
     pub(crate) prompt: String,
     pub(crate) memory: TeamMemory,
+    /// The commit the run's worktree is cut from, when the caller chose it
+    /// ([`Runner::plan_base`]) to list its files in the prompt; `None` to choose it now.
+    pub(crate) fork: Option<String>,
     pub(crate) on_done: PlanFinishCallback,
 }
 
@@ -654,10 +657,10 @@ impl Runner {
     ///
     /// [`Error::NoCommit`], [`Error::NoHome`], or errors from launching the agent.
     pub(crate) fn start_plan_run(self: &Arc<Self>, req: PlanRunRequest) -> Result<String> {
-        let fork = self
-            .repo
-            .newest_base(&self.agents.wait())?
-            .ok_or(Error::NoCommit)?;
+        let fork = match req.fork {
+            Some(fork) => fork,
+            None => self.plan_fork()?,
+        };
         self.home.as_deref().ok_or(Error::NoHome)?;
         thread::all(&self.repo)?;
         let new = NewRun {
@@ -699,6 +702,34 @@ impl Runner {
             return Err(error);
         }
         Ok(run_id)
+    }
+
+    /// The commit a plan's run is cut from ([`Repo::newest_base`]).
+    fn plan_fork(&self) -> Result<String> {
+        self.repo
+            .newest_base(&self.agents.wait())?
+            .ok_or(Error::NoCommit)
+    }
+
+    /// The commit a plan's run is cut from and the files it holds, in order: what the planner
+    /// finds in its worktree. The checkout's own list has the files not committed yet, which
+    /// the worktree lacks, and still has the ones deleted there. That list all the same when
+    /// the commit's cannot be read: the prompt is no reason to refuse the run.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoCommit`] in a repository with no commit, and as [`Repo::newest_base`].
+    pub(crate) fn plan_base(&self) -> Result<(String, Vec<String>)> {
+        let fork = self.plan_fork()?;
+        let files = match self.repo.files_at(&fork) {
+            Ok(held) => {
+                let mut files: Vec<String> = held.iter().cloned().collect();
+                files.sort_unstable();
+                files
+            }
+            Err(_) => self.repo.files().unwrap_or_default(),
+        };
+        Ok((fork, files))
     }
 
     /// Live streaming `(reply, activity)` for an active Planning Mode run, if running here.

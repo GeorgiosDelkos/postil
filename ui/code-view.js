@@ -17,7 +17,7 @@ import {
   uiIcon,
 } from "./dom.js";
 import { lineText, onLines } from "./note-place.js";
-import { shouldReveal } from "./tree.js";
+import { shouldReveal, whyNotShown } from "./tree.js";
 
 // `.code-rows` has this much padding above the first and below the last line (app.css).
 const ROWS_PADDING = 12;
@@ -102,7 +102,12 @@ export function codeView({
   async function fetchFile(path) {
     const response = await fetch(`api/file?path=${encodeURIComponent(path)}`);
     const raw = await response.text();
-    return { ok: response.ok, body: response.ok ? JSON.parse(raw) : raw, raw };
+    return {
+      ok: response.ok,
+      status: response.status,
+      body: response.ok ? JSON.parse(raw) : raw,
+      raw,
+    };
   }
 
   // Opens `path` in the code pane. Returns whether it was shown: not when a draft note would
@@ -194,6 +199,7 @@ export function codeView({
       state.file = reply.body;
       lastFileRaw = reply.raw ?? null;
       codeEmptyEl.hidden = true;
+      codeEmptyEl.classList.remove("has-problem");
       // The gutter fits the file's largest line number, and at least three digits so short
       // files keep one width.
       const digits = Math.max(3, String(lines).length);
@@ -202,7 +208,12 @@ export function codeView({
       state.file = null;
       lastFileRaw = null;
       codeEmptyEl.hidden = false;
-      codeEmptyEl.textContent = reply.body;
+      // Beside the pane's two hints, which come back with the next project: not in their place.
+      codeEmptyEl.classList.add("has-problem");
+      codeEmptyEl.querySelector(".problem").textContent = whyNotShown(path, reply, {
+        root: state.repo?.root,
+        deleted: state.repo?.fileStatus?.[path] === "D",
+      });
     }
 
     indexNotes();
@@ -210,7 +221,7 @@ export function codeView({
     // The changes view and the send step's prompt hold the header while they are open over the
     // file; a refresh of the file under them (on focus, or as a run moves on) leaves it alone.
     if (!headerHeld()) renderHeader(path);
-    if (shouldReveal(previous, path, { keepView })) files.reveal(previous, path);
+    if (shouldReveal(previous, path, { keepView })) files.reveal(path);
     if (!keepView) {
       codeEl.scrollTop = 0;
       held = null;
