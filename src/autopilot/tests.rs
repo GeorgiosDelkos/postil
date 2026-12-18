@@ -1148,11 +1148,15 @@ fn a_review_waits_for_starting_checks_the_rule_would_fix_for_the_hold_at_most() 
     );
     assert_eq!(review_waits(&told_passing, &on, Some("alice"), fresh), None);
 
-    // The hold ends.
+    // The hold ends, past checks that run ten minutes.
     let held = |since: u64| ReviewContext {
         held_since: Some(since),
         ..fresh
     };
+    assert_eq!(
+        review_waits(&pr, &on, Some("alice"), held(now - 10 * 60)),
+        Some(ReviewWaits::ForItsChecks)
+    );
     assert_eq!(
         review_waits(&pr, &on, Some("alice"), held(now - CHECKS_HOLD_SECS + 1)),
         Some(ReviewWaits::ForItsChecks)

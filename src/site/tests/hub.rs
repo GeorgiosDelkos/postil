@@ -3252,6 +3252,36 @@ fn a_review_waits_while_a_fix_of_the_failing_checks_is_queued_and_launches_witho
     assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 0);
 }
 
+/// The last fix a pull request is allowed leaves it out of fixes while it is still to come:
+/// the review waits for it all the same.
+#[test]
+fn a_review_waits_for_the_last_fix_allowed() {
+    use crate::autopilot::{AutopilotOutcome, AutopilotRecord, AutopilotRule, MAX_CI_FIXES};
+    use crate::hub::HubEventKind::PrUpdated;
+    let (_repo, site, pr) = site_reviewing("autopilot-review-last-fix", true, true);
+    for n in 0..MAX_CI_FIXES {
+        let mut earlier = pr.clone();
+        earlier.revision = format!("2026-11-0{}T10:00:00Z", n + 1);
+        site.autopilot.record(
+            &earlier,
+            AutopilotRecord {
+                rule: AutopilotRule::FixFailingCi,
+                outcome: AutopilotOutcome::Launched,
+                detail: "fixing".to_owned(),
+                pipeline_id: Some(format!("P{n}")),
+            },
+        );
+    }
+    assert!(
+        site.autopilot
+            .out_of_tries(&pr, AutopilotRule::FixFailingCi)
+            .is_some()
+    );
+    site.autopilot.enqueue_pending(pr.clone(), ci_fix_plan());
+    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+    assert_eq!(review_outcomes(&site), ["deferredCiFix"]);
+}
+
 /// A review queued before its commit's checks failed, with the fix queued after it, waits for
 /// the fix: the queue is retried fixes first.
 #[test]
