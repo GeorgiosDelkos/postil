@@ -61,8 +61,14 @@ export function fileList({
   const modeChangedBtn = document.getElementById("mode-changed");
   const modeSearchBtn = document.getElementById("mode-search");
 
+  // Each mode keeps what was typed in it: a file's name is not what to search the files for,
+  // nor which of the changed files to show.
+  const typed = { files: "", changed: "", search: "" };
+
   function setMode(next) {
+    typed[sidebarMode] = filterEl.value;
     sidebarMode = next;
+    filterEl.value = typed[next];
     modeFilesBtn?.classList.toggle("active", sidebarMode === "files");
     modeChangedBtn?.classList.toggle("active", sidebarMode === "changed");
     modeSearchBtn?.classList.toggle("active", sidebarMode === "search");
@@ -760,12 +766,12 @@ export function fileList({
   // Opens the folders down to the folder `path` and the folder itself, and puts the focus on
   // its row: where a folder note's dialog shows the folder.
   function showFolder(path) {
-    // A filter shows matching files only, never a folder's row.
-    filterEl.value = "";
     for (const folder of [...ancestors(path), path]) state.expanded.add(folder);
     // Search and Changed show no tree: the folder's row is in the files'.
-    if (sidebarMode === "files") renderFiles();
-    else setMode("files");
+    if (sidebarMode !== "files") setMode("files");
+    // A filter shows matching files only, never a folder's row.
+    filterEl.value = "";
+    renderFiles();
     saveFolders();
     focusTreePath(path);
   }
