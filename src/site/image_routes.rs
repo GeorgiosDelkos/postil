@@ -186,10 +186,12 @@ impl Site {
         if too_large(meta.len()) {
             return Err(not_an_image(real, "larger than the largest image shown"));
         }
-        // A file that grew past the limit since its size was asked is refused as one that
-        // was too large from the start.
+        // A file that grew past the limit since its size was asked is refused too.
         let Some(bytes) = read_within(opened, MAX_IMAGE).map_err(read_error)? else {
-            return Err(not_an_image(real, "larger than the largest image shown"));
+            return Err(not_an_image(
+                real,
+                "grew past the largest image shown as it was read",
+            ));
         };
         if Kind::sniffed(&bytes) != Some(named) {
             return Err(not_an_image(real, "not an image of the kind it is named"));

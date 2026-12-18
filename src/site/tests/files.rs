@@ -882,6 +882,12 @@ fn an_image_over_the_limit_is_refused_and_one_at_it_is_served() {
     let over = image(&site, "over.png");
     assert_eq!(over.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(over.body().len() < 1000);
+    // Refused by its size before any of it is read.
+    let told = String::from_utf8_lossy(over.body());
+    assert!(
+        told.contains("larger than the largest image shown"),
+        "{told}"
+    );
 }
 
 #[test]
