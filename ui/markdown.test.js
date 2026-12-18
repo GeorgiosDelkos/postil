@@ -5,8 +5,12 @@ import { fillInlineMarkdown, fillMarkdown, setFileLinks } from "./markdown-view.
 import {
   fileIndex,
   fileTarget,
+  headingSlug,
   inline,
+  inlinePlainText,
+  isMarkdownPath,
   markdownBlocks,
+  resolveRelativePath,
   stableMarkdownBoundary,
 } from "./markdown.js";
 
@@ -706,3 +710,138 @@ test("inline caps deep HTML recursion, avoids nested links, and boundary respect
     { type: "strong", parts: [{ type: "text", text: "ok" }] },
   ]);
 });
+
+test("markdown document helpers: path detection, heading slugs, and relative paths", () => {
+  assert.equal(isMarkdownPath("README.md"), true);
+  assert.equal(isMarkdownPath("docs/GUIDE.MD"), true);
+  assert.equal(isMarkdownPath("notes.markdown"), true);
+  assert.equal(isMarkdownPath("src/main.rs"), false);
+  assert.equal(isMarkdownPath("README"), false);
+  assert.equal(isMarkdownPath(null), false);
+
+  assert.equal(inlinePlainText(inline("Hello **world** `code`<br>here")), "Hello world code here");
+
+  const seen = new Map();
+  assert.equal(headingSlug("Getting Started (v2)!", seen), "getting-started-v2");
+  assert.equal(headingSlug("Overview", seen), "overview");
+  assert.equal(headingSlug("Overview", seen), "overview-1");
+  assert.equal(headingSlug("Overview", seen), "overview-2");
+  // Avoid colliding with a literal heading whose slug already took `-1`.
+  const collide = new Map();
+  assert.equal(headingSlug("Setup 1", collide), "setup-1");
+  assert.equal(headingSlug("Setup", collide), "setup");
+  assert.equal(headingSlug("Setup", collide), "setup-2");
+
+  assert.equal(resolveRelativePath("docs/guide.md", "./sibling.md"), "docs/sibling.md");
+  assert.equal(resolveRelativePath("docs/guide.md", "../README.md"), "README.md");
+  assert.equal(resolveRelativePath("docs/a/b.md", "sub/c.md"), "docs/a/sub/c.md");
+  assert.equal(resolveRelativePath("docs/a/b.md", "/src/main.rs"), "src/main.rs");
+  assert.equal(resolveRelativePath("README.md", "./docs/design.md"), "docs/design.md");
+  assert.equal(resolveRelativePath("docs/guide.md", "../../etc/passwd"), null);
+});
+
+test("all five GitHub standard alerts and Postil's INFO extension parse and render", () =>
+  withDocument(() => {
+    const githubAlerts = [
+      ["NOTE", "note", "Note"],
+      ["TIP", "tip", "Tip"],
+      ["IMPORTANT", "important", "Important"],
+      ["WARNING", "warning", "Warning"],
+      ["CAUTION", "caution", "Caution"],
+    ];
+    const allAlerts = [...githubAlerts, ["INFO", "info", "Info"]];
+    const md = allAlerts.map(([tag]) => `> [!${tag}]\n> Body for ${tag}.`).join("\n\n");
+    const blocks = markdownBlocks(md);
+    assert.deepEqual(
+      blocks.map((block) => block.alert),
+      allAlerts.map(([, kind]) => kind),
+    );
+    const view = new FakeNode("div");
+    fillMarkdown(view, md, { document: true });
+    assert.equal(view.childNodes.length, allAlerts.length);
+    allAlerts.forEach(([, kind, title], index) => {
+      const node = view.childNodes[index];
+      assert.equal(node.tag, "blockquote");
+      assert.equal(node.className, `md-quote md-alert md-alert-${kind}`);
+      assert.equal(outline(node.childNodes[0]), `div.md-alert-title(${title})`);
+    });
+  }));
+
+test("fillMarkdown document mode: real h1-h6 levels, anchors, relative links, and images as links", () =>
+  withDocument(() => {
+    const opened = [];
+    const jumped = [];
+    const named = fileIndex([
+      "README.md",
+      "docs/guide.md",
+      "docs/sibling.md",
+      "other/missing.md",
+      "src/a.rs",
+    ]);
+    setFileLinks({
+      resolve: named,
+      open: (path, line, anchor) => opened.push([path, line, anchor ?? null]),
+    });
+    try {
+      const md = [
+        "# Top",
+        "## Section",
+        "### Deep",
+        "#### Four",
+        "##### Five",
+        "###### Six",
+        "## Section",
+        "",
+        "Jump [here](#section-1), open [sibling](./sibling.md), [anchored](./sibling.md#notes), " +
+          "[code](../src/a.rs#L12), [root](/README.md), [nope](./missing.md), " +
+          "[escape](../../etc/passwd), and ![shot](https://example.com/a.png).",
+      ].join("\n");
+      const view = new FakeNode("div");
+      // First render in embedded mode to verify mode-switch invalidates the cache.
+      fillMarkdown(view, "# Top");
+      assert.equal(view.childNodes[0].tag, "h2");
+
+      fillMarkdown(view, md, {
+        document: true,
+        basePath: "docs/guide.md",
+        onAnchor: (anchor) => jumped.push(anchor),
+      });
+      assert.deepEqual(
+        view.childNodes.slice(0, 7).map((n) => [n.tag, n.attrs["data-md-anchor"]]),
+        [
+          ["h1", "top"],
+          ["h2", "section"],
+          ["h3", "deep"],
+          ["h4", "four"],
+          ["h5", "five"],
+          ["h6", "six"],
+          ["h2", "section-1"],
+        ],
+      );
+      const para = view.childNodes[7];
+      assert.equal(
+        outline(para),
+        "p(Jump button.md-file.md-anchor(here), open button.md-file(sibling), " +
+          "button.md-file(anchored), button.md-file(code), button.md-file(root), " +
+          "span.md-ref(nope), span.md-ref(escape), and a.md-link(shot).)",
+      );
+      const buttons = para.childNodes.filter((n) => n.tag === "button");
+      for (const button of buttons) button.listeners.click();
+      assert.deepEqual(jumped, ["section-1"]);
+      assert.deepEqual(opened, [
+        ["docs/sibling.md", null, null],
+        ["docs/sibling.md", null, "notes"],
+        ["src/a.rs", 12, null],
+        ["README.md", null, null],
+      ]);
+      // Images stay external links and never emit <img> tags.
+      const imageLink = para.childNodes.find((n) => n.tag === "a");
+      assert.equal(imageLink.href, "https://example.com/a.png");
+      assert.equal(
+        para.childNodes.some((n) => n.tag === "img"),
+        false,
+      );
+    } finally {
+      setFileLinks(null);
+    }
+  }));

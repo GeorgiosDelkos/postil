@@ -3,10 +3,20 @@
 // their elements node by node: the text is never parsed as HTML. app.css styles them under
 // `.run-message` and `.hub-prose`, and a single line's marks under `.md-inline`.
 
-import { appendTokens, copyText, el } from "./dom.js";
-import { fileTarget, inline, markdownBlocks, stableMarkdownBoundary } from "./markdown.js";
+import { appendTokens, copyText, el, scrollSmoothly } from "./dom.js";
+import {
+  fileTarget,
+  headingSlug,
+  inline,
+  inlinePlainText,
+  markdownBlocks,
+  resolveRelativePath,
+  stableMarkdownBoundary,
+} from "./markdown.js";
 import { renderMermaidBlock } from "./mermaid.js";
 
+// Titles for GitHub's five standard alerts (NOTE, TIP, IMPORTANT, WARNING, CAUTION) plus
+// Postil's INFO extension.
 const ALERT_TITLES = {
   note: "Note",
   info: "Info",
@@ -15,6 +25,39 @@ const ALERT_TITLES = {
   warning: "Warning",
   caution: "Caution",
 };
+
+function decodeAnchor(raw) {
+  let text = String(raw ?? "").replace(/^#/, "");
+  try {
+    text = decodeURIComponent(text);
+  } catch {
+    // Keep raw text when percent-encoding is malformed.
+  }
+  return text.trim().toLowerCase();
+}
+
+// Scrolls to the heading inside `view` whose `data-md-anchor` matches `rawAnchor`.
+// Returns whether a matching heading was found.
+export function scrollToMarkdownAnchor(view, rawAnchor, scroller = null) {
+  const slug = decodeAnchor(rawAnchor);
+  if (!slug || !view?.querySelectorAll) return false;
+  for (const heading of view.querySelectorAll("[data-md-anchor]")) {
+    if (heading.getAttribute("data-md-anchor") !== slug) continue;
+    if (scroller) {
+      const targetTop =
+        scroller.scrollTop +
+        heading.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top -
+        16;
+      scrollSmoothly(scroller, Math.max(0, targetTop));
+    } else {
+      const reduce = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      heading.scrollIntoView?.({ behavior: reduce ? "auto" : "smooth", block: "start" });
+    }
+    return true;
+  }
+  return false;
+}
 
 // What `fillMarkdown` drew last in each view: `{ text, drawn, frozenLen, frozen }`. `drawn`
 // holds each block's `{ key, nodes, built }`; the first `frozen` of them are the blocks of
@@ -32,7 +75,14 @@ const drawnBlocks = new WeakMap();
 // append-only reply) is parsed only from there on.
 // `files: false` is for text of another repository than the open one (an issue in the Hub):
 // a path it names is not made a button, which would open this repository's file of that name.
-export function fillMarkdown(view, text, { files = true } = {}) {
+// `document: true` is for standalone Markdown files in the code pane: real `h1`–`h6` heading
+// levels with `data-md-anchor` slugs, in-document `#anchor` jump buttons, and relative file
+// link resolution from `basePath`.
+export function fillMarkdown(
+  view,
+  text,
+  { files = true, document: isDocument = false, basePath = null, onAnchor = null } = {},
+) {
   const trimmed = String(text ?? "").trim();
   const prev = drawnBlocks.get(view);
   // Nodes someone else moved or removed since, or files named that are no longer the
@@ -40,11 +90,16 @@ export function fillMarkdown(view, text, { files = true } = {}) {
   const whole =
     prev !== undefined &&
     prev.linked === (files ? fileLinksVersion : null) &&
+    prev.isDocument === isDocument &&
+    prev.basePath === basePath &&
     prev.drawn.every((block) => block.nodes.every((node) => node.parentNode === view));
   if (whole && prev.text === trimmed) return;
 
   const kept =
-    whole && prev.frozenLen > 0 && trimmed.startsWith(prev.text.slice(0, prev.frozenLen));
+    !isDocument &&
+    whole &&
+    prev.frozenLen > 0 &&
+    trimmed.startsWith(prev.text.slice(0, prev.frozenLen));
   const from = kept ? prev.frozenLen : 0;
   const frozen = kept ? prev.frozen : 0;
   const rest = trimmed.slice(from);
@@ -54,12 +109,14 @@ export function fillMarkdown(view, text, { files = true } = {}) {
   if (before.length === 0) view.replaceChildren();
   // `before[frozen + n]` was drawn for what is now `blocks[n]`.
   let same = 0;
-  while (
-    frozen + same < before.length &&
-    same < keys.length &&
-    before[frozen + same].key === keys[same]
-  ) {
-    same += 1;
+  if (!isDocument) {
+    while (
+      frozen + same < before.length &&
+      same < keys.length &&
+      before[frozen + same].key === keys[same]
+    ) {
+      same += 1;
+    }
   }
   // What the blocks drawn again built before, for them to take back.
   const spare = new Map();
@@ -68,10 +125,20 @@ export function fillMarkdown(view, text, { files = true } = {}) {
     for (const [source, nodes] of stale.built) spare.set(source, nodes);
   }
   const drawn = before.slice(0, frozen + same);
+  const headingSlugs = isDocument ? new Map() : null;
   for (let index = same; index < blocks.length; index += 1) {
     const start = view.childNodes.length;
     const built = new Map();
-    appendBlocks(view, [blocks[index]], { spare, built, files });
+    appendBlocks(view, [blocks[index]], {
+      spare,
+      built,
+      files,
+      isDocument,
+      basePath,
+      headingSlugs,
+      onAnchor,
+      view,
+    });
     const nodes = [];
     for (let at = start; at < view.childNodes.length; at += 1) nodes.push(view.childNodes[at]);
     drawn.push({ key: keys[index], nodes, built });
@@ -84,17 +151,21 @@ export function fillMarkdown(view, text, { files = true } = {}) {
     frozenLen: from,
     frozen,
     linked: files ? fileLinksVersion : null,
+    isDocument,
+    basePath,
   };
-  const boundary = stableMarkdownBoundary(rest);
-  if (boundary > 0) {
-    const settled = markdownBlocks(rest.slice(0, boundary).trim());
-    if (
-      settled.length > 0 &&
-      settled.length <= keys.length &&
-      settled.every((block, index) => JSON.stringify(block) === keys[index])
-    ) {
-      next.frozenLen = from + boundary;
-      next.frozen = frozen + settled.length;
+  if (!isDocument) {
+    const boundary = stableMarkdownBoundary(rest);
+    if (boundary > 0) {
+      const settled = markdownBlocks(rest.slice(0, boundary).trim());
+      if (
+        settled.length > 0 &&
+        settled.length <= keys.length &&
+        settled.every((block, index) => JSON.stringify(block) === keys[index])
+      ) {
+        next.frozenLen = from + boundary;
+        next.frozen = frozen + settled.length;
+      }
     }
   }
   drawnBlocks.set(view, next);
@@ -164,22 +235,63 @@ export function fileLinksChanged() {
   fileLinksVersion += 1;
 }
 
-// The file of the repository `written` names, as `{ path, line }`, or null.
-function fileNamed(written) {
+// The file of the repository `written` names, as `{ path, line, anchor }`, or null.
+// When `basePath` is set, relative paths (`./`, `../`, bare names, or `/root`) resolve from
+// `basePath`'s directory first; explicit relative/rooted paths never fall back to basename
+// search so `./missing.md` cannot open an unrelated file in another directory.
+function fileNamed(written, basePath = null) {
   if (!fileLinks) return null;
-  const target = fileTarget(written);
-  const path = target && fileLinks.resolve(target.path);
-  return path ? { path, line: target.line } : null;
+  let candidate = written;
+  let anchor = null;
+  const hash = written.indexOf("#");
+  if (hash > 0 && !/^#L\d+(?:-L?\d+)?$/.test(written.slice(hash))) {
+    candidate = written.slice(0, hash);
+    anchor = written.slice(hash + 1) || null;
+  }
+  const target = fileTarget(candidate);
+  if (!target) return null;
+  let path = null;
+  if (basePath) {
+    const rel = resolveRelativePath(basePath, target.path);
+    if (rel) {
+      const exact = fileLinks.resolve(rel);
+      if (exact === rel) path = exact;
+    }
+  }
+  if (!path && !/^(?:\.{1,2}\/|\/)/.test(target.path)) {
+    path = fileLinks.resolve(target.path);
+  }
+  return path ? { path, line: target.line, anchor } : null;
 }
 
 // A button that reads as part of the text and opens `file` in the code pane.
 function fileButton(file) {
   const button = el("button", "md-file");
   button.type = "button";
-  button.title = file.line ? `Open ${file.path} at line ${file.line}` : `Open ${file.path}`;
+  button.title = file.line
+    ? `Open ${file.path} at line ${file.line}`
+    : file.anchor
+      ? `Open ${file.path}#${file.anchor}`
+      : `Open ${file.path}`;
   button.addEventListener("click", (event) => {
     event?.stopPropagation?.();
-    fileLinks?.open(file.path, file.line);
+    if (file.anchor) fileLinks?.open(file.path, file.line, file.anchor);
+    else fileLinks?.open(file.path, file.line);
+  });
+  return button;
+}
+
+// A button that jumps to an in-document heading anchor (`#section`).
+function anchorButton(rawHref, ctx) {
+  const anchor = rawHref.slice(1);
+  const button = el("button", "md-file md-anchor");
+  button.type = "button";
+  button.title = `Jump to ${rawHref}`;
+  button.setAttribute("data-md-href", rawHref);
+  button.addEventListener("click", (event) => {
+    event?.stopPropagation?.();
+    if (ctx.onAnchor) ctx.onAnchor(anchor);
+    else scrollToMarkdownAnchor(ctx.view, anchor);
   });
   return button;
 }
@@ -438,11 +550,11 @@ function codeNode(block, reuse) {
 
 // ---- Blocks and inline parts ---------------------------------------------------------------
 
-function tableBlock(block, files) {
+function tableBlock(block, reuse) {
   const wrap = el("div", "md-table-wrap");
   const table = el("table", "md-table");
   const cell = (tag, parts, col) => {
-    const node = appendInline(el(tag), parts, files);
+    const node = appendInline(el(tag), parts, reuse);
     if (block.align[col]) node.style.textAlign = block.align[col];
     return node;
   };
@@ -481,7 +593,7 @@ function listBlock(block, reuse) {
     }
     const [first, ...others] = item.blocks;
     if (!block.loose && first?.type === "paragraph") {
-      appendInline(body, first.inline, reuse.files);
+      appendInline(body, first.inline, reuse);
       appendBlocks(body, others, reuse);
     } else {
       appendBlocks(body, item.blocks, reuse);
@@ -496,7 +608,7 @@ function appendBlocks(view, blocks, reuse) {
     if (block.type === "code") {
       view.append(codeNode(block, reuse));
     } else if (block.type === "table") {
-      view.append(tableBlock(block, reuse.files));
+      view.append(tableBlock(block, reuse));
     } else if (block.type === "hr") {
       view.append(el("hr", "md-hr"));
     } else if (block.type === "quote") {
@@ -510,7 +622,7 @@ function appendBlocks(view, blocks, reuse) {
     } else if (block.type === "details") {
       const details = el("details", "md-details");
       if (block.open) details.open = true;
-      const summary = appendInline(el("summary", "md-details-summary"), block.summary, reuse.files);
+      const summary = appendInline(el("summary", "md-details-summary"), block.summary, reuse);
       const body = el("div", "md-details-body");
       appendBlocks(body, block.blocks, reuse);
       details.append(summary, body);
@@ -518,11 +630,19 @@ function appendBlocks(view, blocks, reuse) {
     } else if (block.type === "list") {
       view.append(listBlock(block, reuse));
     } else if (block.type === "heading") {
-      // A reply's title is a section of the view it is shown in, so it starts at h2.
-      const tag = `h${Math.min(block.level + 1, 5)}`;
-      view.append(appendInline(el(tag), block.inline, reuse.files));
+      if (reuse.isDocument) {
+        const tag = `h${Math.max(1, Math.min(block.level, 6))}`;
+        const heading = appendInline(el(tag), block.inline, reuse);
+        const slug = headingSlug(inlinePlainText(block.inline), reuse.headingSlugs);
+        if (slug) heading.setAttribute("data-md-anchor", slug);
+        view.append(heading);
+      } else {
+        // A reply's title is a section of the view it is shown in, so it starts at h2.
+        const tag = `h${Math.min(block.level + 1, 5)}`;
+        view.append(appendInline(el(tag), block.inline, reuse));
+      }
     } else {
-      view.append(appendInline(el("p"), block.inline, reuse.files));
+      view.append(appendInline(el("p"), block.inline, reuse));
     }
   }
 }
@@ -531,7 +651,13 @@ function appendBlocks(view, blocks, reuse) {
 // that names a file of the repository is a button that opens it; without, it is text: in
 // another repository's text, and inside a link's label, where the link is what a click
 // follows.
-function appendInline(node, parts, files, links = true) {
+function appendInline(node, parts, context, links = true) {
+  const ctx =
+    typeof context === "object" && context !== null
+      ? context
+      : { files: Boolean(context), isDocument: false, basePath: null, onAnchor: null, view: null };
+  const files = Boolean(ctx.files);
+  const plainCtx = { ...ctx, files: false };
   for (const part of parts) {
     if (part.type === "text") {
       node.append(part.text);
@@ -540,7 +666,7 @@ function appendInline(node, parts, files, links = true) {
     } else if (part.type === "code") {
       const code = el("code", "", part.text);
       // A name alone (`main`, `test`) is a word of the text far more often than a file.
-      const file = files && /[./]/.test(part.text) ? fileNamed(part.text) : null;
+      const file = files && /[./]/.test(part.text) ? fileNamed(part.text, ctx.basePath) : null;
       if (file) {
         const button = fileButton(file);
         button.append(code);
@@ -550,31 +676,36 @@ function appendInline(node, parts, files, links = true) {
       }
     } else if (part.type === "link") {
       if (links) {
-        const a = appendInline(el("a", "md-link"), part.parts, false, false);
+        const a = appendInline(el("a", "md-link"), part.parts, plainCtx, false);
         a.href = part.href;
         a.rel = "noopener noreferrer";
         a.title = part.href;
         node.append(a);
       } else {
-        node.append(appendInline(el("span", "md-ref"), part.parts, false, false));
+        node.append(appendInline(el("span", "md-ref"), part.parts, plainCtx, false));
       }
     } else if (part.type === "ref") {
+      // An in-document `#anchor` link in document mode scrolls to the matching heading.
+      if (links && ctx.isDocument && part.href.startsWith("#") && part.href.length > 1) {
+        node.append(appendInline(anchorButton(part.href, ctx), part.parts, plainCtx, false));
+        continue;
+      }
       // An address the window does not open (`http://`, `javascript:`, a path that is no
       // file here): its label. A file of the repository opens in the code pane.
-      const file = files ? fileNamed(part.href) : null;
+      const file = files ? fileNamed(part.href, ctx.basePath) : null;
       if (file) {
-        node.append(appendInline(fileButton(file), part.parts, false, false));
+        node.append(appendInline(fileButton(file), part.parts, plainCtx, false));
       } else {
-        const ref = appendInline(el("span", "md-ref"), part.parts, false, false);
+        const ref = appendInline(el("span", "md-ref"), part.parts, plainCtx, false);
         if (part.href) ref.title = part.href;
         node.append(ref);
       }
     } else if (part.type === "span") {
-      appendInline(node, part.parts, files, links);
+      appendInline(node, part.parts, ctx, links);
     } else {
       // Safe inline formatting tags (`strong`, `em`, `del`, `u`, `ins`, `mark`, `sub`, `sup`,
       // `kbd`): their type is their HTML element name.
-      node.append(appendInline(el(part.type), part.parts, files, links));
+      node.append(appendInline(el(part.type), part.parts, ctx, links));
     }
   }
   return node;

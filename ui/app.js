@@ -160,6 +160,7 @@ const code = codeView({
   state,
   codeEl,
   rowsEl: $("code-rows"),
+  markdownEl: $("code-markdown"),
   codeEmptyEl: $("code-empty"),
   menu,
   files,
@@ -197,6 +198,10 @@ const code = codeView({
     mru.record(state.file?.path);
     tray.render();
     memory.fileOpened();
+  },
+  onModeChanged: () => {
+    tray.render();
+    dock.draw();
   },
 });
 
@@ -252,13 +257,16 @@ const runs = runPanel({
   activePermissionRunId: () => runsMain?.activePermissionRunId?.(),
 });
 
-// Shows file `path` in the code pane, at 1-based line `line` when given, else at its top.
-async function openAtLine(path, line) {
+// Shows file `path` in the code pane, at 1-based line `line` when given, else at its top
+// (or at heading `anchor` when opening a rendered Markdown file).
+async function openAtLine(path, line, anchor = null) {
   showCode();
   if (line && line >= 1) {
     return code.showAnchor({ path, target: "lines", lines: { start: line, end: line } });
   }
-  return code.openFile(path);
+  const opened = await code.openFile(path);
+  if (opened && anchor) code.scrollToAnchor(anchor);
+  return opened;
 }
 
 // The file of the open repository a path in an agent's text names, or null (ui/markdown.js,
@@ -272,11 +280,11 @@ let fileNamed = null;
 // while hidden, as when their own buttons open a file.
 setFileLinks({
   resolve: (path) => (state.projectOpen ? (fileNamed?.(path) ?? null) : null),
-  open: async (path, line) => {
+  open: async (path, line, anchor) => {
     if (guardDraft("opening the file", { views: false })) return;
     closeDialogs();
     hideViews();
-    await openAtLine(path, line);
+    await openAtLine(path, line, anchor);
   },
 });
 
@@ -319,7 +327,12 @@ const tray = notesTray({
   code,
   codeEl,
   isCodeShown: () =>
-    Boolean(state.file) && trayOpen && !inFocus() && !changes.isOpen() && !isMapAlone(),
+    Boolean(state.file) &&
+    !code.isRendered() &&
+    trayOpen &&
+    !inFocus() &&
+    !changes.isOpen() &&
+    !isMapAlone(),
   onSendChange: () => dock.draw(),
   onTab: (tab) => (tab === "memory" ? memory.show() : memory.hide()),
 });
@@ -1719,8 +1732,13 @@ window.addEventListener("keydown", (event) => {
       pathNote.open(row.path, row.target, intent === "ask" ? { intent } : undefined);
     } else if (!changes.isOpen()) {
       event.preventDefault();
-      if (intent === "ask") code.askOnSelection();
-      else code.openComposer();
+      if (code.isRendered() && state.file) {
+        pathNote.open(state.file.path, "file", intent === "ask" ? { intent } : undefined);
+      } else if (intent === "ask") {
+        code.askOnSelection();
+      } else {
+        code.openComposer();
+      }
     }
   }
 });

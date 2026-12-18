@@ -6944,3 +6944,108 @@ test("the map is a view of its own, a node opens the code, and it can be put bes
   await page.locator("#code").waitFor();
   assert.ok(await page.locator("#map").isVisible(), "both");
 });
+
+test("Markdown files render with GitHub alerts, toggle to Source, and switch on Cmd-G or a line note", async (t) => {
+  const guide = [
+    "# Architecture Guide",
+    "",
+    "See [Sibling](./sibling.md) and ![Diagram](https://example.com/diagram.png).",
+    "",
+    "> [!NOTE]",
+    "> Note body.",
+    "",
+    "> [!TIP]",
+    "> Tip body.",
+    "",
+    "> [!IMPORTANT]",
+    "> Important body.",
+    "",
+    "> [!WARNING]",
+    "> Watch out for races.",
+    "",
+    "> [!CAUTION]",
+    "> Caution body.",
+    "",
+    "> [!INFO]",
+    "> Postil extension body.",
+    "",
+    "Line twenty-three target.",
+  ].join("\n");
+  const files = {
+    "docs/guide.md": `${guide}\n`,
+    "docs/sibling.md": "# Sibling Doc\n\nLinked cleanly.\n",
+  };
+  const { page, api } = await openProject(t, "plain", "new", { files, asShipped: true });
+  await openFile(page, "docs/guide.md");
+
+  const markdown = page.locator("#code-markdown");
+  const rows = page.locator("#code-rows");
+  const renderedBtn = page.locator('#file-meta [data-key="markdown-mode-rendered"]');
+  const sourceBtn = page.locator('#file-meta [data-key="markdown-mode-source"]');
+
+  await markdown.waitFor();
+  assert.ok(await rows.isHidden(), "Markdown files open in Rendered mode by default");
+  assert.equal(await renderedBtn.getAttribute("aria-checked"), "true");
+  assert.equal(await sourceBtn.getAttribute("aria-checked"), "false");
+
+  // Real h1 heading with anchor slug, all five GitHub standard alerts plus Postil's INFO,
+  // and images kept as links without emitting <img>.
+  const h1 = markdown.locator("h1");
+  assert.equal(await h1.textContent(), "Architecture Guide");
+  assert.equal(await h1.getAttribute("data-md-anchor"), "architecture-guide");
+  for (const kind of ["note", "tip", "important", "warning", "caution", "info"]) {
+    await markdown.locator(`.md-alert-${kind}`).waitFor();
+  }
+  assert.equal(await markdown.locator("img").count(), 0);
+  assert.equal(
+    await markdown.locator('a.md-link[href="https://example.com/diagram.png"]').textContent(),
+    "Diagram",
+  );
+
+  // Relative link opens sibling Markdown file in Rendered mode.
+  await markdown.getByRole("button", { name: "Sibling" }).click();
+  await page.locator("#crumbs b").filter({ hasText: "sibling.md" }).waitFor();
+  await markdown.locator("h1").filter({ hasText: "Sibling Doc" }).waitFor();
+
+  // Reopen guide.md, then use Cmd-G to jump to line 23: must switch to Source mode.
+  await openFile(page, "docs/guide.md");
+  await markdown.locator("h1").filter({ hasText: "Architecture Guide" }).waitFor();
+  await page.keyboard.press("Meta+g");
+  await page.locator("#code-find-input").waitFor();
+  await page.keyboard.type("23");
+  await page.keyboard.press("Enter");
+
+  await rows.waitFor();
+  assert.ok(await markdown.isHidden(), "Cmd-G switches rendered Markdown to Source");
+  assert.equal(await sourceBtn.getAttribute("aria-checked"), "true");
+  await page.locator('#code-rows .ln[data-line="22"].jumped').waitFor();
+
+  // Switch back to Rendered mode via header toggle; tray leaves margin mode.
+  await renderedBtn.click();
+  await markdown.waitFor();
+  assert.ok(await rows.isHidden());
+  assert.equal(await page.evaluate(() => document.body.classList.contains("notes-margin")), false);
+
+  // Opening a line note and choosing "Show in code" switches back to Source at that line.
+  await api("api/notes", {
+    method: "POST",
+    body: JSON.stringify({
+      path: "docs/guide.md",
+      lines: { start: 15, end: 15 },
+      snippet: "> Watch out for races.",
+      body: "Clarify race condition.",
+    }),
+  });
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  const card = page.locator('#notes [data-focus-key^="card:"]').filter({
+    hasText: "Clarify race condition.",
+  });
+  await card.waitFor();
+  await card.click();
+  await page.locator("#note-dialog .note-dialog-show").click();
+
+  await rows.waitFor();
+  assert.ok(await markdown.isHidden(), "a line note switches rendered Markdown to Source");
+  assert.equal(await sourceBtn.getAttribute("aria-checked"), "true");
+  await page.locator('#code-rows .ln[data-line="14"].noted').waitFor();
+});

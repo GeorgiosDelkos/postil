@@ -483,6 +483,71 @@ body.hub-mode > .divider {
   color: var(--text-soft);
 }
 
+/* Rendered Markdown file in the Code pane (ui/code-view.js, ui/markdown-view.js): standalone
+   document hierarchy h1-h6 centered at a readable measure. */
+.code-markdown {
+  max-width: var(--sheet-wide);
+  margin: 0 auto;
+  padding: var(--dialog-pad) 32px 48px;
+  font-family: "Geist", system-ui, sans-serif;
+  user-select: text;
+}
+
+.code-markdown.hub-prose h1,
+.code-markdown.hub-prose h2,
+.code-markdown.hub-prose h3,
+.code-markdown.hub-prose h4,
+.code-markdown.hub-prose h5,
+.code-markdown.hub-prose h6 {
+  color: var(--text-strong);
+  font-weight: 600;
+  line-height: 1.3;
+  scroll-margin-top: 16px;
+}
+
+.code-markdown.hub-prose h1 {
+  margin: 24px 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-strong);
+  font-size: var(--fs-display);
+}
+
+.code-markdown.hub-prose h2 {
+  margin: 22px 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-strong);
+  font-size: var(--fs-title);
+}
+
+.code-markdown.hub-prose h3 {
+  margin: 18px 0 8px;
+  padding-bottom: 0;
+  border-bottom: 0;
+  font-size: var(--fs-lg);
+}
+
+.code-markdown.hub-prose h4 {
+  margin: 14px 0 6px;
+  font-size: var(--fs-md);
+  color: var(--text-strong);
+}
+
+.code-markdown.hub-prose h5 {
+  margin: 12px 0 4px;
+  font-size: var(--fs-sm);
+  color: var(--text-soft);
+}
+
+.code-markdown.hub-prose h6 {
+  margin: 12px 0 4px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.code-markdown.hub-prose > :first-child {
+  margin-top: 0;
+}
+
 .hub-prose p {
   margin: 0 0 10px;
   white-space: pre-wrap;
@@ -880,8 +945,8 @@ body.hub-mode > .divider {
   background: var(--hover);
 }
 
-/* GitHub-style alerts inside blockquotes ([!NOTE], [!INFO], [!TIP], [!IMPORTANT], [!WARNING],
-   [!CAUTION]): semantic wash fills, left accent bar, and crisp aligned title badges. */
+/* GitHub's five standard alerts ([!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]) plus
+   Postil's [!INFO] extension: semantic wash fills, left accent bar, and aligned title badges. */
 .hub-prose .md-alert,
 .run-message .md-alert {
   padding: 11px 14px;
