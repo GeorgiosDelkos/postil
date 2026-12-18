@@ -19,8 +19,12 @@
 //! 5. Gatekeeper (`spctl --assess`) sees a notarized Developer ID app;
 //! 6. the app's version is the release's, so an older signed build is not taken for a new one.
 //!
+//! The zip is unpacked before 3 to 6 can run, by `ditto`, into a folder of its own beside the
+//! installed app; what it made must be `Postil.app` alone, a real folder of an app's size.
+//!
 //! Only then is the installed bundle swapped, by two renames within its folder, the first
-//! undone when the second fails; the old bundle goes to the Trash.
+//! undone when the second fails; the old bundle goes to the Trash. The app does not exit
+//! between the two renames ([`Updater::close`]).
 //!
 //! Nothing here uses the network or a tool but through [`Tools`], so the tests run without
 //! either. The requests carry nothing of the user's: a fixed address and `postil/<version>`.
@@ -31,7 +35,8 @@ use std::fs;
 use std::io::{self, Read as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -67,7 +72,15 @@ const MAX_NOTES: usize = 20_000;
 const MAX_TEXT: usize = 1 << 20;
 
 /// The largest zip downloaded. The app is about 10 MB (2026-12-18).
-const MAX_ZIP: u64 = 300 << 20;
+const MAX_ZIP: u64 = 100 << 20;
+
+/// How long `ditto` may take to unpack a download: seconds for the app, and the bound on what
+/// a zip made to fill the disk can write before it is stopped and its folder removed.
+const UNPACK_LIMIT: Duration = Duration::from_mins(2);
+
+/// How long the helper that reopens the app waits for this process to exit, and a little
+/// more: within it no second helper is started.
+const RELAUNCH_WAIT: Duration = Duration::from_secs(25);
 
 /// A version `X.Y.Z`. A prerelease (`1.2.3-rc.1`) is not one, so it is never offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -573,9 +586,10 @@ const SPCTL: &str = "/usr/sbin/spctl";
 const DITTO: &str = "/usr/bin/ditto";
 const PLUTIL: &str = "/usr/bin/plutil";
 
-/// Waits for the process `$1` to exit, at most a minute, then opens the app `$2`. A quit the
-/// page refused (a draft note) leaves the process running, and then nothing is opened.
-const RELAUNCH: &str = "n=0; while /bin/kill -0 \"$1\" 2>/dev/null && [ \"$n\" -lt 300 ]; do \
+/// Waits for the process `$1` to exit, at most 20 seconds, then opens the app `$2`. The page
+/// asks for it only when it quits next, so a process still running then is one whose quit
+/// did not happen, and nothing is opened: not now, and not when the engineer quits later.
+const RELAUNCH: &str = "n=0; while /bin/kill -0 \"$1\" 2>/dev/null && [ \"$n\" -lt 100 ]; do \
     /bin/sleep 0.2; n=$((n+1)); done; \
     /bin/kill -0 \"$1\" 2>/dev/null || exec /usr/bin/open \"$2\"";
 
@@ -800,22 +814,84 @@ struct Host {
     team: String,
 }
 
-/// Why this copy of Postil cannot install an update itself, in words for the page.
+/// Why this copy of Postil cannot install an update itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Refused {
+    /// In words for the page.
+    why: String,
+    /// Whether it holds for as long as this copy runs (where it runs from, how it is signed),
+    /// and so need not be asked again; a tool that failed, or a folder that cannot be written
+    /// to today, is asked about at the next check.
+    lasting: bool,
+}
+
+impl Refused {
+    fn lasting(why: &str) -> Self {
+        Self {
+            why: why.to_owned(),
+            lasting: true,
+        }
+    }
+
+    fn for_now(why: String) -> Self {
+        Self {
+            why,
+            lasting: false,
+        }
+    }
+}
+
 const NOT_BUNDLED: &str = "This copy of Postil does not run from an installed app bundle.";
 const NOT_SIGNED: &str = "This copy of Postil is not signed with its developer's Developer ID, \
     so it cannot prove that an update comes from the same developer.";
 
-/// The running app as an update's host: its bundle, and the team of its own Developer ID
-/// signature, which `codesign` must confirm against the certificates.
-fn find_host(tools: &dyn Tools, exe: Option<&Path>) -> Result<Host, String> {
+/// What the folders an install works in start with, beside the installed app.
+const WORK_PREFIX: &str = ".Postil-update-";
+
+/// How old a work folder another install left must be before it is removed: far longer than
+/// an install's tools may take together, so one under way in another window is left alone.
+const STALE_AFTER: Duration = Duration::from_hours(1);
+
+/// The largest app an update may unpack to, and the most files in it. The app is about 25 MB
+/// in under 30 files (2026-12-18): far above that, and far below a disk.
+const MAX_UNPACKED: u64 = 1 << 30;
+const MAX_ENTRIES: usize = 20_000;
+
+/// Makes a folder only this user may look into.
+fn make_private(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+/// Checks that a work folder can be made in `folder`, by making one and removing it.
+fn check_writable(folder: &Path) -> Result<(), String> {
+    let probe = folder.join(format!("{WORK_PREFIX}probe-{}", std::process::id()));
+    drop(fs::remove_dir(&probe));
+    make_private(&probe)
+        .and_then(|()| fs::remove_dir(&probe))
+        .map_err(|error| {
+            format!(
+                "Postil cannot write to {}, where it is installed ({error}).",
+                folder.display()
+            )
+        })
+}
+
+/// The running app as an update's host: its bundle, in a folder that can be written to, and
+/// the team of its own Developer ID signature, which `codesign` must confirm against the
+/// certificates.
+fn find_host(tools: &dyn Tools, exe: Option<&Path>) -> Result<Host, Refused> {
     let bundle = exe
         .and_then(bundle_of)
-        .ok_or_else(|| NOT_BUNDLED.to_owned())?;
-    let signature = show_signature(tools, &bundle)?;
-    let team = developer_team(&signature).ok_or_else(|| NOT_SIGNED.to_owned())?;
-    if !meets_requirement(tools, &bundle, team, false)? {
-        return Err(NOT_SIGNED.to_owned());
+        .ok_or_else(|| Refused::lasting(NOT_BUNDLED))?;
+    let signature = show_signature(tools, &bundle).map_err(Refused::for_now)?;
+    let team = developer_team(&signature).ok_or_else(|| Refused::lasting(NOT_SIGNED))?;
+    if !meets_requirement(tools, &bundle, team, false).map_err(Refused::for_now)? {
+        return Err(Refused::lasting(NOT_SIGNED));
     }
+    let folder = bundle
+        .parent()
+        .ok_or_else(|| Refused::lasting(NOT_BUNDLED))?;
+    check_writable(folder).map_err(Refused::for_now)?;
     Ok(Host {
         team: team.to_owned(),
         bundle,
@@ -823,7 +899,7 @@ fn find_host(tools: &dyn Tools, exe: Option<&Path>) -> Result<Host, String> {
 }
 
 /// A folder made for one install, removed with what is left in it when the install ends,
-/// unless it holds the only copy of the previous app ([`swap`]).
+/// unless it holds the only copy of the previous app ([`swap_with`]).
 struct WorkDir {
     path: PathBuf,
     keep: bool,
@@ -832,32 +908,126 @@ struct WorkDir {
 impl Drop for WorkDir {
     fn drop(&mut self) {
         if !self.keep {
-            // Best effort: a leftover is a hidden folder beside the app.
+            // Best effort: a leftover is removed by the next install ([`remove_stale`]).
             drop(fs::remove_dir_all(&self.path));
         }
     }
 }
 
+/// Removes the work folders in `folder` that an install left when Postil crashed or was
+/// killed: real folders of this user's (the owner of `own`, the folder of the install under
+/// way), last changed [`STALE_AFTER`] ago or more as of `now`. One that holds an app at its
+/// top is kept: that is a previous app a failed swap could not move back.
+fn remove_stale(folder: &Path, own: &Path, now: std::time::SystemTime) {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let Ok(owner) = fs::symlink_metadata(own).map(|found| found.uid()) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let named = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(WORK_PREFIX));
+        let Ok(found) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let stale = found
+            .modified()
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age >= STALE_AFTER);
+        if !named || path == own || !found.is_dir() || found.uid() != owner || !stale {
+            continue;
+        }
+        if !holds_app(&path) {
+            drop(fs::remove_dir_all(&path));
+        }
+    }
+}
+
+/// Whether the work folder at `path` holds an app at its top: the previous app, which a
+/// swap that failed could not move back.
+fn holds_app(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|inside| {
+        inside
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|kind| kind == "app"))
+    })
+}
+
+/// The app in `unpacked`, the folder a download was unpacked into: it must hold `Postil.app`,
+/// a real folder, and nothing else. A link would have the checks read one app and the swap
+/// install another; anything beside the app is not a release of Postil's.
+fn only_app(unpacked: &Path) -> Result<PathBuf, String> {
+    let no_app = || "the update does not unpack to Postil.app alone".to_owned();
+    let mut entries = fs::read_dir(unpacked).map_err(|_| no_app())?;
+    let first = entries.next().and_then(Result::ok).ok_or_else(no_app)?;
+    if entries.next().is_some() || first.file_name() != "Postil.app" {
+        return Err(no_app());
+    }
+    let app = first.path();
+    let is_folder = fs::symlink_metadata(&app).is_ok_and(|found| found.is_dir());
+    if is_folder { Ok(app) } else { Err(no_app()) }
+}
+
+/// Checks that the tree at `root` holds at most `max_bytes` in at most `max_entries` files,
+/// folders and links, following no link: a download that unpacks to far more than an app is
+/// refused before any tool reads it.
+fn check_size(root: &Path, max_bytes: u64, max_entries: usize) -> Result<(), String> {
+    let too_large = || "the update unpacks to far more than Postil is".to_owned();
+    let mut bytes = 0u64;
+    let mut entries = 0usize;
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let listed =
+            fs::read_dir(&folder).map_err(|error| format!("the update cannot be read: {error}"))?;
+        for entry in listed {
+            let entry = entry.map_err(|error| format!("the update cannot be read: {error}"))?;
+            let found = fs::symlink_metadata(entry.path())
+                .map_err(|error| format!("the update cannot be read: {error}"))?;
+            entries += 1;
+            bytes = bytes.saturating_add(found.len());
+            if entries > max_entries || bytes > max_bytes {
+                return Err(too_large());
+            }
+            if found.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Puts the app at `new` in the place of the one at `installed`, which moves to `previous`.
 /// All three are in one folder's tree on one volume, so each move is one rename, and no
 /// moment has half an app at `installed`. When `new` cannot be moved in, the old app is
-/// moved back.
+/// moved back. `rename` is [`rename`], or a test's.
 ///
 /// # Errors
 ///
 /// `Err((why, restored))`: `restored` is false only when the old app could not be moved
 /// back either, and is still at `previous`.
-fn swap(installed: &Path, new: &Path, previous: &Path) -> Result<(), (String, bool)> {
-    fs::rename(installed, previous).map_err(|error| {
+fn swap_with(
+    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+    installed: &Path,
+    new: &Path,
+    previous: &Path,
+) -> Result<(), (String, bool)> {
+    rename(installed, previous).map_err(|error| {
         (
             format!("{} cannot be replaced: {error}", installed.display()),
             true,
         )
     })?;
-    let Err(error) = fs::rename(new, installed) else {
+    let Err(error) = rename(new, installed) else {
         return Ok(());
     };
-    match fs::rename(previous, installed) {
+    match rename(previous, installed) {
         Ok(()) => Err((
             format!("the update could not be moved into place: {error}; Postil is as it was"),
             true,
@@ -873,74 +1043,100 @@ fn swap(installed: &Path, new: &Path, previous: &Path) -> Result<(), (String, bo
     }
 }
 
-/// Downloads `release`, proves it (the module docs' checks), and swaps it for `host`'s
-/// bundle. Whatever fails, the installed app is left as it was, or put back.
-fn install_release(
-    tools: &dyn Tools,
-    release: &Release,
-    host: &Host,
-    arch: &str,
-) -> Result<(), String> {
-    let files = downloads(release, arch)?;
-    let folder = host.bundle.parent().ok_or_else(|| NOT_BUNDLED.to_owned())?;
-    // Beside the installed app, so the swap is a rename; only this user may look inside.
-    let mut work = WorkDir {
-        path: folder.join(format!(".Postil-update-{}", std::process::id())),
-        keep: false,
-    };
-    drop(fs::remove_dir_all(&work.path));
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&work.path)
-        .map_err(|error| format!("{} cannot be written to: {error}", folder.display()))?;
+/// `fs::rename`, of two paths.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
 
-    let sums = fetch(tools, &files.sums)?.ok_or_else(|| format!("{SUMS} is gone from GitHub"))?;
-    let sums = String::from_utf8(sums).map_err(|_| format!("{SUMS} is not text"))?;
-    let expected = checksum_for(&sums, &files.zip_name)?;
+/// One install: what it installs, over what, with which tools.
+struct Install<'a> {
+    tools: &'a dyn Tools,
+    release: &'a Release,
+    host: &'a Host,
+    arch: &'a str,
+    /// The running version, which names the old app in the Trash.
+    running: &'a str,
+    /// Whether the app is closing ([`Updater::close`]): held across the swap, so the app
+    /// never exits between its two renames, and no swap starts once it is set.
+    closing: &'a Mutex<bool>,
+}
 
-    let zip = work.path.join(&files.zip_name);
-    let mut args = curl(&files.zip, 600, MAX_ZIP)?;
-    args.push("--output".into());
-    args.push((&zip).into());
-    args.push((&files.zip).into());
-    let ran = tools.run(CURL, &args, Duration::from_secs(620), 0)?;
-    if !ran.ok {
-        return Err(format!(
-            "the update could not be downloaded: {}",
-            ran.stderr
-        ));
-    }
-    check_digest(&zip, &expected)?;
+impl Install<'_> {
+    /// Downloads the release, proves it (the module docs' checks), and swaps it for the
+    /// host's bundle. Whatever fails, the installed app is left as it was, or put back.
+    fn run(&self) -> Result<(), String> {
+        let Self { tools, host, .. } = *self;
+        let files = downloads(self.release, self.arch)?;
+        let folder = host.bundle.parent().ok_or_else(|| NOT_BUNDLED.to_owned())?;
+        // Beside the installed app, so the swap is a rename; only this user may look inside.
+        let path = folder.join(format!("{WORK_PREFIX}{}", std::process::id()));
+        if holds_app(&path) {
+            return Err(format!(
+                "the previous app is still in {}: move it back first",
+                path.display()
+            ));
+        }
+        drop(fs::remove_dir_all(&path));
+        let mut work = WorkDir { path, keep: false };
+        make_private(&work.path)
+            .map_err(|error| format!("{} cannot be written to: {error}", folder.display()))?;
+        remove_stale(folder, &work.path, std::time::SystemTime::now());
 
-    let unpacked = work.path.join("unpacked");
-    let mut args = words(&["-x", "-k"]);
-    args.push((&zip).into());
-    args.push((&unpacked).into());
-    let ran = tools.run(DITTO, &args, Duration::from_secs(300), 0)?;
-    if !ran.ok {
-        return Err(format!("the update could not be unpacked: {}", ran.stderr));
-    }
-    let app = unpacked.join("Postil.app");
-    // A real folder: a link would have the checks read one app and the swap install another.
-    let is_folder = fs::symlink_metadata(&app).is_ok_and(|found| found.is_dir());
-    if !is_folder {
-        return Err("the update holds no Postil.app".to_owned());
-    }
-    may_install(
-        &examine(tools, &app, &host.team)?,
-        &host.team,
-        release.version,
-    )?;
+        let sums =
+            fetch(tools, &files.sums)?.ok_or_else(|| format!("{SUMS} is gone from GitHub"))?;
+        let sums = String::from_utf8(sums).map_err(|_| format!("{SUMS} is not text"))?;
+        let expected = checksum_for(&sums, &files.zip_name)?;
 
-    let previous = work.path.join("Postil-previous.app");
-    if let Err((why, restored)) = swap(&host.bundle, &app, &previous) {
-        work.keep = !restored;
-        return Err(why);
+        let zip = work.path.join(&files.zip_name);
+        let mut args = curl(&files.zip, 600, MAX_ZIP)?;
+        args.push("--output".into());
+        args.push((&zip).into());
+        args.push((&files.zip).into());
+        let ran = tools.run(CURL, &args, Duration::from_secs(620), 0)?;
+        if !ran.ok {
+            return Err(format!(
+                "the update could not be downloaded: {}",
+                ran.stderr
+            ));
+        }
+        check_digest(&zip, &expected)?;
+
+        // The zip is not proven yet: whoever published the release wrote it and its checksum
+        // alike. `ditto` keeps what it unpacks inside the folder it is given (the test
+        // `ditto_keeps_a_hostile_zip_inside_its_folder` holds it to that), and what it made
+        // is looked at before any other tool reads it.
+        let unpacked = work.path.join("unpacked");
+        let mut args = words(&["-x", "-k"]);
+        args.push((&zip).into());
+        args.push((&unpacked).into());
+        let ran = tools.run(DITTO, &args, UNPACK_LIMIT, 0)?;
+        if !ran.ok {
+            return Err(format!("the update could not be unpacked: {}", ran.stderr));
+        }
+        let app = only_app(&unpacked)?;
+        check_size(&app, MAX_UNPACKED, MAX_ENTRIES)?;
+        may_install(
+            &examine(tools, &app, &host.team)?,
+            &host.team,
+            self.release.version,
+        )?;
+
+        let previous = work.path.join(format!("Postil {}.app", self.running));
+        {
+            let closing = lock(self.closing);
+            if *closing {
+                return Err("Postil is closing: the update was not installed".to_owned());
+            }
+            if let Err((why, restored)) = swap_with(rename, &host.bundle, &app, &previous) {
+                work.keep = !restored;
+                return Err(why);
+            }
+        }
+        // The update is in place. The old app goes to the Trash under its version's name;
+        // one the Trash refuses is removed with the folder.
+        drop(tools.trash(&previous));
+        Ok(())
     }
-    // The update is in place. The old app goes to the Trash, where it can be put back; one
-    // the Trash refuses is removed with the folder.
-    drop(tools.trash(&previous));
-    Ok(())
 }
 
 /// Whether a background check is due: they are on, and the last check that reached GitHub
@@ -992,6 +1188,8 @@ pub(crate) struct UpdateView {
     checked: bool,
     /// The newer release, if GitHub named one.
     update: Option<Offer>,
+    /// Whether an install is under way: a page loaded meanwhile shows it, and asks again.
+    installing: bool,
     /// The version installed over this one, waiting for a relaunch.
     installed: Option<String>,
 }
@@ -1000,12 +1198,19 @@ pub(crate) struct UpdateView {
 struct Known {
     /// The latest release, when it is newer than the running version.
     release: Option<Release>,
-    /// The running app as a host, found once: it does not change while it runs.
-    host: Option<Result<Host, String>>,
+    /// The running app as a host, as last found. Kept from check to check when it is a host
+    /// or refused for good ([`Refused::lasting`]), and asked again otherwise. Set together
+    /// with the first `release`, so an offer never stands without it.
+    host: Option<Result<Host, Refused>>,
     /// The release installed over the running app.
     installed: Option<Version>,
     /// When a background check last tried to reach GitHub.
     tried: Option<Instant>,
+    /// When GitHub was last reached (Unix seconds), also kept in the state file: a file that
+    /// cannot be written must not turn the daily check into an hourly one.
+    checked_at: u64,
+    /// When the helper that reopens the app was last started ([`Updater::relaunch`]).
+    relaunch: Option<Instant>,
 }
 
 /// The app's updates: what GitHub last said, and the one install at a time.
@@ -1016,16 +1221,31 @@ pub(crate) struct Updater {
     /// The running program, links followed.
     exe: Option<PathBuf>,
     arch: &'static str,
+    /// The running version as it is written, and read as a version.
+    running: String,
     current: Option<Version>,
     /// Replaced whole under the lock, so a panic leaves nothing half-written.
     known: Mutex<Known>,
-    /// Held across a check and an install, so two never run together.
+    /// Held across a check and an install, so two never run together. It guards no value.
     working: Mutex<()>,
+    /// Whether an install is under way, for the page ([`UpdateView::installing`]).
+    installing: AtomicBool,
+    /// Whether the app is closing; see [`Install::closing`]. A flag: a panic leaves it whole.
+    closing: Mutex<bool>,
 }
 
 impl fmt::Debug for Updater {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Updater").finish_non_exhaustive()
+    }
+}
+
+/// Clears [`Updater::installing`] however the install ends.
+struct Installing<'a>(&'a AtomicBool);
+
+impl Drop for Installing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -1054,18 +1274,24 @@ impl Updater {
             state_file,
             exe,
             arch,
+            running: current.to_owned(),
             current: Version::parse(current),
             known: Mutex::new(Known::default()),
             working: Mutex::new(()),
+            installing: AtomicBool::new(false),
+            closing: Mutex::new(false),
         }
     }
 
-    fn checked_at(&self) -> u64 {
-        self.state_file
+    /// When GitHub was last reached: the later of what this run saw and what the file says.
+    fn checked_at(&self, known: &Known) -> u64 {
+        let filed = self
+            .state_file
             .as_deref()
             .and_then(|file| fs::read(file).ok())
             .and_then(|bytes| serde_json::from_slice::<Checked>(&bytes).ok())
-            .map_or(0, |checked| checked.checked_at)
+            .map_or(0, |checked| checked.checked_at);
+        filed.max(known.checked_at)
     }
 
     /// What is known now, without asking anyone.
@@ -1078,7 +1304,7 @@ impl Updater {
         let update = known.release.as_ref().map(|release| {
             let why = match &known.host {
                 Some(Ok(_)) => downloads(release, self.arch).err(),
-                Some(Err(why)) => Some(why.clone()),
+                Some(Err(refused)) => Some(refused.why.clone()),
                 None => Some(NOT_BUNDLED.to_owned()),
             };
             Offer {
@@ -1093,50 +1319,75 @@ impl Updater {
             current: env!("CARGO_PKG_VERSION"),
             checked,
             update,
+            installing: self.installing.load(Ordering::SeqCst),
             installed: known.installed.map(|version| version.to_string()),
         }
     }
 
     /// Asks GitHub for the latest release, at time `now` (Unix seconds). A background check
-    /// that is off, not due, or tried within the hour asks nothing and answers with what
-    /// is known.
+    /// that is off, not due, or tried within the hour asks nothing and answers with what is
+    /// known, as does one made while another check or an install is under way: it never
+    /// waits. The engineer's own check waits for a check under way, and answers at once
+    /// with what is known while an install is.
     ///
     /// # Errors
     ///
     /// When GitHub cannot be reached or its reply is not a release, in words for the page.
     pub(crate) fn check(&self, asked: Asked, now: u64) -> Result<UpdateView, String> {
-        let _one = lock(&self.working);
-        if let Asked::Background { enabled } = asked {
-            let mut known = lock(&self.known);
-            let tried = known.tried.is_some_and(|at| at.elapsed() < RETRY_AFTER);
-            if tried || !background_due(enabled, self.checked_at(), now) {
-                drop(known);
-                return Ok(self.view_of(false));
+        let _one = match asked {
+            Asked::Manual => {
+                if self.installing.load(Ordering::SeqCst) {
+                    return Ok(self.view_of(false));
+                }
+                lock(&self.working)
             }
-            known.tried = Some(Instant::now());
-        }
+            Asked::Background { enabled } => {
+                let due = {
+                    let known = lock(&self.known);
+                    let tried = known.tried.is_some_and(|at| at.elapsed() < RETRY_AFTER);
+                    !tried && background_due(enabled, self.checked_at(&known), now)
+                };
+                let free = match self.working.try_lock() {
+                    Ok(one) => Some(one),
+                    Err(TryLockError::Poisoned(one)) => Some(one.into_inner()),
+                    Err(TryLockError::WouldBlock) => None,
+                };
+                let Some(one) = free.filter(|_| due) else {
+                    return Ok(self.view_of(false));
+                };
+                lock(&self.known).tried = Some(Instant::now());
+                one
+            }
+        };
         let current = self
             .current
             .ok_or_else(|| "this build's version is not X.Y.Z, so none is newer".to_owned())?;
         let release = latest(&*self.tools)?.filter(|release| release.version > current);
         if let Some(file) = &self.state_file {
-            // Not kept: the next start asks again, a day early.
+            // Not kept in the file: the time is still known for as long as this run lasts.
             drop(crate::files::save_json_relaxed(
                 file,
                 &Checked { checked_at: now },
             ));
         }
-        // Signatures are read only once there is something to install.
-        let found = lock(&self.known).host.take();
-        let host = match (&release, found) {
+        // Signatures are read only once there is something to install, and what was found
+        // before stays in view until the answer is in.
+        let kept = lock(&self.known).host.clone().filter(|host| {
+            host.as_ref()
+                .map_or_else(|refused| refused.lasting, |_| true)
+        });
+        let host = match (&release, kept) {
             (_, Some(host)) => Some(host),
             (Some(_), None) => Some(find_host(&*self.tools, self.exe.as_deref())),
             (None, None) => None,
         };
         {
             let mut known = lock(&self.known);
+            known.checked_at = now;
             known.release = release;
-            known.host = host;
+            if host.is_some() {
+                known.host = host;
+            }
         }
         Ok(self.view_of(true))
     }
@@ -1145,9 +1396,9 @@ impl Updater {
     ///
     /// # Errors
     ///
-    /// When there is nothing to install, this copy cannot install (see [`find_host`]), or a
-    /// step or check of [`install_release`] fails, in words for the page. The installed app
-    /// is then as it was.
+    /// When there is nothing to install, this copy cannot install (see [`find_host`]), the
+    /// app is closing, or a step or check of [`Install::run`] fails, in words for the page.
+    /// The installed app is then as it was.
     pub(crate) fn install(&self) -> Result<UpdateView, String> {
         let _one = lock(&self.working);
         let (release, host) = {
@@ -1159,36 +1410,61 @@ impl Updater {
                 .release
                 .clone()
                 .ok_or_else(|| "There is no update to install: check for one first.".to_owned())?;
-            let host = known
-                .host
-                .clone()
-                .unwrap_or_else(|| Err(NOT_BUNDLED.to_owned()))?;
+            let host = match known.host.clone() {
+                Some(Ok(host)) => host,
+                Some(Err(refused)) => return Err(refused.why),
+                None => return Err(NOT_BUNDLED.to_owned()),
+            };
             (release, host)
         };
-        install_release(&*self.tools, &release, &host, self.arch)?;
+        self.installing.store(true, Ordering::SeqCst);
+        let installing = Installing(&self.installing);
+        Install {
+            tools: &*self.tools,
+            release: &release,
+            host: &host,
+            arch: self.arch,
+            running: &self.running,
+            closing: &self.closing,
+        }
+        .run()?;
         lock(&self.known).installed = Some(release.version);
+        drop(installing);
         Ok(self.view_of(false))
     }
 
-    /// Ends a check or an install under way, as the app closes: the tool it waits for is
-    /// killed, which fails it before anything is swapped, and its folder is removed.
+    /// Ends a check or an install under way, as the app closes. A swap that has begun is
+    /// waited for, both renames, so the app never exits between them; none begins after.
+    /// Then the tool being waited for is killed, which fails the install before its swap,
+    /// and its folder is removed.
     pub(crate) fn close(&self) {
+        *lock(&self.closing) = true;
         self.tools.close();
     }
 
-    /// Has the updated app opened once this process exits; the page quits next.
+    /// Has the updated app opened once this process exits; the page quits next, having
+    /// asked about a draft first. Asked again while the helper still waits, it starts no
+    /// second one.
     ///
     /// # Errors
     ///
     /// When no update was installed in this run, or the helper that waits cannot be started.
     pub(crate) fn relaunch(&self) -> Result<(), String> {
-        let known = lock(&self.known);
+        let mut known = lock(&self.known);
         let (Some(_), Some(Ok(host))) = (&known.installed, &known.host) else {
             return Err("No update was installed, so there is nothing to relaunch.".to_owned());
         };
+        if known
+            .relaunch
+            .is_some_and(|at| at.elapsed() < RELAUNCH_WAIT)
+        {
+            return Ok(());
+        }
         self.tools
             .relaunch(&host.bundle)
-            .map_err(|error| format!("Postil could not be set to reopen: {error}"))
+            .map_err(|error| format!("Postil could not be set to reopen: {error}"))?;
+        known.relaunch = Some(Instant::now());
+        Ok(())
     }
 }
 

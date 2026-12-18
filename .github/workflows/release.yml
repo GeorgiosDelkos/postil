@@ -273,22 +273,60 @@ jobs:
             || { echo "::error::Gatekeeper does not see the app as notarized"; exit 1; }
           xcrun stapler validate "${APP}"
 
-      # A zip made by ditto keeps the bundle's signature and stapled ticket. The release is a
-      # draft until the zip is on it, then published, so no one downloads a half-made release.
-      # SHA256SUMS.txt lists the zip's SHA-256 as `shasum -a 256` prints it, under the zip's
-      # bare name: the app's updater installs no release without it (src/update.rs, `SUMS`,
-      # and docs/updates.md), and `shasum -a 256 -c SHA256SUMS.txt` checks a download by hand.
-      # It is made from the very file uploaded, and read back once before anything is public.
+      # A zip made by ditto keeps the bundle's signature and stapled ticket. SHA256SUMS.txt lists
+      # its SHA-256 as `shasum -a 256` prints it, under the zip's bare name: the app's updater
+      # installs no release without it (src/update.rs, `SUMS`, and docs/updates.md), and
+      # `shasum -a 256 -c SHA256SUMS.txt` checks a download by hand.
+      #
+      # Then the zip is held to what the updater will require of it, on a copy unpacked from
+      # the zip as the updater unpacks it, so a release it would refuse is never published:
+      # the list names the zip with its digest (all `shasum -c` shows here is that the list is
+      # well formed, the file being the one it was just made from); the zip holds Postil.app
+      # alone; `codesign` accepts it against the updater's own requirement, for this team (a
+      # test in src/update/tests.rs holds the two texts to each other); Gatekeeper sees a
+      # notarized Developer ID app; and its version is the tag's. A dry run does all of it too.
+      - name: Zip the app, and prove the zip as the updater will (fail-closed)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          version="$(plutil -extract CFBundleShortVersionString raw -o - "${APP}/Contents/Info.plist")"
+          if [ -n "${RELEASE_TAG}" ] && [ "${RELEASE_TAG}" != "v${version}" ]; then
+            echo "::error::the app is version ${version}, and the tag is ${RELEASE_TAG}"
+            exit 1
+          fi
+          zip="Postil-v${version}-macos-arm64.zip"
+          ditto -c -k --keepParent "${APP}" "${zip}"
+          shasum -a 256 "${zip}" > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+          unpacked="${RUNNER_TEMP}/unpacked"
+          rm -rf "${unpacked}"
+          ditto -x -k "${zip}" "${unpacked}"
+          if [ "$(ls -A "${unpacked}")" != "Postil.app" ] || [ -L "${unpacked}/Postil.app" ] \
+            || [ ! -d "${unpacked}/Postil.app" ]; then
+            echo "::error::the zip does not unpack to Postil.app alone"
+            exit 1
+          fi
+          codesign --verify --deep --strict --verbose=2 "-R=anchor apple generic and identifier \"io.github.georgiosdelkos.postil\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"${APPLE_TEAM_ID}\"" "${unpacked}/Postil.app"
+          spctl --assess --type execute --verbose=2 "${unpacked}/Postil.app" 2>&1 | tee unpacked-gatekeeper.txt
+          grep -q 'source=Notarized Developer ID' unpacked-gatekeeper.txt \
+            || { echo "::error::Gatekeeper does not see the unpacked app as notarized"; exit 1; }
+          unpacked_version="$(plutil -extract CFBundleShortVersionString raw -o - "${unpacked}/Postil.app/Contents/Info.plist")"
+          if [ "${unpacked_version}" != "${version}" ]; then
+            echo "::error::the unpacked app is version ${unpacked_version}, not ${version}"
+            exit 1
+          fi
+          echo "RELEASE_ZIP=${zip}" >> "${GITHUB_ENV}"
+
+      # The release is a draft until the zip and its checksum are on it, then published, so no
+      # one downloads a half-made release.
       - name: Publish the release
         if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          zip="Postil-${RELEASE_TAG}-macos-arm64.zip"
-          ditto -c -k --keepParent "${APP}" "${zip}"
-          shasum -a 256 "${zip}" > SHA256SUMS.txt
-          shasum -a 256 -c SHA256SUMS.txt
+          zip="${RELEASE_ZIP}"
           # A re-run after a failed publish finds its own draft and replaces the zip and its
           # checksum on it; a release already published is never replaced.
           if draft="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" \

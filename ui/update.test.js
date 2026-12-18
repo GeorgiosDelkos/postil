@@ -17,6 +17,7 @@ const view = (patch = {}) => ({
   current: "0.1.0",
   checked: true,
   update: null,
+  installing: false,
   installed: null,
   ...patch,
 });
@@ -96,4 +97,25 @@ test("a background check speaks once of each version, and only of an update", ()
   assert.equal(updateNotice(view({ update: offer }), "0.2.0"), "");
   assert.match(updateNotice(view({ update: offer }), "0.1.5"), /0\.2\.0/);
   assert.equal(updateNotice(view({ update: offer, installed: "0.2.0" })), "");
+});
+
+test("a check that failed after an update was found is a failed check, not a failed install", () => {
+  const state = { phase: "idle", view: view({ update: offer }), error: "GitHub is unreachable" };
+  const screen = updateScreen({ ...state, during: "checking" });
+  assert.deepEqual(screen.lines, ["Postil could not check for updates.", "GitHub is unreachable"]);
+  assert.equal(screen.failed, true);
+  assert.equal(screen.action, "retry");
+  assert.equal(screen.link, offer.url);
+  assert.equal(screen.notes, "");
+  // The same words from an install are the install's.
+  const install = updateScreen({ ...state, during: "installing" });
+  assert.equal(install.lines.at(-1), "The update was not installed: GitHub is unreachable");
+  assert.equal(install.action, "install");
+});
+
+test("an install the app says is under way shows as one, whoever began it", () => {
+  const screen = updateScreen({ phase: "idle", view: view({ update: offer, installing: true }) });
+  assert.equal(screen.busy, true);
+  assert.equal(screen.action, null);
+  assert.match(screen.lines[0], /Downloading Postil 0\.2\.0/);
 });

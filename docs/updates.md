@@ -22,7 +22,15 @@ prerelease, with a tag `vX.Y.Z` greater than the running version, is an update.
 The running app's own code signature, not GitHub. An update is installed only when it is signed
 with a Developer ID of the **team that signed the app you are running**, under Postil's bundle
 identifier, and notarized by Apple. Someone who could publish a release in the repository but
-does not hold that Developer ID cannot get anything installed.
+does not hold that Developer ID cannot get an app installed in Postil's place.
+
+They can still make Postil download a zip of theirs, up to 100 MB, and have the Mac's `ditto`
+unpack it, because a signature can only be read from an unpacked app. That is as far as it goes:
+the zip is unpacked into a folder of its own that only you can read, `ditto` keeps what it
+unpacks inside that folder (a test runs the real tool on zips made to write outside it), it is
+stopped after two minutes, and the folder is removed whatever the outcome. What was unpacked
+must be `Postil.app` alone, a real folder of at most 1 GiB in 20,000 files, before any other
+tool reads it. Nothing in it is run.
 
 So a copy that is not signed that way has nothing to hold an update to, and never replaces
 itself: a `cargo run` build, an ad-hoc `scripts/install.sh` build, one signed with a
@@ -54,23 +62,38 @@ All of these must pass, in this order. A tool that cannot be run counts as a che
 6. **Version.** The app's `CFBundleShortVersionString` is the release's version, so an older
    signed build offered under a newer tag is refused.
 
-The running app's own signature is checked the same way (3 and 4) before any download starts.
+The running app's own signature is read when a check finds a newer release, before the
+update is offered: what `codesign --display` shows (as in 4), and `codesign --verify --strict`
+against the same requirement as 3, without `--deep`. A copy that fails it is only told of the
+update, so nothing is downloaded to install. So is a copy in a folder Postil cannot write to
+(an app an administrator installed, say): the sheet says so and links the release page.
 
 ## The install
 
 The download is unpacked in a folder only you can read, beside the installed app, so that
 replacing it is two renames on one volume: the installed bundle moves aside, the new one moves
-in. If the second rename fails the first is undone. The old bundle then goes to the Trash, from
-where it can be put back. If any step or check fails, the installed app is left exactly as it
-was, the sheet says why, and the release page is one click away.
+in. If the second rename fails the first is undone. Quitting Postil waits for the two renames,
+and none begins once it is quitting, so it never exits with the app half replaced; a quit
+before them ends the download and leaves the installed app as it was. The old bundle then goes
+to the Trash as `Postil <its version>.app`; to go back, quit Postil and move that one into
+Applications in the new one's place (the Finder's Put Back does not apply: its place is the
+work folder, which is gone). If any step or check fails, the installed app is left exactly as
+it was, the sheet says why, and the release page is one click away.
 
-After an install the sheet offers **Relaunch**: Postil quits as its menu's Quit does (a draft
-note is asked about first) and the new version opens.
+A work folder that a crash left behind (`.Postil-update-<number>`, beside the app) is removed
+by the next install once it is an hour old, unless it holds an app: that would be the previous
+one, kept because neither rename could be undone, and the sheet names where it is.
+
+After an install the sheet offers **Relaunch**: a draft note is asked about first, then Postil
+quits as its menu's Quit does and the new version opens. If Postil has not quit within 20
+seconds, nothing is opened, then or at a later quit.
 
 ## For a release
 
 `.github/workflows/release.yml` publishes `SHA256SUMS.txt` beside
-`Postil-<tag>-macos-arm64.zip`. A release without it is announced, and not installed. To check a
+`Postil-<tag>-macos-arm64.zip`. A release without it is announced, and not installed. Before it
+publishes, the workflow unpacks the zip it made and holds the copy to checks 3, 5 and 6 with
+the same requirement text, so a release the updater would refuse is not published. To check a
 download by hand:
 
 ```sh

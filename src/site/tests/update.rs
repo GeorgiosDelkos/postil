@@ -12,6 +12,7 @@ fn what_is_known_of_updates_starts_as_nothing_and_asks_no_one() {
     assert_eq!(view["checked"], false);
     assert_eq!(view["update"], serde_json::Value::Null);
     assert_eq!(view["installed"], serde_json::Value::Null);
+    assert_eq!(view["installing"], false);
     assert!(!repo.config().join("update.json").exists());
 }
 

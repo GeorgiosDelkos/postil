@@ -6961,12 +6961,20 @@ test("Check for Updates… says why it failed, offers a release, installs it and
 
   const url = "https://github.com/GeorgiosDelkos/postil/releases/tag/v9.9.9";
   const offer = { version: "9.9.9", notes: "## New\n\nFaster **maps**.", url, why: null };
-  const view = { current: "0.1.0", checked: true, update: null, installed: null };
+  const view = {
+    current: "0.1.0",
+    checked: true,
+    update: null,
+    installing: false,
+    installed: null,
+  };
   let reply = { ...view, update: { ...offer, canInstall: false, why: "This copy is unsigned." } };
   const asked = [];
+  let down = false;
   await page.route(/\/api\/update\/(check|install|relaunch)$/, (route) => {
     const path = new URL(route.request().url()).pathname;
     asked.push(path.split("/").at(-1));
+    if (down) return route.fulfill({ status: 502, body: "GitHub could not be reached" });
     if (path.endsWith("/install")) {
       return route.fulfill({ json: { ...view, update: reply.update, installed: "9.9.9" } });
     }
@@ -6982,6 +6990,15 @@ test("Check for Updates… says why it failed, offers a release, installs it and
   assert.equal(await sheet.getByRole("button", { name: "Install" }).count(), 0);
   await sheet.getByRole("button", { name: "Close" }).click();
 
+  // A check that fails with a release already known is a failed check, not a failed install.
+  down = true;
+  await page.evaluate(() => window.postil.menu("check-for-updates"));
+  await sheet.getByText("Postil could not check for updates.").waitFor();
+  await sheet.getByRole("alert").filter({ hasText: "GitHub could not be reached" }).waitFor();
+  assert.equal(await sheet.getByText(/was not installed/).count(), 0);
+  down = false;
+  await sheet.getByRole("button", { name: "Close" }).click();
+
   // One that can installs on a click, and only relaunches on another.
   reply = { ...view, update: { ...offer, canInstall: true } };
   await page.evaluate(() => window.postil.menu("check-for-updates"));
@@ -6990,7 +7007,7 @@ test("Check for Updates… says why it failed, offers a release, installs it and
   assert.deepEqual(await page.evaluate(() => window.posted), []);
   await sheet.getByRole("button", { name: "Relaunch" }).click();
   await page.waitForFunction(() => window.posted.includes("quit"));
-  assert.deepEqual(asked, ["check", "check", "install", "relaunch"]);
+  assert.deepEqual(asked, ["check", "check", "check", "install", "relaunch"]);
 });
 
 test("a click on a line leaves the cursor there: c writes on it, again once put away, and j steps on", async (t) => {

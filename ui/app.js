@@ -2674,7 +2674,10 @@ const usage = usageDialog($("usage"), {
 });
 $("usage").addEventListener("close", () => liveQuotas.refresh());
 
-const updates = updateDialog($("update-sheet"), { quit });
+const updates = updateDialog($("update-sheet"), {
+  blocked: () => guardDraft("relaunching"),
+  quit: () => window.ipc.postMessage("quit"),
+});
 $("open-usage").addEventListener("click", () => {
   usage.open();
 });

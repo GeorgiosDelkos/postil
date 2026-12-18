@@ -19,10 +19,13 @@ async function ask(route, method = "POST") {
   return response.json();
 }
 
-// `dialogEl` becomes the sheet. `quit()` closes the app as its menu does, a draft note asked
-// about first.
-export function updateDialog(dialogEl, { quit }) {
-  const ui = { phase: "idle", view: null, error: "", told: null };
+// How often the page asks how an install it did not begin is going, in ms.
+const FOLLOW_EVERY = 2000;
+
+// `dialogEl` becomes the sheet. `blocked()` says whether a draft note keeps the app from
+// quitting, sending the engineer to it; `quit()` closes the app.
+export function updateDialog(dialogEl, { blocked, quit }) {
+  const ui = { phase: "idle", view: null, error: "", during: "", told: null, following: false };
   const frame = sheet({ dialogEl, title: "Software Update", small: true });
 
   function draw() {
@@ -59,15 +62,34 @@ export function updateDialog(dialogEl, { quit }) {
   // One request at a time: `phase` is "idle" between them.
   async function run(phase, route) {
     if (ui.phase !== "idle") return;
-    Object.assign(ui, { phase, error: "" });
+    Object.assign(ui, { phase, error: "", during: "" });
     draw();
     try {
       ui.view = await ask(route);
     } catch (error) {
-      ui.error = error.message ?? String(error);
+      Object.assign(ui, { error: error.message ?? String(error), during: phase });
     }
     ui.phase = "idle";
     draw();
+    follow();
+  }
+
+  // An install this page did not begin (one begun before a reload) is asked about until it
+  // ends: the app says so in every reply, and the sheet shows it as under way meanwhile.
+  function follow() {
+    if (ui.following || ui.phase !== "idle" || !ui.view?.installing) return;
+    ui.following = true;
+    setTimeout(async () => {
+      ui.following = false;
+      if (ui.phase !== "idle") return;
+      try {
+        ui.view = await ask("api/update", "GET");
+      } catch {
+        // The app could not be asked: what was known stands, and it is asked again.
+      }
+      if (frame.isOpen()) draw();
+      follow();
+    }, FOLLOW_EVERY);
   }
 
   // The engineer's own check: asks GitHub now, and says what it found, or why it could not.
@@ -86,6 +108,8 @@ export function updateDialog(dialogEl, { quit }) {
   }
 
   async function relaunch() {
+    // Asked before the app is set to reopen: it reopens only when the quit follows at once.
+    if (blocked()) return;
     try {
       await ask("api/update/relaunch");
     } catch (error) {
@@ -112,6 +136,7 @@ export function updateDialog(dialogEl, { quit }) {
         showToast(notice, "you");
       }
       if (frame.isOpen()) draw();
+      follow();
     } catch {
       // The app could not be asked: nothing to tell.
     }

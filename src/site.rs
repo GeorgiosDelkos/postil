@@ -2563,8 +2563,10 @@ impl Site {
         if self.closing.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.hub.stop_scheduler();
+        // First, and before anything slow: an install's swap is waited for, and none begins
+        // after, so the app never exits with its bundle half replaced.
         self.updater.close();
+        self.hub.stop_scheduler();
         // Taken first, so the write lock is not held while the runner stops its agents.
         let open = self
             .project

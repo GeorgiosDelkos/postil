@@ -3,16 +3,18 @@
 
 // What the update sheet shows for `state`: `phase` is "checking", "installing" or "idle",
 // `view` the last reply of `api/update` (null before the first), `error` what the last check
-// or install said when it failed. `lines` are said in order, the last of them as a failure
-// when `failed`; `notes` are the release's own, in Markdown; `link` is the release's page;
-// `action` is the one thing to do next: "retry", "install" or "relaunch", or null.
-export function updateScreen({ phase, view = null, error = "" }) {
+// or install said when it failed, and `during` which of the two that was ("checking" or
+// "installing"). `lines` are said in order, the last of them as a failure when `failed`;
+// `notes` are the release's own, in Markdown; `link` is the release's page; `action` is the
+// one thing to do next: "retry", "install" or "relaunch", or null.
+export function updateScreen({ phase, view = null, error = "", during = "" }) {
   const offer = view?.update ?? null;
   const screen = { lines: [], failed: false, notes: "", link: "", action: null, busy: false };
   if (phase === "checking") {
     return { ...screen, lines: ["Asking GitHub for the latest release…"], busy: true };
   }
-  if (phase === "installing") {
+  // The app's own word counts too: an install another load of the page began.
+  if (phase === "installing" || view?.installing) {
     const which = offer ? ` ${offer.version}` : "";
     return {
       ...screen,
@@ -27,15 +29,18 @@ export function updateScreen({ phase, view = null, error = "" }) {
       action: "relaunch",
     };
   }
+  // A check that failed is a failed check, whatever an earlier one found: its release may
+  // be offered again once GitHub answers.
+  if (error && (!offer || during === "checking")) {
+    return {
+      ...screen,
+      lines: ["Postil could not check for updates.", error],
+      failed: true,
+      link: offer?.url ?? "",
+      action: "retry",
+    };
+  }
   if (!offer) {
-    if (error) {
-      return {
-        ...screen,
-        lines: ["Postil could not check for updates.", error],
-        failed: true,
-        action: "retry",
-      };
-    }
     const lines = view ? [`Postil ${view.current} is the latest version.`] : [];
     return { ...screen, lines };
   }

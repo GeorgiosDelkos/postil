@@ -51,6 +51,17 @@ fn good_release(tag: &str) -> Vec<u8> {
     )
 }
 
+/// What a test's `ditto` unpacks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unpack {
+    /// `Postil.app`, as a release holds it.
+    App,
+    /// A link named `Postil.app`, to an app elsewhere.
+    Link,
+    /// `Postil.app`, and a file beside it.
+    Extra,
+}
+
 /// The outside world, scripted: GitHub's replies, and what each tool says of an app.
 struct Fake {
     /// GitHub's reply to the latest release; `None` is a 404.
@@ -59,6 +70,7 @@ struct Fake {
     online: bool,
     sums: String,
     zip: Vec<u8>,
+    unpack: Unpack,
     /// The installed bundle, whose signature is `host_signature`.
     host: PathBuf,
     host_signature: String,
@@ -84,6 +96,7 @@ impl Fake {
             online: true,
             sums: format!("{}  Postil-v0.2.0-macos-arm64.zip\n", hex(&sha256(&zip))),
             zip,
+            unpack: Unpack::App,
             host: host.to_owned(),
             host_signature: developer_id(TEAM),
             signature: developer_id(TEAM),
@@ -150,9 +163,22 @@ impl Tools for std::sync::Arc<Fake> {
                 out(true, b"", "")
             }
             DITTO => {
-                let contents = Path::new(last).join("Postil.app/Contents");
-                fs::create_dir_all(&contents).unwrap();
-                fs::write(contents.join("Info.plist"), "new").unwrap();
+                let into = Path::new(last);
+                let app = if self.unpack == Unpack::Link {
+                    into.with_file_name("elsewhere.app")
+                } else {
+                    into.join("Postil.app")
+                };
+                fs::create_dir_all(into).unwrap();
+                fs::create_dir_all(app.join("Contents")).unwrap();
+                fs::write(app.join("Contents/Info.plist"), "new").unwrap();
+                match self.unpack {
+                    Unpack::App => {}
+                    Unpack::Link => {
+                        std::os::unix::fs::symlink(&app, into.join("Postil.app")).unwrap();
+                    }
+                    Unpack::Extra => fs::write(into.join("extra"), "more").unwrap(),
+                }
                 out(true, b"", "")
             }
             CODESIGN if args[0] == "--display" => {
@@ -427,6 +453,32 @@ fn sha_256_gives_the_standard_s_digests() {
     ] {
         assert_eq!(hex(&sha256(message.as_bytes())), digest, "{message:?}");
     }
+    // As `shasum -a 256` gives them, for lengths on each side of where the padding takes one
+    // block more: 55 and 56 bytes, and a block later.
+    for (length, digest) in [
+        (
+            55,
+            "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+        ),
+        (
+            63,
+            "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34",
+        ),
+        (
+            64,
+            "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+        ),
+        (
+            119,
+            "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb",
+        ),
+        (
+            120,
+            "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c",
+        ),
+    ] {
+        assert_eq!(hex(&sha256(&vec![b'a'; length])), digest, "{length}");
+    }
     let million = vec![b'a'; 1_000_000];
     let digest = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
     assert_eq!(hex(&sha256(&million)), digest);
@@ -453,6 +505,10 @@ fn the_checksum_list_must_name_the_file_once_with_a_whole_digest() {
         "a name's end is not the name"
     );
     assert!(checksum_for("", "Postil-v1.zip").is_err());
+    // A list saved with Windows' line ends reads the same.
+    let crlf = format!("{a}  Postil-v1.zip\r\n{b} *other.zip\r\n");
+    assert_eq!(checksum_for(&crlf, "Postil-v1.zip").unwrap(), [0xaa; 32]);
+    assert_eq!(checksum_for(&crlf, "other.zip").unwrap(), [0xbb; 32]);
     let twice = format!("{a}  Postil-v1.zip\n{b}  Postil-v1.zip\n");
     assert!(checksum_for(&twice, "Postil-v1.zip").is_err());
     for digest in [&a[..63], &format!("{a}a"), &format!("{}g", &a[..63]), ""] {
@@ -585,21 +641,273 @@ fn a_swap_replaces_the_app_or_puts_it_back() {
 
     app("Postil.app", "old");
     app("new.app", "new");
-    swap(&at("Postil.app"), &at("new.app"), &at("previous.app")).unwrap();
+    swap_with(
+        rename,
+        &at("Postil.app"),
+        &at("new.app"),
+        &at("previous.app"),
+    )
+    .unwrap();
     assert_eq!(mark("Postil.app"), "new");
     assert_eq!(mark("previous.app"), "old");
     assert!(!at("new.app").exists());
 
     // The new app is gone: the old one is moved back.
-    let (_, restored) = swap(&at("Postil.app"), &at("gone.app"), &at("kept.app")).unwrap_err();
+    let (_, restored) =
+        swap_with(rename, &at("Postil.app"), &at("gone.app"), &at("kept.app")).unwrap_err();
     assert!(restored);
     assert_eq!(mark("Postil.app"), "new");
     assert!(!at("kept.app").exists());
 
     // Nothing installed to replace: nothing is moved.
-    let (_, restored) = swap(&at("None.app"), &at("previous.app"), &at("x.app")).unwrap_err();
+    let (_, restored) =
+        swap_with(rename, &at("None.app"), &at("previous.app"), &at("x.app")).unwrap_err();
     assert!(restored);
     assert_eq!(mark("previous.app"), "old");
+
+    // The new app cannot be moved in, nor the old one back: it is where it was moved to, and
+    // the caller is told to keep it.
+    let mut moves = 0;
+    let once = |from: &Path, to: &Path| {
+        moves += 1;
+        if moves == 1 {
+            fs::rename(from, to)
+        } else {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        }
+    };
+    app("next.app", "next");
+    let (why, restored) =
+        swap_with(once, &at("Postil.app"), &at("next.app"), &at("held.app")).unwrap_err();
+    assert!(!restored);
+    assert!(why.contains("held.app"), "{why}");
+    assert_eq!(mark("held.app"), "new");
+    assert_eq!(mark("next.app"), "next");
+    assert!(!at("Postil.app").exists());
+}
+
+#[test]
+fn what_was_unpacked_must_be_postil_s_app_alone_and_of_an_app_s_size() {
+    let dir = TempDir::new("update-unpacked");
+    let at = |name: &str| dir.path().join(name);
+    let refused = |folder: &Path| assert!(only_app(folder).is_err(), "{}", folder.display());
+
+    fs::create_dir_all(at("good/Postil.app/Contents")).unwrap();
+    assert_eq!(only_app(&at("good")).unwrap(), at("good/Postil.app"));
+
+    refused(&at("missing"));
+    fs::create_dir(at("empty")).unwrap();
+    refused(&at("empty"));
+    fs::create_dir_all(at("other/Other.app")).unwrap();
+    refused(&at("other"));
+    fs::create_dir(at("file")).unwrap();
+    fs::write(at("file/Postil.app"), "not a folder").unwrap();
+    refused(&at("file"));
+    fs::create_dir(at("link")).unwrap();
+    std::os::unix::fs::symlink(at("good/Postil.app"), at("link/Postil.app")).unwrap();
+    refused(&at("link"));
+    fs::create_dir_all(at("two/Postil.app")).unwrap();
+    fs::write(at("two/.hidden"), "beside").unwrap();
+    refused(&at("two"));
+
+    // Three entries (a folder, and two files of 10 and 20 bytes in it), and their bytes.
+    let app = at("good/Postil.app");
+    fs::write(app.join("Contents/a"), [0u8; 10]).unwrap();
+    fs::write(app.join("Contents/b"), [0u8; 20]).unwrap();
+    assert_eq!(check_size(&app, MAX_UNPACKED, 3), Ok(()));
+    assert!(check_size(&app, MAX_UNPACKED, 2).is_err());
+    let folder = fs::symlink_metadata(app.join("Contents")).unwrap().len();
+    assert_eq!(check_size(&app, folder + 30, MAX_ENTRIES), Ok(()));
+    assert!(check_size(&app, folder + 29, MAX_ENTRIES).is_err());
+    // A link is counted as a link: what it points to is not walked.
+    std::os::unix::fs::symlink(dir.path(), app.join("Contents/up")).unwrap();
+    assert_eq!(check_size(&app, MAX_UNPACKED, 4), Ok(()));
+    assert!(check_size(&at("missing"), MAX_UNPACKED, MAX_ENTRIES).is_err());
+}
+
+/// The CRC-32 a zip keeps of each file.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+/// A zip's entry: its name, its Unix mode with the file type, and its contents.
+type Entry<'a> = (&'a str, u32, &'a [u8]);
+
+/// A zip of `entries`, stored as they are.
+fn zip_of(entries: &[Entry<'_>]) -> Vec<u8> {
+    fn le16(zip: &mut Vec<u8>, values: &[u16]) {
+        for value in values {
+            zip.extend(value.to_le_bytes());
+        }
+    }
+    fn le32(zip: &mut Vec<u8>, values: &[u32]) {
+        for value in values {
+            zip.extend(value.to_le_bytes());
+        }
+    }
+    let short = |length: usize| u16::try_from(length).unwrap();
+    let long = |length: usize| u32::try_from(length).unwrap();
+
+    let mut zip = Vec::new();
+    let mut directory = Vec::new();
+    for (name, mode, contents) in entries {
+        let offset = long(zip.len());
+        let sizes = [crc32(contents), long(contents.len()), long(contents.len())];
+        // A local header: version needed, flags, method (stored), time, date.
+        le32(&mut zip, &[0x0403_4b50]);
+        le16(&mut zip, &[10, 0, 0, 0, 0x21]);
+        le32(&mut zip, &sizes);
+        le16(&mut zip, &[short(name.len()), 0]);
+        zip.extend(name.as_bytes());
+        zip.extend(*contents);
+        // Its entry in the directory, made on Unix (3), which is what gives it a mode.
+        le32(&mut directory, &[0x0201_4b50]);
+        le16(&mut directory, &[0x0314, 10, 0, 0, 0, 0x21]);
+        le32(&mut directory, &sizes);
+        le16(&mut directory, &[short(name.len()), 0, 0, 0, 0]);
+        le32(&mut directory, &[mode << 16, offset]);
+        directory.extend(name.as_bytes());
+    }
+    let (start, length) = (long(zip.len()), long(directory.len()));
+    zip.extend(directory);
+    le32(&mut zip, &[0x0605_4b50]);
+    le16(
+        &mut zip,
+        &[0, 0, short(entries.len()), short(entries.len())],
+    );
+    le32(&mut zip, &[length, start]);
+    le16(&mut zip, &[0]);
+    zip
+}
+
+/// Every file and link under `root`, by its path from it.
+fn tree(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if fs::symlink_metadata(&path).unwrap().is_dir() {
+                folders.push(path);
+            } else {
+                let inside = path.strip_prefix(root).unwrap();
+                found.push(inside.to_string_lossy().into_owned());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The real `/usr/bin/ditto`, on zips made to write outside the folder they are unpacked
+/// into: an update's zip is unpacked before its signature can be checked, so this is what
+/// [`Install::run`] relies on.
+#[test]
+fn ditto_keeps_a_hostile_zip_inside_its_folder() {
+    const FILE: u32 = 0o100_644;
+    const LINK: u32 = 0o120_777;
+
+    let dir = TempDir::new("update-ditto");
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let outside = root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("kept"), "kept").unwrap();
+    let target = outside.to_str().unwrap().to_owned();
+    let absolute = format!("{target}/absolute");
+
+    let zips: [(&str, Vec<Entry<'_>>); 4] = [
+        // The harness itself: a plain zip unpacks, so the others are zips `ditto` reads.
+        ("plain", vec![("Postil.app/ok", FILE, b"ok")]),
+        // A link out of the folder, then a file written through it.
+        (
+            "link",
+            vec![
+                ("link", LINK, target.as_bytes()),
+                ("link/evil", FILE, b"evil"),
+            ],
+        ),
+        (
+            "dots",
+            vec![
+                ("../escaped", FILE, b"escaped"),
+                ("Postil.app/../../escaped", FILE, b"escaped"),
+            ],
+        ),
+        ("absolute", vec![(&absolute, FILE, b"absolute")]),
+    ];
+    let mut done = Vec::new();
+    for (name, entries) in zips {
+        let work = root.join(name);
+        fs::create_dir(&work).unwrap();
+        let zip = work.join("update.zip");
+        fs::write(&zip, zip_of(&entries)).unwrap();
+        let unpacked = work.join("unpacked");
+        let mut args = words(&["-x", "-k"]);
+        args.push((&zip).into());
+        args.push((&unpacked).into());
+        let ran = System::default()
+            .run(DITTO, &args, Duration::from_mins(1), 0)
+            .unwrap();
+        if name == "plain" {
+            assert!(ran.ok, "{}", ran.stderr);
+            assert_eq!(tree(&unpacked), ["Postil.app/ok"]);
+        }
+        // Whether it refused the zip or unpacked it, nothing is outside the folder.
+        assert_eq!(tree(&outside), ["kept"], "{name}");
+        done.push(format!("{name}/update.zip"));
+        let mut expected = done.clone();
+        expected.push("outside/kept".to_owned());
+        expected.sort();
+        let beside: Vec<String> = tree(&root)
+            .into_iter()
+            .filter(|path| !path.contains("/unpacked/"))
+            .collect();
+        assert_eq!(beside, expected, "{name}");
+    }
+}
+
+#[test]
+fn work_folders_a_crash_left_are_removed_once_stale() {
+    let dir = TempDir::new("update-stale");
+    let at = |name: &str| dir.path().join(name);
+    let own = at(".Postil-update-1");
+    fs::create_dir(&own).unwrap();
+    fs::create_dir_all(at(".Postil-update-2/unpacked/Postil.app")).unwrap();
+    fs::create_dir_all(at(".Postil-update-3/Postil 0.1.0.app")).unwrap();
+    fs::write(at(".Postil-update-4"), "a file").unwrap();
+    fs::create_dir(at("Other")).unwrap();
+    std::os::unix::fs::symlink(at("Other"), at(".Postil-update-5")).unwrap();
+    let names = || {
+        let mut names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let all = names();
+    assert_eq!(all.len(), 6);
+
+    // Fresh ones may be an install under way in another window.
+    let now = std::time::SystemTime::now();
+    remove_stale(dir.path(), &own, now + STALE_AFTER - Duration::from_mins(1));
+    assert_eq!(names(), all);
+
+    // Stale, only the folder a crash left goes: not this install's, not one holding the
+    // previous app, and nothing that is not a real folder of that name.
+    remove_stale(dir.path(), &own, now + STALE_AFTER + Duration::from_mins(1));
+    let left: Vec<String> = all
+        .into_iter()
+        .filter(|name| name != ".Postil-update-2")
+        .collect();
+    assert_eq!(names(), left);
 }
 
 #[test]
@@ -695,6 +1003,32 @@ fn a_background_check_asks_github_once_a_day_and_only_when_on() {
     assert!(app.updater.check(Asked::Manual, 11 * day).unwrap().checked);
     assert_eq!(app.fake.ran(CURL), 3);
 
+    // It never waits: with a check or an install under way it answers with what is known.
+    let busy = Installed::new("update-background-busy", |_| {});
+    {
+        let _held = lock(&busy.updater.working);
+        assert!(!busy.updater.check(on, 10 * day).unwrap().checked);
+        busy.updater.installing.store(true, Ordering::SeqCst);
+        let view = busy.updater.check(Asked::Manual, 10 * day).unwrap();
+        assert!(view.installing && !view.checked);
+        busy.updater.installing.store(false, Ordering::SeqCst);
+    }
+    assert_eq!(busy.fake.ran(CURL), 0);
+    assert!(busy.updater.check(on, 10 * day).unwrap().checked);
+
+    // Without a file to keep the time in, this run still knows when it asked.
+    let unfiled = Updater::of(
+        Box::new(std::sync::Arc::clone(&app.fake)),
+        None,
+        None,
+        "aarch64",
+        "0.1.0",
+    );
+    assert!(unfiled.check(on, 10 * day).unwrap().checked);
+    lock(&unfiled.known).tried = None;
+    assert!(!unfiled.check(on, 11 * day - 1).unwrap().checked);
+    assert!(unfiled.check(on, 11 * day).unwrap().checked);
+
     // One that failed is not tried again on the next page load.
     let offline = Installed::new("update-background-offline", |fake| fake.online = false);
     assert!(offline.updater.check(on, day).is_err());
@@ -711,12 +1045,71 @@ fn a_verified_update_replaces_the_app_and_the_old_one_goes_to_the_trash() {
     assert_eq!(app.beside(), ["Postil.app"], "the work folder is removed");
     let trashed = lock(&app.fake.trashed).clone();
     assert_eq!(trashed.len(), 1);
-    assert!(trashed[0].ends_with("Postil-previous.app"));
+    assert!(trashed[0].ends_with("Postil 0.1.0.app"), "{trashed:?}");
+    assert!(!view.installing);
 
-    // Not twice; and the relaunch opens the bundle that was replaced.
+    // Not twice; and the relaunch opens the bundle that was replaced, once.
     assert!(app.updater.install().is_err());
     app.updater.relaunch().unwrap();
+    app.updater.relaunch().unwrap();
     assert_eq!(*lock(&app.fake.relaunched), [app.bundle()]);
+}
+
+#[test]
+fn nothing_is_swapped_once_the_app_closes_and_closing_waits_for_a_swap() {
+    let app = Installed::new("update-closing", |_| {});
+    assert!(app.updater.check(Asked::Manual, 1000).is_ok());
+    app.updater.close();
+    let error = app.updater.install().unwrap_err();
+    assert!(error.contains("closing"), "{error}");
+    assert_eq!(app.installed(), "old");
+    assert_eq!(app.beside(), ["Postil.app"]);
+
+    // A swap holds `closing` for its two renames: closing waits for it to let go.
+    let app = Installed::new("update-closing-waits", |_| {});
+    let closed = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let swapping = lock(&app.updater.closing);
+        scope.spawn(|| {
+            app.updater.close();
+            closed.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!closed.load(Ordering::SeqCst));
+        drop(swapping);
+    });
+    assert!(closed.load(Ordering::SeqCst));
+    assert!(*lock(&app.updater.closing));
+}
+
+#[test]
+fn an_app_in_a_folder_it_cannot_write_to_only_tells_of_an_update() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    if crate::testing::skip_as_root() {
+        return;
+    }
+    let app = Installed::new("update-read-only", |_| {});
+    let folder = app.bundle().parent().unwrap().to_owned();
+    let allow = |mode: u32| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+
+    allow(0o555);
+    let offer = app.updater.check(Asked::Manual, 1000).unwrap().update;
+    let install = app.updater.install();
+    allow(0o755);
+    let offer = offer.unwrap();
+    assert!(!offer.can_install);
+    let why = offer.why.unwrap();
+    assert!(why.contains("cannot write"), "{why}");
+    assert_eq!(install.unwrap_err(), why);
+    assert!(!app.fake.downloaded());
+
+    // That may change (the engineer moves the app, or is given the folder), so it is asked
+    // again at the next check; what the signature says is not.
+    let signatures = app.fake.ran(CODESIGN);
+    assert!(app.check_and_install().is_ok());
+    assert!(app.fake.ran(CODESIGN) > signatures);
+    assert_eq!(app.beside(), ["Postil.app"]);
 }
 
 #[test]
@@ -740,6 +1133,13 @@ fn an_update_that_fails_a_check_is_never_installed() {
     // A check that cannot run is a check that failed.
     Installed::new("update-no-spctl", |fake| fake.gatekeeper = None).refused("spctl");
     Installed::new("update-old-build", |fake| fake.version = "0.1.0").refused("version 0.2.0");
+
+    // What unpacks to anything but the app itself is refused before a tool reads it.
+    for unpack in [Unpack::Link, Unpack::Extra] {
+        let app = Installed::new("update-not-the-app", |fake| fake.unpack = unpack);
+        app.refused("Postil.app alone");
+        assert_eq!(app.fake.ran(SPCTL), 0);
+    }
 
     // A swapped file is refused before it is unpacked.
     let app = Installed::new("update-bad-sum-early", |fake| fake.zip = b"x".to_vec());
@@ -773,6 +1173,10 @@ fn a_copy_without_a_developer_id_only_tells_of_an_update() {
         assert!(!offer.can_install);
         assert_eq!(offer.why.as_deref(), Some(NOT_SIGNED));
         assert_eq!(app.updater.install().unwrap_err(), NOT_SIGNED);
+        // How it is signed does not change while it runs: it is not asked again.
+        let signatures = app.fake.ran(CODESIGN);
+        assert!(app.updater.check(Asked::Manual, 2000).is_ok());
+        assert_eq!(app.fake.ran(CODESIGN), signatures);
         assert!(!app.fake.downloaded(), "nothing is downloaded to install");
         assert_eq!(app.installed(), "old");
         assert!(app.updater.relaunch().is_err());
@@ -826,4 +1230,14 @@ fn the_system_s_tools_run_a_program_to_its_end_and_say_how_it_went() {
         .unwrap();
     assert!(!ended.ok);
     assert!(began.elapsed() < Duration::from_secs(20));
+}
+
+/// The release workflow proves the zip it publishes with the requirement the updater will
+/// hold it to: the two are one text, with the workflow's team in the team's place.
+#[test]
+fn the_release_workflow_checks_the_updater_s_own_requirement() {
+    let workflow = include_str!("../../.github/workflows/release.yml");
+    let asked = requirement("${APPLE_TEAM_ID}").replace('"', "\\\"");
+    assert!(workflow.contains(&format!("-R={asked}")), "{asked}");
+    assert!(workflow.contains("source=Notarized Developer ID"));
 }
