@@ -790,6 +790,19 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
   review or another send replaced it, or Postil restarted) a fresh agent gets the thread's
   earlier prompts and replies first, then the words, with the edited files linked; the
   follow-up's dialog says so.
+- **A pipeline's thread.** Its runs are stages, each a fresh agent, and a follow-up names one
+  of them. A stage that only read (a reviewer, the last to run when the reviewers find
+  nothing) was told to change nothing: a follow-up never goes on in its conversation, whatever
+  agent the thread keeps. The fresh agent is told the pipeline in place of that one stage's
+  prompt (`Runner::pipeline_so_far`): the implementer's standing rules (where the work goes,
+  no fetch or rebase, nothing merged, how to stop for a decision), the task and the plan as
+  the reviewers read them, what the implementer and a later stage that could write answered
+  (a long reply by its start and more of its end, where its conclusion is), the reviewers'
+  findings by id with the judge's ruling, what the named stage answered when it only read,
+  and the files that differ between the thread's fork and its tip; then the follow-ups since,
+  and the whole ask for a report. A plan is called approved only once the pipeline
+  implemented it. While the pipeline runs or waits at its Plan Gate a follow-up is refused
+  (409): the gate's Approve and Revise are how an unapproved plan is answered.
 - **A thread does not fork.** A follow-up of a run another run already follows is refused
   (400, naming the run to follow up instead): two windows, or a stale page, would otherwise
   make two threads that each leave the other's work out of a fresh agent's prompt.
@@ -1514,7 +1527,12 @@ engineer turns on one by one.
   (`aiEvalError`) directly on the Triage card. The agent reports current relevance (`relevant`,
   `possiblyFixed`, `irrelevant`, `needsRescoping`), priority, lane, summary, and considerations,
   cached in `hub-cache.json` and carried across syncs while the revision (and PR CI/conflict/draft
-  status) stays unchanged.
+  status) stays unchanged. A pipeline started on the item, and a Planning Mode turn on a
+  session linked to it, are told its summary and considerations after the task
+  (`EvaluationNote`): read from the Hub's own item, never from the request, only while the
+  item's revision is the one evaluated (and never when either revision is empty), one line
+  each and bounded, and quoted in a fence as
+  an earlier agent's reading to verify, since it was written from an issue anyone may open.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
   events. The first sync of a repository makes none: everything would be new. Nor does the
   first after it is added again: its last snapshot shows at once, but what changed while it
@@ -1643,6 +1661,10 @@ engineer turns on one by one.
   the proposals are quoted in later prompts in a fence they cannot close, as the issue's body
   is, and the item's title, labels and branches are put on one line each; a list or text the
   agent writes as `null` reads as empty.
+- **A plan sent back.** Revise starts a fresh planner, so the pipeline keeps the plan and the
+  judge's critique it takes off the gate (`revisedPlan`) until a plan is approved: the planner
+  reads both, quoted as the plan is elsewhere, before the engineer's feedback, on the revise
+  and on a retry of its stage. A pipeline stopped or discarded at its gate lets them go.
 - **A pipeline's gate and its stops.** Approve, Revise and Retry start the next stage only
   while the pipeline is still running at that stage: one stopped or discarded meanwhile stays
   so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is

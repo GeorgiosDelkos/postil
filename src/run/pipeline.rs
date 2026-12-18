@@ -6,6 +6,7 @@
 //! and executes every stage as a real Postil [`Run`] in the thread's worktree.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,8 +18,8 @@ use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored, load_versioned};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
 use crate::lane::{
-    self, DecisionRequest, Lane, PlanDocument, PlanJudgeResult, PlanProposal, ResolvedStage,
-    StageKind, TaskContext, WorkKind,
+    self, DecisionRequest, EvaluationNote, Lane, PlanDocument, PlanJudgeResult, PlanProposal,
+    ResolvedStage, RevisedPlan, StageKind, TaskContext, WorkKind,
 };
 use crate::memory::{HubMemoryHit, HubRecallRequest};
 use crate::notes::Prompt;
@@ -166,6 +167,15 @@ pub(crate) struct PipelineRun {
     /// fails and is retried plans again with it rather than without.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) revision_feedback: Option<String>,
+    /// The plan that feedback is about and its judge's critique, which a Revise takes off the
+    /// pipeline: kept for the planner that plans again, a fresh agent that saw neither, and
+    /// for a retry of its stage. Let go when a plan is approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) revised_plan: Option<RevisedPlan>,
+    /// What the Hub's evaluation of the item said when the pipeline started, if it was fresh
+    /// then: every stage's prompt quotes it under the task ([`lane::write_task_header`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) evaluation: Option<EvaluationNote>,
     pub(crate) findings: Vec<Finding>,
     pub(crate) memories: Vec<HubMemoryHit>,
     pub(crate) implement_run_id: Option<String>,
@@ -222,6 +232,7 @@ impl PipelineRun {
             base_branch: self.base_branch.clone(),
             head_branch: self.head_branch.clone(),
             diff,
+            evaluation: self.evaluation.clone(),
         }
     }
 
@@ -332,6 +343,59 @@ impl PipelineRun {
         })
     }
 
+    /// The task as one who did not implement it reads it: the item, the approved plan and
+    /// proposals, and the engineer's instructions ([`lane::issue_review_task`]). The reviewers
+    /// read it, and a fresh agent that follows up on the pipeline's thread: never the
+    /// implementer's prompt, whose instructions to edit and to recall memory are not theirs,
+    /// and whose memory block would come twice.
+    ///
+    /// A plan is approved once the pipeline implements it. Before that (one that failed or
+    /// was stopped while it planned) the pipeline holds a plan nobody approved and proposals
+    /// ticked by default: neither is told as approved.
+    fn review_task(&self) -> String {
+        let approved = self.implement_run_id.is_some();
+        let accepted = if approved {
+            self.accepted_proposal_items()
+        } else {
+            Vec::new()
+        };
+        lane::issue_review_task(
+            &self.task_context(None),
+            &lane::ImplementInputs {
+                lane: self.lane,
+                plan: self.plan.as_ref().filter(|_| approved),
+                accepted_proposals: &accepted,
+                extra_instructions: self.extra_instructions.as_deref(),
+                ci_context: self.ci_context.as_deref(),
+                with_team_memory_hint: false,
+                resolve_conflicts: false,
+                conflict_base_oid: None,
+            },
+        )
+    }
+
+    /// Refuses a follow-up on the pipeline's thread while the pipeline is under way.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PipelineConflict`] while it runs, and while it waits at its Plan Gate.
+    pub(super) fn refuse_follow_up(&self) -> Result<()> {
+        let why = match self.status {
+            PipelineStatus::Running => "is still running: follow up once its stages have ended",
+            PipelineStatus::AwaitingGate => {
+                "waits at its Plan Gate: approve the plan there, or send it back with Revise"
+            }
+            PipelineStatus::NeedsDecision
+            | PipelineStatus::Completed
+            | PipelineStatus::Failed
+            | PipelineStatus::Stopped => return Ok(()),
+        };
+        Err(Error::PipelineConflict(format!(
+            "pipeline {} {why}",
+            self.id
+        )))
+    }
+
     fn accepted_proposal_items(&self) -> Vec<PlanProposal> {
         let Some(judge) = &self.plan_judge else {
             return Vec::new();
@@ -409,6 +473,10 @@ pub(crate) struct StartPipelineRequest {
     /// older one is then let go, as it may be gone, rather than sent after.
     #[serde(skip)]
     pub(crate) ci_context_head: Option<String>,
+    /// Set by the server from the Hub's own item, never read from a request: see
+    /// [`PipelineRun::evaluation`].
+    #[serde(skip)]
+    pub(crate) evaluation: Option<EvaluationNote>,
 }
 
 /// Converts resolved lane stages into persisted initial stage records (stage 0 running).
@@ -1098,6 +1166,133 @@ impl Runner {
         self.with_runs_on_disk(|owners| owners.get(run_id).cloned())?
     }
 
+    /// What a fresh agent that follows up on `thread` is told of `pipeline`, whose thread it
+    /// is, in place of the one stage run the follow-up names (`stage_run`, the first run of
+    /// the follow-up's own thread): the implementer's standing rules, the task and approved
+    /// plan as the reviewers read them, what the implementer answered, what a later stage that
+    /// may write answered (the judge that fixes), the reviewers' findings and what was ruled
+    /// on each, what `stage_run` answered when it is a stage that only read, and the files
+    /// that differ between the thread's fork and its tip. A follow-up's own thread holds one
+    /// stage's run and no other ([`Runner::thread`] walks follow-ups only), and that run may
+    /// be a reviewer's, told to change nothing. `None` when the pipeline only reads. Reads the
+    /// stages' run logs, and asks git for the changed paths: never called under the slots'
+    /// lock.
+    pub(super) fn pipeline_so_far(
+        &self,
+        pipeline: &PipelineRun,
+        thread: &crate::thread::Thread,
+        stage_run: &str,
+    ) -> Option<String> {
+        /// The most changed paths that are listed.
+        const MAX_PATHS: usize = 60;
+
+        if pipeline.stage_work() != WorkKind::Issue {
+            return None;
+        }
+        let mut text = format!(
+            "{}\nThe task:\n\n{}\n",
+            lane::follow_up_rules(pipeline.resolve_conflicts),
+            pipeline.review_task()
+        );
+        let implement = pipeline
+            .stages
+            .iter()
+            .position(|stage| stage.kind == StageKind::Implement);
+        // The last stage after the implementer that could change files and ran to its end.
+        let fixer = implement.and_then(|at| {
+            pipeline.stages[at + 1..]
+                .iter()
+                .rev()
+                .find(|stage| !stage.read_only && stage.status == StageStatus::Completed)
+        });
+        let label = |stage: &PipelineStageRecord| review::one_line(&stage.label);
+        if let Some(at) = implement {
+            self.write_stage_reply(&mut text, &pipeline.stages[at], "The implementer");
+        }
+        if let Some(stage) = fixer {
+            let who = format!("A later stage that could change files, {},", label(stage));
+            self.write_stage_reply(&mut text, stage, &who);
+        }
+        write_findings(&mut text, &pipeline.findings);
+        // The stage the follow-up names, when it only read: a reviewer's or a planner's own
+        // words, which the engineer who follows it up has in mind.
+        if let Some(stage) = pipeline
+            .stages
+            .iter()
+            .find(|stage| stage.read_only && stage.run_id.as_deref() == Some(stage_run))
+        {
+            let who = format!(
+                "The stage this follow-up names, {}, which only read and was told to change \
+                 nothing,",
+                label(stage)
+            );
+            self.write_stage_reply(&mut text, stage, &who);
+        }
+        if let Ok(changed) = self.repo.changed_paths(&thread.fork, &thread.tip)
+            && !changed.is_empty()
+        {
+            let mut paths = String::new();
+            for each in changed.iter().take(MAX_PATHS) {
+                let letter = match each.change {
+                    crate::repo::Change::Added => 'A',
+                    crate::repo::Change::Deleted => 'D',
+                    crate::repo::Change::Modified => 'M',
+                    crate::repo::Change::TypeChanged => 'T',
+                };
+                writeln!(paths, "{letter} {}", each.path).expect("writing to String cannot fail");
+            }
+            if changed.len() > MAX_PATHS {
+                writeln!(paths, "... and {} more", changed.len() - MAX_PATHS)
+                    .expect("writing to String cannot fail");
+            }
+            let fence = standards::fence_for(&paths);
+            write!(
+                text,
+                "\nFiles the thread's branch changed since it started ({}), A added, D deleted, \
+                 M modified, T changed type:\n\n{fence}text\n{paths}{fence}\n",
+                changed.len()
+            )
+            .expect("writing to String cannot fail");
+        }
+        Some(text)
+    }
+
+    /// Writes what `stage` answered under `who`, when it ran and said anything: an agent's
+    /// text, quoted as a plan is, in a fence it cannot close.
+    fn write_stage_reply(&self, text: &mut String, stage: &PipelineStageRecord, who: &str) {
+        /// The most of one stage's reply that is quoted, in bytes: the files hold the work.
+        const MAX_REPLY_BYTES: usize = 6 * 1024;
+
+        let Some(run_id) = stage.run_id.as_deref() else {
+            return;
+        };
+        let Ok(run) = self.run_by_id(run_id) else {
+            return;
+        };
+        let reply = run.state().reply();
+        let reply = reply.trim();
+        if reply.is_empty() {
+            return;
+        }
+        let (quoted, cut) = head_and_tail(reply, MAX_REPLY_BYTES);
+        let fence = standards::fence_for(&quoted);
+        write!(
+            text,
+            "\n{who} ({}, {run_id}) answered:\n\n{fence}text\n{quoted}\n{fence}\n",
+            review::one_line(&stage.agent)
+        )
+        .expect("writing to String cannot fail");
+        if cut > 0 {
+            writeln!(
+                text,
+                "({cut} of its {} bytes are cut from the middle, where the line of dots is: \
+                 the files hold the work)",
+                reply.len()
+            )
+            .expect("writing to String cannot fail");
+        }
+    }
+
     /// Concise git commit subject for a pipeline stage run (e.g. `Issue #42 — Implement`),
     /// avoiding dumping multi-KB agent prompts into git history.
     pub(super) fn pipeline_commit_label(&self, run_id: &str) -> Option<String> {
@@ -1377,6 +1572,8 @@ impl Runner {
             extra_instructions: request.extra_instructions,
             ci_context,
             revision_feedback: None,
+            revised_plan: None,
+            evaluation: request.evaluation,
             findings: Vec::new(),
             memories,
             implement_run_id: None,
@@ -1686,6 +1883,7 @@ impl Runner {
             let prior = self.claim(pipeline)?;
             pipeline.accepted_proposals = request.accepted_proposals;
             pipeline.extra_instructions = request.extra_instructions;
+            pipeline.revised_plan = None;
             // Saturating: `current_stage` comes from a file, which may hold anything.
             let next = pipeline.current_stage.saturating_add(1);
             if next >= pipeline.stages.len() {
@@ -1723,9 +1921,14 @@ impl Runner {
             let mut map = lock(&self.pipelines);
             let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE, refreshed)?;
             let prior = self.claim(pipeline)?;
-            pipeline.plan = None;
+            // A plan sent back twice is revised from its latest form, the one this feedback
+            // is about. With no plan to keep (none is at a gate without one), the one kept
+            // before stays.
+            let judge = pipeline.plan_judge.take();
+            if let Some(plan) = pipeline.plan.take() {
+                pipeline.revised_plan = Some(RevisedPlan { plan, judge });
+            }
             pipeline.plan_reply = None;
-            pipeline.plan_judge = None;
             pipeline.accepted_proposals.clear();
             pipeline.revision_feedback = Some(request.feedback.clone());
             pipeline.findings.clear();
@@ -2413,8 +2616,7 @@ impl Runner {
     }
 
     /// Marks a `Running` pipeline in thread `thread_id` as Stopped: a run of the thread was
-    /// stopped. One waiting at its Plan Gate keeps waiting, since the run stopped then was a
-    /// follow-up the engineer asked, not a stage.
+    /// stopped. One waiting at its Plan Gate keeps waiting, since no stage of it runs then.
     pub(super) fn stop_running_pipeline(&self, thread_id: &str) {
         self.stop_pipeline_if(thread_id, |status| status == PipelineStatus::Running);
     }
@@ -2425,6 +2627,11 @@ impl Runner {
             && stops(pipeline.status)
         {
             pipeline.decision = None;
+            // A plan kept for the planner that revises it is for a pipeline still to plan: one
+            // stopped at its gate plans no more, and one stopped while it plans may be retried.
+            if pipeline.status == PipelineStatus::AwaitingGate {
+                pipeline.revised_plan = None;
+            }
             pipeline.stop("stopped by engineer");
             self.persist_pipelines(&mut map);
             drop(map);
@@ -2749,6 +2956,7 @@ impl Runner {
                 &task,
                 &mem_block,
                 &lane::PlanInputs {
+                    revised: pipeline.revised_plan.as_ref(),
                     revision_feedback: revision_feedback.or(pipeline.revision_feedback.as_deref()),
                     ci_context: pipeline.ci_context.as_deref(),
                     extra_instructions: pipeline.extra_instructions.as_deref(),
@@ -2821,22 +3029,7 @@ impl Runner {
         pipeline: &PipelineRun,
         memories: MemoryBlock,
     ) -> Work {
-        // The reviewers read the task, never the implementer's prompt: its instructions to
-        // edit and to recall memory are not theirs, and its memory block would come twice.
-        let accepted = pipeline.accepted_proposal_items();
-        let task = lane::issue_review_task(
-            &pipeline.task_context(None),
-            &lane::ImplementInputs {
-                lane: pipeline.lane,
-                plan: pipeline.plan.as_ref(),
-                accepted_proposals: &accepted,
-                extra_instructions: pipeline.extra_instructions.as_deref(),
-                ci_context: pipeline.ci_context.as_deref(),
-                with_team_memory_hint: false,
-                resolve_conflicts: false,
-                conflict_base_oid: None,
-            },
-        );
+        let task = pipeline.review_task();
         let impl_id = pipeline.implement_run_id.as_deref().unwrap_or(&pipeline.id);
         if let Ok(run) = self.run_by_id(impl_id) {
             let mut work = run.state().work();
@@ -3040,6 +3233,81 @@ fn apply_decision_follow_up(
 }
 
 /// Updates pipeline and stage statuses from `outcome` and returns the next transition step.
+/// `text` when it is at most `max` bytes, else its start and its end with a line of dots
+/// between, and how many bytes were left out. A turn's reply is every message of the turn in
+/// order: what it concluded, its report and any question it stopped on are at the end, so more
+/// of the end is kept than of the start.
+fn head_and_tail(text: &str, max: usize) -> (String, usize) {
+    if text.len() <= max {
+        return (text.to_owned(), 0);
+    }
+    let head = text.floor_char_boundary(max / 4);
+    let tail = text.ceil_char_boundary(text.len() - (max - max / 4));
+    (
+        format!("{}\n.....\n{}", &text[..head], &text[tail..]),
+        tail - head,
+    )
+}
+
+/// Writes the pipeline's review findings, each with its id and the judge's ruling when one
+/// was made, for a follow-up that names them ("fix F2"). They are reviewers' text: one line
+/// each, bounded, in a fence.
+fn write_findings(text: &mut String, findings: &[Finding]) {
+    /// The most findings listed.
+    const MAX_FINDINGS: usize = 30;
+    /// The most of one finding's text, and of its proposed fix, in bytes.
+    const MAX_FINDING_BYTES: usize = 400;
+
+    if findings.is_empty() {
+        return;
+    }
+    let clip = |words: &str| {
+        let line = review::one_line(words);
+        let cut = line.floor_char_boundary(MAX_FINDING_BYTES);
+        if cut < line.len() {
+            format!("{}...", &line[..cut])
+        } else {
+            line
+        }
+    };
+    let mut list = String::new();
+    for finding in findings.iter().take(MAX_FINDINGS) {
+        let ruling = match finding.verdict.as_ref().map(|verdict| verdict.word) {
+            Some(Ruling::Accepted) => "accepted",
+            Some(Ruling::Rejected) => "rejected",
+            None => "not ruled on",
+        };
+        let place = match (&finding.path, finding.line) {
+            (Some(path), Some(line)) => format!(" {}:{line}", review::one_line(path)),
+            (Some(path), None) => format!(" {}", review::one_line(path)),
+            (None, _) => String::new(),
+        };
+        write!(
+            list,
+            "- {} [{ruling}]{place}: {}",
+            review::one_line(&finding.id),
+            clip(&finding.text)
+        )
+        .expect("writing to String cannot fail");
+        if let Some(fix) = finding.fix.as_deref().filter(|fix| !fix.trim().is_empty()) {
+            write!(list, " Proposed fix: {}", clip(fix)).expect("writing to String cannot fail");
+        }
+        list.push('\n');
+    }
+    if findings.len() > MAX_FINDINGS {
+        writeln!(list, "... and {} more", findings.len() - MAX_FINDINGS)
+            .expect("writing to String cannot fail");
+    }
+    let fence = standards::fence_for(&list);
+    write!(
+        text,
+        "\nThe reviewers' findings ({}), with what the judge ruled on each:\n\n\
+         {fence}text\n{list}{fence}\n",
+        findings.len()
+    )
+    .expect("writing to String cannot fail");
+}
+
 fn apply_stage_outcome(pipeline: &mut PipelineRun, current: usize, outcome: StageOutcome) -> Step {
     match outcome {
         StageOutcome::Failed => {
