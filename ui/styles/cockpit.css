@@ -384,7 +384,14 @@
 
 .hub-item {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+}
+
+/* The row over a pull request's page for a fix of it that is not pushed: as wide as the page's
+   own column, and nothing at all while no fix waits. */
+.item-notice:not(:empty) {
+  width: min(880px, calc(100% - 28px));
+  margin: 0 auto 8px;
 }
 
 /* The light of the room: calm while agents work, warm while something waits. */

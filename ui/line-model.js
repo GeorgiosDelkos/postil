@@ -170,6 +170,8 @@ function groupOf(stage, timeline) {
 
 function askOf(item, stage, run) {
   if (run?.status === "waiting") return "Answer";
+  // Commits GitHub does not have are pushed before anything is reviewed or fixed again.
+  if (stage.id === "review_ci" && stage.next === "push") return "Push";
   if (stage.state === "failed") return stage.id === "review_ci" ? "Fix" : "Look";
   if (stage.id === "plan" && item.pipeline?.status !== "awaitingGate") {
     return item.kind === "plan" ? "Draft" : "Look";
@@ -196,6 +198,16 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
         : stage.state === "failed"
           ? "fail"
           : "you";
+  // A pull request whose checks fail reads as failing while it waits for the engineer,
+  // whatever its stage leads with: a review to post, a fix to push.
+  const checksFail =
+    group === "you" && stages.some((each) => each.id === "review_ci" && each.checksFailing);
+  const said = stage.headline ?? item.timeline?.headline ?? "";
+  const why = !checksFail
+    ? said
+    : said.startsWith("CI failing")
+      ? said.replace(/^CI failing/, "Checks failing")
+      : `Checks failing · ${said}`;
   const past = pastOf(item, runById);
   const live = past.findLast((span) => span.live) ?? null;
   const born =
@@ -216,10 +228,10 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
     title: plainTitle(item.title),
     repoName: item.repoName ?? "",
     group,
-    tone,
+    tone: checksFail ? "fail" : tone,
     stage: stage.id,
     stageTitle: stage.title ?? "",
-    why: stage.headline ?? item.timeline?.headline ?? "",
+    why,
     ask: group === "you" ? askOf(item, stage, item.liveRun) : "Open",
     agent: live?.agent || item.liveRun?.agent || past.at(-1)?.agent || "",
     past,

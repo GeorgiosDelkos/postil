@@ -324,3 +324,53 @@ test("the plan an issue was published from stands over it, and its pull request 
   const failing = { ...pull, timeline: item(7, [stage("merge", "failed")]).timeline };
   assert.equal(moodOf(lanesOf({ flatItems: [failing, issue] }, { nowMs })), "fail");
 });
+
+test("a pull request whose checks fail reads as failing while it waits for the engineer", () => {
+  const review = (extra) => stage("review_ci", "attention", { checksFailing: true, ...extra });
+  // A review to post leads its stage, and the lane says the checks fail first.
+  const posting = laneOf(item(7, [review({ headline: "PR review ready · 2 findings" })]), {
+    nowMs,
+  });
+  assert.equal(posting.tone, "fail");
+  assert.equal(posting.why, "Checks failing · PR review ready · 2 findings");
+  // The stage that fails for its checks says it once, in the lane's own words.
+  const failing = laneOf(
+    item(7, [
+      stage("review_ci", "failed", { checksFailing: true, headline: "CI failing (2 failed)" }),
+    ]),
+    { nowMs },
+  );
+  assert.deepEqual(
+    [failing.tone, failing.why, failing.ask],
+    ["fail", "Checks failing (2 failed)", "Fix"],
+  );
+  // Passing checks, and a stage of another name, change nothing.
+  const passing = laneOf(item(7, [stage("review_ci", "attention")]), { nowMs });
+  assert.deepEqual([passing.tone, passing.why], ["you", "review_ci says"]);
+  const other = laneOf(item(7, [stage("merge", "attention", { checksFailing: true })]), { nowMs });
+  assert.equal(other.tone, "you");
+  // While an agent works on it the lane is the agents', whatever the checks say.
+  const working = laneOf(item(7, [stage("fix", "active"), review({ state: "upcoming" })]), {
+    nowMs,
+  });
+  assert.deepEqual([working.group, working.tone, working.why], ["work", "work", "fix says"]);
+  // Up next, with nothing asked of the engineer, it rests.
+  const resting = laneOf(item(7, [review({ state: "upcoming" })]), { nowMs });
+  assert.deepEqual([resting.group, resting.tone], ["next", "rest"]);
+});
+
+test("a lane whose pull request waits for a push asks for it", () => {
+  const waits = (extra) => laneOf(item(7, [stage("review_ci", "attention", extra)]), { nowMs }).ask;
+  assert.equal(waits({ next: "push" }), "Push");
+  assert.equal(waits({ next: "review" }), "Review");
+  // Another stage that says push is not the pull request's.
+  assert.equal(
+    laneOf(item(7, [stage("merge", "attention", { next: "push" })]), { nowMs }).ask,
+    "Merge",
+  );
+  // A run that asks is answered first.
+  const asked = item(7, [stage("review_ci", "attention", { next: "push" })], {
+    liveRun: { id: "R2", status: "waiting" },
+  });
+  assert.equal(laneOf(asked, { nowMs }).ask, "Answer");
+});

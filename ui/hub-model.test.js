@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
+import { buildUnifiedHubModel, unifiedItemId, unpushedFixOf } from "./hub-model.js";
 
 test("joins issues with linked PRs, attaches linked plans (preferring parent role), and avoids double-counting", () => {
   const hubView = {
@@ -534,4 +534,96 @@ test("an item knows the last run that could change its work, which a review is t
   assert.equal(build(followed, [implement]).workAt, 4);
   const stage = (given) => given.timeline.stages.find((each) => each.id === "review_ci");
   assert.equal(stage(build(followed, [implement])).review.state, "none");
+});
+
+test("a fix a later review took the place of is still known not to be pushed", () => {
+  const fix = (id, createdAt, extra = {}) => ({
+    id,
+    kind: "pullRequest",
+    number: 18,
+    writablePr: true,
+    status: "completed",
+    createdAt,
+    stages: [
+      { kind: "implement", agent: "Claude", status: "completed" },
+      { kind: "review", agent: "Codex", status: "completed", readOnly: true },
+    ],
+    ...extra,
+  });
+  const review = {
+    id: "R9",
+    kind: "pullRequest",
+    number: 18,
+    writablePr: false,
+    status: "completed",
+    createdAt: 300,
+  };
+  const thread = (id, tip, extra = {}) => ({
+    id,
+    state: "open",
+    fork: "aaa",
+    tip,
+    pullRequest: { url: "https://github.com/o/r/pull/18", state: "open", lastPushed: "aaa" },
+    ...extra,
+  });
+  const threads = { R3: thread("R3", "bbb"), R9: thread("R9", "aaa") };
+  assert.deepEqual(unpushedFixOf([fix("R3", 100), review], threads, review), {
+    pipelineId: "R3",
+    threadId: "R3",
+    agent: "Claude",
+  });
+  // The newest of two that wait, and no agent named when no stage that writes names one.
+  const two = { ...threads, R4: thread("R4", "ccc") };
+  assert.equal(
+    unpushedFixOf([fix("R3", 100), fix("R4", 200, { stages: [] }), review], two, review).pipelineId,
+    "R4",
+  );
+  assert.equal(unpushedFixOf([fix("R4", 200, { stages: [] })], two, review).agent, "");
+  const none = (list, given, shown = review) =>
+    assert.equal(unpushedFixOf(list, given, shown), null);
+  // Pushed, with nothing ever pushed, discarded, its pull request closed, or with no thread.
+  none([fix("R3", 100)], { R3: thread("R3", "aaa") });
+  none([fix("R3", 100)], { R3: thread("R3", "bbb", { pullRequest: { state: "open" } }) });
+  none([fix("R3", 100)], { R3: thread("R3", "bbb", { state: "discarded" }) });
+  none([fix("R3", 100)], {
+    R3: thread("R3", "bbb", { pullRequest: { state: "merged", lastPushed: "aaa" } }),
+  });
+  none([fix("R3", 100)], { R3: thread("R3", null) });
+  none([fix("R3", 100)], {});
+  none([fix("R3", 100)], null);
+  none(null, threads);
+  // The pipeline the item stands for is read by the item itself; one at work is not waiting,
+  // and one that only reads has no commits of its own.
+  none([fix("R3", 100)], threads, fix("R3", 100));
+  none([fix("R3", 100, { status: "running" })], threads);
+  none([fix("R3", 100, { writablePr: false })], threads);
+
+  const model = buildUnifiedHubModel({
+    hubView: {
+      repos: [{ path: "/repo", name: "repo", selected: true }],
+      items: [
+        {
+          repoPath: "/repo",
+          repoName: "repo",
+          kind: "pullRequest",
+          number: 18,
+          title: "Fix lock order",
+          isDraft: false,
+          checksState: "failing",
+          checks: [{ name: "unit", status: "COMPLETED", conclusion: "FAILURE" }],
+        },
+      ],
+    },
+    pipelines: [fix("R3", 100), review],
+    threads,
+    activeRepoPath: "/repo",
+  });
+  const pr = model.byId.get("pr:/repo::18");
+  assert.equal(pr.pipeline.id, "R9", "the later review stands for the pull request");
+  assert.deepEqual(pr.unpushedFix, { pipelineId: "R3", threadId: "R3", agent: "Claude" });
+  const stage = pr.timeline.stages.find((each) => each.id === "review_ci");
+  assert.deepEqual(
+    [stage.next, stage.headline, stage.checksFailing],
+    ["push", "A fix by Claude is not pushed yet", true],
+  );
 });

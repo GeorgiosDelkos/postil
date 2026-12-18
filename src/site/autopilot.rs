@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::TryLockError;
 
 use super::Site;
-use crate::autopilot::{self, AutopilotOutcome, AutopilotPlan, AutopilotRecord, RuleMatch};
+use crate::autopilot::{
+    self, AutopilotOutcome, AutopilotPlan, AutopilotRecord, AutopilotRule, ReviewWaits, RuleMatch,
+};
 use crate::error::{Error, error_chain};
 use crate::hub::HubItem;
 use crate::lane::{self, WorkKind};
@@ -32,6 +34,14 @@ struct LaunchRoom {
     /// urgent issues would otherwise be planned twenty times over before the first is read.
     /// Anything else launches there.
     gated_repos: HashSet<PathBuf>,
+}
+
+/// What keeps an issue's plan or implementation from launching, for its evaluation.
+enum IssueWaits {
+    /// The evaluation names this older open issue as asking the same: not launched.
+    AsADuplicateOf(u64),
+    /// No evaluation of the issue as it is now, and one on its way: launched after it.
+    ForItsEvaluation,
 }
 
 impl Site {
@@ -126,7 +136,17 @@ impl Site {
         let waited = self.autopilot.pending_len();
         let mut changed = false;
 
-        for event in events {
+        // A pull request's failing checks first: a review in the same batch waits for the
+        // fix they plan, which it can see only once the fix is launched or queued.
+        let fixes_first = events
+            .iter()
+            .filter(|event| event.event_kind == crate::hub::HubEventKind::PrCiFailed)
+            .chain(
+                events
+                    .iter()
+                    .filter(|event| event.event_kind != crate::hub::HubEventKind::PrCiFailed),
+            );
+        for event in fixes_first {
             let Some(item) = items
                 .iter()
                 .find(|i| i.kind == event.kind && i.number == event.number)
@@ -212,8 +232,8 @@ impl Site {
     /// wait behind a launch under way, which this does not wait for.
     /// Pre-fetches signed-in GitHub users and missing CI failure excerpts for queued Autopilot
     /// plans before taking `autopilot_lock`. Returns `false` if the window is closing.
-    fn prefetch_pending_autopilot_context(&self) -> bool {
-        for (repo, host) in self.autopilot.pending_authorship_hosts() {
+    fn prefetch_pending_autopilot_context(&self, fixes_ci: bool) -> bool {
+        for (repo, host) in self.autopilot.pending_authorship_hosts(fixes_ci) {
             if self.is_closing() {
                 return false;
             }
@@ -242,7 +262,8 @@ impl Site {
         if !initial_settings.autopilot().enabled || self.autopilot.is_paused() {
             return false;
         }
-        if !self.prefetch_pending_autopilot_context() {
+        let fixes_ci = initial_settings.autopilot().auto_fix_my_failing_ci;
+        if !self.prefetch_pending_autopilot_context(fixes_ci) {
             return false;
         }
         // Not waited for: a launch under way holds it while `gh` fetches a pull request, and
@@ -261,7 +282,9 @@ impl Site {
         if !ap.enabled || self.autopilot.is_paused() {
             return false;
         }
-        let pending = self.autopilot.take_pending();
+        let mut pending = self.autopilot.take_pending();
+        // The fixes first, for the reviews that wait for them, as in a batch of events.
+        pending.sort_by_key(|entry| entry.plan.rule != AutopilotRule::FixFailingCi);
         if pending.is_empty() {
             return false;
         }
@@ -298,15 +321,14 @@ impl Site {
             // found, and queued again while it is still not.
             if matches!(
                 entry.plan.rule,
-                autopilot::AutopilotRule::FixFailingCi
-                    | autopilot::AutopilotRule::ImplementEasyIssue
+                AutopilotRule::FixFailingCi | AutopilotRule::ImplementEasyIssue
             ) {
                 let me = crate::github::url_host(&item.url)
                     .and_then(|host| self.autopilot.known_gh_user(host));
                 match autopilot::authorship(&item, me.as_deref()) {
                     autopilot::Authorship::Mine => {}
                     autopilot::Authorship::Theirs => {
-                        let skip = if entry.plan.rule == autopilot::AutopilotRule::FixFailingCi {
+                        let skip = if entry.plan.rule == AutopilotRule::FixFailingCi {
                             autopilot::not_my_pr(&item)
                         } else {
                             autopilot::not_my_issue(&item)
@@ -460,6 +482,144 @@ impl Site {
         None
     }
 
+    /// Whether a review of `item` waits while the CI-fix rule is on
+    /// ([`autopilot::review_waits`]): for a fix of its failing checks queued here or under way
+    /// in its repository, or for the checks that just started at its commit. The signed-in
+    /// user is as last read, asked of `gh` before Autopilot's lock. A pull request out of CI
+    /// fixes gets none, so its review does not wait for its checks.
+    fn review_waits(
+        &self,
+        item: &HubItem,
+        ap: &crate::settings::AutopilotSettings,
+    ) -> Option<ReviewWaits> {
+        if !ap.auto_fix_my_failing_ci || item.kind != WorkKind::PullRequest {
+            return None;
+        }
+        let fix_coming = self.autopilot.is_pending(item, AutopilotRule::FixFailingCi)
+            || self
+                .runner_for_repo(Path::new(&item.repo_path))
+                .is_ok_and(|runner| runner.ci_fix_under_way(item.number, item.head_oid.as_deref()));
+        let context = autopilot::ReviewContext {
+            fix_coming,
+            settling: self.hub.is_settling(&item.repo_path, item.number),
+            held_since: self.autopilot.first_recorded(
+                item,
+                AutopilotRule::ReviewPr,
+                AutopilotOutcome::DeferredChecks,
+            ),
+            now: crate::usage::now_secs(),
+        };
+        let me =
+            crate::github::url_host(&item.url).and_then(|host| self.autopilot.known_gh_user(host));
+        autopilot::review_waits(item, ap, me.as_deref(), context).filter(|waits| {
+            *waits == ReviewWaits::ForTheFix
+                || self
+                    .autopilot
+                    .out_of_tries(item, AutopilotRule::FixFailingCi)
+                    .is_none()
+        })
+    }
+
+    /// What keeps an issue's plan or implementation from launching for what the issue's
+    /// evaluation says, or has yet to say, of duplicates; `None` for any other plan and when
+    /// nothing does.
+    ///
+    /// An issue whose evaluation names an older issue that is open still is left to the
+    /// engineer. One with no evaluation of what it is now waits for it, as long as one is on
+    /// its way: asked for here, ahead of the background queue, which is refused when automatic
+    /// triage is off, no agent can evaluate, the quota is spent, or the last try failed. The
+    /// wait ends [`autopilot::EVALUATION_HOLD_SECS`] after it was first recorded, so an
+    /// evaluation that never lands does not keep the issue from being worked on.
+    fn issue_behind_evaluation(&self, item: &HubItem, plan: &AutopilotPlan) -> Option<IssueWaits> {
+        if item.kind != WorkKind::Issue
+            || !matches!(
+                plan.rule,
+                AutopilotRule::ImplementEasyIssue | AutopilotRule::PlanIssue
+            )
+        {
+            return None;
+        }
+        if let Some(older) = crate::hub::eval::duplicate_of(item)
+            .filter(|&older| self.hub.is_open_issue(&item.repo_path, older))
+        {
+            return Some(IssueWaits::AsADuplicateOf(older));
+        }
+        if !crate::hub::eval::lacks_evaluation(item) {
+            return None;
+        }
+        let held_since =
+            self.autopilot
+                .first_recorded(item, plan.rule, AutopilotOutcome::DeferredEvaluation);
+        if autopilot::evaluation_hold_is_over(held_since, crate::usage::now_secs()) {
+            return None;
+        }
+        self.request_issue_evaluation(item, None)
+            .then_some(IssueWaits::ForItsEvaluation)
+    }
+
+    /// Records why `plan` does not launch on `item` now though nothing of room or quota stands
+    /// in its way, queueing it when it waits, and returns whether anything was recorded;
+    /// `None` when it may launch. A review waits for a fix of its pull request's failing
+    /// checks, or for the checks just started at its commit ([`Self::review_waits`]); an
+    /// issue that repeats an open one is left, and one not evaluated yet waits
+    /// ([`Self::issue_behind_evaluation`]).
+    fn gives_way(&self, item: &HubItem, plan: &AutopilotPlan, settings: &Settings) -> Option<bool> {
+        let record_outcome = |outcome: AutopilotOutcome, detail: String| {
+            self.autopilot.record(
+                item,
+                AutopilotRecord {
+                    rule: plan.rule,
+                    outcome,
+                    detail,
+                    pipeline_id: None,
+                },
+            )
+        };
+        let wait = |outcome: AutopilotOutcome, detail: String| {
+            let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
+            record_outcome(outcome, detail) || dropped
+        };
+        if plan.rule == AutopilotRule::ReviewPr
+            && let Some(waits) = self.review_waits(item, settings.autopilot())
+        {
+            return Some(match waits {
+                ReviewWaits::ForTheFix => wait(
+                    AutopilotOutcome::DeferredCiFix,
+                    format!(
+                        "Deferred: a fix of PR #{}'s failing checks is queued or under way — \
+                         the commit it pushes is reviewed",
+                        item.number
+                    ),
+                ),
+                ReviewWaits::ForItsChecks => wait(
+                    AutopilotOutcome::DeferredChecks,
+                    format!(
+                        "Deferred: PR #{}'s checks are still running, and a failure is fixed \
+                         before the review",
+                        item.number
+                    ),
+                ),
+            });
+        }
+        Some(match self.issue_behind_evaluation(item, plan)? {
+            IssueWaits::AsADuplicateOf(older) => record_outcome(
+                AutopilotOutcome::SkippedDuplicate,
+                format!(
+                    "Issue #{} reads as a duplicate of #{older} — left for you",
+                    item.number
+                ),
+            ),
+            IssueWaits::ForItsEvaluation => wait(
+                AutopilotOutcome::DeferredEvaluation,
+                format!(
+                    "Deferred: issue #{} is being evaluated, which says whether it repeats \
+                     another open issue",
+                    item.number
+                ),
+            ),
+        })
+    }
+
     /// Launches `plan` on `item` when `room` and the quota allow, counting it in `room`, and
     /// records what came of it; returns whether anything was recorded: not for a plan that
     /// waits on as it did (the same deferral again), which each retry of the queue would
@@ -494,6 +654,9 @@ impl Site {
         };
         if let Some(why) = self.autopilot_skip_reason(item, plan) {
             return record_outcome(AutopilotOutcome::SkippedDuplicate, why, None);
+        }
+        if let Some(recorded) = self.gives_way(item, plan, settings) {
+            return recorded;
         }
         let repo_root = std::fs::canonicalize(&item.repo_path)
             .unwrap_or_else(|_| PathBuf::from(&item.repo_path));

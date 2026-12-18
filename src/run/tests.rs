@@ -484,3 +484,243 @@ fn is_destructive_tool_call_enforces_pipeline_rebases_aliases_and_permission_kin
         [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
     );
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one list of commands, each a line, read against the next"
+)]
+fn a_github_write_is_told_from_a_read_however_the_command_is_wrapped() {
+    let exec = |cmd: &str| {
+        is_github_write_tool_call(
+            Some(ToolKind::Execute),
+            Some("Bash"),
+            Some(&serde_json::json!({ "command": cmd })),
+        )
+    };
+    for refused in [
+        "gh issue create --title 'Found while fixing #15' --body x",
+        "gh issue close 15",
+        "gh issue reopen 15",
+        "gh issue comment 15 --body done",
+        "gh issue edit 15 --add-label bug",
+        "gh issue delete 15",
+        "gh ISSUE Create -t x",
+        "gh pr create --draft --fill",
+        "gh pr close 7",
+        "gh pr comment 7 -b done",
+        "gh pr edit 7 --title x",
+        "gh pr ready 7",
+        "gh pr review 7 --approve",
+        "gh pr merge 7",
+        "gh -R owner/repo pr create",
+        "gh pr -R owner/repo comment 7 -b x",
+        "gh pr --repo owner/repo close 7",
+        "gh release create v1",
+        "gh release delete v1",
+        "gh release upload v1 a.zip",
+        "gh label create wip",
+        "gh label delete wip",
+        "gh repo create o/new --public",
+        "gh repo delete o/r --yes",
+        "gh repo edit --visibility public",
+        "gh repo sync",
+        "gh repo fork",
+        "gh repo set-default o/r",
+        "gh workflow run ci.yml",
+        "gh workflow enable ci.yml",
+        "gh run rerun 42",
+        "gh run cancel 42",
+        "gh run delete 42",
+        "gh secret set TOKEN",
+        "gh variable set NAME --body x",
+        "gh gist create notes.txt",
+        "gh cache delete --all",
+        "gh project create --title x",
+        "gh ruleset delete 1",
+        "gh api -X POST repos/o/r/issues",
+        "gh api repos/o/r/issues --method PATCH",
+        "gh api --method=PUT repos/o/r/labels/x",
+        "gh api -XDELETE repos/o/r/issues/1/labels/x",
+        "gh api -X post repos/o/r/issues",
+        "gh api repos/o/r/issues -f title=Found",
+        "gh api repos/o/r/issues -F title=Found",
+        "gh api repos/o/r/issues -ftitle=Found",
+        "gh api repos/o/r/issues --field title=Found",
+        "gh api repos/o/r/issues --field=title=Found",
+        "gh api repos/o/r/issues --raw-field title=Found",
+        "gh api repos/o/r/issues --input body.json",
+        "gh api repos/o/r/issues --input=body.json",
+        "gh api graphql -f query='mutation { createIssue(input: {}) { clientMutationId } }'",
+        "gh api graphql -F query=@create.graphql",
+        "gh api graphql -Fquery=@create.graphql",
+        "gh api graphql --input body.json",
+        "gh api graphql -f query=\"$Q\"",
+        "gh api graphql -f query=\"$(cat q.graphql)\"",
+        "gh api graphql -f query=\"`cat q.graphql`\"",
+        "gh api graphql -f query='query($n: Int!) { viewer { login } }' -F n=1",
+        "git push",
+        "git push origin HEAD",
+        "git -C /tmp/worktree push -u origin feature",
+        "git -c alias.up=push up",
+        "/opt/homebrew/bin/gh issue create -t x",
+        "cargo test && gh issue create -t x",
+        "cargo test; git push",
+        "echo \"$(gh pr comment 7 -b x)\"",
+        "bash -c 'gh issue create -t x'",
+        "env GH_TOKEN=x gh issue comment 1 -b x",
+        "(gh pr create --fill)",
+        "if cargo test; then git push; fi",
+        "eval 'gh release create v2'",
+    ] {
+        assert!(exec(refused), "must refuse: {refused}");
+    }
+    for allowed in [
+        "gh issue view 15",
+        "gh issue view 15 --comments",
+        "gh issue list --state open",
+        "gh issue status",
+        "gh issue",
+        "gh pr view 7 --json title",
+        "gh pr diff 7",
+        "gh pr checks 7 --watch",
+        "gh pr list",
+        "gh pr status",
+        "gh pr ls",
+        "gh issue ls --state open",
+        "gh pr checkout 7",
+        "gh -R owner/repo pr view 7",
+        "gh repo view",
+        "gh repo clone o/r",
+        "gh workflow list",
+        "gh workflow view ci.yml",
+        "gh run list",
+        "gh run watch 42",
+        "gh run download 42",
+        "gh secret list",
+        "gh variable get NAME",
+        "gh gist view 1",
+        "gh cache list",
+        "gh project list",
+        "gh ruleset check main",
+        "gh search issues flaky",
+        "gh release list",
+        "gh release view v1",
+        "gh release download v1",
+        "gh label list",
+        "gh api repos/o/r/issues/15",
+        "gh api -X GET search/issues -f q=is:open",
+        "gh api --method get search/issues -f q=is:open",
+        "gh api -H 'Accept: application/vnd.github+json' repos/o/r/pulls/7",
+        "gh api --paginate repos/o/r/issues",
+        "gh api graphql -f query='query { viewer { login } }'",
+        "gh api graphql -f query='{ viewer { login } }' -F first=5",
+        "gh run view 42 --log-failed",
+        "gh auth status",
+        "gh",
+        "git status",
+        "git fetch origin",
+        "git commit -m 'gh issue create is refused, and so is git push'",
+        "echo 'gh issue create'",
+        "cargo test push",
+        "grep -rn 'git push' docs",
+    ] {
+        assert!(!exec(allowed), "must allow: {allowed}");
+    }
+
+    // In the title, or split into arguments, as some adapters send a command.
+    assert!(is_github_write_tool_call(
+        Some(ToolKind::Execute),
+        Some("Run gh issue create -t x"),
+        None,
+    ));
+    assert!(is_github_write_tool_call(
+        None,
+        None,
+        Some(&serde_json::json!({ "command": "gh", "args": ["pr", "comment", "7"] })),
+    ));
+    // A GitHub MCP tool that writes, under whatever server name; one that reads is let be.
+    for mcp in [
+        "mcp__github__create_issue",
+        "github:add_issue_comment",
+        "mcp__gh__create_pull_request",
+        "push_files",
+        "mcp__github__merge_pull_request",
+        "mcp__github__rerun_failed_jobs",
+        "mcp__github__issue_write",
+        "mcp__github__request_copilot_review",
+        "github:fork_repository",
+        "mcp__github_enterprise__delete_file",
+        "Mcp__GitHub__Star_Repository",
+    ] {
+        assert!(
+            is_github_write_tool_call(Some(ToolKind::Other), Some(mcp), None),
+            "{mcp}"
+        );
+        assert!(is_github_write_tool_call(None, Some(mcp), None), "{mcp}");
+        assert!(
+            !is_github_write_tool_call(Some(ToolKind::Execute), Some(mcp), None),
+            "a command of that name is not the tool: {mcp}"
+        );
+    }
+    // A tool that reads, or another server's that writes, which is not GitHub's to guard.
+    for mcp in [
+        "mcp__github__get_issue",
+        "mcp__github__list_pull_requests",
+        "mcp__github__search_code",
+        "mcp__github__get_me",
+        "mcp__notes__create_note",
+        "hippius-mem:remember",
+        "mcp__claude-artifacts__delete_artifact",
+    ] {
+        assert!(
+            !is_github_write_tool_call(Some(ToolKind::Other), Some(mcp), None),
+            "{mcp}"
+        );
+    }
+    // Reading or editing a file that names such a command is no command.
+    for kind in [
+        ToolKind::Read,
+        ToolKind::Search,
+        ToolKind::Think,
+        ToolKind::Edit,
+        ToolKind::Delete,
+        ToolKind::Move,
+        ToolKind::SwitchMode,
+        ToolKind::Fetch,
+    ] {
+        assert!(
+            !is_github_write_tool_call(
+                Some(kind),
+                Some("create_issue"),
+                Some(&serde_json::json!({ "command": "gh issue create" })),
+            ),
+            "{kind:?}"
+        );
+    }
+}
+
+/// A `gh` command of fewer than two words is no write, and a flag's value is passed over
+/// wherever the flag stands, so that what follows it is still read.
+#[test]
+fn a_gh_command_is_read_to_its_end_past_each_flag_s_value() {
+    let exec = |cmd: &str| {
+        is_github_write_tool_call(
+            Some(ToolKind::Execute),
+            Some("Bash"),
+            Some(&serde_json::json!({ "command": cmd })),
+        )
+    };
+    for read in [
+        "gh",
+        "gh --version",
+        "gh -R owner/repo",
+        "gh status",
+        "gh pr",
+    ] {
+        assert!(!exec(read), "{read}");
+    }
+    // The last method named is the one sent.
+    assert!(exec("gh api repos/o/r/issues/1 -q .x -X GET -X DELETE"));
+    assert!(!exec("gh api search/issues -q .x -f q=is:open -X GET"));
+}

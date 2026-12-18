@@ -233,7 +233,13 @@ pub(crate) fn save_events_file(file: &Path, events: Vec<HubEvent>, removed_repos
     drop(held);
 }
 
-fn make_event(item: &HubItem, event_kind: HubEventKind, now: u64, seq: &mut u64) -> HubEvent {
+/// The event `event_kind` of `item` at `now`, unread, with the next number of `seq` in its id.
+pub(super) fn make_event(
+    item: &HubItem,
+    event_kind: HubEventKind,
+    now: u64,
+    seq: &mut u64,
+) -> HubEvent {
     *seq = seq.saturating_add(1);
     HubEvent {
         id: format!("ev-{now}-{}-{}", std::process::id(), *seq),
