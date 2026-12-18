@@ -977,6 +977,97 @@ test("a repository change that fails while a sync is shown keeps polling", async
   assert.ok(hits >= 3, `polled ${hits} times`);
 });
 
+test("a pull request stands under the issue it is for, a line dropping into it where it began", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const hour = (ago) => new Date(Date.now() - ago * 3_600_000).toISOString();
+  const base = {
+    repoPath: "/r",
+    repoName: "r",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  const issue = {
+    ...base,
+    kind: "issue",
+    number: 3,
+    title: "Fees are wrong",
+    url: "https://github.com/o/r/issues/3",
+    createdAt: hour(6),
+    updatedAt: hour(6),
+    linkedPr: { number: 7 },
+  };
+  const pull = {
+    ...base,
+    kind: "pullRequest",
+    number: 7,
+    title: "Fix the fees",
+    url: "https://github.com/o/r/pull/7",
+    createdAt: hour(2),
+    updatedAt: hour(2),
+    isDraft: true,
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+  };
+  const alone = { ...issue, number: 4, title: "Something else", linkedPr: null };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: "/r", name: "r", selected: true, exists: true, lastSynced: 1 }],
+        items: [alone, issue, pull],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  const under = hub.locator(".line-lane.is-continued");
+  await under.waitFor();
+  assert.equal(await under.count(), 1);
+  assert.equal(await under.getAttribute("data-unified-id"), "pr:/r::7");
+  const shape = await under.evaluate((lane) => {
+    const box = (node) => node.getBoundingClientRect().toJSON();
+    const above = lane.previousElementSibling;
+    return {
+      above: above.dataset.unifiedId,
+      lane: box(lane),
+      parent: box(above),
+      kind: box(lane.querySelector(".line-kind")),
+      parentKind: box(above.querySelector(".line-kind")),
+      fork: box(lane.querySelector(".line-fork")),
+      seam: box(lane.querySelector(".line-seam")),
+      track: box(lane.querySelector(".line-track")),
+      parentSeam: box(above.querySelector(".line-seam")),
+    };
+  });
+  assert.equal(shape.above, "issue:/r::3", "right under its issue");
+  assert.ok(shape.kind.left > shape.parentKind.left, "a step in");
+  // The line leaves the issue's seam and arrives at the pull request's, which begins there:
+  // two hours ago, well inside the axis.
+  assert.ok(Math.abs(shape.fork.top - shape.parentSeam.top) <= 1, "from the issue's seam");
+  assert.ok(Math.abs(shape.fork.bottom - shape.seam.bottom) <= 1, "into its own");
+  assert.ok(Math.abs(shape.fork.right - shape.seam.left) <= 1, "which begins there");
+  assert.ok(shape.fork.left > shape.track.left + 40 && shape.fork.right < shape.track.right);
+  assert.ok(Math.abs(shape.parentSeam.left - shape.track.left) <= 1, "the issue's runs whole");
+});
+
 test("a pull request marked ready stays ready when a reply from before its sync comes back, and a mode chosen keeps the focus", async (t) => {
   const { page } = await openProject(t, "plain");
   const pr = {
