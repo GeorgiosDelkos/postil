@@ -935,9 +935,9 @@ pub(crate) fn issue_implement_prompt(
 /// it finds beside its task goes in its reply. The permission gate refuses the commands
 /// named when the agent asks for them (`is_github_write_tool_call` in `run/events.rs`).
 const GITHUB_LEFT_ALONE: &str = "Leave GitHub alone: open, close, edit or comment on no issue \
-     or pull request, change no label, make no release, and push nothing (no `gh issue \
-     create`, `gh pr create`, `gh pr comment`, `gh release create`, no `gh api` call that \
-     writes, no `git push`). Postil refuses these commands, pushes this branch itself, and \
+     or pull request, change no label, make no release, start or rerun no workflow, and push \
+     nothing (no `gh issue create`, `gh pr create`, `gh pr comment`, `gh release create`, \
+     `gh run rerun`, no `gh api` call that writes, no `git push`). Postil refuses these commands, pushes this branch itself, and \
      opens its pull request. Reading with `gh` is fine (`gh issue view`, `gh pr view`, `gh pr \
      diff`, `gh pr checks`). Anything you find outside this task, such as a defect elsewhere \
      or a follow-up worth an issue, say in your reply, for the engineer to decide what to do \

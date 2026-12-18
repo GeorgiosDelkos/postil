@@ -509,29 +509,33 @@ pub(super) fn is_github_write_tool_call(
     tool_call_matches_shell_guard(kind, title, input, ShellGuard::GitHubWrite)
 }
 
-/// Whether `title` names a GitHub MCP tool that writes, by the names the GitHub MCP server
-/// gives them, whatever server prefix the adapter puts before.
+/// The verbs a GitHub MCP tool that writes begins with (`create_issue`, `merge_pull_request`,
+/// `rerun_failed_jobs`); one that reads begins with `get_`, `list_` or `search_`.
+const GITHUB_MCP_WRITE_VERBS: &[&str] = &[
+    "create_", "update_", "delete_", "add_", "remove_", "submit_", "run_", "rerun_", "cancel_",
+    "fork_", "assign_", "request_", "merge_", "push_", "edit_", "close_", "reopen_", "dismiss_",
+    "mark_", "star_", "unstar_", "lock_", "unlock_", "set_", "manage_",
+];
+
+/// Whether `title` names a GitHub MCP tool that writes: one whose name begins with a verb that
+/// changes something ([`GITHUB_MCP_WRITE_VERBS`]), or ends in `_write` (`issue_write`), so
+/// that a tool a newer server adds is refused rather than let through. The server's name
+/// before it, when the adapter gives one (`mcp__github__`, `github:`), is to name GitHub;
+/// another server's tools are not GitHub's to guard.
 fn is_github_write_mcp_tool(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
-    let tail = lower.rsplit([':', '/', '.']).next().unwrap_or(&lower);
-    let tool = tail.rsplit("__").next().unwrap_or(tail);
-    matches!(
-        tool,
-        "create_issue"
-            | "update_issue"
-            | "issue_write"
-            | "add_issue_comment"
-            | "create_pull_request"
-            | "update_pull_request"
-            | "create_pull_request_review"
-            | "pull_request_review_write"
-            | "add_comment_to_pending_review"
-            | "create_release"
-            | "push_files"
-            | "create_or_update_file"
-            | "delete_file"
-            | "create_branch"
-    )
+    let mut parts = lower.rsplit([':', '/', '.']);
+    let tail = parts.next().unwrap_or(&lower).trim();
+    let mut names = tail.rsplit("__");
+    let tool = names.next().unwrap_or(tail);
+    let server = names.next().or_else(|| parts.next()).map(str::trim);
+    if server.is_some_and(|server| !server.contains("github") && server != "gh") {
+        return false;
+    }
+    tool.ends_with("_write")
+        || GITHUB_MCP_WRITE_VERBS
+            .iter()
+            .any(|verb| tool.starts_with(verb))
 }
 
 /// The first two words of `gh <args>` that are not flags, lowercased (`pr`, `view`); a flag
@@ -554,20 +558,28 @@ fn gh_words(args: &[String]) -> (Option<String>, Option<String>) {
     (words.next(), words.next())
 }
 
-/// Whether `gh <args>` changes something on GitHub. Of `gh issue`, `gh pr`, `gh release` and
-/// `gh label`, only the subcommands known to read are let through, so one this list does not
-/// know is refused rather than run; `gh api` is refused when it writes
-/// ([`gh_api_writes`]). Every other `gh` command is let through (`gh run view`, `gh auth
-/// status`, `gh repo view`), `gh repo` and `gh workflow` among them.
+/// Whether `gh <args>` changes something on GitHub. Of the groups that can (`issue`, `pr`,
+/// `release`, `label`, `repo`, `workflow`, `run`, `secret`, `variable`, `gist`, `cache`,
+/// `project`, `ruleset`), only the subcommands known to read, or to work on this machine
+/// alone (`gh pr checkout`, `gh repo clone`), are let through, so one this list does not know
+/// is refused rather than run; `gh api` is refused when it writes ([`gh_api_writes`]). Every
+/// other `gh` command is let through (`gh auth status`, `gh search issues`, `gh status`).
 fn gh_tokens_write(args: &[String]) -> bool {
     let (Some(group), sub) = gh_words(args) else {
         return false;
     };
     let reads: &[&str] = match group.as_str() {
-        "issue" => &["list", "view", "status"],
-        "pr" => &["list", "view", "diff", "checks", "status"],
+        "issue" => &["list", "ls", "view", "status"],
+        "pr" => &["list", "ls", "view", "diff", "checks", "status", "checkout"],
         "release" => &["list", "view", "download"],
-        "label" => &["list"],
+        "label" | "secret" | "cache" => &["list"],
+        "repo" => &["list", "view", "clone", "gitignore", "license"],
+        "workflow" => &["list", "view"],
+        "run" => &["list", "view", "watch", "download"],
+        "variable" => &["list", "get"],
+        "gist" => &["list", "view", "clone"],
+        "project" => &["list", "view", "field-list", "item-list"],
+        "ruleset" => &["list", "view", "check"],
         "api" => {
             // Every argument is read: the method and the fields come on either side of the
             // endpoint, and no flag before `api` is one of them.
@@ -582,7 +594,9 @@ fn gh_tokens_write(args: &[String]) -> bool {
 /// Whether `gh api <args>` writes: a method other than GET or HEAD (`-X`, `--method`), or
 /// fields (`-f`, `-F`, `--field`, `--raw-field`, `--input`) with no method, which `gh` sends
 /// as a POST. A GraphQL call is always a POST with fields: it writes when any argument
-/// holds a mutation, or reads its query from a file (`query=@file`), which cannot be seen.
+/// holds a mutation, or when its query cannot be seen: read from a file (`query=@file`,
+/// `--input`), or holding a `$` or a backtick, as a shell variable or a command substitution
+/// would put it there (a GraphQL variable's `$` is refused with them).
 fn gh_api_writes(args: &[String]) -> bool {
     let mut method: Option<String> = None;
     let mut fields = false;
@@ -620,9 +634,9 @@ fn gh_api_writes(args: &[String]) -> bool {
     }
     if graphql {
         return unseen_query
-            || args
-                .iter()
-                .any(|arg| arg.to_ascii_lowercase().contains("mutation"));
+            || args.iter().any(|arg| {
+                arg.to_ascii_lowercase().contains("mutation") || arg.contains(['$', '`'])
+            });
     }
     match method.as_deref() {
         Some("GET" | "HEAD") => false,
@@ -859,6 +873,8 @@ fn command_matches_guard(command: &str, guard: ShellGuard, depth: usize) -> bool
 /// Splits a shell command into statements on unquoted separators (`;`, `|`, `&`, `\n`, `(`, `)`,
 /// `{`, `}`), and extracts inner bodies of `$(...)` and backtick substitutions (even inside double
 /// quotes) so nested compound commands like `echo "$(echo ok && gh pr merge 1)"` are split too.
+/// The command a substitution stands in keeps a mark of it, `$(` or a backtick, where its
+/// value would go: what it says cannot be seen there.
 fn split_shell_segments(command: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut current = String::new();
@@ -901,11 +917,15 @@ fn split_shell_segments(command: &str) -> Vec<String> {
         }
         if !*in_single && ch == '$' && chars.peek() == Some(&'(') {
             chars.next();
+            current.push_str("$(");
             flush(&mut segments, &mut current);
             frames.push((false, false));
             continue;
         }
         if !*in_single && ch == '`' {
+            if !in_backtick {
+                current.push('`');
+            }
             flush(&mut segments, &mut current);
             if in_backtick {
                 in_backtick = false;
