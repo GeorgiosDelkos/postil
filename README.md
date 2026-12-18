@@ -125,9 +125,29 @@ writable), moving an older copy to the Trash:
 scripts/install.sh
 ```
 
-To sign the app with a Developer ID certificate and notarize it, so it opens on other Macs
-without a Gatekeeper warning, store your App Store Connect API key in the keychain once (keep
-the `.p8` file outside the repository, and delete it after):
+These local builds are unsigned, and need no certificate: they run on the Mac that built them,
+which is all a contributor needs. Only the official `Postil.app` on the releases page is signed
+and notarized, and only the repository's owner makes it.
+
+### Releases (owner only)
+
+Releases are built in CI: pushing a tag `vX.Y.Z` that matches the version in `Cargo.toml` runs
+`.github/workflows/release.yml`, which signs and notarizes the app with the owner's Developer ID
+and publishes a zip of it. Running the workflow by hand is a dry run with no release. Three
+things keep this to the owner:
+
+- a ruleset lets only the repository's admins create, move or delete a tag `v*`;
+- the workflow's jobs run only in this repository and only for the owner's account, so they are
+  skipped in a fork and for anyone else;
+- the certificate and the notarization key are secrets of the repository's `release`
+  environment, which the owner must approve for each run. They are not repository secrets, and
+  no pull request's workflow can read them.
+
+`scripts/sign.sh` is what that workflow runs. With a Developer ID certificate of your own it
+signs a bundle on your Mac too, so that it opens on other Macs without a Gatekeeper warning, but
+such a build is yours, not a release of Postil: do not hand it on as one. Store your App Store
+Connect API key in the keychain once (keep the `.p8` file outside the repository, and delete it
+after):
 
 ```sh
 xcrun notarytool store-credentials postil \
@@ -143,11 +163,6 @@ export POSTIL_NOTARY_PROFILE=postil
 ```
 
 Without `POSTIL_NOTARY_PROFILE` it signs only.
-
-Releases are built in CI: pushing a tag `vX.Y.Z` that matches the version in `Cargo.toml` runs
-`.github/workflows/release.yml`, which signs and notarizes the app with the secrets of the
-repository's `release` environment and publishes a zip of it. Running the workflow by hand is a
-dry run with no release.
 
 ## Agents
 

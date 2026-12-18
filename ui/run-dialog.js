@@ -768,10 +768,14 @@ export function runDialog({
     }
     const open = el("button", "button", "Open pull request");
     open.type = "button";
-    open.title = record.base
-      ? `Push ${record.branch} and open a draft pull request into ${record.base}`
-      : "The thread started from a detached HEAD: it has no branch to merge into";
-    open.disabled = busy || !record.base;
+    // Where it started: no commit for a pull request, which the server refuses.
+    const noCommit = Boolean(record.tip) && record.tip === record.fork;
+    open.title = !record.base
+      ? "The thread started from a detached HEAD: it has no branch to merge into"
+      : noCommit
+        ? "The thread left no commit: there is nothing for a pull request"
+        : `Push ${record.branch} and open a draft pull request into ${record.base}`;
+    open.disabled = busy || !record.base || noCommit;
     open.addEventListener("click", () => {
       open.disabled = true;
       store.openPullRequest(root.id).then((started) => {

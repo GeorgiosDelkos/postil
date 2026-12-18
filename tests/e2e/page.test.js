@@ -5132,6 +5132,61 @@ test("a long branch is cut before the project name in the rail's pill", async (t
   assert.ok(branch.x + branch.width <= pill.x + pill.width, "the branch stays in the pill");
 });
 
+test("the project's pill is as wide as its content, which is centred in it", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const show = (project, branch) =>
+    page.evaluate(
+      ([project, branch]) => {
+        document.querySelector("#repo-name").textContent = project;
+        document.querySelector("#repo-branch").textContent = branch;
+      },
+      [project, branch],
+    );
+  // The pill's box, the space left and right of its content, and the column it stands in.
+  const measure = () =>
+    page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const [pill, name, branch, column, views] = [
+        ".repo-pill",
+        "#repo-name",
+        "#repo-branch",
+        ".top-start",
+        ".top-views",
+      ].map(box);
+      return {
+        width: pill.width,
+        content: branch.right - name.left,
+        left: name.left - pill.left,
+        right: pill.right - branch.right,
+        inColumn: pill.left >= column.left - 0.5 && pill.right <= column.right + 0.5,
+        clearOfViews: pill.right <= views.left,
+      };
+    });
+  const cut = (element) => element.scrollWidth > element.clientWidth;
+  // The pill's padding and border, both sides: all it adds to its content.
+  const chrome = 2 * (14 + 1);
+
+  await show("ab", "main");
+  const short = await measure();
+  assert.ok(short.width <= short.content + chrome + 1, JSON.stringify(short));
+  assert.ok(Math.abs(short.left - short.right) <= 1, JSON.stringify(short));
+
+  await show("a-project-with-quite-a-long-name", "main");
+  const long = await measure();
+  assert.ok(long.width > short.width + 100, `${long.width} against ${short.width}`);
+  assert.ok(long.width <= long.content + chrome + 1, JSON.stringify(long));
+  assert.ok(Math.abs(long.left - long.right) <= 1, JSON.stringify(long));
+  assert.equal(await page.locator("#repo-name").evaluate(cut), false, "the long name is whole");
+  assert.ok(long.inColumn && long.clearOfViews, JSON.stringify(long));
+
+  // In a narrow window the pill ends with its column, short of the views in the middle.
+  await page.setViewportSize({ width: 560, height: 700 });
+  const narrow = await measure();
+  assert.ok(narrow.inColumn && narrow.clearOfViews, JSON.stringify(narrow));
+  assert.ok(Math.abs(narrow.left - narrow.right) <= 1, JSON.stringify(narrow));
+  assert.equal(await page.locator("#repo-name").evaluate(cut), true, "the name is cut to fit");
+});
+
 test("each view's button in the top bar is named by its hover text", async (t) => {
   // WCAG 2.5.3: a voice user says what they see, which for a button of one icon is its hint.
   const { page } = await openProject(t, "plain");
@@ -7020,4 +7075,42 @@ test("the map is a view of its own, a node opens the code, and it can be put bes
   await dockTool(page, "beside").click();
   await page.locator("#code").waitFor();
   assert.ok(await page.locator("#map").isVisible(), "both");
+});
+
+test("a click on a line leaves the cursor there: c writes on it, again once put away, and j steps on", async (t) => {
+  const text = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n");
+  const { page } = await openProject(t, "plain", "new", { files: { "long.txt": `${text}\n` } });
+  await openFile(page, "long.txt");
+  await page.locator('#code-rows .ln[data-line="19"] .c').click();
+  assert.equal(await page.locator("#code-rows .ln.selected").count(), 0, "nothing selected");
+
+  const label = page.locator("#composer-host .composer-label");
+  await page.keyboard.press("c");
+  await label.filter({ hasText: "Note on line 20" }).waitFor();
+  await page.keyboard.type("A draft");
+  await page.keyboard.press("Escape");
+  await label.waitFor({ state: "detached" });
+  // The cursor is where the note was: the next one needs no step away and back.
+  await page.keyboard.press("q");
+  await label.filter({ hasText: "Ask on line 20" }).waitFor();
+  await page.keyboard.press("Escape");
+  await label.waitFor({ state: "detached" });
+
+  await page.locator('#code-rows .ln[data-line="9"] .c').click();
+  await page.keyboard.press("j");
+  await page.locator('#code-rows .ln.selected[data-line="10"]').waitFor();
+  assert.equal(await page.locator("#code-rows .ln.selected").count(), 1);
+});
+
+test("each way of the file list keeps what was typed in its own filter", async (t) => {
+  const { page } = await openProject(t);
+  const filter = page.locator("#filter");
+  await filter.fill("a.rs");
+  await page.locator("#mode-search").click();
+  assert.equal(await filter.inputValue(), "", "a file's name is not what to search for");
+  await filter.fill("bee");
+  await page.locator("#mode-files").click();
+  assert.equal(await filter.inputValue(), "a.rs");
+  await page.locator("#mode-search").click();
+  assert.equal(await filter.inputValue(), "bee");
 });

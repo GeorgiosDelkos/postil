@@ -193,6 +193,29 @@ fn open_pull_request_pushes_the_branch_and_opens_a_draft_into_the_base_branch() 
     assert!(body.contains("has no open pull request"), "{body}");
 }
 
+/// A thread whose run changed no file has no commit past where it started: its pull request
+/// is refused before anything is pushed or asked of `gh`.
+#[test]
+fn a_thread_that_changed_no_file_opens_no_pull_request_and_pushes_no_branch() {
+    let (_repo, site, nudges, gh, bare) = published("pull-nothing-changed");
+    set_agents(&site, &[("Fake", &fake_agent("echo-session"))], "Fake");
+    sent(&site, &nudges, "Fix the parser");
+    let record = thread(&site, "R1");
+    assert_eq!(record["tip"], record["fork"], "{record}");
+
+    let (status, body) = ask(&site, "pr", "R1");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("the thread left no commit"), "{body}");
+    let calls = fs::read_to_string(gh.join("calls")).unwrap_or_default();
+    assert!(!calls.contains("pr create"), "{calls}");
+    let branch = record["branch"].as_str().unwrap();
+    assert_eq!(
+        git_out(&bare, &["branch", "--list", branch]),
+        "",
+        "nothing was pushed"
+    );
+}
+
 #[test]
 fn reading_the_state_again_keeps_the_last_failure_shown() {
     let (_repo, site, nudges, gh, _bare) = published("pull-state-keeps-failure");

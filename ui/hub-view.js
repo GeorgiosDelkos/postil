@@ -1496,6 +1496,8 @@ export function hubView({
   function openLane(lane) {
     // An issue still being written is no item yet.
     if (lane.writing) return;
+    // The lane to come back to: two may open one item (the notes, and their pull request).
+    ui.openedLane = lane.id;
     eased(() => {
       if (lane.item) selectUnifiedItem(lane.item, { fromUser: true });
       else selectWorkKeyInternal(lane.node.key, { pin: true });
@@ -1504,7 +1506,9 @@ export function hubView({
   }
 
   function backToLine() {
-    const left = ui.selectedId;
+    const opened = ui.lanes.find((lane) => lane.id === ui.openedLane);
+    const shown = ui.selectedId;
+    const left = opened?.item?.id === shown ? opened.id : shown;
     eased(() => {
       ui.selectedId = null;
       ui.selectedKey = null;
@@ -1513,9 +1517,11 @@ export function hubView({
       ui.pendingSelectPlan = null;
       ui.pendingSelectWork = null;
       render();
-      const lane = [...hubEl.querySelectorAll("[data-unified-id]")].find(
-        (node) => node.dataset.unifiedId === left,
-      );
+      // The lane it was opened from, or the item's own once that one is gone.
+      const lanes = [...hubEl.querySelectorAll("[data-unified-id]")];
+      const lane =
+        lanes.find((node) => node.dataset.unifiedId === left) ??
+        lanes.find((node) => node.dataset.unifiedId === shown);
       lane?.focus({ preventScroll: true });
     });
   }

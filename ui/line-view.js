@@ -122,7 +122,7 @@ function trackNode(lane, nowSecs, range, rise = 0) {
   track.append(head);
   lane.next.forEach((stage, index) => {
     const step = el("span", "line-next");
-    step.style.left = `calc(100% - var(--line-future) + ${(index + 1) * STEP}px)`;
+    step.style.setProperty("--at", String(index + 1));
     step.title = `Then ${stage.title}`;
     step.append(uiIcon(STAGE_ICON[stage.id] ?? "issue"));
     track.append(step);

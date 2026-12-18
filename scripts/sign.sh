@@ -3,6 +3,12 @@
 # staples it, so it opens on other Macs without a Gatekeeper warning. Run it after
 # scripts/bundle.sh; scripts/install.sh runs it when POSTIL_SIGN_IDENTITY is set.
 #
+# Contributors do not need this script: scripts/bundle.sh and scripts/install.sh, with no
+# POSTIL_SIGN_IDENTITY set, make an unsigned app that runs on the Mac that built it. The official
+# Postil.app is signed and notarized by the repository's owner alone, with the owner's Developer
+# ID, in .github/workflows/release.yml. A bundle signed here with another Developer ID is that
+# signer's own build, not a release of Postil, and must not be handed on as one.
+#
 # Usage: scripts/sign.sh [APP], APP being target/release/Postil.app unless given.
 #
 # It reads the credentials from the environment, so none of them is written in the repository:
@@ -44,6 +50,8 @@ app="${1:-$target_dir/release/Postil.app}"
 if [[ -z "${POSTIL_SIGN_IDENTITY:-}" ]]; then
   echo "set POSTIL_SIGN_IDENTITY to the Developer ID certificate's name" >&2
   echo "(security find-identity -v -p codesigning lists them)" >&2
+  echo "a local build needs no signing: scripts/bundle.sh alone makes an app that runs here" >&2
+  echo "official releases are signed by the repository's owner, in CI" >&2
   exit 2
 fi
 if [[ ! -d "$app" ]]; then
