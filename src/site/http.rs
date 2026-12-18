@@ -38,6 +38,8 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/styles/reduced-motion.css", "text/css"),
     page_file!("/app.js", "text/javascript"),
     page_file!("/app-mru.js", "text/javascript"),
+    page_file!("/update.js", "text/javascript"),
+    page_file!("/update-dialog.js", "text/javascript"),
     page_file!("/fuzzy.js", "text/javascript"),
     page_file!("/tree.js", "text/javascript"),
     page_file!("/definitions.js", "text/javascript"),
@@ -210,7 +212,9 @@ pub(super) fn status_of(error: &Error) -> StatusCode {
         | Error::ModelNotOffered { .. }
         | Error::ModelNotChoosable { .. }
         | Error::NoGh
-        | Error::GitHub { .. } => StatusCode::BAD_GATEWAY,
+        | Error::GitHub { .. }
+        // GitHub's releases, or a download that did not pass its checks.
+        | Error::Update(_) => StatusCode::BAD_GATEWAY,
         // Well-formed requests for what cannot be done. The page tells a missing
         // repository apart: it offers to make the folder one.
         Error::NotARepository { .. }

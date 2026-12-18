@@ -184,6 +184,9 @@ pub enum Error {
     },
     /// The page sent settings that break a rule (`settings.rs`); the text says which.
     InvalidSettings(String),
+    /// A check for an update, or its install, failed or was refused (`update.rs`); the text
+    /// says why. The installed app is as it was.
+    Update(String),
     /// The settings file on disk cannot be used, so saving over it is refused until it is
     /// reset.
     /// The text says why, naming the file.
@@ -532,6 +535,7 @@ impl fmt::Display for Error {
             Self::Webview(_) => write!(f, "cannot create the webview"),
             Self::SpawnWorker(_) => write!(f, "cannot start the thread that answers the page"),
             Self::OpenEditor(_) => write!(f, "cannot start the editor"),
+            Self::Update(why) => write!(f, "{why}"),
             Self::NoScreen => write!(
                 f,
                 "no display to open the window on (start Postil from a logged-in desktop session)"
@@ -972,7 +976,8 @@ impl std::error::Error for Error {
             | Self::ThreadChanged { .. }
             | Self::NotAWorktree { .. }
             | Self::ApplyConflict { .. }
-            | Self::ReadWorkingTree { .. } => None,
+            | Self::ReadWorkingTree { .. }
+            | Self::Update(_) => None,
         }
     }
 }

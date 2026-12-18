@@ -129,12 +129,18 @@ These local builds are unsigned, and need no certificate: they run on the Mac th
 which is all a contributor needs. Only the official `Postil.app` on the releases page is signed
 and notarized, and only the repository's owner makes it.
 
+That official copy updates itself from the releases page: **Postil › Check for Updates…**, and
+once a day in the background unless Settings turns that off. It installs a download only when
+it is signed with the same Developer ID team as the running app and notarized; a copy you built
+yourself only tells you that a release exists. [docs/updates.md](docs/updates.md) has the
+checks.
+
 ### Releases (owner only)
 
 Releases are built in CI: pushing a tag `vX.Y.Z` that matches the version in `Cargo.toml` runs
 `.github/workflows/release.yml`, which signs and notarizes the app with the owner's Developer ID
-and publishes a zip of it. Running the workflow by hand is a dry run with no release. Three
-things keep this to the owner:
+and publishes a zip of it with its SHA-256 (`SHA256SUMS.txt`). Running the workflow by hand is a
+dry run with no release. Three things keep this to the owner:
 
 - a ruleset lets only the repository's admins create, move or delete a tag `v*`;
 - the workflow's jobs run only in this repository and only for the owner's account, so they are
@@ -232,6 +238,7 @@ JSON, so a script or an agent can read and write them too.
 | `~/.config/postil/settings.json`       | Agents, the default agent, reviewers, the look |
 | `~/.config/postil/layout.json`         | The widths of the panes                        |
 | `~/.config/postil/recent.json`         | The recent projects                            |
+| `~/.config/postil/update.json`         | When GitHub was last asked for an update       |
 | `~/.config/postil/usage.jsonl`         | Each run's tokens and cost                     |
 | `~/.config/postil/usage-scan-cache.json` | Cached transcript scan summaries             |
 | `~/.config/postil/hub.json`            | The repositories the Hub monitors              |
@@ -364,6 +371,7 @@ Read it before a change of any size.
 | `src/dictation.rs`     | On-device dictation (optional `dictation` feature, `unsafe` module) |
 | `src/limits.rs`        | Raises the open-file limit agents inherit (another `unsafe` module) |
 | `src/menu.rs`, `src/dialog.rs` | The menu bar and the Open Folder dialog                    |
+| `src/update.rs`        | Updates from GitHub Releases, verified before they are installed   |
 | `ui/`, `ui/styles/`    | The page: plain HTML, modular CSS partials, and ES modules         |
 | `tests/`               | The fake ACP agent, and the command-line, window and page tests    |
 | `scripts/bundle.sh`    | Builds `Postil.app`                                                |

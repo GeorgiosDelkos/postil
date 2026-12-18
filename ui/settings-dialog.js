@@ -360,6 +360,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     const size = settings.codeFontSize;
     const tabs = ui.view.tabWidths.map((width) => [width, String(width)]);
     const on = settings.reopenLastProject;
+    const updates = settings.checkForUpdates;
     const set = (patch) => save({ settings: { ...ui.view.settings, ...patch } });
     const rows = [
       settingRow(
@@ -387,6 +388,16 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
           disabled: locked(),
         }),
         { icon: "folder" },
+      ),
+      settingRow(
+        "Check for updates",
+        "Once a day, ask GitHub whether a newer Postil exists. Postil › Check for Updates… " +
+          "asks either way",
+        toggleSwitch("updates", updates, () => set({ checkForUpdates: !updates }), {
+          label: "Check for updates",
+          disabled: locked(),
+        }),
+        { icon: "arrowDown" },
       ),
     ];
     if (openWizard) {
