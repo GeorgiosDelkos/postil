@@ -450,6 +450,29 @@ fn a_pipeline_and_a_plan_start_from_what_was_merged_since_the_last_pull() {
     site.shutdown();
 }
 
+/// On a branch with no commit there is nothing to cut the plan's worktree from: the turn is
+/// refused as it was before its prompt listed a commit's files, and no run is left on the plan.
+#[test]
+fn a_plan_turn_on_a_branch_with_no_commit_is_refused_and_leaves_no_run() {
+    let repo = TempRepo::new("plan-no-commit");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "plain");
+    repo.git(&["checkout", "--quiet", "--orphan", "fresh"]);
+    let plan = serde_json::json!({
+        "repoPath": repo.root, "repoName": "repo", "title": "Next", "goal": "What comes next"
+    });
+    let (status, body) = post(&site, "postil://localhost/api/plans", &plan.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let plan: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let turn = serde_json::json!({ "id": plan["id"], "prompt": "Draft it" }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/plans/turn", &turn);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("no commit yet"), "{body}");
+    let plans = get_json(&site, "postil://localhost/api/plans");
+    assert!(plans["plans"][0]["activeRunId"].is_null(), "{plans}");
+    site.shutdown();
+}
+
 /// The Hub's head is older than the pull request's (pushed to since the sync): the review is
 /// of the head fetched as the diff is, not of the one the Hub had.
 #[test]

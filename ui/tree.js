@@ -155,7 +155,8 @@ export function whyNotShown(path, { status, body }, { root, deleted }) {
   if (status === 422 && /as text: .*utf-?8/i.test(words)) {
     return `${path} is not text: there is nothing to show.`;
   }
-  return root ? words.replaceAll(`${root}/`, "") : words;
+  const said = root ? words.replaceAll(`${root}/`, "") : words;
+  return said || `${path} cannot be shown.`;
 }
 
 // The folders that contain `path`, outermost first: the ones to open to show it.

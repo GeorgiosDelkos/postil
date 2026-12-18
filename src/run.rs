@@ -659,7 +659,7 @@ impl Runner {
     pub(crate) fn start_plan_run(self: &Arc<Self>, req: PlanRunRequest) -> Result<String> {
         let fork = match req.fork {
             Some(fork) => fork,
-            None => self.plan_base()?.0,
+            None => self.plan_fork()?,
         };
         self.home.as_deref().ok_or(Error::NoHome)?;
         thread::all(&self.repo)?;
@@ -704,21 +704,31 @@ impl Runner {
         Ok(run_id)
     }
 
-    /// The commit a plan's run is cut from ([`Repo::newest_base`]) and the files it holds, in
-    /// order: what the planner finds in its worktree. The checkout's own list has the files
-    /// not committed yet, which the worktree lacks, and still has the ones deleted there.
+    /// The commit a plan's run is cut from ([`Repo::newest_base`]).
+    fn plan_fork(&self) -> Result<String> {
+        self.repo
+            .newest_base(&self.agents.wait())?
+            .ok_or(Error::NoCommit)
+    }
+
+    /// The commit a plan's run is cut from and the files it holds, in order: what the planner
+    /// finds in its worktree. The checkout's own list has the files not committed yet, which
+    /// the worktree lacks, and still has the ones deleted there. That list all the same when
+    /// the commit's cannot be read: the prompt is no reason to refuse the run.
     ///
     /// # Errors
     ///
-    /// [`Error::NoCommit`] in a repository with no commit, and as [`Repo::newest_base`] and
-    /// [`Repo::files_at`].
+    /// [`Error::NoCommit`] in a repository with no commit, and as [`Repo::newest_base`].
     pub(crate) fn plan_base(&self) -> Result<(String, Vec<String>)> {
-        let fork = self
-            .repo
-            .newest_base(&self.agents.wait())?
-            .ok_or(Error::NoCommit)?;
-        let mut files: Vec<String> = self.repo.files_at(&fork)?.iter().cloned().collect();
-        files.sort_unstable();
+        let fork = self.plan_fork()?;
+        let files = match self.repo.files_at(&fork) {
+            Ok(held) => {
+                let mut files: Vec<String> = held.iter().cloned().collect();
+                files.sort_unstable();
+                files
+            }
+            Err(_) => self.repo.files().unwrap_or_default(),
+        };
         Ok((fork, files))
     }
 

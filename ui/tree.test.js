@@ -140,4 +140,5 @@ test("a file that cannot be shown is named by its place in the repository", () =
   const folder = { status: 422, body: "cannot read /home/me/repo/src as text: Is a directory" };
   assert.equal(whyNotShown("src", folder, where), "cannot read src as text: Is a directory");
   assert.equal(whyNotShown("x", { status: 500, body: "git failed" }, {}), "git failed");
+  assert.equal(whyNotShown("x", { status: 500, body: "" }, where), "x cannot be shown.");
 });

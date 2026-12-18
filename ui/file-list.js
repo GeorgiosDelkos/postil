@@ -461,7 +461,8 @@ export function fileList({
     row.type = "button";
     row.dataset.path = path;
     row.append(typeof label === "string" ? el("span", "name", label) : label);
-    if (state.file?.path === path) row.classList.add("open");
+    // The file the pane is for: the open one, or the one it says it could not read.
+    if ((state.file?.path ?? state.wanted) === path) row.classList.add("open");
 
     const gitStatus = state.repo?.fileStatus?.[path];
     if (gitStatus) {

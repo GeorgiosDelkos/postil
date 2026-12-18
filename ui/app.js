@@ -2679,7 +2679,9 @@ async function start() {
   ]);
   showMemoryState(settingsView?.memory);
   if (!response.ok) {
-    $("code-empty").textContent = await response.text();
+    // In the part for it: the pane's hints stay for the file list to come.
+    $("code-empty").classList.add("has-problem");
+    $("code-empty").querySelector(".problem").textContent = await response.text();
     return;
   }
   const repo = await response.json();

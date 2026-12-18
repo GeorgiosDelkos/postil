@@ -807,9 +807,9 @@ impl Site {
     }
 }
 
-/// The commit a plan's run starts from and the files its prompt lists, which are that commit's
-/// ([`crate::run::Runner::plan_base`]). When none can be chosen, no commit and the checkout's
-/// files: the run's start says why, as it would have.
+/// The commit a plan's run starts from and the files its prompt lists
+/// ([`crate::run::Runner::plan_base`]). When no commit can be chosen, none and the checkout's
+/// files: the run's start, which chooses again, says why.
 fn plan_base(runner: &crate::run::Runner) -> (Option<String>, Vec<String>) {
     match runner.plan_base() {
         Ok((fork, files)) => (Some(fork), files),
