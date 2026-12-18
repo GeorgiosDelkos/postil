@@ -208,17 +208,25 @@ pub(crate) struct SessionCapabilities {
     pub(crate) close: bool,
 }
 
-/// Reads [`SessionCapabilities`] out of `agentCapabilities`, whatever its shape. A capability
+/// Reads [`SessionCapabilities`] out of `agentCapabilities`, whatever it holds. A capability
 /// counts only in the form the schema gives it: `loadSession` as `true`, the others as an
 /// object (`{}`, how ACP says "supported"). Anything else (a missing or `null` field, a string,
 /// `true` where an object belongs, `agentCapabilities` itself not an object) reads as "not
 /// supported" instead of failing `initialize`: the capabilities only add ways to go on with an
 /// old session, and an agent that words them oddly can still run a new one.
+///
+/// The field is taken as raw text and parsed apart from the reply, because parsing it into a
+/// [`Value`] in place can fail on content the app has no use for (a number out of range, a
+/// lone surrogate escape, nesting past the parser's limit), and that would fail a handshake
+/// that passed while the field went unread. Such a field offers nothing.
 fn session_capabilities<'de, D>(deserializer: D) -> Result<SessionCapabilities, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let agent = Value::deserialize(deserializer)?;
+    let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+    let Ok(agent) = serde_json::from_str::<Value>(raw.get()) else {
+        return Ok(SessionCapabilities::default());
+    };
     let session = agent.get("sessionCapabilities");
     let offers = |name: &str| {
         session
@@ -861,14 +869,16 @@ mod tests {
     /// and none of them makes the reply unreadable.
     #[test]
     fn session_capabilities_are_read_as_the_schema_spells_them_and_never_fail_the_reply() {
-        let read = |capabilities: Value| -> SessionCapabilities {
-            let reply: InitializeResult = serde_json::from_value(serde_json::json!({
-                "protocolVersion": 1,
-                "agentCapabilities": capabilities,
-            }))
-            .expect("the reply is read whatever its capabilities");
+        // From text, as a reply comes off the wire: the field is kept raw, which a `Value`
+        // cannot give.
+        let read_text = |capabilities: &str| -> SessionCapabilities {
+            let reply: InitializeResult = serde_json::from_str(&format!(
+                r#"{{"protocolVersion": 1, "agentCapabilities": {capabilities}}}"#
+            ))
+            .unwrap_or_else(|error| panic!("{capabilities} failed the reply: {error}"));
             reply.session_capabilities
         };
+        let read = |capabilities: Value| read_text(&capabilities.to_string());
         let none = SessionCapabilities::default();
         let all = SessionCapabilities {
             load: true,
@@ -926,9 +936,19 @@ mod tests {
             assert_eq!(read(odd.clone()), none, "{odd}");
         }
 
+        // Content a `Value` cannot hold: the field offers nothing, and the reply is still read.
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        for unparsable in [
+            r#"{"loadSession": true, "x": 1e999}"#.to_owned(),
+            r#"{"loadSession": true, "x": "\ud800"}"#.to_owned(),
+            format!(r#"{{"loadSession": true, "x": {deep}}}"#),
+        ] {
+            assert_eq!(read_text(&unparsable), none, "{unparsable}");
+        }
+
         // No `agentCapabilities` at all.
         let reply: InitializeResult =
-            serde_json::from_value(serde_json::json!({"protocolVersion": 1})).expect("read");
+            serde_json::from_str(r#"{"protocolVersion": 1}"#).expect("read");
         assert_eq!(reply.session_capabilities, none);
     }
 
