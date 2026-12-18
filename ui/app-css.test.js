@@ -134,6 +134,11 @@ test("primary and main buttons use the glowing timeline-head style rather than s
 
 test("a short project name is not cut by a percentage cap inside the shrink-wrapped repo pill", () => {
   assert.doesNotMatch(rule(".repo-pill > .repo-name"), /calc\(100%/);
+  // The pill takes its width from its content, and only its column limits it.
+  assert.match(rule(".repo-pill"), /width: fit-content;/);
+  assert.match(rule(".repo-pill"), /max-width: 100%;/);
+  assert.match(rule(".repo-pill"), /justify-content: center;/);
+  assert.doesNotMatch(rule(".top-bar .repo-pill"), /width/);
 });
 
 test("the Hub takes the window's width, and Code's rail keeps its column", () => {
