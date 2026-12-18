@@ -23,10 +23,15 @@ use crate::sync::lock;
 struct LaunchRoom {
     /// The most pipelines that run at once, over every repository.
     max: usize,
-    /// How many are active now.
-    active: usize,
-    /// The repositories with one active, which take no second.
-    active_repos: HashSet<PathBuf>,
+    /// How many run now: those with an agent at work, not those that wait at their Plan Gate.
+    running: usize,
+    /// The repositories with one running, which take no second.
+    running_repos: HashSet<PathBuf>,
+    /// The repositories with a plan that waits at its Plan Gate, which take no second plan
+    /// that would stop there: the engineer reads one at a time, and a repository with twenty
+    /// urgent issues would otherwise be planned twenty times over before the first is read.
+    /// Anything else launches there.
+    gated_repos: HashSet<PathBuf>,
 }
 
 impl Site {
@@ -422,13 +427,17 @@ impl Site {
         }
     }
 
-    /// The room for the launches of one batch, as the pipelines stand now.
+    /// The room for the launches of one batch, as the pipelines stand now. It is read anew
+    /// for each batch and never kept: a plan the engineer approves at its gate starts running
+    /// whatever Autopilot launched meanwhile, and the next batch then finds its repository
+    /// taken, by two when Autopilot launched there too, and waits.
     fn launch_room(&self, ap: &crate::settings::AutopilotSettings) -> LaunchRoom {
-        let (active, active_repos) = self.active_pipeline_counts();
+        let (running, running_repos) = self.running_pipeline_counts();
         LaunchRoom {
             max: usize::from(ap.max_concurrent_pipelines.clamp(1, 4)),
-            active,
-            active_repos,
+            running,
+            running_repos,
+            gated_repos: self.repos_with_a_gate_waiting(),
         }
     }
 
@@ -454,10 +463,12 @@ impl Site {
     /// Launches `plan` on `item` when `room` and the quota allow, counting it in `room`, and
     /// records what came of it; returns whether anything was recorded: not for a plan that
     /// waits on as it did (the same deferral again), which each retry of the queue would
-    /// otherwise tell the page of as a change. A pipeline for `item`
-    /// already under way is not looked for here: its repository has one active, and so waits
-    /// for room; one started since is refused by [`crate::run::Runner::start_pipeline`]
-    /// ([`Error::PipelineActive`]).
+    /// otherwise tell the page of as a change. A plan that would stop at its Plan Gate waits
+    /// too while another of its repository waits there. A pipeline for `item` already under
+    /// way is not looked for here: while it runs, its repository has one running, and so the
+    /// plan waits for room; one that waits at its Plan Gate, or started since, is refused by
+    /// [`crate::run::Runner::start_pipeline`] ([`Error::PipelineActive`]), and the plan is
+    /// recorded as skipped, not to be tried again.
     fn try_launch_autopilot(
         &self,
         item: &HubItem,
@@ -490,11 +501,14 @@ impl Site {
             let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
             record_outcome(AutopilotOutcome::DeferredConcurrency, detail, None) || dropped
         };
-        if room.active_repos.contains(&repo_root) || room.active >= room.max {
+        if room.running_repos.contains(&repo_root) || room.running >= room.max {
             return defer(format!(
-                "Deferred: {}/{} active pipelines (max 1 per repo)",
-                room.active, room.max
+                "Deferred: {}/{} running pipelines (max 1 per repo)",
+                room.running, room.max
             ));
+        }
+        if plan.human_gate && room.gated_repos.contains(&repo_root) {
+            return defer("Deferred: a plan in this repository waits for your approval".to_owned());
         }
         if let Some((outcome, detail)) = self.autopilot_quota_block(item, plan, settings) {
             let dropped = outcome == AutopilotOutcome::DeferredQuota
@@ -530,23 +544,20 @@ impl Site {
         );
         match runner.start_pipeline(request, settings) {
             Ok(pipeline) => {
-                room.active += 1;
-                room.active_repos.insert(repo_root);
+                room.running += 1;
+                room.running_repos.insert(repo_root);
                 record_outcome(
                     AutopilotOutcome::Launched,
-                    format!(
-                        "{}: {} ({} lane)",
-                        plan.rule.label(),
-                        plan.reason,
-                        plan.lane.label()
-                    ),
+                    // The rule is the entry's own, and the page says it in its words.
+                    format!("{} ({} lane)", plan.reason, plan.lane.label()),
                     Some(pipeline.id),
                 )
             }
-            // Started meanwhile, here or in another window: made, so nothing to launch.
+            // A plan for the item waits at its gate, or a pipeline for it was started
+            // meanwhile, here or in another window: made, so nothing to launch.
             Err(Error::PipelineActive(why)) => record_outcome(
                 AutopilotOutcome::SkippedActivePipeline,
-                format!("Active pipeline already running for this item: {why}"),
+                format!("A pipeline already has this item: {why}"),
                 None,
             ),
             // Another window was checking the pipelines: a moment's wait, not a failure.

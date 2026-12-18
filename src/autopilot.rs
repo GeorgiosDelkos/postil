@@ -45,17 +45,6 @@ pub(crate) enum AutopilotRule {
     ImplementEasyIssue,
 }
 
-impl AutopilotRule {
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::ReviewPr => "Auto-review PR",
-            Self::PlanIssue => "Auto-plan P0/P1 issue",
-            Self::FixFailingCi => "Auto-fix failing CI",
-            Self::ImplementEasyIssue => "Auto-implement labeled issue",
-        }
-    }
-}
-
 /// Recorded outcome for an Autopilot evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,7 +116,10 @@ impl AutopilotEntry {
 pub(crate) struct AutopilotView {
     pub(crate) enabled: bool,
     pub(crate) paused: bool,
+    /// The pipelines with an agent at work, the engineer's own too: what the limit counts.
+    /// One that waits at its Plan Gate is not among them.
     pub(crate) active_count: usize,
+    /// The launches that wait in the queue.
     pub(crate) pending_count: usize,
     pub(crate) entries: Vec<AutopilotEntry>,
 }

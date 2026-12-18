@@ -394,8 +394,8 @@ fn the_last_project_reopens_only_when_the_settings_ask_and_it_still_opens() {
 }
 
 /// A full pool of real projects gives up one with nothing under way, and none that has a
-/// pipeline waiting at its Plan Gate: closed, the gate would leave Autopilot's count of one
-/// pipeline per repository.
+/// pipeline waiting at its Plan Gate: closed, the gate could not be answered here, and would
+/// no longer own its item in this process.
 #[test]
 fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiting() {
     use crate::site::{BACKGROUND_POOL, evict_idle_when_full};

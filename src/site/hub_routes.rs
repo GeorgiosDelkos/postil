@@ -124,8 +124,8 @@ impl Site {
 
     fn autopilot_view(&self) -> crate::autopilot::AutopilotView {
         let enabled = self.current_settings().autopilot().enabled;
-        let (active_count, _) = self.active_pipeline_counts();
-        self.autopilot.view(enabled, active_count)
+        let (running, _) = self.running_pipeline_counts();
+        self.autopilot.view(enabled, running)
     }
 
     fn respond_autopilot(&self, path: &str, method: &Method, body: &[u8]) -> Reply {

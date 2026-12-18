@@ -1105,6 +1105,144 @@ test("a pull request stands under the issue it is for, a line dropping into it w
   assert.equal(fade.width, fade.seamHeight, "and as thick");
 });
 
+test("what Autopilot did is said in words, with the rule and the reason, and a row opens its item", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const issue = {
+    repoPath: "/r",
+    repoName: "playground",
+    kind: "issue",
+    number: 13,
+    title: "Add a format_cents helper",
+    url: "https://github.com/o/playground/issues/13",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: new Date(Date.now() - 3_600_000).toISOString(),
+    updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: "/r", name: "playground", selected: true, exists: true, lastSynced: 1 }],
+        items: [issue],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const now = Math.floor(Date.now() / 1000);
+  const entry = (id, number, title, rule, outcome, detail) => ({
+    id,
+    timestamp: now - 120,
+    repoPath: "/r",
+    repoName: "playground",
+    kind: "issue",
+    number,
+    title,
+    revision: "1",
+    rule,
+    outcome,
+    detail,
+  });
+  const entries = [
+    entry(
+      "ap-1",
+      13,
+      issue.title,
+      "implementEasyIssue",
+      "deferredConcurrency",
+      "Deferred: 1/2 running pipelines (max 1 per repo)",
+    ),
+    entry(
+      "ap-2",
+      12,
+      "Tidy the changelog",
+      "implementEasyIssue",
+      "skippedIgnoredLabel",
+      "Suppressed by label `blocked`",
+    ),
+    { ...entry("ap-3", 11, "Crash on start", "planIssue", "launched", ""), pipelineId: "R1" },
+    entry("ap-4", 10, "Something later", "closeStaleIssue", "handedOver", ""),
+    entry(
+      "ap-5",
+      9,
+      "Fix the build",
+      "fixFailingCi",
+      "failed",
+      "Pipeline start failed: no file matches *_test.rs in `src`",
+    ),
+  ];
+  await page.route("**/api/autopilot", (route) =>
+    route.fulfill({
+      json: { enabled: true, paused: false, activeCount: 1, pendingCount: 1, entries },
+    }),
+  );
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  const button = hub.locator(".hub-autopilot-btn");
+  await hub.locator('.hub-autopilot-btn[title="Autopilot: 2 in hand"]').waitFor();
+  await button.click();
+  const sheet = page.locator("#hub-autopilot");
+  await sheet.getByRole("heading", { name: "Autopilot is on" }).waitFor();
+  const rows = sheet.locator(".hub-ap-entry");
+  await rows.nth(4).waitFor();
+  const said = await rows.evaluateAll((all) =>
+    all.map((row) => [
+      row.querySelector(".hub-ap-title").textContent,
+      row.querySelector(".hub-ap-why").textContent,
+      row.querySelector(".hub-ap-outcome").textContent,
+    ]),
+  );
+  assert.deepEqual(said, [
+    [
+      "playground #13 · Add a format_cents helper",
+      "Build labelled issues · Deferred: 1/2 running pipelines (max 1 per repo)",
+      "Waiting for a free slot",
+    ],
+    [
+      "playground #12 · Tidy the changelog",
+      "Build labelled issues · Suppressed by label blocked",
+      "Skipped: label",
+    ],
+    ["playground #11 · Crash on start", "Plan urgent issues", "Started"],
+    ["playground #10 · Something later", "Close stale issue", "Handed over"],
+    // An error's words, shown as they are: its `*`, `_` and backticks mean nothing.
+    [
+      "playground #9 · Fix the build",
+      "Fix my failing checks · Pipeline start failed: no file matches *_test.rs in `src`",
+      "Failed",
+    ],
+  ]);
+  assert.equal(await rows.nth(4).locator(".hub-ap-detail code").count(), 0);
+  // The reason's `code` is drawn, not shown with its backticks, and no name of the server's
+  // shows anywhere.
+  assert.equal(await rows.nth(1).locator(".hub-ap-detail code").textContent(), "blocked");
+  const text = await sheet.textContent();
+  for (const raw of ["deferredConcurrency", "skippedIgnoredLabel", "launched", "handedOver"]) {
+    assert.equal(text.includes(raw), false, raw);
+  }
+
+  // A row opens the item it is about.
+  await rows.nth(0).click();
+  await sheet.waitFor({ state: "hidden" });
+  await hub.locator(".item-title", { hasText: "Add a format_cents helper" }).waitFor();
+});
+
 test("a pull request marked ready stays ready when a reply from before its sync comes back, and a mode chosen keeps the focus", async (t) => {
   const { page } = await openProject(t, "plain");
   const pr = {
