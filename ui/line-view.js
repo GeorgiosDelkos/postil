@@ -85,9 +85,10 @@ function trackNode(lane, nowSecs, range, rise = 0) {
     const end = onAxis(placeOnLine((nowSecs - lane.ended) / 60, range.minutes));
     seam.style.right = `calc(100% - ${end})`;
   }
-  if (rise > 0) {
-    // Where it began; one older than the axis began at its left end.
-    const began = lane.born ?? lane.since ?? nowSecs;
+  // The line drops in where this lane began, when that is known and on the axis: one from
+  // before it was there all along, and the names alone say what it came from.
+  const began = rise > 0 ? lane.born : null;
+  if (began !== null && began >= nowSecs - range.minutes * 60) {
     const at = onAxis(placeOnLine((nowSecs - began) / 60, range.minutes));
     seam.style.left = `calc(${at} + ${FORK}px)`;
     const fork = forkNode(lane, rise);
@@ -226,8 +227,8 @@ export function lineView({ host, onOpen, onClear, onRange }) {
     return act;
   }
 
-  // `rise` is how many lanes above the one this lane came from stands, or 0 for none.
-  function laneNode(lane, nowSecs, manyRepos, rise = 0) {
+  // `rise` is how many lanes above the one this lane came from, `parent`, stands; 0 for none.
+  function laneNode(lane, nowSecs, manyRepos, rise = 0, parent = null) {
     const kind = KIND[lane.kind] ?? KIND.thread;
     const node = el("div", `line-lane group-${lane.group}`);
     if (rise > 0) {
@@ -254,7 +255,11 @@ export function lineView({ host, onOpen, onClear, onRange }) {
     title.type = "button";
     title.title = `${lane.title}\n${lane.why}`;
     title.dataset.focusKey = `lane:${lane.id}`;
-    title.setAttribute("aria-label", `${kind.label} ${laneTag(lane)}: ${lane.title}. ${lane.why}`);
+    const came = parent ? `, from ${laneTag(parent)}` : "";
+    title.setAttribute(
+      "aria-label",
+      `${kind.label} ${laneTag(lane)}${came}: ${lane.title}. ${lane.why}`,
+    );
     // The whole lane opens it, its track too; its buttons say their own.
     node.addEventListener("click", (event) => {
       const button = event.target.closest("button");
@@ -310,7 +315,8 @@ export function lineView({ host, onOpen, onClear, onRange }) {
         const above = lane.from
           ? mine.findLastIndex((each, i) => i < at && each.id === lane.from)
           : -1;
-        return laneNode(lane, nowMs / 1000, manyRepos, above < 0 ? 0 : at - above);
+        if (above < 0) return laneNode(lane, nowMs / 1000, manyRepos);
+        return laneNode(lane, nowMs / 1000, manyRepos, at - above, mine[above]);
       });
       parts.push(head, ...rows);
     }

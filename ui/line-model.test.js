@@ -160,19 +160,25 @@ test("an issue whose pull request waits rests over it, and an agent on the issue
       parentIssueId: "issue:/r::1",
     });
   const issue = item(1, [stage("review_ci", "attention")], { linkedPrItem: { number: 7 } });
-  for (const state of ["attention", "active"]) {
-    const [over, under] = lanesOf({ flatItems: [issue, pr(state)] }, { nowMs });
-    assert.deepEqual(
-      [over.id, over.group, over.tone, over.ask, over.why, over.next],
-      ["issue:/r::1", "next", "rest", "Open", "Goes on in pull request #7", []],
-    );
-    assert.deepEqual(
-      [under.id, under.from, under.group, under.shelf, over.shelf],
-      state === "attention"
-        ? ["pr:/r::7", over.id, "you", "you", "you"]
-        : ["pr:/r::7", over.id, "work", "work", "work"],
-    );
-  }
+  const [over, under] = lanesOf({ flatItems: [issue, pr("attention")] }, { nowMs });
+  assert.deepEqual(
+    [over.id, over.group, over.tone, over.ask, over.why, over.next],
+    ["issue:/r::1", "next", "rest", "Open", "Goes on in pull request #7", []],
+  );
+  assert.deepEqual(
+    [under.id, under.from, under.group, under.shelf, over.shelf],
+    ["pr:/r::7", over.id, "you", "you", "you"],
+  );
+  // What the issue alone asks is not the pull request's to ask: it goes on waiting.
+  const [asks, checks] = lanesOf({ flatItems: [issue, pr("active")] }, { nowMs });
+  assert.deepEqual(
+    [asks.group, asks.ask, asks.shelf, checks.group, checks.shelf, checks.from],
+    ["you", "Review", "you", "work", "you", asks.id],
+  );
+  // Neither waits: the pull request's lane is the one that goes on.
+  const calm = item(1, [stage("review_ci", "upcoming")], { linkedPrItem: { number: 7 } });
+  const [rests] = lanesOf({ flatItems: [calm, pr("active")] }, { nowMs });
+  assert.deepEqual([rests.group, rests.shelf, rests.stage], ["next", "work", "open_pr"]);
   // An agent fixes the pull request under its issue: what it waits for is in hand.
   const busy = item(1, [stage("review_ci", "active")], { linkedPrItem: { number: 7 } });
   const lanes = lanesOf({ flatItems: [busy, pr("failed")] }, { nowMs });
@@ -274,13 +280,18 @@ test("the notes a pull request was opened for stand over it, ended where it bega
   const reviewed = { ...pull, prReviewPipeline: { id: "R1" } };
   assert.equal(lanesOf({ flatItems: [reviewed] }, { nowMs, runById }).length, 1);
   assert.equal(lanesOf({ flatItems: [pull] }, { nowMs }).length, 1, "a run not known");
+  // A thread that took up a pull request already there did not lead to it.
+  const late = new Map([["R1", { ...run, startedAt: born + 60 }]]);
+  assert.equal(lanesOf({ flatItems: [pull] }, { nowMs, runById: late }).length, 1);
 });
 
 test("the plan an issue was published from stands over it, and its pull request under", () => {
+  // Before the issue was opened (`item`).
+  const MADE = Date.parse("2026-11-30T00:00:00Z") / 1000;
   const plan = {
     id: "P3",
     title: "Cache it",
-    createdAt: NOW - 7200,
+    createdAt: MADE,
     publishedIssues: [{ number: 1 }],
   };
   const issue = item(1, [stage("implement", "active")], { plan });
@@ -298,7 +309,7 @@ test("the plan an issue was published from stands over it, and its pull request 
       ["#7", "pr", "you", 2],
     ],
   );
-  assert.equal(lanes[0].born, NOW - 7200);
+  assert.equal(lanes[0].born, MADE);
 
   // A plan made for an issue that was there before is a stage of the issue.
   const asked = { ...plan, sourceIssue: { number: 1 } };
@@ -307,4 +318,9 @@ test("the plan an issue was published from stands over it, and its pull request 
     { nowMs },
   );
   assert.deepEqual(own.map(laneTag), ["#1"]);
+  const after = { ...plan, createdAt: NOW };
+  assert.equal(lanesOf({ flatItems: [item(1, [], { plan: after })] }, { nowMs }).length, 1);
+  // The broken colours the room though it stands under what it came from.
+  const failing = { ...pull, timeline: item(7, [stage("merge", "failed")]).timeline };
+  assert.equal(moodOf(lanesOf({ flatItems: [failing, issue] }, { nowMs })), "fail");
 });

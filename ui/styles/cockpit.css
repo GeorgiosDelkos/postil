@@ -720,7 +720,8 @@
 
 .line-fork {
   position: absolute;
-  bottom: 50%;
+  /* Its end on the middle of the seam, a pixel high under the lane's middle. */
+  bottom: calc(50% - 0.5px);
   width: 16px;
   overflow: visible;
   fill: none;

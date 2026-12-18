@@ -1062,7 +1062,7 @@ test("a pull request stands under the issue it is for, a line dropping into it w
   // The line leaves the issue's seam and arrives at the pull request's, which begins there:
   // two hours ago, well inside the axis.
   assert.ok(Math.abs(shape.fork.top - shape.parentSeam.top) <= 1, "from the issue's seam");
-  assert.ok(Math.abs(shape.fork.bottom - shape.seam.bottom) <= 1, "into its own");
+  assert.ok(Math.abs(shape.fork.bottom - (shape.seam.top + 0.5)) <= 1, "into its own");
   assert.ok(Math.abs(shape.fork.right - shape.seam.left) <= 1, "which begins there");
   assert.ok(shape.fork.left > shape.track.left + 40 && shape.fork.right < shape.track.right);
   assert.ok(Math.abs(shape.parentSeam.left - shape.track.left) <= 1, "the issue's runs whole");

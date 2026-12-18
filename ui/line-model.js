@@ -325,6 +325,8 @@ function notesBehind(lane, runById) {
   if (!run || item.parentIssueId || run.review) return null;
   const from = run.startedAt ?? null;
   const ended = lane.born ?? run.endedAt ?? from;
+  // A thread that took up a pull request already there did not lead to it.
+  if (from !== null && ended !== null && from > ended) return null;
   return sourceLaneOf(lane, {
     id: run.id,
     kind: "note",
@@ -356,6 +358,7 @@ function planBehind(lane) {
   const published = (plan?.publishedIssues ?? []).some((each) => each?.number === item.number);
   if (!published || plan.sourceIssue?.number === item.number) return null;
   const born = secondsOf(plan.createdAt);
+  if (born !== null && lane.born !== null && born > lane.born) return null;
   return sourceLaneOf(lane, {
     id: plan.id,
     kind: "plan",
@@ -375,7 +378,7 @@ const PULL_STAGES = new Set(["review_ci", "peer_review", "merge"]);
 // (`shelf`).
 //
 // An issue whose own pull request is what waits has handed the work on: its lane rests, and
-// the pull request's asks. While an agent is on the issue the pull request has no lane of its
+// the pull request's asks, unless the issue alone waits for the engineer. While an agent is on the issue the pull request has no lane of its
 // own: what waits on it is what the agent is at.
 export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.now() } = {}) {
   const lanes = new Map();
@@ -390,7 +393,10 @@ export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.no
       continue;
     }
     lane.from = parent.id;
-    if (spoken && PULL_STAGES.has(parent.stage)) {
+    // Not while the issue waits for the engineer and its pull request does not: what the
+    // issue asks (an answer, its own work to push) is not the pull request's to ask.
+    const handed = lane.group === "you" || parent.group !== "you";
+    if (spoken && handed && PULL_STAGES.has(parent.stage)) {
       Object.assign(parent, {
         group: "next",
         tone: "rest",
@@ -446,8 +452,10 @@ function gathered(lanes) {
 // The light of the room: warm while something waits, red while the first thing is broken, calm
 // otherwise.
 export function moodOf(lanes) {
-  const first = lanes.find((lane) => lane.group === "you");
-  return first ? first.tone : "work";
+  // The broken come first of what waits, but for one that stands under what it came from.
+  const waiting = lanes.filter((lane) => lane.group === "you");
+  if (waiting.some((lane) => lane.tone === "fail")) return "fail";
+  return waiting[0]?.tone ?? "work";
 }
 
 // What a lane is called in one short breath: "#12", "P3", "Notes", "R7".
