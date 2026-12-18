@@ -365,6 +365,13 @@ fn auto_answer(
 }
 
 /// Picks the preferred permission response kinds (`Reject*` vs `Allow*`) for an ACP tool call.
+///
+/// Rejects:
+/// - any non-read tool call during a read-only run,
+/// - merge tool calls (`gh pr merge`, `git merge`, merge APIs/MCP tools) when `forbid_merge` is
+///   set (pipelines), and
+/// - irreversible or history-rewriting git commands (`git reset --hard`, `git push --force`,
+///   `git clean -f`, `git stash drop/clear`, plus `git rebase` on pipelines) on all runs.
 pub(super) fn permission_kinds(
     kind: Option<ToolKind>,
     title: Option<&str>,
@@ -374,12 +381,56 @@ pub(super) fn permission_kinds(
 ) -> [PermissionKind; 2] {
     let reads = is_read_only_tool_call(kind, title, input);
     let blocked_merge = forbid_merge && is_merge_tool_call(kind, title, input);
+    let blocked_destructive = is_destructive_tool_call(kind, title, input, forbid_merge);
     // Once, else always. With neither offered the request waits for the engineer.
-    if blocked_merge || (read_only && !reads) {
+    if blocked_merge || blocked_destructive || (read_only && !reads) {
         [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
     } else {
         [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
     }
+}
+
+/// Which class of shell command a permission guard is checking for.
+#[derive(Clone, Copy)]
+enum ShellGuard {
+    /// Merging a PR or git branch (`gh pr merge`, `git merge`, GitHub merge APIs).
+    Merge,
+    /// Irreversible git commands (`git reset --hard`, force/delete `git push`, `git clean -f`,
+    /// `git stash drop/clear`), plus `git rebase` when `forbid_rebase` is true.
+    Destructive { forbid_rebase: bool },
+}
+
+/// Whether an ACP tool permission request attempts an irreversible or history-rewriting git
+/// command (`git reset --hard`, force/delete `git push`, `git clean -f`, `git stash drop/clear`,
+/// and — when `forbid_rebase` is true on pipelines — `git rebase`). File edits, reads, and safe
+/// git commands (`git reset HEAD file`, `git push origin branch`, `git clean -n`) return `false`.
+pub(super) fn is_destructive_tool_call(
+    kind: Option<ToolKind>,
+    title: Option<&str>,
+    input: Option<&Value>,
+    forbid_rebase: bool,
+) -> bool {
+    if matches!(
+        kind,
+        Some(
+            ToolKind::Read
+                | ToolKind::Search
+                | ToolKind::Think
+                | ToolKind::Edit
+                | ToolKind::Delete
+                | ToolKind::Move
+                | ToolKind::SwitchMode
+                | ToolKind::Fetch
+        )
+    ) {
+        return false;
+    }
+    tool_call_matches_shell_guard(
+        kind,
+        title,
+        input,
+        ShellGuard::Destructive { forbid_rebase },
+    )
 }
 
 /// Whether an ACP tool permission request attempts to merge a pull request or git branch
@@ -413,12 +464,25 @@ pub(super) fn is_merge_tool_call(
         return true;
     }
 
+    if let Some(input) = input
+        && let Some(url) = input.get("url").and_then(Value::as_str)
+        && is_github_merge_api_arg(url)
+    {
+        return true;
+    }
+
+    tool_call_matches_shell_guard(kind, title, input, ShellGuard::Merge)
+}
+
+/// Inspects an execute/other ACP tool call's `input` (`command`, `cmd`, `script`, `args`, `argv`)
+/// and execute `title` against `guard`.
+fn tool_call_matches_shell_guard(
+    kind: Option<ToolKind>,
+    title: Option<&str>,
+    input: Option<&Value>,
+    guard: ShellGuard,
+) -> bool {
     if let Some(input) = input {
-        if let Some(url) = input.get("url").and_then(Value::as_str)
-            && is_github_merge_api_arg(url)
-        {
-            return true;
-        }
         let extra_args: Vec<String> = ["args", "argv"]
             .into_iter()
             .find_map(|key| input.get(key).and_then(Value::as_array))
@@ -432,13 +496,13 @@ pub(super) fn is_merge_tool_call(
         for key in ["command", "cmd", "script"] {
             if let Some(val) = input.get(key) {
                 if let Some(text) = val.as_str() {
-                    if command_attempts_merge(text) {
+                    if command_matches_guard(text, guard, 0) {
                         return true;
                     }
                     if !extra_args.is_empty() {
                         let mut combined = tokenize_shell_segment(text);
                         combined.extend(extra_args.iter().cloned());
-                        if tokens_attempt_merge(&combined, 0) {
+                        if tokens_match_guard(&combined, guard, 0) {
                             return true;
                         }
                     }
@@ -450,13 +514,13 @@ pub(super) fn is_merge_tool_call(
                         .map(str::to_owned)
                         .collect();
                     tokens.extend(extra_args.iter().cloned());
-                    if !tokens.is_empty() && tokens_attempt_merge(&tokens, 0) {
+                    if !tokens.is_empty() && tokens_match_guard(&tokens, guard, 0) {
                         return true;
                     }
                 }
             }
         }
-        if !extra_args.is_empty() && tokens_attempt_merge(&extra_args, 0) {
+        if !extra_args.is_empty() && tokens_match_guard(&extra_args, guard, 0) {
             return true;
         }
     }
@@ -471,7 +535,7 @@ pub(super) fn is_merge_tool_call(
             .or_else(|| trimmed.strip_prefix("run "))
             .or_else(|| trimmed.strip_prefix("Execute "))
             .unwrap_or(trimmed);
-        if command_attempts_merge(candidate) {
+        if command_matches_guard(candidate, guard, 0) {
             return true;
         }
     }
@@ -499,17 +563,13 @@ fn is_merge_mcp_tool(title: &str) -> bool {
     )
 }
 
-fn command_attempts_merge(command: &str) -> bool {
-    command_attempts_merge_depth(command, 0)
-}
-
-fn command_attempts_merge_depth(command: &str, depth: usize) -> bool {
+fn command_matches_guard(command: &str, guard: ShellGuard, depth: usize) -> bool {
     if depth > 4 {
         return false;
     }
     for segment in split_shell_segments(command) {
         let tokens = tokenize_shell_segment(&segment);
-        if tokens_attempt_merge(&tokens, depth) {
+        if tokens_match_guard(&tokens, guard, depth) {
             return true;
         }
     }
@@ -661,7 +721,12 @@ enum WrapperAction {
     Stop,
 }
 
-fn step_shell_wrapper(tokens: &[String], idx: usize, depth: usize) -> WrapperAction {
+fn step_shell_wrapper(
+    tokens: &[String],
+    idx: usize,
+    guard: ShellGuard,
+    depth: usize,
+) -> WrapperAction {
     let tok = tokens[idx].as_str();
     if is_env_assignment(tok)
         || matches!(
@@ -689,7 +754,7 @@ fn step_shell_wrapper(tokens: &[String], idx: usize, depth: usize) -> WrapperAct
         }
         "eval" => {
             let joined = tokens[idx + 1..].join(" ");
-            WrapperAction::Matched(command_attempts_merge_depth(&joined, depth + 1))
+            WrapperAction::Matched(command_matches_guard(&joined, guard, depth + 1))
         }
         "env" => {
             let mut next = idx + 1;
@@ -697,7 +762,7 @@ fn step_shell_wrapper(tokens: &[String], idx: usize, depth: usize) -> WrapperAct
                 let flag = tokens[next].as_str();
                 if matches!(flag, "-S" | "--split-string") {
                     if let Some(script) = tokens.get(next + 1)
-                        && command_attempts_merge_depth(script, depth + 1)
+                        && command_matches_guard(script, guard, depth + 1)
                     {
                         return WrapperAction::Matched(true);
                     }
@@ -745,13 +810,13 @@ fn step_shell_wrapper(tokens: &[String], idx: usize, depth: usize) -> WrapperAct
             WrapperAction::Advance(next)
         }
         "sh" | "bash" | "zsh" | "dash" => {
-            WrapperAction::Matched(shell_dash_c_attempts_merge(&tokens[idx + 1..], depth))
+            WrapperAction::Matched(shell_dash_c_matches_guard(&tokens[idx + 1..], guard, depth))
         }
         _ => WrapperAction::Stop,
     }
 }
 
-fn shell_dash_c_attempts_merge(args: &[String], depth: usize) -> bool {
+fn shell_dash_c_matches_guard(args: &[String], guard: ShellGuard, depth: usize) -> bool {
     let mut sub = 0;
     let mut saw_c = false;
     while sub < args.len() {
@@ -782,16 +847,16 @@ fn shell_dash_c_attempts_merge(args: &[String], depth: usize) -> bool {
     saw_c
         && args
             .get(sub)
-            .is_some_and(|script| command_attempts_merge_depth(script, depth + 1))
+            .is_some_and(|script| command_matches_guard(script, guard, depth + 1))
 }
 
-fn tokens_attempt_merge(tokens: &[String], depth: usize) -> bool {
+fn tokens_match_guard(tokens: &[String], guard: ShellGuard, depth: usize) -> bool {
     if depth > 4 || tokens.is_empty() {
         return false;
     }
     let mut idx = 0;
     while idx < tokens.len() {
-        match step_shell_wrapper(tokens, idx, depth) {
+        match step_shell_wrapper(tokens, idx, guard, depth) {
             WrapperAction::Advance(next) => idx = next,
             WrapperAction::Matched(matched) => return matched,
             WrapperAction::Stop => break,
@@ -803,15 +868,21 @@ fn tokens_attempt_merge(tokens: &[String], depth: usize) -> bool {
     };
     let bin = exe_basename(first).to_ascii_lowercase();
     let rest = &tokens[idx + 1..];
-    match bin.as_str() {
-        "git" => git_tokens_attempt_merge(rest),
-        "gh" => gh_tokens_attempt_merge(rest),
-        "curl" | "http" | "wget" => rest.iter().any(|t| is_github_merge_api_arg(t)),
-        _ => false,
+    match guard {
+        ShellGuard::Merge => match bin.as_str() {
+            "git" => git_subcommand(rest).is_some_and(|(sub, _)| sub.eq_ignore_ascii_case("merge")),
+            "gh" => gh_tokens_attempt_merge(rest),
+            "curl" | "http" | "wget" => rest.iter().any(|t| is_github_merge_api_arg(t)),
+            _ => false,
+        },
+        ShellGuard::Destructive { forbid_rebase } => {
+            bin == "git" && git_tokens_are_destructive(rest, forbid_rebase)
+        }
     }
 }
 
-fn git_tokens_attempt_merge(args: &[String]) -> bool {
+/// Returns `(subcommand, rest_args)` for `git <global-flags> <subcommand> <rest_args>`.
+fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -831,9 +902,129 @@ fn git_tokens_attempt_merge(args: &[String]) -> bool {
             i += 1;
             continue;
         }
-        return arg.eq_ignore_ascii_case("merge");
+        return Some((arg, &args[i + 1..]));
+    }
+    None
+}
+
+/// Whether `git <args>` is an irreversible or history-rewriting operation (`reset --hard`,
+/// force/delete `push`, `clean -f`, `stash drop/clear`, or `rebase` when `forbid_rebase` is set).
+fn git_tokens_are_destructive(args: &[String], forbid_rebase: bool) -> bool {
+    let Some((sub, rest)) = git_subcommand(args) else {
+        return false;
+    };
+    if sub.eq_ignore_ascii_case("reset") {
+        return rest
+            .iter()
+            .take_while(|a| a.as_str() != "--")
+            .any(|a| a == "--hard");
+    }
+    if sub.eq_ignore_ascii_case("push") {
+        return git_push_is_destructive(rest);
+    }
+    if sub.eq_ignore_ascii_case("clean") {
+        return git_clean_is_destructive(rest);
+    }
+    if sub.eq_ignore_ascii_case("stash") {
+        return rest
+            .iter()
+            .find(|a| !a.starts_with('-'))
+            .is_some_and(|action| {
+                action.eq_ignore_ascii_case("drop") || action.eq_ignore_ascii_case("clear")
+            });
+    }
+    forbid_rebase && sub.eq_ignore_ascii_case("rebase")
+}
+
+/// Whether `git push <rest>` force-pushes, mirrors, or deletes a remote ref.
+fn git_push_is_destructive(rest: &[String]) -> bool {
+    let mut i = 0;
+    let mut after_double_dash = false;
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+            i += 1;
+            continue;
+        }
+        if !after_double_dash {
+            if matches!(
+                arg,
+                "-o" | "--push-option" | "--repo" | "--receive-pack" | "--exec"
+            ) {
+                i += 2;
+                continue;
+            }
+            if matches!(
+                arg,
+                "-f" | "--force"
+                    | "--force-with-lease"
+                    | "--force-if-includes"
+                    | "--mirror"
+                    | "-d"
+                    | "--delete"
+            ) || arg.starts_with("--force-with-lease=")
+            {
+                return true;
+            }
+            if let Some(short) = arg.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+                if !short.starts_with('o') && (short.contains('f') || short.contains('d')) {
+                    return true;
+                }
+                i += 1;
+                continue;
+            }
+            if arg.starts_with("--") {
+                i += 1;
+                continue;
+            }
+        }
+        // Positional refspec: `+src:dst` force-updates and `:dst` deletes a remote ref.
+        if arg.starts_with('+') || arg.starts_with(':') {
+            return true;
+        }
+        i += 1;
     }
     false
+}
+
+/// Whether `git clean <rest>` actually deletes untracked files (has `-f`/`--force` without
+/// dry-run).
+fn git_clean_is_destructive(rest: &[String]) -> bool {
+    let mut has_force = false;
+    let mut has_dry_run = false;
+    let mut i = 0;
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        // `-e <pattern>` / `--exclude <pattern>` consumes the next token as a glob pattern so
+        // `-e -n` cannot disguise a destructive clean as a dry run.
+        if matches!(arg, "-e" | "--exclude") {
+            i += 2;
+            continue;
+        }
+        if arg == "--force" {
+            has_force = true;
+        } else if arg == "--dry-run" {
+            has_dry_run = true;
+        } else if let Some(short) = arg.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+            let flags = short.split('e').next().unwrap_or("");
+            if flags.contains('f') {
+                has_force = true;
+            }
+            if flags.contains('n') {
+                has_dry_run = true;
+            }
+            if short.ends_with('e') {
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    has_force && !has_dry_run
 }
 
 fn gh_tokens_attempt_merge(args: &[String]) -> bool {

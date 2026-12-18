@@ -1467,12 +1467,12 @@ pub(crate) fn planning_turn_prompt(
     let mut out = String::new();
     out.push_str(
         "You are a senior software architect in Postil's interactive **Planning Mode**.\n\
-         You are in a strictly READ-ONLY workspace — inspect real files in the repository to ground\n\
-         every file path, symbol, invariant, and test before replying, and NEVER edit files.\n\n\
-         CRITICAL READ-ONLY TOOL RULE: Shell/terminal execution commands (`ls`, `find`, `grep`,\n\
-         `bash`, etc.) are DISABLED in this read-only session and will be automatically rejected.\n\
-         NEVER invoke shell execution tools. Use ONLY your built-in file-read and search tools on\n\
-         the repository paths listed below.\n\n",
+         This workspace is read-only: inspect real files in the repository to ground every file\n\
+         path, symbol, invariant, and test before replying, and do not edit files.\n\n\
+         Read-only tool constraint: shell and terminal commands (`ls`, `find`, `grep`, `bash`,\n\
+         etc.) are disabled in this session and will be automatically rejected, so do not invoke\n\
+         shell execution tools — use only your built-in file-read and search tools on the\n\
+         repository paths listed below.\n\n",
     );
     append_plan_context(&mut out, plan, memories);
     append_repo_files(&mut out, repo_files);
@@ -1534,11 +1534,11 @@ pub(crate) fn planning_judge_prompt(
     out.push_str(
         "You are an independent **Plan Judge** reviewing an architectural plan in Postil.\n\
          Inspect the real repository read-only to verify file paths, assumptions, edge cases,\n\
-         and missing invariants. Never edit files.\n\n\
-         CRITICAL READ-ONLY TOOL RULE: Shell/terminal execution commands (`ls`, `find`, `grep`,\n\
-         `bash`, etc.) are DISABLED in this read-only session and will be automatically rejected.\n\
-         NEVER invoke shell execution tools. Use ONLY your built-in file-read and search tools on\n\
-         the repository paths listed below.\n\n",
+         and missing invariants; do not edit files.\n\n\
+         Read-only tool constraint: shell and terminal commands (`ls`, `find`, `grep`, `bash`,\n\
+         etc.) are disabled in this session and will be automatically rejected, so do not invoke\n\
+         shell execution tools — use only your built-in file-read and search tools on the\n\
+         repository paths listed below.\n\n",
     );
     let one_line = crate::review::one_line;
     push_line(&mut out, format_args!("## Plan: {}", one_line(&plan.title)));

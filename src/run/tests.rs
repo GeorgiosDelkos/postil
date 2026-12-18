@@ -255,3 +255,101 @@ fn permission_kinds_rejects_merge_calls_when_forbid_merge_is_set() {
         [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
     );
 }
+
+#[test]
+fn is_destructive_tool_call_blocks_irreversible_git_commands_and_allows_safe_ones() {
+    let exec = |cmd: &str, forbid_rebase: bool| {
+        is_destructive_tool_call(
+            Some(ToolKind::Execute),
+            Some("Bash"),
+            Some(&serde_json::json!({ "command": cmd })),
+            forbid_rebase,
+        )
+    };
+    for blocked in [
+        "git reset --hard",
+        "git reset --hard HEAD~1",
+        "git -C /tmp/wt reset --hard",
+        "git push --force origin feat",
+        "git push -f origin feat",
+        "git push -uf origin feat",
+        "git push --force-with-lease origin feat",
+        "git push --force-with-lease=feat:abc origin feat",
+        "git push --force-if-includes origin feat",
+        "git push --mirror origin",
+        "git push --delete origin feat",
+        "git push -d origin feat",
+        "git push origin +HEAD:main",
+        "git push origin :old-branch",
+        "git clean -f",
+        "git clean -fd",
+        "git clean -fdx",
+        "git clean --force -d",
+        "git clean -f -e -n",
+        "git stash drop",
+        "git stash drop stash@{0}",
+        "git stash clear",
+        "echo ok && git reset --hard",
+        "bash -c 'git push --force origin main'",
+        "env FOO=1 git clean -fd",
+    ] {
+        assert!(
+            exec(blocked, false),
+            "must block destructive cmd: {blocked}"
+        );
+    }
+
+    // `git rebase` is blocked on pipelines (`forbid_rebase = true`) and allowed on manual runs.
+    assert!(exec("git rebase main", true));
+    assert!(exec("git -C . rebase origin/main", true));
+    assert!(!exec("git rebase main", false));
+
+    for allowed in [
+        "git reset HEAD src/lib.rs",
+        "git reset --soft HEAD~1",
+        "git push origin feat/branch",
+        "git push -u origin feat/branch",
+        "git push -o force=false origin feat",
+        "git clean -n",
+        "git clean --dry-run -fd",
+        "git stash",
+        "git stash push -m wip",
+        "git stash pop",
+        "git stash list",
+        "git status",
+        "cargo test git_reset_hard",
+        "echo 'git reset --hard'",
+    ] {
+        assert!(!exec(allowed, true), "must allow safe command: {allowed}");
+    }
+
+    // Editing or reading files mentioning destructive git commands is never blocked.
+    assert!(!is_destructive_tool_call(
+        Some(ToolKind::Edit),
+        Some("src/run/events.rs"),
+        Some(&serde_json::json!({ "command": "git reset --hard" })),
+        true,
+    ));
+
+    // `permission_kinds` rejects destructive commands even on non-pipeline writable runs.
+    assert_eq!(
+        permission_kinds(
+            Some(ToolKind::Execute),
+            Some("Bash"),
+            Some(&serde_json::json!({ "command": "git reset --hard" })),
+            false,
+            false,
+        ),
+        [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
+    );
+    assert_eq!(
+        permission_kinds(
+            Some(ToolKind::Execute),
+            Some("Bash"),
+            Some(&serde_json::json!({ "command": "git rebase main" })),
+            false,
+            true,
+        ),
+        [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
+    );
+}

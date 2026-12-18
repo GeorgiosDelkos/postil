@@ -239,8 +239,9 @@ pub(crate) fn directive(
     let body = match (task, access) {
         (SkillTask::IssuePlan, _) => format!(
             "Load and follow the planning methodology from your {list} {noun}. \
-             Stay strictly read-only (do not edit or create any files, and do NOT run shell or \
-             terminal commands), and still end your reply with the required JSON block below."
+             Stay strictly read-only (do not edit or create any files, and do not run shell or \
+             terminal commands because they are disabled in read-only mode), and still end your \
+             reply with the required JSON block below."
         ),
         (SkillTask::IssueImplement | SkillTask::Implement, _) => {
             if agent == "Claude" {
@@ -258,14 +259,14 @@ pub(crate) fn directive(
         }
         (SkillTask::PrReview, _) => format!(
             "Load and apply the review methodology from your {list} {noun}. \
-             Do NOT edit any files (`--fix`), do NOT run shell or terminal commands, do NOT merge \
-             any pull request, and do NOT post comments or reviews directly to GitHub \
+             Do not edit any files (`--fix`), do not run shell or terminal commands, do not merge \
+             any pull request, and do not post comments or reviews directly to GitHub \
              (`--comment`, `--submit`, `--approve`, or pending reviews): return your findings \
              strictly in the format required below."
         ),
         (SkillTask::Review, SkillAccess::ReadOnly) => format!(
             "Load and apply the review methodology from your {list} {noun}. \
-             Do NOT edit any files (`--fix`), do NOT run shell or terminal commands, and do NOT \
+             Do not edit any files (`--fix`), do not run shell or terminal commands, and do not \
              post comments externally: return your findings strictly in the format required below."
         ),
         (SkillTask::Review, SkillAccess::ReadWrite) => format!(
@@ -659,9 +660,9 @@ mod tests {
             grok_pr.contains("`/review` and `/code-review`"),
             "{grok_pr}"
         );
-        assert!(grok_pr.contains("Do NOT edit any files"), "{grok_pr}");
+        assert!(grok_pr.contains("Do not edit any files"), "{grok_pr}");
         assert!(
-            grok_pr.contains("do NOT run shell or terminal commands"),
+            grok_pr.contains("do not run shell or terminal commands"),
             "{grok_pr}"
         );
         assert!(grok_pr.contains("GitHub"), "{grok_pr}");
@@ -670,11 +671,11 @@ mod tests {
             directive("Claude", SkillTask::Review, SkillAccess::ReadOnly, None).unwrap();
         assert!(claude_review.contains("`/code-review`"), "{claude_review}");
         assert!(
-            claude_review.contains("Do NOT edit any files"),
+            claude_review.contains("Do not edit any files"),
             "{claude_review}"
         );
         assert!(
-            claude_review.contains("do NOT run shell or terminal commands"),
+            claude_review.contains("do not run shell or terminal commands"),
             "{claude_review}"
         );
     }

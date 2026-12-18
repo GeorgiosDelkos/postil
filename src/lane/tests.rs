@@ -903,8 +903,8 @@ fn resolve_conflicts_implement_prompt_merges_base_without_rebasing_or_merging_pr
     );
     assert!(prompt.contains("Merge conflict resolution:"), "{prompt}");
     assert!(prompt.contains("git merge deadbeef1234"), "{prompt}");
-    assert!(prompt.contains("do NOT run `git fetch`"), "{prompt}");
-    assert!(prompt.contains("NEVER run `git rebase`"), "{prompt}");
+    assert!(prompt.contains("do not run `git fetch`"), "{prompt}");
+    assert!(prompt.contains("do not run `git rebase`"), "{prompt}");
     assert!(
         prompt.contains("Never merge this pull request or merge into the base/default branch"),
         "{prompt}"
@@ -926,7 +926,7 @@ fn resolve_conflicts_implement_prompt_merges_base_without_rebasing_or_merging_pr
         "read-only conflict plan prompt must not instruct running git shell commands:\n{hard_plan}"
     );
     assert!(
-        hard_plan.contains("NEVER prescribe `git rebase`"),
+        hard_plan.contains("must not prescribe `git rebase`"),
         "{hard_plan}"
     );
 
@@ -993,7 +993,7 @@ fn all_read_only_prompts_forbid_shell_commands_in_opening_paragraph() {
     for prompt in prompts {
         let opening = prompt.split("\n\n").next().unwrap_or_default();
         assert!(
-            opening.contains("Do NOT run shell or terminal commands"),
+            opening.contains("Do not run shell or terminal commands"),
             "read-only prompt must forbid shell commands before first paragraph break:\n{opening}"
         );
     }

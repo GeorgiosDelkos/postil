@@ -75,12 +75,20 @@ const DENIED_HOME_CONFIG_FILES: &[&str] = &[
     ".codex/AGENTS.md",
     ".gemini/settings.json",
     ".gemini/GEMINI.md",
-    // Deny modifying/renaming the parent directory itself so an agent cannot swap it with a
-    // symlink to bypass the `mcp_config.json` literal deny.
+    // Deny modifying/renaming the parent directories themselves so an agent cannot swap them with
+    // symlinks to bypass the `mcp_config.json` literal denies, while keeping ephemeral session
+    // subfolders writable inside them.
     ".gemini/antigravity",
     ".gemini/antigravity/mcp_config.json",
+    ".gemini/antigravity-cli",
+    ".gemini/antigravity-cli/mcp_config.json",
+    ".gemini/antigravity-ide",
+    ".gemini/antigravity-ide/mcp_config.json",
     ".grok/settings.json",
     ".grok/user-settings.json",
+    ".grok/config.toml",
+    ".grok/trusted_folders.toml",
+    ".grok/GROK.md",
 ];
 
 /// Persistent agent hook, command, skill, and plugin directories under `$HOME` denied for
@@ -93,7 +101,12 @@ const DENIED_HOME_CONFIG_DIRS: &[&str] = &[
     ".claude/skills",
     ".claude/plugins",
     ".codex/skills",
+    ".gemini/config",
+    ".gemini/hooks",
     ".gemini/skills",
+    ".grok/hooks",
+    ".grok/rules",
+    ".grok/skills",
 ];
 
 /// Containment mode for [`agent_command`].
@@ -602,6 +615,20 @@ mod tests {
         assert!(
             profile.contains("(deny file-write* (literal \"/Users/dev/.gemini/antigravity\"))")
         );
+        assert!(
+            profile.contains("(deny file-write* (literal \"/Users/dev/.gemini/antigravity-cli\"))")
+        );
+        assert!(profile.contains("(deny file-write* (subpath \"/Users/dev/.gemini/config\"))"));
+        assert!(profile.contains("(deny file-write* (subpath \"/Users/dev/.gemini/hooks\"))"));
+        assert!(profile.contains("(deny file-write* (literal \"/Users/dev/.grok/config.toml\"))"));
+        assert!(
+            profile
+                .contains("(deny file-write* (literal \"/Users/dev/.grok/trusted_folders.toml\"))")
+        );
+        assert!(profile.contains("(deny file-write* (literal \"/Users/dev/.grok/GROK.md\"))"));
+        assert!(profile.contains("(deny file-write* (subpath \"/Users/dev/.grok/hooks\"))"));
+        assert!(profile.contains("(deny file-write* (subpath \"/Users/dev/.grok/rules\"))"));
+        assert!(profile.contains("(deny file-write* (subpath \"/Users/dev/.grok/skills\"))"));
         assert!(!profile.contains("(allow file-write* (subpath \"/Users/dev/.npm\"))"));
         assert!(!profile.contains("(allow file-write* (subpath \"/Users/dev/.cache\"))"));
         assert!(

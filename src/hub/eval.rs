@@ -316,7 +316,7 @@ fn append_pr_metadata(text: &mut String, item: &HubItem, local_branch: Option<&s
             writeln!(
                 text,
                 "Local checkout note: the working tree is currently on this PR's own branch \
-                 (`{}`). Commits on HEAD are this PR's own unmerged work — do NOT mark it \
+                 (`{}`). Commits on HEAD are this PR's own unmerged work — do not mark it \
                  `possiblyFixed` just because its changes are present locally.",
                 review::one_line(local)
             )
@@ -360,9 +360,9 @@ pub(crate) fn build_issue_eval_prompt(
     };
     let mut text = format!(
         "You are evaluating an open {kind_title} against the current state of this repository. \
-         You are strictly read-only: do NOT edit, create, or delete any files, do NOT run shell \
+         You are strictly read-only: do not edit, create, or delete any files, do not run shell \
          or terminal commands (`git`, `ls`, `find`, `grep`, `bash`, etc. are disabled and will be \
-         automatically rejected), and do NOT access GitHub or external networks. Use only your \
+         automatically rejected), and do not access GitHub or external networks. Use only your \
          built-in file-read and search tools to inspect the repository. Keep this triage check \
          fast and focused: inspect only the \
          2–5 most relevant files or symbol searches needed to confirm relevance, priority, and \
@@ -1606,7 +1606,7 @@ mod tests {
 
         // When checked out on `feat/cache`, warn not to mark the PR's own commits `possiblyFixed`.
         let on_pr = build_issue_eval_prompt(&pr, &[], &[], Some("feat/cache"));
-        assert!(on_pr.contains("do NOT mark it `possiblyFixed`"), "{on_pr}");
+        assert!(on_pr.contains("do not mark it `possiblyFixed`"), "{on_pr}");
     }
 
     #[test]

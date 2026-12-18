@@ -274,16 +274,17 @@ impl fmt::Debug for MemoryBlock {
 pub(crate) fn propose_prompt(work: &Work) -> String {
     let mut text = String::from(
         "You are reviewing work another coding agent did in this repository. Do not change \
-         any file, and do NOT run shell or terminal commands (`git`, `ls`, `find`, `grep`, \
-         `bash`, etc. are disabled in read-only mode and will be automatically rejected): use \
+         any file, and do not run shell or terminal commands (`git`, `ls`, `find`, `grep`, \
+         `bash`, etc. are disabled in read-only mode and will be automatically rejected); use \
          only your built-in file-read and search tools.\n\n",
     );
     context(&mut text, work);
     rated_low(&mut text, work);
     text.push_str(
         "Review the changes against the notes: wrong behaviour, a note not addressed, a change \
-         the notes did not ask for, missing tests. Read the files as they are now where you \
-         need more context.\n\n",
+         the notes did not ask for, missing tests. Back each behavioral claim with a file and \
+         line as evidence, skip formatting or checks CI already enforces, and cap minor style \
+         nits at five. Read the files as they are now where you need more context.\n\n",
     );
     let fields = if work.memories.is_empty() {
         "finding (what is wrong) and fix (what to change)"
@@ -1056,7 +1057,7 @@ mod tests {
         let prompt = propose_prompt(&work());
         assert!(prompt.contains("Do not change any file"), "{prompt}");
         assert!(
-            prompt.contains("do NOT run shell or terminal commands"),
+            prompt.contains("do not run shell or terminal commands"),
             "{prompt}"
         );
         assert!(prompt.contains("rename one"), "{prompt}");

@@ -544,9 +544,9 @@ pub(crate) struct PlanInputs<'a> {
 /// Agents such as `agy acp` abort their entire turn when a shell-command permission request is
 /// auto-denied by Postil's read-only guard, so read-only prompts must forbid shell execution
 /// up front.
-const READ_ONLY_NO_SHELL_RULE: &str = "Do NOT run shell or terminal commands (`git`, `ls`, \
+const READ_ONLY_NO_SHELL_RULE: &str = "Do not run shell or terminal commands (`git`, `ls`, \
      `find`, `grep`, `bash`, etc. are disabled in read-only mode and will be automatically \
-     rejected): use only your built-in file-read and search tools.";
+     rejected); use only your built-in file-read and search tools.";
 
 /// Builds the Stage 1 (`Plan`) prompt, read-only.
 pub(crate) fn plan_prompt(
@@ -760,8 +760,8 @@ pub(crate) fn issue_implement_prompt(
                 "Merge conflict resolution: this pull request currently has merge conflicts with \
                  its base branch. The latest base branch commit (`{base_oid}`) has already been \
                  fetched into this repository: inspect it and merge it directly into the current \
-                 PR branch with `git merge {base_oid}` (do NOT run `git fetch`, as remote \
-                 credentials are sandboxed, and NEVER run `git rebase` — Postil pushes \
+                 PR branch with `git merge {base_oid}` (do not run `git fetch`, because remote \
+                 credentials are sandboxed, and do not run `git rebase`, because Postil pushes \
                  fast-forward updates to the PR branch without force-pushing and requires new \
                  commits to descend from the thread's starting commit). Resolve all conflict \
                  markers cleanly while preserving the intent of both branches, commit the \
@@ -776,9 +776,9 @@ pub(crate) fn issue_implement_prompt(
             text.push_str(
                 "Merge conflict resolution: this pull request currently has merge conflicts with \
                  its base branch. Merge the latest base branch listed above into the current PR \
-                 branch (`git merge`). NEVER run `git rebase` (Postil pushes fast-forward updates \
-                 to the PR branch without force-pushing and requires new commits to descend from \
-                 the thread's starting commit). Resolve all conflict markers cleanly while \
+                 branch (`git merge`). Do not run `git rebase`, because Postil pushes fast-forward \
+                 updates to the PR branch without force-pushing and requires new commits to \
+                 descend from the thread's starting commit. Resolve all conflict markers cleanly \
                  preserving the intent of both branches, commit the completed merge (`git commit \
                  --no-edit`), fix any resulting build/test/CI failures, and run the relevant \
                  checks and tests until they pass. If resolving a conflict requires an ambiguous \
@@ -791,7 +791,7 @@ pub(crate) fn issue_implement_prompt(
             "Only implement changes directly if the resolution and fix are clear and \
              self-contained. If the task or CI failure requires a product, UX, API, security, or \
              architectural decision, is underspecified with multiple valid approaches, or appears \
-             to be a flaky/external CI infrastructure error, do NOT leave partial edits: stop and \
+             to be a flaky/external CI infrastructure error, do not leave partial edits: stop and \
              end your reply with one JSON object in a code block fenced as json with the fields: \
              needsDecision (true), reason (concise explanation of why human judgment is needed), \
              questions (array of specific questions for the engineer), and options (array of \
@@ -811,7 +811,7 @@ pub(crate) fn issue_implement_prompt(
             "Only implement changes directly if the fix is trivial, unambiguous, and \
              self-contained. If the issue or CI failure requires a product, UX, API, security, or \
              architectural decision, is underspecified with multiple valid approaches, involves \
-             merge conflicts, or appears to be a flaky/external CI infrastructure error, do NOT \
+             merge conflicts, or appears to be a flaky/external CI infrastructure error, do not \
              edit or create any files: stop and end your reply with one JSON object in a code \
              block fenced as json with the fields: needsDecision (true), reason (concise \
              explanation of why human judgment is needed), questions (array of specific questions \
@@ -839,11 +839,11 @@ fn write_conflict_plan_guidance(text: &mut String, conflict_base_oid: Option<&st
         text,
         "Merge conflict context: this writable PR run must resolve merge conflicts against the \
          pre-fetched base branch commit `{base_oid}`. Use the pull request diff and your built-in \
-         file-read and search tools to plan the resolution (do NOT run git or shell commands in \
-         this read-only stage). The implementation plan for the writable Implement stage MUST \
-         merge `{base_oid}` into the PR branch via `git merge {base_oid}` and NEVER prescribe \
-         `git rebase` or `git fetch` (remote credentials are sandboxed and Postil requires \
-         fast-forward descendants of the PR head).\n",
+         file-read and search tools to plan the resolution (do not run git or shell commands in \
+         this read-only stage). The implementation plan for the writable Implement stage must \
+         merge `{base_oid}` into the PR branch via `git merge {base_oid}` and must not prescribe \
+         `git rebase` or `git fetch`, because remote credentials are sandboxed and Postil requires \
+         fast-forward descendants of the PR head.\n",
     )
     .expect("writing to String cannot fail");
 }
@@ -945,10 +945,12 @@ pub(crate) fn pr_review_prompt(
     }
     write_pr_diff(&mut text, task);
     text.push_str(
-        "Review this pull request thoroughly for bugs, edge cases, regressions, security or \
-         concurrency issues, missing tests, and violations of team memory. Separate mechanical \
-         bugs/defects from product, API, or architectural choices that require the engineer's \
-         judgment: prefix any finding that requires a human decision with `[Decision] `.\n\n",
+        "Review this pull request for bugs, edge cases, regressions, security or concurrency \
+         issues, missing tests, and violations of team memory. Back every claim about behavior \
+         with a file and line as evidence, skip formatting or checks CI already enforces, and cap \
+         minor style or naming nits at five. Separate mechanical bugs/defects from product, API, \
+         or architectural choices that require the engineer's judgment: prefix any finding that \
+         requires a human decision with `[Decision] `.\n\n",
     );
     let fields = if memories.is_empty() {
         "finding (what is wrong) and fix (what to change)"

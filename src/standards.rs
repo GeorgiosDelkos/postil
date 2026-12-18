@@ -2,10 +2,10 @@
 //!
 //! Every agent run that writes or judges code (a run of notes, a pipeline stage, a review's
 //! proposals and judge, a CI fix, a pass over review comments), whatever the agent's vendor or
-//! built-in slash skills, receives a concise, role-specific engineering standards block
-//! covering clean code, proper data structures, invariant preservation, and thorough
-//! testing/verification, plus pointers to any repository-level engineering docs (`AGENTS.md`,
-//! `CLAUDE.md`, `docs/design.md`, etc.) and optional custom rules in `.postil/rules.md`.
+//! built-in slash skills, receives a concise, role-specific engineering standards block, plus
+//! pointers to repository-level engineering docs (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`,
+//! `GROK.md`, `docs/design.md`, etc.), optional custom rules in `.postil/rules.md`, and — for
+//! review roles — trusted repository review rules from `REVIEW.md`.
 //! Analysis runs, which only read the code and draw diagrams, get no block.
 //!
 //! The block is placed right after the fixed prompt header (and any `Agent skills:` directive)
@@ -25,10 +25,16 @@ pub(crate) const STANDARDS_PREFIX: &str = "Engineering standards:\n";
 /// Prefix of the optional fenced project rules section loaded from `.postil/rules.md`.
 const CUSTOM_RULES_HEADER: &str = "Project engineering rules (.postil/rules.md):\n";
 
+/// Prefix of the optional fenced repository review rules section loaded from `REVIEW.md`.
+const REVIEW_RULES_HEADER: &str = "Repository review rules (REVIEW.md):\n";
+
 /// Relative path of the optional repository-specific Postil rules file.
 const CUSTOM_RULES_PATH: &str = ".postil/rules.md";
 
-/// Maximum bytes of `.postil/rules.md` included in a prompt (cut marker included).
+/// Relative path of the optional repository-level code review instructions file.
+const REVIEW_RULES_PATH: &str = "REVIEW.md";
+
+/// Maximum bytes of `.postil/rules.md` or `REVIEW.md` included in a prompt (cut marker included).
 const MAX_CUSTOM_RULES_BYTES: usize = 4 * 1024;
 
 /// Well-known repository engineering documentation files discovered in priority order.
@@ -36,6 +42,8 @@ const REPO_GUIDANCE_DOCS: &[&str] = &[
     "AGENTS.md",
     "CLAUDE.md",
     "GEMINI.md",
+    "GROK.md",
+    ".grok/GROK.md",
     "CONTRIBUTING.md",
     "docs/design.md",
     "ARCHITECTURE.md",
@@ -72,6 +80,17 @@ pub(crate) enum Role {
     AddressComments,
 }
 
+impl Role {
+    /// Whether this role performs code review or review synthesis and should receive trusted
+    /// `REVIEW.md` instructions when present.
+    const fn is_review(self) -> bool {
+        matches!(
+            self,
+            Self::ReviewPropose | Self::ReviewJudge | Self::PrContext | Self::PrSynthesis
+        )
+    }
+}
+
 /// Maps a Lane pipeline stage to its engineering [`Role`].
 pub(crate) const fn for_pipeline_stage(work: WorkKind, stage: StageKind) -> Role {
     match (work, stage) {
@@ -88,16 +107,17 @@ pub(crate) const fn for_pipeline_stage(work: WorkKind, stage: StageKind) -> Role
     }
 }
 
-/// Repository-level engineering documentation, quality-gate configs, and optional custom rules
-/// discovered from a repository root.
+/// Repository-level engineering documentation, quality-gate configs, optional custom rules,
+/// and optional review rules discovered from a repository root.
 ///
-/// Its `Debug` output shows file names and byte length only, never the contents of
-/// `.postil/rules.md`.
+/// Its `Debug` output shows file names and byte lengths only, never the contents of
+/// `.postil/rules.md` or `REVIEW.md`.
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct RepoGuidance {
     docs: Vec<&'static str>,
     quality_configs: Vec<&'static str>,
     custom_rules: Option<String>,
+    review_rules: Option<String>,
 }
 
 impl fmt::Debug for RepoGuidance {
@@ -109,13 +129,17 @@ impl fmt::Debug for RepoGuidance {
                 "custom_rules_len",
                 &self.custom_rules.as_ref().map(String::len),
             )
+            .field(
+                "review_rules_len",
+                &self.review_rules.as_ref().map(String::len),
+            )
             .finish()
     }
 }
 
 impl RepoGuidance {
-    /// Discovers repository engineering docs, quality-gate configs, and optional
-    /// `.postil/rules.md` under `root`. Missing or unreadable files are quietly skipped.
+    /// Discovers repository engineering docs, quality-gate configs, optional `.postil/rules.md`,
+    /// and optional `REVIEW.md` under `root`. Missing or unreadable files are quietly skipped.
     pub(crate) fn discover(root: &Path) -> Self {
         let docs = REPO_GUIDANCE_DOCS
             .iter()
@@ -127,39 +151,47 @@ impl RepoGuidance {
             .copied()
             .filter(|rel| root.join(rel).is_file())
             .collect();
-        let custom_rules = rules_file(root).and_then(|path| read_custom_rules(&path));
+        let custom_rules =
+            rules_file(root, CUSTOM_RULES_PATH).and_then(|path| read_custom_rules(&path));
+        let review_rules =
+            rules_file(root, REVIEW_RULES_PATH).and_then(|path| read_custom_rules(&path));
         Self {
             docs,
             quality_configs,
             custom_rules,
+            review_rules,
         }
     }
 
-    /// Returns a copy that keeps only `custom_rules` (inlined from the trusted main checkout)
-    /// and omits relative worktree file names (`AGENTS.md`, `CLAUDE.md`, quality configs) so an
-    /// agent running inside an untrusted PR head checkout is never told to follow the PR's own
-    /// instruction files.
+    /// Returns a copy that keeps only `custom_rules` and `review_rules` (inlined from the trusted
+    /// main checkout) and omits relative worktree file names (`AGENTS.md`, `CLAUDE.md`, quality
+    /// configs) so an agent running inside an untrusted PR head checkout is never told to follow
+    /// the PR's own instruction files or weaken its own review rules.
     pub(crate) fn without_worktree_docs(&self) -> Self {
         Self {
             docs: Vec::new(),
             quality_configs: Vec::new(),
             custom_rules: self.custom_rules.clone(),
+            review_rules: self.review_rules.clone(),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.docs.is_empty() && self.quality_configs.is_empty() && self.custom_rules.is_none()
+        self.docs.is_empty()
+            && self.quality_configs.is_empty()
+            && self.custom_rules.is_none()
+            && self.review_rules.is_none()
     }
 }
 
-/// The real path of `.postil/rules.md` under `root`, when it is a regular file inside the
-/// repository. Not a FIFO or a device, whose `open` can block for good (and discovery runs
-/// with the runner's slots held); not a link out of the repository, which would put a file
-/// from elsewhere on the disk, `~/.aws/credentials` say, into the prompt; nor into git's own
-/// `.git`, whose `config` may hold a remote's address with its token (`Repo::inside`).
-fn rules_file(root: &Path) -> Option<std::path::PathBuf> {
-    let real = std::fs::canonicalize(root.join(CUSTOM_RULES_PATH)).ok()?;
+/// The real path of `rel` under `root`, when it is a regular file inside the repository. Not a
+/// FIFO or a device, whose `open` can block for good (and discovery runs with the runner's slots
+/// held); not a link out of the repository, which would put a file from elsewhere on the disk,
+/// `~/.aws/credentials` say, into the prompt; nor into git's own `.git`, whose `config` may hold
+/// a remote's address with its token (`Repo::inside`).
+fn rules_file(root: &Path, rel: &str) -> Option<std::path::PathBuf> {
+    let real = std::fs::canonicalize(root.join(rel)).ok()?;
     let root = std::fs::canonicalize(root).ok()?;
     let within = real.strip_prefix(&root).ok()?;
     let in_git = within
@@ -240,95 +272,57 @@ pub(crate) fn fence_for(text: &str) -> String {
     "`".repeat(longest_backtick_run(text).max(2) + 1)
 }
 
-/// Returns the core engineering rules bullets for `role`.
+/// Returns the core, role-specific engineering bullets for `role`.
+///
+/// Kept concise and concrete: modern frontier models (Claude, Antigravity, Grok) perform worse
+/// under generic "be thorough" padding, so each bullet states only the concrete verification or
+/// signal bar for that stage.
 const fn role_rules(role: Role) -> &'static [&'static str] {
     match role {
         Role::Plan => &[
-            "First principles & simplest safe design: reason from first principles and choose the \
-             simplest, safest data structures and types that make invalid states unrepresentable, \
-             clarify ownership and boundaries, and eliminate special cases. Avoid speculative \
-             abstractions.",
-            "Invariants, regressions & security: respect existing architecture, callers, \
-             concurrency/lock ordering, error handling, persistence/wire-format compatibility, \
-             and security boundaries (input validation, auth/permissions, injection/path safety, \
-             secrets). Solve root causes, not symptoms.",
-            "Proving tests & E2E strategy: plan concrete tests covering core invariants, edge \
-             cases, error paths, and regressions — ensuring at least one test directly proves the \
-             change (and would fail without it), plus E2E coverage whenever UI or end-to-end \
-             flows change.",
+            "Ground every file path, symbol, and invariant in the actual code; solve the root \
+             cause with the simplest safe design.",
+            "Specify concrete proving tests (unit and E2E where UI or end-to-end flows change) \
+             that fail without the fix.",
         ],
         Role::PlanJudge => &[
-            "First principles & simplicity scrutiny: challenge unnecessary complexity, weak \
-             types, leaky abstractions, or tangled control flow. Propose the simplest, safest \
-             design and data structures that solve the root cause.",
-            "Regressions, invariants & security: verify whether the plan could break existing \
-             behavior, lock/concurrency ordering, failure recovery, backwards compatibility, or \
-             security boundaries (trust boundaries, validation, injection, secrets) against the \
-             actual code.",
-            "Test rigor & E2E coverage: verify the planned tests actually prove the invariants \
-             and cover failure, boundary, and E2E scenarios where UI or end-to-end flows change, \
-             not just the happy path.",
+            "Verify assumptions, edge cases, invariants, and security boundaries against the \
+             actual code, and propose simpler alternatives where warranted.",
+            "Check that planned tests (including E2E for UI or end-to-end changes) prove the \
+             invariants rather than only the happy path.",
         ],
         Role::Implement => &[
-            "First principles & simplest safe fix: reason from first principles and choose the \
-             simplest, safest data structures and types that make invalid states unrepresentable. \
-             Keep functions cohesive with clear boundaries; avoid band-aid patches or speculative \
-             complexity.",
-            "Clean code, regressions & security: keep diffs minimal and focused, check that \
-             existing callers and invariants do not break, handle errors explicitly, verify \
-             security boundaries (input validation, permissions, injection/path safety, secrets), \
-             and never silence linters or weaken invariants.",
-            "Proving tests & E2E verification: ensure we have all needed tests — including at \
-             least one focused test that directly proves the change (and fails without it) and \
-             E2E coverage when UI or end-to-end flows change. Before finishing, run the \
-             repository's relevant tests, linter, and formatter and verify they pass.",
+            "Keep diffs minimal and focused on the root cause; preserve existing invariants, \
+             callers, and security boundaries.",
+            "Add or update proving tests (and E2E coverage for UI or end-to-end changes), and \
+             run the repository's relevant tests, linter, and formatter before finishing.",
         ],
         Role::ReviewPropose => &[
-            "First principles & simplest safe design: ask whether this is the simplest, safest \
-             way to solve the root cause; flag flawed data structures, weak typing, leaky \
-             abstractions, accidental complexity, or duplicated logic.",
-            "Regressions & security: ask whether this breaks anything; check edge cases, error \
-             handling, concurrency/state invariants, backwards compatibility, out-of-scope edits, \
-             and security considerations (trust boundaries, input validation, auth/permissions, \
-             injection/path safety, secrets).",
-            "Test completeness & E2E proof: ask whether we have all the tests needed — flag \
-             missing proving tests (at least one test that validates the fix/behavior), missing \
-             E2E coverage for UI/end-to-end changes, happy-path-only checks, or weak/brittle \
-             assertions.",
+            "Report concrete correctness, regression, security, or missing-test issues backed by \
+             a file and line as evidence; skip formatting or checks CI already enforces.",
+            "Cap minor style or naming nits at five so reviews stay high-signal.",
         ],
         Role::ReviewJudge => &[
-            "First-principles, root-cause fixes: apply accepted findings with the simplest, \
-             safest design and minimal, idiomatic diffs — fix root causes without breaking \
-             existing invariants or security boundaries, rather than adding workarounds or \
-             suppressing warnings.",
-            "Prove & verify after fixing: add or update focused tests (and E2E tests when UI or \
-             end-to-end behavior changes) so every accepted fix is directly proven, and re-run \
-             the repository's relevant tests, linter, and formatter after your final edit to \
-             confirm everything passes.",
+            "Apply accepted findings with minimal root-cause fixes without silencing lints or \
+             weakening tests or invariants.",
+            "Add or update proving tests for accepted fixes and re-run the repository's relevant \
+             tests, linter, and formatter after your final edit.",
         ],
         Role::PrContext => &[
-            "First-principles architectural & security lens: map data-model changes, state and \
-             concurrency invariants, potential regressions, security boundaries (validation, \
-             auth/permissions, injection, secrets), simpler alternatives, and where missing unit \
-             or E2E tests are most likely to hide.",
+            "Map data-model changes, concurrency or security invariants, regression hotspots, \
+             and missing unit or E2E test coverage.",
         ],
         Role::PrSynthesis => &[
-            "High-signal first-principles judgment: prioritize real correctness, regressions, \
-             simpler/safer design alternatives, invariant/concurrency flaws, security risks, and \
-             missing unit or E2E proving tests over stylistic nitpicks; verify every accepted \
-             finding against the actual code.",
+            "Verify every finding against the actual code (file and line), drop false positives \
+             and CI-checked items, and cap minor style nits at five.",
         ],
         Role::FixCi => &[
-            "First-principles root-cause fixes: diagnose and fix the simplest, safest underlying \
-             cause of each CI failure without breaking existing behavior or security invariants. \
-             Never silence lints, skip or weaken tests, or relax checks just to turn CI green; \
-             ensure proving unit/E2E tests pass locally.",
+            "Fix the underlying cause of each CI failure without silencing lints or weakening \
+             tests, and verify the relevant checks pass locally.",
         ],
         Role::AddressComments => &[
-            "First-principles rigor: apply valid feedback in the simplest, safest way (preferring \
-             clean data structures, root-cause fixes, and intact security/regression invariants), \
-             explain clearly if a suggestion would worsen design or break invariants, and ensure \
-             proving tests (and E2E where applicable) and lints pass after editing.",
+            "Apply valid feedback with minimal root-cause fixes (or explain clearly if a \
+             suggestion would break invariants), and verify relevant tests and lints pass.",
         ],
     }
 }
@@ -360,6 +354,13 @@ pub(crate) fn render(role: Role, guidance: &RepoGuidance) -> String {
         write!(out, "\n{CUSTOM_RULES_HEADER}{fence}\n{rules}\n{fence}\n")
             .expect("writing to String cannot fail");
     }
+    if role.is_review()
+        && let Some(rules) = &guidance.review_rules
+    {
+        let fence = fence_for(rules);
+        write!(out, "\n{REVIEW_RULES_HEADER}{fence}\n{rules}\n{fence}\n")
+            .expect("writing to String cannot fail");
+    }
     out
 }
 
@@ -386,8 +387,32 @@ pub(crate) fn attach_to_prompt(prompt: &str, role: Role, guidance: &RepoGuidance
     format!("{head}{block}\n{tail}")
 }
 
-/// Strips a leading `Engineering standards:\n...\n\n` block (plus an optional fenced
-/// `Project engineering rules (.postil/rules.md):` section) if present.
+/// Strips a leading fenced rules section starting with `header`, returning `text` unchanged
+/// when no matching fenced section is present.
+fn strip_fenced_section<'a>(text: &'a str, header: &str) -> &'a str {
+    let Some(after_header) = text.strip_prefix(header) else {
+        return text;
+    };
+    let Some((fence, after_open)) = after_header.split_once('\n') else {
+        return text;
+    };
+    if fence.len() < 3 || !fence.bytes().all(|b| b == b'`') {
+        return text;
+    }
+    let closing = format!("\n{fence}\n\n");
+    if let Some(pos) = after_open.find(&closing) {
+        return &after_open[pos + closing.len()..];
+    }
+    let closing_eof = format!("\n{fence}\n");
+    if let Some(pos) = after_open.find(&closing_eof) {
+        return &after_open[pos + closing_eof.len()..];
+    }
+    text
+}
+
+/// Strips a leading `Engineering standards:\n...\n\n` block (plus optional fenced
+/// `Project engineering rules (.postil/rules.md):` and `Repository review rules (REVIEW.md):`
+/// sections) if present.
 pub(crate) fn strip_block(text: &str) -> &str {
     let Some(after_prefix) = text.strip_prefix(STANDARDS_PREFIX) else {
         return text;
@@ -401,25 +426,9 @@ pub(crate) fn strip_block(text: &str) -> &str {
     if bullets.is_empty() || !bullets.lines().all(|line| line.starts_with("- ")) {
         return text;
     }
-    let after_bullets = &after_prefix[end_bullets + 2..];
-    let Some(after_header) = after_bullets.strip_prefix(CUSTOM_RULES_HEADER) else {
-        return after_bullets;
-    };
-    let Some((fence, after_open)) = after_header.split_once('\n') else {
-        return after_bullets;
-    };
-    if fence.len() < 3 || !fence.bytes().all(|b| b == b'`') {
-        return after_bullets;
-    }
-    let closing = format!("\n{fence}\n\n");
-    if let Some(pos) = after_open.find(&closing) {
-        return &after_open[pos + closing.len()..];
-    }
-    let closing_eof = format!("\n{fence}\n");
-    if let Some(pos) = after_open.find(&closing_eof) {
-        return &after_open[pos + closing_eof.len()..];
-    }
-    after_bullets
+    let rest = &after_prefix[end_bullets + 2..];
+    let rest = strip_fenced_section(rest, CUSTOM_RULES_HEADER);
+    strip_fenced_section(rest, REVIEW_RULES_HEADER)
 }
 
 /// Removes an `Engineering standards:` block ONLY if it sits at the exact [`insertion_offset`]
@@ -454,11 +463,13 @@ mod tests {
     use crate::testing::TempDir;
 
     #[test]
-    fn discover_finds_repo_docs_quality_configs_and_custom_rules() {
+    fn discover_finds_repo_docs_quality_configs_custom_rules_and_review_rules() {
         let dir = TempDir::new("standards-discover");
         assert!(RepoGuidance::discover(dir.path()).is_empty());
 
         fs::write(dir.path().join("AGENTS.md"), "# Agents\n").unwrap();
+        fs::create_dir_all(dir.path().join(".grok")).unwrap();
+        fs::write(dir.path().join(".grok/GROK.md"), "# Grok\n").unwrap();
         fs::create_dir_all(dir.path().join("docs")).unwrap();
         fs::write(dir.path().join("docs/design.md"), "# Design\n").unwrap();
         fs::write(dir.path().join("clippy.toml"), "too-many-lines = 100\n").unwrap();
@@ -468,21 +479,58 @@ mod tests {
             "Always prefer enums over booleans.\n",
         )
         .unwrap();
+        fs::write(
+            dir.path().join("REVIEW.md"),
+            "Failure means data loss. Cap nits at 5.\n",
+        )
+        .unwrap();
 
         let guidance = RepoGuidance::discover(dir.path());
         assert!(!guidance.is_empty());
-        assert_eq!(guidance.docs, vec!["AGENTS.md", "docs/design.md"]);
+        assert_eq!(
+            guidance.docs,
+            vec!["AGENTS.md", ".grok/GROK.md", "docs/design.md"]
+        );
         assert_eq!(guidance.quality_configs, vec!["clippy.toml"]);
         assert_eq!(
             guidance.custom_rules.as_deref(),
             Some("Always prefer enums over booleans.")
         );
+        assert_eq!(
+            guidance.review_rules.as_deref(),
+            Some("Failure means data loss. Cap nits at 5.")
+        );
 
-        // Debug output hides custom rule contents.
+        // `without_worktree_docs` strips relative worktree pointers while keeping trusted
+        // `.postil/rules.md` and `REVIEW.md` read from the main checkout.
+        let trusted = guidance.without_worktree_docs();
+        assert_eq!(trusted.docs, Vec::<&str>::new());
+        assert_eq!(trusted.quality_configs, Vec::<&str>::new());
+        assert_eq!(trusted.custom_rules, guidance.custom_rules);
+        assert_eq!(trusted.review_rules, guidance.review_rules);
+
+        // Debug output hides both custom and review rule contents.
         let dbg = format!("{guidance:?}");
         assert!(dbg.contains("AGENTS.md"), "{dbg}");
         assert!(dbg.contains("custom_rules_len: Some("), "{dbg}");
+        assert!(dbg.contains("review_rules_len: Some("), "{dbg}");
         assert!(!dbg.contains("prefer enums"), "{dbg}");
+        assert!(!dbg.contains("data loss"), "{dbg}");
+
+        // `REVIEW.md` is rendered only for review roles, never for Implement/Plan.
+        let impl_block = render(Role::Implement, &guidance);
+        assert!(!impl_block.contains(REVIEW_RULES_HEADER), "{impl_block}");
+        let rev_block = render(Role::ReviewPropose, &trusted);
+        assert!(rev_block.contains(REVIEW_RULES_HEADER), "{rev_block}");
+        assert!(
+            rev_block.contains("Failure means data loss."),
+            "{rev_block}"
+        );
+
+        // Round-trip `attach_to_prompt` -> `remove_block` with both custom and review rules.
+        let pr_prompt = "You are reviewing a PR.\n\nPR #1\n";
+        let attached = attach_to_prompt(pr_prompt, Role::ReviewPropose, &trusted);
+        assert_eq!(remove_block(&attached), pr_prompt);
     }
 
     #[test]
@@ -671,11 +719,11 @@ mod tests {
             block.contains("re-run the repository's relevant tests"),
             "{block}"
         );
-        assert!(block.contains("root causes"), "{block}");
+        assert!(block.contains("root-cause"), "{block}");
     }
 
     #[test]
-    fn every_role_enforces_first_principles_security_and_testing() {
+    fn role_rules_are_concise_plain_tone_and_review_roles_require_evidence_and_nit_cap() {
         for role in [
             Role::Plan,
             Role::PlanJudge,
@@ -688,18 +736,25 @@ mod tests {
             Role::AddressComments,
         ] {
             let block = render(role, &RepoGuidance::default());
-            let lower = block.to_lowercase();
             assert!(
-                lower.contains("first principles") || lower.contains("first-principles"),
-                "{role:?} missing first-principles guidance:\n{block}"
+                !block.contains("NEVER") && !block.contains("MUST") && !block.contains("IMPORTANT"),
+                "{role:?} should not use ALL-CAPS directives:\n{block}"
             );
             assert!(
-                lower.contains("security"),
-                "{role:?} missing security guidance:\n{block}"
+                block.len() < 420,
+                "{role:?} standards block should stay concise (got {} bytes):\n{block}",
+                block.len()
+            );
+        }
+        for review_role in [Role::ReviewPropose, Role::PrSynthesis] {
+            let block = render(review_role, &RepoGuidance::default());
+            assert!(
+                block.contains("file and line"),
+                "{review_role:?} should require file-and-line evidence:\n{block}"
             );
             assert!(
-                lower.contains("e2e"),
-                "{role:?} missing E2E testing guidance:\n{block}"
+                block.contains("nits at five"),
+                "{review_role:?} should cap nits at five:\n{block}"
             );
         }
     }
