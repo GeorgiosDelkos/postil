@@ -89,12 +89,38 @@ let leftOpen = null;
 // The client's capabilities, as `initialize` gave them.
 let capabilities = null;
 
+// What the agent says it can do. "session-capabilities" advertises every session method the
+// way the schema spells it, as each catalog agent did on 2026-12-18; "malformed-capabilities"
+// and "capabilities-not-an-object" word them in ways the schema does not allow, and
+// "no-capabilities" leaves the field out. The app reads none of the odd ones as support.
+const agentCapabilities = () => {
+  switch (scenario) {
+    case "session-capabilities":
+      return {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, list: {}, close: {}, fork: {} },
+        promptCapabilities: { image: true, embeddedContext: true },
+      };
+    case "malformed-capabilities":
+      return {
+        loadSession: "yes",
+        sessionCapabilities: { resume: true, list: null, close: [] },
+      };
+    case "capabilities-not-an-object":
+      return "all of them";
+    case "no-capabilities":
+      return undefined;
+    default:
+      return { loadSession: true, _meta: { "x.ai/fs_notify": true } };
+  }
+};
+
 const initialize = (id) =>
   send({
     id,
     result: {
       protocolVersion: scenario === "version-2" ? 2 : 1,
-      agentCapabilities: { loadSession: true, _meta: { "x.ai/fs_notify": true } },
+      agentCapabilities: agentCapabilities(),
       authMethods: [],
     },
   });
@@ -294,15 +320,36 @@ async function prompt(id, params) {
   say(`prompt ${prompts}`);
   switch (scenario) {
     case "pipeline":
+    case "pipeline-describes":
+    case "pipeline-writes-outside":
+    case "pipeline-branches":
+    case "pipeline-reverts":
+    case "pipeline-locks-index":
+    case "pipeline-finds":
     case "pipeline-planner-edits": {
       const promptText = blocks[0] ?? "";
       // A planner, which may only read, that changes a file all the same.
       if (scenario === "pipeline-planner-edits" && promptText.includes("Lead Architect")) {
         writeFileSync(`${process.cwd()}/a.txt`, "planned\n");
       }
-      if (promptText.includes("You are an independent Principal Engineer judging")) {
+      if (scenario === "pipeline-finds" && promptText.includes("You are the last reviewer")) {
+        // The judge that fixes: it may write, and rules on the one finding it was given.
+        writeFileSync(`${process.cwd()}/fixed.txt`, "fixed\n");
+        say("F1: accepted - read it lazily");
+      } else if (scenario === "pipeline-finds" && promptText.includes("Do not change any file")) {
+        // A reviewer that finds something, so the judge after it runs.
+        const findings = [
+          {
+            path: "implemented.txt",
+            line: 1,
+            finding: "It is read\neagerly",
+            fix: "Read it lazily",
+          },
+        ];
+        say(`Found one.\n\n\`\`\`json\n${JSON.stringify(findings)}\n\`\`\``);
+      } else if (promptText.includes("You are an independent Principal Engineer judging")) {
         say(
-          'Plan looks solid.\n\n```json\n{"verdict":"approve","summary":"Looks good.","proposals":[]}\n```',
+          'Plan looks solid.\n\n```json\n{"verdict":"approve","summary":"Looks good.","critique":"The lock order holds.","proposals":[]}\n```',
         );
       } else if (promptText.includes("You are the Lead Architect planning")) {
         say(
@@ -313,7 +360,43 @@ async function prompt(id, params) {
         promptText.includes("Do not change any files")
       ) {
         say("No issues found.\n\n```json\n[]\n```");
+      } else if (scenario === "pipeline-describes") {
+        // An implementer that says what it would change, and changes no file.
+        say("I would split the slot lock in src/run.rs.");
+      } else if (scenario === "pipeline-writes-outside") {
+        // An implementer whose only file is beside its worktree, not in it.
+        writeFileSync(`${process.cwd()}/../outside.txt`, "implemented\n");
+        say("Implemented changes.");
+      } else if (scenario === "pipeline-reverts") {
+        // An implementer that commits a change, then commits it away.
+        const git = (...args) => execFileSync("git", args, { cwd: process.cwd() });
+        const who = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com"];
+        writeFileSync(`${process.cwd()}/a.txt`, "implemented\n");
+        git(...who, "commit", "--quiet", "--all", "--message", "Implement");
+        git(...who, "revert", "--no-edit", "HEAD");
+        say("Implemented changes.");
+      } else if (scenario === "pipeline-locks-index") {
+        // An implementer that changes a file and leaves git's index locked, as a git command
+        // of its own still running does: Postil cannot commit what it left.
+        const git = (...args) => execFileSync("git", args, { cwd: process.cwd() });
+        writeFileSync(`${process.cwd()}/a.txt`, "implemented\n");
+        const gitDir = git("rev-parse", "--absolute-git-dir").toString().trim();
+        writeFileSync(`${gitDir}/index.lock`, "");
+        say("Implemented changes.");
+      } else if (scenario === "pipeline-branches") {
+        // An implementer that commits its change on a branch of its own.
+        const git = (...args) => execFileSync("git", args, { cwd: process.cwd() });
+        git("checkout", "--quiet", "-b", "agents-own");
+        writeFileSync(`${process.cwd()}/a.txt`, "implemented\n");
+        const who = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com"];
+        git(...who, "commit", "--quiet", "--all", "--message", "Implement");
+        say("Implemented changes.");
       } else {
+        // An implementer leaves its change in its worktree, uncommitted, as agents do. The
+        // judges of a pull request, which only read, get here too.
+        if (promptText.includes("You are implementing a GitHub issue")) {
+          writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
+        }
         say("Implemented changes.");
       }
       return send({ id, result: { stopReason: "end_turn" } });
@@ -975,6 +1058,20 @@ async function prompt(id, params) {
       );
       return send({ id, result: { stopReason: "end_turn" } });
     }
+    case "writes-issue": {
+      // The run that writes a new issue (src/site/issue_routes.rs): a title from the last
+      // line of what the engineer said, and a body that quotes the form's own marks.
+      const said = blocks[0].trimEnd().split("\n").at(-1);
+      say(
+        `I read a.txt.\n\n<issue>\n<title>${said}</title>\n<body>\n## What is wrong\n\n` +
+          `${said}, as \`a.txt:1\` shows; \`</body>\` is text here.\n</body>\n</issue>`,
+      );
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
+    case "silent-issue":
+      // Ends the turn of a new issue's run with no issue in its reply.
+      say("The fee is capped already, as far as I can see.");
+      return send({ id, result: { stopReason: "end_turn" } });
     case "memory-draft-hang":
       // Answers its notes, and never ends a memory draft's turn: the draft stays under way.
       if (!blocks[0].includes("as a team memory")) {

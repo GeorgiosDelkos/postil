@@ -133,6 +133,19 @@ describe("buildWorkTree", () => {
     assert.ok(!said.get("thread:R7").includes("Applied"), said.get("thread:R7"));
   });
 
+  it("marks a thread with the first letter of its title, past the marks of inline code", () => {
+    const run = (id, title) => ({ id, title, agent: "Claude", status: "ended" });
+    const tree = buildWorkTree({
+      runIndex: [run("R1", "`<` should be `<=`"), run("R2", "Rename it"), run("R3", "`` ``")],
+      threadOf: (id) => ({ id, state: "applied", fork: "a", tip: "a" }),
+    });
+    const marks = new Map(tree.allRoots.map((node) => [node.key, [node.mark, node.markIsLetter]]));
+    assert.deepEqual(marks.get("thread:R1"), ["S", true]);
+    // "R" is the name of an icon too (inbox.js): the letter is what is meant.
+    assert.deepEqual(marks.get("thread:R2"), ["R", true]);
+    assert.deepEqual(marks.get("thread:R3"), ["R", true]);
+  });
+
   it("nests Plan Gate, Run, and Review sub-work under an Issue pipeline", () => {
     const tree = buildWorkTree({
       pipelines: [issuePipeline()],
@@ -309,6 +322,33 @@ describe("buildWorkTree", () => {
     assert.equal(reviewChild.kind, "thread-review");
     assert.equal(reviewChild.children.length, 1);
     assert.equal(reviewChild.children[0].key, "thread:R30:review-stage:R31");
+  });
+});
+
+describe("a pull request reviewed more than once", () => {
+  it("stands once among the open pull requests, its earlier review among what is done", () => {
+    const submitted = { verdict: "comment", commentsCount: 2, submittedAt: 5 };
+    const earlier = prPipeline({ id: "R20", createdAt: 10, prReviewSubmitted: submitted });
+    const later = prPipeline({
+      id: "R40",
+      createdAt: 20,
+      prReviewSubmitted: { ...submitted, submittedAt: 25 },
+      stages: [],
+    });
+    const other = prPipeline({ id: "R50", number: 7, createdAt: 5, prReviewSubmitted: submitted });
+    const tree = buildWorkTree({ pipelines: [earlier, later, other], everything: true });
+    assert.deepEqual(
+      tree.openPrs.map((n) => [n.key, n.sub]),
+      [
+        ["pipeline:R50", "PR #7 · Reviewed · Open PR"],
+        ["pipeline:R40", "PR #143 · Reviewed · Open PR"],
+      ],
+    );
+    assert.deepEqual(
+      tree.done.map((n) => [n.key, n.sub]),
+      [["pipeline:R20", "PR #143 · Earlier review"]],
+    );
+    assert.equal(tree.counts.openPrs, 2);
   });
 });
 
@@ -597,6 +637,18 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
     assert.deepEqual(
       tree.openPrs.map((n) => [n.key, n.sub]),
       [["pipeline:R72", "Issue #72 · Draft PR"]],
+    );
+
+    // A thread still where it started has no commit: no pull request is offered for it.
+    threads.set("R70", { ...threads.get("R70"), tip: "aaa" });
+    const unchanged = buildWorkTree({
+      pipelines: [issueNoPr],
+      threadOf: (id) => threads.get(id) ?? null,
+    });
+    assert.deepEqual(unchanged.needsYou, []);
+    assert.deepEqual(
+      unchanged.allRoots.map((n) => [n.key, n.sub]),
+      [["pipeline:R70", "Issue #70 · No changes"]],
     );
     assert.equal(tree.done.length, 0);
 

@@ -19,6 +19,7 @@ mod routes;
 mod runs;
 mod settings;
 mod threads;
+mod update;
 mod usage;
 
 use std::ffi::OsString;

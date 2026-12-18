@@ -6,6 +6,7 @@
 //! `fail` file is there; `pr view` gives the head in `head`, its branch in `branch`, and
 //! whether it is a fork's as `fork` says.
 
+use super::runs::kinds;
 use super::*;
 
 const PIPELINES: &str = "postil://localhost/api/pipelines";
@@ -204,6 +205,13 @@ fn revising_a_plan_gate_plans_again_with_the_feedback_and_gates_again() {
     assert_eq!(revised["status"], "running");
     assert_eq!(revised["currentStage"], 0);
     assert!(revised["plan"].is_null() && revised["planJudge"].is_null());
+    // Taken off the gate, and kept for the planner that revises them.
+    assert_eq!(revised["revisedPlan"]["plan"], gated["plan"], "{revised}");
+    assert_eq!(
+        revised["revisedPlan"]["judge"], gated["planJudge"],
+        "{revised}"
+    );
+    assert!(!gated["plan"].is_null() && !gated["planJudge"].is_null());
     let history = revised["historyRunIds"].as_array().unwrap();
     for run in &first_runs {
         assert!(history.contains(run), "{run} kept: {revised}");
@@ -213,10 +221,26 @@ fn revising_a_plan_gate_plans_again_with_the_feedback_and_gates_again() {
     // The planner got the feedback: the fake agent's reply quotes its prompt.
     let reply = again["planReply"].as_str().unwrap();
     assert!(reply.contains("Take smaller steps."), "{reply}");
+    // And the plan they are about, with its judge's critique.
+    assert!(
+        reply.contains("Previous plan:") && reply.contains("Summary: Refactor locks"),
+        "{reply}"
+    );
+    assert!(reply.contains("The lock order holds."), "{reply}");
     let stages = again["stages"].as_array().unwrap();
     assert!(!first_runs.contains(&stages[0]["runId"]), "{again}");
     assert_eq!(stages[1]["status"], "completed");
     assert_eq!(stages[2]["status"], "pending");
+
+    // Kept until the plan is approved, for a planner sent back again; and let go with a gate
+    // that is discarded, after which nothing plans.
+    assert!(!again["revisedPlan"].is_null(), "{again}");
+    let discard = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_DISCARD, &discard);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stopped = pipeline(&site, &id);
+    assert_eq!(stopped["status"], "stopped");
+    assert!(stopped["revisedPlan"].is_null(), "{stopped}");
 }
 
 #[test]
@@ -949,4 +973,417 @@ fn discarding_a_pipeline_while_its_stage_runs_stops_the_agent_and_discards_the_t
         }
         assert_eq!(pipeline(&site, &id)["status"], "stopped", "{scenario}");
     }
+}
+
+/// The record of thread `id`, from the repository's `threads.json`.
+fn thread_record(repo: &TempRepo, id: &str) -> serde_json::Value {
+    let threads: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(repo.root.join(".git/postil/threads.json")).unwrap(),
+    )
+    .unwrap();
+    threads["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["id"] == id)
+        .unwrap_or_else(|| panic!("no thread {id}: {threads}"))
+        .clone()
+}
+
+/// An implementer leaves its changes uncommitted, and Postil commits them as its turn ends:
+/// the stage completes with them on the thread's branch, the worktree clean, and the
+/// reviewer after it reads them.
+#[test]
+fn an_implementer_s_uncommitted_changes_end_committed_on_the_thread_s_branch() {
+    let repo = TempRepo::new("lane-impl-writes");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("middle", 61, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(done["stages"][0]["kind"], "implement", "{done}");
+    assert_eq!(done["stages"][0]["status"], "completed", "{done}");
+    assert_eq!(done["stages"][1]["status"], "completed", "{done}");
+
+    let thread = thread_record(&repo, &id);
+    assert_ne!(thread["tip"], thread["fork"], "{thread}");
+    let branch = thread["branch"].as_str().unwrap();
+    assert_eq!(git_out(&repo.root, &["rev-parse", branch]), thread["tip"]);
+    assert_eq!(
+        git_out(
+            &repo.root,
+            &[
+                "diff",
+                "--name-only",
+                thread["fork"].as_str().unwrap(),
+                branch
+            ]
+        ),
+        "implemented.txt"
+    );
+    let worktree = Path::new(thread["path"].as_str().unwrap());
+    assert_eq!(git_out(worktree, &["status", "--porcelain"]), "");
+}
+
+/// An implementer that ends its turn well with nothing changed (it described the change, or
+/// asked a question in prose) did not implement: its stage fails and says what it replied,
+/// no reviewer reads the nothing it left, and the pipeline does not complete.
+#[test]
+fn an_implementer_that_changes_no_file_fails_its_stage() {
+    let repo = TempRepo::new("lane-impl-nothing");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-describes");
+    let id = start(&site, &issue("middle", 62, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    assert_eq!(failed["stages"][0]["status"], "failed", "{failed}");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with(
+            "the implementer left no commit: nothing to open a pull request from — Retry \
+             runs it again; its reply begins: "
+        ),
+        "{failed}"
+    );
+    assert!(failed["stages"][1]["runId"].is_null(), "{failed}");
+    let thread = thread_record(&repo, &id);
+    assert_eq!(thread["tip"], thread["fork"], "{thread}");
+}
+
+/// A file written beside the worktree is in no commit of the thread: an implementer whose
+/// only change is there implemented nothing a pull request would hold.
+#[test]
+fn an_implementer_that_writes_only_outside_its_worktree_fails_its_stage() {
+    let repo = TempRepo::new("lane-impl-outside");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-writes-outside");
+    let id = start(&site, &issue("easy", 63, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with("the implementer left no commit: "),
+        "{failed}"
+    );
+    // It did write: in the home folder, which the repository's drop removes.
+    let worktree = thread_record(&repo, &id)["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let outside = Path::new(&worktree).parent().unwrap().join("outside.txt");
+    let home = repo.home().canonicalize().unwrap();
+    assert!(outside.starts_with(&home), "{}", outside.display());
+    assert!(outside.is_file(), "{}", outside.display());
+}
+
+/// An implementer that commits on a branch of its own left the thread's branch, which is
+/// the one pushed, where it started: its stage fails and names both branches, rather than
+/// complete and offer a pull request that is then refused.
+#[test]
+fn an_implementer_that_commits_on_a_branch_of_its_own_fails_its_stage() {
+    let repo = TempRepo::new("lane-impl-branches");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-branches");
+    let id = start(&site, &issue("easy", 64, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let thread = thread_record(&repo, &id);
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with(&format!(
+            "the implementer left its worktree on branch agents-own, not on the thread's \
+             branch {}",
+            thread["branch"].as_str().unwrap()
+        )),
+        "{failed}"
+    );
+    assert_ne!(thread["tip"], thread["fork"], "its commit moved the tip");
+}
+
+/// Commits that change no file between them (a change, then its revert) leave a pull
+/// request nothing to show: the stage fails, though the thread's branch moved.
+#[test]
+fn an_implementer_whose_commits_change_no_file_fails_its_stage() {
+    let repo = TempRepo::new("lane-impl-reverts");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-reverts");
+    let id = start(&site, &issue("easy", 65, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with("the implementer left commits that change no file: "),
+        "{failed}"
+    );
+    let thread = thread_record(&repo, &id);
+    assert_ne!(thread["tip"], thread["fork"], "{thread}");
+}
+
+/// Work Postil could not commit as the turn ended is not "no change": the stage fails with
+/// git's reason, and says the work is still in the worktree.
+#[test]
+fn an_implementer_whose_changes_cannot_be_committed_fails_with_the_reason() {
+    let repo = TempRepo::new("lane-impl-uncommitted");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-locks-index");
+    let id = start(&site, &issue("easy", 66, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with(
+            "the implementer's changes could not be committed and are still in its worktree: \
+             no snapshot of the files was taken: "
+        ),
+        "{failed}"
+    );
+    assert!(error.contains("index.lock"), "{failed}");
+    let worktree = thread_record(&repo, &id)["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        fs::read_to_string(Path::new(&worktree).join("a.txt")).unwrap(),
+        "implemented\n"
+    );
+}
+
+/// The run `/api/run/follow` is sent to, read back once it ended: its id is `of`'s and one
+/// more.
+fn followed(site: &Site, nudges: &mpsc::Receiver<()>, of: &str, text: &str) -> serde_json::Value {
+    let body = serde_json::json!({ "of": of, "text": text }).to_string();
+    let (status, body) = post(site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let number: u64 = of.trim_start_matches('R').parse().unwrap();
+    wait_for_run(site, nudges, &format!("R{}", number + 1))
+}
+
+/// What the fake agent says it got as the prompt of `run`.
+fn got(run: &serde_json::Value) -> String {
+    kinds(run)
+        .into_iter()
+        .find(|kind| kind.starts_with("message:got "))
+        .unwrap_or_else(|| panic!("no prompt in {run}"))
+}
+
+/// When its reviewers find nothing, a pipeline's judge is skipped and its last run is a
+/// reviewer's, whose agent, told to change nothing, is the one its thread keeps. A follow-up
+/// of that run asks for work: it went on in the reviewer's conversation (found 2026-12-18).
+/// It starts a fresh agent now, told the pipeline and not the reviewer's prompt.
+#[test]
+fn a_follow_up_after_a_clean_review_never_goes_on_in_the_reviewer_s_conversation() {
+    let repo = TempRepo::new("lane-follow-reviewer");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("middle", 51, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let stages = done["stages"].as_array().unwrap();
+    let last = stages
+        .iter()
+        .rev()
+        .find(|stage| !stage["runId"].is_null())
+        .unwrap();
+    assert_eq!(
+        last["kind"], "reviewPropose",
+        "the judge was skipped: {done}"
+    );
+    assert_eq!(last["readOnly"], true, "{done}");
+    let reviewer = last["runId"].as_str().unwrap();
+    assert_ne!(done["implementRunId"], last["runId"]);
+
+    let fixed = followed(&site, &nudges, reviewer, "Fix the failing check.");
+    assert!(
+        kinds(&fixed).contains(&"message:prompt 1".to_owned()),
+        "a fresh agent's first prompt, not the reviewer's next: {fixed}"
+    );
+    assert_eq!(fixed["readOnly"], false, "{fixed}");
+    let got = got(&fixed);
+    for part in [
+        "as the stages of one pipeline; their conversations are gone",
+        "The task:\n\nGitHub Issue #51: Split the slot lock\n\nDescription:\n```\nRuns wait on \
+         each other.\n```\n",
+        &format!(
+            "The implementer (Fake, {}) answered:\n\n",
+            done["implementRunId"].as_str().unwrap()
+        ),
+        "Implemented changes.\n",
+        // What the run the engineer followed up said, as data: it only read.
+        &format!(
+            "The stage this follow-up names, {}, which only read and was told to change \
+             nothing, (Fake, {reviewer}) answered:\n\n",
+            last["label"].as_str().unwrap()
+        ),
+        "No issues found.",
+        "Files the thread's branch changed since it started (1), A added, D deleted, M \
+         modified, T changed type:\n\n```text\nA implemented.txt\n```\n",
+        "The engineer now asks:\n\nFix the failing check.",
+    ] {
+        assert!(got.contains(part), "{part:?} in {got}");
+    }
+    // No stage's run as a turn of the thread: the reviewer's prompt tells its reader to
+    // change nothing. (Its reply is quoted, and the fake agent's reply quotes its prompt.)
+    assert!(!got.contains("was asked:"), "{got}");
+    // No finding, so no list of them.
+    assert!(!got.contains("The reviewers' findings"), "{got}");
+
+    // That agent may write, and is the thread's now: the next follow-up goes on with it.
+    let next = fixed["id"].as_str().unwrap();
+    let more = followed(&site, &nudges, next, "And its test.");
+    assert!(
+        kinds(&more).contains(&"message:prompt 2".to_owned()),
+        "{more}"
+    );
+}
+
+/// The page follows a pipeline's implementation run, not its last stage's (`ui/work-tree.js`,
+/// `pipelineTailId`): with a later stage's agent in the thread's slot, that follow-up starts
+/// a fresh agent. It was told the implementer's prompt and reply alone; it is told the
+/// pipeline: the task and the approved plan, and what the stages left.
+#[test]
+fn a_fresh_follow_up_of_a_pipeline_s_implementation_is_told_the_pipeline() {
+    let repo = TempRepo::new("lane-follow-implement");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("hard", 52, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let implement = done["implementRunId"].as_str().unwrap();
+    let last = done["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|stage| stage["runId"].as_str())
+        .unwrap();
+    assert_ne!(implement, last, "a reviewer ran after it: {done}");
+
+    let body = serde_json::json!({ "of": implement, "text": "Add a test." }).to_string();
+    let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let number: u64 = last.trim_start_matches('R').parse().unwrap();
+    let fresh = wait_for_run(&site, &nudges, &format!("R{}", number + 1));
+    assert!(
+        kinds(&fresh).contains(&"message:prompt 1".to_owned()),
+        "{fresh}"
+    );
+    let got = got(&fresh);
+    for part in [
+        "The task:\n\nGitHub Issue #52: Split the slot lock",
+        "Approved implementation plan:\n\n```text\nSummary: Refactor locks\n",
+        &format!("The implementer (Fake, {implement}) answered:\n\n"),
+        "The engineer now asks:\n\nAdd a test.",
+    ] {
+        assert!(got.contains(part), "{part:?} in {got}");
+    }
+    // The task is told once, as its reviewers read it, and no stage's run as a turn of the
+    // thread (the fake agent's reply quotes its own prompt, which is why that is in there).
+    assert!(!got.contains("was asked:"), "{got}");
+    // The implementer's standing rules, which its prompt held and this agent never read.
+    let prompt = fresh["prompt"].as_str().unwrap();
+    for rule in [
+        "Leave your changes in this working tree, on the branch it has checked out",
+        "Do not run `git fetch`",
+        "do not run `git rebase`",
+        "Never merge any pull request or branch",
+        "needsDecision (true)",
+    ] {
+        assert!(prompt.contains(rule), "{rule:?} in {prompt}");
+    }
+    // The whole ask for a report, not a reminder of a first request it was never shown.
+    assert!(
+        prompt.ends_with(&format!(
+            "The engineer now asks:\n\nAdd a test.\n\n{}",
+            crate::report::ASK
+        )),
+        "{prompt}"
+    );
+    assert!(!prompt.contains(crate::report::ASK_AGAIN), "{prompt}");
+}
+
+/// A judge that fixes may write: its agent is the thread's, and a follow-up of its run goes on
+/// in that conversation. A follow-up of the implementation then starts a fresh agent, told
+/// the reviewers' findings by id with the judge's ruling, and what the judge answered.
+#[test]
+fn a_follow_up_of_a_judge_that_fixed_goes_on_with_it_and_a_fresh_one_reads_the_findings() {
+    let repo = TempRepo::new("lane-follow-judge");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-finds");
+    let id = start(&site, &issue("middle", 53, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let last = done["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|stage| !stage["runId"].is_null())
+        .unwrap();
+    assert_eq!(last["kind"], "reviewJudge", "{done}");
+    assert_eq!(last["readOnly"], false, "{done}");
+    let judge = last["runId"].as_str().unwrap();
+
+    let tidied = followed(&site, &nudges, judge, "Tidy it.");
+    assert!(
+        kinds(&tidied).contains(&"message:prompt 2".to_owned()),
+        "the judge's own conversation: {tidied}"
+    );
+    assert_eq!(
+        tidied["prompt"].as_str().unwrap(),
+        format!("Tidy it.\n\n{}", crate::report::ASK_AGAIN)
+    );
+
+    let implement = done["implementRunId"].as_str().unwrap();
+    let body = serde_json::json!({ "of": implement, "text": "Fix F1 another way." }).to_string();
+    let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let number: u64 = judge.trim_start_matches('R').parse().unwrap();
+    let fresh = wait_for_run(&site, &nudges, &format!("R{}", number + 2));
+    assert!(
+        kinds(&fresh).contains(&"message:prompt 1".to_owned()),
+        "{fresh}"
+    );
+    let prompt = fresh["prompt"].as_str().unwrap();
+    for part in [
+        &format!("The implementer (Fake, {implement}) answered:\n\n"),
+        &format!(
+            "A later stage that could change files, {}, (Fake, {judge}) answered:\n\n",
+            last["label"].as_str().unwrap()
+        ),
+        "The reviewers' findings (1), with what the judge ruled on each:\n\n```text\n- F1 \
+         [accepted] implemented.txt:1: It is read eagerly Proposed fix: Read it lazily\n```\n",
+        "```text\nA fixed.txt\nA implemented.txt\n```\n",
+        "The engineer now asks:\n\nFix F1 another way.",
+    ] {
+        assert!(prompt.contains(part), "{part:?} in {prompt}");
+    }
+}
+
+/// At its Plan Gate a pipeline holds a plan nobody approved, and its last run is the plan
+/// judge's. A follow-up there started an agent that may write, told to go on with the work:
+/// it is refused, as one is while a stage runs, and the gate is how the plan is answered.
+#[test]
+fn a_follow_up_at_the_plan_gate_is_refused_and_starts_no_run() {
+    let repo = TempRepo::new("lane-follow-gate");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("hard", 54, true));
+    let gated = wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
+    for stage in &gated["stages"].as_array().unwrap()[..2] {
+        let of = stage["runId"].as_str().unwrap();
+        let body = serde_json::json!({ "of": of, "text": "Go on." }).to_string();
+        let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body.contains("waits at its Plan Gate: approve the plan there"),
+            "{body}"
+        );
+    }
+    let still = pipeline(&site, &id);
+    assert_eq!(still["status"], "awaitingGate");
+    assert_eq!(still["stages"], gated["stages"], "no run was started");
+
+    // Past the gate and done, a follow-up is taken.
+    let approve = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_APPROVE, &approve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let body = serde_json::json!({
+        "of": done["implementRunId"],
+        "text": "Add a test.",
+    })
+    .to_string();
+    let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

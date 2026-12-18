@@ -6,6 +6,9 @@ import {
   defaultStageForTimeline,
   formatElapsed,
   resolveInspectedStage,
+  prNextStep,
+  reviewStanding,
+  summarizePostFixReview,
 } from "./timeline-model.js";
 
 function issueItem(overrides = {}) {
@@ -686,4 +689,142 @@ test("a pull request Postil just changed waits for its checks, whatever the Hub 
       assert.deepEqual([state, headline], ["active", "Waiting for its CI checks"]);
     }
   }
+});
+
+test("a draft waits for its review, and for Mark ready only once one is on record", () => {
+  const draft = { kind: "pullRequest", number: 7, isDraft: true, checks: [], reviewDecision: null };
+  const item = (extra = {}) => ({
+    id: "pr:/repo::7",
+    kind: "pr",
+    repoPath: "/repo",
+    number: 7,
+    title: "A draft",
+    hubItem: draft,
+    ...extra,
+  });
+  const review = (given) => buildItemTimeline(given).stages.find((s) => s.id === "review_ci");
+
+  const fresh = review(item());
+  assert.equal(fresh.state, "attention");
+  assert.equal(fresh.headline, "Draft PR open · review before triggering CI");
+  assert.equal(fresh.actionHint, "Review the Draft →");
+  assert.match(fresh.subline, /starts CI; it does not review/);
+
+  // Reviewed on GitHub, or by a read-only review here that was posted clean: Mark ready is next,
+  // and says what it starts.
+  for (const reviewed of [
+    item({ hubItem: { ...draft, reviewDecision: "APPROVED" } }),
+    item({
+      pipeline: {
+        id: "R1",
+        kind: "pullRequest",
+        status: "completed",
+        writablePr: false,
+        prReviewSubmitted: { verdict: "comment", commentsCount: 0, submittedAt: 1 },
+      },
+    }),
+  ]) {
+    const stage = review(reviewed);
+    assert.equal(stage.state, "attention");
+    assert.equal(stage.headline, "Draft PR reviewed · mark ready to start CI");
+    assert.equal(stage.actionHint, "Mark ready (starts CI) →");
+    assert.equal(stage.next, "ready");
+    assert.equal(stage.review.state, "done");
+  }
+  assert.equal(fresh.next, "review");
+  assert.equal(fresh.prState, "open");
+
+  assert.equal(reviewStanding().state, "none");
+  assert.equal(reviewStanding({ postFix: summarizePostFixReview(null) }).state, "none");
+  assert.equal(summarizePostFixReview(null).done, false);
+});
+
+test("the Review stage says what it waits for, and never Mark ready over an open review", () => {
+  const draft = { kind: "pullRequest", number: 7, isDraft: true, checks: [], reviewDecision: null };
+  const pr = {
+    url: "https://github.com/o/r/pull/7",
+    state: "open",
+    isDraft: true,
+    lastPushed: "b",
+  };
+  const item = (extra = {}) =>
+    issueItem({
+      linkedPrItem: draft,
+      pipeline: { id: "R1", kind: "issue", status: "completed", implementRunId: "R1", stages: [] },
+      thread: { id: "R1", state: "open", tip: "b", fork: "a", pullRequest: pr },
+      ...extra,
+    });
+  const review = (given) => buildItemTimeline(given).stages.find((s) => s.id === "review_ci");
+  const run = (id, extra = {}) => ({
+    id,
+    status: "ended",
+    entries: [],
+    review: { of: "R1", reviewer: 1, reviewers: 1 },
+    ...extra,
+  });
+  const chain = (findings = []) => ({ stages: [run("R2")], findings });
+  const says = (stage) => [stage.next, stage.review.state, stage.headline];
+
+  assert.deepEqual(says(review(item({ postFixReview: chain(), workAt: 1 }))), [
+    "ready",
+    "done",
+    "Draft PR reviewed · mark ready to start CI",
+  ]);
+  // The work was changed after the review: it is reviewed again before it is marked ready.
+  assert.deepEqual(says(review(item({ postFixReview: chain(), workAt: 3 }))), [
+    "review",
+    "stale",
+    "Draft PR · reviewed before the last commits",
+  ]);
+  // What the review found is next, and old findings are no longer what the stage says.
+  const found = chain([{ id: "F1" }, { id: "F2" }]);
+  assert.deepEqual(says(review(item({ postFixReview: found }))), [
+    "fix",
+    "open",
+    "Final review found 2 issues",
+  ]);
+  assert.deepEqual(says(review(item({ postFixReview: found, workAt: 3 })))[0], "review");
+  // Changes requested on GitHub, and a posted review with comments, are open too.
+  const asked = review(item({ linkedPrItem: { ...draft, reviewDecision: "CHANGES_REQUESTED" } }));
+  assert.deepEqual(says(asked), ["fix", "open", "Changes requested on GitHub"]);
+  const posted = review(item({ submittedPrReview: { verdict: "comment", commentsCount: 2 } }));
+  assert.deepEqual(says(posted).slice(0, 2), ["fix", "open"]);
+  // A lane's own review stage is named, and no reason to mark it ready.
+  const lane = item();
+  lane.pipeline.stages = [{ kind: "reviewPropose", status: "completed" }];
+  assert.deepEqual(says(review(lane)), [
+    "review",
+    "lane",
+    "Draft PR open · reviewed in the lane only",
+  ]);
+  // The Hub linked the issue to another pull request than its thread opened: the thread's
+  // review and its lane say nothing of that one.
+  const other = item({ linkedPrItem: { ...draft, number: 12 }, postFixReview: chain() });
+  other.pipeline.stages = lane.pipeline.stages;
+  assert.equal(review(other).review.state, "none");
+
+  // Commits not pushed are pushed first; a run that asks is answered first.
+  const ahead = item({ postFixReview: chain(), workAt: 1 });
+  ahead.thread.tip = "c";
+  assert.equal(review(ahead).next, "push");
+  const asking = item({ liveRun: { id: "R5", status: "waiting", needsAttention: true } });
+  assert.equal(review(asking).next, "respond");
+  const working = item({ liveRun: { id: "R5", status: "running" } });
+  assert.equal(review(working).next, "work");
+
+  // Merged or closed, by the thread's record: nothing is next.
+  for (const state of ["merged", "closed"]) {
+    const over = item({ linkedPrItem: null, postFixReview: chain() });
+    over.thread.pullRequest = { ...pr, state };
+    const stage = review(over);
+    assert.deepEqual([stage.next, stage.prState], [null, state]);
+  }
+
+  assert.equal(prNextStep({ ahead: true, isDraft: true }), "push");
+  assert.equal(prNextStep({ isDraft: true }), "review");
+  assert.equal(prNextStep({ isDraft: true, standing: { state: "stale" } }), "review");
+  assert.equal(prNextStep({ isDraft: true, standing: { state: "lane" } }), "review");
+  assert.equal(prNextStep({ isDraft: true, standing: { state: "open" } }), "fix");
+  assert.equal(prNextStep({ isDraft: true, standing: { state: "done" } }), "ready");
+  assert.equal(prNextStep({ isDraft: false }), "merge");
 });

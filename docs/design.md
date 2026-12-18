@@ -3,9 +3,8 @@
 Status: 2026-12-12. The UI layer is decided (a system webview through wry, core in Rust).
 Milestones 0 to 6 are built; milestones 7 to 10 are in `docs/review-assist.md`. Section "Decisions" lists what is settled and what is still assumed.
 
-Mockups: https://claude.ai/code/artifact/68e1a720-a3d5-4d71-92d4-9acd76ea9d5e (private to the
-owner until shared). The Dusk redesign of every view and dialog, chosen by the owner on 2026-12-09:
-https://claude.ai/artifact/1uoo3Zzc9TYfBSdHuRSEuN (also private to the owner).
+Mockups: HTML pages the owner keeps privately, not in this repository. The Dusk redesign of
+every view and dialog, chosen by the owner on 2026-12-09, is a second such page.
 
 What comes after milestone 6 is designed in `docs/review-assist.md` (2026-11-25): reviewer
 aids, the map of a repository, team memory and voice, as milestones 7 to 10. Where that
@@ -292,6 +291,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/run/pull.rs`, `src/github.rs`, `src/github/reviews.rs` | A thread's pull request: opening, pushing, readying and merging it, fixing its CI and answering its review comments, through `gh`. |
 | `src/run/pipeline.rs`, `src/lane.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
 | `src/hub.rs`, `src/hub/{cache,events,follow}.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, persistent cache, sync scheduler, events, and the rules that launch pipelines. |
+| `src/site/issue_routes.rs` | A new issue: the engineer says what it is, a read-only run writes its title and text, and Postil opens it on GitHub from that reply (`/api/hub/issues`, `/api/hub/issues/draft`). |
 | `src/plans.rs`, `src/site/plan_routes.rs` | Hub Planning Mode: read-only planning sessions, structured plan/sub-issue parsing, Judge review, GitHub issue publishing, and `/api/plans*` routes. |
 | `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named from the commands the agent lists whose names are
 letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name, or from the built-in agent's own profile when it lists none within 150 ms of its session opening. |
@@ -502,7 +502,7 @@ since 2026-07-20 and changes how a turn ends; the app does not negotiate it.
 
 | Direction | Method | Used for |
 |---|---|---|
-| app to agent | `initialize` | Version and capabilities. The app advertises `fs` and `terminal` as false, and form questions (`elicitation.form`). |
+| app to agent | `initialize` | Version and capabilities. The app advertises `fs` and `terminal` as false, and form questions (`elicitation.form`). From the reply it keeps which session methods the agent offers (`agentCapabilities.loadSession`, and `sessionCapabilities.resume`, `list` and `close`), read as "not offered" when absent or in a shape the schema does not give; nothing calls them yet. |
 | app to agent | `session/new` | `cwd` is the run's worktree. `mcpServers` holds hippius-mem in the stdio form when team memory is on and Ready, else it is empty; an agent that refuses the server is asked once more with none (docs/review-assist.md, "Agents get it"). The reply's model id (the model select's current value, else `models.currentModelId`, else Grok's `_meta`) is kept for the usage ledger. |
 | app to agent | `session/set_config_option` | Sets the session's model, when Settings names one the agent offers, before any prompt. |
 | app to agent | `session/prompt` | The notes. The response's `stopReason` ends the turn; its token counts (`usage`, or Grok's `_meta.usage`) and per-turn cost (Grok's `_meta.usage.costUsdTicks`) go to the usage ledger. |
@@ -790,6 +790,19 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
   review or another send replaced it, or Postil restarted) a fresh agent gets the thread's
   earlier prompts and replies first, then the words, with the edited files linked; the
   follow-up's dialog says so.
+- **A pipeline's thread.** Its runs are stages, each a fresh agent, and a follow-up names one
+  of them. A stage that only read (a reviewer, the last to run when the reviewers find
+  nothing) was told to change nothing: a follow-up never goes on in its conversation, whatever
+  agent the thread keeps. The fresh agent is told the pipeline in place of that one stage's
+  prompt (`Runner::pipeline_so_far`): the implementer's standing rules (where the work goes,
+  no fetch or rebase, nothing merged, how to stop for a decision), the task and the plan as
+  the reviewers read them, what the implementer and a later stage that could write answered
+  (a long reply by its start and more of its end, where its conclusion is), the reviewers'
+  findings by id with the judge's ruling, what the named stage answered when it only read,
+  and the files that differ between the thread's fork and its tip; then the follow-ups since,
+  and the whole ask for a report. A plan is called approved only once the pipeline
+  implemented it. While the pipeline runs or waits at its Plan Gate a follow-up is refused
+  (409): the gate's Approve and Revise are how an unapproved plan is answered.
 - **A thread does not fork.** A follow-up of a run another run already follows is refused
   (400, naming the run to follow up instead): two windows, or a stale page, would otherwise
   make two threads that each leave the other's work out of a fresh agent's prompt.
@@ -1514,7 +1527,12 @@ engineer turns on one by one.
   (`aiEvalError`) directly on the Triage card. The agent reports current relevance (`relevant`,
   `possiblyFixed`, `irrelevant`, `needsRescoping`), priority, lane, summary, and considerations,
   cached in `hub-cache.json` and carried across syncs while the revision (and PR CI/conflict/draft
-  status) stays unchanged.
+  status) stays unchanged. A pipeline started on the item, and a Planning Mode turn on a
+  session linked to it, are told its summary and considerations after the task
+  (`EvaluationNote`): read from the Hub's own item, never from the request, only while the
+  item's revision is the one evaluated (and never when either revision is empty), one line
+  each and bounded, and quoted in a fence as
+  an earlier agent's reading to verify, since it was written from an issue anyone may open.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
   events. The first sync of a repository makes none: everything would be new. Nor does the
   first after it is added again: its last snapshot shows at once, but what changed while it
@@ -1643,6 +1661,10 @@ engineer turns on one by one.
   the proposals are quoted in later prompts in a fence they cannot close, as the issue's body
   is, and the item's title, labels and branches are put on one line each; a list or text the
   agent writes as `null` reads as empty.
+- **A plan sent back.** Revise starts a fresh planner, so the pipeline keeps the plan and the
+  judge's critique it takes off the gate (`revisedPlan`) until a plan is approved: the planner
+  reads both, quoted as the plan is elsewhere, before the engineer's feedback, on the revise
+  and on a retry of its stage. A pipeline stopped or discarded at its gate lets them go.
 - **A pipeline's gate and its stops.** Approve, Revise and Retry start the next stage only
   while the pipeline is still running at that stage: one stopped or discarded meanwhile stays
   so, and a launch that fails puts the pipeline back only if nothing else changed it. Retry is
@@ -2048,7 +2070,7 @@ retired; the measured numbers above are the baseline to not regress.
    holding an App Store Connect API key, both named in environment variables, so no credential
    is in the repository; `scripts/install.sh` runs it when they are set.
    `.github/workflows/release.yml` does the same in CI from a `v*` tag, with the secrets of
-   the `release` environment that GeorgiosDelkos/vigil's release uses, and publishes a zip of
+   this repository's `release` environment, and publishes a zip of
    the app (Apple Silicon only, the runner's architecture).
 6. **Threads side by side.** Built. A worktree and a branch per thread (section
    "Worktrees"), one pull request per step, so the main branch works after each. The owner

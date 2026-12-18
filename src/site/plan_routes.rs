@@ -215,7 +215,7 @@ impl Site {
         Ok(to_json(&serde_json::json!({ "ok": true, "id": id })))
     }
 
-    fn resolve_plan_agent(
+    pub(super) fn resolve_plan_agent(
         settings: &Settings,
         requested_agent: Option<&str>,
         requested_model: Option<&str>,
@@ -399,8 +399,27 @@ impl Site {
             .plans
             .get(&req.id)
             .ok_or_else(|| Error::BadRequest(format!("no planning session {}", req.id)))?;
-        let base_prompt =
-            planning_turn_prompt(&plan, prompt_text, &memories, &repo_files, req.split);
+        // From the Hub's own item, read now: an evaluation the issue has outgrown since the
+        // session began is left out, and the page has no say in it.
+        let evaluation = plan
+            .source_issue
+            .as_ref()
+            .and_then(|src| {
+                self.hub
+                    .find_item(&plan.repo_path, WorkKind::Issue, src.number)
+            })
+            .as_ref()
+            .and_then(crate::hub::eval::evaluation_note);
+        let base_prompt = planning_turn_prompt(
+            &plan,
+            prompt_text,
+            &crate::plans::TurnReference {
+                memories: &memories,
+                evaluation: evaluation.as_ref(),
+                repo_files: &repo_files,
+            },
+            req.split,
+        );
         let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());
         let full_prompt = crate::standards::attach_to_prompt(
             &base_prompt,

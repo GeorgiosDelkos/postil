@@ -63,20 +63,28 @@ pub(super) fn draft_ask(note: &str) -> String {
 /// The prompt of a memory draft about `note` to a fresh agent in a thread in `mode`: the
 /// thread so far ([`thread_so_far`]), then [`draft_ask`].
 pub(super) fn fresh_draft(thread: &[Arc<Run>], note: &str, mode: Mode) -> String {
-    let mut prompt = thread_so_far(thread, mode);
+    let mut prompt = thread_so_far(thread, mode, None);
     write!(prompt, "\n{}", draft_ask(note)).expect("writing to a String cannot fail");
     prompt
 }
 
 /// The prompt of a follow-up that goes to a fresh agent in a thread in `mode`: the thread so
-/// far ([`thread_so_far`]), then the engineer's `text`, then the ask for a report
-/// ([`report_ask`]), or, in a thread that only reads, the rule that nothing is changed
-/// ([`notes::ASK_RULES`]).
-pub(super) fn fresh_follow_up(thread: &[Arc<Run>], text: &str, mode: Mode) -> String {
-    let mut prompt = thread_so_far(thread, mode);
-    let ending = match mode {
-        Mode::Work => report_ask(&thread[0].state().header.prompt),
-        Mode::Read => notes::ASK_RULES,
+/// far ([`thread_so_far`], with `pipeline` when the thread is a pipeline's), then the
+/// engineer's `text`, then the ask for a report ([`report_ask`]), or, in a thread that only
+/// reads, the rule that nothing is changed ([`notes::ASK_RULES`]).
+pub(super) fn fresh_follow_up(
+    thread: &[Arc<Run>],
+    text: &str,
+    mode: Mode,
+    pipeline: Option<&str>,
+) -> String {
+    let mut prompt = thread_so_far(thread, mode, pipeline);
+    let ending = match (mode, pipeline) {
+        // The whole ask: the thread's first run is a stage, whose prompt this agent is not
+        // shown (`thread_so_far`), so there is no first request to be reminded of.
+        (Mode::Work, Some(_)) => report::ASK,
+        (Mode::Work, None) => report_ask(&thread[0].state().header.prompt),
+        (Mode::Read, _) => notes::ASK_RULES,
     };
     write!(prompt, "\nThe engineer now asks:\n\n{text}\n\n{ending}")
         .expect("writing to a String cannot fail");
@@ -86,22 +94,38 @@ pub(super) fn fresh_follow_up(thread: &[Arc<Run>], text: &str, mode: Mode) -> St
 /// What a fresh agent is told of a thread in `mode` before what it is asked: each run's prompt
 /// and reply in order. The diffs stay out: the agent reads the files as they are now, linked
 /// after the text.
-fn thread_so_far(thread: &[Arc<Run>], mode: Mode) -> String {
+///
+/// A pipeline's thread starts with `pipeline`, what its stages were given and left
+/// (`Runner::pipeline_so_far`), in place of the thread's first run. That run is one stage of
+/// several, whichever the follow-up named, and its prompt is that stage's alone: a reviewer's
+/// tells it to change nothing, which is no word to an agent asked to go on with the work.
+fn thread_so_far(thread: &[Arc<Run>], mode: Mode, pipeline: Option<&str>) -> String {
     // The page tells a fresh follow-up's prompt from a kept agent's by its start
     // (`ui/status.js`, `freshAgent`), whatever the sentence.
-    let mut prompt = String::from(match mode {
-        Mode::Work => {
+    let mut prompt = String::from(match (mode, pipeline) {
+        (_, Some(_)) => {
+            "You are continuing work other coding agents did in this repository, as the \
+             stages of one pipeline; their conversations are gone. Here is the task they were \
+             given and what they left, then what was asked of the work since and what was \
+             answered, oldest first. Read the files for their current state.\n"
+        }
+        (Mode::Work, None) => {
             "You are continuing work another coding agent did in this repository; its \
              conversation is gone. Here is what it was asked and what it answered, oldest \
              first. Read the files for their current state.\n"
         }
-        Mode::Read => {
+        (Mode::Read, None) => {
             "You are continuing a conversation another coding agent had about this \
              repository; it is gone. Here is what it was asked and what it answered, oldest \
              first. Read the files for their current state.\n"
         }
     });
-    for run in thread {
+    if let Some(pipeline) = pipeline {
+        write!(prompt, "\n{}\n", pipeline.trim_end()).expect("writing to a String cannot fail");
+    }
+    // A pipeline's stage run is told above; the follow-ups of it are the thread's own turns.
+    let turns = &thread[usize::from(pipeline.is_some()).min(thread.len())..];
+    for run in turns {
         let state = run.state();
         // Without the line about team memory or the previous agent's skill directive, which are
         // instructions to that agent and may not apply to this one.

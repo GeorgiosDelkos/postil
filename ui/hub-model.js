@@ -141,14 +141,24 @@ function resolveThreadReview(rootId, fullRuns, allRuns) {
 // post-fix peer review attached to `pipeline.id` (Rust always sets `review.of` to thread root).
 function resolvePipelineRuns(pipeline, runById, childrenByParent, fullRuns, allRuns) {
   if (!pipeline) {
-    return { liveRun: null, latestRun: null, postFixReview: null, ownedIds: new Set() };
+    return { liveRun: null, latestRun: null, postFixReview: null, ownedIds: new Set(), workAt: 0 };
   }
   const ownedIds = collectPipelineRunIds(pipeline, childrenByParent);
+  // The number of the last run that could change the work: none of a pipeline that only
+  // reads, of a stage that only reads, or of a review. A review before it is of older work.
+  const changes = pipeline.kind === "issue" || Boolean(pipeline.writablePr);
+  const readers = new Set(
+    (pipeline.stages ?? []).filter((st) => st.readOnly).map((st) => st.runId),
+  );
+  let workAt = 0;
   let liveRun = null;
   let latestRun = null;
   for (const id of ownedIds) {
     const run = runById.get(id);
     if (!run) continue;
+    if (changes && !reviewTargetOf(run) && !run.readOnly && !readers.has(id)) {
+      workAt = Math.max(workAt, runNumber(run.id));
+    }
     if (!latestRun || runNumber(run.id) > runNumber(latestRun.id)) latestRun = run;
     if (isLive(run) && (!liveRun || runNumber(run.id) > runNumber(liveRun.id))) liveRun = run;
   }
@@ -156,7 +166,7 @@ function resolvePipelineRuns(pipeline, runById, childrenByParent, fullRuns, allR
   if (!liveRun && postFixReview?.stages?.length) {
     liveRun = postFixReview.stages.find((stage) => isLive(stage)) ?? null;
   }
-  return { liveRun, latestRun, postFixReview, ownedIds };
+  return { liveRun, latestRun, postFixReview, ownedIds, workAt };
 }
 
 function planMatchesOpenIssue(plan, openIssuesByRepoNum) {
@@ -424,7 +434,7 @@ export function buildUnifiedHubModel({
       const thread = isActiveRepo && pipeline?.id ? (threads?.[pipeline.id] ?? null) : null;
       const runInfo = isActiveRepo
         ? resolvePipelineRuns(localPipeline, runById, childrenByParent, fullRuns, allRuns)
-        : { liveRun: null, latestRun: null, postFixReview: null };
+        : { liveRun: null, latestRun: null, postFixReview: null, workAt: 0 };
 
       const unified = {
         id: unifiedItemId(kind, repo.path, hubItem.number),
@@ -445,6 +455,7 @@ export function buildUnifiedHubModel({
         plan: null,
         liveRun: runInfo.liveRun,
         latestRun: runInfo.latestRun,
+        workAt: runInfo.workAt,
         postFixReview: runInfo.postFixReview,
         timeline: null,
       };
@@ -473,6 +484,7 @@ export function buildUnifiedHubModel({
         parent.linkedPrItem = primaryPr.hubItem;
         parent.prReviewPipeline = primaryPr.pipeline;
         parent.submittedPrReview = primaryPr.submittedPrReview ?? null;
+        parent.prWorkAt = primaryPr.workAt ?? 0;
         if (primaryPr.pipeline?.writablePr) {
           if (primaryPr.thread) parent.prThread = primaryPr.thread;
           if (primaryPr.postFixReview) parent.prPostFixReview = primaryPr.postFixReview;

@@ -1,5 +1,7 @@
-// The one sheet that starts something new, an issue or a plan: its title first, the details if
-// any, and the project and the labels behind icons. Picking the other kind keeps what is typed.
+// The one sheet that starts something new, an issue or a plan, with the project and the labels
+// behind icons. A plan has its title first and the details if any. An issue has one field, what
+// it is: an agent reads the code and writes its title and its text. Picking the other kind keeps
+// what is typed.
 
 import { iconButton } from "./cockpit-parts.js";
 import { el, uiIcon } from "./dom.js";
@@ -7,14 +9,19 @@ import { formField, openFormSheet } from "./form-sheet.js";
 import { parseIssueLabels } from "./hub.js";
 
 const KINDS = {
-  issue: { icon: "issue", label: "Issue", title: "New issue", ask: "What is wrong?" },
+  issue: {
+    icon: "issue",
+    label: "Issue",
+    title: "New issue",
+    ask: "What is the issue? Say it as you would to a colleague: what is wrong or wanted, and where you saw it.",
+  },
   plan: { icon: "plan", label: "Plan", title: "New plan", ask: "What should it do?" },
 };
 
 // `kind` is what it starts as. `repos` are the projects it can be for, `repo` the path of the
 // one chosen. `create({ repo, title, body, labels, start })` makes it, `start` whether a plan is
 // to be drafted at once, and `switchKind(typed)` opens the sheet again as the other kind with
-// what was typed, `{ repo, title, body, labels }`.
+// what was typed, `{ repo, title, body, labels }`. An issue has no title: all of it is `body`.
 export function openNewSheet({
   dialog,
   kind,
@@ -27,13 +34,20 @@ export function openNewSheet({
   switchKind = null,
 }) {
   const now = KINDS[kind];
+  const whole = kind === "issue";
   const titleField = formField("input", { label: "Title", placeholder: now.ask, value: title });
   const bodyField = formField("textarea", {
-    label: "Details",
-    placeholder: "Details, if any",
-    value: body,
-    rows: 5,
+    label: whole ? "What the issue is" : "Details",
+    placeholder: whole ? now.ask : "Details, if any",
+    // A plan's title and details, brought over, are both what the issue is.
+    value: whole ? [title.trim(), body.trim()].filter(Boolean).join("\n\n") : body,
+    rows: whole ? 8 : 5,
   });
+  const said = el(
+    "p",
+    "sheet-hint",
+    "An agent reads the code, writes the title and the text, and opens the issue on GitHub.",
+  );
   const labelsField = formField("input", {
     label: "Labels",
     placeholder: "Labels, with commas between them",
@@ -43,7 +57,7 @@ export function openNewSheet({
 
   const typed = () => ({
     repo: project.value,
-    title: titleField.value,
+    title: whole ? "" : titleField.value,
     body: bodyField.value,
     labels: parseIssueLabels(labelsField.value),
   });
@@ -106,19 +120,23 @@ export function openNewSheet({
     dialog,
     title: now.title,
     middle,
-    fields: [titleField, bodyField, labelsField],
+    fields: whole ? [bodyField, said, labelsField] : [titleField, bodyField, labelsField],
     tools,
-    action: "Create",
-    actionBusy: "Creating…",
-    isDraft: () => Boolean(titleField.value.trim() || bodyField.value.trim()),
+    action: whole ? "Write it" : "Create",
+    actionBusy: whole ? "Starting…" : "Creating…",
+    isDraft: () => Boolean(typed().title.trim() || bodyField.value.trim()),
     submit() {
       const it = typed();
-      if (!it.title.trim()) {
+      if (whole && !it.body.trim()) {
+        bodyField.focus();
+        return "Say what the issue is first.";
+      }
+      if (!whole && !it.title.trim()) {
         titleField.focus();
         return "Give it a title first.";
       }
       return create({ ...it, title: it.title.trim(), start });
     },
-    focus: titleField,
+    focus: whole ? bodyField : titleField,
   });
 }

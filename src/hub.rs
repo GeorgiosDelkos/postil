@@ -1611,6 +1611,16 @@ impl HubManager {
         recalled.map_or_else(|_| (Vec::new(), false), |memories| (memories, true))
     }
 
+    /// Whether `repo_path` is one of the Hub's repositories, by the path given or the one it
+    /// resolves to.
+    pub(crate) fn holds_repo(&self, repo_path: &str) -> bool {
+        let canonical = canonical_or_raw(repo_path);
+        lock(&self.inner)
+            .repos
+            .iter()
+            .any(|r| r.path == canonical || r.path == repo_path)
+    }
+
     /// Creates a new GitHub issue in a monitored repository via `gh issue create`, evaluates it
     /// immediately for the Hub queue, and caches it locally.
     ///

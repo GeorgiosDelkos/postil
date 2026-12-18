@@ -122,7 +122,7 @@ function trackNode(lane, nowSecs, range, rise = 0) {
   track.append(head);
   lane.next.forEach((stage, index) => {
     const step = el("span", "line-next");
-    step.style.left = `calc(100% - var(--line-future) + ${(index + 1) * STEP}px)`;
+    step.style.setProperty("--at", String(index + 1));
     step.title = `Then ${stage.title}`;
     step.append(uiIcon(STAGE_ICON[stage.id] ?? "issue"));
     track.append(step);
@@ -130,7 +130,7 @@ function trackNode(lane, nowSecs, range, rise = 0) {
   return track;
 }
 
-export function lineView({ host, onOpen, onClear, onRange }) {
+export function lineView({ host, onOpen, onClear, onStop, onRange }) {
   const ui = { digest: null, lanes: [], range: rangeOf("1d"), clock: null };
 
   const root = el("section", "line");
@@ -199,6 +199,20 @@ export function lineView({ host, onOpen, onClear, onRange }) {
       const logo = agentLogoIcon(lane.agent);
       if (logo) act.append(logo);
       act.title = lane.agent ? `${lane.agent} is on it` : "Under way";
+      // An issue an agent is writing is no item to open and stop from: its lane stops it.
+      if (lane.writing && onStop) {
+        const stop = el("button", "icon-button line-clear line-stop");
+        stop.type = "button";
+        stop.title = "Stop writing it: no issue is opened";
+        stop.setAttribute("aria-label", `Stop writing the issue: ${lane.title}`);
+        stop.append(uiIcon("close"));
+        stop.addEventListener("click", (event) => {
+          event.stopPropagation();
+          stop.disabled = true;
+          onStop(lane);
+        });
+        act.append(stop);
+      }
       return act;
     }
     if (lane.group === "done") {

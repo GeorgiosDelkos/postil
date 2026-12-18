@@ -193,6 +193,29 @@ fn open_pull_request_pushes_the_branch_and_opens_a_draft_into_the_base_branch() 
     assert!(body.contains("has no open pull request"), "{body}");
 }
 
+/// A thread whose run changed no file has no commit past where it started: its pull request
+/// is refused before anything is pushed or asked of `gh`.
+#[test]
+fn a_thread_that_changed_no_file_opens_no_pull_request_and_pushes_no_branch() {
+    let (_repo, site, nudges, gh, bare) = published("pull-nothing-changed");
+    set_agents(&site, &[("Fake", &fake_agent("echo-session"))], "Fake");
+    sent(&site, &nudges, "Fix the parser");
+    let record = thread(&site, "R1");
+    assert_eq!(record["tip"], record["fork"], "{record}");
+
+    let (status, body) = ask(&site, "pr", "R1");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("the thread left no commit"), "{body}");
+    let calls = fs::read_to_string(gh.join("calls")).unwrap_or_default();
+    assert!(!calls.contains("pr create"), "{calls}");
+    let branch = record["branch"].as_str().unwrap();
+    assert_eq!(
+        git_out(&bare, &["branch", "--list", branch]),
+        "",
+        "nothing was pushed"
+    );
+}
+
 #[test]
 fn reading_the_state_again_keeps_the_last_failure_shown() {
     let (_repo, site, nudges, gh, _bare) = published("pull-state-keeps-failure");
@@ -945,6 +968,64 @@ fn fix_ci_follows_up_with_the_failing_checks_and_their_log_fenced_apart() {
         "the log's own fence stays inside a longer one: {prompt}"
     );
     assert!(prompt.contains("Engineering standards:"), "{prompt}");
+}
+
+/// Address comments is a follow-up of the run the page names, and on a pipeline's thread
+/// that may be a reviewer's, whose agent was told to change nothing: the comments go to a
+/// fresh agent, told the pipeline as any follow-up there is.
+#[test]
+fn address_comments_on_a_pipeline_s_thread_go_to_a_fresh_agent_told_the_pipeline() {
+    let (_repo, site, nudges, _gh, _bare) = published("pull-comments-pipeline");
+    set_agents(&site, &[("Fake", &fake_agent("pipeline"))], "Fake");
+    let request = serde_json::json!({
+        "lane": "middle",
+        "kind": "issue",
+        "number": 61,
+        "title": "Split the slot lock",
+        "body": "Runs wait on each other.",
+    });
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/lane/start",
+        &request.to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = started["id"].as_str().unwrap();
+    let done = super::hub::wait_for_pipeline_status(&site, &nudges, id, "completed");
+    let reviewer = done["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|stage| !stage["runId"].is_null())
+        .unwrap();
+    assert_eq!(reviewer["readOnly"], true, "{done}");
+    let reviewer = reviewer["runId"].as_str().unwrap();
+    assert_eq!(ask(&site, "pr", id).0, StatusCode::OK);
+    settled(&site, &nudges, id);
+
+    let comments = serde_json::json!({ "latestRun": reviewer, "comments": [
+        { "id": "c1", "author": "alice", "body": "Rename this.", "path": "a.txt", "line": 2 },
+    ]});
+    let (status, body) = ask_with(&site, "address-comments", &comments);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let number: u64 = reviewer.trim_start_matches('R').parse().unwrap();
+    let run = run_done(&site, &nudges, &format!("R{}", number + 1));
+    assert!(
+        super::runs::kinds(&run).contains(&"message:prompt 1".to_owned()),
+        "a fresh agent, not the reviewer's conversation: {run}"
+    );
+    assert_eq!(run["readOnly"], false, "{run}");
+    let prompt = run["prompt"].as_str().unwrap();
+    for part in [
+        "as the stages of one pipeline; their conversations are gone",
+        "The task:\n\nGitHub Issue #61: Split the slot lock",
+        "Never merge any pull request or branch",
+        "1. **@alice** (a.txt:2):\n```text\nRename this.\n```\n\n",
+    ] {
+        assert!(prompt.contains(part), "{part:?} in {prompt}");
+    }
 }
 
 #[test]

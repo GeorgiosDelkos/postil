@@ -67,6 +67,7 @@ import { codeMetrics, formatSlot, settingsEffects } from "./settings.js";
 import { reportOf, reviewOf } from "./status.js";
 import { buildTree } from "./tree.js";
 import { usageBar } from "./usage-bar.js";
+import { updateDialog } from "./update-dialog.js";
 import { usageDialog } from "./usage-dialog.js";
 import { command as voiceCommand, normalize as normalizeVoice } from "./voice.js";
 import { welcomeScreen } from "./welcome.js";
@@ -514,24 +515,15 @@ const noteDetail = noteDialog($("note-dialog"), {
   openMemory: (id) => memoryDetail.open(id),
   createIssue: async (note) => {
     if (!state.repo?.root) return false;
-    const firstLine = (note.body.split("\n")[0] ?? "").trim();
-    const title = firstLine.slice(0, 120) || `Follow up on ${note.path}`;
     const loc =
       note.target === "lines" && note.lines
         ? `${note.path}:${note.lines.start}-${note.lines.end}`
         : note.path;
-    const body = `${note.body}\n\n---\nSource: \`${loc}\` (Postil note ${note.id})`;
+    // The note is what the issue is, and where it was written is where the agent starts.
+    const context = `${note.body}\n\nThis is a review note written on \`${loc}\`.`;
     try {
-      const res = await fetch("api/hub/issues", {
-        method: "POST",
-        body: JSON.stringify({ repo: state.repo.root, title, body, labels: [] }),
-      });
-      if (!res.ok) {
-        showError(await res.text());
-        return false;
-      }
-      const created = await res.json();
-      showToast(`Created GitHub issue #${created.item?.number ?? ""}`);
+      await hub.writeIssue({ repo: state.repo.root, context });
+      showToast("An agent is writing the issue. It opens on GitHub once written.");
       return true;
     } catch (error) {
       showError(error?.message ?? error);
@@ -794,6 +786,7 @@ const hub = hubView({
   getThreads: () => runs.knownThreads(),
   getRuns: () => runs.knownViews(),
   getRunIndex: () => runs.index(),
+  requestRun: (id) => runs.byId(id),
   getPlans: () => plan.sessions(),
   getDraftPlanIds: () => plan.draftPlanIds(),
   getNotes: () => state.notes ?? [],
@@ -883,6 +876,12 @@ const finder = palette({
       { id: "settings", icon: "sliders", label: "Settings", key: "⌘,", run: () => settings.open() },
       { id: "usage", icon: "activity", label: "Usage", key: "⇧⌘U", run: () => usage.open() },
       { id: "setup", icon: "rocket", label: "Set up agents", run: () => wizard.open() },
+      {
+        id: "updates",
+        icon: "arrowDown",
+        label: "Check for updates",
+        run: () => void updates.check(),
+      },
       {
         id: "projects",
         icon: "grid",
@@ -2279,6 +2278,7 @@ window.postil = {
       settings.close();
       wizard.open();
     } else if (command === "usage") usage.open();
+    else if (command === "check-for-updates") void updates.check();
     else if (command === "focus-mode") toggleFocus();
     else if (command === "files") toggleFiles();
     else if (command === "map") toggleMap();
@@ -2683,6 +2683,11 @@ const usage = usageDialog($("usage"), {
   onView: (view) => liveQuotas.syncView(view),
 });
 $("usage").addEventListener("close", () => liveQuotas.refresh());
+
+const updates = updateDialog($("update-sheet"), {
+  blocked: () => guardDraft("relaunching"),
+  quit: () => window.ipc.postMessage("quit"),
+});
 $("open-usage").addEventListener("click", () => {
   usage.open();
 });
@@ -2832,6 +2837,8 @@ async function start() {
     return;
   }
   liveQuotas.start();
+  // Not in a benchmark, above: it measures the window, and asks no one anything.
+  updates.watch();
   // Commits made while Postil was closed are checked once it opens.
   void map.check().catch((error) => showError(error));
   if (settingsView?.firstRun) wizard.open({ firstRun: true, view: settingsView });

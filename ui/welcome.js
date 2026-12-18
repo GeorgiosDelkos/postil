@@ -179,11 +179,20 @@ export function welcomeScreen({
         try {
           outcome = await run();
         } finally {
-          if (outcome === false && shown === drawn)
+          if (outcome === false && shown === drawn) {
             for (const each of buttons) each.disabled = false;
+            // Disabled, it lost the focus it answered with.
+            if (!document.activeElement || document.activeElement === document.body) {
+              button.focus();
+            }
+          }
         }
         return outcome;
       };
+      // Return held down from what asked (a project's line) must not answer as well.
+      button.addEventListener("keydown", (event) => {
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+      });
       return button;
     });
     $("welcome-error-actions").replaceChildren(...buttons);

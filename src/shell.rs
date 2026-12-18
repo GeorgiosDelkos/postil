@@ -431,6 +431,7 @@ fn on_event(app: &mut App<'_>, event: Event<'_, AppEvent>, control_flow: &mut Co
                 | Command::Settings
                 | Command::Usage
                 | Command::SetupWizard
+                | Command::CheckForUpdates
                 | Command::FocusMode
                 | Command::Files
                 | Command::Map
@@ -545,6 +546,8 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
                 | "/api/open"
                 | "/api/init"
                 | "/api/open-editor"
+                | "/api/update/check"
+                | "/api/update/install"
                 | "/api/analysis"
                 | "/api/analysis/update"
                 | "/api/analysis/check"
@@ -1379,6 +1382,8 @@ mod tests {
             ("POST", "postil://localhost/api/hub/sync"),
             ("POST", "postil://localhost/api/hub/issues/close"),
             ("POST", "postil://localhost/api/usage/refresh"),
+            ("POST", "postil://localhost/api/update/check?background=1"),
+            ("POST", "postil://localhost/api/update/install"),
         ];
         for (method, uri) in slow {
             assert!(

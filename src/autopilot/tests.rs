@@ -129,7 +129,7 @@ fn auto_fix_ci_only_triggers_for_current_user() {
         ..Default::default()
     };
 
-    let pr = sample_pr("georgios", &[], false);
+    let pr = sample_pr("sam", &[], false);
     let ev = sample_event(&pr, HubEventKind::PrCiFailed);
 
     assert!(matches!(
@@ -154,7 +154,7 @@ fn auto_fix_ci_only_triggers_for_current_user() {
     assert!(AutopilotOutcome::DeferredUnknownUser.is_deferral());
     assert_eq!(authorship(&pr, Some("")), Authorship::Theirs);
     assert!(matches!(
-        evaluate_event(&ev, &pr, &settings, Some("Georgios")),
+        evaluate_event(&ev, &pr, &settings, Some("Sam")),
         Some(RuleMatch::Launch(AutopilotPlan {
             rule: AutopilotRule::FixFailingCi,
             writable_pr: true,

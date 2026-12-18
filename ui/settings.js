@@ -25,7 +25,7 @@ export function codeMetrics(fontSize) {
 export function settingsEffects(before, after) {
   if (!before) return { analyzer: true, workflow: true };
   const differs = (keys) => keys.some((key) => !sameJson(before[key], after[key]));
-  const look = ["theme", "codeFontSize", "tabWidth", "reopenLastProject"];
+  const look = ["theme", "codeFontSize", "tabWidth", "reopenLastProject", "checkForUpdates"];
   return {
     analyzer: differs(["agent", "analyzer", "enabledAgents", "customAgents"]),
     workflow: differs(

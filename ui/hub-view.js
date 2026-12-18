@@ -13,11 +13,16 @@ import {
   buildMergeChecklistStage,
   buildPlanBridgeStage,
   buildPrReadiness,
+  buildReviewStage,
   buildStageFallbackCard,
   effectiveStagePr,
   hasDualPlanModes,
   hasUnpushedStageCommits,
+  itemHasPr,
+  prArrivals,
   resolveEmbeddedTarget,
+  reviewEmbedsBuild,
+  reviewStandingOf,
   reviewSubModeFor,
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
@@ -51,11 +56,14 @@ import { laneOf, laneTag, lanesOf, plainTitle } from "./line-model.js";
 import { lineView } from "./line-view.js";
 import { sheet } from "./sheet.js";
 import { spineView } from "./spine-view.js";
-import { resolveInspectedStage } from "./timeline-model.js";
+import { resolveInspectedStage, summarizePostFixReview } from "./timeline-model.js";
 
 const POLL_SYNC_MS = 1000;
 // How often the Hub looks again while only Autopilot launches wait to start.
 const POLL_DEFERRED_MS = 10_000;
+// How long Review stays "Starting…" after its request returned, for the review to show as
+// running: after that it can be asked for again.
+const REVIEW_START_WAIT_MS = 8000;
 const LANE_SAYS = {
   issue: {
     easy: "One agent",
@@ -147,6 +155,8 @@ export function hubView({
   getThreads = () => ({}),
   getRuns = () => [],
   getRunIndex = () => [],
+  // Reads run `id` in full, so that it is among `getRuns()` once it is there.
+  requestRun = null,
   getPlans = () => [],
   getDraftPlanIds = () => [],
   getNotes = () => [],
@@ -163,6 +173,10 @@ export function hubView({
 }) {
   const ui = {
     shown: false,
+    // The issues agents are writing, by the id the server follows each with, and what was
+    // said of the last one that failed, for the sheet to open with.
+    writing: new Map(),
+    unwritten: null,
     // A quiet reload after the Hub changed is under way, and another is owed after it.
     refreshing: false,
     refreshAgain: false,
@@ -191,6 +205,10 @@ export function hubView({
     planSubModeByItem: new Map(),
     reviewSubModeByItem: new Map(),
     mergeSubModeByItem: new Map(),
+    // Whether each issue had a pull request when last drawn (`prArrivals`).
+    hadPrByItem: new Map(),
+    // The item whose review was asked for and has not started yet.
+    reviewStarting: null,
     pendingSelectIssue: null,
     pendingSelectPlan: null,
     pendingSelectWork: null,
@@ -632,6 +650,13 @@ export function hubView({
       requestThread(item.prReviewPipeline.id);
     }
     if (item.threadId) requestThread(item.threadId);
+    // A review known only by its runs' summaries says nothing of what it found: its runs are
+    // read, and until then it does not count as done (timeline-model.js, `reviewStanding`).
+    for (const review of [item.postFixReview, item.prPostFixReview]) {
+      for (const stage of review?.stages ?? []) {
+        if (stage?.id && !Array.isArray(stage.entries)) requestRun?.(stage.id);
+      }
+    }
   }
 
   function pruneItemMaps(model) {
@@ -645,6 +670,22 @@ export function hubView({
       for (const id of map.keys()) {
         if (!model.byId.has(id)) map.delete(id);
       }
+    }
+  }
+
+  // A pull request that opens for an issue takes it to its Review stage: a stage the engineer
+  // held it at, and the side of Review they chose, are of before there was one.
+  function followNewPrs(model, localPipelineIds) {
+    if (!ui.data || !model?.byId) return;
+    const threads = getThreads?.() ?? {};
+    // A thread forgotten to be read again says nothing of its pull request meanwhile.
+    const reading = ({ pipeline }) =>
+      Boolean(
+        pipeline?.id && localPipelineIds?.has(pipeline.id) && threads[pipeline.id] === undefined,
+      );
+    for (const id of prArrivals(ui.hadPrByItem, model.byId.values(), reading)) {
+      ui.manualStageByItem.delete(id);
+      ui.reviewSubModeByItem.delete(id);
     }
   }
 
@@ -954,11 +995,14 @@ export function hubView({
   const newPlan = (typed) => onCreatePlan(typed);
 
   // `typed` is what the new plan's sheet held, when the engineer changed their mind there.
-  function openCreateIssueDialog(typed = {}) {
+  // Without it the sheet holds what an issue that was not opened was written from, once.
+  function openCreateIssueDialog(given = null) {
     const dialog = issueDialogEl;
     if (!dialog) return;
     const repos = (ui.data?.repos ?? []).filter((r) => r.exists);
     if (repos.length === 0) return;
+    const typed = given ?? ui.unwritten ?? {};
+    if (!given) ui.unwritten = null;
 
     const currentSelected = activeUnifiedItem(buildModel());
     const defaultRepo =
@@ -974,19 +1018,151 @@ export function hubView({
       ...typed,
       repo: defaultRepo,
       switchKind: onCreatePlan && newPlan,
-      async create({ repo, title, body, labels }) {
-        const reply = await fetchJson("api/hub/issues", {
-          method: "POST",
-          body: JSON.stringify({ repo, title, body, labels }),
-        });
+      create: ({ repo, body, labels }) => writeIssue({ repo, context: body, labels }),
+    });
+  }
+
+  // ---- A new issue, written by an agent (src/site/issue_routes.rs) --------------------------
+  //
+  // What the engineer said goes to an agent that reads the code and writes the title and the
+  // text; Postil opens the issue from its reply. Meanwhile it has a lane among what is worked
+  // on, and what was said is kept: a failure opens the sheet again with it.
+
+  // Starts one, and resolves once its run is started: the rest goes on behind.
+  async function writeIssue({ repo, context, labels = [] }) {
+    const said = context.trim();
+    const { id } = await fetchJson("api/hub/issues", {
+      method: "POST",
+      body: JSON.stringify({ repo, context: said, labels }),
+    });
+    ui.writing.set(id, { id, repo, context: said, labels, activity: "", since: Date.now() / 1000 });
+    render();
+    void followIssue(id);
+  }
+
+  // The issues on their way that this page does not follow: those asked for before it was
+  // loaded, which would otherwise open with nothing saying so.
+  async function resumeIssues() {
+    let drafts;
+    try {
+      ({ drafts } = await fetchJson("api/hub/issues/drafts"));
+    } catch {
+      return;
+    }
+    for (const draft of drafts ?? []) {
+      if (ui.writing.has(draft.id)) continue;
+      ui.writing.set(draft.id, {
+        id: draft.id,
+        repo: draft.repo,
+        context: draft.said,
+        labels: [],
+        activity: "",
+        since: draft.since,
+      });
+      void followIssue(draft.id);
+    }
+    if (ui.shown && !ui.selectedId) render();
+  }
+
+  // Stops or forgets an issue on the server; the reply says whether `gh` is opening it already.
+  const forgetIssue = (id) =>
+    fetchJson("api/hub/issues/draft/stop", { method: "POST", body: JSON.stringify({ id }) });
+
+  // The lane's button: the run is stopped and nothing is opened, unless GitHub already has it.
+  async function stopIssue(id) {
+    const writing = ui.writing.get(id);
+    if (!writing) return;
+    try {
+      const { opening } = await forgetIssue(id);
+      if (opening) {
+        onNotice?.("The issue is written and is being opened on GitHub.");
+        return;
+      }
+    } catch (error) {
+      onError(String(error?.message ?? error));
+      return;
+    }
+    ui.writing.delete(id);
+    ui.unwritten = { repo: writing.repo, body: writing.context, labels: writing.labels };
+    render();
+    onNotice?.("Stopped. No issue was opened; what you wrote is kept for the next one.");
+  }
+
+  const ISSUE_POLL_MS = 1200;
+
+  async function followIssue(id) {
+    const writing = ui.writing.get(id);
+    let misses = 0;
+    while (ui.writing.has(id)) {
+      await new Promise((resolve) => setTimeout(resolve, ISSUE_POLL_MS));
+      let reply;
+      try {
+        reply = await fetchJson(`api/hub/issues/draft?id=${encodeURIComponent(id)}`);
+        misses = 0;
+      } catch (error) {
+        // One answer lost is not the end; the server no longer knowing it is.
+        misses += 1;
+        if (misses < 3) continue;
+        reply = { state: "failed", error: String(error?.message ?? error) };
+      }
+      // Stopped from its lane while this was asked.
+      if (!ui.writing.has(id)) return;
+      if (reply.state === "writing") {
+        if (writing.activity !== reply.activity) {
+          writing.activity = reply.activity ?? "";
+          if (ui.shown && !ui.selectedId) render();
+        }
+        continue;
+      }
+      ui.writing.delete(id);
+      // The end was seen: the server may forget it. Until then it tells it again.
+      forgetIssue(id).catch(() => {});
+      if (reply.state === "done") {
         ++ui.loadSeq;
         setHub(reply.hub);
         ui.lastAutoSyncMs = Date.now();
         syncPoll();
-        if (reply.item) selectItem(reply.item);
-        else render();
-      },
-    });
+        render();
+        const opened = `Opened issue #${reply.item.number}: ${reply.item.title}`;
+        onNotice?.(reply.unlabelled ? `${opened} (GitHub refused its labels)` : opened);
+      } else {
+        render();
+        // What was said is not lost: the sheet opens with it, to be sent again.
+        ui.unwritten = { repo: writing.repo, body: writing.context, labels: writing.labels };
+        onError(`The issue was not opened: ${reply.error}`);
+      }
+      return;
+    }
+  }
+
+  // A lane for each issue being written, among what is worked on.
+  function writingLanes() {
+    return [...ui.writing.values()].map((writing) => ({
+      id: `writing:${writing.id}`,
+      item: null,
+      writing: writing.id,
+      // Not an item: it has nothing to open, to pick in the palette or to clear.
+      source: true,
+      kind: "issue",
+      tag: "New",
+      number: null,
+      title: plainTitle(writing.context.split("\n")[0]),
+      repoName: ui.data?.repos?.find((repo) => repo.path === writing.repo)?.name ?? "",
+      group: "work",
+      tone: "work",
+      stage: "triage",
+      stageTitle: "Writing the issue",
+      why: writing.activity || "An agent is writing the issue",
+      ask: "Open",
+      agent: "",
+      past: [],
+      born: writing.since,
+      since: writing.since,
+      liveFrom: writing.since,
+      next: [],
+      score: 0,
+      ended: null,
+    }));
   }
 
   function openCloseIssueDialog(item) {
@@ -1054,6 +1230,7 @@ export function hubView({
       host: home,
       onOpen: openLane,
       onClear: clearDone ? wireClear : null,
+      onStop: (lane) => stopIssue(lane.writing),
       onRange(rangeId) {
         ui.rangeId = rangeId;
         saveChoice(RANGE_KEY, rangeId);
@@ -1141,6 +1318,7 @@ export function hubView({
     }
     const nowMs = Date.now();
     const model = buildModel(nowMs);
+    followNewPrs(model, localPipelineIds);
     if (!ui.shown) {
       ui.lanes = currentLanes(model, nowMs);
       onHiddenChange?.();
@@ -1354,6 +1532,10 @@ export function hubView({
 
   // Focus goes to the item's name and not to a button, so Space still opens the next one.
   function openLane(lane) {
+    // An issue still being written is no item yet.
+    if (lane.writing) return;
+    // The lane to come back to: two may open one item (the notes, and their pull request).
+    ui.openedLane = lane.id;
     eased(() => {
       if (lane.item) selectUnifiedItem(lane.item, { fromUser: true });
       else selectWorkKeyInternal(lane.node.key, { pin: true });
@@ -1362,7 +1544,9 @@ export function hubView({
   }
 
   function backToLine() {
-    const left = ui.selectedId;
+    const opened = ui.lanes.find((lane) => lane.id === ui.openedLane);
+    const shown = ui.selectedId;
+    const left = opened?.item?.id === shown ? opened.id : shown;
     eased(() => {
       ui.selectedId = null;
       ui.selectedKey = null;
@@ -1371,9 +1555,11 @@ export function hubView({
       ui.pendingSelectPlan = null;
       ui.pendingSelectWork = null;
       render();
-      const lane = [...hubEl.querySelectorAll("[data-unified-id]")].find(
-        (node) => node.dataset.unifiedId === left,
-      );
+      // The lane it was opened from, or the item's own once that one is gone.
+      const lanes = [...hubEl.querySelectorAll("[data-unified-id]")];
+      const lane =
+        lanes.find((node) => node.dataset.unifiedId === left) ??
+        lanes.find((node) => node.dataset.unifiedId === shown);
       lane?.focus({ preventScroll: true });
     });
   }
@@ -1441,7 +1627,7 @@ export function hubView({
     }
     // What the tree left out of `done` for being older than the latest few.
     ui.doneCount = finished.length + Math.max(0, (tree?.doneCount ?? 0) - done.length);
-    return lanesOf(model, { done: finished, runById, nowMs });
+    return writingLanes().concat(lanesOf(model, { done: finished, runById, nowMs }));
   }
 
   // How it is with the timeline when nothing on it waits: only GitHub read without an error
@@ -1684,7 +1870,8 @@ export function hubView({
 
     const planSubMode = ui.planSubModeByItem.get(selected.id) ?? "gate";
     const reviewSubMode =
-      ui.reviewSubModeByItem.get(selected.id) ?? reviewSubModeFor(selected, activeStage);
+      ui.reviewSubModeByItem.get(selected.id) ??
+      reviewSubModeFor(selected, activeStage, { localPipelineIds });
     const mergeSubMode = ui.mergeSubModeByItem.get(selected.id) ?? "checklist";
     const embeddedTarget = resolveEmbeddedTarget(selected, activeStage, {
       planSubMode,
@@ -1696,9 +1883,9 @@ export function hubView({
       localPipelineIds,
     });
     const showPlanToggle = hasDualPlanModes(selected, activeStage, { localPipelineIds });
-    const hasPrForSubToggle = Boolean(
-      selected.kind === "pr" ? selected.hubItem : selected.linkedPrItem,
-    );
+    // An issue's own page shows the pull request its thread opened before the Hub has read it.
+    const hasPrForSubToggle =
+      selected.kind === "pr" ? Boolean(selected.hubItem) : itemHasPr(selected);
     const showReviewToggle =
       activeStage?.id === "review_ci" && Boolean(availEmbedKey) && hasPrForSubToggle;
     const showMergeToggle = activeStage?.id === "merge" && Boolean(availEmbedKey);
@@ -1706,10 +1893,14 @@ export function hubView({
     const modes = stageModes(selected, {
       plan: showPlanToggle ? planSubMode : null,
       review: showReviewToggle ? reviewSubMode : null,
+      reviewOfBuild: reviewEmbedsBuild(selected, { localPipelineIds }),
       merge: showMergeToggle ? mergeSubMode : null,
     });
     renderItemHead(dom, selected, modes);
     dom.itemView.classList.toggle("is-embedded", Boolean(embeddedTarget));
+    // The work's own card names the pull request, not what marking it ready does and does not.
+    const saysMore = activeStage?.id === "review_ci" && Boolean(activeStage.subline);
+    dom.itemView.classList.toggle("keeps-say", saysMore);
 
     if (embeddedTarget?.kind === "plan") {
       const planMain = getPlanView?.();
@@ -1779,6 +1970,7 @@ export function hubView({
       linkedPrIssuesKey,
       Boolean(ui.data?.ghAvailable),
       settingsView?.settings?.enabledAgents ?? [],
+      settingsView?.settings?.reviewers?.length ?? 0,
       selected.isActiveRepo,
       selected.plan?.updatedAt ?? null,
       selected.plan?.status ?? null,
@@ -1800,7 +1992,14 @@ export function hubView({
       selected.thread?.tip ?? null,
       selected.thread?.pullRequest ?? null,
       activeStage?.headline ?? null,
+      activeStage?.state ?? null,
       Boolean(availEmbedKey),
+      activeStage?.review ?? null,
+      activeStage?.next ?? null,
+      activeStage?.prState ?? null,
+      reviewStandingOf(selected),
+      reviewSayOf(selected),
+      ui.reviewStarting,
     ]).concat(
       "\n",
       item ? itemDigest(item) : "",
@@ -1823,9 +2022,24 @@ export function hubView({
     }
   }
 
+  // What the review of `selected` by the settings' reviewers came to, for the redraw check.
+  function reviewSayOf(selected) {
+    const review = summarizePostFixReview(selected.prPostFixReview ?? selected.postFixReview);
+    const found = (selected.prPostFixReview ?? selected.postFixReview)?.findings ?? [];
+    return [
+      review.label,
+      review.findings,
+      review.failed,
+      review.stopped,
+      found.map((each) => [each.id, each.verdict?.word ?? null]),
+    ];
+  }
+
   // The two ways to look at a stage that has two, `[{ label, on, pick }]`, or an empty list.
   // Each argument is the mode its map holds, or null for a stage without the choice.
-  function stageModes(selected, { plan, review, merge }) {
+  // `reviewOfBuild` is whether Review's embedded side is the work that built the issue: its own
+  // page is then the review, and comes first.
+  function stageModes(selected, { plan, review, reviewOfBuild = false, merge }) {
     const choice = (map, id, label, on) => ({
       label,
       on,
@@ -1838,6 +2052,12 @@ export function hubView({
       return [
         choice(ui.planSubModeByItem, "gate", "Gate", plan !== "plan"),
         choice(ui.planSubModeByItem, "plan", "Plan", plan === "plan"),
+      ];
+    }
+    if (review && reviewOfBuild) {
+      return [
+        choice(ui.reviewSubModeByItem, "ci", "Review", review === "ci"),
+        choice(ui.reviewSubModeByItem, "embedded", "Work", review !== "ci"),
       ];
     }
     if (review) {
@@ -2062,6 +2282,14 @@ export function hubView({
     // Review & CI stage (native PR Readiness + CI Checks + Launch controls when no embedded run)
     if (stage?.id === "review_ci") {
       const prHub = selected.kind === "pr" ? item : selected.linkedPrItem;
+      if (selected.kind !== "pr" && itemHasPr(selected)) {
+        const canWork = Boolean(
+          availableEmbeddedKeyForStage(selected, stage, { localPipelineIds }),
+        );
+        const can = reviewStageActions(selected, stage, lane, onFixCi, settingsView, canWork);
+        show(buildReviewStage(selected, stage, can));
+        return;
+      }
       if (!prHub) {
         show(
           buildStageFallbackCard({
@@ -2074,36 +2302,32 @@ export function hubView({
         );
         return;
       }
-      const prPipe = selected.kind === "pr" ? pipe : selected.prReviewPipeline;
+      const prPipe = pipe;
       const prActive = isPipelineActive(prPipe);
       const readiness = buildPrReadiness(prHub, {
         activePipe: prActive,
         lane,
         launching: ui.launching,
-        onFixCi: selected.kind === "pr" ? quickFix : onFixCi,
-        fixIsMain: selected.kind !== "pr",
+        onFixCi: quickFix,
         onMarkReady: markHubPrReady,
+        standing: stage.review,
+        next: stage.next,
       });
-      if (selected.kind !== "pr") {
-        const fixes = readiness.acts.some((act) => act.classList.contains("dock-main"));
-        const open = pill(`Open PR #${prHub.number}`, () => revealItem(prHub), {
-          main: !fixes,
-          tone: fixes ? null : "cyan",
-          icon: "pr",
-          key: fixes ? "open-pr" : "dock-main",
-        });
-        if (!fixes) open.classList.add("dock-main");
-        const acts = fixes ? [open, ...readiness.acts] : [...readiness.acts, open];
-        show({ nodes: readiness.nodes, acts });
-        return;
-      }
       const options = { onJumpToStage: jumpToStage, isActiveRepo: selected.isActiveRepo };
+      const launch = launchActs(prHub, prPipe, prActive, lane, options);
+      // Mark ready leads when the stage's headline says so: the launch then stands by it.
+      const lead = readiness.acts.find(
+        (act) => act.classList.contains("mark-ready") && act.classList.contains("dock-main"),
+      );
+      if (lead) {
+        for (const act of launch) act.classList.remove("is-main", "dock-main", "tone-cyan");
+      }
       show({
         nodes: [
           ...readiness.nodes,
           ...buildLaunchWorkbenchSections(prHub, prPipe, prActive, lane, settingsView, options),
         ],
-        acts: [...readiness.acts, ...launchActs(prHub, prPipe, prActive, lane, options)],
+        acts: [...readiness.acts.filter((act) => act !== lead), ...launch, ...(lead ? [lead] : [])],
       });
       return;
     }
@@ -2118,6 +2342,7 @@ export function hubView({
           launching: ui.launching,
           canOpenEmbedded: canEmbedMerge,
           onMarkReady: markHubPrReady,
+          onReview: () => jumpToStage("review_ci"),
           onFixConflicts: (prHub) => {
             const ciLane = lane === "custom" ? "easy" : lane;
             void startSelected(prHub, ciLane, null, {
@@ -2143,6 +2368,7 @@ export function hubView({
       launching: ui.launching,
       onFixCi: quickFix,
       onMarkReady: markHubPrReady,
+      standing: reviewStandingOf(selected),
     });
     const last = buildLastRun(item, pipe, activePipe, { selected, ...options });
     show({
@@ -2158,6 +2384,86 @@ export function hubView({
       ],
       acts: [...readiness.acts, ...launchActs(item, pipe, activePipe, lane, options)],
     });
+  }
+
+  // What the Review stage `stage` of issue `selected` can do (`buildReviewStage`). The thread
+  // that built the issue speaks for the pull request only when that is the one it opened: the
+  // Hub links an issue to any pull request that names it. A review by the settings' reviewers
+  // needs them, and that work here, done and still at hand; otherwise the review is started
+  // from the pull request's own item, in a lane. `canWork` is whether the stage has a Work side.
+  function reviewStageActions(selected, stage, lane, onFixCi, settingsView, canWork) {
+    const jump = (stageId) => () => selectStageForItem(selected.id, stageId);
+    const prHub = selected.linkedPrItem ?? null;
+    const pipe = selected.pipeline ?? null;
+    const thread = selected.thread ?? null;
+    const runsMain = getRunsMain?.() ?? null;
+    const opened = Number(prNumberOf(thread?.pullRequest?.url)) || null;
+    const ownPr = !prHub || opened === prHub.number;
+    const here =
+      ownPr && selected.isActiveRepo && pipe?.id && !pipe.runsElsewhere && thread?.id === pipe.id;
+    const atHand = here && thread.mode !== "read" && ["open", "evicted"].includes(thread.state);
+    const reviewers = settingsView?.settings?.reviewers ?? [];
+    const canReview =
+      atHand &&
+      reviewers.length > 0 &&
+      pipe.status === "completed" &&
+      pipe.implementRunId &&
+      runsMain?.startReview;
+    const hasReview = Boolean(selected.postFixReview);
+    const showWork = (key) => {
+      ui.reviewSubModeByItem.set(selected.id, "embedded");
+      render();
+      if (key) getRunsMain?.()?.selectKey?.(key);
+    };
+    const markThreadReady = (button) => {
+      button.disabled = true;
+      void runsMain.markThreadReady(thread.id).finally(() => {
+        ui.wbDigest = null;
+        render();
+      });
+    };
+    // Starting holds until the review shows as running: the request returns before its run
+    // is known here, and a second click would start a second review.
+    if (ui.reviewStarting === selected.id && stage?.review?.state === "live") {
+      ui.reviewStarting = null;
+    }
+    const startedOrNot = () => {
+      if (ui.reviewStarting !== selected.id) return;
+      ui.reviewStarting = null;
+      ui.wbDigest = null;
+      render();
+    };
+    return {
+      lane,
+      launching: ui.launching,
+      starting: ui.reviewStarting === selected.id,
+      onFixCi,
+      onMarkReady: prHub
+        ? (button) => markHubPrReady(prHub, button)
+        : atHand && runsMain?.markThreadReady
+          ? markThreadReady
+          : null,
+      onReview: canReview
+        ? () => {
+            if (ui.reviewStarting) return;
+            ui.reviewStarting = selected.id;
+            render();
+            void Promise.resolve(runsMain.startReview(pipe.id)).then(
+              () => setTimeout(startedOrNot, REVIEW_START_WAIT_MS),
+              startedOrNot,
+            );
+          }
+        : null,
+      onOpenReview: here && hasReview ? () => showWork(`thread:${pipe.id}:review`) : null,
+      onReviewPr: prHub ? () => revealItem(prHub) : null,
+      onChanges:
+        here && pipe.implementRunId && runsMain?.showChangesOf
+          ? () => runsMain.showChangesOf(pipe.id)
+          : null,
+      onOpenPr: prHub ? () => revealItem(prHub) : null,
+      onOpenWork: canWork ? () => showWork(null) : null,
+      onMerge: stage?.next === "merge" ? jump("merge") : null,
+    };
   }
 
   // What there is to know before the work starts.
@@ -3068,11 +3374,13 @@ export function hubView({
 
   return {
     openCreateIssue: openCreateIssueDialog,
+    writeIssue,
     show() {
       ui.shown = true;
       document.body.classList.add("hub-mode");
       hubEl.hidden = false;
       render();
+      void resumeIssues();
       // What is known shows at once and is read again: while the Hub was hidden nothing told of
       // what another Postil's runs did.
       void load({ background: ui.data !== null });

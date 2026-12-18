@@ -139,8 +139,6 @@
 }
 
 .top-bar .repo-pill {
-  flex: 0 1 auto;
-  max-width: min(320px, 100%);
   border-radius: 999px;
   padding: 0 14px;
 }
@@ -415,6 +413,8 @@
   --line-who: 296px;
   --line-act: 112px;
   --line-future: 272px;
+  /* How far in a lane stands from the one it came from. */
+  --line-step: 20px;
   position: relative;
   display: grid;
   grid-template-rows: 40px minmax(0, 1fr);
@@ -702,15 +702,15 @@
    moment it began. `--depth` is how far down the line it is, `--rise` how many lanes up the
    other stands (line-view.js). */
 .line-lane.is-continued .line-who {
-  padding-left: calc(var(--depth, 1) * 20px);
+  padding-left: calc(var(--depth, 1) * var(--line-step));
 }
 
 .line-lane.is-continued::before {
   content: "";
   position: absolute;
   bottom: 23px;
-  left: calc(8px + var(--depth, 1) * 20px);
-  width: 10px;
+  left: calc(28px - var(--line-step) + var(--depth, 1) * var(--line-step));
+  width: calc(var(--line-step) - 10px);
   height: calc(var(--rise, 1) * 48px - 16px);
   border: solid color-mix(in srgb, var(--text-muted) 55%, transparent);
   border-width: 0 0 1.5px 1.5px;
@@ -846,10 +846,12 @@
   pointer-events: none;
 }
 
+/* A stage to come, `--at` steps past the Now line (line-view.js). */
 .line-next {
   position: absolute;
   z-index: 1;
   top: 50%;
+  left: calc(100% - var(--line-future) + var(--at, 1) * 48px);
   display: grid;
   place-items: center;
   width: 24px;
@@ -1073,6 +1075,13 @@
   box-shadow: 0 0 12px color-mix(in srgb, var(--c) 34%, transparent);
 }
 
+/* The way to a stage the work went past without stopping was travelled all the same: it is
+   not left grey between two stages that are done. */
+.spine-stage[data-state="skipped"]:has(~ :is(.tone-done, .tone-you, .tone-work, .tone-fail))
+  .spine-rail {
+  background: color-mix(in srgb, var(--added) 55%, var(--canvas));
+}
+
 .spine-stage[data-state="skipped"] .spine-head {
   opacity: 0.5;
 }
@@ -1285,6 +1294,36 @@ button.sheet-row:hover {
   grid-row: 3;
 }
 
+/* What becomes of what is typed, under the field it is typed in. */
+.sheet-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+/* The update sheet (ui/update-dialog.js): what it says, then the release's own notes. */
+.update-say {
+  margin: 0;
+  padding: 12px 12px 0;
+  overflow-wrap: anywhere;
+  color: var(--text-strong);
+}
+
+.update-say.is-failed {
+  color: var(--removed);
+}
+
+.update-notes {
+  margin: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.update-link {
+  margin-right: auto;
+}
+
 .sheet-error {
   max-height: 96px;
   margin: 0;
@@ -1396,8 +1435,9 @@ button.sheet-row:hover {
 
 /* ---- One item's work ------------------------------------------------------------------- */
 
-/* The card under it says the same, and more of it. */
-.hub-item.is-embedded .spine-say {
+/* The card under it says the same, and more of it; not what the stage says of Mark ready,
+   which the work's card does not, so that line stays. */
+.hub-item.is-embedded:not(.keeps-say) .spine-say {
   display: none;
 }
 
@@ -1421,9 +1461,16 @@ button.sheet-row:hover {
   border: 0;
 }
 
+/* The page ends behind the dock that floats over its foot: nothing of it shows again in the
+   strip under the dock, nor beside the dock's round corners. */
 .runs-detail-body {
   gap: 16px;
   padding: 16px 28px 104px;
+  mask-image: linear-gradient(
+    to bottom,
+    var(--text) calc(100% - 72px),
+    transparent calc(100% - 16px)
+  );
 }
 
 .runs-detail-body > * {
@@ -2140,6 +2187,83 @@ button.sheet-row:hover {
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
+/* Leading the dock, as the review of a draft does, it wears the main pill's ring. */
+.dock .split-button.is-main .button {
+  background: color-mix(in srgb, var(--cyan) var(--glow-fill), var(--surface));
+  box-shadow: inset 0 0 0 1.5px var(--cyan);
+  color: var(--cyan);
+}
+
+.dock .split-button.is-main .button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cyan) var(--glow-fill-hover), var(--surface));
+}
+
+.dock .split-button.is-main > .button:first-child {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 12px 0 16px;
+  border-radius: 999px 0 0 999px;
+}
+
+.dock .split-button.is-main .ui-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.dock .split-button.is-main > .split-button-more {
+  border-radius: 0 999px 999px 0;
+}
+
+/* The ways into a pull request's review, its changes and itself, one under another. */
+.review-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* What the review found, under its row: smaller, and set in from it. */
+.review-rows > .review-found {
+  min-height: 32px;
+  margin-top: -4px;
+  padding-left: 40px;
+  font-size: var(--fs-sm);
+}
+
+.review-rows > .review-found > .ui-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--c);
+}
+
+.review-rows > div.sheet-row > .ui-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--c);
+}
+
+/* Mark ready and what it asks once clicked, one over the other: the button is as wide as the
+   wider of the two, and does not move when it asks. */
+.mark-ready-text {
+  display: inline-grid;
+  justify-items: start;
+}
+
+.mark-ready-text > span {
+  grid-area: 1 / 1;
+}
+
+.mark-ready-ask,
+.is-armed .mark-ready-say {
+  visibility: hidden;
+}
+
+.is-armed .mark-ready-ask {
+  visibility: visible;
+}
+
 /* Held down, a button fills from the left; asked once, it stands in red. */
 .is-holding {
   background-image: linear-gradient(
@@ -2219,11 +2343,18 @@ button.sheet-row:hover {
   .line {
     --line-who: 200px;
     --line-future: 64px;
+    --line-step: 16px;
   }
 
   .line-next:nth-last-child(n + 2),
   .line-repo {
     display: none;
+  }
+
+  /* The one stage left, where the work ends, stands in the one step there is room for:
+     further out it would be under the lane's button. */
+  .line-next {
+    left: calc(100% - var(--line-future) + 40px);
   }
 }
 

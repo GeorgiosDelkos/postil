@@ -15,6 +15,7 @@ fn custom_settings() -> serde_json::Value {
         "codeFontSize": 15,
         "tabWidth": 2,
         "reopenLastProject": true,
+        "checkForUpdates": false,
         "customAgents": [{ "name": "Local", "command": "local-agent --acp" }],
         "enabledAgents": ["Grok", "Local"],
         "agent": { "name": "Local", "model": null },
@@ -57,6 +58,7 @@ fn settings_start_as_the_defaults_and_saved_ones_survive_a_restart() {
     assert_eq!(view["settings"]["theme"], "system");
     assert_eq!(view["settings"]["codeFontSize"], 13);
     assert_eq!(view["settings"]["tabWidth"], 4);
+    assert_eq!(view["settings"]["checkForUpdates"], true);
     assert_eq!(view["settings"]["lanes"]["issueEvalIntervalHours"], 24);
     assert_eq!(view["settings"]["autopilot"]["syncIntervalSecs"], 600);
     assert_eq!(view["problem"], serde_json::Value::Null);

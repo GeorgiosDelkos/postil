@@ -12,8 +12,10 @@ mod autopilot;
 mod cache;
 mod http;
 mod hub_routes;
+mod issue_routes;
 mod plan_routes;
 mod run_routes;
+mod update_routes;
 mod views;
 
 use std::collections::BTreeMap;
@@ -62,6 +64,7 @@ use crate::run::{PrChange, Runner, Signals, StartedUpdate};
 use crate::settings::RawSettings;
 use crate::settings::{self, Settings, TeamMemory};
 use crate::sync::lock;
+use crate::update::Updater;
 use crate::usage::{
     ledger::{self, AgentActivity, Range, Scope},
     now_secs,
@@ -293,6 +296,13 @@ pub(crate) struct Site {
     /// either ([`Site::shutdown`]), nor does the Hub's scheduler: its drain of the queue
     /// leaves a held lock for its next tick, as its thread also starts the syncs.
     autopilot_lock: Mutex<()>,
+    /// The new issues agents are writing, by the id the page follows each with
+    /// (`site/issue_routes.rs`). Shared with each run's end, which has no `Site`.
+    issue_drafts: Arc<Mutex<std::collections::HashMap<String, issue_routes::IssueDraft>>>,
+    /// Numbers the issue drafts.
+    issue_draft_seq: AtomicU64,
+    /// The app's own updates from GitHub's releases (`update.rs`).
+    updater: Updater,
     /// Set by [`Site::shutdown`]: the background services then start nothing more.
     closing: AtomicBool,
     /// Weak self-handle set by [`Site::start_background_services`] so runners can ask the Site
@@ -374,7 +384,13 @@ impl Site {
         );
         let plans = Arc::new(PlanManager::new(config.map(|dir| dir.join("plans.json"))));
         let autopilot = AutopilotManager::new(config.map(|dir| dir.join("autopilot-history.json")));
+        // A test's site reaches neither GitHub nor the machine's code signing.
+        #[cfg(not(test))]
+        let tools = Box::new(crate::update::System::default());
+        #[cfg(test)]
+        let tools = Box::new(crate::update::NoTools);
         Self {
+            updater: Updater::new(tools, config.map(|dir| dir.join("update.json"))),
             project: RwLock::new(None),
             background_projects: Mutex::new(std::collections::HashMap::new()),
             open_lock: Mutex::new(()),
@@ -399,6 +415,8 @@ impl Site {
             autopilot,
             issue_eval: crate::hub::eval::IssueEvaluator::new(),
             autopilot_lock: Mutex::new(()),
+            issue_drafts: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            issue_draft_seq: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             agents,
             quotas: QuotaPoller::live(),
@@ -1288,6 +1306,7 @@ impl Site {
             path if path == "/api/plans" || path.starts_with("/api/plans/") => {
                 self.respond_plans(path, method, query, body)
             }
+            path if path.starts_with("/api/update") => self.respond_update(path, method, query),
             // The Hub's, Autopilot's, a lane's or a pull request's (`hub_routes.rs`), or none.
             path => self.respond_hub_or_lane(path, method, query, body),
         }
@@ -2552,6 +2571,9 @@ impl Site {
         if self.closing.swap(true, Ordering::AcqRel) {
             return;
         }
+        // First, and before anything slow: an install's swap is waited for, and none begins
+        // after, so the app never exits with its bundle half replaced.
+        self.updater.close();
         self.hub.stop_scheduler();
         // Taken first, so the write lock is not held while the runner stops its agents.
         let open = self
