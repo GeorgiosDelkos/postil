@@ -726,9 +726,20 @@
   overflow: visible;
   fill: none;
   stroke: color-mix(in srgb, var(--c) 60%, transparent);
-  stroke-width: 1.5;
+  /* As thick as the seam it runs into. */
+  stroke-width: 1;
   stroke-linecap: round;
   pointer-events: none;
+}
+
+/* The two ends of its fade (line-view.js): the lane's colour where it leaves the other's seam,
+   and the seam's own where it joins this one's, so that the two meet without a step. */
+.line-fork-from {
+  stop-color: var(--c);
+}
+
+.line-fork-into {
+  stop-color: var(--border);
 }
 
 .line-fork circle {
