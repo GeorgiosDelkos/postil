@@ -156,6 +156,8 @@ export function codeView({
       }
       state.selection = null;
       visualMode = false;
+      // No line is the place of a note here: the dock's Note and `c` both write on the file.
+      landed = null;
       if (!findBar.hidden) closeFind();
     }
     markdownMode = next;

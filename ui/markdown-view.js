@@ -238,7 +238,9 @@ export function fileLinksChanged() {
 // The file of the repository `written` names, as `{ path, line, anchor }`, or null.
 // When `basePath` is set, relative paths (`./`, `../`, bare names, or `/root`) resolve from
 // `basePath`'s directory first; explicit relative/rooted paths never fall back to basename
-// search so `./missing.md` cannot open an unrelated file in another directory.
+// search so `./missing.md` cannot open an unrelated file in another directory. A path that
+// holds the whole of a file's own, as one under the repository's root does, still opens it.
+// Without `basePath`, as in an agent's reply, every way of writing a file is looked up.
 function fileNamed(written, basePath = null) {
   if (!fileLinks) return null;
   let candidate = written;
@@ -258,8 +260,11 @@ function fileNamed(written, basePath = null) {
       if (exact === rel) path = exact;
     }
   }
-  if (!path && !/^(?:\.{1,2}\/|\/)/.test(target.path)) {
-    path = fileLinks.resolve(target.path);
+  if (!path) {
+    const found = fileLinks.resolve(target.path);
+    const explicit = /^(?:\.{1,2}\/|\/)/.test(target.path);
+    const whole = target.path.startsWith("/") && found && target.path.endsWith(`/${found}`);
+    if (!basePath || !explicit || whole) path = found;
   }
   return path ? { path, line: target.line, anchor } : null;
 }

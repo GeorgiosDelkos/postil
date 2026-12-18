@@ -466,6 +466,42 @@ test("a file of the repository named in the text is a button that opens it", () 
     }
   }));
 
+test("a reply's file written from here or from the repository's root is a button too", () =>
+  withDocument(() => {
+    const opened = [];
+    const named = fileIndex(["src/math.rs", "docs/math.rs"], "/Users/me/repo");
+    setFileLinks({ resolve: named, open: (path, line) => opened.push([path, line]) });
+    try {
+      const view = new FakeNode("div");
+      fillMarkdown(
+        view,
+        "See `./src/math.rs`, `/Users/me/repo/src/math.rs:3`, [x](./src/math.rs) and `/etc/math.rs`.",
+      );
+      assert.equal(
+        outline(view.childNodes[0]),
+        "p(See button.md-file(code(./src/math.rs)), " +
+          "button.md-file(code(/Users/me/repo/src/math.rs:3)), button.md-file(x) and " +
+          "code(/etc/math.rs).)",
+      );
+      for (const index of [1, 3, 5]) view.childNodes[0].childNodes[index].listeners.click();
+      assert.deepEqual(opened, [
+        ["src/math.rs", null],
+        ["src/math.rs", 3],
+        ["src/math.rs", null],
+      ]);
+
+      // In a file, a path from the root opens its file, and one from here only a file there.
+      const page = new FakeNode("div");
+      fillMarkdown(page, "[abs](/Users/me/repo/src/math.rs) and [gone](./src/math.rs).", {
+        document: true,
+        basePath: "docs/guide.md",
+      });
+      assert.equal(outline(page.childNodes[0]), "p(button.md-file(abs) and span.md-ref(gone).)");
+    } finally {
+      setFileLinks(null);
+    }
+  }));
+
 test("a list drawn again as it streams keeps the code blocks it already held", () =>
   withDocument(() => {
     const view = new FakeNode("div");
