@@ -2300,6 +2300,20 @@ impl HubManager {
         state.last_synced.get_or_insert_with(now_secs);
     }
 
+    /// Whether the checks of pull request `number` of `repo_path` are still to be told: Postil
+    /// changed it, and no fetch has shown what the change started (the page's `settling`).
+    pub(crate) fn is_settling(&self, repo_path: &str, number: u64) -> bool {
+        let now = now_secs();
+        self.read_state(repo_path, |state| {
+            state.items.iter().any(|item| {
+                item.kind == WorkKind::PullRequest
+                    && item.number == number
+                    && state.is_settling(item, now)
+            })
+        })
+        .unwrap_or(false)
+    }
+
     /// Finds a cached Hub item by repo path, kind, and number (stamping `linked_pr` for issues).
     pub(crate) fn find_item(
         &self,

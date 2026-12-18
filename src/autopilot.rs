@@ -58,6 +58,12 @@ pub(crate) enum AutopilotOutcome {
     /// An issue's plan or implementation waiting for the issue's first evaluation, which
     /// says whether it repeats another open issue ([`evaluation_hold_is_over`]).
     DeferredEvaluation,
+    /// A review waiting while a fix of its pull request's failing checks is queued or under
+    /// way: the fix pushes a new commit, and that one is reviewed ([`review_waits`]).
+    DeferredCiFix,
+    /// A review waiting for the checks that just started at its pull request's commit, which
+    /// may fail and call for a fix first ([`review_waits`]).
+    DeferredChecks,
     SkippedDuplicate,
     SkippedActivePipeline,
     SkippedIgnoredLabel,
@@ -68,9 +74,6 @@ pub(crate) enum AutopilotOutcome {
     SkippedNeedsDecision,
     /// Skipped because the PR has merge conflicts that require human resolution.
     SkippedConflictingPr,
-    /// A review not made of a commit whose failing checks Autopilot fixes: the fix pushes a
-    /// new commit, and that one is reviewed ([`ci_fix_comes_first`]).
-    SkippedCiFixFirst,
     /// A deferred plan let go of before it launched: its item is gone or no longer calls for
     /// it, or its repository is no longer monitored.
     DroppedPending,
@@ -86,6 +89,8 @@ impl AutopilotOutcome {
                 | Self::DeferredConcurrency
                 | Self::DeferredUnknownUser
                 | Self::DeferredEvaluation
+                | Self::DeferredCiFix
+                | Self::DeferredChecks
         )
     }
 }
@@ -198,38 +203,62 @@ pub(crate) fn evaluation_hold_is_over(held_since: Option<u64>, now: u64) -> bool
     held_since.is_some_and(|since| now.saturating_sub(since) >= EVALUATION_HOLD_SECS)
 }
 
-/// What a review waits for while its pull request's checks fail and the CI-fix rule is on.
+/// The longest a review waits for the checks that just started at its pull request's commit:
+/// past it the review goes ahead, as it would with the CI-fix rule off.
+pub(crate) const CHECKS_HOLD_SECS: u64 = 15 * 60;
+
+/// What a review waits for while the CI-fix rule is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReviewWaits {
-    /// The fix: the review is not made of this commit.
+    /// A fix of the pull request's failing checks, queued or under way.
     ForTheFix,
-    /// The signed-in user to be known, which says whether the fix is made at all.
-    ForTheUser,
+    /// The checks that just started at the pull request's commit.
+    ForItsChecks,
 }
 
-/// Whether a review of `item` gives way to a fix of its failing checks: `Some` when its
-/// checks last settled failing at the commit it is at and the CI-fix rule is on and takes such
-/// a pull request (the signed-in user's, not from a fork, not conflicting, with no decision
-/// label nor one to ignore), `None` when no fix is coming and the review goes ahead. A review
-/// launched beside the fix would read the failing commit and ask for changes the fix already
-/// made; the fix's push is a new commit, whose own event plans the review of the fixed code.
-/// The limit on fixes is the caller's to check ([`AutopilotManager::out_of_tries`]).
-pub(crate) fn ci_fix_comes_first(
+/// What Autopilot knows beside `item` of whether its review should wait ([`review_waits`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ReviewContext {
+    /// A fix of the pull request's failing checks is queued, or under way and may still push.
+    pub(crate) fix_coming: bool,
+    /// The Hub has not yet been told what the checks a change here started say.
+    pub(crate) settling: bool,
+    /// When the review first waited for the checks of this revision, if it did.
+    pub(crate) held_since: Option<u64>,
+    pub(crate) now: u64,
+}
+
+/// Whether a review of `item` waits, while the CI-fix rule is on: for a fix of its failing
+/// checks that is queued or under way, as a review beside it would read the failing commit and
+/// ask for changes the fix makes (the fix pushes a new commit, which is reviewed instead); or,
+/// [`CHECKS_HOLD_SECS`] at most, for checks still starting or running at its commit, when the
+/// rule would fix them (the signed-in user's pull request, not from a fork, not conflicting,
+/// with no decision label nor one to ignore, or one whose author is not known yet). `None`
+/// when the review goes ahead: no fix is coming, even if the checks fail (one already ran, was
+/// refused, or the rule was turned on after the failure), and the checks have settled. The
+/// limit on fixes is the caller's to check ([`AutopilotManager::out_of_tries`]).
+pub(crate) fn review_waits(
     item: &HubItem,
     settings: &AutopilotSettings,
     current_user: Option<&str>,
+    context: ReviewContext,
 ) -> Option<ReviewWaits> {
-    let failing_here = item
-        .settled_checks
-        .as_ref()
-        .is_some_and(|settled| settled.state == "failing" && settled.head_oid == item.head_oid);
-    if !settings.auto_fix_my_failing_ci || item.kind != WorkKind::PullRequest || !failing_here {
+    if !settings.auto_fix_my_failing_ci || item.kind != WorkKind::PullRequest {
+        return None;
+    }
+    if context.fix_coming {
+        return Some(ReviewWaits::ForTheFix);
+    }
+    let starting = context.settling || item.checks_state.as_deref() == Some("pending");
+    let held_over = context
+        .held_since
+        .is_some_and(|since| context.now.saturating_sub(since) >= CHECKS_HOLD_SECS);
+    if !starting || held_over {
         return None;
     }
     let ignored = ignored_label_match(item, &settings.ignore_labels);
     match evaluate_ci_failed(item, ignored, current_user) {
-        RuleMatch::Launch(_) => Some(ReviewWaits::ForTheFix),
-        RuleMatch::Defer { .. } => Some(ReviewWaits::ForTheUser),
+        RuleMatch::Launch(_) | RuleMatch::Defer { .. } => Some(ReviewWaits::ForItsChecks),
         RuleMatch::Skip { .. } => None,
     }
 }
@@ -901,6 +930,18 @@ impl AutopilotManager {
         let mut state = lock(&self.state);
         self.merge_state_file(&mut state);
         state.pending.len()
+    }
+
+    /// Whether a plan of `rule` for `item`'s pull request or issue waits in the queue.
+    pub(crate) fn is_pending(&self, item: &HubItem, rule: AutopilotRule) -> bool {
+        let mut state = lock(&self.state);
+        self.merge_state_file(&mut state);
+        state.pending.iter().any(|p| {
+            p.plan.rule == rule
+                && p.item.repo_path == item.repo_path
+                && p.item.kind == item.kind
+                && p.item.number == item.number
+        })
     }
 
     /// Whether any deferred plan waits in the queue.

@@ -2165,9 +2165,14 @@ fn pull_requests_marked_ready_here_are_each_kept_once() {
         numbers.sort_unstable();
         numbers
     };
+    assert!(!fake.hub.is_settling(&fake.repo, 5));
     fake.hub.mark_ready(&fake.repo, "5");
     fake.hub.mark_ready(&fake.repo, "6");
     assert_eq!(kept(), [5, 6]);
+    // Their checks are still to be told, and no other pull request's.
+    assert!(fake.hub.is_settling(&fake.repo, 5));
+    assert!(!fake.hub.is_settling(&fake.repo, 7));
+    assert!(!fake.hub.is_settling("/no/such/repository", 5));
     fake.hub.mark_ready(&fake.repo, "5");
     assert_eq!(kept(), [5, 6]);
 }

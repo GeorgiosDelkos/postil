@@ -136,7 +136,17 @@ impl Site {
         let waited = self.autopilot.pending_len();
         let mut changed = false;
 
-        for event in events {
+        // A pull request's failing checks first: a review in the same batch waits for the
+        // fix they plan, which it can see only once the fix is launched or queued.
+        let fixes_first = events
+            .iter()
+            .filter(|event| event.event_kind == crate::hub::HubEventKind::PrCiFailed)
+            .chain(
+                events
+                    .iter()
+                    .filter(|event| event.event_kind != crate::hub::HubEventKind::PrCiFailed),
+            );
+        for event in fixes_first {
             let Some(item) = items
                 .iter()
                 .find(|i| i.kind == event.kind && i.number == event.number)
@@ -272,7 +282,9 @@ impl Site {
         if !ap.enabled || self.autopilot.is_paused() {
             return false;
         }
-        let pending = self.autopilot.take_pending();
+        let mut pending = self.autopilot.take_pending();
+        // The fixes first, for the reviews that wait for them, as in a batch of events.
+        pending.sort_by_key(|entry| entry.plan.rule != AutopilotRule::FixFailingCi);
         if pending.is_empty() {
             return false;
         }
@@ -470,21 +482,41 @@ impl Site {
         None
     }
 
-    /// Whether a review of `item` gives way to a fix of its failing checks
-    /// ([`autopilot::ci_fix_comes_first`]), with the signed-in user as last read: asked of `gh`
-    /// before Autopilot's lock, when the event came or the queue was retried. A pull request
-    /// out of CI fixes gets none, so its review goes ahead.
-    fn review_behind_ci_fix(
+    /// Whether a review of `item` waits while the CI-fix rule is on
+    /// ([`autopilot::review_waits`]): for a fix of its failing checks queued here or under way
+    /// in its repository, or for the checks that just started at its commit. The signed-in
+    /// user is as last read, asked of `gh` before Autopilot's lock. A pull request out of CI
+    /// fixes gets none, so its review does not wait for its checks.
+    fn review_waits(
         &self,
         item: &HubItem,
         ap: &crate::settings::AutopilotSettings,
     ) -> Option<ReviewWaits> {
+        if !ap.auto_fix_my_failing_ci || item.kind != WorkKind::PullRequest {
+            return None;
+        }
+        let fix_coming = self.autopilot.is_pending(item, AutopilotRule::FixFailingCi)
+            || self
+                .runner_for_repo(Path::new(&item.repo_path))
+                .is_ok_and(|runner| runner.ci_fix_under_way(item.number, item.head_oid.as_deref()));
+        let context = autopilot::ReviewContext {
+            fix_coming,
+            settling: self.hub.is_settling(&item.repo_path, item.number),
+            held_since: self.autopilot.first_recorded(
+                item,
+                AutopilotRule::ReviewPr,
+                AutopilotOutcome::DeferredChecks,
+            ),
+            now: crate::usage::now_secs(),
+        };
         let me =
             crate::github::url_host(&item.url).and_then(|host| self.autopilot.known_gh_user(host));
-        autopilot::ci_fix_comes_first(item, ap, me.as_deref()).filter(|_| {
-            self.autopilot
-                .out_of_tries(item, AutopilotRule::FixFailingCi)
-                .is_none()
+        autopilot::review_waits(item, ap, me.as_deref(), context).filter(|waits| {
+            *waits == ReviewWaits::ForTheFix
+                || self
+                    .autopilot
+                    .out_of_tries(item, AutopilotRule::FixFailingCi)
+                    .is_none()
         })
     }
 
@@ -527,8 +559,8 @@ impl Site {
 
     /// Records why `plan` does not launch on `item` now though nothing of room or quota stands
     /// in its way, queueing it when it waits, and returns whether anything was recorded;
-    /// `None` when it may launch. A review gives way to the fix of its commit's failing
-    /// checks, or waits to learn whether there is one ([`Self::review_behind_ci_fix`]); an
+    /// `None` when it may launch. A review waits for a fix of its pull request's failing
+    /// checks, or for the checks just started at its commit ([`Self::review_waits`]); an
     /// issue that repeats an open one is left, and one not evaluated yet waits
     /// ([`Self::issue_behind_evaluation`]).
     fn gives_way(&self, item: &HubItem, plan: &AutopilotPlan, settings: &Settings) -> Option<bool> {
@@ -548,22 +580,24 @@ impl Site {
             record_outcome(outcome, detail) || dropped
         };
         if plan.rule == AutopilotRule::ReviewPr
-            && let Some(waits) = self.review_behind_ci_fix(item, settings.autopilot())
+            && let Some(waits) = self.review_waits(item, settings.autopilot())
         {
             return Some(match waits {
-                ReviewWaits::ForTheFix => record_outcome(
-                    AutopilotOutcome::SkippedCiFixFirst,
+                ReviewWaits::ForTheFix => wait(
+                    AutopilotOutcome::DeferredCiFix,
                     format!(
-                        "PR #{}'s checks fail at this commit and Autopilot fixes them first — \
-                         the commit the fix pushes is reviewed",
+                        "Deferred: a fix of PR #{}'s failing checks is queued or under way — \
+                         the commit it pushes is reviewed",
                         item.number
                     ),
                 ),
-                ReviewWaits::ForTheUser => wait(
-                    AutopilotOutcome::DeferredUnknownUser,
-                    "Deferred: the checks fail, and whether they are yours to fix is not known \
-                     until the signed-in GitHub user is"
-                        .to_owned(),
+                ReviewWaits::ForItsChecks => wait(
+                    AutopilotOutcome::DeferredChecks,
+                    format!(
+                        "Deferred: PR #{}'s checks are still running, and a failure is fixed \
+                         before the review",
+                        item.number
+                    ),
                 ),
             });
         }

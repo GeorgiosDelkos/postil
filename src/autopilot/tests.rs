@@ -1062,7 +1062,7 @@ fn plan_issue_triggers_on_upgrade_update_and_is_capped_at_once_per_issue() {
 }
 
 #[test]
-fn a_review_gives_way_only_to_a_fix_the_rule_would_make_of_this_commit() {
+fn a_review_waits_for_a_fix_that_is_coming_and_not_for_one_that_would_be() {
     let on = AutopilotSettings {
         enabled: true,
         auto_review_prs: true,
@@ -1070,62 +1070,144 @@ fn a_review_gives_way_only_to_a_fix_the_rule_would_make_of_this_commit() {
         ignore_labels: vec!["wontfix".to_owned()],
         ..Default::default()
     };
-    let failing = || {
-        let mut pr = sample_pr("alice", &[], false);
-        pr.settled_checks = hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
-        pr
+    let mut pr = sample_pr("alice", &[], false);
+    pr.checks_state = Some("failing".to_owned());
+    pr.settled_checks = hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
+    let coming = ReviewContext {
+        fix_coming: true,
+        ..ReviewContext::default()
     };
-    let pr = failing();
     assert_eq!(
-        ci_fix_comes_first(&pr, &on, Some("alice")),
+        review_waits(&pr, &on, Some("alice"), coming),
         Some(ReviewWaits::ForTheFix)
     );
-    // Whose it is decides whether a fix is made at all.
+    // Whoever's it is: the fix is there.
     assert_eq!(
-        ci_fix_comes_first(&pr, &on, None),
-        Some(ReviewWaits::ForTheUser)
+        review_waits(&pr, &on, Some("bob"), coming),
+        Some(ReviewWaits::ForTheFix)
     );
-    assert_eq!(ci_fix_comes_first(&pr, &on, Some("bob")), None);
-    assert!(!AutopilotOutcome::SkippedCiFixFirst.is_deferral());
+    // Failing, and no fix coming (one ran, was refused, or the rule came on after): no wait.
+    for me in [Some("alice"), None, Some("bob")] {
+        assert_eq!(review_waits(&pr, &on, me, ReviewContext::default()), None);
+    }
+    assert!(AutopilotOutcome::DeferredCiFix.is_deferral());
+    assert!(AutopilotOutcome::DeferredChecks.is_deferral());
 
-    // The rule is off.
+    // The rule is off, or the item is an issue.
     let off = AutopilotSettings {
         auto_fix_my_failing_ci: false,
         ..on.clone()
     };
-    assert_eq!(ci_fix_comes_first(&pr, &off, Some("alice")), None);
-    // The checks settled failing at another commit, pass, or never settled.
-    let mut pushed = failing();
-    pushed.head_oid = Some("sha2".to_owned());
-    let mut passing = failing();
-    passing.settled_checks = hub::SettledChecks::of(Some("passing"), passing.head_oid.as_ref());
-    let mut unsettled = failing();
-    unsettled.settled_checks = None;
-    // Pull requests the rule leaves alone.
-    let mut fork = failing();
+    assert_eq!(review_waits(&pr, &off, Some("alice"), coming), None);
+    let mut issue = pr.clone();
+    issue.kind = WorkKind::Issue;
+    assert_eq!(review_waits(&issue, &on, Some("alice"), coming), None);
+}
+
+#[test]
+fn a_review_waits_for_starting_checks_the_rule_would_fix_for_the_hold_at_most() {
+    let on = AutopilotSettings {
+        enabled: true,
+        auto_review_prs: true,
+        auto_fix_my_failing_ci: true,
+        ignore_labels: vec!["wontfix".to_owned()],
+        ..Default::default()
+    };
+    let starting = || {
+        let mut pr = sample_pr("alice", &[], false);
+        pr.checks_state = Some("pending".to_owned());
+        pr
+    };
+    let now = 10_000;
+    let fresh = ReviewContext {
+        now,
+        ..ReviewContext::default()
+    };
+    let pr = starting();
+    assert_eq!(
+        review_waits(&pr, &on, Some("alice"), fresh),
+        Some(ReviewWaits::ForItsChecks)
+    );
+    // Whose it is not known yet: a fix may come.
+    assert_eq!(
+        review_waits(&pr, &on, None, fresh),
+        Some(ReviewWaits::ForItsChecks)
+    );
+    assert_eq!(review_waits(&pr, &on, Some("bob"), fresh), None);
+
+    // Settling: marked ready here, and no fetch has shown what that started.
+    let mut told_passing = starting();
+    told_passing.checks_state = Some("passing".to_owned());
+    let settling = ReviewContext {
+        settling: true,
+        ..fresh
+    };
+    assert_eq!(
+        review_waits(&told_passing, &on, Some("alice"), settling),
+        Some(ReviewWaits::ForItsChecks)
+    );
+    assert_eq!(review_waits(&told_passing, &on, Some("alice"), fresh), None);
+
+    // The hold ends.
+    let held = |since: u64| ReviewContext {
+        held_since: Some(since),
+        ..fresh
+    };
+    assert_eq!(
+        review_waits(&pr, &on, Some("alice"), held(now - CHECKS_HOLD_SECS + 1)),
+        Some(ReviewWaits::ForItsChecks)
+    );
+    assert_eq!(
+        review_waits(&pr, &on, Some("alice"), held(now - CHECKS_HOLD_SECS)),
+        None
+    );
+
+    // Pull requests the rule leaves alone, and the rule off.
+    let mut fork = starting();
     fork.is_fork = true;
-    let mut conflicting = failing();
+    let mut conflicting = starting();
     conflicting.mergeable = Some("CONFLICTING".to_owned());
-    let mut ignored = failing();
+    let mut ignored = starting();
     ignored.labels = vec!["wontfix".to_owned()];
-    let mut decision = failing();
+    let mut decision = starting();
     decision.labels = vec!["needs-decision".to_owned()];
     assert!(hub::decision_label_match(&decision.labels).is_some());
-    // An issue has no checks to fix, whatever it carries.
-    let mut issue = failing();
-    issue.kind = WorkKind::Issue;
     for (why, item) in [
-        ("pushed", pushed),
-        ("passing", passing),
-        ("unsettled", unsettled),
         ("fork", fork),
         ("conflicting", conflicting),
         ("ignored", ignored),
         ("decision", decision),
-        ("issue", issue),
     ] {
-        assert_eq!(ci_fix_comes_first(&item, &on, Some("alice")), None, "{why}");
+        assert_eq!(
+            review_waits(&item, &on, Some("alice"), fresh),
+            None,
+            "{why}"
+        );
     }
+    let off = AutopilotSettings {
+        auto_fix_my_failing_ci: false,
+        ..on.clone()
+    };
+    assert_eq!(review_waits(&pr, &off, Some("alice"), fresh), None);
+}
+
+#[test]
+fn a_plan_in_the_queue_is_found_by_its_rule_and_item() {
+    let mgr = AutopilotManager::new(None);
+    let pr = sample_pr("alice", &[], false);
+    assert!(!mgr.is_pending(&pr, AutopilotRule::FixFailingCi));
+    mgr.enqueue_pending(pr.clone(), plan(AutopilotRule::FixFailingCi));
+    assert!(mgr.is_pending(&pr, AutopilotRule::FixFailingCi));
+    assert!(!mgr.is_pending(&pr, AutopilotRule::ReviewPr));
+    let mut other = pr.clone();
+    other.number += 1;
+    assert!(!mgr.is_pending(&other, AutopilotRule::FixFailingCi));
+    let mut elsewhere = pr.clone();
+    elsewhere.repo_path = "/tmp/other".to_owned();
+    assert!(!mgr.is_pending(&elsewhere, AutopilotRule::FixFailingCi));
+    let mut issue = pr;
+    issue.kind = WorkKind::Issue;
+    assert!(!mgr.is_pending(&issue, AutopilotRule::FixFailingCi));
 }
 
 #[test]

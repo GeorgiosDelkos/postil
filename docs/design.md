@@ -1652,19 +1652,29 @@ engineer turns on one by one.
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
 
-  **The fix comes before the review.** A review is not launched of a commit whose checks
-  last settled failing while the CI-fix rule is on and would fix it (the signed-in user's
-  pull request, not from a fork, not conflicting, with no decision label, and not out of its
-  3 fixes): it would read the failing commit and ask for changes the fix already made. The
-  history says so once (`skippedCiFixFirst`), nothing is queued, and the commit the fix
-  pushes raises its own event, which plans the review of the fixed code. While the signed-in
-  user is not known the review waits in the queue (`deferredUnknownUser`), as the fix does,
-  and then gives way or launches. This is checked as a review is about to launch, from an
-  event or from the queue, so a review queued for a slot whose commit's checks fail
-  meanwhile gives way too. With the rule off, or for a pull request it does not fix, the
-  review launches as before. A fix that pushes nothing (it stopped for a decision, or its
-  commit waits for the engineer's Push) leaves that commit unreviewed by Autopilot: the
-  engineer has the fix's thread to look at. A review already running when the checks fail is
+  **The fix comes before the review.** While the CI-fix rule is on, a review waits in the
+  queue (`deferredCiFix`) as long as a fix of its pull request's failing checks is queued or
+  under way: a pipeline that fixes them is running, in this window or another, or ended at
+  the review's commit with commits its thread has not pushed yet. A review beside the fix
+  would read the failing commit and ask for changes the fix makes. Once the fix's commit is
+  pushed the queued review is let go (its commit is no longer the pull request's), and the
+  new commit's event plans the review of the fixed code. When no fix is coming the review
+  launches, failing checks or not: a fix of that commit already ran and pushed nothing, was
+  refused or failed to start, the rule was turned on after the checks failed, or the pull
+  request is someone else's, from a fork, conflicting, labelled for a decision, or out of
+  its 3 fixes. A pull request's failing-checks events are planned before the other events of
+  one sync, and fixes before reviews when the queue is retried, so a review sees the fix that
+  comes with it.
+
+  **The review waits for checks that just started.** Marking a pull request ready starts its
+  checks, and a review launched at once would hold the slot a failure's fix needs. While the
+  rule is on and would fix a failure of this pull request, its review waits in the queue
+  (`deferredChecks`) as long as its checks run (`pending`) or the Hub has not yet been told
+  what a change made here started (the page's `settling`), 15 minutes at most from the first
+  wait at that revision; then it launches as it would with the rule off. Checks that settle
+  passing let the review launch; a failure plans the fix, and the review then waits for it.
+  This is checked as a review is about to launch, from an event or from the queue, so a
+  review queued for a slot waits as well. A review already running when the checks fail is
   not stopped.
 
   **An issue that repeats another is not built.** The plan or implementation of an issue

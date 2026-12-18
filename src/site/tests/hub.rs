@@ -3205,112 +3205,186 @@ fn review_outcomes(site: &Site) -> Vec<String> {
         .collect()
 }
 
+/// The plan of a fix of a pull request's failing checks, as the CI-fix rule makes it.
+fn ci_fix_plan() -> crate::autopilot::AutopilotPlan {
+    crate::autopilot::AutopilotPlan {
+        rule: crate::autopilot::AutopilotRule::FixFailingCi,
+        lane: crate::lane::Lane::Middle,
+        writable_pr: true,
+        human_gate: false,
+        reason: "CI failed".to_owned(),
+    }
+}
+
+/// A review and the fix of the same commit's failing checks come in one batch, the review
+/// first: the fix is planned first, and the review waits while it is queued. Once no fix is
+/// coming the review launches.
 #[test]
-fn a_review_gives_way_to_the_fix_of_the_commit_s_failing_checks() {
-    use crate::hub::HubEventKind::PrUpdated;
-    let (repo, site, pr) = site_reviewing("autopilot-review-behind-fix", true, true);
-    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+fn a_review_waits_while_a_fix_of_the_failing_checks_is_queued_and_launches_without_one() {
+    use crate::hub::HubEventKind::{PrCiFailed, PrUpdated};
+    let (_repo, site, pr) = site_reviewing("autopilot-review-behind-fix", true, true);
+    site.autopilot.set_gh_user("github.com", None);
+    let mut failed = pr_event(&pr, PrCiFailed);
+    failed.id = "ev-ci".to_owned();
+    site.process_autopilot_events(
+        &[pr_event(&pr, PrUpdated), failed],
+        std::slice::from_ref(&pr),
+    );
     let view = get_json(&site, AUTOPILOT);
-    assert_eq!(review_outcomes(&site), ["skippedCiFixFirst"], "{view}");
+    assert_eq!(review_outcomes(&site), ["deferredCiFix"], "{view}");
     let detail = view["entries"][0]["detail"].as_str().unwrap();
-    assert!(
-        detail.starts_with("PR #7's checks fail at this commit"),
-        "{detail}"
-    );
-    assert_eq!(view["pendingCount"], 0, "it is not queued: {view}");
-
-    // The commit the fix pushes has no settled failure of its own: its review launches.
-    let mut fixed = pr.clone();
-    repo.write("a.txt", "fixed\n");
-    repo.commit();
-    fixed.head_oid = Repo::open(&repo.root).unwrap().head().unwrap();
-    assert_ne!(fixed.head_oid, pr.head_oid);
-    fixed.revision = "2026-12-02T10:00:00Z".to_owned();
-    site.hub.seed_snapshot(&pr.repo_path, vec![fixed.clone()]);
-    site.process_autopilot_events(&[pr_event(&fixed, PrUpdated)], std::slice::from_ref(&fixed));
     assert_eq!(
-        review_outcomes(&site),
-        ["launched", "skippedCiFixFirst"],
-        "{}",
-        get_json(&site, AUTOPILOT)
+        detail,
+        "Deferred: a fix of PR #7's failing checks is queued or under way — the commit it \
+         pushes is reviewed"
     );
-}
+    assert_eq!(view["pendingCount"], 2, "{view}");
 
-#[test]
-fn a_review_launches_as_before_when_no_fix_of_the_failing_checks_is_coming() {
-    use crate::hub::HubEventKind::PrUpdated;
-    // The rule is off.
-    let (_repo, site, pr) = site_reviewing("autopilot-review-no-fix-rule", false, true);
-    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
-    assert_eq!(review_outcomes(&site), ["launched"]);
+    // The fix waits on, and so does the review, which says nothing new.
+    assert!(site.drain_pending_autopilot());
+    assert_eq!(review_outcomes(&site), ["deferredCiFix"]);
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 2);
 
-    // Someone else's pull request, which the rule does not fix.
-    let (_repo, site, pr) = site_reviewing("autopilot-review-not-mine", true, true);
+    // Someone else's: no fix is made, and the failing commit is reviewed as it is.
     site.autopilot.set_gh_user("github.com", Some("bob"));
-    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
-    assert_eq!(review_outcomes(&site), ["launched"]);
-
-    // Out of fixes: none is coming, so the commit is reviewed as it is.
-    let (_repo, site, pr) = site_reviewing("autopilot-review-fixes-spent", true, true);
-    for n in 0..crate::autopilot::MAX_CI_FIXES {
-        let mut earlier = pr.clone();
-        earlier.revision = format!("2026-11-0{}T10:00:00Z", n + 1);
-        site.autopilot.record(
-            &earlier,
-            crate::autopilot::AutopilotRecord {
-                rule: crate::autopilot::AutopilotRule::FixFailingCi,
-                outcome: crate::autopilot::AutopilotOutcome::Launched,
-                detail: "fixing".to_owned(),
-                pipeline_id: Some(format!("P{n}")),
-            },
-        );
-    }
-    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
-    assert_eq!(review_outcomes(&site), ["launched"]);
-
-    // The checks pass.
-    let (_repo, site, pr) = site_reviewing("autopilot-review-passing", true, false);
-    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
-    assert_eq!(review_outcomes(&site), ["launched"]);
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(review_outcomes(&site), ["launched", "deferredCiFix"]);
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 0);
 }
 
+/// A review queued before its commit's checks failed, with the fix queued after it, waits for
+/// the fix: the queue is retried fixes first.
 #[test]
-fn a_review_waits_for_the_signed_in_user_before_it_gives_way_or_launches() {
-    use crate::hub::HubEventKind::PrUpdated;
-    for (me, ends) in [("alice", "skippedCiFixFirst"), ("bob", "launched")] {
-        let (_repo, site, pr) = site_reviewing(&format!("autopilot-review-whose-{me}"), true, true);
-        site.autopilot.set_gh_user("github.com", None);
-        site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
-        let view = get_json(&site, AUTOPILOT);
-        assert_eq!(review_outcomes(&site), ["deferredUnknownUser"], "{view}");
-        assert_eq!(view["pendingCount"], 1, "{view}");
-        // Still unknown: it waits on, and is not written again.
-        assert!(site.drain_pending_autopilot());
-        assert_eq!(review_outcomes(&site), ["deferredUnknownUser"]);
-        site.autopilot.set_gh_user("github.com", Some(me));
-        assert!(!site.drain_pending_autopilot());
-        assert_eq!(review_outcomes(&site), [ends, "deferredUnknownUser"]);
-        assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 0);
-    }
-}
-
-/// A review queued while Autopilot was paused, whose commit's checks then failed, gives way
-/// as one planned after the failure would.
-#[test]
-fn a_queued_review_gives_way_once_its_commit_s_checks_fail() {
+fn a_queued_review_waits_for_the_fix_queued_after_it() {
     use crate::hub::HubEventKind::PrUpdated;
     let (_repo, site, pr) = site_reviewing("autopilot-review-queued", true, false);
     pause_autopilot(&site, true);
     site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
-    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
     let mut failed = pr.clone();
     failed.checks_state = Some("failing".to_owned());
     failed.settled_checks =
         crate::hub::SettledChecks::of(Some("failing"), failed.head_oid.as_ref());
-    site.hub.seed_snapshot(&pr.repo_path, vec![failed]);
+    site.hub.seed_snapshot(&pr.repo_path, vec![failed.clone()]);
+    site.autopilot.enqueue_pending(failed, ci_fix_plan());
+    site.autopilot.set_gh_user("github.com", None);
     pause_autopilot(&site, false);
+    assert!(site.drain_pending_autopilot());
+    assert_eq!(review_outcomes(&site), ["deferredCiFix"]);
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 2);
+}
+
+#[test]
+fn a_review_launches_when_no_fix_of_the_failing_checks_is_coming() {
+    use crate::autopilot::{AutopilotOutcome, AutopilotRecord, AutopilotRule};
+    use crate::hub::HubEventKind::PrUpdated;
+    let review = |name: &str,
+                  fixes_ci: bool,
+                  failing: bool,
+                  before: &dyn Fn(&Site, &crate::hub::HubItem)| {
+        let (_repo, site, pr) = site_reviewing(name, fixes_ci, failing);
+        before(&site, &pr);
+        site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+        assert_eq!(
+            review_outcomes(&site),
+            ["launched"],
+            "{name}: {}",
+            get_json(&site, AUTOPILOT)
+        );
+    };
+    let nothing = |_: &Site, _: &crate::hub::HubItem| {};
+    let fix_recorded = |outcome: AutopilotOutcome| {
+        move |site: &Site, pr: &crate::hub::HubItem| {
+            site.autopilot.record(
+                pr,
+                AutopilotRecord {
+                    rule: AutopilotRule::FixFailingCi,
+                    outcome,
+                    detail: "the fix".to_owned(),
+                    pipeline_id: None,
+                },
+            );
+        }
+    };
+    // The rule is off, or was turned on after the checks failed: no fix was planned.
+    review("autopilot-review-no-fix-rule", false, true, &nothing);
+    review("autopilot-review-rule-on-after", true, true, &nothing);
+    // Someone else's pull request, which the rule does not fix.
+    review("autopilot-review-not-mine", true, true, &|site, _| {
+        site.autopilot.set_gh_user("github.com", Some("bob"));
+    });
+    // A fix of this commit ran and ended with nothing to push, or was refused.
+    review(
+        "autopilot-review-fix-ended",
+        true,
+        true,
+        &fix_recorded(AutopilotOutcome::Launched),
+    );
+    review(
+        "autopilot-review-fix-refused",
+        true,
+        true,
+        &fix_recorded(AutopilotOutcome::SkippedActivePipeline),
+    );
+    // The checks pass.
+    review("autopilot-review-passing", true, false, &nothing);
+}
+
+/// A pull request marked ready starts its checks: its review waits for them while the CI-fix
+/// rule would fix a failure, and launches once they settle.
+#[test]
+fn a_review_waits_for_checks_still_running_and_launches_once_they_settle() {
+    use crate::hub::HubEventKind::PrReadyForReview;
+    let (_repo, site, mut pr) = site_reviewing("autopilot-review-checks-running", true, false);
+    pr.checks_state = Some("pending".to_owned());
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+    site.process_autopilot_events(
+        &[pr_event(&pr, PrReadyForReview)],
+        std::slice::from_ref(&pr),
+    );
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(review_outcomes(&site), ["deferredChecks"], "{view}");
+    assert_eq!(
+        view["entries"][0]["detail"],
+        "Deferred: PR #7's checks are still running, and a failure is fixed before the review"
+    );
+    assert!(site.drain_pending_autopilot(), "still running");
+    assert_eq!(review_outcomes(&site), ["deferredChecks"]);
+
+    pr.checks_state = Some("passing".to_owned());
+    pr.settled_checks = crate::hub::SettledChecks::of(Some("passing"), pr.head_oid.as_ref());
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
     assert!(!site.drain_pending_autopilot());
-    assert_eq!(review_outcomes(&site), ["skippedCiFixFirst"]);
+    assert_eq!(review_outcomes(&site), ["launched", "deferredChecks"]);
+}
+
+/// Checks that run for longer than the hold, or that no fix would follow, keep no review.
+#[test]
+fn a_review_waits_for_running_checks_no_longer_than_the_hold() {
+    use crate::hub::HubEventKind::PrReadyForReview;
+    let (_repo, site, mut pr) = site_reviewing("autopilot-review-checks-hold", true, false);
+    pr.checks_state = Some("pending".to_owned());
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+    let ready = pr_event(&pr, PrReadyForReview);
+    site.process_autopilot_events(std::slice::from_ref(&ready), std::slice::from_ref(&pr));
+    assert_eq!(review_outcomes(&site), ["deferredChecks"]);
+    site.autopilot
+        .age_history(crate::autopilot::CHECKS_HOLD_SECS - 60);
+    site.drain_pending_autopilot();
+    assert_eq!(review_outcomes(&site), ["deferredChecks"], "not yet");
+    site.autopilot.age_history(60);
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(review_outcomes(&site), ["launched", "deferredChecks"]);
+
+    // Someone else's: a failure is not fixed, so nothing is waited for.
+    let (_repo, site, mut pr) = site_reviewing("autopilot-review-checks-theirs", true, false);
+    pr.checks_state = Some("pending".to_owned());
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+    site.autopilot.set_gh_user("github.com", Some("bob"));
+    site.process_autopilot_events(
+        &[pr_event(&pr, PrReadyForReview)],
+        std::slice::from_ref(&pr),
+    );
+    assert_eq!(review_outcomes(&site), ["launched"]);
 }
 
 /// The event raised as a pull request is marked ready here comes already read. It launches the
