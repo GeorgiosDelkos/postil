@@ -2535,7 +2535,10 @@ export function runsView({
     } else if (actionable && pr.state === "open") {
       const ahead = isAhead(record);
       const isDraft = pr.isDraft !== false;
-      const next = prNextStep({ ahead, isDraft, standing });
+      // While a merge is under way its banner holds the ways on: nothing leads over it, and
+      // Push and Mark ready, which the server refuses half merged, are not put forward.
+      const merging = Array.isArray(record.mergeUnderWay);
+      const next = merging ? null : prNextStep({ ahead, isDraft, standing });
       const unreviewed = next === "review" || next === "fix";
       // Nothing is the main thing to do while the checks run or fail; Merge stays at hand.
       const held = !["clear", null].includes(standingOf(record));
@@ -2589,7 +2592,7 @@ export function runsView({
         } else if (reviewControl) {
           acts.push(reviewControl);
         }
-      } else {
+      } else if (next) {
         acts.push(next === "merge" && held ? buttons.merge : main(buttons[next]));
       }
       tools.push(

@@ -7535,12 +7535,11 @@ test("each way of the file list keeps what was typed in its own filter", async (
 
 test("a merge left under way is shown on its thread, with the ways to go on with it and to take it back", async (t) => {
   const { page, api } = await openProject(t, "plain");
-  const note = await addNote(api, "Finish the merge.");
-  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
-  await until(page, async () => (await (await fetch("api/run?id=R1")).json()).status === "ended");
-  // As the server answers for a thread whose conflict turn left a path conflicted.
+  // As the server answers for a thread whose conflict turn left a path conflicted. Set before
+  // the run, as the page reads the thread once it ends and keeps what it read.
   await page.route(/\/api\/thread\?id=R1/, async (route) => {
     const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
     const thread = await response.json();
     await route.fulfill({
       response,
@@ -7551,6 +7550,9 @@ test("a merge left under way is shown on its thread, with the ways to go on with
       },
     });
   });
+  const note = await addNote(api, "Finish the merge.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await until(page, async () => (await (await fetch("api/run?id=R1")).json()).status === "ended");
   const asked = [];
   for (const path of ["resolve-conflicts", "take-back-merge"]) {
     await page.route(`**/api/thread/${path}`, (route) => {
@@ -7567,6 +7569,10 @@ test("a merge left under way is shown on its thread, with the ways to go on with
   const back = view.locator('button[data-focus-key="take-back:R1"]:not(:disabled)');
   await resolve.waitFor();
   await back.waitFor();
+  // None of the thread's own actions leads over the banner: Mark ready and Push are refused
+  // half merged.
+  const leading = '[data-focus-key$=":R1"]:is(.is-main, .dock-main)';
+  assert.equal(await page.locator(`#hub ${leading}:not([data-focus-key^="resolve:"])`).count(), 0);
 
   // Taking it back throws resolutions away: asked twice, then sent to its own route.
   await back.click();

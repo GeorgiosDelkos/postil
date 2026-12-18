@@ -809,6 +809,8 @@ impl Runner {
         request.extra_instructions = None;
         request.ci_context = None;
         request.ci_context_head = None;
+        // Nor an earlier reading of the item, which is of what it asks, not of the conflict.
+        request.evaluation = None;
         self.start_pipeline(request, settings)
             .map(|pipeline| ConflictRun::Pipeline(Box::new(pipeline)))
     }
