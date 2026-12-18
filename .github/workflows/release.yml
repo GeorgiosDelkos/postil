@@ -10,7 +10,8 @@
 # - sign: in the Environment `release`, with the secrets, on a fresh runner. It runs no cargo and
 #   no other build code: it downloads the app, signs it with the hardened runtime, notarizes and
 #   staples it with scripts/sign.sh, checks that Gatekeeper sees a notarized Developer ID app of
-#   this team, uploads a zip of it to a draft release and publishes that last.
+#   this team, uploads a zip of it and the zip's SHA-256 (SHA256SUMS.txt) to a draft release
+#   and publishes that last.
 # Ordering steps within one job would not isolate the secrets: a process a build script forks
 # outlives its step and would see the unlocked keychain and the .p8 key. Each job runs on a
 # runner of its own, so the build's processes are gone before any secret is decrypted.
@@ -256,6 +257,10 @@ jobs:
 
       # A zip made by ditto keeps the bundle's signature and stapled ticket. The release is a
       # draft until the zip is on it, then published, so no one downloads a half-made release.
+      # SHA256SUMS.txt lists the zip's SHA-256 as `shasum -a 256` prints it, under the zip's
+      # bare name: the app's updater installs no release without it (src/update.rs, `SUMS`,
+      # and docs/updates.md), and `shasum -a 256 -c SHA256SUMS.txt` checks a download by hand.
+      # It is made from the very file uploaded, and read back once before anything is public.
       - name: Publish the release
         if: env.RELEASE_TAG != ''
         env:
@@ -264,17 +269,21 @@ jobs:
           set -euo pipefail
           zip="Postil-${RELEASE_TAG}-macos-arm64.zip"
           ditto -c -k --keepParent "${APP}" "${zip}"
-          # A re-run after a failed publish finds its own draft and replaces the zip on it; a
-          # release already published is never replaced.
+          shasum -a 256 "${zip}" > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+          # A re-run after a failed publish finds its own draft and replaces the zip and its
+          # checksum on it; a release already published is never replaced.
           if draft="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" \
               --json isDraft --jq .isDraft 2>/dev/null)"; then
             if [ "${draft}" != "true" ]; then
               echo "::error::release ${RELEASE_TAG} is already published"
               exit 1
             fi
-            gh release upload "${RELEASE_TAG}" "${zip}" --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release upload "${RELEASE_TAG}" "${zip}" SHA256SUMS.txt \
+              --repo "${GITHUB_REPOSITORY}" --clobber
           else
-            gh release create "${RELEASE_TAG}" "${zip}" --repo "${GITHUB_REPOSITORY}" \
+            gh release create "${RELEASE_TAG}" "${zip}" SHA256SUMS.txt \
+              --repo "${GITHUB_REPOSITORY}" \
               --draft --title "Postil ${RELEASE_TAG}" \
               --notes "Unzip, and move Postil to Applications. For Apple Silicon Macs; signed and notarized."
           fi
