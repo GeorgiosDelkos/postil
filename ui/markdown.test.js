@@ -905,9 +905,7 @@ test("a file's paragraph is one line, broken only by two spaces or a backslash",
   // A reply keeps its lines as its agent wrote them.
   assert.deepEqual(markdownBlocks(source), [
     paragraph(
-      text(
-        "A paragraph that is wrapped\nover two lines,\nbroken by spaces\nand by a backslash.",
-      ),
+      text("A paragraph that is wrapped\nover two lines,\nbroken by spaces\nand by a backslash."),
     ),
   ]);
   // An escaped backslash at a line's end is a backslash, and the line goes on.
@@ -938,7 +936,7 @@ test("a file's list items, quotes and alerts join their wrapped lines too", () =
 });
 
 test("a file's front matter is a table of its keys, and its text when it is more than that", () => {
-  assert.deepEqual(fileBlocks("---\ntitle: Guide\n# a comment\n\nowner: \"docs\"\n---\n# Guide"), [
+  assert.deepEqual(fileBlocks('---\ntitle: Guide\n# a comment\n\nowner: "docs"\n---\n# Guide'), [
     {
       type: "frontmatter",
       entries: [
@@ -1066,7 +1064,7 @@ test("a file's images: one of the repository is drawn, and any other is its labe
         fillMarkdown(view, source, options);
         return view.childNodes[0];
       };
-      const para = draw("![A pic](pic.png) and ![](../art/logo.SVG \"a title\")");
+      const para = draw('![A pic](pic.png) and ![](../art/logo.SVG "a title")');
       assert.equal(outline(para), "p(img.md-image() and img.md-image())");
       const [pic, , logo] = para.childNodes;
       assert.equal(pic.src, "api/image?path=docs%2Fpic.png");
@@ -1123,18 +1121,25 @@ test("a file's images: one of the repository is drawn, and any other is its labe
 
       // In a link's label the image is drawn, and the link is what a click follows.
       assert.equal(
-        outline(draw("[![Pic](pic.png)](https://a.example) [![CI](https://a.example/ci.svg)](https://a.example)")),
+        outline(
+          draw(
+            "[![Pic](pic.png)](https://a.example) [![CI](https://a.example/ci.svg)](https://a.example)",
+          ),
+        ),
         "p(a.md-link(img.md-image()) a.md-link(CI))",
       );
 
       // A reply draws none: its images are their labels, as before, and a badge its words.
-      const reply = draw("![A pic](docs/pic.png) <img src=\"docs/pic.png\">", {});
+      const reply = draw('![A pic](docs/pic.png) <img src="docs/pic.png">', {});
       assert.equal(outline(reply), 'p(button.md-file(A pic) <img src="docs/pic.png">)');
-      assert.deepEqual(inline("[![CI](https://a.example/ci.svg)](https://a.example) ![x](pic.png)"), [
-        { type: "link", href: "https://a.example", parts: [text("CI")] },
-        text(" "),
-        { type: "ref", href: "pic.png", parts: [text("x")] },
-      ]);
+      assert.deepEqual(
+        inline("[![CI](https://a.example/ci.svg)](https://a.example) ![x](pic.png)"),
+        [
+          { type: "link", href: "https://a.example", parts: [text("CI")] },
+          text(" "),
+          { type: "ref", href: "pic.png", parts: [text("x")] },
+        ],
+      );
     } finally {
       setFileLinks(null);
     }
@@ -1176,7 +1181,10 @@ test("a file's footnotes: cited by number in the order of the text, and listed a
             paragraph(text("More of it"), cite(2, 2), text(".")),
           ],
         },
-        { refs: 2, blocks: [paragraph(text("A "), { type: "em", parts: [text("big")] }, text(" one."))] },
+        {
+          refs: 2,
+          blocks: [paragraph(text("A "), { type: "em", parts: [text("big")] }, text(" one."))],
+        },
       ],
     },
   ]);
@@ -1189,7 +1197,9 @@ test("a file's footnotes: cited by number in the order of the text, and listed a
     ],
   });
   // A note holds blocks of its own, and what follows it unindented is the text's.
-  const held = fileBlocks("A[^a]\n\n[^a]: First.\n\n    - item\n\n    ```sh\n    ls\n    ```\n\nAfter.");
+  const held = fileBlocks(
+    "A[^a]\n\n[^a]: First.\n\n    - item\n\n    ```sh\n    ls\n    ```\n\nAfter.",
+  );
   assert.deepEqual(types(held), ["paragraph", "paragraph", "footnotes"]);
   assert.deepEqual(types(held[2].notes[0].blocks), ["paragraph", "list", "code"]);
   // With no definition nothing is a footnote, and a reply has none at all.
@@ -1201,7 +1211,10 @@ test("a file's footnotes: cited by number in the order of the text, and listed a
   // A label is only a name: markup in one is never read, and a name of the object's own
   // names no note.
   const marked = fileBlocks("A[^<b>x</b>] B[^__proto__] C[^constructor]\n\n[^<b>x</b>]: Note.");
-  assert.deepEqual(marked[0], paragraph(text("A"), cite(1, 1), text(" B[^__proto__] C[^constructor]")));
+  assert.deepEqual(
+    marked[0],
+    paragraph(text("A"), cite(1, 1), text(" B[^__proto__] C[^constructor]")),
+  );
   assert.deepEqual(marked[1].notes, [{ refs: 1, blocks: [paragraph(text("Note."))] }]);
 });
 
@@ -1209,10 +1222,14 @@ test("fillMarkdown draws footnotes as jumps between the text and the notes, with
   withDocument(() => {
     const jumped = [];
     const view = new FakeNode("div");
-    fillMarkdown(view, "# fn 1\n\nText[^a] again[^a].\n\n[^a]: The *note*.\n\n    ```sh\n    ls\n    ```\n[^b]: Other[^b].", {
-      document: true,
-      onAnchor: (anchor) => jumped.push(anchor),
-    });
+    fillMarkdown(
+      view,
+      "# fn 1\n\nText[^a] again[^a].\n\n[^a]: The *note*.\n\n    ```sh\n    ls\n    ```\n[^b]: Other[^b].",
+      {
+        document: true,
+        onAnchor: (anchor) => jumped.push(anchor),
+      },
+    );
     const [heading, para, notes] = view.childNodes;
     // A heading's name is never a footnote's.
     assert.equal(heading.attrs["data-md-anchor"], "fn-1");

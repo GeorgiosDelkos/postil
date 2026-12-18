@@ -751,19 +751,19 @@ fn an_svg_is_served_only_when_its_first_element_is_svg() {
     fs::write(repo.root.join("drawn.png"), drawn[0]).unwrap();
     let site = repo.site();
 
-    for index in 0..drawn.len() {
+    for (index, text) in drawn.iter().enumerate() {
         let reply = image(&site, &format!("drawn{index}.svg"));
-        assert_eq!(reply.status(), StatusCode::OK, "{}", drawn[index]);
+        assert_eq!(reply.status(), StatusCode::OK, "{text}");
         assert_eq!(reply.headers()[CONTENT_TYPE], "image/svg+xml");
         assert!(reply.headers().contains_key("content-security-policy"));
     }
-    for index in 0..refused.len() {
+    for (index, bytes) in refused.iter().enumerate() {
         let reply = image(&site, &format!("refused{index}.svg"));
         assert_eq!(
             reply.status(),
             StatusCode::UNPROCESSABLE_ENTITY,
             "{:?}",
-            String::from_utf8_lossy(refused[index])
+            String::from_utf8_lossy(bytes)
         );
     }
     assert_eq!(

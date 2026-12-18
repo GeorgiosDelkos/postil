@@ -7676,7 +7676,10 @@ test("A Markdown file joins its lines and shows front matter, <details>, the rep
     "ownerdocs",
   ]);
   assert.equal(await markdown.locator("hr").count(), 0);
-  assert.equal(await markdown.locator(":scope > :first-child").getAttribute("class"), "md-frontmatter");
+  assert.equal(
+    await markdown.locator(":scope > :first-child").getAttribute("class"),
+    "md-frontmatter",
+  );
 
   // The wrapped paragraph is one line of text, broken only where two spaces end a line.
   const wrapped = markdown.locator("p").filter({ hasText: "A paragraph that is wrapped" });
@@ -7708,7 +7711,13 @@ test("A Markdown file joins its lines and shows front matter, <details>, the rep
   );
   assert.deepEqual(
     await images.evaluateAll((all) =>
-      all.map((img) => [img.getAttribute("src"), img.alt, img.naturalWidth, img.width, img.loading]),
+      all.map((img) => [
+        img.getAttribute("src"),
+        img.alt,
+        img.naturalWidth,
+        img.width,
+        img.loading,
+      ]),
     ),
     [
       ["api/image?path=docs%2Fpic.png", "pic", 120, 120, "lazy"],
@@ -7717,8 +7726,14 @@ test("A Markdown file joins its lines and shows front matter, <details>, the rep
     ],
   );
   assert.equal(await images.nth(1).evaluate((img) => img.height), 20);
-  await markdown.locator("button.md-file").filter({ hasText: /^text$/ }).waitFor();
-  await markdown.locator(".md-ref").filter({ hasText: /^gone$/ }).waitFor();
+  await markdown
+    .locator("button.md-file")
+    .filter({ hasText: /^text$/ })
+    .waitFor();
+  await markdown
+    .locator(".md-ref")
+    .filter({ hasText: /^gone$/ })
+    .waitFor();
   assert.equal(
     await markdown.locator('a.md-link[href="https://example.com/a.png"]').textContent(),
     "far",
@@ -7754,7 +7769,10 @@ test("A Markdown file joins its lines and shows front matter, <details>, the rep
   assert.equal(await markdown.getByText("[^1]").count(), 0);
   const note = markdown.locator(".md-footnotes li");
   assert.equal(await note.count(), 1);
-  assert.equal(await note.locator("p").evaluate((node) => node.innerText), "The note. ↩\uFE0E ↩\uFE0E2");
+  assert.equal(
+    await note.locator("p").evaluate((node) => node.innerText),
+    "The note. ↩\uFE0E ↩\uFE0E2",
+  );
   assert.equal(await markdown.locator("[id]").count(), 0);
   const code = page.locator("#code");
   assert.equal(await code.evaluate((node) => node.scrollTop), 0);
