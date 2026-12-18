@@ -16,7 +16,7 @@ to `docs/design.md`, which stays the reference for everything built so far.
 Section "Decisions" lists what the owner settled on 2026-11-25; section "Open questions" lists
 what this document assumes and the owner has not confirmed.
 
-Mockups: https://claude.ai/code/artifact/61c79ac1-1498-4f37-9ec0-f2824cf3f92f (private to the owner until shared).
+Mockups: an HTML page the owner keeps privately, not in this repository.
 
 ## The problem in one sentence
 

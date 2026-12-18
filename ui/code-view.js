@@ -694,7 +694,7 @@ export function codeView({
 
   // A drag across the code text selects the lines it touches, as a drag in the gutter does, so
   // the next `c` or right-click acts on them. The text stays highlighted for copying. A plain
-  // click in the code clears the selection, as in an editor.
+  // click in the code clears the selection, as in an editor, and leaves the cursor there.
   //
   // While the button is down, `textDrag.lines` follows the browser's selection. It is kept
   // rather than read once at the release: a drag that scrolls the pane makes the virtual list
@@ -723,7 +723,7 @@ export function codeView({
     // Gutter click/drag always exits keyboard visual mode.
     visualMode = false;
     if (event.button !== 0 || event.target.classList.contains("n") || state.composer) return;
-    textDrag = { lines: null };
+    textDrag = { lines: null, line: lineOfEvent(event) };
   });
 
   // The + on a line: a note on that line, or on the whole selection when the line is in it.
@@ -779,10 +779,14 @@ export function codeView({
     // `selectionchange` is delivered after the event that caused it, so the last change of
     // the drag may not have arrived yet: read the selection once more here.
     const lines = currentDragLines(textDrag.lines);
+    const pressed = textDrag.line;
     textDrag = null;
     if (state.composer) return;
     visualMode = false;
     state.selection = lines ? { anchor: lines.start, head: lines.end } : null;
+    // A plain click leaves the cursor on its line with nothing selected: the next `j`, `k`,
+    // `c` or `q` starts from there, not from the top of the pane.
+    if (!lines) landed = pressed;
     redecorateRows();
   });
 
@@ -1450,7 +1454,8 @@ export function codeView({
   // to the selection between the right-click and the click. With `intent` "ask" it asks a
   // question about the lines instead (docs/review-assist.md, "Ask without changing"): saving
   // sends it at once to the default agent, which only reads.
-  function openComposer(range = selectedRange(), { intent = "change", text = "" } = {}) {
+  function openComposer(range = selectedRange() ?? cursorRange(true), options = {}) {
+    const { intent = "change", text = "" } = options;
     if (!range || state.composer) return;
     // A line asked for by number (a diff's, of a file that has shrunk since) may be past the
     // end: the note goes on the last line, as a composer past it would never be drawn.
@@ -1484,9 +1489,19 @@ export function codeView({
     if (intent === "ask") showAskWarning(composer);
   }
 
+  // The line the cursor was left on with nothing selected (a note just saved or put away, a
+  // jump, a click): `c` and `q` write about it, as they would after one press of an arrow.
+  // The cursor is not drawn, so with `keys` it counts only while the code has the keys: from
+  // the Run tab or the notes, a key would open a note on a line nobody is looking at.
+  function cursorRange(keys = false) {
+    if (keys && !codeEl.contains(document.activeElement)) return null;
+    const line = landedLine();
+    return line === null ? null : { start: line, end: line };
+  }
+
   // Asks a question about the selected lines, as `q` does.
   function askOnSelection() {
-    openComposer(selectedRange(), { intent: "ask" });
+    openComposer(undefined, { intent: "ask" });
   }
 
   // The working tree's changes since the last commit, above the question once read: the agent
@@ -1665,9 +1680,10 @@ export function codeView({
     hostEl.style.top = `${Math.round(Math.max(pane.top + 8, Math.min(top, last)))}px`;
   }
 
-  // A note on the selected lines, or, with none selected, what `otherwise` offers.
+  // A note on the selected lines or the cursor's, or, with neither, what `otherwise` offers.
   function noteHere(intent, otherwise) {
-    if (selectedRange()) openComposer(selectedRange(), { intent });
+    const range = selectedRange() ?? cursorRange();
+    if (range) openComposer(range, { intent });
     else if (state.file) otherwise(state.file.path);
   }
 
