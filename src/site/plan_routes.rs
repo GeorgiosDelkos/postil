@@ -413,9 +413,11 @@ impl Site {
         let base_prompt = planning_turn_prompt(
             &plan,
             prompt_text,
-            &memories,
-            evaluation.as_ref(),
-            &repo_files,
+            &crate::plans::TurnReference {
+                memories: &memories,
+                evaluation: evaluation.as_ref(),
+                repo_files: &repo_files,
+            },
             req.split,
         );
         let guidance = crate::standards::RepoGuidance::discover(runner.repo().root());

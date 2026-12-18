@@ -1102,7 +1102,9 @@ impl Runner {
     /// Sends `text`, the engineer's follow-up to run `of`, to `agent` as a new run that
     /// follows it (docs/design.md, "Follow-ups"). It goes to the same conversation when the
     /// kept agent is `agent` and ran `of`, this window's latest run. Otherwise a fresh agent
-    /// gets the thread's earlier prompts and replies before the text. The run carries `of`'s
+    /// gets the thread's earlier prompts and replies before the text. On a pipeline's thread
+    /// it is told the pipeline ([`Runner::pipeline_so_far`]) in place of the stage `of` names,
+    /// and a stage that only read is never gone on with. The run carries `of`'s
     /// notes, so it goes with them, and marks none sent. A thread does not fork: `of` must be
     /// its latest run. Reads the log of every run in the thread and the header of every newer
     /// run, and takes a snapshot and may wait for a lock as [`Runner::send`] does.
@@ -1167,8 +1169,21 @@ impl Runner {
         // it again under the thread's lock.
         let record = self.open_thread(&first)?;
         let evicted = record.state == State::Evicted;
+        // A stage of a pipeline that only read (a reviewer, a planner, a judge that rules and
+        // fixes nothing) in a thread that works: its agent was told to change nothing, and is
+        // still there when its stage was the pipeline's last (the reviewers found nothing, so
+        // the judge that fixes was skipped). A follow-up asks for work, so it never goes on in
+        // that conversation: a fresh agent starts, told what the pipeline did.
+        let told_to_change_nothing = record.mode == Mode::Work && followed.state().header.read_only;
+        // Read before the slots are locked: it reads run logs and asks git.
+        let pipeline = match record.mode {
+            Mode::Work => self.pipeline_so_far(&record),
+            Mode::Read => None,
+        };
         let slots = self.slots();
-        let kept = kept_agent(&slots, &first, evicted, followed).map(|kept| kept.choice);
+        let kept = kept_agent(&slots, &first, evicted, followed)
+            .filter(|_| !told_to_change_nothing)
+            .map(|kept| kept.choice);
         let same_conversation = kept.is_some();
         let agent = kept.unwrap_or(agent);
         let prompt = match (same_conversation, record.mode) {
@@ -1184,7 +1199,7 @@ impl Runner {
                 files: Vec::new(),
             },
             (false, mode) => Prompt {
-                text: fresh_follow_up(&thread, text, mode),
+                text: fresh_follow_up(&thread, text, mode, pipeline.as_deref()),
                 files: thread_files(&thread, mode),
             },
         };

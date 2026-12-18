@@ -6,6 +6,7 @@
 //! and executes every stage as a real Postil [`Run`] in the thread's worktree.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -1133,6 +1134,106 @@ impl Runner {
         }
         // Most runs are no pipeline's, and end here.
         self.with_runs_on_disk(|owners| owners.get(run_id).cloned())?
+    }
+
+    /// What a fresh agent that follows up on `thread` is told of the pipeline whose thread it
+    /// is, in place of the one stage run the follow-up names: the task and approved plan as
+    /// the reviewers read them, what the implementer answered, what a later stage that may
+    /// write answered (the judge that fixes), and the files that differ between the thread's
+    /// fork and its tip. A follow-up's own thread holds one stage's run and no other
+    /// ([`Runner::thread`] walks follow-ups only), and that run may be a reviewer's, told to
+    /// change nothing. `None` when `thread` is no pipeline's, or its pipeline only reads.
+    /// Reads the stages' run logs, and asks git for the changed paths.
+    pub(super) fn pipeline_so_far(&self, thread: &crate::thread::Thread) -> Option<String> {
+        /// The most of one stage's reply that is quoted, in bytes: the files hold the work.
+        const MAX_REPLY_BYTES: usize = 6 * 1024;
+        /// The most changed paths that are listed.
+        const MAX_PATHS: usize = 60;
+
+        let pipeline = self.pipeline_or_on_disk(&thread.id)?;
+        if pipeline.stage_work() != WorkKind::Issue {
+            return None;
+        }
+        let mut text = format!("The task:\n\n{}\n", pipeline.review_task());
+        let implement = pipeline
+            .stages
+            .iter()
+            .position(|stage| stage.kind == StageKind::Implement);
+        // The last stage after the implementer that could change files and ran to its end.
+        let fixer = implement.and_then(|at| {
+            pipeline.stages[at + 1..]
+                .iter()
+                .rev()
+                .find(|stage| !stage.read_only && stage.status == StageStatus::Completed)
+        });
+        let implementer = implement.map(|at| &pipeline.stages[at]);
+        for (stage, implemented) in [(implementer, true), (fixer, false)] {
+            let Some(stage) = stage else { continue };
+            let Some(run_id) = stage.run_id.as_deref() else {
+                continue;
+            };
+            let Ok(run) = self.run_by_id(run_id) else {
+                continue;
+            };
+            let reply = run.state().reply();
+            let reply = reply.trim();
+            if reply.is_empty() {
+                continue;
+            }
+            // An agent's text, quoted as a plan is: in a fence it cannot close.
+            let cut = reply.floor_char_boundary(MAX_REPLY_BYTES);
+            let fence = standards::fence_for(&reply[..cut]);
+            let agent = review::one_line(&stage.agent);
+            let who = if implemented {
+                format!("The implementer ({agent}, {run_id})")
+            } else {
+                format!(
+                    "A later stage that could change files, {} ({agent}, {run_id}),",
+                    review::one_line(&stage.label)
+                )
+            };
+            write!(
+                text,
+                "\n{who} answered:\n\n{fence}text\n{}\n{fence}\n",
+                &reply[..cut]
+            )
+            .expect("writing to String cannot fail");
+            if cut < reply.len() {
+                writeln!(
+                    text,
+                    "(cut from {} bytes: the files hold the work)",
+                    reply.len()
+                )
+                .expect("writing to String cannot fail");
+            }
+        }
+        if let Ok(changed) = self.repo.changed_paths(&thread.fork, &thread.tip)
+            && !changed.is_empty()
+        {
+            let mut paths = String::new();
+            for each in changed.iter().take(MAX_PATHS) {
+                let letter = match each.change {
+                    crate::repo::Change::Added => 'A',
+                    crate::repo::Change::Deleted => 'D',
+                    crate::repo::Change::Modified => 'M',
+                    crate::repo::Change::TypeChanged => 'T',
+                };
+                writeln!(paths, "{letter} {}", each.path).expect("writing to String cannot fail");
+            }
+            if changed.len() > MAX_PATHS {
+                writeln!(paths, "... and {} more", changed.len() - MAX_PATHS)
+                    .expect("writing to String cannot fail");
+            }
+            let fence = standards::fence_for(&paths);
+            write!(
+                text,
+                "\nFiles the thread's branch changed since it started ({}), A added, D deleted, \
+                 M modified:\n\n{fence}text\n{paths}{fence}\n",
+                changed.len()
+            )
+            .expect("writing to String cannot fail");
+        }
+        Some(text)
     }
 
     /// Concise git commit subject for a pipeline stage run (e.g. `Issue #42 — Implement`),

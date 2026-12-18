@@ -6,6 +6,7 @@
 //! `fail` file is there; `pr view` gives the head in `head`, its branch in `branch`, and
 //! whether it is a fork's as `fork` says.
 
+use super::runs::kinds;
 use super::*;
 
 const PIPELINES: &str = "postil://localhost/api/pipelines";
@@ -1129,4 +1130,126 @@ fn an_implementer_whose_changes_cannot_be_committed_fails_with_the_reason() {
         fs::read_to_string(Path::new(&worktree).join("a.txt")).unwrap(),
         "implemented\n"
     );
+}
+
+/// The run `/api/run/follow` is sent to, read back once it ended: its id is `of`'s and one
+/// more.
+fn followed(site: &Site, nudges: &mpsc::Receiver<()>, of: &str, text: &str) -> serde_json::Value {
+    let body = serde_json::json!({ "of": of, "text": text }).to_string();
+    let (status, body) = post(site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let number: u64 = of.trim_start_matches('R').parse().unwrap();
+    wait_for_run(site, nudges, &format!("R{}", number + 1))
+}
+
+/// What the fake agent says it got as the prompt of `run`.
+fn got(run: &serde_json::Value) -> String {
+    kinds(run)
+        .into_iter()
+        .find(|kind| kind.starts_with("message:got "))
+        .unwrap_or_else(|| panic!("no prompt in {run}"))
+}
+
+/// When its reviewers find nothing, a pipeline's judge is skipped and its last run is a
+/// reviewer's, whose agent, told to change nothing, is the one its thread keeps. A follow-up
+/// of that run asks for work: it went on in the reviewer's conversation (found 2026-12-18).
+/// It starts a fresh agent now, told the pipeline and not the reviewer's prompt.
+#[test]
+fn a_follow_up_after_a_clean_review_never_goes_on_in_the_reviewer_s_conversation() {
+    let repo = TempRepo::new("lane-follow-reviewer");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("middle", 51, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let stages = done["stages"].as_array().unwrap();
+    let last = stages
+        .iter()
+        .rev()
+        .find(|stage| !stage["runId"].is_null())
+        .unwrap();
+    assert_eq!(
+        last["kind"], "reviewPropose",
+        "the judge was skipped: {done}"
+    );
+    assert_eq!(last["readOnly"], true, "{done}");
+    let reviewer = last["runId"].as_str().unwrap();
+    assert_ne!(done["implementRunId"], last["runId"]);
+
+    let fixed = followed(&site, &nudges, reviewer, "Fix the failing check.");
+    assert!(
+        kinds(&fixed).contains(&"message:prompt 1".to_owned()),
+        "a fresh agent's first prompt, not the reviewer's next: {fixed}"
+    );
+    assert_eq!(fixed["readOnly"], false, "{fixed}");
+    let got = got(&fixed);
+    for part in [
+        "as the stages of one pipeline; their conversations are gone",
+        "The task:\n\nGitHub Issue #51: Split the slot lock\n\nDescription:\n```\nRuns wait on \
+         each other.\n```\n",
+        &format!(
+            "The implementer (Fake, {}) answered:\n\n",
+            done["implementRunId"].as_str().unwrap()
+        ),
+        "Implemented changes.\n",
+        "Files the thread's branch changed since it started (1), A added, D deleted, M \
+         modified:\n\n```text\nA implemented.txt\n```\n",
+        "The engineer now asks:\n\nFix the failing check.",
+    ] {
+        assert!(got.contains(part), "{part:?} in {got}");
+    }
+    // No stage's own prompt: the reviewer's tells its reader to change nothing.
+    assert!(!got.contains("was asked:"), "{got}");
+    assert!(!got.contains("Do not change any file"), "{got}");
+
+    // That agent may write, and is the thread's now: the next follow-up goes on with it.
+    let next = fixed["id"].as_str().unwrap();
+    let more = followed(&site, &nudges, next, "And its test.");
+    assert!(
+        kinds(&more).contains(&"message:prompt 2".to_owned()),
+        "{more}"
+    );
+}
+
+/// The page follows a pipeline's implementation run, not its last stage's (`ui/work-tree.js`,
+/// `pipelineTailId`): with a later stage's agent in the thread's slot, that follow-up starts
+/// a fresh agent. It was told the implementer's prompt and reply alone; it is told the
+/// pipeline: the task and the approved plan, and what the stages left.
+#[test]
+fn a_fresh_follow_up_of_a_pipeline_s_implementation_is_told_the_pipeline() {
+    let repo = TempRepo::new("lane-follow-implement");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("hard", 52, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let implement = done["implementRunId"].as_str().unwrap();
+    let last = done["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|stage| stage["runId"].as_str())
+        .unwrap();
+    assert_ne!(implement, last, "a reviewer ran after it: {done}");
+
+    let body = serde_json::json!({ "of": implement, "text": "Add a test." }).to_string();
+    let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let number: u64 = last.trim_start_matches('R').parse().unwrap();
+    let fresh = wait_for_run(&site, &nudges, &format!("R{}", number + 1));
+    assert!(
+        kinds(&fresh).contains(&"message:prompt 1".to_owned()),
+        "{fresh}"
+    );
+    let got = got(&fresh);
+    for part in [
+        "The task:\n\nGitHub Issue #52: Split the slot lock",
+        "Approved implementation plan:\n\n```text\nSummary: Refactor locks\n",
+        &format!("The implementer (Fake, {implement}) answered:\n\n"),
+        "The engineer now asks:\n\nAdd a test.",
+    ] {
+        assert!(got.contains(part), "{part:?} in {got}");
+    }
+    // The task is told once, as its reviewers read it, and no stage's run as a turn of the
+    // thread (the fake agent's reply quotes its own prompt, which is why that is in there).
+    assert!(!got.contains("was asked:"), "{got}");
 }

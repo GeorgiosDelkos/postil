@@ -1469,14 +1469,21 @@ fn append_repo_files(out: &mut String, repo_files: &[String]) {
     }
 }
 
+/// What a planning turn is given to read beside its session: reference data, none of it the
+/// engineer's words.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TurnReference<'a> {
+    pub(crate) memories: &'a [HubMemoryHit],
+    /// The Hub's evaluation of the session's linked issue, as the Hub holds it now.
+    pub(crate) evaluation: Option<&'a EvaluationNote>,
+    pub(crate) repo_files: &'a [String],
+}
+
 /// Builds the read-only Planner prompt for one interactive turn inside Planning Mode.
-/// `evaluation` is the Hub's of the session's linked issue, as the Hub holds it now.
 pub(crate) fn planning_turn_prompt(
     plan: &PlanSession,
     user_message: &str,
-    memories: &[HubMemoryHit],
-    evaluation: Option<&EvaluationNote>,
-    repo_files: &[String],
+    reference: &TurnReference<'_>,
     split_requested: bool,
 ) -> String {
     let mut out = String::new();
@@ -1489,8 +1496,8 @@ pub(crate) fn planning_turn_prompt(
          shell execution tools — use only your built-in file-read and search tools on the\n\
          repository paths listed below.\n\n",
     );
-    append_plan_context(&mut out, plan, memories, evaluation);
-    append_repo_files(&mut out, repo_files);
+    append_plan_context(&mut out, plan, reference.memories, reference.evaluation);
+    append_repo_files(&mut out, reference.repo_files);
 
     out.push_str("\n### Engineer Request\n");
     out.push_str(user_message.trim());
