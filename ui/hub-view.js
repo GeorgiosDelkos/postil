@@ -163,6 +163,10 @@ export function hubView({
 }) {
   const ui = {
     shown: false,
+    // The issues agents are writing, by the id the server follows each with, and what was
+    // said of the last one that failed, for the sheet to open with.
+    writing: new Map(),
+    unwritten: null,
     // A quiet reload after the Hub changed is under way, and another is owed after it.
     refreshing: false,
     refreshAgain: false,
@@ -954,9 +958,10 @@ export function hubView({
   const newPlan = (typed) => onCreatePlan(typed);
 
   // `typed` is what the new plan's sheet held, when the engineer changed their mind there.
-  function openCreateIssueDialog(typed = {}) {
+  function openCreateIssueDialog(typed = ui.unwritten ?? {}) {
     const dialog = issueDialogEl;
     if (!dialog) return;
+    ui.unwritten = null;
     const repos = (ui.data?.repos ?? []).filter((r) => r.exists);
     if (repos.length === 0) return;
 
@@ -974,19 +979,98 @@ export function hubView({
       ...typed,
       repo: defaultRepo,
       switchKind: onCreatePlan && newPlan,
-      async create({ repo, title, body, labels }) {
-        const reply = await fetchJson("api/hub/issues", {
-          method: "POST",
-          body: JSON.stringify({ repo, title, body, labels }),
-        });
+      create: ({ repo, body, labels }) => writeIssue({ repo, context: body, labels }),
+    });
+  }
+
+  // ---- A new issue, written by an agent (src/site/issue_routes.rs) --------------------------
+  //
+  // What the engineer said goes to an agent that reads the code and writes the title and the
+  // text; Postil opens the issue from its reply. Meanwhile it has a lane among what is worked
+  // on, and what was said is kept: a failure opens the sheet again with it.
+
+  // Starts one, and resolves once its run is started: the rest goes on behind.
+  async function writeIssue({ repo, context, labels = [] }) {
+    const said = context.trim();
+    const { id } = await fetchJson("api/hub/issues", {
+      method: "POST",
+      body: JSON.stringify({ repo, context: said, labels }),
+    });
+    ui.writing.set(id, { id, repo, context: said, labels, activity: "", since: Date.now() / 1000 });
+    render();
+    void followIssue(id);
+  }
+
+  const ISSUE_POLL_MS = 1200;
+
+  async function followIssue(id) {
+    const writing = ui.writing.get(id);
+    let misses = 0;
+    while (ui.writing.has(id)) {
+      await new Promise((resolve) => setTimeout(resolve, ISSUE_POLL_MS));
+      let reply;
+      try {
+        reply = await fetchJson(`api/hub/issues/draft?id=${encodeURIComponent(id)}`);
+        misses = 0;
+      } catch (error) {
+        // One answer lost is not the end; the server no longer knowing it is.
+        misses += 1;
+        if (misses < 3) continue;
+        reply = { state: "failed", error: String(error?.message ?? error) };
+      }
+      if (reply.state === "writing") {
+        if (writing.activity !== reply.activity) {
+          writing.activity = reply.activity ?? "";
+          if (ui.shown && !ui.selectedId) render();
+        }
+        continue;
+      }
+      ui.writing.delete(id);
+      if (reply.state === "done") {
         ++ui.loadSeq;
         setHub(reply.hub);
         ui.lastAutoSyncMs = Date.now();
         syncPoll();
-        if (reply.item) selectItem(reply.item);
-        else render();
-      },
-    });
+        render();
+        onNotice?.(`Opened issue #${reply.item.number}: ${reply.item.title}`);
+      } else {
+        render();
+        // What was said is not lost: the sheet opens with it, to be sent again.
+        ui.unwritten = { repo: writing.repo, body: writing.context, labels: writing.labels };
+        onError(`The issue was not opened: ${reply.error}`);
+      }
+      return;
+    }
+  }
+
+  // A lane for each issue being written, among what is worked on.
+  function writingLanes() {
+    return [...ui.writing.values()].map((writing) => ({
+      id: `writing:${writing.id}`,
+      item: null,
+      writing: writing.id,
+      // Not an item: it has nothing to open, to pick in the palette or to clear.
+      source: true,
+      kind: "issue",
+      tag: "New",
+      number: null,
+      title: plainTitle(writing.context.split("\n")[0]),
+      repoName: ui.data?.repos?.find((repo) => repo.path === writing.repo)?.name ?? "",
+      group: "work",
+      tone: "work",
+      stage: "triage",
+      stageTitle: "Writing the issue",
+      why: writing.activity || "An agent is writing the issue",
+      ask: "Open",
+      agent: "",
+      past: [],
+      born: writing.since,
+      since: writing.since,
+      liveFrom: writing.since,
+      next: [],
+      score: 0,
+      ended: null,
+    }));
   }
 
   function openCloseIssueDialog(item) {
@@ -1354,6 +1438,8 @@ export function hubView({
 
   // Focus goes to the item's name and not to a button, so Space still opens the next one.
   function openLane(lane) {
+    // An issue still being written is no item yet.
+    if (lane.writing) return;
     eased(() => {
       if (lane.item) selectUnifiedItem(lane.item, { fromUser: true });
       else selectWorkKeyInternal(lane.node.key, { pin: true });
@@ -1441,7 +1527,7 @@ export function hubView({
     }
     // What the tree left out of `done` for being older than the latest few.
     ui.doneCount = finished.length + Math.max(0, (tree?.doneCount ?? 0) - done.length);
-    return lanesOf(model, { done: finished, runById, nowMs });
+    return writingLanes().concat(lanesOf(model, { done: finished, runById, nowMs }));
   }
 
   // How it is with the timeline when nothing on it waits: only GitHub read without an error
@@ -3068,6 +3154,7 @@ export function hubView({
 
   return {
     openCreateIssue: openCreateIssueDialog,
+    writeIssue,
     show() {
       ui.shown = true;
       document.body.classList.add("hub-mode");
