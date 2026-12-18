@@ -216,6 +216,10 @@ const O_NONBLOCK: i32 = 0x0800;
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
 const O_NOFOLLOW: i32 = 0x20000;
 
+/// The flags that open a file without waiting (a FIFO's `open` waits for a writer) and
+/// without following a link, for a file found by its path and checked once it is opened.
+pub(crate) const OPEN_NOW_NOT_A_LINK: i32 = O_NONBLOCK | O_NOFOLLOW;
+
 /// Reads at most [`MAX_CUSTOM_RULES_BYTES`] + 1 bytes from `.postil/rules.md` and caps the
 /// content to [`MAX_CUSTOM_RULES_BYTES`] on a UTF-8 char boundary, so an oversized file is never
 /// loaded wholly into memory. [`rules_file`] found a regular file, but another could take its
@@ -225,7 +229,7 @@ fn read_custom_rules(path: &Path) -> Option<String> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(O_NONBLOCK | O_NOFOLLOW)
+        .custom_flags(OPEN_NOW_NOT_A_LINK)
         .open(path)
         .ok()?;
     let meta = file.metadata().ok()?;

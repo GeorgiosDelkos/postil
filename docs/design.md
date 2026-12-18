@@ -222,6 +222,23 @@ GitHub gave (a pull request, a CI check's log) goes through
 `webUrl` (`ui/dom.js`), so a `javascript:` one, which would run in the page and could reach
 every `api/` route, is no link.
 
+The page fetches no image from anywhere but the app. Its policy (`img-src 'self' data:`,
+`src/site/http.rs`) allows none, and an image in text an agent, a teammate or GitHub wrote is
+never drawn: it is a link to its `https://` address, or its label. The one image the page
+draws is a file of the open repository in a Markdown file shown rendered in the code pane,
+which comes from `GET /api/image?path=` (`src/site/image_routes.rs`). That route serves
+nothing else: the path passes the rule of reading a file and must still be under the
+repository's root once its links are followed (a file shown as text may be a link out of
+it; an image may not); the name must end in `png`, `jpg`, `jpeg`, `gif`, `webp`, `avif` or
+`svg` and the first bytes must be those of that kind; and a file over 10 MB, a folder or a
+pipe is refused. The file is opened once, without waiting and without following a link, and
+what was opened is what is checked and read. The reply carries its type, `X-Content-Type-Options: nosniff`,
+`Cache-Control: no-store` (the file is read again whenever it is drawn again) and
+`Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`, so an SVG,
+which runs no script in an `<img>`, runs none opened on its own either. An image the route
+refuses, one at any other address (`http://`, `data:`, `javascript:`, a path out of the
+repository) and every image in a reply stay the label or link they were.
+
 The frontend has no npm packages, no framework, and no build step: hand-written HTML, CSS (split
 across `ui/app.css` and `ui/styles/*.css`), and JavaScript ES modules compiled into the binary
 with `include_bytes!`. The fonts are compiled in too. In debug builds, setting `POSTIL_UI_DIR`
@@ -277,7 +294,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `ui/settings.js`, `ui/settings-controls.js`, `ui/settings-dialog.js` | The settings dialog: its rules (tested with `node --test`), shared controls, and drawing. |
 | `ui/wizard.js`, `ui/wizard-dialog.js` | The first-run startup wizard: its rules (tested with `node --test`) and 4-step dialog. |
 | `ui/run.js`, `ui/run-panel.js` | The send step's and the run panel's rules (tested with `node --test`), and the run panel: `run-store.js` reads the runs, `run-tab.js` and `run-dialog.js` draw them. |
-| `ui/markdown.js`, `ui/markdown-view.js` | The Markdown and safe HTML subset an agent, a teammate or GitHub wrote. `markdown.js` reads it into blocks (tested with `node --test`): headings, nested lists and tasks, fenced code, tables, quotes and alerts, `<details>`, safe inline and block HTML (`<b>`, `<i>`, `<kbd>`, `<mark>`, `<table>`, `<ul>`/`<ol>`, `<h1>`–`<h6>`, `<a>`, `<img>`, etc. — never `innerHTML`, unsafe tags and URLs remain escaped text), and inline marks one inside another. `markdown-view.js` builds the elements (`fillMarkdown`), and every view that shows such text draws it through that inside unified rich prose cards (`.hub-insp-desc` / `.work-prose-card`): Hub descriptions, prompts, follow-ups, replies, findings, questions, thoughts, plans, notes, comments. A fenced block in a language the app has a grammar for is colored as the code pane colors a file, through `POST /api/highlight` once the block has settled, and a path that names a file of the repository (a link's address, or inline code such as `src/a.rs:12`) is a button that opens it in the code pane. |
+| `ui/markdown.js`, `ui/markdown-view.js` | The Markdown and safe HTML subset an agent, a teammate or GitHub wrote. `markdown.js` reads it into blocks (tested with `node --test`): headings, nested lists and tasks, fenced code, tables, quotes and alerts, `<details>` (in GitHub's forms only: its tag at the start of a line with nothing or its `<summary>` after it, closed by `</details>` alone on a line or at the end of the line that opened it, so a sentence about the tag folds nothing), safe inline and block HTML (`<b>`, `<i>`, `<kbd>`, `<mark>`, `<table>`, `<ul>`/`<ol>`, `<h1>`–`<h6>`, `<a>`, `<img>`, etc. — never `innerHTML`, unsafe tags and URLs remain escaped text), and inline marks one inside another. `markdown-view.js` builds the elements (`fillMarkdown`), and every view that shows such text draws it through that inside unified rich prose cards (`.hub-insp-desc` / `.work-prose-card`): Hub descriptions, prompts, follow-ups, replies, findings, questions, thoughts, plans, notes, comments. A fenced block in a language the app has a grammar for is colored as the code pane colors a file, through `POST /api/highlight` once the block has settled, and a path that names a file of the repository (a link's address, or inline code such as `src/a.rs:12`) is a button that opens it in the code pane. A Markdown file opened in the code pane is drawn through the same two modules as a document (`fillMarkdown` with `document`, the pane's Rendered and Source switch), read as CommonMark reads a file where a reply is read as agents write one: a line break inside a paragraph is a space unless two spaces or a backslash end the line, a line of `=` or `-` under text makes it a heading, YAML front matter on the first line is a small table of its keys (or its text as written when it is more than `key: value` lines), an image that names an image file of the repository is drawn from `GET /api/image`, and GFM footnotes are raised numbers that jump to the notes listed at the end and back. Headings are `h1`–`h6` named by `data-md-anchor`, which links, footnotes and `#anchor` jumps go by: no element takes an `id` from the text. |
 | `ui/status.js`, `ui/note-dialog.js` | Each note's status from its run (tested with `node --test`), and the note detail dialog. |
 | `ui/usage.js`, `ui/usage-dialog.js` | The Usage dialog: its formatting rules (tested with `node --test`) and its drawing. |
 | `ui/diagram.js`, `ui/diagram-svg.js`, `ui/diagram-view.js` | The map: its rules (layout through dagre, a node's state, search, pan and zoom arithmetic, the stripes and chips a file shows (`fileMarks`, `innermost`) and the node of a code line, tested with `node --test`), pure SVG primitives, and the interactive canvas, keyboard, and node dialog. |
@@ -488,6 +505,9 @@ The app runs the `git` binary. No libgit2, no gitoxide.
   opened, as a pipe would hold the page worker until something wrote to it. At most 20 MB is
   read, of a file or of the working tree's diff. A missing file answers 404; a folder or a file
   that is not UTF-8, 422.
+- Reading an image for a rendered Markdown file (`GET /api/image`): the same path rule, and
+  then the stricter one that the file, with every link followed, is under the repository's
+  root; only a regular file named and starting as an image, of at most 10 MB.
 
 No file watcher. The open file is re-read when a tool call that names it completes, when a run
 ends, and when the window regains focus.

@@ -622,3 +622,289 @@ fn the_file_cache_keeps_the_most_recently_used_within_its_bounds() {
     assert!(cache.get("a", other).is_some());
     assert_eq!(cache.total_bytes, 2 + FILE_CACHE_CAP - 1);
 }
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+const IMAGE: &str = "postil://localhost/api/image?path=";
+
+/// The reply to `GET /api/image?path=<path>`, whatever its bytes.
+fn image(site: &Site, path: &str) -> super::super::http::Reply {
+    let request = Request::builder()
+        .uri(format!("{IMAGE}{path}"))
+        .body(Vec::new())
+        .unwrap();
+    site.respond(&request)
+}
+
+#[test]
+fn an_image_of_the_repository_comes_back_as_its_bytes() {
+    let repo = TempRepo::new("image");
+    fs::create_dir_all(repo.root.join("docs")).unwrap();
+    fs::write(repo.root.join("docs/my pic.PNG"), PNG).unwrap();
+    let site = repo.site();
+
+    let reply = image(&site, "docs%2Fmy%20pic.PNG");
+
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert_eq!(reply.body().as_ref(), PNG);
+    let header = |name: &str| reply.headers()[name].to_str().unwrap().to_owned();
+    assert_eq!(header("content-type"), "image/png");
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert_eq!(header("cache-control"), "no-store");
+    assert_eq!(
+        header("content-security-policy"),
+        "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    );
+    // Read again each time: the file as it is now.
+    fs::write(repo.root.join("docs/my pic.PNG"), [PNG, b"more"].concat()).unwrap();
+    assert_eq!(
+        image(&site, "docs%2Fmy%20pic.PNG").body().len(),
+        PNG.len() + 4
+    );
+    // Only GET, and only with a path.
+    let (status, _) = post(&site, &format!("{IMAGE}docs%2Fmy%20pic.PNG"), "");
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let (status, _) = get(&site, "postil://localhost/api/image");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get(&site, "postil://localhost/api/image?path=");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[test]
+fn each_kind_of_image_is_served_under_its_own_type_and_no_other() {
+    let repo = TempRepo::new("image-kinds");
+    let kinds: [(&str, &[u8], &str); 8] = [
+        ("a.png", PNG, "image/png"),
+        ("a.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF", "image/jpeg"),
+        ("a.jpeg", b"\xff\xd8\xff\xe1", "image/jpeg"),
+        ("a.gif", b"GIF89a\x01\0", "image/gif"),
+        ("b.gif", b"GIF87a\x01\0", "image/gif"),
+        ("a.webp", b"RIFF\x24\0\0\0WEBPVP8 ", "image/webp"),
+        ("a.avif", b"\0\0\0\x1cftypavif\0\0\0\0", "image/avif"),
+        ("b.avif", b"\0\0\0\x1cftypavis\0\0\0\0", "image/avif"),
+    ];
+    for (name, bytes, _) in kinds {
+        fs::write(repo.root.join(name), bytes).unwrap();
+    }
+    // Each under another kind's name, and files that only start like an image.
+    fs::write(repo.root.join("jpeg.png"), kinds[1].1).unwrap();
+    fs::write(repo.root.join("png.gif"), PNG).unwrap();
+    fs::write(repo.root.join("png.webp"), PNG).unwrap();
+    fs::write(repo.root.join("gif.avif"), kinds[3].1).unwrap();
+    fs::write(repo.root.join("riff.webp"), b"RIFF\x24\0\0\0WAVEfmt ").unwrap();
+    fs::write(repo.root.join("mp4.avif"), b"\0\0\0\x1cftypisom\0\0\0\0").unwrap();
+    fs::write(repo.root.join("short.webp"), b"RIFF").unwrap();
+    fs::write(repo.root.join("short.avif"), b"\0\0\0\x1cftyp").unwrap();
+    fs::write(repo.root.join("empty.png"), b"").unwrap();
+    let site = repo.site();
+
+    for (name, bytes, kind) in kinds {
+        let reply = image(&site, name);
+        assert_eq!(reply.status(), StatusCode::OK, "{name}");
+        assert_eq!(reply.headers()[CONTENT_TYPE], kind, "{name}");
+        assert_eq!(reply.body().as_ref(), bytes, "{name}");
+    }
+    for name in [
+        "jpeg.png",
+        "png.gif",
+        "png.webp",
+        "gif.avif",
+        "riff.webp",
+        "mp4.avif",
+        "short.webp",
+        "short.avif",
+        "empty.png",
+    ] {
+        let reply = image(&site, name);
+        assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+        assert_eq!(reply.headers()[CONTENT_TYPE], "text/plain", "{name}");
+    }
+}
+
+#[test]
+fn an_svg_is_served_only_when_its_first_element_is_svg() {
+    let repo = TempRepo::new("image-svg");
+    let drawn = [
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        "<svg>\n</svg>",
+        "<svg/>",
+        "\u{feff}  <?xml version=\"1.0\"?>\n<!-- a comment -->\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD \
+         SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n<svg\twidth=\"1\"/>",
+        "<!doctype svg><svg></svg>",
+    ];
+    let refused: [&[u8]; 9] = [
+        b"<html><svg></svg></html>",
+        b"<svgx></svgx>",
+        b"<svg",
+        b"text with <svg> in it",
+        b"<?xml version=\"1.0\"<svg/>",
+        b"<!-- never closed <svg/>",
+        b"<!DOCTYPE svg <svg/",
+        b"<!DOCTYPE svg [<!ENTITY a \"b\">]><svg/>",
+        b"<svg>\xff</svg>",
+    ];
+    for (index, text) in drawn.iter().enumerate() {
+        fs::write(repo.root.join(format!("drawn{index}.svg")), text).unwrap();
+    }
+    for (index, bytes) in refused.iter().enumerate() {
+        fs::write(repo.root.join(format!("refused{index}.svg")), bytes).unwrap();
+    }
+    fs::write(repo.root.join("drawn.png"), drawn[0]).unwrap();
+    let site = repo.site();
+
+    for (index, text) in drawn.iter().enumerate() {
+        let reply = image(&site, &format!("drawn{index}.svg"));
+        assert_eq!(reply.status(), StatusCode::OK, "{text}");
+        assert_eq!(reply.headers()[CONTENT_TYPE], "image/svg+xml");
+        assert!(reply.headers().contains_key("content-security-policy"));
+    }
+    for (index, bytes) in refused.iter().enumerate() {
+        let reply = image(&site, &format!("refused{index}.svg"));
+        assert_eq!(
+            reply.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{:?}",
+            String::from_utf8_lossy(bytes)
+        );
+    }
+    assert_eq!(
+        image(&site, "drawn.png").status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+#[test]
+fn a_file_that_is_no_image_of_the_repository_is_refused() {
+    let repo = TempRepo::new("image-refused");
+    // A folder no other test names: `TempRepo::new("outside")` is `postil-<pid>-outside`,
+    // and a test removing it while this one runs turned the links below into dangling ones.
+    let outside_dir = crate::testing::TempDir::new("image-refused-outside");
+    let outside = outside_dir.path();
+    fs::write(outside.join("secret.png"), PNG).unwrap();
+    fs::write(repo.root.join("real.png"), PNG).unwrap();
+    fs::write(repo.root.join("text.png"), "not an image\n").unwrap();
+    fs::write(repo.root.join("real.txt"), PNG).unwrap();
+    fs::write(repo.root.join("noextension"), PNG).unwrap();
+    fs::write(repo.root.join(".git/in-git.png"), PNG).unwrap();
+    fs::create_dir_all(repo.root.join("folder.png")).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.png"), repo.root.join("out.png")).unwrap();
+    std::os::unix::fs::symlink(outside, repo.root.join("out")).unwrap();
+    std::os::unix::fs::symlink(outside.join("gone.png"), repo.root.join("out-gone.png")).unwrap();
+    std::os::unix::fs::symlink("real.png", repo.root.join("in.png")).unwrap();
+    std::os::unix::fs::symlink(".git/in-git.png", repo.root.join("git.png")).unwrap();
+    std::os::unix::fs::symlink("gone.png", repo.root.join("dangling.png")).unwrap();
+    let status = Command::new("mkfifo")
+        .arg(repo.root.join("pipe.png"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let site = repo.site();
+
+    let status = |path: &str| image(&site, path).status();
+    assert_eq!(status("real.png"), StatusCode::OK);
+    // A link that stays in the repository is followed.
+    assert_eq!(status("in.png"), StatusCode::OK);
+    // Out of the repository: by the path as written, and through a link to a file or folder.
+    assert_eq!(status("..%2Fsecret.png"), StatusCode::BAD_REQUEST);
+    assert_eq!(status("docs%2F..%2Freal.png"), StatusCode::BAD_REQUEST);
+    let absolute = outside.join("secret.png");
+    assert_eq!(
+        status(&absolute.to_string_lossy().replace('/', "%2F")),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(status("out.png"), StatusCode::BAD_REQUEST);
+    assert_eq!(status("out%2Fsecret.png"), StatusCode::BAD_REQUEST);
+    // Git's own files, named or linked to.
+    assert_eq!(status(".git%2Fin-git.png"), StatusCode::BAD_REQUEST);
+    assert_eq!(status("git.png"), StatusCode::BAD_REQUEST);
+    // No image by its name, or by its bytes.
+    assert_eq!(status("real.txt"), StatusCode::BAD_REQUEST);
+    assert_eq!(status("noextension"), StatusCode::BAD_REQUEST);
+    assert_eq!(status("text.png"), StatusCode::UNPROCESSABLE_ENTITY);
+    // Not a file: a folder, a pipe (which is never opened), nothing at all.
+    assert_eq!(status("folder.png"), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status("pipe.png"), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status("missing.png"), StatusCode::NOT_FOUND);
+    assert_eq!(status("dangling.png"), StatusCode::NOT_FOUND);
+    // A link out of the repository to nothing is missing, as one inside is: what is not
+    // there cannot be followed to see where it is.
+    assert_eq!(status("out-gone.png"), StatusCode::NOT_FOUND);
+    // Nothing of a refused file is in the reply.
+    let reply = image(&site, "out.png");
+    assert_eq!(reply.headers()[CONTENT_TYPE], "text/plain");
+    assert!(!reply.body().starts_with(b"\x89PNG"));
+
+    // Opened by a path through a link, the repository refuses and serves the same files:
+    // its root and each file are compared with every link in both followed.
+    let linked = outside.join("linked-repo");
+    std::os::unix::fs::symlink(&repo.root, &linked).unwrap();
+    let through = repo.empty_site();
+    through
+        .open(Repo::open(&linked).unwrap(), LiveRun::Stop)
+        .unwrap();
+    for (path, expected) in [
+        ("real.png", StatusCode::OK),
+        ("in.png", StatusCode::OK),
+        ("out.png", StatusCode::BAD_REQUEST),
+        ("out%2Fsecret.png", StatusCode::BAD_REQUEST),
+        ("git.png", StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(image(&through, path).status(), expected, "{path}");
+    }
+    // Whatever the answer, a file out of the repository is never what comes back.
+    for site in [&site, &through] {
+        for path in [
+            "out.png",
+            "out%2Fsecret.png",
+            "out-gone.png",
+            "..%2Fsecret.png",
+        ] {
+            let reply = image(site, path);
+            assert_ne!(reply.status(), StatusCode::OK, "{path}");
+            assert_ne!(reply.body().as_ref(), PNG, "{path}");
+        }
+    }
+}
+
+#[test]
+fn an_image_over_the_limit_is_refused_and_one_at_it_is_served() {
+    let repo = TempRepo::new("image-large");
+    let limit = usize::try_from(crate::site::image_routes::MAX_IMAGE).unwrap();
+    let mut bytes = PNG.to_vec();
+    bytes.resize(limit, 0);
+    fs::write(repo.root.join("at.png"), &bytes).unwrap();
+    bytes.push(0);
+    fs::write(repo.root.join("over.png"), &bytes).unwrap();
+    let site = repo.site();
+
+    let at = image(&site, "at.png");
+    assert_eq!(at.status(), StatusCode::OK);
+    assert_eq!(at.body().len(), limit);
+    let over = image(&site, "over.png");
+    assert_eq!(over.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(over.body().len() < 1000);
+    // Refused by its size before any of it is read.
+    let told = String::from_utf8_lossy(over.body());
+    assert!(
+        told.contains("larger than the largest image shown"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_source_is_read_whole_only_up_to_the_limit() {
+    use crate::site::image_routes::read_within;
+    assert_eq!(read_within(&b"abc"[..], 3).unwrap(), Some(b"abc".to_vec()));
+    assert_eq!(read_within(&b""[..], 3).unwrap(), Some(Vec::new()));
+    // One byte more, as a file that grew after its size was asked: refused, not cut short.
+    assert_eq!(read_within(&b"abcd"[..], 3).unwrap(), None);
+    assert_eq!(read_within(&b"abcdefgh"[..], 3).unwrap(), None);
+}
+
+#[test]
+fn an_image_is_refused_with_no_project_open() {
+    let repo = TempRepo::new("image-no-project");
+    fs::write(repo.root.join("a.png"), PNG).unwrap();
+    let site = repo.empty_site();
+    let (status, _) = get(&site, "postil://localhost/api/image?path=a.png");
+    assert_eq!(status, StatusCode::CONFLICT);
+}
