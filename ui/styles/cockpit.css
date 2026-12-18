@@ -2158,6 +2158,33 @@ button.sheet-row:hover {
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
+/* Leading the dock, as the review of a draft does, it wears the main pill's ring. */
+.dock .split-button.is-main .button {
+  background: color-mix(in srgb, var(--cyan) var(--glow-fill), var(--surface));
+  box-shadow: inset 0 0 0 1.5px var(--cyan);
+  color: var(--cyan);
+}
+
+.dock .split-button.is-main .button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cyan) var(--glow-fill-hover), var(--surface));
+}
+
+.dock .split-button.is-main > .button:first-child {
+  flex: 1;
+  border-radius: 999px 0 0 999px;
+}
+
+.dock .split-button.is-main > .split-button-more {
+  border-radius: 0 999px 999px 0;
+}
+
+/* The ways into a pull request's review, its changes and itself, one under another. */
+.review-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 /* Held down, a button fills from the left; asked once, it stands in red. */
 .is-holding {
   background-image: linear-gradient(

@@ -6,6 +6,8 @@ import {
   defaultStageForTimeline,
   formatElapsed,
   resolveInspectedStage,
+  reviewRecord,
+  summarizePostFixReview,
 } from "./timeline-model.js";
 
 function issueItem(overrides = {}) {
@@ -686,4 +688,48 @@ test("a pull request Postil just changed waits for its checks, whatever the Hub 
       assert.deepEqual([state, headline], ["active", "Waiting for its CI checks"]);
     }
   }
+});
+
+test("a draft waits for its review, and for Mark ready only once one is on record", () => {
+  const draft = { kind: "pullRequest", number: 7, isDraft: true, checks: [], reviewDecision: null };
+  const item = (extra = {}) => ({
+    id: "pr:/repo::7",
+    kind: "pr",
+    repoPath: "/repo",
+    number: 7,
+    title: "A draft",
+    hubItem: draft,
+    ...extra,
+  });
+  const review = (given) => buildItemTimeline(given).stages.find((s) => s.id === "review_ci");
+
+  const fresh = review(item());
+  assert.equal(fresh.state, "attention");
+  assert.equal(fresh.headline, "Draft PR open · review before triggering CI");
+  assert.equal(fresh.actionHint, "Review the Draft →");
+  assert.match(fresh.subline, /starts CI; it does not review/);
+
+  // Reviewed on GitHub, or by a read-only review here that was posted clean: Mark ready is next,
+  // and says what it starts.
+  for (const reviewed of [
+    item({ hubItem: { ...draft, reviewDecision: "APPROVED" } }),
+    item({
+      pipeline: {
+        id: "R1",
+        kind: "pullRequest",
+        status: "completed",
+        writablePr: false,
+        prReviewSubmitted: { verdict: "comment", commentsCount: 0, submittedAt: 1 },
+      },
+    }),
+  ]) {
+    const stage = review(reviewed);
+    assert.equal(stage.state, "attention");
+    assert.equal(stage.headline, "Draft PR reviewed · mark ready to start CI");
+    assert.equal(stage.actionHint, "Mark Ready (starts CI) →");
+  }
+
+  assert.equal(reviewRecord(), "none");
+  assert.equal(reviewRecord({ postFix: summarizePostFixReview(null) }), "none");
+  assert.equal(summarizePostFixReview(null).done, false);
 });

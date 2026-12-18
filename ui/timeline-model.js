@@ -129,9 +129,11 @@ function runAttentionReason(run) {
   return null;
 }
 
-function summarizePostFixReview(postFixReview) {
+// What became of a thread's review by the settings' reviewers. `done` is a review that ran to
+// its end, with findings or without.
+export function summarizePostFixReview(postFixReview) {
   if (!postFixReview) {
-    return { live: false, failed: false, stopped: false, findings: 0, label: "" };
+    return { live: false, failed: false, stopped: false, done: false, findings: 0, label: "" };
   }
   const live = Boolean(postFixReview.live || postFixReview.stages?.some((stage) => isLive(stage)));
   const hasFullStages =
@@ -155,9 +157,35 @@ function summarizePostFixReview(postFixReview) {
     live,
     failed,
     stopped,
+    done: !live && !failed && !stopped,
     findings,
     label: outcome?.label ?? "",
   };
+}
+
+// Whether the work of a pull request was reviewed: "live" while a review of it runs, "done"
+// once one is on record, else "none". On record is a review by the settings' reviewers that ran
+// to its end (`postFix`, as `summarizePostFixReview` gives it), a review stage one of
+// `pipelines` completed, a read-only review of the pull request that completed
+// (`readOnlyReview`) or was posted (`submitted`), and a review decided on GitHub (`prItem`).
+// Marking a draft ready starts its CI and reviews nothing, so it leads only after "done".
+export function reviewRecord({
+  postFix = null,
+  pipelines = [],
+  readOnlyReview = null,
+  submitted = null,
+  prItem = null,
+} = {}) {
+  const reader = readOnlyReview && !readOnlyReview.writablePr ? readOnlyReview : null;
+  if (postFix?.live || reader?.status === "running" || reader?.status === "awaitingGate") {
+    return "live";
+  }
+  const inLane = pipelines.some((pipe) =>
+    (pipe?.stages ?? []).some((st) => st.kind === "reviewPropose" && st.status === "completed"),
+  );
+  const decided = ["APPROVED", "CHANGES_REQUESTED"].includes(prItem?.reviewDecision);
+  const read = reader?.status === "completed";
+  return postFix?.done || inLane || read || submitted || decided ? "done" : "none";
 }
 
 // Effective thread/pipeline PR metadata (handles both active-repo `Thread.pullRequest` and
@@ -756,6 +784,14 @@ function buildReviewAndCiStage({
   const olderReadOnlyReview = Boolean(
     ownerPipeline?.writablePr && prPipeline && !prPipeline.writablePr && fixNewerThanReview,
   );
+  const reviewed =
+    reviewRecord({
+      postFix,
+      pipelines: [ownerPipeline, prPipeline],
+      readOnlyReview: prPipeline,
+      submitted: reviewSubmitted,
+      prItem,
+    }) === "done";
 
   const chips = [];
   if (readiness) {
@@ -910,11 +946,16 @@ function buildReviewAndCiStage({
       state = "attention";
       headline = `Review posted · ${postedUnfixedFindingsCount} ${postedUnfixedFindingsCount === 1 ? "finding" : "findings"} to address`;
       actionHint = "Fix PR →";
+    } else if (prDraft && reviewed) {
+      state = "attention";
+      headline = "Draft PR reviewed · mark ready to start CI";
+      subline = "Marking it ready promotes the draft on GitHub";
+      actionHint = "Mark Ready (starts CI) →";
     } else if (prDraft) {
       state = "attention";
       headline = "Draft PR open · review before triggering CI";
-      subline = "Mark Ready when adversarial review is complete";
-      actionHint = "Review or Mark Ready →";
+      subline = "Marking it ready starts CI; it does not review";
+      actionHint = "Review the Draft →";
     } else if (hasRunningCi) {
       state = "active";
       headline = settling

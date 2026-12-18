@@ -55,8 +55,10 @@ import {
   formatFreedBytes,
 } from "./runs-view-turns.js";
 import { prStanding } from "./hub.js";
+import { markReadyPill, prNextStep } from "./hub-stages.js";
 import { toggleSwitch } from "./settings-controls.js";
 import { reviewCandidates } from "./settings.js";
+import { reviewRecord, summarizePostFixReview } from "./timeline-model.js";
 import {
   liveRunActivity,
   noteStatus,
@@ -1134,6 +1136,7 @@ export function runsView({
       // writable (`record.mode === "work"`), so pass the thread's own mode.
       thread = threadParts({ ...root, readOnly: record.mode === "read" }, latest, record, busy, {
         reviewControl,
+        reviewed: threadReviewed(record, postFixReview, pipeline),
         isIssuePipeline: pipeline.kind === "issue",
         infoOnly: going,
       });
@@ -2059,7 +2062,10 @@ export function runsView({
         if (ui.reviewPick.open) drawer.push(reviewPicker(options));
       }
       if (record) {
-        parts = threadParts(root, latest, record, Boolean(busy), { reviewControl });
+        parts = threadParts(root, latest, record, Boolean(busy), {
+          reviewControl,
+          reviewed: threadReviewed(record, review),
+        });
         tools.push(...parts.tools);
         acts.push(...parts.acts);
         more.push(...parts.more);
@@ -2353,16 +2359,36 @@ export function runsView({
     });
   }
 
+  // Whether a review of the pull request of thread `record` is on record (timeline-model.js,
+  // `reviewRecord`): its own `review` by the settings' reviewers, a review stage of `pipeline`,
+  // a read-only review of the pull request among the pipelines, or one decided on GitHub.
+  function threadReviewed(record, review, pipeline = null) {
+    const number = Number(prNumberOf(record?.pullRequest?.url)) || null;
+    const ofPr = (each) => each.kind === "pullRequest" && each.number === number;
+    const readers = number
+      ? pipelineGate.pipelines().filter((each) => ofPr(each) && !each.writablePr)
+      : [];
+    const said = reviewRecord({
+      postFix: summarizePostFixReview(review),
+      pipelines: [pipeline],
+      readOnlyReview: readers.find((each) => each.status === "completed") ?? null,
+      submitted: readers.some((each) => each.prReviewSubmitted) || pipeline?.prReviewSubmitted,
+      prItem: number ? hubPrOf(number) : null,
+    });
+    return said === "done";
+  }
+
   // What can be done with the work of thread `root`, from its `record`: `info` for the quiet line
   // of the card, `tools`, `acts` and `more` for the dock, and `sections` for what is open or
   // failed. One action is the main one: what brings the work a step on. `infoOnly` while the
-  // pipeline still goes.
+  // pipeline still goes. `reviewed` is whether a review of its pull request is on record
+  // (`threadReviewed`): until one is, the review leads a draft, not Mark ready, which starts CI.
   function threadParts(
     root,
     latest,
     record,
     busy,
-    { reviewControl = null, isIssuePipeline = false, infoOnly = false } = {},
+    { reviewControl = null, reviewed = false, isIssuePipeline = false, infoOnly = false } = {},
   ) {
     const parts = { info: [], tools: [], acts: [], more: [], sections: [] };
     const { tools, acts, more, sections } = parts;
@@ -2438,11 +2464,12 @@ export function runsView({
     } else if (actionable && pr.state === "open") {
       const ahead = isAhead(record);
       const isDraft = pr.isDraft !== false;
-      const next = ahead ? "push" : isDraft ? "ready" : "merge";
+      const next = prNextStep({ ahead, isDraft, reviewed });
+      const unreviewed = next === "review";
       // Nothing is the main thing to do while the checks run or fail; Merge stays at hand.
       const held = !["clear", null].includes(standingOf(record));
       // New commits are reviewed before they are pushed; otherwise a review is the rarer wish.
-      if (reviewControl) (ahead ? acts : more).push(reviewControl);
+      if (reviewControl && next !== "review") (ahead ? acts : more).push(reviewControl);
       const buttons = {
         push: onPr("Push", "api/thread/pr/push", {
           key: `push:${root.id}`,
@@ -2451,11 +2478,13 @@ export function runsView({
           icon: "cloud",
         }),
         ready: isDraft
-          ? onPr("Mark ready", "api/thread/pr/ready", {
-              key: `ready:${root.id}`,
+          ? markReadyPill({
+              reviewed,
               main: next === "ready",
-              tone: next === "ready" ? "cyan" : null,
-              icon: "pr",
+              key: `ready:${root.id}`,
+              disabled,
+              run: () =>
+                void runThreadPrAction(root.id, "api/thread/pr/ready", { thread: root.id }),
             })
           : null,
         merge: confirmPill(
@@ -2476,9 +2505,18 @@ export function runsView({
         ),
       };
       for (const [id, button] of Object.entries(buttons)) {
-        if (button && id !== next) more.push(button);
+        if (button && id !== next && !(id === "ready" && unreviewed)) more.push(button);
       }
-      acts.push(next === "merge" && held ? buttons.merge : main(buttons[next]));
+      if (next === "review") {
+        // Mark ready stands by the review, asking twice; with no reviewer to start, alone.
+        acts.push(buttons.ready);
+        if (reviewControl) {
+          reviewControl.classList.add("is-main");
+          acts.push(main(reviewControl));
+        }
+      } else {
+        acts.push(next === "merge" && held ? buttons.merge : main(buttons[next]));
+      }
       tools.push(
         iconButton("shieldCheck", "Checks", () => void toggleThreadChecks(root.id, pr.url), {
           key: `checks:${root.id}`,
@@ -2874,6 +2912,19 @@ export function runsView({
     mountEmbedded,
     unmountEmbedded,
     isEmbedded: () => ui.embeddedHost !== null,
+    // Starts the settings' reviewers on thread `id`.
+    startReview: (id) => runs.startReview(id),
+    // Marks the draft pull request of thread `id` ready, which starts its CI.
+    markThreadReady: (id) => runThreadPrAction(id, "api/thread/pr/ready", { thread: id }),
+    // Shows what pipeline `id` changed, from its first commit to its last.
+    showChangesOf(id) {
+      const pipeline = pipelineGate.pipelines().find((each) => each.id === id);
+      if (!pipeline?.implementRunId) return;
+      const views = runs.knownViews();
+      const turns = views.length ? threadOf(pipelineTailId(pipeline), views).slice(1) : [];
+      const to = pipelineChangesToId(pipeline, turns, reviewOf(pipeline.id, views));
+      showChanges(pipeline.implementRunId, to);
+    },
     // Closes what is open over the dock, and whether anything was.
     closeDrawer() {
       if (!ui.embeddedHost || !ui.dom || ui.dom.drawer.hidden) return false;

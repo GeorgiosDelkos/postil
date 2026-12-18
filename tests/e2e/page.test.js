@@ -1132,9 +1132,21 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await openHubView(page);
   const hub = page.locator("#hub");
   await openLane(page, "pr:/r::7");
-  const ready = hub.getByRole("button", { name: "Mark ready" });
+  // Nobody reviewed it here, so Mark ready, named for what it starts, asks once more: the
+  // engineer may have reviewed it on GitHub, and the second click marks it.
+  let marked = 0;
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/pr/ready")) marked += 1;
+  });
+  const ready = hub.locator(".mark-ready");
+  assert.equal((await ready.textContent()).trim(), "Mark ready (starts CI)");
+  assert.ok(await ready.evaluate((node) => !node.classList.contains("is-main")));
+  await ready.click();
+  await hub.locator(".mark-ready.is-armed", { hasText: "Start CI without a review?" }).waitFor();
+  assert.equal(marked, 0);
   await ready.click();
   await ready.waitFor({ state: "detached" });
+  assert.equal(marked, 1);
 
   await page.locator(".hub-activity-btn").click();
   const events = page.locator("#hub-events");
@@ -6577,6 +6589,229 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await laneOf(page, "pr:").waitFor({ state: "detached" });
   assert.equal(mergePayloads.length, 1);
   assert.deepEqual(mergePayloads[0], { thread: "R81", method: "merge", cleanup: true });
+});
+
+test("opening a pull request takes an issue from its build to its review, where Review leads and Mark ready says that it starts CI", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  // With a reviewer in Settings, the review of the work can be started from the item itself.
+  const current = await api("api/settings");
+  const settings = { ...current.settings, reviewers: [{ name: "Fake" }] };
+  const saved = JSON.stringify({ revision: current.revision, settings });
+  await api("api/settings", { method: "PUT", body: saved });
+  const hubItem = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    isDraft: false,
+    checks: [],
+    additions: 0,
+    deletions: 0,
+    changedFiles: 0,
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  const issue = {
+    ...hubItem,
+    kind: "issue",
+    number: 80,
+    title: "Fees are rounded twice",
+    url: "https://github.com/o/r/issues/80",
+  };
+  const pull = {
+    ...hubItem,
+    kind: "pullRequest",
+    number: 81,
+    title: "Round the fees once",
+    url: "https://github.com/o/r/pull/81",
+    isDraft: true,
+    headRef: "postil/R80",
+    baseRef: "main",
+    additions: 12,
+    deletions: 3,
+    changedFiles: 2,
+    linkedIssues: [80],
+    checks: [],
+  };
+  const pipeline = {
+    id: "R80",
+    kind: "issue",
+    number: 80,
+    title: issue.title,
+    lane: "easy",
+    status: "completed",
+    implementRunId: "R80",
+    stages: [
+      {
+        index: 0,
+        kind: "implement",
+        label: "Implement",
+        agent: "Claude",
+        status: "completed",
+        runId: "R80",
+      },
+    ],
+    findings: [],
+  };
+  const thread = {
+    id: "R80",
+    state: "open",
+    mode: "work",
+    branch: "postil/R80",
+    fork: "aaa",
+    tip: "bbb",
+    pullRequest: null,
+  };
+  const runsList = [{ id: "R80", agent: "Claude", title: issue.title, status: "ended" }];
+  // What was asked of GitHub and of the reviewers, in order.
+  const asked = [];
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: thread.pullRequest ? [{ ...issue, linkedPr: { number: 81 } }, pull] : [issue],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({ json: { runs: runsList.map((r) => r.id), index: runsList, live: [] } }),
+  );
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [pipeline] }));
+  await page.route(/api\/thread\?id=R80/, (route) => route.fulfill({ json: thread }));
+  await page.route("**/api/thread/pr", (route) => {
+    asked.push("open");
+    thread.pullRequest = { url: pull.url, state: "open", isDraft: true, lastPushed: "bbb" };
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.route("**/api/run/review", (route) => {
+    asked.push(`review ${JSON.parse(route.request().postData()).of}`);
+    runsList.push({
+      id: "R82",
+      agent: "Codex",
+      title: "Review",
+      status: "ended",
+      review: { of: "R80", reviewer: 1, reviewers: 1 },
+    });
+    return route.fulfill({ json: {} });
+  });
+  await page.route("**/api/pr/ready", (route) => {
+    asked.push("ready");
+    return route.fulfill({ json: {} });
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await openLane(page, `issue:${repo.root}::80`);
+
+  // The engineer holds the item at Build, on the work that is done, and opens its pull request
+  // from there.
+  await stageOf(page, "implement").click();
+  await hub.locator('.spine-stage[data-stage-id="implement"][aria-current="step"]').waitFor();
+  const work = hub.locator(".hub-stage-wb-embedded");
+  await work.locator('button.is-main[data-focus-key="pr:R80"]', { hasText: "Open PR" }).click();
+
+  // The whole item moves on: the stage shown is Review, though Build was held, and under it is
+  // the pull request and its review, not the build again.
+  await hub.locator('.spine-stage[data-stage-id="review_ci"][aria-current="step"]').waitFor();
+  const body = hub.locator(".hub-stage-wb-inner");
+  const head = body.locator('.review-head[data-review="none"]');
+  await head.locator(".hub-pane-title", { hasText: "Draft PR #81 · not reviewed" }).waitFor();
+  assert.ok(await work.isHidden(), "the build's own view is gone");
+  assert.equal(await hub.locator(".hub-item.is-embedded").count(), 0);
+  // So at once, from what the thread holds of it; GitHub's side of it comes with the Hub's next
+  // read, as the server tells of it.
+  const rows = body.locator(".review-rows .sheet-row");
+  assert.deepEqual(await rows.locator(".sheet-row-text").allTextContents(), ["Review", "Changes"]);
+  assert.equal(await body.locator(".lamps").count(), 0);
+  await page.evaluate(() => window.postil.hubChanged());
+  await body.locator(".lamps").waitFor();
+  assert.deepEqual(await rows.locator(".sheet-row-text").allTextContents(), [
+    "Review",
+    "Changes",
+    "PR #81",
+  ]);
+  assert.deepEqual(await rows.locator(".sheet-row-say").allTextContents(), [
+    "Not reviewed yet",
+    "+12 −3 · 2 files",
+    "Round the fees once",
+  ]);
+  await body.locator('button[data-focus-key="review-row:changes"]').waitFor();
+  // The two sides of Review are the review and the work, which stays a click away.
+  const modes = hub.locator(".item-end .segment");
+  assert.deepEqual(await modes.allTextContents(), ["Review", "Work"]);
+  assert.equal(await modes.first().getAttribute("aria-pressed"), "true");
+
+  // For a draft nobody reviewed, Review is the main action. Mark ready stands by it, named for
+  // what it does, and asks once more: the first click starts nothing.
+  const dock = hub.locator(".hub-stage-workbench > .dock .dock-acts");
+  const main = dock.locator(".dock-main");
+  assert.equal(await main.count(), 1);
+  assert.equal((await main.textContent()).trim(), "Review");
+  assert.ok(await main.evaluate((node) => node.classList.contains("is-main")));
+  const ready = dock.locator(".mark-ready");
+  assert.equal((await ready.textContent()).trim(), "Mark ready (starts CI)");
+  assert.ok(await ready.evaluate((node) => !node.classList.contains("is-main")));
+  const title = await ready.getAttribute("title");
+  assert.match(title, /Promotes the draft on GitHub, which starts its CI/);
+  assert.match(title, /does not review the pull request/);
+  await ready.click();
+  await dock.locator(".mark-ready.is-armed", { hasText: "Start CI without a review?" }).waitFor();
+  assert.deepEqual(asked, ["open"]);
+
+  // The work's own dock says the same: its Review leads, and Mark ready is no main button.
+  await modes.nth(1).click();
+  await work.locator(".dock-acts .split-button.is-main.dock-main").waitFor();
+  const workReady = work.locator('.dock-acts [data-focus-key="ready:R80"]');
+  assert.equal((await workReady.textContent()).trim(), "Mark ready (starts CI)");
+  assert.ok(await workReady.evaluate((node) => !node.classList.contains("is-main")));
+  assert.equal(await work.locator(".dock-acts .pill.is-main").count(), 0);
+  await hub.locator(".item-end .segment").first().click();
+  await head.waitFor();
+
+  // Review starts the settings' reviewers on the work. Once they are through, the draft is
+  // reviewed: marking it ready is the next step, and it is asked for once.
+  await dock.locator(".dock-main", { hasText: "Review" }).click();
+  const deadline = Date.now() + WAIT;
+  while (asked.length < 2 && Date.now() < deadline) await page.waitForTimeout(50);
+  // The page hears of a run from the server, which this test stands in for: read again, the
+  // item opens at Review with the review on record.
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  await openLane(page, `issue:${repo.root}::80`);
+  await hub.locator('.spine-stage[data-stage-id="review_ci"][aria-current="step"]').waitFor();
+  await body.locator('.review-head[data-review="done"]').waitFor();
+  await body.locator(".hub-pane-title", { hasText: "Draft PR #81 · reviewed" }).waitFor();
+  assert.deepEqual(asked, ["open", "review R80"]);
+  const next = dock.locator(".dock-main");
+  assert.equal(await next.count(), 1);
+  assert.equal((await next.textContent()).trim(), "Mark ready (starts CI)");
+  assert.ok(await next.evaluate((node) => node.classList.contains("mark-ready")));
+  await dock.locator(".review-act", { hasText: "Review again" }).waitFor();
+  await next.click();
+  await dock.locator(".mark-ready").waitFor({ state: "detached" });
+  assert.deepEqual(asked, ["open", "review R80", "ready"]);
+  await body.locator(".hub-pane-title", { hasText: "PR #81 · reviewed" }).waitFor();
 });
 
 test("a lane opens its item at the stage that waits, the stages step by click and arrow, and Escape goes back", async (t) => {

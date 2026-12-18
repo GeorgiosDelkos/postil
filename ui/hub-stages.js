@@ -4,7 +4,7 @@
 // stage bridges, and deterministic embedded `runsView` routing.
 
 import { hero, lamps, pill } from "./cockpit-parts.js";
-import { el, uiIcon, webUrl } from "./dom.js";
+import { actOnSecondClick, el, uiIcon, webUrl } from "./dom.js";
 import {
   checkBucket,
   isConflictingPr,
@@ -13,8 +13,8 @@ import {
   prQuickFixAction,
   summarizePrReadiness,
 } from "./hub.js";
-import { isFailingCheck } from "./runs-overview.js";
-import { evaluatePostedPrReview } from "./timeline-model.js";
+import { isFailingCheck, isPipelineActive, prNumberOf } from "./runs-overview.js";
+import { evaluatePostedPrReview, reviewRecord, summarizePostFixReview } from "./timeline-model.js";
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
 // `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.
@@ -100,6 +100,54 @@ export function summarizeMergeCodeReview(
     return { value: "Review posted", tone: "attention", icon: "alertCircle" };
   }
   return { value: "Awaiting review", tone: "neutral", icon: "issue" };
+}
+
+// Whether `item` has a pull request, as the Hub read it from GitHub or as the thread that opened
+// it holds it.
+export function itemHasPr(item) {
+  if (!item) return false;
+  if (item.kind === "pr") return true;
+  return Boolean(item.linkedPrItem || effectiveStagePr(item, item.pipeline));
+}
+
+// The ids of `items` whose pull request is new since `had`, a Map of id to whether it had one,
+// which is brought up to date. An item seen for the first time is not new: nothing was shown
+// of it without the pull request. Nor is one without a pull request while `isPending(item)`,
+// its thread being read: it is left as it was, so that a thread read again is no arrival.
+export function prArrivals(had, items, isPending = () => false) {
+  const arrived = [];
+  const seen = new Set();
+  for (const item of items) {
+    if (!item?.id || item.kind !== "issue") continue;
+    seen.add(item.id);
+    const has = itemHasPr(item);
+    if (!has && isPending(item)) continue;
+    if (has && had.get(item.id) === false) arrived.push(item.id);
+    had.set(item.id, has);
+  }
+  for (const id of had.keys()) {
+    if (!seen.has(id)) had.delete(id);
+  }
+  return arrived;
+}
+
+// Whether the pull request of `item` was reviewed, in `reviewRecord`'s words: "none", "live" or
+// "done".
+export function reviewRecordOf(item) {
+  if (!item) return "none";
+  const ofPr = item.kind === "pr";
+  const reader = ofPr && item.pipeline && !item.pipeline.writablePr ? item.pipeline : null;
+  return reviewRecord({
+    postFix: summarizePostFixReview(item.prPostFixReview ?? item.postFixReview),
+    pipelines: [item.pipeline, item.prReviewPipeline],
+    readOnlyReview: reader ?? item.prReviewPipeline,
+    submitted:
+      item.submittedPrReview ??
+      item.prReviewPipeline?.prReviewSubmitted ??
+      item.pipeline?.prReviewSubmitted ??
+      null,
+    prItem: ofPr ? item.hubItem : item.linkedPrItem,
+  });
 }
 
 function isEmbeddablePipeline(pipe, localPipelineIds = null) {
@@ -196,9 +244,9 @@ export function resolveEmbeddedTarget(
           kind: "runs",
           key: `pipeline:${targetPipe.id}`,
           prViewTab: targetPipe.writablePr || targetPipe === pipe ? null : "review",
-          canToggleNative: Boolean(item.linkedPrItem),
-          nativeLabel: "CI & Readiness",
-          embeddedLabel: "Pipeline & Review",
+          canToggleNative: true,
+          nativeLabel: prReviewPipe ? "CI & Readiness" : "Review",
+          embeddedLabel: prReviewPipe ? "Pipeline & Review" : "Work",
         };
       }
       if (!targetPipe && item.thread?.id && reviewSubMode !== "ci") {
@@ -206,9 +254,9 @@ export function resolveEmbeddedTarget(
           kind: "runs",
           key: `thread:${item.thread.id}`,
           prViewTab: null,
-          canToggleNative: Boolean(item.linkedPrItem),
-          nativeLabel: "CI & Readiness",
-          embeddedLabel: "Thread & PR",
+          canToggleNative: true,
+          nativeLabel: "Review",
+          embeddedLabel: "Work",
         };
       }
       return null;
@@ -300,12 +348,24 @@ export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) 
   );
 }
 
-// Which side of the Review stage opens: "embedded", the work, or "ci", the checks, whose Fix is
-// what a pull request in conflict or with a red check waits for. One that a run of Postil's
-// failed keeps the run in view, with its error and Retry.
-export function reviewSubModeFor(item, stage) {
+// Whether the embedded side of an issue's Review stage is the work that built it: so it is
+// unless a pipeline of the pull request's own, its review or its fix, is there to show. That
+// side is then the way back to the work, and the stage's own page is the review.
+export function reviewEmbedsBuild(item, { localPipelineIds = null } = {}) {
+  return item?.kind === "issue" && !isEmbeddablePipeline(item.prReviewPipeline, localPipelineIds);
+}
+
+// Which side of the Review stage opens: "embedded", a pipeline of the pull request, or "ci",
+// the stage's own page: the pull request, how ready it is and its checks, whose Fix is what one
+// in conflict or with a red check waits for. An issue whose embedded side would be the work
+// that built it opens on its own page, so that a pull request once open is what shows, not the
+// build again. A pipeline of the pull request that failed keeps its run in view, with its error
+// and Retry.
+export function reviewSubModeFor(item, stage, { localPipelineIds = null } = {}) {
+  if (stage?.id !== "review_ci") return "embedded";
   const pr = item.kind === "pr" ? item.hubItem : item.linkedPrItem;
-  return stage?.id === "review_ci" && stage.byChecks && prQuickFixAction(pr) ? "ci" : "embedded";
+  if (stage.byChecks && prQuickFixAction(pr)) return "ci";
+  return reviewEmbedsBuild(item, { localPipelineIds }) ? "ci" : "embedded";
 }
 
 // Whether an active-repo PR pipeline or thread exists that can be toggled into embedded view
@@ -355,10 +415,23 @@ export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = n
 // a row per check.
 export function buildPrReadiness(
   prItem,
-  { activePipe = false, lane = "easy", launching = false, onFixCi, fixIsMain = false, onMarkReady },
+  {
+    activePipe = false,
+    lane = "easy",
+    launching = false,
+    onFixCi,
+    fixIsMain = false,
+    onMarkReady,
+    // Whether a review of it is on record (`reviewRecordOf`): without one, Mark ready asks twice.
+    reviewed = false,
+    // What the Review light says where GitHub and the pull request's own pipeline know of no
+    // review, and one is on record here: `{ label, detail, tone }`.
+    reviewHere = null,
+  },
 ) {
   if (!prItem || prItem.kind !== "pullRequest") return { nodes: [], acts: [] };
   const readiness = summarizePrReadiness(prItem);
+  if (reviewHere && readiness.review.label === "Not reviewed") readiness.review = reviewHere;
   const hasConflicts = isConflictingPr(prItem);
   const lamp = (label, icon, { label: value, detail, tone }) => ({
     label,
@@ -390,11 +463,11 @@ export function buildPrReadiness(
     if (!fixIsMain) acts.push(fix);
   }
   if (prItem.isDraft && onMarkReady) {
-    const ready = pill("Mark ready", () => onMarkReady(prItem, ready), {
-      icon: "check",
+    const ready = markReadyPill({
+      reviewed,
       key: "mark-ready",
+      run: () => onMarkReady(prItem, ready),
     });
-    ready.title = "Mark the pull request ready for review";
     acts.push(ready);
   }
   if (fix && fixIsMain) acts.push(fix);
@@ -429,6 +502,240 @@ export function buildPrReadiness(
     nodes.push(el("pre", "hub-ci-excerpt", prItem.ciFailureExcerpt));
   }
   return { nodes, acts };
+}
+
+export const MARK_READY_LABEL = "Mark ready (starts CI)";
+export const MARK_READY_ARMED = "Start CI without a review?";
+
+// What Mark ready says of itself, so that nobody takes it for the review.
+export function markReadyTitle(reviewed) {
+  const what =
+    "Promotes the draft on GitHub, which starts its CI. It does not review the pull request.";
+  return reviewed ? what : `${what} No review is on record: hold, or click twice.`;
+}
+
+// The button that marks a draft ready, named for what it does. `main` once that is the thing to
+// do next. Not `reviewed`, it asks once more before it runs `run`: the review may have been done
+// on GitHub, so it is asked, never refused.
+export function markReadyPill({ reviewed = false, main = false, key, run, disabled = false }) {
+  const button = pill(MARK_READY_LABEL, reviewed ? run : null, {
+    main,
+    tone: main ? "cyan" : null,
+    icon: "pr",
+    key,
+    disabled,
+  });
+  if (main) button.classList.add("dock-main");
+  button.classList.add("mark-ready");
+  button.title = markReadyTitle(reviewed);
+  if (reviewed) return button;
+  const text = button.lastChild;
+  actOnSecondClick(button, {
+    arm: () => {
+      button.classList.add("is-armed");
+      text.textContent = MARK_READY_ARMED;
+    },
+    disarm: () => {
+      button.classList.remove("is-armed");
+      text.textContent = MARK_READY_LABEL;
+    },
+    act: () => {
+      button.classList.remove("is-armed");
+      text.textContent = MARK_READY_LABEL;
+      run();
+    },
+  });
+  return button;
+}
+
+// What the dock of an issue's Review stage offers, in order, the main one last and marked so:
+// `[{ id, main }]`, `id` one of "review", "ready", "merge" and "fix". `record` is the review on
+// record (`reviewRecordOf`), `review` how one can be started or seen, or null. With none on
+// record the review leads and Mark ready stands by it; with one, a draft's next step is to be
+// marked ready and a ready one's is the merge. A fix the checks wait for leads over all.
+export function reviewStageActs({
+  isDraft = false,
+  record = "none",
+  review = null,
+  canMarkReady = false,
+  fixLeads = false,
+  canMerge = false,
+} = {}) {
+  const reviewed = record === "done";
+  const acts = [];
+  if (review && reviewed) acts.push({ id: "review", main: false });
+  if (isDraft && canMarkReady) acts.push({ id: "ready", main: reviewed });
+  if (review && !reviewed) acts.push({ id: "review", main: true });
+  if (!isDraft && reviewed && canMerge) acts.push({ id: "merge", main: true });
+  if (fixLeads) {
+    for (const act of acts) act.main = false;
+    acts.push({ id: "fix", main: true });
+  }
+  return acts;
+}
+
+// What leads the dock of a thread whose pull request is open: new commits are pushed first, a
+// draft is reviewed before it is marked ready, which starts its CI and reviews nothing, and a
+// ready one is merged.
+export function prNextStep({ ahead = false, isDraft = false, reviewed = false } = {}) {
+  if (ahead) return "push";
+  if (!isDraft) return "merge";
+  return reviewed ? "ready" : "review";
+}
+
+const RECORD_SAYS = {
+  none: { title: "not reviewed", tone: "you", say: "Not reviewed yet" },
+  live: { title: "review running", tone: "work", say: "Reviewing…" },
+  done: { title: "reviewed", tone: "done", say: "Reviewed" },
+};
+
+// The Review light for a review GitHub does not know of.
+const HERE_SAYS = {
+  none: null,
+  live: { label: "Reviewing…", detail: "A review of it runs here", tone: "accent" },
+  done: { label: "Reviewed", detail: "A review of it is on record here", tone: "done" },
+};
+
+// The Review stage of an issue whose pull request is open: the pull request and whether it was
+// reviewed, how ready GitHub says it is with a row per check, and the ways into its review and
+// its changes. The dock is about the review: Review leads for a draft none is on record for,
+// and Mark ready, which starts CI, only after one. Each `on…` is left out where the item has no
+// such thing: `onReview` starts a review, `onOpenReview` shows the one there is, `onReviewPr`
+// goes to the pull request's own item to start one there, `onChanges` shows the diff,
+// `onOpenWork` the work that built it, and `onMerge` goes on to the merge.
+export function buildReviewStage(
+  item,
+  stage,
+  {
+    lane = "easy",
+    launching = false,
+    starting = false,
+    onFixCi,
+    onMarkReady,
+    onReview = null,
+    onOpenReview = null,
+    onReviewPr = null,
+    onChanges = null,
+    onOpenPr = null,
+    onMerge = null,
+  } = {},
+) {
+  const prHub = item.linkedPrItem ?? null;
+  const pr = effectiveStagePr(item, item.pipeline);
+  const number = prHub?.number ?? (pr ? prNumberOf(pr.url) : null);
+  const isDraft = prHub ? Boolean(prHub.isDraft) : pr ? pr.isDraft !== false : false;
+  const record = reviewRecordOf(item);
+  const says = RECORD_SAYS[record];
+  const local = summarizePostFixReview(item.prPostFixReview ?? item.postFixReview);
+  const name = `${isDraft ? "Draft PR" : "PR"}${number ? ` #${number}` : ""}`;
+
+  const sub = [];
+  if (prHub?.headRef) sub.push(`${prHub.headRef} → ${prHub.baseRef || "main"}`);
+  else if (item.thread?.branch) sub.push(item.thread.branch);
+  if (isDraft) sub.push(record === "done" ? "ready to start CI" : "CI starts once it is ready");
+  const head = hero({
+    tone: says.tone,
+    icon: isDraft ? "prDraft" : "pr",
+    title: `${name} · ${says.title}`,
+    sub,
+    busy: record === "live",
+  });
+  head.classList.add("review-head");
+  head.dataset.review = record;
+  if (stage?.headline) head.title = stage.headline;
+
+  const readiness = buildPrReadiness(prHub, {
+    activePipe: isPipelineActive(item.prReviewPipeline),
+    lane,
+    launching,
+    onFixCi,
+    fixIsMain: true,
+    reviewHere: HERE_SAYS[record],
+  });
+  const fix = readiness.acts.find((act) => act.classList.contains("dock-main")) ?? null;
+
+  const rows = el("div", "review-rows");
+  const row = (key, icon, label, say, tone, run) => {
+    const line = el(run ? "button" : "div", `sheet-row is-link tone-${tone}`);
+    if (run) {
+      line.type = "button";
+      line.addEventListener("click", run);
+    }
+    line.dataset.focusKey = `review-row:${key}`;
+    line.append(uiIcon(icon), el("span", "sheet-row-text", label));
+    line.append(el("span", "sheet-row-say", say));
+    rows.append(line);
+  };
+  const found = local.findings;
+  const reviewSay = local.label || (found > 0 ? `${found} found` : says.say);
+  const reviewTone = local.failed ? "fail" : found > 0 ? "you" : says.tone;
+  row("review", "shieldCheck", "Review", reviewSay, reviewTone, onOpenReview);
+  if (onChanges || prHub) {
+    const size = prHub
+      ? `+${prHub.additions ?? 0} −${prHub.deletions ?? 0} · ${filesWord(prHub.changedFiles ?? 0)}`
+      : "Open the diff";
+    row("changes", "diff", "Changes", size, "rest", onChanges);
+  }
+  if (prHub && onOpenPr) {
+    const title = prHub.title || "Pull request";
+    row("pr", isDraft ? "prDraft" : "pr", `PR #${prHub.number}`, title, "rest", onOpenPr);
+  }
+
+  const how =
+    record === "live" ? onOpenReview && "open" : onReview ? "start" : onReviewPr && prHub && "pr";
+  const plan = reviewStageActs({
+    isDraft,
+    record,
+    review: how || null,
+    canMarkReady: Boolean(onMarkReady),
+    fixLeads: Boolean(fix),
+    canMerge: stage?.state === "done" && Boolean(onMerge),
+  });
+  const acts = plan.map(({ id, main }) => {
+    if (id === "fix") return fix;
+    if (id === "merge") {
+      return main
+        ? mainPill("Merge…", "gitMerge", onMerge, "cyan")
+        : pill("Merge…", onMerge, { icon: "gitMerge", key: "to-merge" });
+    }
+    if (id === "ready") {
+      const button = markReadyPill({
+        reviewed: record === "done",
+        main,
+        key: main ? "dock-main" : "mark-ready",
+        run: () => onMarkReady(button),
+      });
+      return button;
+    }
+    const word = record === "done" ? "Review again" : "Review";
+    if (how === "open") {
+      return reviewPill("See the review", onOpenReview, main, "Open the review that runs");
+    }
+    if (how === "pr") {
+      const title = "Go to the pull request to start a review of it";
+      return reviewPill(`${word} PR #${prHub.number}`, onReviewPr, main, title);
+    }
+    const title = "Review the pull request's changes with the reviewers of Settings";
+    const button = reviewPill(starting ? "Starting…" : word, onReview, main, title);
+    button.disabled = starting || launching;
+    return button;
+  });
+
+  const [lights, ...checks] = readiness.nodes;
+  return { nodes: [head, ...(lights ? [lights] : []), rows, ...checks], acts, record };
+}
+
+function reviewPill(label, run, isMain, title) {
+  const button = isMain
+    ? mainPill(label, "shieldCheck", run, "cyan")
+    : pill(label, run, { icon: "shieldCheck", key: "review" });
+  button.classList.add("review-act");
+  button.title = title;
+  return button;
+}
+
+function filesWord(count) {
+  return `${count} ${count === 1 ? "file" : "files"}`;
 }
 
 const CHECK_TONE = {
@@ -504,6 +811,8 @@ export function buildMergeChecklistStage(
     launching = false,
     canOpenEmbedded = false,
     onMarkReady,
+    // Goes to the Review stage: the main thing to do for a draft no review is on record for.
+    onReview = null,
     onFixConflicts,
     onOpenEmbeddedControls,
     onSwitchRepo,
@@ -578,20 +887,31 @@ export function buildMergeChecklistStage(
     });
     acts.push(fix);
   }
+  const reviewed = reviewRecordOf(item) === "done";
+  const reviewFirst = isDraft && !reviewed && Boolean(onReview);
   const ready =
     isDraft && prHub && onMarkReady
-      ? mainPill("Mark ready", "check", () => onMarkReady(prHub, ready), "cyan")
+      ? markReadyPill({
+          reviewed,
+          main: !reviewFirst,
+          key: reviewFirst ? "mark-ready" : "dock-main",
+          run: () => onMarkReady(prHub, ready),
+        })
       : null;
   if (canOpenEmbedded && onOpenEmbeddedControls) {
     // The work's own dock merges or pushes: this one says which is next there.
     const next = unpushed ? "Push…" : conflicts ? "Merge or push" : "Merge…";
     const open = mainPill(next, "gitMerge", () => onOpenEmbeddedControls(), "cyan");
-    if (ready) open.classList.remove("is-main", "dock-main", "tone-cyan");
+    if (ready || reviewFirst) open.classList.remove("is-main", "dock-main", "tone-cyan");
     acts.push(open);
   } else if (!item.isActiveRepo && item.pipeline && onSwitchRepo) {
     acts.push(pill(`Switch to ${item.repoName}`, () => onSwitchRepo(), { icon: "arrowRight" }));
   }
   if (ready) acts.push(ready);
+  if (reviewFirst) {
+    const title = "The draft has no review on record: go to its Review stage";
+    acts.push(reviewPill("Review", onReview, true, title));
+  }
   const nodes = [lamps(items)];
   const number = prHub?.number ?? fallbackPr?.number ?? null;
   const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
