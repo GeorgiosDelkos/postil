@@ -681,6 +681,7 @@ pub(super) fn build_autopilot_request(
             .then(|| ci_context_for(item, ci_excerpt, None))
             .flatten(),
         ci_context_head: item.head_oid.clone(),
+        evaluation: crate::hub::eval::evaluation_note(item),
         writable_pr: plan.writable_pr,
         resolve_conflicts: false,
         conflicts_only: false,

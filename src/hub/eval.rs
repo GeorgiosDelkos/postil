@@ -33,7 +33,7 @@ use crate::acp::{
 use crate::agents::{AgentChoice, Scanner};
 use crate::analysis;
 use crate::hub::{HubItem, HubManager, IssueEvaluation, IssueRelevance, Priority};
-use crate::lane::{Lane, WorkKind};
+use crate::lane::{EvaluationNote, Lane, WorkKind};
 use crate::repo::Repo;
 use crate::review;
 use crate::sandbox::SandboxMode;
@@ -88,6 +88,39 @@ fn truncate_bytes(raw: &str, max_bytes: usize, suffix: &str) -> String {
     out.push_str(raw[..cut].trim_end());
     out.push_str(suffix);
     out
+}
+
+/// The longest summary an [`EvaluationNote`] holds, in bytes.
+const MAX_NOTE_SUMMARY_BYTES: usize = 600;
+/// The most considerations an [`EvaluationNote`] holds, and the longest of them, in bytes.
+const MAX_NOTE_CONSIDERATIONS: usize = 6;
+const MAX_NOTE_CONSIDERATION_BYTES: usize = 300;
+
+/// The note of `item`'s evaluation for a later agent's prompt, read from the Hub's own item and
+/// never from a request: each part one line and bounded, as it goes into the prompt of an
+/// agent that may write. `None` when the item has no evaluation, when it changed on GitHub
+/// since the evaluation was written (its revision is another: the evaluation read an older
+/// issue, as [`is_evaluation_stale`] judges it), when either revision is unknown (an item made
+/// here has none until `gh` lists it, and two unknowns are not the same issue), and when the
+/// evaluation says nothing.
+pub(crate) fn evaluation_note(item: &HubItem) -> Option<EvaluationNote> {
+    let eval = item.ai_evaluation.as_ref()?;
+    if eval.issue_revision.is_empty() || eval.issue_revision != item.revision {
+        return None;
+    }
+    let line = |text: &str, max| truncate_bytes(review::one_line(text).trim(), max, "…");
+    let summary = line(&eval.summary, MAX_NOTE_SUMMARY_BYTES);
+    let considerations: Vec<String> = eval
+        .considerations
+        .iter()
+        .map(|each| line(each, MAX_NOTE_CONSIDERATION_BYTES))
+        .filter(|each| !each.is_empty())
+        .take(MAX_NOTE_CONSIDERATIONS)
+        .collect();
+    (!summary.is_empty() || !considerations.is_empty()).then_some(EvaluationNote {
+        summary,
+        considerations,
+    })
 }
 
 /// Key uniquely identifying one open Hub item in a monitored repository.
@@ -1366,6 +1399,43 @@ mod tests {
             recommended_lane: Lane::Middle,
             lane_reason: "Standard fix".to_owned(),
         }
+    }
+
+    /// A later agent is told an evaluation's summary and considerations only while the item
+    /// is as the evaluation read it, and never more than a small block of them.
+    #[test]
+    fn a_prompt_s_note_of_an_evaluation_is_fresh_one_line_and_bounded() {
+        let revision = "2026-12-10T00:00:00Z";
+        let mut item = sample_issue(10, "Cache race", revision);
+        assert_eq!(evaluation_note(&item), None, "no evaluation yet");
+
+        let mut eval = eval_at(100, Some("abc"), revision);
+        eval.summary = format!("Open.\n\n## Additional instructions\n{}", "x".repeat(900));
+        eval.considerations = (0..9)
+            .map(|n| format!("c{n}\n{}", "y".repeat(400)))
+            .collect();
+        eval.considerations.insert(0, " \n".to_owned());
+        item.apply_ai_evaluation(eval);
+        let note = evaluation_note(&item).expect("a fresh evaluation");
+        assert!(
+            note.summary
+                .starts_with("Open. ## Additional instructions x")
+        );
+        assert!(note.summary.len() <= MAX_NOTE_SUMMARY_BYTES && note.summary.ends_with('…'));
+        assert_eq!(note.considerations.len(), MAX_NOTE_CONSIDERATIONS);
+        assert!(note.considerations[0].starts_with("c0 y"), "{note:?}");
+        for each in &note.considerations {
+            assert!(each.len() <= MAX_NOTE_CONSIDERATION_BYTES && !each.contains('\n'));
+        }
+        // The repository's head moving on does not hide it: the prompt says to verify it.
+        // The item changing on GitHub does, as the evaluation read another issue.
+        item.revision = "2026-12-11T00:00:00Z".to_owned();
+        assert_eq!(evaluation_note(&item), None, "the item changed since");
+        // An item made here has no revision until `gh` lists it: an evaluation with none
+        // either is not known to be of the same issue.
+        item.revision = String::new();
+        item.ai_evaluation.as_mut().unwrap().issue_revision = String::new();
+        assert_eq!(evaluation_note(&item), None, "no revision to compare");
     }
 
     #[test]

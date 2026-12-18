@@ -79,26 +79,6 @@ struct HubEvaluateRequest {
     force: bool,
 }
 
-/// The body of `POST /api/hub/issues`.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HubCreateIssueRequest {
-    repo: String,
-    title: String,
-    #[serde(default)]
-    body: String,
-    #[serde(default)]
-    labels: Vec<String>,
-}
-
-/// The reply of `POST /api/hub/issues`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct HubCreateIssueReply {
-    item: crate::hub::HubItem,
-    hub: crate::hub::HubView,
-}
-
 /// The body of `POST /api/hub/issues/close`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -134,7 +114,7 @@ impl Site {
         body: &[u8],
     ) -> Reply {
         if path == "/api/hub" || path.starts_with("/api/hub/") {
-            self.respond_hub(path, method, body)
+            self.respond_hub(path, method, query, body)
         } else if path == "/api/autopilot" || path.starts_with("/api/autopilot/") {
             self.respond_autopilot(path, method, body)
         } else {
@@ -241,7 +221,7 @@ impl Site {
         })
     }
 
-    fn hub_view(&self) -> crate::hub::HubView {
+    pub(super) fn hub_view(&self) -> crate::hub::HubView {
         let mut view = self.hub.view();
         self.attach_hub_pipelines(&mut view.items);
         self.issue_eval.stamp_items(&mut view.items);
@@ -249,7 +229,7 @@ impl Site {
     }
 
     /// Replies to `/api/hub` and `/api/hub/*`.
-    fn respond_hub(&self, path: &str, method: &Method, body: &[u8]) -> Reply {
+    fn respond_hub(&self, path: &str, method: &Method, query: &str, body: &[u8]) -> Reply {
         match path {
             "/api/hub" => on(method, &Method::GET, "GET", || {
                 Ok(to_json(&self.hub_view()))
@@ -276,9 +256,18 @@ impl Site {
             "/api/hub/issues" => on(
                 method,
                 &Method::POST,
-                "POST {\"repo\": ..., \"title\": ..., \"body\": ..., \"labels\": [...]}",
-                || self.hub_create_issue(body),
+                "POST {\"repo\": ..., \"context\": ..., \"labels\": [...]}",
+                || self.hub_write_issue(body),
             ),
+            "/api/hub/issues/drafts" => {
+                on(method, &Method::GET, "GET", || Ok(self.hub_issue_drafts()))
+            }
+            "/api/hub/issues/draft" => on(method, &Method::GET, "GET ?id=<issue draft>", || {
+                self.hub_issue_draft(query)
+            }),
+            "/api/hub/issues/draft/stop" => on(method, &Method::POST, "POST {\"id\": ...}", || {
+                self.hub_stop_issue_draft(body)
+            }),
             "/api/hub/issues/close" => on(
                 method,
                 &Method::POST,
@@ -383,23 +372,6 @@ impl Site {
             item.ai_eval_error = None;
         }
         Ok(to_json(&item))
-    }
-
-    fn hub_create_issue(&self, body: &[u8]) -> Result<Vec<u8>> {
-        let request: HubCreateIssueRequest = parse_body(body, Error::BadRequest)?;
-        let use_memory = triages_with_memory(&self.current_settings(), self.memory.is_ready());
-        let mut item = self.hub.create_issue(
-            &request.repo,
-            &crate::github::NewIssue {
-                title: &request.title,
-                body: &request.body,
-                labels: &request.labels,
-            },
-            use_memory,
-        )?;
-        self.attach_hub_pipelines(std::slice::from_mut(&mut item));
-        let hub = self.hub_view();
-        Ok(to_json(&HubCreateIssueReply { item, hub }))
     }
 
     fn hub_close_issue(&self, body: &[u8]) -> Result<Vec<u8>> {
@@ -647,11 +619,13 @@ impl Site {
         root: &str,
         use_memory: bool,
     ) {
+        let item = self.hub.find_item(root, request.kind, request.number);
+        // The Hub's evaluation of this item, from the Hub's own copy of it: a request cannot
+        // say what it is, nor pass off another item's or one the item has outgrown.
+        request.evaluation = item.as_ref().and_then(crate::hub::eval::evaluation_note);
         // A run that pushes to a pull request is told its CI failure as the Hub last read it;
         // a request cannot say what it is (`ci_context` is the server's).
-        let cached = (request.body.is_empty() || request.writable_pr)
-            .then(|| self.hub.find_item(root, request.kind, request.number))
-            .flatten();
+        let cached = item.filter(|_| request.body.is_empty() || request.writable_pr);
         if request.writable_pr
             && let Some(cached) = &cached
         {

@@ -20,7 +20,7 @@ fn prompt_start() -> String {
 
 /// The kinds of a run's entries, each message with its text after a colon. Snapshots are
 /// left out, as in [`entries`].
-fn kinds(run: &serde_json::Value) -> Vec<String> {
+pub(super) fn kinds(run: &serde_json::Value) -> Vec<String> {
     run["entries"]
         .as_array()
         .unwrap()
