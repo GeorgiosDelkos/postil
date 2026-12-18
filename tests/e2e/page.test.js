@@ -1571,7 +1571,8 @@ test("Up and Down in the file filter move the highlight, and Enter opens that fi
   await page.mouse.move(600, 400);
   await filter.focus();
   await lit(["src/a.rs", "src/b.rs"]);
-  await filter.blur();
+  // The focus goes to the code, as it does when a file opens.
+  await page.locator("#code").focus();
   assert.deepEqual(await highlighted(), ["src/b.rs"]);
   await lit(["src/a.rs"]);
   await filter.focus();
