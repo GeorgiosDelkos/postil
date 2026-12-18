@@ -3473,6 +3473,47 @@ fn an_issue_whose_evaluation_names_no_open_issue_is_built_after_it() {
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 14);
 }
 
+/// A plan that was queued for another reason and now waits for its issue's evaluation is
+/// news for the page, though as many plans wait as before.
+#[test]
+fn a_queued_plan_that_starts_to_wait_for_its_evaluation_nudges_the_hub() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let repo = TempRepo::new("autopilot-evaluation-nudge");
+    repo.write("a.txt", "a\n");
+    let hubs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hubs);
+    let signals = Signals {
+        run: Arc::new(|| {}),
+        hub: Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+    };
+    // An agent that ends no turn: the evaluation neither lands nor fails while this runs.
+    let site = agent_site(&repo, "cancel", signals);
+    enable_autopilot(&site, &[]);
+    triage_automatically(&site);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 14, "Fix typo in fee note");
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    let plan = crate::autopilot::AutopilotPlan {
+        rule: crate::autopilot::AutopilotRule::ImplementEasyIssue,
+        lane: crate::lane::Lane::Easy,
+        writable_pr: false,
+        human_gate: false,
+        reason: "queued".to_owned(),
+    };
+    // Its evaluation is under way already, asked for when the issue was opened.
+    assert!(site.request_issue_evaluation(&issue, None));
+    site.autopilot.enqueue_pending(issue, plan);
+
+    let before = hubs.load(Ordering::SeqCst);
+    assert!(site.drain_pending_autopilot(), "it waits on");
+    assert_eq!(said_of(&site, 14)[0].0, "deferredEvaluation");
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+    assert!(hubs.load(Ordering::SeqCst) > before, "the wait is news");
+}
+
 #[test]
 fn an_issue_waits_for_its_evaluation_no_longer_than_the_hold() {
     // An agent that ends no turn: the evaluation neither lands nor fails while this runs.

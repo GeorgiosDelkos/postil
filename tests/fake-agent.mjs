@@ -366,8 +366,8 @@ async function prompt(id, params) {
       ) {
         say("No issues found.\n\n```json\n[]\n```");
       } else if (scenario === "pipeline-asks-github") {
-        // An implementer that asks to read GitHub, to change it and to push, and says what
-        // it was answered.
+        // An implementer that asks to read GitHub, to change it, to push and to merge, and
+        // says what it was answered.
         const asked = [
           "gh issue view 61 --comments",
           "gh issue create --title 'Found while fixing #61' --body x",
@@ -375,6 +375,8 @@ async function prompt(id, params) {
           "gh api repos/org/repo/issues/61",
           "gh api repos/org/repo/issues -f title=Found",
           "git push origin HEAD",
+          "git merge main",
+          "git commit -m wip",
         ];
         for (const [index, command] of asked.entries()) {
           const answer = await ask("session/request_permission", {

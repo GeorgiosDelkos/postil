@@ -1611,6 +1611,10 @@ fn a_pipeline_s_agent_is_refused_github_writes_and_pushes_and_allowed_its_reads(
         ("gh api repos/org/repo/issues/61", "once"),
         ("gh api repos/org/repo/issues -f title=Found", "no"),
         ("git push origin HEAD", "no"),
+        // Refused as a merge in a pipeline, with no merge of Postil's under way.
+        ("git merge main", "no"),
+        // What would end a merge of Postil's is allowed while none is under way.
+        ("git commit -m wip", "once"),
     ] {
         assert!(
             said.contains(&format!("[{command}] {answer}; ")),
@@ -1647,6 +1651,7 @@ fn a_thread_that_is_no_pipeline_s_may_change_github_and_push() {
     for command in [
         "gh issue create --title 'Found while fixing #61' --body x",
         "git push origin HEAD",
+        "git commit -m wip",
     ] {
         assert!(said.contains(&format!("[{command}] once; ")), "{said}");
     }
