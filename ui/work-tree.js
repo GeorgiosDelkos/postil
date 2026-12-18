@@ -380,10 +380,13 @@ function buildPipelineNode(
   const ahead = Boolean(prOpen && pr?.lastPushed && thread?.tip && pr.lastPushed !== thread.tip);
   const liveWork =
     isPipelineActive(pipeline) || Boolean(liveFollowUp) || Boolean(postFixReview?.live);
+  // A thread still where it started has no commit: the server refuses its pull request.
+  const noCommit = Boolean(thread?.tip) && thread.tip === thread.fork;
   const readyToOpenPr =
     pipeline.kind === "issue" &&
     pipeline.status === "completed" &&
     !pr &&
+    !noCommit &&
     (thread ? threadActionable : true);
   const failedOrStopped =
     pipeline.status === "failed" ||
@@ -629,6 +632,7 @@ function buildPipelineNode(
   else if (threadDiscarded) sub = `${kindWord} · Discarded`;
   else if (pr?.state === "merged") sub = `${kindWord} · PR merged`;
   else if (pr?.state === "closed") sub = `${kindWord} · PR closed`;
+  else if (!pr && noCommit) sub = `${kindWord} · No changes`;
   else sub = `${kindWord} · Open PR`;
 
   const tone = urgentAttention
