@@ -1393,6 +1393,11 @@ test("<details> that never close, or close out of step, are read in no time", ()
   );
   assert.deepEqual(types(mixed), ["details", "paragraph", "paragraph", "details"]);
   assert.deepEqual(mixed[3].blocks, [paragraph(text("B"))]);
+  // One put back before any was looked for is a line like the others, and may open one.
+  assert.deepEqual(types(markdownBlocks("<div>x</div> <details>\n\nC\n\n</details>")), [
+    "paragraph",
+    "details",
+  ]);
 });
 
 test("a file's code spans, setext headings and rules", () => {

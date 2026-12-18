@@ -365,6 +365,7 @@ function blocksOf(inputLines, depth) {
         if (!pairs) {
           pairs = detailsPairs(lines);
           addedAt = added;
+          addedLine = -1;
         }
         // A line put back was no line when the pairs were found: it opens nothing.
         const moved = added - addedAt;
