@@ -377,9 +377,9 @@ const PULL_STAGES = new Set(["review_ci", "peer_review", "merge"]);
 // plan, the issue, the pull request. They stand in the group of the most pressing of them
 // (`shelf`).
 //
-// An issue whose own pull request is what waits has handed the work on: its lane rests, and
-// the pull request's asks, unless the issue alone waits for the engineer. While an agent is on the issue the pull request has no lane of its
-// own: what waits on it is what the agent is at.
+// An issue whose own pull request is what waits has handed the work on: its lane rests, and the
+// pull request's asks, unless the issue alone waits for the engineer. While an agent is on the
+// issue the pull request has no lane of its own: what waits on it is what the agent is at.
 export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.now() } = {}) {
   const lanes = new Map();
   for (const item of model?.flatItems ?? []) lanes.set(item.id, laneOf(item, { nowMs, runById }));

@@ -1,7 +1,7 @@
 // Draws the timeline (line-model.js): a ruler, one 48 px lane per open item in the groups You,
 // Agents, Up next and Done, and the Now line every lane's head sits on. A lane that came from
-// another stands under it, and a line drops into it from the other's where it began. The lanes are drawn
-// again only when what they show changed; a running clock alone is written in place.
+// another stands under it, and a line drops into it from the other's where it began. The lanes are
+// drawn again only when what they show changed; a running clock alone is written in place.
 
 import { agentLogoIcon, el, keepFocus, uiIcon } from "./dom.js";
 import {
