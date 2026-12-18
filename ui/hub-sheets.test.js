@@ -32,6 +32,9 @@ test("what Autopilot did is said in plain words, never by the server's names", (
     skippedNeedsDecision: "Skipped: needs your decision",
     skippedConflictingPr: "Skipped: has conflicts",
     droppedPending: "No longer needed",
+    openedPullRequest: "Opened a draft pull request",
+    pushedFix: "Pushed the fix",
+    skippedPullRequest: "Left for you to finish",
     failed: "Failed",
   };
   for (const [outcome, words] of Object.entries(said)) {
@@ -40,6 +43,8 @@ test("what Autopilot did is said in plain words, never by the server's names", (
   assert.equal(autopilotOutcome("launched").tone, "work");
   assert.equal(autopilotOutcome("deferredConcurrency").tone, "you");
   assert.equal(autopilotOutcome("skippedIgnoredLabel").tone, "rest");
+  assert.equal(autopilotOutcome("pushedFix").tone, "work");
+  assert.equal(autopilotOutcome("skippedPullRequest").tone, "you");
   assert.equal(autopilotOutcome("failed").tone, "fail");
 });
 

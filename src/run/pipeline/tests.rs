@@ -3602,3 +3602,58 @@ fn the_pull_request_an_agent_wrote_is_the_one_in_the_last_message_that_holds_one
         Some(("New".to_owned(), "n".to_owned()))
     );
 }
+
+/// A follow-up turn on a pipeline that is no longer running is kept with it on disk: a writable
+/// one in its history, with the pull request's text it wrote when it wrote one; a read-only one
+/// changes nothing.
+#[test]
+fn a_follow_up_on_a_finished_pipeline_is_saved_with_the_text_it_wrote() {
+    let dir = TempDir::new("pipeline-follow-up-saved");
+    let runner = runner(&dir);
+    let file = runner.repo.pipelines_file();
+    let mut pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    pipe.stages[0].run_id = Some("R1".to_owned());
+    insert(&runner, pipe);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    let follow_up = |id: &str, read_only: bool, entries: &str| {
+        let header = serde_json::json!({
+            "version": 10, "id": id, "agent": "Claude", "notes": [], "prompt": "more",
+            "startedAt": 2, "readOnly": read_only, "followUp": {"of": "R1", "text": "more"},
+        });
+        let log = format!(
+            "{header}\n{{\"kind\":\"message\",\"text\":\"Done.\"}}\n{entries}\
+             {{\"kind\":\"ended\",\"reason\":\"end_turn\"}}\n"
+        );
+        fs::write(runs_dir.join(format!("{id}.jsonl")), log).unwrap();
+        runner.advance_pipeline("R1", &runner.run_by_id(id).unwrap(), true);
+        load_pipelines(&file).remove("R1")
+    };
+
+    // A writable follow-up that wrote no text: its run alone is new, and is saved.
+    let saved = follow_up("R11", false, "").expect("the follow-up is saved");
+    assert_eq!(saved.history_run_ids, ["R11"]);
+    assert_eq!(saved.pull_text, None);
+
+    // One that wrote the pull request's text: both are saved.
+    let text =
+        "{\"kind\":\"pullText\",\"title\":\"Cap it\",\"body\":\"Capped.\",\"block\":\"x\"}\n";
+    let saved = follow_up("R12", false, text).unwrap();
+    assert_eq!(saved.history_run_ids, ["R11", "R12"]);
+    assert_eq!(
+        saved.pull_text,
+        Some(PullText {
+            title: "Cap it".to_owned(),
+            body: "Capped.".to_owned(),
+        })
+    );
+
+    // A read-only follow-up is not the pipeline's work.
+    let saved = follow_up("R13", true, "").unwrap();
+    assert_eq!(saved.history_run_ids, ["R11", "R12"]);
+}

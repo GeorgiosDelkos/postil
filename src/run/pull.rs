@@ -24,7 +24,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
@@ -434,7 +434,7 @@ impl Runner {
         let pull_url = pull.url.clone();
         let after_runner = Arc::clone(self);
         let after_id = id.to_owned();
-        let observed = Arc::new(std::sync::Mutex::new(None::<PullState>));
+        let observed = Arc::new(Mutex::new(None::<PullState>));
         let observed_writer = Arc::clone(&observed);
         self.spawn_job_with_after(
             id,
@@ -1249,6 +1249,7 @@ impl Runner {
     /// Runs `job` on a background thread, finishes `PullWork`, and then invokes `after(ok)` once
     /// `self.pull_work` has been cleared (so post-merge lifecycle retirement sees the thread as
     /// idle and can still prune Hub state even if local cleanup failed after GitHub merged).
+    /// A thread that cannot be started fails the work, and `after` is told so.
     fn spawn_job_with_after(
         self: &Arc<Self>,
         id: &str,
@@ -1258,6 +1259,9 @@ impl Runner {
     ) {
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
+        // Shared with the thread, so that `after` is still at hand when it cannot be started.
+        let after = Arc::new(Mutex::new(Some(after)));
+        let after_job = Arc::clone(&after);
         let spawned = std::thread::Builder::new()
             .name("pull-request".to_owned())
             .spawn(move || {
@@ -1267,7 +1271,10 @@ impl Runner {
                 let done = job(&search_path);
                 let ok = done.is_ok();
                 runner.finish_pull_work(&thread_id, records, done);
-                after(ok);
+                let after = lock(&after_job).take();
+                if let Some(after) = after {
+                    after(ok);
+                }
             });
         if let Err(error) = spawned {
             let error = Error::GitHub {
@@ -1275,6 +1282,10 @@ impl Runner {
                 message: format!("cannot start a thread to run it: {error}"),
             };
             self.finish_pull_work(id, records, Err(error));
+            let after = lock(&after).take();
+            if let Some(after) = after {
+                after(false);
+            }
         }
     }
 
