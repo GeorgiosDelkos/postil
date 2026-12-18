@@ -1071,6 +1071,20 @@ body.resizing * {
   flex: none;
 }
 
+/* In the tray's narrow card the place gives way first: the status says what became of the note,
+   and the place is whole in its hover text. */
+.note-item > .note .note-status {
+  flex: 1 1 auto;
+}
+
+.note-item > .note .note-place {
+  flex: 0 100 auto;
+  min-width: 6ch;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .note.needs {
   border-color: var(--attention-border);
 }

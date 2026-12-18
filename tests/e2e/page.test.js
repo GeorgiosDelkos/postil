@@ -6062,6 +6062,19 @@ test("the projects screen greets by name, shows the project's light, and leads b
   await welcome.waitFor({ state: "hidden" });
   await page.locator("#code-pane").waitFor({ state: "visible" });
   assert.equal(await page.locator("#toggle-files").getAttribute("aria-pressed"), "true");
+
+  // With no project opened before there is nowhere to have been.
+  await page.route(/api\/recent$/, (route) => route.fulfill({ json: [] }));
+  await page.locator("#repo-name").click();
+  await welcome.locator("#welcome-title", { hasText: "Welcome, Georgios." }).waitFor();
+
+  // Focus mode hides the file list: no file is to be picked on the left there.
+  await page.locator("#toggle-files").click();
+  const empty = page.locator("#code-empty");
+  assert.equal(await empty.innerText(), "Pick a file on the left.");
+  await page.evaluate(() => window.postil.menu("focus-mode"));
+  await empty.filter({ hasText: "Go to a file with ⌘P" }).waitFor();
+  assert.ok(!(await empty.innerText()).includes("on the left"));
 });
 
 test("an icon says what it does after a moment, beside it and inside the window", async (t) => {
@@ -6431,7 +6444,7 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   // retires from the timeline with no ghost lane.
   await openLane(page, { hasText: "Lifecycle PR ready to merge" });
   await stageOf(page, "merge").click();
-  await page.locator("#hub").getByRole("button", { name: "Merge or push" }).click();
+  await page.locator("#hub").getByRole("button", { name: "Merge…" }).click();
   const mergeBtn = view.locator('button.is-main[data-focus-key="merge:R81"]');
   await mergeBtn.waitFor();
   await mergeBtn.click();

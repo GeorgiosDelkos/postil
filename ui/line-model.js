@@ -244,7 +244,8 @@ export function doneLaneOf(node, runById = new Map()) {
   const ended = Math.max(0, ...runs.map((each) => each?.endedAt ?? each?.startedAt ?? 0));
   // "Issue #12 · Discarded": the kind shows as the lane's icon, so the outcome alone is said.
   const why = (node.sub ?? "").split(" · ").slice(1).join(" · ") || node.sub || "Done";
-  const tone = node.tone === "failed" ? "fail" : /discarded|closed/i.test(why) ? "rest" : "done";
+  const tone =
+    node.tone === "failed" ? "fail" : /discarded|closed|stopped/i.test(why) ? "rest" : "done";
   return {
     id: `done:${node.key}`,
     item: null,

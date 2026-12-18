@@ -2705,6 +2705,7 @@ export function hubView({
               { name: st.agent, model: st.model ?? null },
               models.models[st.agent],
               (chosen) => editStage(idx, { model: chosen }, item.recommendedLane),
+              { of: `stage ${idx + 1}` },
             );
 
             controlsRow.append(agentCell, modelCell);

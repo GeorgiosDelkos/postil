@@ -192,12 +192,16 @@ test("finished work says how it ended", () => {
     lane("Issue #4 · PR merged", "done"),
     lane("Issue #4 · Discarded", "done"),
     lane("Issue #4 · Failed", "failed"),
+    lane("Claude · Stopped", "done"),
+    lane("Claude · Applied", "done"),
     lane(undefined, undefined),
   ].map(({ why, tone }) => [why, tone]);
   assert.deepEqual(said, [
     ["PR merged", "done"],
     ["Discarded", "rest"],
     ["Failed", "fail"],
+    ["Stopped", "rest"],
+    ["Applied", "done"],
     ["Done", "done"],
   ]);
 });

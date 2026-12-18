@@ -104,10 +104,13 @@ export function hero({ tone, icon, agent = null, title, sub = [], end = [], busy
   const said = [sub].flat().filter(Boolean);
   if (said.length) {
     const line = el("span", "hero-sub");
-    said.forEach((part, index) => {
-      if (index > 0) line.append(el("span", "hero-dot", "·"));
-      line.append(part);
-    });
+    // Each part with the dot before it, so no line ends in one; the first of a line has its
+    // dot cut off (cockpit.css).
+    for (const part of said) {
+      const each = el("span", "hero-part");
+      each.append(el("span", "hero-dot", "·"), part);
+      line.append(each);
+    }
     text.append(line);
   }
   const right = el("div", "hero-end");

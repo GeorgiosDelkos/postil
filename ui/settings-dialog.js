@@ -558,7 +558,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
           slot,
           models.models[slot.name],
           (chosen) => save(setTierSlotModel(ui.view.settings, tierKey, index, chosen)),
-          { disabled: locked() },
+          { disabled: locked(), of: `${label} ${index + 1}` },
         );
         const remove = controlButton(
           "",
