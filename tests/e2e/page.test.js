@@ -1466,6 +1466,25 @@ test("Up and Down in the file filter move the highlight, and Enter opens that fi
   assert.deepEqual(await highlighted(), ["src/b.rs"]);
   assert.equal(await filter.inputValue(), "rs");
 
+  // The highlight shows while the filter has the keys: away from it, a row lit beside the
+  // open file's would read as a second open file. The colour fades in and out.
+  const lit = (paths) =>
+    page.waitForFunction(
+      (wanted) =>
+        [...document.querySelectorAll("#files .file")]
+          .filter((row) => getComputedStyle(row).backgroundColor !== "rgba(0, 0, 0, 0)")
+          .map((row) => row.dataset.path)
+          .join() === wanted,
+      paths.join(),
+    );
+  await page.mouse.move(600, 400);
+  await filter.focus();
+  await lit(["src/a.rs", "src/b.rs"]);
+  await filter.blur();
+  assert.deepEqual(await highlighted(), ["src/b.rs"]);
+  await lit(["src/a.rs"]);
+  await filter.focus();
+
   await filter.press("Enter");
   await page.locator("#code-rows").filter({ hasText: "bee" }).waitFor();
 });

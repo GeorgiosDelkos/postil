@@ -1491,9 +1491,10 @@ body.map-alone > .composer-host {
   padding-right: 64px;
 }
 
-/* File filter results */
+/* File filter results: the row Enter opens, shown while the filter has the keys. Away from
+   it the row would stand lit beside the open file's, as if two were open. */
 
-.file.active {
+.filter:focus-within + .files .file.active {
   background: var(--hover);
   color: var(--text-strong);
 }
