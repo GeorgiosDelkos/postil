@@ -1,7 +1,9 @@
 //! New issues, written by an agent: the engineer says what the issue is, a read-only run reads
 //! the code and writes the title and the text, and Postil opens the issue on GitHub from that
-//! reply. The page starts one with `POST /api/hub/issues` and follows it with
-//! `GET /api/hub/issues/draft`.
+//! reply. The page starts one with `POST /api/hub/issues`, follows it with
+//! `GET /api/hub/issues/draft`, finds the ones under way again after a reload with
+//! `GET /api/hub/issues/drafts`, and stops or forgets one with
+//! `POST /api/hub/issues/draft/stop`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -20,13 +22,9 @@ use crate::sync::lock;
 /// as a planner's is, shown among the runs and nowhere as work of its own.
 const ISSUE_RUN: &str = "new-issue";
 
-/// GitHub refuses a title longer than 256 characters.
+/// GitHub refuses a title longer than 256 characters, and a body longer than 65536.
 const TITLE_MAX: usize = 240;
-
-/// The title and the body the prompt's form shows. A reply that only repeats the form holds no
-/// issue.
-const FORM_TITLE: &str = "The title";
-const FORM_BODY: &str = "The body";
+const BODY_MAX: usize = 65_000;
 
 /// The body of `POST /api/hub/issues`.
 #[derive(Debug, Deserialize)]
@@ -46,24 +44,37 @@ struct StopIssueRequest {
     id: String,
 }
 
-/// How far a new issue has come.
+/// A new issue on its way: what was said of it, and how far it has come. It is kept until the
+/// page that follows it says it has seen its end, so a lost answer loses nothing.
 #[derive(Debug)]
-pub(super) enum IssueDraft {
+pub(super) struct IssueDraft {
+    repo: String,
+    /// What the engineer said, which a page loaded meanwhile shows the lane by.
+    said: String,
+    /// When it was asked for, in seconds.
+    since: u64,
+    state: DraftState,
+}
+
+#[derive(Debug)]
+enum DraftState {
     /// The agent is reading and writing; `run` once its run has a number.
     Writing {
-        repo: String,
         run: Option<String>,
     },
     /// The agent's reply held an issue, which is not on GitHub yet.
     Written {
-        repo: String,
         labels: Vec<String>,
         title: String,
         body: String,
     },
     /// `gh` is opening it.
     Opening,
-    Done(Box<HubItem>),
+    /// Opened; `unlabelled` when GitHub took it only without its labels.
+    Done {
+        item: Box<HubItem>,
+        unlabelled: bool,
+    },
     Failed(String),
 }
 
@@ -94,11 +105,16 @@ impl Site {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 + 1
         );
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
         lock(&self.issue_drafts).insert(
             id.clone(),
-            IssueDraft::Writing {
+            IssueDraft {
                 repo: request.repo.clone(),
-                run: None,
+                said: context.to_owned(),
+                since,
+                state: DraftState::Writing { run: None },
             },
         );
 
@@ -106,7 +122,6 @@ impl Site {
         let hub_signal = Arc::clone(&self.signals.hub);
         let site = self.self_weak.get().cloned();
         let done_id = id.clone();
-        let repo = request.repo.clone();
         let labels = request.labels.clone();
         let launched = runner.start_plan_run(PlanRunRequest {
             agent: choice,
@@ -117,17 +132,16 @@ impl Site {
             fork: None,
             on_done: Box::new(move |_run, ok, reply, failure| {
                 let next = match (ok, parse_issue(&reply)) {
-                    (true, Some((title, body))) => IssueDraft::Written {
-                        repo,
+                    (true, Some((title, body))) => DraftState::Written {
                         labels,
                         title,
                         body,
                     },
-                    (true, None) => IssueDraft::Failed(
+                    (true, None) => DraftState::Failed(
                         "the agent's reply held no issue to open; try again, or say more"
                             .to_owned(),
                     ),
-                    (false, _) => IssueDraft::Failed(failure.unwrap_or_else(|| {
+                    (false, _) => DraftState::Failed(failure.unwrap_or_else(|| {
                         "the agent stopped before it wrote the issue".to_owned()
                     })),
                 };
@@ -137,7 +151,7 @@ impl Site {
                     let Some(draft) = drafts.get_mut(&done_id) else {
                         return;
                     };
-                    *draft = next;
+                    draft.state = next;
                 }
                 // Opened from a thread of its own: `gh` takes seconds, and this is the run's.
                 // Without it (a site that started no services) the page's next look opens it.
@@ -152,8 +166,10 @@ impl Site {
         });
         match launched {
             Ok(run) => {
-                if let Some(IssueDraft::Writing { run: at, .. }) =
-                    lock(&self.issue_drafts).get_mut(&id)
+                if let Some(IssueDraft {
+                    state: DraftState::Writing { run: at },
+                    ..
+                }) = lock(&self.issue_drafts).get_mut(&id)
                 {
                     *at = Some(run);
                 }
@@ -173,103 +189,155 @@ impl Site {
             let Some(draft) = drafts.get_mut(id) else {
                 return;
             };
-            if !matches!(draft, IssueDraft::Written { .. }) {
+            if !matches!(draft.state, DraftState::Written { .. }) {
                 return;
             }
-            let IssueDraft::Written {
-                repo,
+            let DraftState::Written {
                 labels,
                 title,
                 body,
-            } = std::mem::replace(draft, IssueDraft::Opening)
+            } = std::mem::replace(&mut draft.state, DraftState::Opening)
             else {
                 return;
             };
-            (repo, labels, title, body)
+            (draft.repo.clone(), labels, title, body)
         };
         let use_memory = super::hub_routes::triages_with_memory(
             &self.current_settings(),
             self.memory.is_ready(),
         );
-        let new = NewIssue {
-            title: &title,
-            body: &body,
-            labels: &labels,
+        let open = |labels: &[String]| {
+            let new = NewIssue {
+                title: &title,
+                body: &body,
+                labels,
+            };
+            self.hub.create_issue(&repo, &new, use_memory)
         };
-        let next = match self.hub.create_issue(&repo, &new, use_memory) {
+        let mut unlabelled = false;
+        let mut opened = open(&labels);
+        // A label the repository does not have refuses the whole issue, before it is made:
+        // the issue is worth more than its labels, and the page says they are missing.
+        if let Err(error) = &opened
+            && !labels.is_empty()
+            && error.to_string().to_lowercase().contains("label")
+        {
+            unlabelled = true;
+            opened = open(&[]);
+        }
+        let next = match opened {
             Ok(mut item) => {
                 self.attach_hub_pipelines(std::slice::from_mut(&mut item));
-                IssueDraft::Done(Box::new(item))
+                DraftState::Done {
+                    item: Box::new(item),
+                    unlabelled,
+                }
             }
-            // The text is not lost with the failure: the page shows it to be tried again.
-            Err(error) => IssueDraft::Failed(format!("{error}\n\n# {title}\n\n{body}")),
+            Err(error) => DraftState::Failed(error.to_string()),
         };
         if let Some(draft) = lock(&self.issue_drafts).get_mut(id) {
-            *draft = next;
+            draft.state = next;
         }
         (self.signals.hub)();
     }
 
-    /// `GET /api/hub/issues/draft?id=`: how far the issue has come. An end, done or failed, is
-    /// told once.
+    /// `GET /api/hub/issues/drafts`: the issues on their way, for a page loaded meanwhile to
+    /// follow again.
+    pub(super) fn hub_issue_drafts(&self) -> Vec<u8> {
+        let drafts = lock(&self.issue_drafts);
+        let mut list: Vec<_> = drafts
+            .iter()
+            .map(|(id, draft)| {
+                serde_json::json!({
+                    "id": id,
+                    "repo": draft.repo,
+                    "said": draft.said,
+                    "since": draft.since,
+                })
+            })
+            .collect();
+        list.sort_by_key(|draft| draft["since"].as_u64());
+        to_json(&serde_json::json!({ "drafts": list }))
+    }
+
+    /// `GET /api/hub/issues/draft?id=`: how far the issue has come. Its end, done or failed, is
+    /// told for as long as the page has not forgotten it (`hub_stop_issue_draft`).
     pub(super) fn hub_issue_draft(&self, query: &str) -> Result<Vec<u8>> {
         let id = query_value(query, "id")
             .ok_or_else(|| Error::BadRequest("expected ?id=<issue draft>".to_owned()))?;
         self.open_written_issue(&id);
-        let mut drafts = lock(&self.issue_drafts);
         let unknown = || Error::BadRequest(format!("no issue is being written as {id}"));
-        match drafts.get(&id).ok_or_else(unknown)? {
-            IssueDraft::Writing { repo, run } => {
-                let live = run
-                    .as_deref()
-                    .and_then(|run| self.live_runner_at(Path::new(repo))?.plan_run_live(run));
-                let activity = live.map_or_else(
-                    || "Starting the agent…".to_owned(),
-                    |(_, activity)| activity,
-                );
-                Ok(to_json(&serde_json::json!({
-                    "state": "writing",
-                    "activity": activity,
-                    "run": run,
-                })))
-            }
-            IssueDraft::Written { .. } | IssueDraft::Opening => Ok(to_json(&serde_json::json!({
-                "state": "writing",
-                "activity": "Opening the issue on GitHub…",
-            }))),
-            IssueDraft::Done(_) | IssueDraft::Failed(_) => {
-                let ended = drafts.remove(&id).ok_or_else(unknown)?;
-                drop(drafts);
-                Ok(match ended {
-                    IssueDraft::Done(item) => to_json(&serde_json::json!({
+        // What the run is doing is asked with the drafts' lock let go: the run's end takes it.
+        let writing = {
+            let drafts = lock(&self.issue_drafts);
+            match &drafts.get(&id).ok_or_else(unknown)?.state {
+                DraftState::Writing { run } => Some((drafts[&id].repo.clone(), run.clone())),
+                DraftState::Written { .. } | DraftState::Opening => {
+                    return Ok(to_json(&serde_json::json!({
+                        "state": "writing",
+                        "activity": "Opening the issue on GitHub…",
+                    })));
+                }
+                DraftState::Done { item, unlabelled } => {
+                    let reply = serde_json::json!({
                         "state": "done",
                         "item": item,
-                        "hub": self.hub_view(),
-                    })),
-                    IssueDraft::Failed(error) => to_json(&serde_json::json!({
+                        "unlabelled": unlabelled,
+                    });
+                    drop(drafts);
+                    let mut reply = reply;
+                    reply["hub"] =
+                        serde_json::to_value(self.hub_view()).unwrap_or(serde_json::Value::Null);
+                    return Ok(to_json(&reply));
+                }
+                DraftState::Failed(error) => {
+                    return Ok(to_json(&serde_json::json!({
                         "state": "failed",
                         "error": error,
-                    })),
-                    _ => unreachable!("matched as ended above"),
-                })
+                    })));
+                }
             }
-        }
+        };
+        let (repo, run) = writing.ok_or_else(unknown)?;
+        let live = run
+            .as_deref()
+            .and_then(|run| self.live_runner_at(Path::new(&repo))?.plan_run_live(run));
+        let activity = live.map_or_else(
+            || "Starting the agent…".to_owned(),
+            |(_, activity)| activity,
+        );
+        Ok(to_json(&serde_json::json!({
+            "state": "writing",
+            "activity": activity,
+            "run": run,
+        })))
     }
 
-    /// `POST /api/hub/issues/draft/stop`: forgets the issue and stops its run. One `gh` is
-    /// already opening is opened all the same.
+    /// `POST /api/hub/issues/draft/stop`: stops the issue's run and forgets the issue, or
+    /// forgets one that has ended. One `gh` is already opening is opened all the same, and
+    /// kept: the reply says so, `{"opening": true}`.
     pub(super) fn hub_stop_issue_draft(&self, body: &[u8]) -> Result<Vec<u8>> {
         let request: StopIssueRequest = parse_body(body, Error::BadRequest)?;
-        let stopped = lock(&self.issue_drafts).remove(&request.id);
-        if let Some(IssueDraft::Writing {
+        let stopped = {
+            let mut drafts = lock(&self.issue_drafts);
+            if matches!(
+                drafts.get(&request.id).map(|draft| &draft.state),
+                Some(DraftState::Opening)
+            ) {
+                return Ok(to_json(&serde_json::json!({ "opening": true })));
+            }
+            drafts.remove(&request.id)
+        };
+        if let Some(IssueDraft {
             repo,
-            run: Some(run),
+            state: DraftState::Writing { run: Some(run) },
+            ..
         }) = stopped
             && let Some(runner) = self.live_runner_at(Path::new(&repo))
         {
             drop(runner.cancel(&run));
         }
-        Ok(to_json(&serde_json::json!({ "ok": true })))
+        Ok(to_json(&serde_json::json!({ "opening": false })))
     }
 }
 
@@ -283,7 +351,8 @@ fn first_words(context: &str) -> String {
     words
 }
 
-/// What the agent is asked: to read, and to end its reply with the issue between marks.
+/// What the agent is asked: to read, and to end its reply with the issue between marks. The
+/// marks are told, not shown as a form: a reply that says its instructions back holds no issue.
 fn issue_prompt(context: &str, labels: &[String]) -> String {
     let labels = if labels.is_empty() {
         String::new()
@@ -311,14 +380,10 @@ Keep to what the engineer says and what the code shows: invent no fact, person, 
 date. Write no greeting and no signature. Do not open the issue yourself and do not run \
 `gh`: Postil opens it from your reply.
 {labels}
-End your reply with exactly this form, and nothing after it:
-
-<issue>
-<title>{FORM_TITLE}</title>
-<body>
-{FORM_BODY}
-</body>
-</issue>
+End your reply with the issue between marks, and nothing after them. Write `<issue>` on a \
+line of its own; on the next line the title between `<title>` and `</title>`; then `<body>` \
+on a line of its own, the body under it, and `</body>` on a line of its own; and last \
+`</issue>` on a line of its own.
 
 ## The engineer's explanation
 
@@ -327,47 +392,57 @@ End your reply with exactly this form, and nothing after it:
     )
 }
 
-/// The title and the body of the issue a reply ends with, or `None` when it holds none: the
-/// last `<issue>` of the reply, whose body runs to the last `</body>` so that the Markdown may
-/// hold one of its own.
+/// The title and the body of the issue a reply holds, or `None` when it holds none. The issue
+/// starts at the first `<issue>` that a title and a body follow, with nothing but space between
+/// the marks, so that neither a mention of the marks before it nor one in its body is taken for
+/// it; its body runs to the last `</body>`, so that the Markdown may hold one of its own.
 fn parse_issue(reply: &str) -> Option<(String, String)> {
-    let issue = &reply[reply.rfind("<issue>")? + "<issue>".len()..];
-    let title_from = issue.find("<title>")? + "<title>".len();
-    let title_len = issue[title_from..].find("</title>")?;
-    let after_title = title_from + title_len + "</title>".len();
-    let rest = &issue[after_title..];
-    let body_from = rest.find("<body>")? + "<body>".len();
-    let body_to = rest.rfind("</body>").filter(|&to| to >= body_from)?;
+    const OPEN: &str = "<issue>";
+    let mut from = 0;
+    while let Some(at) = reply[from..].find(OPEN) {
+        from += at + OPEN.len();
+        if let Some(found) = issue_at(&reply[from..]) {
+            return Some(found);
+        }
+    }
+    None
+}
 
-    let title: String = issue[title_from..title_from + title_len]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+/// The issue whose `<issue>` mark `rest` follows, if a whole one does.
+fn issue_at(rest: &str) -> Option<(String, String)> {
+    let rest = rest.trim_start().strip_prefix("<title>")?;
+    let (title, rest) = rest.split_once("</title>")?;
+    let rest = rest.trim_start().strip_prefix("<body>")?;
+    let body = rest[..rest.rfind("</body>")?].trim();
+
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     let title: String = title.chars().take(TITLE_MAX).collect();
-    let body = rest[body_from..body_to].trim();
-    if title.is_empty() || body.is_empty() || (title == FORM_TITLE && body == FORM_BODY) {
+    if title.is_empty() || body.is_empty() {
         return None;
     }
-    Some((title, body.to_owned()))
+    let mut cut: String = body.chars().take(BODY_MAX).collect();
+    if cut.len() < body.len() {
+        cut.push_str("\n\n_The text was longer than GitHub takes, and is cut here._");
+    }
+    Some((title, cut))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{first_words, issue_prompt, parse_issue};
+    use super::{BODY_MAX, first_words, issue_prompt, parse_issue};
 
     #[test]
-    fn the_issue_is_the_last_one_of_the_reply_and_its_body_may_hold_markup() {
-        let reply = "I read `ui/app.js`. An example of the form: <issue><title>x</title>\n\
-<body>y</body></issue>\n\nHere it is.\n\n<issue>\n<title>  Book titles are\n written as HTML </title>\n\
-<body>\n## What is wrong\n\nThe list writes `<body>` text as markup: `</body>` closes it.\n\n\
-- [ ] Escaped\n</body>\n</issue>\n";
+    fn the_issue_is_the_first_whole_one_and_its_body_may_hold_the_marks() {
+        let reply = "I read `ui/app.js`. The marks are `<issue>` and `<title>`.\n\n<issue>\n\
+<title>  Book titles are\n written as HTML </title>\n<body>\n## What is wrong\n\nThe list \
+writes `<body>` text as markup: `</body>` closes it. A reply is read for `<issue>`, as in\n\n\
+<issue>\n<title>The title</title>\n<body>\nThe body\n</body>\n</issue>\n\n- [ ] Escaped\n\
+</body>\n</issue>\nThat is all.";
         let (title, body) = parse_issue(reply).unwrap();
         assert_eq!(title, "Book titles are written as HTML");
-        assert_eq!(
-            body,
-            "## What is wrong\n\nThe list writes `<body>` text as markup: `</body>` closes \
-it.\n\n- [ ] Escaped"
-        );
+        assert!(body.starts_with("## What is wrong"), "{body}");
+        assert!(body.contains("<title>The title</title>"), "{body}");
+        assert!(body.ends_with("- [ ] Escaped"), "{body}");
     }
 
     #[test]
@@ -380,19 +455,36 @@ it.\n\n- [ ] Escaped"
             "<issue><title>Title</title><body>  \n</body></issue>",
             "<issue><body>Text</body><title>Late</title></issue>",
             "<title>No issue</title><body>Text</body>",
-            // The prompt's own form, said back.
-            "<issue>\n<title>The title</title>\n<body>\nThe body\n</body>\n</issue>",
+            "<issue> is the mark, then <title>Title</title><body>Text</body>",
         ] {
             assert_eq!(parse_issue(reply), None, "{reply}");
         }
+        // The instructions said back are no issue, and one after them is.
+        let prompt = issue_prompt("The fee is never capped.", &[]);
+        assert_eq!(parse_issue(&prompt), None);
+        let after = format!("{prompt}\n<issue><title>Fee</title><body>Uncapped</body></issue>");
+        assert_eq!(
+            parse_issue(&after),
+            Some(("Fee".to_owned(), "Uncapped".to_owned()))
+        );
     }
 
     #[test]
-    fn a_title_longer_than_github_takes_is_cut_at_a_character() {
+    fn a_title_and_a_body_longer_than_github_takes_are_cut_at_a_character() {
         let long = "é".repeat(300);
-        let reply = format!("<issue><title>{long}</title><body>Text</body></issue>");
-        let (title, _) = parse_issue(&reply).unwrap();
+        let text = "ü".repeat(BODY_MAX + 10);
+        let reply = format!("<issue><title>{long}</title><body>{text}</body></issue>");
+        let (title, body) = parse_issue(&reply).unwrap();
         assert_eq!(title.chars().count(), 240);
+        assert!(body.starts_with(&"ü".repeat(BODY_MAX)));
+        assert!(
+            body.ends_with("is cut here._"),
+            "{}",
+            &body[body.len() - 80..]
+        );
+        assert!(body.chars().count() < 65_536);
+        let short = "<issue><title>T</title><body>Whole</body></issue>";
+        assert_eq!(parse_issue(short).unwrap().1, "Whole");
     }
 
     #[test]

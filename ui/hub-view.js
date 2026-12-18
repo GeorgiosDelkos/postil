@@ -958,12 +958,14 @@ export function hubView({
   const newPlan = (typed) => onCreatePlan(typed);
 
   // `typed` is what the new plan's sheet held, when the engineer changed their mind there.
-  function openCreateIssueDialog(typed = ui.unwritten ?? {}) {
+  // Without it the sheet holds what an issue that was not opened was written from, once.
+  function openCreateIssueDialog(given = null) {
     const dialog = issueDialogEl;
     if (!dialog) return;
-    ui.unwritten = null;
     const repos = (ui.data?.repos ?? []).filter((r) => r.exists);
     if (repos.length === 0) return;
+    const typed = given ?? ui.unwritten ?? {};
+    if (!given) ui.unwritten = null;
 
     const currentSelected = activeUnifiedItem(buildModel());
     const defaultRepo =
@@ -1001,6 +1003,54 @@ export function hubView({
     void followIssue(id);
   }
 
+  // The issues on their way that this page does not follow: those asked for before it was
+  // loaded, which would otherwise open with nothing saying so.
+  async function resumeIssues() {
+    let drafts;
+    try {
+      ({ drafts } = await fetchJson("api/hub/issues/drafts"));
+    } catch {
+      return;
+    }
+    for (const draft of drafts ?? []) {
+      if (ui.writing.has(draft.id)) continue;
+      ui.writing.set(draft.id, {
+        id: draft.id,
+        repo: draft.repo,
+        context: draft.said,
+        labels: [],
+        activity: "",
+        since: draft.since,
+      });
+      void followIssue(draft.id);
+    }
+    if (ui.shown && !ui.selectedId) render();
+  }
+
+  // Stops or forgets an issue on the server; the reply says whether `gh` is opening it already.
+  const forgetIssue = (id) =>
+    fetchJson("api/hub/issues/draft/stop", { method: "POST", body: JSON.stringify({ id }) });
+
+  // The lane's button: the run is stopped and nothing is opened, unless GitHub already has it.
+  async function stopIssue(id) {
+    const writing = ui.writing.get(id);
+    if (!writing) return;
+    try {
+      const { opening } = await forgetIssue(id);
+      if (opening) {
+        onNotice?.("The issue is written and is being opened on GitHub.");
+        return;
+      }
+    } catch (error) {
+      onError(String(error?.message ?? error));
+      return;
+    }
+    ui.writing.delete(id);
+    ui.unwritten = { repo: writing.repo, body: writing.context, labels: writing.labels };
+    render();
+    onNotice?.("Stopped. No issue was opened; what you wrote is kept for the next one.");
+  }
+
   const ISSUE_POLL_MS = 1200;
 
   async function followIssue(id) {
@@ -1018,6 +1068,8 @@ export function hubView({
         if (misses < 3) continue;
         reply = { state: "failed", error: String(error?.message ?? error) };
       }
+      // Stopped from its lane while this was asked.
+      if (!ui.writing.has(id)) return;
       if (reply.state === "writing") {
         if (writing.activity !== reply.activity) {
           writing.activity = reply.activity ?? "";
@@ -1026,13 +1078,16 @@ export function hubView({
         continue;
       }
       ui.writing.delete(id);
+      // The end was seen: the server may forget it. Until then it tells it again.
+      forgetIssue(id).catch(() => {});
       if (reply.state === "done") {
         ++ui.loadSeq;
         setHub(reply.hub);
         ui.lastAutoSyncMs = Date.now();
         syncPoll();
         render();
-        onNotice?.(`Opened issue #${reply.item.number}: ${reply.item.title}`);
+        const opened = `Opened issue #${reply.item.number}: ${reply.item.title}`;
+        onNotice?.(reply.unlabelled ? `${opened} (GitHub refused its labels)` : opened);
       } else {
         render();
         // What was said is not lost: the sheet opens with it, to be sent again.
@@ -1138,6 +1193,7 @@ export function hubView({
       host: home,
       onOpen: openLane,
       onClear: clearDone ? wireClear : null,
+      onStop: (lane) => stopIssue(lane.writing),
       onRange(rangeId) {
         ui.rangeId = rangeId;
         saveChoice(RANGE_KEY, rangeId);
@@ -3160,6 +3216,7 @@ export function hubView({
       document.body.classList.add("hub-mode");
       hubEl.hidden = false;
       render();
+      void resumeIssues();
       // What is known shows at once and is read again: while the Hub was hidden nothing told of
       // what another Postil's runs did.
       void load({ background: ui.data !== null });

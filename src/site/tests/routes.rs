@@ -96,6 +96,7 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         &[Method::POST],
         "POST {\"repo\": ..., \"context\": ..., \"labels\": [...]}",
     ),
+    ("/api/hub/issues/drafts", &[Method::GET], "GET"),
     (
         "/api/hub/issues/draft",
         &[Method::GET],

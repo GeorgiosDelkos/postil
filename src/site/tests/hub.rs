@@ -122,17 +122,25 @@ fn a_new_issue_needs_what_it_is_and_a_repository_of_the_hub() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
+/// A `gh` that opens every issue as number 7.
+const OPENS: &str = "cat > \"$d/body\"; echo https://github.com/org/shelf/issues/7; exit 0";
+
 /// A site whose agent runs `scenario`, with the repository in the Hub and a `gh` that logs
-/// each call and what it was piped, and opens every issue as number 7.
-fn site_opening_issues(repo: &TempRepo, scenario: &str) -> (Site, mpsc::Receiver<()>, PathBuf) {
+/// each call, and at `issue create` runs `create` with what it was piped.
+fn site_opening_issues(
+    repo: &TempRepo,
+    scenario: &str,
+    create: &str,
+) -> (Site, mpsc::Receiver<()>, PathBuf) {
     repo.write("a.txt", "a\n");
     let gh = repo.home().join("test-gh");
     fs::create_dir_all(&gh).unwrap();
     fs::write(
         gh.join("gh"),
-        "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$*\" >> \"$d/calls\"\n\
-         if [ \"$1 $2\" = \"issue create\" ]; then cat > \"$d/body\"; \
-         echo https://github.com/org/shelf/issues/7; exit 0; fi\nexit 1\n",
+        format!(
+            "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$*\" >> \"$d/calls\"\n\
+             if [ \"$1 $2\" = \"issue create\" ]; then {create}; fi\nexit 1\n"
+        ),
     )
     .unwrap();
     fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -141,6 +149,15 @@ fn site_opening_issues(repo: &TempRepo, scenario: &str) -> (Site, mpsc::Receiver
     let (status, body) = post(&site, HUB_REPOS, &add);
     assert_eq!(status, StatusCode::OK, "{body}");
     (site, nudges, gh)
+}
+
+/// Asks for an issue of `context` with `labels`, and returns the id to follow it by.
+fn ask_for_issue(site: &Site, repo: &TempRepo, context: &str, labels: &[&str]) -> String {
+    let ask = serde_json::json!({ "repo": repo.root, "context": context, "labels": labels });
+    let (status, body) = post(site, HUB_ISSUES, &ask.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    started["id"].as_str().unwrap().to_owned()
 }
 
 /// Follows issue draft `id` until it is no longer being written.
@@ -160,23 +177,46 @@ fn issue_draft_end(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_
     }
 }
 
+/// Stops or forgets issue draft `id`, and returns the reply.
+fn stop_issue_draft(site: &Site, id: &str) -> serde_json::Value {
+    let stop = serde_json::json!({ "id": id }).to_string();
+    let (status, body) = post(site, &format!("{HUB_ISSUES}/draft/stop"), &stop);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+/// Waits until `seen` holds, for a thing that happens on a thread of the site's.
+fn wait_until(what: &str, seen: impl Fn() -> bool) {
+    let deadline = Instant::now() + 3 * WAIT;
+    while !seen() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn an_agent_writes_the_new_issue_and_postil_opens_it() {
     let repo = TempRepo::new("hub-write-issue");
-    let (site, nudges, gh) = site_opening_issues(&repo, "writes-issue");
+    let (site, nudges, gh) = site_opening_issues(&repo, "writes-issue", OPENS);
 
-    let ask = serde_json::json!({
-        "repo": repo.root,
-        "context": "Somewhere in the fees.\nThe late fee is never capped",
-        "labels": ["bug"],
-    });
-    let (status, body) = post(&site, HUB_ISSUES, &ask.to_string());
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let id = started["id"].as_str().unwrap();
+    let id = ask_for_issue(
+        &site,
+        &repo,
+        "Somewhere in the fees.\nThe late fee is never capped",
+        &["bug"],
+    );
+    // A page loaded meanwhile finds it, with what was said of it.
+    let under_way = get_json(&site, &format!("{HUB_ISSUES}/drafts"));
+    assert_eq!(under_way["drafts"][0]["id"], id.as_str(), "{under_way}");
+    assert_eq!(
+        under_way["drafts"][0]["said"],
+        "Somewhere in the fees.\nThe late fee is never capped"
+    );
+    assert!(under_way["drafts"][0]["since"].as_u64().unwrap() > 0);
 
-    let done = issue_draft_end(&site, &nudges, id);
+    let done = issue_draft_end(&site, &nudges, &id);
     assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["unlabelled"], false, "{done}");
     assert_eq!(done["item"]["number"], 7, "{done}");
     assert_eq!(done["item"]["title"], "The late fee is never capped");
     assert!(done["hub"]["items"].is_array(), "{done}");
@@ -187,30 +227,93 @@ fn an_agent_writes_the_new_issue_and_postil_opens_it() {
         ),
         "{calls}"
     );
-    assert_eq!(calls.matches("issue create").count(), 1, "{calls}");
     let sent = fs::read_to_string(gh.join("body")).unwrap();
     assert!(sent.starts_with("## What is wrong"), "{sent}");
     assert!(sent.ends_with("`</body>` is text here."), "{sent}");
 
-    // The end is told once, and the run that wrote it is no work of its own.
+    // The end is told again to a page whose answer was lost, and opens nothing twice; once
+    // the page has seen it, the issue is forgotten.
+    let again = get_json(&site, &format!("{HUB_ISSUES}/draft?id={id}"));
+    assert_eq!(again["item"]["number"], 7, "{again}");
+    assert_eq!(gh_calls(&gh).matches("issue create").count(), 1);
+    assert_eq!(stop_issue_draft(&site, &id)["opening"], false);
     let (status, body) = get(&site, &format!("{HUB_ISSUES}/draft?id={id}"));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let none = get_json(&site, &format!("{HUB_ISSUES}/drafts"));
+    assert_eq!(none["drafts"], serde_json::json!([]));
+    // The run that wrote it is no work of its own.
     let runs = get_json(&site, "postil://localhost/api/runs");
     let index = runs["index"].as_array().unwrap();
     assert_eq!(index.len(), 1, "{runs}");
     assert_eq!(index[0]["plan"], true, "{runs}");
 }
 
+/// In the app the issue is opened when the run ends, with no page asking after it; and one
+/// `gh` is already opening is not stopped, since the issue would be there all the same.
+#[test]
+fn the_written_issue_is_opened_unasked_and_not_stopped_while_gh_opens_it() {
+    let repo = TempRepo::new("hub-write-issue-unasked");
+    let waits = "cat > \"$d/body\"; while [ ! -e \"$d/go\" ]; do sleep 0.02; done; \
+                 echo https://github.com/org/shelf/issues/7; exit 0";
+    let (site, nudges, gh) = site_opening_issues(&repo, "writes-issue", waits);
+    let site = Arc::new(site);
+    site.start_background_services();
+
+    let id = ask_for_issue(&site, &repo, "The late fee is never capped", &[]);
+    wait_until("gh was never asked for the issue", || {
+        gh_calls(&gh).contains("issue create")
+    });
+    let draft = get_json(&site, &format!("{HUB_ISSUES}/draft?id={id}"));
+    assert_eq!(draft["state"], "writing", "{draft}");
+    assert_eq!(draft["activity"], "Opening the issue on GitHub…", "{draft}");
+    assert_eq!(stop_issue_draft(&site, &id)["opening"], true);
+
+    fs::write(gh.join("go"), "").unwrap();
+    let done = issue_draft_end(&site, &nudges, &id);
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(gh_calls(&gh).matches("issue create").count(), 1);
+    site.shutdown();
+}
+
+#[test]
+fn an_issue_github_refuses_for_its_labels_is_opened_without_them() {
+    let repo = TempRepo::new("hub-write-issue-labels");
+    let no_labels = "case \"$*\" in *--label*) echo \"could not add label: 'nope' not found\" \
+                     >&2; exit 1;; esac; cat > /dev/null; \
+                     echo https://github.com/org/shelf/issues/7; exit 0";
+    let (site, nudges, gh) = site_opening_issues(&repo, "writes-issue", no_labels);
+    let id = ask_for_issue(&site, &repo, "The late fee is never capped", &["nope"]);
+    let done = issue_draft_end(&site, &nudges, &id);
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["unlabelled"], true, "{done}");
+    assert_eq!(gh_calls(&gh).matches("issue create").count(), 2);
+}
+
+#[test]
+fn an_issue_github_refuses_is_said_so_without_its_text() {
+    let repo = TempRepo::new("hub-write-issue-refused");
+    let refuses = "cat > /dev/null; echo 'HTTP 403: Resource not accessible' >&2; exit 1";
+    let (site, nudges, gh) = site_opening_issues(&repo, "writes-issue", refuses);
+    // With labels: a refusal that is not about them is not tried again.
+    let id = ask_for_issue(&site, &repo, "The late fee is never capped", &["bug"]);
+    let failed = issue_draft_end(&site, &nudges, &id);
+    assert_eq!(failed["state"], "failed", "{failed}");
+    let error = failed["error"].as_str().unwrap();
+    assert!(error.contains("403"), "{error}");
+    assert!(!error.contains("What is wrong"), "{error}");
+    assert_eq!(gh_calls(&gh).matches("issue create").count(), 1);
+    // The failure, too, is told until the page forgets it.
+    let again = get_json(&site, &format!("{HUB_ISSUES}/draft?id={id}"));
+    assert_eq!(again["state"], "failed", "{again}");
+}
+
 #[test]
 fn a_reply_with_no_issue_opens_none_and_says_so() {
     let repo = TempRepo::new("hub-write-issue-silent");
-    let (site, nudges, gh) = site_opening_issues(&repo, "silent-issue");
-    let ask = serde_json::json!({ "repo": repo.root, "context": "The fee is never capped" });
-    let (status, body) = post(&site, HUB_ISSUES, &ask.to_string());
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let (site, nudges, gh) = site_opening_issues(&repo, "silent-issue", OPENS);
+    let id = ask_for_issue(&site, &repo, "The fee is never capped", &[]);
 
-    let failed = issue_draft_end(&site, &nudges, started["id"].as_str().unwrap());
+    let failed = issue_draft_end(&site, &nudges, &id);
     assert_eq!(failed["state"], "failed", "{failed}");
     assert!(
         failed["error"].as_str().unwrap().contains("held no issue"),
@@ -222,29 +325,20 @@ fn a_reply_with_no_issue_opens_none_and_says_so() {
 #[test]
 fn an_issue_stopped_while_it_is_written_is_never_opened() {
     let repo = TempRepo::new("hub-write-issue-stop");
-    let (site, _nudges, gh) = site_opening_issues(&repo, "hang");
-    let ask = serde_json::json!({ "repo": repo.root, "context": "The fee is never capped" });
-    let (status, body) = post(&site, HUB_ISSUES, &ask.to_string());
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let id = started["id"].as_str().unwrap();
+    let (site, _nudges, gh) = site_opening_issues(&repo, "hang", OPENS);
+    let id = ask_for_issue(&site, &repo, "The fee is never capped", &[]);
     let writing = get_json(&site, &format!("{HUB_ISSUES}/draft?id={id}"));
     assert_eq!(writing["state"], "writing", "{writing}");
 
-    let stop = serde_json::json!({ "id": id }).to_string();
-    let (status, body) = post(&site, &format!("{HUB_ISSUES}/draft/stop"), &stop);
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(stop_issue_draft(&site, &id)["opening"], false);
     let (status, body) = get(&site, &format!("{HUB_ISSUES}/draft?id={id}"));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    let deadline = Instant::now() + WAIT;
-    while !get_json(&site, "postil://localhost/api/runs")["live"]
-        .as_array()
-        .unwrap()
-        .is_empty()
-    {
-        assert!(Instant::now() < deadline, "the run was never stopped");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the run was never stopped", || {
+        get_json(&site, "postil://localhost/api/runs")["live"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
     assert!(!gh_calls(&gh).contains("issue create"));
 }
 

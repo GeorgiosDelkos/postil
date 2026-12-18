@@ -259,6 +259,9 @@ impl Site {
                 "POST {\"repo\": ..., \"context\": ..., \"labels\": [...]}",
                 || self.hub_write_issue(body),
             ),
+            "/api/hub/issues/drafts" => {
+                on(method, &Method::GET, "GET", || Ok(self.hub_issue_drafts()))
+            }
             "/api/hub/issues/draft" => on(method, &Method::GET, "GET ?id=<issue draft>", || {
                 self.hub_issue_draft(query)
             }),
