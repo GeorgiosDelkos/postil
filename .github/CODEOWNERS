@@ -1,0 +1,13 @@
+# Every path has one owner: Postil has a single maintainer. The last matching pattern wins, so
+# the paths below only name what a change must never reach without that owner's review: the
+# workflows and their configuration, the build and signing scripts, the entitlements the
+# application is signed with, and the dependency manifest and lockfile the binary is built from.
+* @GeorgiosDelkos
+
+/.github/ @GeorgiosDelkos
+/scripts/ @GeorgiosDelkos
+/assets/Postil.entitlements @GeorgiosDelkos
+/Cargo.toml @GeorgiosDelkos
+/Cargo.lock @GeorgiosDelkos
+/deny.toml @GeorgiosDelkos
+/rust-toolchain.toml @GeorgiosDelkos
