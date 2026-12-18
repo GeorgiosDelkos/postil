@@ -812,9 +812,19 @@ pub(crate) fn issue_implement_prompt(
              open for the engineer to review and merge.\n\n",
         );
     }
+    text.push_str(IMPLEMENT_LEAVES);
     text.push_str(report::ASK);
     text
 }
+
+/// What an implementer is told of where its work goes, and of a turn that leaves none
+/// (`Runner::unimplemented` in `run/pipeline.rs` fails its stage).
+const IMPLEMENT_LEAVES: &str = "Leave your changes in this working tree, on the branch it has \
+     checked out: Postil commits them on that branch when your turn ends, and it is the only \
+     one pushed, so do not switch branches or check out another commit. A turn that ends with \
+     no change to any file fails this stage: if the work is already done, or nothing needs \
+     changing, do not just say so, end your reply with the needsDecision JSON block and give \
+     that as its reason.\n\n";
 
 /// Guidance for read-only Hard Lane planning/judging stages when resolving PR merge conflicts.
 fn write_conflict_plan_guidance(text: &mut String, conflict_base_oid: Option<&str>) {

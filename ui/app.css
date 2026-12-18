@@ -358,11 +358,17 @@ body > * {
   grid-row: 2;
 }
 
+/* The pill is as wide as what it holds, the project name, the separator and the branch, and
+   never wider than its column: a short name makes a short pill and a long one a long pill.
+   Its content is centred, so the insets left and right of it are equal. */
 .repo-pill {
   display: flex;
   flex: none;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  width: fit-content;
+  max-width: 100%;
   height: 32px;
   padding: 0 10px;
   min-width: 0;
@@ -398,12 +404,13 @@ body > * {
 
 /* The project name keeps its room in the pill: it does not shrink, so a long branch is cut
    before the name is (a shrink factor, however small, still takes a pixel from it). Only a
-   name too long for the pill is cut, leaving the separator and the branch's least width; the
-   cap reads the top-start container rather than the shrink-wrapped pill, so a short name stays
-   whole beside a short branch and still fits inside a narrow window. */
+   name too long for the pill's column is cut, leaving the separator and the branch's least
+   width. The cap reads the top-start container, not the pill: the pill takes its width from
+   the name, so a percentage of the pill would be cyclic, and a short name stays whole beside
+   a short branch and still fits inside a narrow window. */
 .repo-pill > .repo-name {
   flex: none;
-  max-width: min(192px, max(48px, calc(100cqi - 78px)));
+  max-width: max(48px, calc(100cqi - 78px));
 }
 
 .repo-pill:has(#repo-branch:empty) > .repo-name {
@@ -1692,7 +1699,7 @@ button.repo-name {
   font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-strong);
-  text-align: left;
+  text-align: center;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
