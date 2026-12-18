@@ -14,6 +14,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, AgentChoice};
+use crate::autopilot::AutopilotRule;
 use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored, load_versioned};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
@@ -118,6 +119,40 @@ pub(crate) struct PrSubmitted {
     pub(crate) submitted_at: u64,
 }
 
+/// A pull request's title and text as an agent of the pipeline wrote them between marks in
+/// its reply ([`crate::written::PULL_REQUEST`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PullText {
+    pub(crate) title: String,
+    pub(crate) body: String,
+}
+
+/// The step Autopilot takes of itself when a pipeline it launched completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AutopilotStep {
+    /// Opens the draft pull request of an issue it built.
+    Open,
+    /// Pushes the fix of a pull request's failing checks to it.
+    Push,
+}
+
+/// What came of that step ([`AutopilotStep`]), kept with the pipeline: taken once, and never
+/// again for the same pipeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub(crate) enum AutopilotEnd {
+    /// Being taken. One a load finds with no live Postil behind it was cut short
+    /// ([`store::end_if_interrupted`]).
+    UnderWay,
+    /// The pull request was opened, or the fix pushed.
+    Done,
+    /// Not taken, and why: the work is left for the engineer as a pipeline of their own is.
+    Left { why: String },
+    /// Taken, and refused or failed, saying why.
+    Failed { why: String },
+}
+
 /// Full persisted state of one Lane pipeline.
 #[expect(
     clippy::struct_excessive_bools,
@@ -201,6 +236,20 @@ pub(crate) struct PipelineRun {
     /// stranded by a crash, in [`load_pipelines`] and [`read_pipelines_summary`].
     pub(crate) owner_pid: Option<u32>,
     pub(crate) created_at: u64,
+    /// The pull request's title and text as the latest of its writing stages that wrote them
+    /// did (its judge and fixer over its implementer): what the pull request is opened with
+    /// ([`Runner::pipeline_pr_text_with_changes`]). `None` when no stage wrote them, and for
+    /// a pipeline from before agents were asked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pull_text: Option<PullText>,
+    /// The Autopilot rule that launched the pipeline; `None` for one an engineer started,
+    /// and for every pipeline from before this was recorded. Such a pipeline's own end is
+    /// followed by Autopilot's step ([`PipelineRun::autopilot_step`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) autopilot: Option<AutopilotRule>,
+    /// What came of that step, once the pipeline completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) autopilot_end: Option<AutopilotEnd>,
     /// The [`fingerprint`] of the file's copy as this process last read or wrote it: a file
     /// copy that no longer matches was changed by another process since, and a save takes it
     /// over this one's unless this process owns the pipeline ([`theirs_on_disk`]). Never
@@ -210,6 +259,49 @@ pub(crate) struct PipelineRun {
 }
 
 impl PipelineRun {
+    /// The step Autopilot takes when the pipeline completes, if Autopilot launched it for a
+    /// rule that promises one: a draft pull request for an issue it built, a push for a fix
+    /// of failing checks. None for an engineer's pipeline, which stops for them.
+    pub(crate) fn autopilot_step(&self) -> Option<AutopilotStep> {
+        match (self.autopilot?, self.kind) {
+            (AutopilotRule::ImplementEasyIssue, WorkKind::Issue) => Some(AutopilotStep::Open),
+            (AutopilotRule::FixFailingCi, WorkKind::PullRequest) if self.writable_pr => {
+                Some(AutopilotStep::Push)
+            }
+            _ => None,
+        }
+    }
+
+    /// Leaves the step of the pipeline, one Autopilot launched for a step, to the engineer
+    /// when it completed with no step taken: by the engineer's answer to its decision, which
+    /// made the work theirs, as a pipeline that runs to its end marks its step under way in
+    /// the save that completes it. Returns the pipeline so left.
+    fn leave_to_its_engineer(&mut self) -> Option<Self> {
+        let left = self.status == PipelineStatus::Completed
+            && self.autopilot_step().is_some()
+            && self.autopilot_end.is_none();
+        left.then(|| {
+            let why = "it stopped for your decision".to_owned();
+            self.autopilot_end = Some(AutopilotEnd::Left { why });
+            self.clone()
+        })
+    }
+
+    /// The title of the pull request an issue's pipeline opens: the agent's when it wrote
+    /// one, else the issue's, cut to fit beside the issue's number.
+    fn pull_request_title(&self) -> String {
+        let number = format!(" (#{})", self.number);
+        let named = self
+            .pull_text
+            .as_ref()
+            .map_or(self.title.as_str(), |text| text.title.as_str());
+        let title = super::pull::title_within(
+            crate::review::one_line(named).trim_end(),
+            super::pull::TITLE_LENGTH.saturating_sub(number.chars().count()),
+        );
+        format!("{title}{number}")
+    }
+
     /// The work its stages do: an issue's for a pull request in writable "Fix & Ready" mode,
     /// whose stages implement as an issue's do, else its own kind.
     fn stage_work(&self) -> WorkKind {
@@ -257,10 +349,16 @@ impl PipelineRun {
     }
 
     /// Makes stage `index` the current one, about to run. It loses the times of an earlier try,
-    /// which may have a start and no end: one Postil died in has none, as nobody knows it.
+    /// which may have a start and no end: one Postil died in has none, as nobody knows it. An
+    /// implementer's stage also lets go of the pull request text written before it.
     fn begin_stage(&mut self, index: usize) {
         self.current_stage = index;
         let stage = &mut self.stages[index];
+        // An implementer that starts again writes its pull request again: what an earlier
+        // try wrote was of work that is not the thread's.
+        if stage.kind == StageKind::Implement {
+            self.pull_text = None;
+        }
         stage.status = StageStatus::Running;
         stage.error = None;
         stage.started_at = None;
@@ -370,6 +468,7 @@ impl PipelineRun {
                 with_team_memory_hint: false,
                 resolve_conflicts: false,
                 conflict_base_oid: None,
+                writes_pull_request: false,
             },
         )
     }
@@ -482,6 +581,10 @@ pub(crate) struct StartPipelineRequest {
     /// [`PipelineRun::evaluation`].
     #[serde(skip)]
     pub(crate) evaluation: Option<EvaluationNote>,
+    /// Set by the server when Autopilot starts the pipeline, never read from a request: see
+    /// [`PipelineRun::autopilot`].
+    #[serde(skip)]
+    pub(crate) autopilot: Option<AutopilotRule>,
 }
 
 /// Converts resolved lane stages into persisted initial stage records (stage 0 running).
@@ -562,6 +665,7 @@ mod store;
 
 #[cfg(test)]
 use store::load_pipelines;
+pub(super) use store::step_interrupted;
 #[cfg(test)]
 use store::{
     OWNER_LOCK_RETRY, hold_owner_lock, owner_lock_file, save_pipelines, save_pipelines_dropping,
@@ -571,8 +675,8 @@ pub(super) use store::{
     OwnerLockFailure, RunsOnDisk, load_pipelines_with_stamp, shared_owner_lock,
 };
 use store::{
-    PipelinesFile, fingerprint, newest_first, other_owner_alive, pipeline_diff_file,
-    pipelines_lock_file, pr_diff_of, remove_pipeline_diffs, runs_in,
+    PipelinesFile, end_if_interrupted, fingerprint, newest_first, other_owner_alive,
+    pipeline_diff_file, pipelines_lock_file, pr_diff_of, remove_pipeline_diffs, runs_in,
     save_pipelines_dropping_stamped, save_pipelines_stamped, stop_if_interrupted,
 };
 
@@ -1366,12 +1470,15 @@ impl Runner {
     }
 
     /// Whether any pipeline this process runs is currently running (including inter-stage
-    /// transitions). One another Postil process runs, loaded as running ([`load_pipelines`]),
-    /// keeps nothing busy here.
+    /// transitions), or completed with Autopilot's step for it under way: between the save of
+    /// its end and the start of its pull request work, nothing else says the project is busy.
+    /// One another Postil process runs, loaded as running ([`load_pipelines`]), keeps nothing
+    /// busy here.
     pub(super) fn has_running_pipeline(&self) -> bool {
-        lock(&self.pipelines)
-            .values()
-            .any(|p| p.status == PipelineStatus::Running && runs_here(p))
+        lock(&self.pipelines).values().any(|p| {
+            (p.status == PipelineStatus::Running || p.autopilot_end == Some(AutopilotEnd::UnderWay))
+                && runs_here(p)
+        })
     }
 
     /// Whether a pipeline this process runs is running in thread `thread`, whose id it has: its
@@ -1385,11 +1492,13 @@ impl Runner {
     /// Whether any pipeline this process runs is under way: running, or waiting at its Plan
     /// Gate. A project with one is kept open: closed, its gate could not be answered from this
     /// process, would no longer own its issue or pull request here, and would no longer hold
-    /// back Autopilot's next plan for that repository.
+    /// back Autopilot's next plan for that repository. So is one with Autopilot's step of a
+    /// completed pipeline under way, which the closed project could not finish.
     pub(crate) fn has_active_pipeline(&self) -> bool {
-        lock(&self.pipelines)
-            .values()
-            .any(|p| p.status.is_active() && runs_here(p))
+        lock(&self.pipelines).values().any(|p| {
+            (p.status.is_active() || p.autopilot_end == Some(AutopilotEnd::UnderWay))
+                && runs_here(p)
+        })
     }
 
     /// Tells the page a pipeline changed: its runs and pipelines are read again, and so is the
@@ -1633,6 +1742,9 @@ impl Runner {
             conflict_base_oid,
             owner_pid: Some(self.claim_owner()?),
             created_at: now_secs(),
+            pull_text: None,
+            autopilot: request.autopilot,
+            autopilot_end: None,
             seen: None,
         };
         Ok((draft, fork))
@@ -2334,8 +2446,9 @@ impl Runner {
         };
         let mut theirs = stored.pipelines.into_iter().find(|p| p.id == id)?;
         let print = fingerprint(&theirs);
-        let interrupted = stop_if_interrupted(&file, &mut theirs);
-        Some((theirs, print, interrupted))
+        let stopped = stop_if_interrupted(&file, &mut theirs);
+        let ended = end_if_interrupted(&file, &mut theirs);
+        Some((theirs, print, stopped || ended))
     }
 
     /// Takes a pre-read file copy of pipeline `id` (from [`Runner::load_pipeline_from_file`])
@@ -2354,8 +2467,9 @@ impl Runner {
             if mine.owner_pid == Some(std::process::id()) {
                 return;
             }
-            if mine.seen == Some(print) && !(interrupted && mine.status == PipelineStatus::Running)
-            {
+            let was_under_way = mine.status == PipelineStatus::Running
+                || mine.autopilot_end == Some(AutopilotEnd::UnderWay);
+            if mine.seen == Some(print) && !(interrupted && was_under_way) {
                 return;
             }
             // The diff is kept beside the file, not in it.
@@ -2406,6 +2520,7 @@ impl Runner {
             let print = fingerprint(&theirs);
             theirs.seen = Some(print);
             stop_if_interrupted(file, &mut theirs);
+            end_if_interrupted(file, &mut theirs);
             let replace = match map.get(&theirs.id) {
                 None => true,
                 Some(mine) => {
@@ -2700,17 +2815,20 @@ impl Runner {
         if !lock(&self.pipelines).contains_key(thread_id) {
             return;
         }
-        let (ended_id, reply_text, failure, is_follow_up, is_read_only, denied) = {
+        let (ended_id, reply_text, failure, is_follow_up, is_read_only, denied, pull_text) = {
             let state = ended.state();
             (
                 state.header.id.clone(),
-                state.reply(),
+                state.reply_without_pull_text(),
                 state.failure(),
                 state.header.follow_up.is_some(),
                 state.header.read_only,
                 state
                     .last_denied_permission()
                     .filter(|d| d.after_last_message),
+                state
+                    .pull_text()
+                    .map(|(title, body)| PullText { title, body }),
             )
         };
 
@@ -2729,6 +2847,12 @@ impl Runner {
             };
             let history_updated =
                 record_pipeline_follow_up(pipeline, &ended_id, writable_follow_up);
+            // Logged only for a writable turn that ended well: the latest one that wrote the
+            // pull request's text has the say.
+            let text_updated = pull_text.is_some();
+            if pull_text.is_some() {
+                pipeline.pull_text = pull_text;
+            }
             if pipeline.status != PipelineStatus::Running {
                 let decision_updated = pipeline.status == PipelineStatus::NeedsDecision
                     && apply_decision_follow_up(
@@ -2738,10 +2862,14 @@ impl Runner {
                         ended_well && writable_follow_up,
                         unimplemented,
                     );
-                if decision_updated || history_updated {
+                let left = pipeline.leave_to_its_engineer();
+                if decision_updated || history_updated || text_updated || left.is_some() {
                     self.persist_pipelines(&mut map);
                     drop(map);
                     self.pipeline_changed();
+                }
+                if let Some(ended) = left {
+                    self.tell_autopilot_end(&ended);
                 }
                 return;
             }
@@ -2780,10 +2908,23 @@ impl Runner {
                 StageOutcome::Failed
             };
             let step = apply_stage_outcome(pipeline, current, outcome);
+            // Saved with the pipeline's end: a Postil that closes before the step is taken
+            // leaves it said, never a completed pipeline that will be finished some day.
+            if matches!(step, Step::Done { read_only: false })
+                && pipeline.autopilot_step().is_some()
+            {
+                pipeline.autopilot_end = Some(AutopilotEnd::UnderWay);
+            }
             self.persist_pipelines(&mut map);
             step
         };
 
+        self.carry_on(thread_id, step);
+    }
+
+    /// Does what `step` says once a stage's end is recorded for the pipeline of `thread_id`:
+    /// launches its next stage, or ends it.
+    fn carry_on(self: &Arc<Self>, thread_id: &str, step: Step) {
         match step {
             // A stage that starts tells the page itself.
             Step::Launch(next) => {
@@ -2797,9 +2938,132 @@ impl Runner {
                     drop(self.end_thread(thread_id, crate::run::Ending::Discard));
                 }
                 self.pipeline_changed();
+                // The turn's end is logged and its slot let go by now: the step takes the
+                // thread's lock as the page's own Open PR and Push do.
+                self.take_autopilot_step(thread_id);
             }
             Step::Rest => self.pipeline_changed(),
         }
+    }
+
+    /// Takes the step Autopilot promises of pipeline `id`, which it launched and which just
+    /// completed ([`PipelineRun::autopilot_step`]): opens its draft pull request, or pushes
+    /// its fix, as the page's own actions do ([`Runner::open_pull_request`],
+    /// [`Runner::push_pull_request`]), with everything those refuse. The checks run here, on
+    /// the thread that ended the turn; `git push` and `gh` on the pull request thread. What
+    /// came of it is kept with the pipeline ([`AutopilotEnd`]) and told to Autopilot's
+    /// history; nothing is tried a second time. Nothing for a pipeline with no such step, or
+    /// one whose step is not marked under way (its end did not ask for it).
+    fn take_autopilot_step(self: &Arc<Self>, id: &str) {
+        let Some(pipeline) = self.pipeline(id) else {
+            return;
+        };
+        let Some(step) = pipeline.autopilot_step() else {
+            return;
+        };
+        if pipeline.autopilot_end != Some(AutopilotEnd::UnderWay) {
+            return;
+        }
+        if let Some(why) = self.left_to_the_engineer(&pipeline, step) {
+            self.end_autopilot_step(id, AutopilotEnd::Left { why });
+            return;
+        }
+        let runner = Arc::clone(self);
+        let thread = id.to_owned();
+        let after = move |failure: Option<String>| {
+            let end = failure.map_or(AutopilotEnd::Done, |why| AutopilotEnd::Failed { why });
+            runner.end_autopilot_step(&thread, end);
+        };
+        let started = match step {
+            AutopilotStep::Open => self.open_pull_request_then(id, after),
+            AutopilotStep::Push => self.push_pull_request_then(id, after),
+        };
+        if let Err(error) = started {
+            // Refused because the engineer got there first: the work is theirs, not failed.
+            let end = match self.taken_by_the_engineer(id, step) {
+                Some(why) => AutopilotEnd::Left { why },
+                None => AutopilotEnd::Failed {
+                    why: error_chain(&error),
+                },
+            };
+            self.end_autopilot_step(id, end);
+        }
+    }
+
+    /// Why `step` for thread `id` is the engineer's already, when it is: their own opening or
+    /// push of it under way in this window, or a pull request they opened.
+    fn taken_by_the_engineer(&self, id: &str, step: AutopilotStep) -> Option<String> {
+        if self.pull_work_under_way(id) {
+            return Some("your own work on its pull request was under way".to_owned());
+        }
+        let opened = step == AutopilotStep::Open
+            && crate::thread::find(&self.repo, id)
+                .ok()
+                .flatten()
+                .is_some_and(|thread| thread.pull_request.is_some());
+        opened.then(|| "its pull request was opened already".to_owned())
+    }
+
+    /// Why Autopilot does not take `step` for `pipeline`, which completed, and leaves its
+    /// work where an engineer's own pipeline stops; `None` when it takes it. A finding no
+    /// judge ruled on is unreviewed work; a pull request with no text of the agent's would
+    /// be opened with one Postil put together; and a thread that holds nothing its pull
+    /// request lacks has nothing to push.
+    fn left_to_the_engineer(&self, pipeline: &PipelineRun, step: AutopilotStep) -> Option<String> {
+        let unruled = pipeline
+            .findings
+            .iter()
+            .filter(|finding| finding.verdict.is_none())
+            .count();
+        if unruled > 0 {
+            return Some(format!(
+                "{unruled} of the reviewers' {} findings carry no verdict",
+                pipeline.findings.len()
+            ));
+        }
+        if let Some(why) = self.taken_by_the_engineer(&pipeline.id, step) {
+            return Some(why);
+        }
+        match step {
+            AutopilotStep::Open => pipeline
+                .pull_text
+                .is_none()
+                .then(|| "the agent wrote no title and text for the pull request".to_owned()),
+            AutopilotStep::Push => {
+                let ahead = crate::thread::find(&self.repo, &pipeline.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|thread| Self::has_unapplied_or_unpushed(&thread));
+                (!ahead).then(|| "its thread holds no commit the pull request lacks".to_owned())
+            }
+        }
+    }
+
+    /// Tells Autopilot's history what came of the step for `ended`, its end set.
+    fn tell_autopilot_end(&self, ended: &PipelineRun) {
+        let told = lock(&self.autopilot_ended_callback).clone();
+        if let Some(tell) = told {
+            tell(self.repo.root(), ended);
+        }
+    }
+
+    /// Records what came of Autopilot's step for pipeline `id`, and tells Autopilot's history
+    /// and the page. The history first: a page that sees the pipeline's step ended finds it
+    /// there.
+    fn end_autopilot_step(&self, id: &str, end: AutopilotEnd) {
+        let Some(mut ended) = self.pipeline(id) else {
+            return;
+        };
+        ended.autopilot_end = Some(end.clone());
+        self.tell_autopilot_end(&ended);
+        {
+            let mut map = lock(&self.pipelines);
+            if let Some(pipeline) = map.get_mut(id) {
+                pipeline.autopilot_end = Some(end);
+                self.persist_pipelines(&mut map);
+            }
+        }
+        self.pipeline_changed();
     }
 
     /// Why the turn of `ended`, which ended well in thread `thread_id`, implemented nothing a
@@ -3036,6 +3300,7 @@ impl Runner {
                         with_team_memory_hint: pipeline.use_memory,
                         resolve_conflicts: pipeline.resolve_conflicts,
                         conflict_base_oid,
+                        writes_pull_request: pipeline.kind == WorkKind::Issue,
                     },
                 )
             }
@@ -3045,7 +3310,12 @@ impl Runner {
             }
             (WorkKind::Issue, StageKind::ReviewJudge) => {
                 let work = self.work_for_issue_review(pipeline, mem_block);
-                review::judge_prompt(&work, &pipeline.findings)
+                let mut prompt = review::judge_prompt(&work, &pipeline.findings);
+                // The judge that fixes writes last, so the pull request's text is its to say.
+                if pipeline.kind == WorkKind::Issue {
+                    prompt.push_str(&lane::pull_request_ask_of_judge());
+                }
+                prompt
             }
             (WorkKind::PullRequest, StageKind::Plan) => lane::pr_context_prompt(&task, &mem_block),
             (WorkKind::PullRequest, StageKind::ReviewPropose) => {
@@ -3123,12 +3393,7 @@ impl Runner {
         if pipeline.kind != WorkKind::Issue {
             return None;
         }
-        let number = format!(" (#{})", pipeline.number);
-        let title = super::pull::title_within(
-            crate::review::one_line(&pipeline.title).trim_end(),
-            super::pull::TITLE_LENGTH.saturating_sub(number.chars().count()),
-        );
-        let title = format!("{title}{number}");
+        let title = pipeline.pull_request_title();
 
         // Resolve the Implement stage run strictly (never fall back to a Plan stage run) and look
         // up only the latest completed writable follow-up *after* `impl_id` (skipping revised
@@ -3157,6 +3422,23 @@ impl Runner {
             pipeline.lane.label(),
             pipeline.id
         );
+
+        // What the files' lines in "Changes" say of each: the latest author's report.
+        let report = followup_summary
+            .as_ref()
+            .and_then(|s| s.report.as_ref())
+            .or_else(|| impl_summary.as_ref().and_then(|s| s.report.as_ref()));
+
+        // The agent that did the work wrote the pull request: its title and its text as they
+        // are, with the files Postil saw change. Nothing else is put together around them.
+        if let Some(text) = &pipeline.pull_text {
+            let written = crate::notes::closed_fences(text.body.trim());
+            body.push_str(&format!("\n{written}\n"));
+            if let Some(changes_md) = super::pull::format_pr_changes(changed, report) {
+                body.push_str(&format!("\n### Changes\n{changes_md}\n"));
+            }
+            return Some((title, within_body(body, TEXT_GOES_ON)));
+        }
 
         // 1. Summary: plan summary/approach and/or agent implementation reply.
         let agent_reply = impl_summary
@@ -3192,10 +3474,6 @@ impl Runner {
         }
 
         // 2. Changes: files touched in fork..tip, annotated with author report reasons if present.
-        let report = followup_summary
-            .as_ref()
-            .and_then(|s| s.report.as_ref())
-            .or_else(|| impl_summary.as_ref().and_then(|s| s.report.as_ref()));
         if let Some(changes_md) = super::pull::format_pr_changes(changed, report) {
             body.push_str(&format!("\n### Changes\n{changes_md}\n"));
         }
@@ -3219,14 +3497,26 @@ impl Runner {
             body.push_str(&format!("\n### Verification\n{verify_md}\n"));
         }
 
-        if body.chars().count() > super::pull::BODY_LENGTH {
-            let cut: String = body.chars().take(super::pull::BODY_LENGTH).collect();
-            // A cut inside a code block would put the line below inside it.
-            body = crate::notes::closed_fences(&cut).into_owned();
-            body.push_str("\n\n(The plan goes on; the rest is in Postil.)");
-        }
-        Some((title, body))
+        Some((title, within_body(body, PLAN_GOES_ON)))
     }
+}
+
+/// What a pull request's body put together from the plan ends on when it was cut.
+const PLAN_GOES_ON: &str = "(The plan goes on; the rest is in Postil.)";
+
+/// What a pull request's body the agent wrote ends on when it was cut.
+const TEXT_GOES_ON: &str = "(The text goes on; the rest is in Postil.)";
+
+/// A pull request's `body` in what GitHub takes of one, ending on `goes_on` when it was cut.
+fn within_body(mut body: String, goes_on: &str) -> String {
+    if body.chars().count() > super::pull::BODY_LENGTH {
+        let cut: String = body.chars().take(super::pull::BODY_LENGTH).collect();
+        // A cut inside a code block would put the line below inside it.
+        body = crate::notes::closed_fences(&cut).into_owned();
+        body.push_str("\n\n");
+        body.push_str(goes_on);
+    }
+    body
 }
 
 /// Keeps writable pipeline follow-ups (`NeedsDecision` answers, Fix CI, Address Comments) in

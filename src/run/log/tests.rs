@@ -702,7 +702,7 @@ fn a_call_s_growing_output_is_recorded_to_a_bound_and_then_at_its_end() {
     let root = temp.path();
     let update = |json: serde_json::Value| {
         let update: SessionUpdate = serde_json::from_value(json).unwrap();
-        run.record_event(Event::Update(update), None, None, root);
+        run.record_event(Event::Update(update), Vec::new(), None, root);
     };
     let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
     update(serde_json::json!({
@@ -766,7 +766,7 @@ fn a_call_past_the_bound_that_ends_with_no_output_shows_its_last() {
     let root = temp.path();
     let update = |json: serde_json::Value| {
         let update: SessionUpdate = serde_json::from_value(json).unwrap();
-        run.record_event(Event::Update(update), None, None, root);
+        run.record_event(Event::Update(update), Vec::new(), None, root);
     };
     let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
     update(serde_json::json!({
@@ -798,7 +798,7 @@ fn a_call_s_growing_diff_is_recorded_to_a_bound() {
     let root = temp.path();
     let update = |json: serde_json::Value| {
         let update: SessionUpdate = serde_json::from_value(json).unwrap();
-        run.record_event(Event::Update(update), None, None, root);
+        run.record_event(Event::Update(update), Vec::new(), None, root);
     };
     let path = root.join("a.rs");
     update(serde_json::json!({
@@ -839,7 +839,7 @@ fn a_tool_update_that_repeats_its_call_s_output_is_kept_without_it() {
     let root = temp.path();
     let update = |json: serde_json::Value| {
         let update: SessionUpdate = serde_json::from_value(json).unwrap();
-        run.record_event(Event::Update(update), None, None, root);
+        run.record_event(Event::Update(update), Vec::new(), None, root);
     };
     let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
     update(serde_json::json!({

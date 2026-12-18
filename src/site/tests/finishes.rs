@@ -1,0 +1,565 @@
+//! How a pipeline's work reaches GitHub: the pull request's title and text as the agent that
+//! did the work wrote them (`written.rs`), and the step Autopilot takes of itself when a
+//! pipeline it launched completes (`Runner::take_autopilot_step`): a draft pull request for
+//! an issue it built, a push for a fix of failing checks. Against a real remote (a bare
+//! repository beside the test's) and a fake `gh` first on the search path, which writes its
+//! arguments to `calls` beside it and a new pull request's body to `body`, fails while a
+//! `fail` file is there, and gives a pull request's head from `head` and `branch`.
+
+use super::hub::{enable_autopilot, sample_auto_issue, sample_opened_event};
+use super::pipeline::{issue, pipeline, start, thread_record, wait_for_pipeline};
+use super::pull::{ask, settled};
+use super::*;
+
+const AUTOPILOT: &str = "postil://localhost/api/autopilot";
+
+const FAKE_GH: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+echo "$*" >> "$dir/calls"
+if [ -f "$dir/fail" ]; then
+  echo "gh: not logged in to github.com" >&2
+  exit 1
+fi
+case "$1 $2" in
+"pr create") cat > "$dir/body"; echo "https://github.com/owner/repo/pull/7" ;;
+"pr diff") printf 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n' ;;
+"pr view") printf '{"number":12,"title":"Make a say b","headRefOid":"%s","headRefName":"%s","isCrossRepository":false}\n' \
+  "$(cat "$dir/head" 2>/dev/null)" "$(cat "$dir/branch" 2>/dev/null)" ;;
+"repo view") echo https://github.com/owner/repo ;;
+esac
+"#;
+
+/// A repository whose `origin` is a bare repository beside it, with `trunk` pushed, and a
+/// site whose agent is the fake agent in `scenario` and whose search path finds the fake `gh`
+/// first. Returns the folder of the fake `gh`, and the bare repository.
+fn published(name: &str, scenario: &str) -> (TempRepo, Site, mpsc::Receiver<()>, PathBuf, PathBuf) {
+    let repo = TempRepo::new(name);
+    repo.write("a.txt", "a\n");
+    let gh = repo.home().join("test-gh");
+    fs::create_dir_all(&gh).unwrap();
+    fs::write(gh.join("gh"), FAKE_GH).unwrap();
+    fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let bare = repo.home().join("remote.git");
+    git_out(
+        &repo.root,
+        &["init", "--quiet", "--bare", bare.to_str().unwrap()],
+    );
+    let (site, nudges) = super::pipeline::site_with(&repo, scenario, std::slice::from_ref(&gh));
+    repo.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
+    repo.git(&["push", "--quiet", "origin", "trunk"]);
+    (repo, site, nudges, gh, bare)
+}
+
+/// What the fake `gh` was asked, a line a call; empty before any.
+fn calls(gh: &Path) -> String {
+    fs::read_to_string(gh.join("calls")).unwrap_or_default()
+}
+
+/// How many pull requests the fake `gh` was asked to open.
+fn opened(gh: &Path) -> usize {
+    calls(gh).matches("pr create").count()
+}
+
+/// The pipeline of item `number` once Autopilot's step for it is over, however it ended.
+fn stepped(site: &Site, number: u64) -> serde_json::Value {
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let list = get_json(site, "postil://localhost/api/pipelines");
+        let found = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pipeline| pipeline["number"] == number);
+        if let Some(found) = found
+            && !found["autopilotEnd"].is_null()
+            && found["autopilotEnd"]["state"] != "underWay"
+        {
+            return found.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Autopilot's step for #{number} never ended: {list}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Autopilot's history, newest first, as `(outcome, detail)`.
+fn history(site: &Site) -> Vec<(String, String)> {
+    get_json(site, AUTOPILOT)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["outcome"].as_str().unwrap().to_owned(),
+                entry["detail"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Has Autopilot build issue `number`, labelled for it, and returns its pipeline once
+/// Autopilot's step for it is over.
+fn built_by_autopilot(site: &Site, repo: &TempRepo, number: u64) -> serde_json::Value {
+    enable_autopilot(site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let item = sample_auto_issue(&path, number, "Fix the typo");
+    site.hub.seed_snapshot(&path, vec![item.clone()]);
+    let event = sample_opened_event("ev-built", &item);
+    site.process_autopilot_events(std::slice::from_ref(&event), std::slice::from_ref(&item));
+    let done = stepped(site, number);
+    // The same event again launches nothing, and takes no step a second time.
+    site.process_autopilot_events(&[event], &[item]);
+    done
+}
+
+/// The implementer ends its reply with the pull request between marks and its report after
+/// them. Both are read: the report is the reply's last block still, and the pull request an
+/// engineer then asks for is opened with the agent's title and text, not with what it said
+/// in the middle of its turn. An engineer's own pipeline stops for them, as it did.
+#[test]
+fn a_pull_request_is_opened_with_the_title_and_text_its_agent_wrote() {
+    let (repo, site, nudges, gh, _bare) = published("finish-agent-text", "pipeline-pr");
+    let id = start(&site, &issue("easy", 61, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(
+        done["pullText"],
+        serde_json::json!({
+            "title": "Split the slot lock",
+            "body": "Runs no longer wait on each other.\n\n```json\n{\"example\": true}\n```",
+        }),
+        "{done}"
+    );
+    assert!(done["autopilot"].is_null(), "{done}");
+    assert!(done["autopilotEnd"].is_null(), "{done}");
+
+    // The run logs both blocks: the pull request's as the reply holds it, and the report.
+    let implement = done["implementRunId"].as_str().unwrap();
+    let run = get_json(&site, &format!("{RUN}?id={implement}"));
+    let entry = |kind: &str| {
+        run["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["kind"] == kind)
+            .unwrap_or_else(|| panic!("no {kind} in {run}"))
+            .clone()
+    };
+    let block = entry("pullText")["block"].as_str().unwrap().to_owned();
+    assert!(block.starts_with("<pull-request>\n<title>Split"), "{block}");
+    assert!(block.ends_with("</body>\n</pull-request>"), "{block}");
+    assert_eq!(
+        entry("report")["report"]["checks"][0]["command"],
+        "cargo test",
+        "{run}"
+    );
+
+    // Nothing was opened for an engineer's pipeline: it waits for them.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+    assert!(thread_record(&repo, &id)["pullRequest"].is_null());
+
+    assert_eq!(ask(&site, "pr", &id).0, StatusCode::OK);
+    let record = settled(&site, &nudges, &id);
+    assert_eq!(
+        record["pullRequest"]["url"], "https://github.com/owner/repo/pull/7",
+        "{record}"
+    );
+    let branch = record["branch"].as_str().unwrap();
+    assert!(
+        calls(&gh).contains(&format!(
+            "pr create --draft --base trunk --head {branch} --title Split the slot lock \
+             (#61) --body-file -"
+        )),
+        "{}",
+        calls(&gh)
+    );
+    let body = fs::read_to_string(gh.join("body")).unwrap();
+    assert_eq!(
+        body,
+        format!(
+            "Closes #61\n\nImplemented in Postil (Easy Lane, thread {id}).\n\nRuns no longer \
+             wait on each other.\n\n```json\n{{\"example\": true}}\n```\n\n### Changes\n- `A` \
+             `implemented.txt`\n"
+        )
+    );
+}
+
+/// The judge that fixes writes last: the text it writes of the work replaces the
+/// implementer's, and its verdicts are read as they were.
+#[test]
+fn the_judge_that_fixes_has_the_say_on_the_pull_request_s_text() {
+    let (_repo, site, nudges, gh, _bare) = published("finish-judge-text", "pipeline-pr-finds");
+    let id = start(&site, &issue("middle", 53, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(done["findings"][0]["verdict"]["word"], "accepted", "{done}");
+    assert_eq!(done["pullText"]["title"], "Read the slot lazily", "{done}");
+
+    assert_eq!(ask(&site, "pr", &id).0, StatusCode::OK);
+    settled(&site, &nudges, &id);
+    let body = fs::read_to_string(gh.join("body")).unwrap();
+    assert!(
+        body.contains("\n\nThe judge's account of the work.\n\n### Changes\n"),
+        "{body}"
+    );
+    assert!(!body.contains("Runs no longer wait"), "{body}");
+}
+
+/// A turn that ends badly logs no pull request, however whole the one its reply holds: its
+/// work is not what a pull request would be opened with.
+#[test]
+fn a_turn_that_ends_badly_logs_no_pull_request() {
+    let (_repo, site, nudges, _gh, _bare) = published("finish-refused", "pipeline-pr-refused");
+    let id = start(&site, &issue("easy", 61, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "failed");
+    assert!(done["pullText"].is_null(), "{done}");
+    let implement = done["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stage| stage["kind"] == "implement")
+        .and_then(|stage| stage["runId"].as_str())
+        .unwrap_or_else(|| panic!("no implementer's run in {done}"));
+    let run = get_json(&site, &format!("{RUN}?id={implement}"));
+    let entries = run["entries"].as_array().unwrap();
+    assert!(
+        entries.iter().any(|entry| entry["kind"] == "message"
+            && entry["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("<pull-request>")),
+        "{run}"
+    );
+    assert!(
+        entries.iter().all(|entry| entry["kind"] != "pullText"),
+        "{run}"
+    );
+}
+
+/// An agent that wrote no pull request leaves Postil to put one together, from the message
+/// its implementer ended on alone: never from what it said before that.
+#[test]
+fn without_the_agent_s_text_a_pull_request_says_only_what_its_implementer_ended_on() {
+    let (_repo, site, nudges, gh, _bare) = published("finish-no-text", "pipeline");
+    let id = start(&site, &issue("easy", 61, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert!(done["pullText"].is_null(), "{done}");
+
+    assert_eq!(ask(&site, "pr", &id).0, StatusCode::OK);
+    settled(&site, &nudges, &id);
+    assert!(
+        calls(&gh).contains("--title Split the slot lock (#61) --body-file -"),
+        "{}",
+        calls(&gh)
+    );
+    let body = fs::read_to_string(gh.join("body")).unwrap();
+    assert!(
+        body.starts_with(&format!(
+            "Closes #61\n\nImplemented in Postil (Easy Lane, thread {id}).\n\n### \
+             Summary\nImplemented changes.\n\n### Changes\n"
+        )),
+        "{body}"
+    );
+    // The fake agent says its prompt back first, and counts its prompts: neither is its end.
+    assert!(
+        !body.contains("got ") && !body.contains("prompt 1"),
+        "{body}"
+    );
+}
+
+/// An issue Autopilot builds ends as a draft pull request, opened once with the agent's
+/// title and text, and its history says so.
+#[test]
+fn an_issue_autopilot_builds_ends_as_a_draft_pull_request_opened_once() {
+    let (repo, site, nudges, gh, bare) = published("finish-autopilot-opens", "pipeline-pr");
+    let done = built_by_autopilot(&site, &repo, 5);
+    assert_eq!(done["autopilot"], "implementEasyIssue", "{done}");
+    assert_eq!(done["autopilotEnd"], serde_json::json!({ "state": "done" }));
+    let id = done["id"].as_str().unwrap();
+
+    let record = settled(&site, &nudges, id);
+    assert_eq!(
+        record["pullRequest"]["url"], "https://github.com/owner/repo/pull/7",
+        "{record}"
+    );
+    assert_eq!(record["pullRequest"]["isDraft"], true, "{record}");
+    let branch = record["branch"].as_str().unwrap();
+    assert_eq!(
+        git_out(&bare, &["rev-parse", &format!("refs/heads/{branch}")]),
+        record["tip"].as_str().unwrap()
+    );
+    assert_eq!(opened(&gh), 1, "{}", calls(&gh));
+    assert!(
+        calls(&gh).contains("pr create --draft --base trunk")
+            && calls(&gh).contains("--title Split the slot lock (#5) --body-file -"),
+        "{}",
+        calls(&gh)
+    );
+    let body = fs::read_to_string(gh.join("body")).unwrap();
+    assert!(
+        body.starts_with("Closes #5\n\nImplemented in Postil (Easy Lane"),
+        "{body}"
+    );
+    assert!(
+        body.contains("Runs no longer wait on each other."),
+        "{body}"
+    );
+
+    let history = history(&site);
+    assert_eq!(history.len(), 2, "{history:?}");
+    assert_eq!(
+        history[0],
+        (
+            "openedPullRequest".to_owned(),
+            "Opened the draft pull request".to_owned()
+        )
+    );
+    assert_eq!(history[1].0, "launched");
+    // Kept with the pipeline: a window opened later reads it from the file.
+    let stored = fs::read_to_string(repo.root.join(".git/postil/pipelines.json")).unwrap();
+    assert!(
+        stored.contains(r#""autopilot": "implementEasyIssue""#),
+        "{stored}"
+    );
+    assert!(stored.contains(r#""state": "done""#), "{stored}");
+}
+
+/// With no text of the agent's, Autopilot opens nothing: the work waits at Open PR as an
+/// engineer's would, the pipeline and the history say why, and the engineer's own Open PR
+/// opens it.
+#[test]
+fn autopilot_opens_no_pull_request_its_agent_wrote_no_text_for() {
+    let (repo, site, nudges, gh, _bare) = published("finish-autopilot-leaves", "pipeline");
+    let done = built_by_autopilot(&site, &repo, 5);
+    let why = "the agent wrote no title and text for the pull request";
+    assert_eq!(
+        done["autopilotEnd"],
+        serde_json::json!({ "state": "left", "why": why })
+    );
+    let id = done["id"].as_str().unwrap();
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+    assert!(thread_record(&repo, id)["pullRequest"].is_null());
+    assert_eq!(
+        history(&site)[0],
+        (
+            "skippedPullRequest".to_owned(),
+            format!("Left for you to open the draft pull request: {why}")
+        )
+    );
+
+    assert_eq!(ask(&site, "pr", id).0, StatusCode::OK);
+    let record = settled(&site, &nudges, id);
+    assert!(!record["pullRequest"].is_null(), "{record}");
+    assert_eq!(opened(&gh), 1);
+    assert_eq!(
+        history(&site).len(),
+        2,
+        "an engineer's step is not Autopilot's"
+    );
+}
+
+/// A pull request `gh` refuses to open is not tried again: the pipeline keeps why, the
+/// thread shows it as any failed opening, and the engineer's Open PR opens it later.
+#[test]
+fn a_draft_autopilot_could_not_open_says_why_and_is_not_tried_again() {
+    let (repo, site, nudges, gh, _bare) = published("finish-autopilot-fails", "pipeline-pr");
+    fs::write(gh.join("fail"), "").unwrap();
+    let done = built_by_autopilot(&site, &repo, 5);
+    let id = done["id"].as_str().unwrap();
+    assert_eq!(done["autopilotEnd"]["state"], "failed", "{done}");
+    let why = done["autopilotEnd"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("gh pr create failed") && why.contains("not logged in"),
+        "{why}"
+    );
+    let record = settled(&site, &nudges, id);
+    assert_eq!(record["pullRequestWork"]["kind"], "failed", "{record}");
+    assert_eq!(record["pullRequestWork"]["error"], why, "{record}");
+    assert!(record["pullRequest"].is_null(), "{record}");
+    assert_eq!(
+        history(&site)[0],
+        (
+            "failed".to_owned(),
+            format!("Could not open the draft pull request: {why}")
+        )
+    );
+
+    // Nothing tries again, with `gh` working again or not.
+    fs::remove_file(gh.join("fail")).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(opened(&gh), 1, "{}", calls(&gh));
+    assert_eq!(pipeline(&site, id)["autopilotEnd"]["state"], "failed");
+
+    assert_eq!(ask(&site, "pr", id).0, StatusCode::OK);
+    let record = settled(&site, &nudges, id);
+    assert!(!record["pullRequest"].is_null(), "{record}");
+    assert_eq!(opened(&gh), 2);
+}
+
+/// A pull request of the signed-in user whose checks fail, on branch `feature/fix` at the
+/// repository's head, as the Hub holds it and as the fake `gh` gives it; and the event of
+/// its failure.
+fn failing_pull_request(
+    repo: &TempRepo,
+    site: &Site,
+    gh: &Path,
+) -> (crate::hub::HubItem, crate::hub::HubEvent) {
+    let mut settings = get_json(site, SETTINGS)["settings"].clone();
+    settings["autopilot"] = serde_json::json!({
+        "enabled": true,
+        "syncIntervalSecs": 120,
+        "notifications": "off",
+        "maxConcurrentPipelines": 1,
+        "quotaPauseThresholdPercent": 80,
+        "autoReviewPrs": false,
+        "autoPlanHighPriorityIssues": false,
+        "autoFixMyFailingCi": true,
+        "ignoreLabels": [],
+    });
+    let (status, reply) = save(site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    site.autopilot.set_gh_user("github.com", Some("alice"));
+
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    repo.git(&["push", "--quiet", "origin", "HEAD:refs/heads/feature/fix"]);
+    fs::write(gh.join("head"), &head).unwrap();
+    fs::write(gh.join("branch"), "feature/fix").unwrap();
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pr = sample_auto_issue(&path, 12, "Make a say b");
+    pr.kind = WorkKind::PullRequest;
+    pr.url = "https://github.com/org/bg-b/pull/12".to_owned();
+    pr.labels = Vec::new();
+    pr.head_oid = Some(head.clone());
+    pr.head_ref = Some("feature/fix".to_owned());
+    pr.base_ref = Some("trunk".to_owned());
+    pr.checks_state = Some("failing".to_owned());
+    pr.settled_checks = crate::hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
+    pr.author = "alice".to_owned();
+    site.hub.seed_snapshot(&path, vec![pr.clone()]);
+    let mut failed = sample_opened_event("ev-ci", &pr);
+    failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
+    (pr, failed)
+}
+
+/// A fix Autopilot makes of a pull request's failing checks is pushed to the pull request's
+/// branch, once, as the Push button pushes; the same pipeline started by an engineer waits
+/// for their Push.
+#[test]
+fn a_fix_autopilot_makes_of_failing_checks_is_pushed_once() {
+    let (repo, site, nudges, gh, bare) = published("finish-autopilot-pushes", "pipeline");
+    let (pr, failed) = failing_pull_request(&repo, &site, &gh);
+    let head = pr.head_oid.clone().unwrap();
+    let on_remote = || git_out(&bare, &["rev-parse", "refs/heads/feature/fix"]);
+
+    // An engineer's own Fix & Ready of it stops for their Push.
+    let own = start(
+        &site,
+        &serde_json::json!({
+            "lane": "easy",
+            "kind": "pullRequest",
+            "number": 12,
+            "title": "Make a say b",
+            "url": "https://github.com/org/bg-b/pull/12",
+            "writablePr": true,
+            "baseBranch": "trunk",
+            "headBranch": "feature/fix",
+            "headOid": head,
+        }),
+    );
+    let done = wait_for_pipeline(&site, &nudges, &own, "completed");
+    assert!(done["autopilotEnd"].is_null(), "{done}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(on_remote(), head, "nothing was pushed");
+    let (status, reply) = post(
+        &site,
+        "postil://localhost/api/lane/gate/discard",
+        &serde_json::json!({ "pipeline": own }).to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+    let done = stepped(&site, 12);
+    assert_eq!(done["autopilot"], "fixFailingCi", "{done}");
+    assert_eq!(done["autopilotEnd"], serde_json::json!({ "state": "done" }));
+    let id = done["id"].as_str().unwrap();
+    let record = settled(&site, &nudges, id);
+    assert_ne!(record["tip"], head.as_str(), "{record}");
+    assert_eq!(
+        record["pullRequest"]["lastPushed"], record["tip"],
+        "{record}"
+    );
+    assert_eq!(on_remote(), record["tip"].as_str().unwrap());
+    assert_eq!(
+        git_out(&bare, &["rev-parse", "refs/heads/feature/fix~1"]),
+        head,
+        "a fast-forward of the branch"
+    );
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+    assert_eq!(
+        history(&site)[0],
+        (
+            "pushedFix".to_owned(),
+            "Pushed the fix to the pull request".to_owned()
+        )
+    );
+}
+
+/// The pull request's branch moved on the remote since the fix started from it: the push is
+/// refused as the Push button's is, never forced, and not tried again.
+#[test]
+fn a_fix_the_remote_refuses_is_not_forced_and_says_why() {
+    let (repo, site, nudges, gh, bare) = published("finish-autopilot-refused", "pipeline");
+    let (pr, failed) = failing_pull_request(&repo, &site, &gh);
+    // Pushed to from elsewhere, and `gh` still gives the head before that.
+    repo.write("elsewhere.txt", "elsewhere\n");
+    repo.commit();
+    repo.git(&["push", "--quiet", "origin", "HEAD:refs/heads/feature/fix"]);
+    let moved = git_out(&bare, &["rev-parse", "refs/heads/feature/fix"]);
+    assert_ne!(Some(&moved), pr.head_oid.as_ref());
+
+    site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+    let done = stepped(&site, 12);
+    let id = done["id"].as_str().unwrap();
+    assert_eq!(done["autopilotEnd"]["state"], "failed", "{done}");
+    let why = done["autopilotEnd"]["why"].as_str().unwrap().to_owned();
+    assert!(why.contains("git push"), "{why}");
+    assert_eq!(
+        git_out(&bare, &["rev-parse", "refs/heads/feature/fix"]),
+        moved,
+        "the remote's branch is as it was"
+    );
+    let record = settled(&site, &nudges, id);
+    assert_eq!(record["pullRequestWork"]["error"], why.as_str(), "{record}");
+    assert_ne!(
+        record["pullRequest"]["lastPushed"], record["tip"],
+        "{record}"
+    );
+    assert_eq!(
+        history(&site)[0],
+        (
+            "failed".to_owned(),
+            format!("Could not push the fix: {why}")
+        )
+    );
+    // The event again, at the same head, fixes nothing a second time and pushes nothing.
+    site.process_autopilot_events(&[failed], &[pr]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(history(&site).len(), 2, "{:?}", history(&site));
+    assert_eq!(pipeline(&site, id)["autopilotEnd"]["why"], why.as_str());
+}
+
+/// The pull request was merged while its fix ran, and GitHub deleted its branch: the push
+/// is refused, and the branch is not made again.
+#[test]
+fn a_fix_of_a_pull_request_whose_branch_is_gone_is_not_pushed() {
+    let (repo, site, _nudges, gh, bare) = published("finish-autopilot-gone", "pipeline");
+    let (pr, failed) = failing_pull_request(&repo, &site, &gh);
+    git_out(&bare, &["branch", "--quiet", "-D", "feature/fix"]);
+
+    site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+    let done = stepped(&site, 12);
+    assert_eq!(done["autopilotEnd"]["state"], "failed", "{done}");
+    let branches = git_out(&bare, &["branch", "--list", "feature/fix"]);
+    assert!(branches.trim().is_empty(), "made again: {branches}");
+}

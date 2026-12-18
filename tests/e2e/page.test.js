@@ -6796,6 +6796,9 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
         },
       ],
       findings: [],
+      // Launched by Autopilot, which did not open its pull request and says why.
+      autopilot: "implementEasyIssue",
+      autopilotEnd: { state: "left", why: "the agent wrote no title and text for it" },
     },
     {
       id: "R81",
@@ -6816,6 +6819,9 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
         },
       ],
       findings: [],
+      // A step that failed, said no longer once the pull request is open.
+      autopilot: "implementEasyIssue",
+      autopilotEnd: { state: "failed", why: "gh said no" },
     },
   ];
   const threads = {
@@ -6879,6 +6885,12 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await stageOf(page, "open_pr").waitFor();
   assert.equal(await view.locator(".lifecycle-stepper").count(), 0);
   await view.locator('button.is-main[data-focus-key="pr:R80"]', { hasText: "Open PR" }).waitFor();
+  await view
+    .locator(".autopilot-step", {
+      hasText:
+        "Autopilot left this for you to open the draft pull request: the agent wrote no title and text for it",
+    })
+    .waitFor();
   assert.equal(await view.locator('button[data-focus-key="apply:R80"]').count(), 0);
   // Applying it here is behind More.
   await view.locator(".runs-more-btn").click();
@@ -6891,6 +6903,7 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await page.locator("#hub").getByRole("button", { name: "Merge…" }).click();
   const mergeBtn = view.locator('button.is-main[data-focus-key="merge:R81"]');
   await mergeBtn.waitFor();
+  assert.equal(await view.locator(".autopilot-step").count(), 0);
   await mergeBtn.click();
   assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
   await mergeBtn.click();

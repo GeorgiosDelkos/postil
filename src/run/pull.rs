@@ -24,7 +24,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
@@ -32,6 +32,7 @@ use crate::agents::find_program;
 use crate::error::{Error, Result, error_chain};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
+use crate::repo::PushTarget;
 use crate::run::conflicts::Prepared;
 use crate::run::log::hold_thread_lock;
 use crate::run::{PrChange, Runner};
@@ -217,6 +218,21 @@ impl Runner {
     /// one whose pull request work is under way; [`Error::PullRequestRefused`] with the reason
     /// (module docs); as [`thread::check`], for work Postil did not commit; and the git errors.
     pub(crate) fn open_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
+        self.open_pull_request_then(id, |_| {})
+    }
+
+    /// [`Runner::open_pull_request`], with `after` called once the work it started has
+    /// ended and is no longer under way: with why it failed, or `None` when the pull request
+    /// is open. Not called when this returns an error, as nothing was started.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::open_pull_request`].
+    pub(super) fn open_pull_request_then(
+        self: &Arc<Self>,
+        id: &str,
+        after: impl FnOnce(Option<String>) + Send + 'static,
+    ) -> Result<()> {
         // Before the thread's lock, which an opening of this window holds: taking it again
         // would wait out its patience and blame another window.
         self.refuse_during_pull_work(id)?;
@@ -226,7 +242,7 @@ impl Runner {
         self.begin_pull_work(id, PullWork::Opening)?;
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
-        self.spawn_pull_work(id, move |search_path| {
+        self.spawn_pull_work_then(id, after, move |search_path| {
             let Opening {
                 thread,
                 remote,
@@ -238,9 +254,15 @@ impl Runner {
                 lock: held,
             } = opening;
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-            runner
-                .repo
-                .push_commit_to(&remote, &tip, &thread.branch, search_path)?;
+            runner.repo.push_commit_to(
+                &remote,
+                &tip,
+                &PushTarget {
+                    branch: &thread.branch,
+                    expected: None,
+                },
+                search_path,
+            )?;
             let new = NewPullRequest {
                 base: &base,
                 head: &thread.branch,
@@ -419,7 +441,7 @@ impl Runner {
         let pull_url = pull.url.clone();
         let after_runner = Arc::clone(self);
         let after_id = id.to_owned();
-        let observed = Arc::new(std::sync::Mutex::new(None::<PullState>));
+        let observed = Arc::new(Mutex::new(None::<PullState>));
         let observed_writer = Arc::clone(&observed);
         self.spawn_job_with_after(
             id,
@@ -476,6 +498,20 @@ impl Runner {
     /// [`Error::NoHome`], [`Error::TurnRunning`], [`Error::RunElsewhere`], [`Error::BadRequest`]
     /// when the thread has no open PR or PR work is already in flight, or git errors.
     pub(crate) fn push_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
+        self.push_pull_request_then(id, |_| {})
+    }
+
+    /// [`Runner::push_pull_request`], with `after` as [`Runner::open_pull_request_then`]
+    /// calls it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::push_pull_request`].
+    pub(super) fn push_pull_request_then(
+        self: &Arc<Self>,
+        id: &str,
+        after: impl FnOnce(Option<String>) + Send + 'static,
+    ) -> Result<()> {
         self.refuse_during_pull_work(id)?;
         let push = self.check_pushing(id)?;
         self.begin_pull_work(id, PullWork::Pushing)?;
@@ -487,11 +523,22 @@ impl Runner {
             .as_ref()
             .and_then(|pr| pr.target_ref.clone())
             .unwrap_or_else(|| push.thread.branch.clone());
-        self.spawn_pull_work(id, move |search_path| {
+        self.spawn_pull_work_then(id, after, move |search_path| {
             let _lock = push.lock;
+            // Onto the head last pushed, or the one GitHub gave when the pipeline started: a
+            // pull request merged or pushed to meanwhile is not pushed to again.
+            let expected = push
+                .thread
+                .pull_request
+                .as_ref()
+                .and_then(|pr| pr.last_pushed.as_deref());
+            let target = PushTarget {
+                branch: &target_ref,
+                expected,
+            };
             runner
                 .repo
-                .push_commit_to(&push.remote, &push.tip, &target_ref, search_path)?;
+                .push_commit_to(&push.remote, &push.tip, &target, search_path)?;
             if let Some(pr) = &push.thread.pull_request {
                 runner.notify_pr_changed(&pr.url, PrChange::Pushed(&push.tip));
             }
@@ -1140,6 +1187,13 @@ impl Runner {
         Ok(lock)
     }
 
+    /// Whether pull request work is under way for thread `id` in this window.
+    pub(super) fn pull_work_under_way(&self, id: &str) -> bool {
+        lock(&self.pull_work)
+            .get(id)
+            .is_some_and(PullWork::under_way)
+    }
+
     /// Refuses while pull request work is under way for thread `id` in this window: the work
     /// holds the thread's lock, which a turn or another action would wait out and then blame
     /// on another window.
@@ -1178,6 +1232,27 @@ impl Runner {
         self.spawn_job(id, true, job);
     }
 
+    /// As [`Runner::spawn_pull_work`], then calls `after` with why the work failed, as the
+    /// thread's [`PullWork`] now says it, or `None` when it did not.
+    fn spawn_pull_work_then(
+        self: &Arc<Self>,
+        id: &str,
+        after: impl FnOnce(Option<String>) + Send + 'static,
+        job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
+    ) {
+        let runner = Arc::clone(self);
+        let thread_id = id.to_owned();
+        self.spawn_job_with_after(id, true, job, move |ok| {
+            let failure = (!ok).then(|| match lock(&runner.pull_work).get(&thread_id) {
+                Some(PullWork::Failed { error, .. }) => error.clone(),
+                // A failure the map no longer holds (an action of the page's replaced it) is
+                // one all the same.
+                _ => "it failed".to_owned(),
+            });
+            after(failure);
+        });
+    }
+
     /// Issue number associated with pipeline `id`, if `id` is an Issue pipeline.
     fn linked_issue_numbers_for(&self, id: &str) -> Vec<u64> {
         self.pipeline_or_on_disk(id)
@@ -1199,6 +1274,7 @@ impl Runner {
     /// Runs `job` on a background thread, finishes `PullWork`, and then invokes `after(ok)` once
     /// `self.pull_work` has been cleared (so post-merge lifecycle retirement sees the thread as
     /// idle and can still prune Hub state even if local cleanup failed after GitHub merged).
+    /// A thread that cannot be started fails the work, and `after` is told so.
     fn spawn_job_with_after(
         self: &Arc<Self>,
         id: &str,
@@ -1208,6 +1284,9 @@ impl Runner {
     ) {
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
+        // Shared with the thread, so that `after` is still at hand when it cannot be started.
+        let after = Arc::new(Mutex::new(Some(after)));
+        let after_job = Arc::clone(&after);
         let spawned = std::thread::Builder::new()
             .name("pull-request".to_owned())
             .spawn(move || {
@@ -1217,7 +1296,10 @@ impl Runner {
                 let done = job(&search_path);
                 let ok = done.is_ok();
                 runner.finish_pull_work(&thread_id, records, done);
-                after(ok);
+                let after = lock(&after_job).take();
+                if let Some(after) = after {
+                    after(ok);
+                }
             });
         if let Err(error) = spawned {
             let error = Error::GitHub {
@@ -1225,6 +1307,10 @@ impl Runner {
                 message: format!("cannot start a thread to run it: {error}"),
             };
             self.finish_pull_work(id, records, Err(error));
+            let after = lock(&after).take();
+            if let Some(after) = after {
+                after(false);
+            }
         }
     }
 

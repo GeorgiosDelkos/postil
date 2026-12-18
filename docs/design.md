@@ -315,6 +315,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/run/pipeline.rs`, `src/lane.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
 | `src/hub.rs`, `src/hub/{cache,events,follow}.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, persistent cache, sync scheduler, events, and the rules that launch pipelines. |
 | `src/site/issue_routes.rs` | A new issue: the engineer says what it is, a read-only run writes its title and text, and Postil opens it on GitHub from that reply (`/api/hub/issues`, `/api/hub/issues/draft`). |
+| `src/written.rs` | A title and a text an agent wrote between marks at the end of its reply, which Postil opens on GitHub as they are: a new issue's (`<issue>`), and a pipeline's pull request's (`<pull-request>`). |
 | `src/plans.rs`, `src/site/plan_routes.rs` | Hub Planning Mode: read-only planning sessions, structured plan/sub-issue parsing, Judge review, GitHub issue publishing, and `/api/plans*` routes. |
 | `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named from the commands the agent lists whose names are
 letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name, or from the built-in agent's own profile when it lists none within 150 ms of its session opening. |
@@ -1745,6 +1746,65 @@ engineer turns on one by one.
   entries of every repository together, letting the oldest that are not launches go first:
   only once 200 launches are newer do a pull request's fixes fall out of it, and its count
   starts again.
+- **A pipeline's pull request is written by its agent.** The implementer of an issue's
+  pipeline is asked to end its reply with the pull request's title and text between marks,
+  `<pull-request>`, `<title>` and `<body>` (`src/written.rs`, the marks a new issue is written
+  between), for a reader on GitHub who saw nothing of its work: what changed and why, how it
+  was verified, what was left out. The block goes before the author's report, which stays
+  the last thing in the reply, and is left out of a reply that stops for a decision. The
+  judge that fixes is asked for it too, after its verdict lines. What a writable turn wrote
+  is logged with its end (`pullText`) and kept with the pipeline, the latest turn having the
+  say: the judge over the implementer. The page shows it once, as a title and its text where
+  the marks were. Whoever opens the pull request, the engineer's Open PR or Autopilot, it is
+  opened with:
+  - the agent's title, cut to 72 characters with the issue's ` (#N)` after it as the issue's
+    title is, and a body of `Closes #N`, the line that says which lane and thread made it,
+    the agent's text, and the files Postil saw change (`### Changes`). The body runs to the
+    last `</body>` that `</pull-request>` follows, so that words after the block may name
+    `</body>`; a judge's verdicts are read from its reply without the block;
+  - with no text of the agent's (an older pipeline, an agent that left it out, marks that do
+    not read): the issue's title, and the body Postil puts together from the plan, the
+    implementer's reply, the changed files and the checks. Of a reply only the last message
+    is taken, never what the agent said in the middle of its turn, and without its report
+    and marks; when that leaves nothing, the summary says only which issue it resolves.
+- **What Autopilot does when its pipeline completes.** A pipeline records the rule that
+  launched it. One an engineer started stops where it always did, at Open PR or Push. One
+  Autopilot launched takes one more step by itself, once, as its rule promises:
+  - an issue it built (`ImplementEasyIssue`) is opened as a draft pull request, with the
+    agent's title and text;
+  - a fix of failing checks (`FixFailingCi`) is pushed to the pull request's branch.
+
+  The step is the page's own Open PR or Push, with everything those refuse: a thread that is
+  busy or has uncommitted work, a branch that is not Postil's, a base the remote lacks, and a
+  push that is not a fast-forward, which is never forced. A fix starts from the pull
+  request's head as `gh` gives it when the pipeline starts, so its push is a fast-forward
+  unless the branch was pushed to meanwhile. Every push to a pull request, the button's
+  too, goes onto the head last pushed or given by `gh` (`--force-with-lease` on that commit,
+  still a fast-forward): a branch deleted since, its pull request merged, is not made again,
+  and one moved since is not pushed to. Autopilot does not take the step, and leaves the
+  work for the engineer as their own pipeline would, when:
+  - the pipeline stopped for a decision, failed or was stopped: only one that ran through
+    to its end is finished. One the engineer's answer to its decision then completes is
+    recorded as left, "it stopped for your decision";
+  - the engineer got there first: the pull request was opened already, or their own work
+    on it is under way in this window;
+  - a reviewer's finding carries no verdict of the judge;
+  - the agent wrote no title and text for the pull request: Autopilot opens none with a
+    text Postil put together;
+  - the fix's thread holds no commit the pull request lacks.
+
+  What came of the step is kept with the pipeline (`autopilotEnd`: under way, done, left
+  with the reason, or failed with the reason) and recorded in Autopilot's history (opened,
+  pushed, skipped, failed). A step left or failed is shown with the pipeline's thread, with
+  its reason, until the engineer has opened the pull request or pushed; a failure is also
+  the thread's pull request error, as after a click. Nothing is tried a second time. An
+  opening or a push under way keeps its project busy, as after a click, and so does a
+  completed pipeline whose step is under way before its work starts. A pipeline found with
+  its step under way and no live Postil behind it is marked failed wherever the file is
+  read, saying Postil closed on it, and is the engineer's to look at; the Postil that loads
+  it records that in the history, once, however many windows or starts tell it. In two
+  windows the step is taken by the one that ran the pipeline. Pausing Autopilot or turning a rule off stops launches, not the step of
+  a pipeline already launched.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
   across every repository, one per repository. Every pipeline with an agent at work counts,
   the engineer's own included. One stopped at its Plan Gate does not: it can wait there for

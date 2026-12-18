@@ -140,6 +140,9 @@ const OUTCOMES = {
   skippedNeedsDecision: ["Skipped: needs your decision", "rest"],
   skippedConflictingPr: ["Skipped: has conflicts", "rest"],
   droppedPending: ["No longer needed", "rest"],
+  openedPullRequest: ["Opened a draft pull request", "work"],
+  pushedFix: ["Pushed the fix", "work"],
+  skippedPullRequest: ["Left for you to finish", "you"],
   failed: ["Failed", "fail"],
 };
 

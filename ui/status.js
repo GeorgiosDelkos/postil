@@ -523,24 +523,42 @@ export function reportNotice(run) {
 // occurrence that starts a line, after blanks at most, as the server's block does; the text
 // as it was when there is none.
 export function withoutReport(text, block) {
+  return withBlockAs(text, block, "");
+}
+
+// `text` with `put` where the last occurrence of `block` that starts a line is, a paragraph
+// of its own, or with nothing there when `put` is empty; `text` as it was without one.
+function withBlockAs(text, block, put) {
   if (!block) return text;
   for (let at = text.lastIndexOf(block); at !== -1; at = text.lastIndexOf(block, at - 1)) {
     const lineStart = text.lastIndexOf("\n", at - 1) + 1;
     if (/^[ \t]*$/.test(text.slice(lineStart, at))) {
       const before = text.slice(0, at).trimEnd();
       const after = text.slice(at + block.length).trim();
-      return [before, after].filter(Boolean).join("\n\n");
+      return [before, put, after].filter(Boolean).join("\n\n");
     }
     if (at === 0) break;
   }
   return text;
 }
 
-// The reply as the run dialog shows it: without the report block when the run has a report.
+// The pull request's title and text the run's agent wrote between marks in its reply, as the
+// server read them when its turn ended well (`pullText`, src/written.rs): `{title, body,
+// block}`, or null for a run that wrote none.
+export function pullTextOf(run) {
+  return run.entries.findLast((entry) => entry.kind === "pullText") ?? null;
+}
+
+// The reply as the run dialog shows it: without the report block when the run has a report,
+// and with the pull request its agent wrote drawn as a title and its text, once, where the
+// marks were, rather than the marks themselves.
 export function replyShown(run) {
-  const text = replyText(run);
+  let text = replyText(run);
   const report = reportOf(run)?.report;
-  return report ? withoutReport(text, report.block) : text;
+  if (report) text = withoutReport(text, report.block);
+  const pull = pullTextOf(run);
+  if (pull) text = withBlockAs(text, pull.block, `**Pull request: ${pull.title}**\n\n${pull.body}`);
+  return text;
 }
 
 // What the run dialog draws of a report entry: whether there is one, and what its notice says.

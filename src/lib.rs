@@ -48,6 +48,7 @@ mod testing;
 mod thread;
 mod update;
 mod usage;
+mod written;
 
 pub use crate::dictation::preflight_bundle;
 pub use crate::error::{Error, Record, error_chain};

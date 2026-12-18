@@ -37,7 +37,7 @@ esac
 "#;
 
 /// Pipeline `id` as `/api/pipelines` lists it.
-fn pipeline(site: &Site, id: &str) -> serde_json::Value {
+pub(super) fn pipeline(site: &Site, id: &str) -> serde_json::Value {
     let list = get_json(site, PIPELINES);
     list.as_array()
         .unwrap()
@@ -48,7 +48,7 @@ fn pipeline(site: &Site, id: &str) -> serde_json::Value {
 }
 
 /// Waits, nudge by nudge, until pipeline `id` is in `status`, and returns it.
-fn wait_for_pipeline(
+pub(super) fn wait_for_pipeline(
     site: &Site,
     nudges: &mpsc::Receiver<()>,
     id: &str,
@@ -69,7 +69,7 @@ fn wait_for_pipeline(
 }
 
 /// Starts a pipeline from `request` and returns its id.
-fn start(site: &Site, request: &serde_json::Value) -> String {
+pub(super) fn start(site: &Site, request: &serde_json::Value) -> String {
     let (status, body) = post(site, LANE_START, &request.to_string());
     assert_eq!(status, StatusCode::OK, "{body}");
     let started: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -77,7 +77,7 @@ fn start(site: &Site, request: &serde_json::Value) -> String {
 }
 
 /// A request for the `lane` lane on issue `number`.
-fn issue(lane: &str, number: u64, human_gate: bool) -> serde_json::Value {
+pub(super) fn issue(lane: &str, number: u64, human_gate: bool) -> serde_json::Value {
     serde_json::json!({
         "lane": lane,
         "kind": "issue",
@@ -1176,7 +1176,7 @@ fn resolving_conflicts_with_no_thread_and_nothing_to_merge_says_so() {
 }
 
 /// The record of thread `id`, from the repository's `threads.json`.
-fn thread_record(repo: &TempRepo, id: &str) -> serde_json::Value {
+pub(super) fn thread_record(repo: &TempRepo, id: &str) -> serde_json::Value {
     let threads: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(repo.root.join(".git/postil/threads.json")).unwrap(),
     )

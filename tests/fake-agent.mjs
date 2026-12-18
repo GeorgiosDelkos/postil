@@ -330,18 +330,30 @@ async function prompt(id, params) {
     case "pipeline-reverts":
     case "pipeline-locks-index":
     case "pipeline-finds":
+    case "pipeline-pr":
+    case "pipeline-pr-finds":
+    case "pipeline-pr-refused":
     case "pipeline-asks-github":
     case "pipeline-planner-edits": {
       const promptText = blocks[0] ?? "";
+      // The pull request an agent writes between marks when its prompt asks for one.
+      const pullRequest = (title, body) =>
+        `<pull-request>\n<title>${title}</title>\n<body>\n${body}\n</body>\n</pull-request>`;
+      const writesPr = ["pipeline-pr", "pipeline-pr-finds", "pipeline-pr-refused"].includes(
+        scenario,
+      );
+      const finds = scenario === "pipeline-finds" || scenario === "pipeline-pr-finds";
       // A planner, which may only read, that changes a file all the same.
       if (scenario === "pipeline-planner-edits" && promptText.includes("Lead Architect")) {
         writeFileSync(`${process.cwd()}/a.txt`, "planned\n");
       }
-      if (scenario === "pipeline-finds" && promptText.includes("You are the last reviewer")) {
-        // The judge that fixes: it may write, and rules on the one finding it was given.
+      if (finds && promptText.includes("You are the last reviewer")) {
+        // The judge that fixes: it may write, and rules on the one finding it was given. Asked
+        // for the pull request's text, it writes that after its verdicts.
         writeFileSync(`${process.cwd()}/fixed.txt`, "fixed\n");
-        say("F1: accepted - read it lazily");
-      } else if (scenario === "pipeline-finds" && promptText.includes("Do not change any file")) {
+        const judged = pullRequest("Read the slot lazily", "The judge's account of the work.");
+        say(`F1: accepted - read it lazily${writesPr ? `\n\n${judged}` : ""}`);
+      } else if (finds && promptText.includes("Do not change any file")) {
         // A reviewer that finds something, so the judge after it runs.
         const findings = [
           {
@@ -429,10 +441,27 @@ async function prompt(id, params) {
       } else {
         // An implementer leaves its change in its worktree, uncommitted, as agents do. The
         // judges of a pull request, which only read, get here too.
-        if (promptText.includes("You are implementing a GitHub issue")) {
-          writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
+        const implementing = promptText.includes("You are implementing a GitHub issue");
+        if (implementing) writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
+        if (implementing && writesPr) {
+          // What it says in the middle of its turn, then the message it ends on: the pull
+          // request between its marks, and the author's report last.
+          say("Waiting on the other three reviewers.");
+          const written = pullRequest(
+            "Split the slot lock",
+            'Runs no longer wait on each other.\n\n```json\n{"example": true}\n```',
+          );
+          const report = { steps: [], checks: [{ command: "cargo test", result: "passed" }] };
+          say(
+            `Implemented changes.\n\n${written}\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``,
+          );
+          // A turn that ends badly after it wrote all of that.
+          if (scenario === "pipeline-pr-refused") {
+            return send({ id, result: { stopReason: "refusal" } });
+          }
+        } else {
+          say("Implemented changes.");
         }
-        say("Implemented changes.");
       }
       return send({ id, result: { stopReason: "end_turn" } });
     }

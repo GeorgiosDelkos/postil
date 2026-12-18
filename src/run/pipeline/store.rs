@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::{MAX_FINISHED_PIPELINES, PIPELINES_VERSION, PipelineRun, PipelineStatus};
+use super::{AutopilotEnd, MAX_FINISHED_PIPELINES, PIPELINES_VERSION, PipelineRun, PipelineStatus};
 use crate::error::{Error, Result};
 use crate::files::{self, Stored, load_versioned, save_json, write_atomically};
 use crate::lane::WorkKind;
@@ -337,6 +337,7 @@ pub(crate) fn read_pipelines_summary(file: &Path) -> Vec<PipelineRun> {
             .into_iter()
             .map(|mut p| {
                 stop_if_interrupted(file, &mut p);
+                end_if_interrupted(file, &mut p);
                 p
             })
             .collect(),
@@ -355,6 +356,31 @@ pub(super) fn stop_if_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
     }
     p.stop("interrupted when Postil closed");
     true
+}
+
+/// What a pipeline says of a step of Autopilot's that Postil closed on.
+const STEP_INTERRUPTED: &str = "Postil closed before it was done: look at the pull request on \
+     GitHub before you open or push it yourself";
+
+/// Marks the step Autopilot was taking for `p`, read from `file`, as failed when no live
+/// Postil process owns the pipeline: Postil exited while it pushed or asked `gh`, and nobody
+/// knows how far it came. It is not taken again. Returns whether it was marked.
+pub(super) fn end_if_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
+    if p.autopilot_end != Some(AutopilotEnd::UnderWay)
+        || p.owner_pid.is_some_and(|pid| other_owner_alive(file, pid))
+    {
+        return false;
+    }
+    p.autopilot_end = Some(AutopilotEnd::Failed {
+        why: STEP_INTERRUPTED.to_owned(),
+    });
+    true
+}
+
+/// Whether the step Autopilot was taking for `p` was marked failed as one Postil closed on
+/// ([`end_if_interrupted`]).
+pub(in crate::run) fn step_interrupted(p: &PipelineRun) -> bool {
+    matches!(&p.autopilot_end, Some(AutopilotEnd::Failed { why }) if why == STEP_INTERRUPTED)
 }
 
 /// Loads persisted pipelines from `<git dir>/postil/pipelines.json`.
@@ -389,6 +415,7 @@ pub(in crate::run) fn load_pipelines_with_stamp(
             for mut p in stored.pipelines {
                 p.seen = Some(fingerprint(&p));
                 changed |= stop_if_interrupted(file, &mut p);
+                changed |= end_if_interrupted(file, &mut p);
                 map.insert(p.id.clone(), p);
             }
             if changed {

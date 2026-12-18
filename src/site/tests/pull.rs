@@ -93,7 +93,7 @@ fn sent(site: &Site, nudges: &mpsc::Receiver<()>, body: &str) {
 }
 
 /// Asks for thread `id`'s pull request to be opened, or its state read, as the page does.
-fn ask(site: &Site, route: &str, id: &str) -> (StatusCode, String) {
+pub(super) fn ask(site: &Site, route: &str, id: &str) -> (StatusCode, String) {
     let body = serde_json::json!({ "thread": id }).to_string();
     post(
         site,
@@ -103,7 +103,7 @@ fn ask(site: &Site, route: &str, id: &str) -> (StatusCode, String) {
 }
 
 /// Thread `id` once this window is done with its pull request, nudge by nudge.
-fn settled(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
+pub(super) fn settled(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
     let deadline = Instant::now() + 3 * WAIT;
     loop {
         let record = thread(site, id);

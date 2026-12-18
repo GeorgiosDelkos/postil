@@ -265,6 +265,7 @@ fn an_item_s_body_cannot_write_a_heading_of_the_prompt() {
             with_team_memory_hint: false,
             resolve_conflicts: false,
             conflict_base_oid: None,
+            writes_pull_request: false,
         },
     );
     assert!(
@@ -302,6 +303,7 @@ fn a_ci_failure_is_told_apart_from_the_engineer_s_instructions() {
                 with_team_memory_hint: false,
                 resolve_conflicts: false,
                 conflict_base_oid: None,
+                writes_pull_request: false,
             },
         )
     };
@@ -376,16 +378,15 @@ fn pipeline_prompts_forward_all_structured_plan_and_pr_context_fields() {
             with_team_memory_hint: false,
             resolve_conflicts: false,
             conflict_base_oid: None,
+            writes_pull_request: false,
         },
     );
-    assert!(
-        impl_prompt.contains("Risks to watch for: Persisted v1 JSON compatibility"),
-        "{impl_prompt}"
-    );
-    assert!(
-        impl_prompt.contains("Invariants to preserve: Only one active stage per pipeline"),
-        "{impl_prompt}"
-    );
+    for held in [
+        "Risks to watch for: Persisted v1 JSON compatibility",
+        "Invariants to preserve: Only one active stage per pipeline",
+    ] {
+        assert!(impl_prompt.contains(held), "{impl_prompt}");
+    }
 
     let pr_task = TaskContext {
         kind: WorkKind::PullRequest,
@@ -593,6 +594,7 @@ fn a_plan_is_written_in_full_with_its_pathless_steps_and_its_empty_parts_left_ou
             with_team_memory_hint: false,
             resolve_conflicts: false,
             conflict_base_oid: None,
+            writes_pull_request: false,
         },
     );
     assert!(
@@ -681,6 +683,7 @@ fn a_plan_a_proposal_or_a_title_cannot_write_a_heading_of_the_prompt() {
             with_team_memory_hint: false,
             resolve_conflicts: false,
             conflict_base_oid: None,
+            writes_pull_request: false,
         },
     );
     assert!(
@@ -769,6 +772,7 @@ fn pipeline_prompts_explicitly_forbid_merging_prs_or_branches() {
             with_team_memory_hint: false,
             resolve_conflicts: false,
             conflict_base_oid: None,
+            writes_pull_request: false,
         },
     );
     assert!(
@@ -879,6 +883,7 @@ fn easy_lane_implement_prompt_scopes_work_without_affecting_other_lanes() {
         with_team_memory_hint: false,
         resolve_conflicts: false,
         conflict_base_oid: None,
+        writes_pull_request: false,
     };
 
     let easy = issue_implement_prompt(&task, &MemoryBlock::default(), &make_inputs(Lane::Easy));
@@ -925,6 +930,7 @@ fn resolve_conflicts_implement_prompt_leaves_the_merge_to_postil_and_never_merge
         with_team_memory_hint: false,
         resolve_conflicts: true,
         conflict_base_oid: Some("deadbeef1234"),
+        writes_pull_request: false,
     };
     let prompt = issue_implement_prompt(&pr_task, &MemoryBlock::default(), &conflict_inputs);
     // Postil merges, before the agent's turn: a pipeline's agent is refused `git merge`.
@@ -1189,6 +1195,7 @@ fn the_task_header_quotes_the_hub_s_evaluation_as_data() {
         with_team_memory_hint: false,
         resolve_conflicts: false,
         conflict_base_oid: None,
+        writes_pull_request: false,
     };
     for prompt in [
         issue_implement_prompt(&task, &MemoryBlock::default(), &inputs),
@@ -1196,4 +1203,95 @@ fn the_task_header_quotes_the_hub_s_evaluation_as_data() {
     ] {
         assert!(prompt.contains("Summary: Still reproduces"), "{prompt}");
     }
+}
+
+#[test]
+fn an_issue_s_implementer_writes_its_pull_request_before_the_report_that_ends_its_reply() {
+    let task = TaskContext {
+        kind: WorkKind::Issue,
+        number: 14,
+        title: "Cap the fee".to_owned(),
+        body: String::new(),
+        url: String::new(),
+        labels: Vec::new(),
+        base_branch: None,
+        head_branch: None,
+        diff: None,
+        evaluation: None,
+    };
+    let prompt = |writes_pull_request: bool| {
+        issue_implement_prompt(
+            &task,
+            &MemoryBlock::default(),
+            &ImplementInputs {
+                lane: Lane::Easy,
+                plan: None,
+                accepted_proposals: &[],
+                extra_instructions: None,
+                ci_context: None,
+                with_team_memory_hint: false,
+                resolve_conflicts: false,
+                conflict_base_oid: None,
+                writes_pull_request,
+            },
+        )
+    };
+    let asked = prompt(true);
+    let ask = asked
+        .find("Postil opens a pull request from this work")
+        .unwrap();
+    let marks = asked
+        .find("Write `<pull-request>` on a line of its own")
+        .unwrap();
+    let before = asked
+        .find("Put it before the report asked for next")
+        .unwrap();
+    let report = asked.find(crate::report::ASK).unwrap();
+    assert!(ask < marks && marks < before && before < report, "{asked}");
+    // The report's own ask ends the prompt, and keeps the report the reply's last thing.
+    assert!(asked.ends_with(crate::report::ASK), "{asked}");
+    assert!(asked.contains("leave it out when you stop with the needsDecision block.\n\n"));
+    // Said back, the ask holds no pull request; one written after it is read.
+    assert_eq!(
+        crate::written::parse(&asked, crate::written::PULL_REQUEST),
+        None
+    );
+    let reply = format!(
+        "{asked}\n<pull-request>\n<title>Cap it</title>\n<body>\nCapped.\n</body>\n\
+         </pull-request>\n\n```json\n{{\"steps\":[],\"checks\":[]}}\n```"
+    );
+    let written = crate::written::parse(&reply, crate::written::PULL_REQUEST).unwrap();
+    assert_eq!(
+        (written.title.as_str(), written.body.as_str()),
+        ("Cap it", "Capped.")
+    );
+    let read: serde_json::Value = review::last_json_block(&reply).unwrap();
+    assert_eq!(
+        read["checks"],
+        serde_json::json!([]),
+        "the report is still read"
+    );
+
+    // A pull request that is there already is not written again.
+    let unasked = prompt(false);
+    assert!(!unasked.contains("pull-request"), "{unasked}");
+    assert!(unasked.ends_with(crate::report::ASK));
+
+    // The judge that fixes is asked after its verdict lines.
+    let judge = pull_request_ask_of_judge();
+    assert!(
+        judge.starts_with("\nPostil opens a pull request"),
+        "{judge}"
+    );
+    assert!(
+        judge.ends_with(
+            "Write it after those lines, of the work as it stands with your changes: it \
+             replaces what the implementer wrote of its own.\n"
+        ),
+        "{judge}"
+    );
+    assert_eq!(
+        crate::written::parse(&judge, crate::written::PULL_REQUEST),
+        None
+    );
 }

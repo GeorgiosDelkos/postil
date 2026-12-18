@@ -243,6 +243,13 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             (_, true) => report_entry(run, root),
             (_, false) => None,
         };
+        // A pipeline's writable run is asked for its pull request's text, logged as the
+        // report is.
+        let pull_text =
+            (ends_turn && ended_well && !edited && !read_only && runner.is_pipeline(id))
+                .then(|| run.state().written_pull_text())
+                .flatten();
+        let before_end = pull_text.into_iter().chain(before_end).collect();
         if let Some(ids) = run.record_event(event, before_end, answer, root) {
             runner.mark_sent(run, &ids);
         }

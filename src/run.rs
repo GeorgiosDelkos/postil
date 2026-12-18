@@ -151,6 +151,10 @@ pub(crate) type PrMergedCallback =
 /// Site can immediately add it to the Hub PR list and trigger a background refresh.
 pub(crate) type PrOpenedCallback = Arc<dyn Fn(&Path, pull::OpenedPullRequest) + Send + Sync>;
 
+/// Told what came of the step Autopilot took for a pipeline it launched, in the repository at
+/// the path: the pipeline as it is then, its [`pipeline::AutopilotEnd`] set.
+pub(crate) type AutopilotEndedCallback = Arc<dyn Fn(&Path, &pipeline::PipelineRun) + Send + Sync>;
+
 /// What Postil did to an open pull request of a thread on GitHub.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum PrChange<'a> {
@@ -329,6 +333,7 @@ pub(crate) struct Runner {
     /// Optional Site-level callback fired after a draft PR is opened so Hub's PR list updates
     /// immediately.
     pr_opened_callback: Mutex<Option<PrOpenedCallback>>,
+    autopilot_ended_callback: Mutex<Option<AutopilotEndedCallback>>,
     /// Optional Site-level callback fired after a thread's PR is pushed to or marked ready.
     pr_changed_callback: Mutex<Option<PrChangedCallback>>,
     /// The pipelines file's run ids, each with its pipeline's, as read at the stamp kept with
@@ -413,6 +418,7 @@ impl Runner {
             space_reclaimer: Mutex::new(None),
             pr_merged_callback: Mutex::new(None),
             pr_opened_callback: Mutex::new(None),
+            autopilot_ended_callback: Mutex::new(None),
             pr_changed_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
@@ -446,6 +452,22 @@ impl Runner {
     /// update the Hub PR list and trigger a background refresh.
     pub(crate) fn set_pr_opened_callback(&self, cb: PrOpenedCallback) {
         *lock(&self.pr_opened_callback) = Some(cb);
+    }
+
+    /// Wires the callback told what came of Autopilot's step for a pipeline it launched
+    /// (`Runner::take_autopilot_step`), which Autopilot's history records.
+    /// A step this Postil found cut short when it loaded the pipelines is told at once: the
+    /// history records it once, however often this is wired.
+    pub(crate) fn set_autopilot_ended_callback(&self, cb: AutopilotEndedCallback) {
+        let interrupted: Vec<pipeline::PipelineRun> = lock(&self.pipelines)
+            .values()
+            .filter(|p| pipeline::step_interrupted(p))
+            .cloned()
+            .collect();
+        for ended in &interrupted {
+            cb(self.repo.root(), ended);
+        }
+        *lock(&self.autopilot_ended_callback) = Some(cb);
     }
 
     /// Wires a Site-level callback invoked after a thread's PR is pushed to or marked ready.

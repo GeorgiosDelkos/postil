@@ -77,6 +77,15 @@ pub(crate) enum AutopilotOutcome {
     /// A deferred plan let go of before it launched: its item is gone or no longer calls for
     /// it, or its repository is no longer monitored.
     DroppedPending,
+    /// The draft pull request of an issue Autopilot built was opened, once its pipeline
+    /// completed.
+    OpenedPullRequest,
+    /// The fix of a pull request's failing checks was pushed to it, once its pipeline
+    /// completed.
+    PushedFix,
+    /// A pipeline Autopilot launched completed, and its pull request was not opened or
+    /// pushed to: the work waits for the engineer, and the detail says why.
+    SkippedPullRequest,
     Failed,
 }
 
@@ -91,6 +100,15 @@ impl AutopilotOutcome {
                 | Self::DeferredEvaluation
                 | Self::DeferredCiFix
                 | Self::DeferredChecks
+        )
+    }
+
+    /// Whether an entry with this outcome and a pipeline's id says how the step Autopilot
+    /// takes when that pipeline completes ended ([`AutopilotManager::record_step`]).
+    fn ends_a_step(self) -> bool {
+        matches!(
+            self,
+            Self::OpenedPullRequest | Self::PushedFix | Self::SkippedPullRequest | Self::Failed
         )
     }
 }
@@ -121,6 +139,41 @@ impl AutopilotEntry {
             && self.repo_path == item.repo_path
             && self.kind == item.kind
             && self.number == item.number
+    }
+}
+
+/// What an entry is about: the issue or pull request, as it was when the entry was made.
+#[derive(Debug, Clone)]
+struct Subject {
+    repo_path: String,
+    repo_name: String,
+    kind: WorkKind,
+    number: u64,
+    title: String,
+    revision: String,
+}
+
+impl Subject {
+    fn of_item(item: &HubItem) -> Self {
+        Self {
+            repo_path: item.repo_path.clone(),
+            repo_name: item.repo_name.clone(),
+            kind: item.kind,
+            number: item.number,
+            title: item.title.clone(),
+            revision: item.revision.clone(),
+        }
+    }
+
+    fn of_entry(entry: &AutopilotEntry) -> Self {
+        Self {
+            repo_path: entry.repo_path.clone(),
+            repo_name: entry.repo_name.clone(),
+            kind: entry.kind,
+            number: entry.number,
+            title: entry.title.clone(),
+            revision: entry.revision.clone(),
+        }
     }
 }
 
@@ -626,6 +679,58 @@ impl AutopilotManager {
     /// history with copies and evict the `Launched` entries [`Self::has_launched_revision`]
     /// reads. Returns whether an entry was recorded: the history a page shows changed.
     pub(crate) fn record(&self, item: &HubItem, rec: AutopilotRecord) -> bool {
+        self.append(&Subject::of_item(item), rec)
+    }
+
+    /// Records what came of the step Autopilot took when pipeline `pipeline_id` of the
+    /// repository at `repo` completed, as an entry about the item the pipeline was launched
+    /// for, which its `Launched` entry names. Returns whether an entry was recorded: none is
+    /// for a pipeline the history holds no launch of (one the capped history let go).
+    pub(crate) fn record_step(
+        &self,
+        repo: &Path,
+        pipeline_id: &str,
+        outcome: AutopilotOutcome,
+        detail: String,
+    ) -> bool {
+        let launched = {
+            let mut state = lock(&self.state);
+            self.merge_file(&mut state);
+            // A step's end is recorded once, whichever window or start tells it.
+            let recorded = state.entries.iter().any(|entry| {
+                entry.pipeline_id.as_deref() == Some(pipeline_id)
+                    && entry.outcome.ends_a_step()
+                    && same_repo(&entry.repo_path, repo)
+            });
+            if recorded {
+                return false;
+            }
+            state
+                .entries
+                .iter()
+                .find(|entry| {
+                    entry.outcome == AutopilotOutcome::Launched
+                        && entry.pipeline_id.as_deref() == Some(pipeline_id)
+                        && same_repo(&entry.repo_path, repo)
+                })
+                .map(|entry| (Subject::of_entry(entry), entry.rule))
+        };
+        let Some((subject, rule)) = launched else {
+            return false;
+        };
+        self.append(
+            &subject,
+            AutopilotRecord {
+                rule,
+                outcome,
+                detail,
+                pipeline_id: Some(pipeline_id.to_owned()),
+            },
+        )
+    }
+
+    /// Appends the entry `rec` makes about `item`, as [`Self::record`] says.
+    fn append(&self, item: &Subject, rec: AutopilotRecord) -> bool {
         let now = now_secs();
         // The same deferral again records nothing (`repeats`).
         let newer_file = {
@@ -1740,13 +1845,28 @@ fn seed_dedup_from_entries(state: &mut HistoryState) {
 
 /// Whether `rec` is a deferral the history holds already as the latest entry for its rule
 /// and item revision: recorded again, a deferral each sync re-raises would fill the history.
-fn repeats(state: &HistoryState, item: &HubItem, rec: &AutopilotRecord) -> bool {
+fn repeats(state: &HistoryState, item: &Subject, rec: &AutopilotRecord) -> bool {
     rec.outcome.is_deferral()
         && state
             .entries
             .iter()
-            .find(|e| e.is_of(item, rec.rule) && e.revision == item.revision)
+            .find(|e| {
+                e.rule == rec.rule
+                    && e.repo_path == item.repo_path
+                    && e.kind == item.kind
+                    && e.number == item.number
+                    && e.revision == item.revision
+            })
             .is_some_and(|latest| latest.outcome == rec.outcome)
+}
+
+/// Whether `recorded`, a repository's path as an entry holds it, is the repository at
+/// `root`: the same path, or another way to the same folder.
+fn same_repo(recorded: &str, root: &Path) -> bool {
+    let recorded = Path::new(recorded);
+    recorded == root
+        || std::fs::canonicalize(recorded)
+            .is_ok_and(|real| std::fs::canonicalize(root).is_ok_and(|root| real == root))
 }
 
 #[cfg(test)]

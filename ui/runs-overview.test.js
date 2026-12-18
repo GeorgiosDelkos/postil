@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  autopilotStepNote,
   checkState,
   checkTone,
   checksOf,
@@ -179,6 +180,45 @@ test("pull request work under way is said in words, and nothing else is", () => 
   for (const work of [null, undefined, { kind: "failed", error: "x" }, { kind: "toString" }, {}]) {
     assert.equal(pullWorkText(work), "", JSON.stringify(work));
   }
+});
+
+test("what Autopilot did not do for its pipeline is said until the engineer has done it", () => {
+  const issue = (autopilotEnd) => makePipeline("R1", { status: "completed", autopilotEnd });
+  const fix = (autopilotEnd) => ({ ...issue(autopilotEnd), kind: "pullRequest", writablePr: true });
+  const open = { hasPr: false, ahead: false };
+  assert.deepEqual(autopilotStepNote(issue({ state: "left", why: "no text" }), open), {
+    text: "Autopilot left this for you to open the draft pull request: no text",
+    tone: "info",
+    why: "no text",
+  });
+  assert.deepEqual(autopilotStepNote(issue({ state: "failed", why: "gh said no" }), open), {
+    text: "Autopilot could not open the draft pull request: gh said no",
+    tone: "error",
+    why: "gh said no",
+  });
+  // Once a pull request is open there is nothing left to say of it.
+  const opened = { hasPr: true, ahead: true };
+  assert.equal(autopilotStepNote(issue({ state: "failed", why: "x" }), opened), null);
+  // A fix is said while the thread holds commits its pull request lacks.
+  const behind = { hasPr: true, ahead: true };
+  assert.deepEqual(autopilotStepNote(fix({ state: "failed", why: "rejected" }), behind), {
+    text: "Autopilot could not push the fix: rejected",
+    tone: "error",
+    why: "rejected",
+  });
+  assert.equal(
+    autopilotStepNote(fix({ state: "left", why: "unruled" }), behind).text,
+    "Autopilot left this for you to push the fix: unruled",
+  );
+  assert.equal(
+    autopilotStepNote(fix({ state: "failed", why: "x" }), { hasPr: true, ahead: false }),
+    null,
+  );
+  // One taken, one being taken, and a pipeline of the engineer's say nothing.
+  for (const end of [{ state: "done" }, { state: "underWay" }, undefined, null]) {
+    assert.equal(autopilotStepNote(issue(end), open), null, JSON.stringify(end));
+  }
+  assert.equal(autopilotStepNote(null, open), null);
 });
 
 test("a pipeline's status and its pull request's number are read the same in every view", () => {

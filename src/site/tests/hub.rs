@@ -919,7 +919,7 @@ pub(super) fn sample_auto_issue(repo_path: &str, number: u64, title: &str) -> cr
     )
 }
 
-fn sample_opened_event(id: &str, item: &crate::hub::HubItem) -> crate::hub::HubEvent {
+pub(super) fn sample_opened_event(id: &str, item: &crate::hub::HubItem) -> crate::hub::HubEvent {
     crate::hub::HubEvent {
         id: id.to_owned(),
         timestamp: 100,
@@ -939,7 +939,7 @@ fn sample_opened_event(id: &str, item: &crate::hub::HubItem) -> crate::hub::HubE
 
 /// Turns Autopilot on with one pipeline at a time and no automatic rule but the label
 /// `postil:auto`, ignoring items labelled `ignore_labels`, and automatic triage off.
-fn enable_autopilot(site: &Site, ignore_labels: &[&str]) {
+pub(super) fn enable_autopilot(site: &Site, ignore_labels: &[&str]) {
     let mut settings = get_json(site, SETTINGS)["settings"].clone();
     settings["autopilot"] = serde_json::json!({
         "enabled": true,
