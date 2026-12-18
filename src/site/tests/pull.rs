@@ -1681,3 +1681,50 @@ fn a_thread_with_a_merge_left_under_way_can_be_discarded() {
     assert_eq!(thread(&site, "R1")["state"], "discarded");
     assert!(!worktree.exists());
 }
+
+/// The engineer aborts the merge in a terminal and edits a file there. The next turn cannot
+/// tell that from what a reset leaves and starts from the commit the merge started on, but
+/// the edit is kept under a ref, and the run says where.
+#[test]
+fn edits_made_by_hand_after_aborting_the_merge_are_kept_and_the_next_run_says_where() {
+    let (_repo, site, nudges, opened, _trunk) = behind_trunk(
+        "pull-conflicts-by-hand",
+        "resolves-later",
+        ("a.txt", "trunk\n"),
+    );
+    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+    let before = opened["tip"].as_str().unwrap().to_owned();
+    let run = resolved_in_r2(&site, &nudges);
+    assert_eq!(run["status"], "failed", "{run}");
+
+    git_out(&worktree, &["merge", "--abort"]);
+    fs::write(worktree.join("a.txt"), "mine, by hand\n").unwrap();
+
+    let more = serde_json::json!({ "of": "R2", "text": "more" }).to_string();
+    let (status, body) = post(&site, &format!("{RUN}/follow"), &more);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run = run_done(&site, &nudges, "R3");
+    let problem = run["problem"].as_str().unwrap_or_default();
+    assert!(
+        problem.contains("Postil put it back to the commit the merge started on"),
+        "{run}"
+    );
+    let kept = problem
+        .split_once("is kept at `")
+        .and_then(|(_, after)| after.split('`').next())
+        .unwrap_or_else(|| panic!("no ref named: {run}"));
+    assert!(kept.starts_with("refs/postil/taken-back/"), "{kept}");
+    assert_eq!(
+        git_out(&worktree, &["show", &format!("{kept}:a.txt")]),
+        "mine, by hand"
+    );
+    assert_eq!(
+        git_out(&worktree, &["rev-parse", &format!("{kept}^")]),
+        before
+    );
+    // On no branch, so no push sends it.
+    assert_eq!(
+        git_out(&worktree, &["branch", "--all", "--contains", kept]),
+        ""
+    );
+}

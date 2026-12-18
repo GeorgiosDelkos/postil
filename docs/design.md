@@ -1155,7 +1155,13 @@ Three things end a thread, each one of the engineer's clicks:
     ended the merge all the same (a reset run without asking), or committed it with markers
     left, fails too, and the worktree is put back to the commit the merge started on: what
     a reset leaves of a merge are ordinary changes, the markers and the base's new files
-    among them, which the next commit would put in the branch. A file whose own content
+    among them, which the next commit would put in the branch. Nothing is thrown away for
+    good by that: what was in the worktree is first kept as a commit under
+    `refs/postil/taken-back/<branch>/<commit>`, on no branch and never pushed, and the
+    failure, or the next run, names the ref (an engineer who aborted the merge in a
+    terminal and edited files there finds them with `git checkout <ref> -- <path>`). Taking
+    the merge back from the page, or by an eviction, keeps the half-merged files the same
+    way. A file whose own content
     has marker lines is resolved by the agent's `git add` alone. A conflict that needs the
     engineer's decision leaves the merge under way for the turn that answers. A pull
     request no open thread holds gets one run of the chosen lane's implementing stage in a

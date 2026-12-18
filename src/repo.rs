@@ -1789,6 +1789,63 @@ impl Repo {
         Ok(self.ref_commit("MERGE_HEAD")?.is_some())
     }
 
+    /// Keeps what is in the working tree before it is thrown away: a commit of every tracked
+    /// file and every untracked one that is not ignored ([`Repo::snapshot`]), on top of
+    /// `HEAD`, under a ref of its own, `refs/postil/taken-back/<name>/<commit>`. It is on no
+    /// branch and no push sends it; `git checkout <ref> -- <path>` brings a file back.
+    /// Returns the ref, or `None` when there is nothing to keep: `HEAD` is `start` and the
+    /// files are that commit's. `name` is reduced to what a ref may hold.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repo::snapshot`], and the git errors; nothing is then kept, and the caller must
+    /// not go on to throw the files away.
+    pub(crate) fn keep_worktree(&self, start: &str, name: &str) -> Result<Option<String>> {
+        let tree = self.snapshot()?;
+        let head = self.head()?.ok_or(Error::NoCommit)?;
+        let started = git(
+            &self.root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{start}^{{tree}}"),
+            ],
+        )?;
+        if head == start && tree.trim() == started.trim() {
+            return Ok(None);
+        }
+        let message = "Postil: what was in the worktree before it was put back";
+        let kept = git(
+            &self.root,
+            &[
+                "-c",
+                "commit.gpgSign=false",
+                "commit-tree",
+                tree.trim(),
+                "-p",
+                &head,
+                "-m",
+                message,
+            ],
+        )?;
+        let kept = kept.trim();
+        let name: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let short = kept.get(..12).unwrap_or(kept);
+        let kept_at = format!("refs/postil/taken-back/{name}/{short}");
+        git(&self.root, &["update-ref", &kept_at, kept])?;
+        Ok(Some(kept_at))
+    }
+
     /// The commit being merged into this worktree (`MERGE_HEAD`), or `None` with no merge
     /// under way.
     ///

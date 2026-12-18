@@ -190,8 +190,12 @@ impl MergeNote {
                     .components()
                     .all(|part| matches!(part, std::path::Component::Normal(_)))
         };
-        (is_object_id(&note.base) && is_object_id(&note.head) && note.paths.iter().all(inside))
-            .then_some(note)
+        let named = !note.branch.is_empty() && !note.branch.starts_with('-');
+        (is_object_id(&note.base)
+            && is_object_id(&note.head)
+            && named
+            && note.paths.iter().all(inside))
+        .then_some(note)
     }
 
     /// Writes the note whole or not at all: to a file beside it first, then renamed over it.
@@ -244,10 +248,25 @@ enum Standing {
     /// Committed since, with no conflict left in the noted paths.
     Merged,
     /// Taken out of Postil's hands and not merged (an abort, `git reset`, `git stash`), of
-    /// this commit.
-    TakenBack(String),
-    /// Committed with conflict markers left in these paths, and taken back for it.
-    Spoiled(Vec<String>),
+    /// commit `base`. `kept` is the ref that holds what was in the worktree, when it was put
+    /// back and held anything ([`Repo::keep_worktree`]).
+    TakenBack { base: String, kept: Option<String> },
+    /// Committed with conflict markers left in `paths`, and taken back for it.
+    Spoiled {
+        paths: Vec<String>,
+        kept: Option<String>,
+    },
+}
+
+/// What a failure or a run's notice says of the ref `kept` holds what was in a worktree
+/// Postil put back; nothing with nothing kept.
+fn kept_note(kept: Option<&str>) -> String {
+    kept.map_or_else(String::new, |kept| {
+        format!(
+            " What was in the worktree is kept at `{kept}`, on no branch: `git checkout {kept} \
+             -- <path>` brings a file back"
+        )
+    })
 }
 
 /// Reads where the merge `tree`'s note names stands, and drops a note that is no longer
@@ -261,9 +280,14 @@ enum Standing {
 /// Between turns a commit made since is the engineer's and is kept, unless it holds the
 /// markers.
 ///
+/// Nothing is thrown away for good: what cannot be told from a reset's leftovers may be the
+/// engineer's own edits, made after aborting the merge by hand. What is in the worktree is
+/// kept under a ref first ([`Repo::keep_worktree`]), which the outcome names.
+///
 /// # Errors
 ///
-/// The git errors; the note is then kept, for the next caller to settle.
+/// The git errors; the note is then kept, for the next caller to settle, and the worktree
+/// is left as it is when what it holds could not be kept.
 fn standing(tree: &Repo, turn_end: bool) -> Result<Standing> {
     let Some(note) = MergeNote::read(tree) else {
         return Ok(Standing::None);
@@ -284,14 +308,22 @@ fn standing(tree: &Repo, turn_end: bool) -> Result<Standing> {
         MergeNote::forget(tree);
         return Ok(Standing::Merged);
     }
+    let mut kept = None;
     if turn_end || merged || head == note.head || !spoiled.is_empty() {
+        kept = tree.keep_worktree(&note.head, &note.branch)?;
         tree.reset_to(&note.branch, &note.head)?;
     }
     MergeNote::forget(tree);
     Ok(if merged {
-        Standing::Spoiled(spoiled)
+        Standing::Spoiled {
+            paths: spoiled,
+            kept,
+        }
     } else {
-        Standing::TakenBack(note.base)
+        Standing::TakenBack {
+            base: note.base,
+            kept,
+        }
     })
 }
 
@@ -326,10 +358,36 @@ fn merge_message(label: &str, base: &str) -> String {
 ///
 /// [`Error::BadRequest`] for a merge under way that Postil did not start; the git errors, a
 /// merge that could not start then taken back ([`Repo::merge_no_commit`]).
+#[cfg(test)]
 fn prepare(tree: &Repo, base: &str, label: &str) -> Result<Prepared> {
+    prepare_saying(tree, base, label, &mut None)
+}
+
+/// [`prepare`], with `said` set to what the asker is to be told when a merge that was gone
+/// had the worktree put back first: where what it held is kept ([`standing`]).
+fn prepare_saying(
+    tree: &Repo,
+    base: &str,
+    label: &str,
+    said: &mut Option<String>,
+) -> Result<Prepared> {
     let message = merge_message(label, base);
     let mut concluded = false;
-    if let Standing::UnderWay(note) = standing(tree, false)? {
+    let stood = standing(tree, false)?;
+    if let Standing::TakenBack {
+        kept: Some(kept), ..
+    }
+    | Standing::Spoiled {
+        kept: Some(kept), ..
+    } = &stood
+    {
+        *said = Some(format!(
+            "A merge Postil had started earlier was no longer under way in the worktree, so \
+             Postil put it back to the commit that merge started on first.{}.",
+            kept_note(Some(kept))
+        ));
+    }
+    if let Standing::UnderWay(note) = stood {
         let open = note.open_paths(tree)?;
         if !open.is_empty() {
             return Ok(Prepared::Conflicts {
@@ -400,21 +458,38 @@ fn named(paths: &[String]) -> String {
 }
 
 /// The commit a run starts from in `tree` when a merge of Postil's waits there with paths
-/// still to resolve: `HEAD`, since nothing can be committed until they are. `None` when the
+/// still to resolve: `HEAD`, since nothing can be committed until they are. None when the
 /// worktree is to be committed as any other, a note whose merge is gone settled first
-/// ([`standing`]).
+/// ([`standing`]): the run is then told when that put the worktree back.
 ///
 /// # Errors
 ///
 /// [`Error::BadRequest`] for a run that only reads: its edits are undone by going back to
 /// the commit it started from, which would take the merge with them.
-pub(super) fn waits_at(tree: &Repo, header: &Header) -> Result<Option<String>> {
-    let Standing::UnderWay(note) = standing(tree, false)? else {
-        return Ok(None);
+pub(super) fn waits_at(tree: &Repo, header: &Header) -> Result<Waits> {
+    let note = match standing(tree, false)? {
+        Standing::UnderWay(note) => note,
+        Standing::TakenBack {
+            kept: Some(kept), ..
+        }
+        | Standing::Spoiled {
+            kept: Some(kept), ..
+        } => {
+            return Ok(Waits {
+                head: None,
+                notice: Some(format!(
+                    "a merge of the base branch that Postil had started was no longer under \
+                     way in the worktree, so Postil put it back to the commit the merge \
+                     started on before this run.{}",
+                    kept_note(Some(&kept))
+                )),
+            });
+        }
+        _ => return Ok(Waits::default()),
     };
     let open = note.open_paths(tree)?;
     if open.is_empty() {
-        return Ok(None);
+        return Ok(Waits::default());
     }
     let reads = header.read_only
         || header.remember.is_some()
@@ -426,7 +501,20 @@ pub(super) fn waits_at(tree: &Repo, header: &Header) -> Result<Option<String>> {
             named(&open)
         )));
     }
-    tree.head()?.ok_or(Error::NoCommit).map(Some)
+    Ok(Waits {
+        head: Some(tree.head()?.ok_or(Error::NoCommit)?),
+        notice: None,
+    })
+}
+
+/// What [`waits_at`] found as a run starts.
+#[derive(Debug, Default)]
+pub(super) struct Waits {
+    /// The commit the run starts from, when a merge of Postil's waits with paths to resolve.
+    pub(super) head: Option<String>,
+    /// What the run is to say of a merge that was gone: the worktree was put back, and where
+    /// what it held is kept.
+    pub(super) notice: Option<String>,
 }
 
 /// Why the merge Postil started in `tree` cannot be committed as a turn that ended well ends
@@ -448,17 +536,20 @@ pub(super) fn unfinished(tree: &Repo) -> Option<String> {
     let note = match standing(tree, true) {
         Ok(Standing::UnderWay(note)) => note,
         Ok(Standing::None | Standing::Merged) => return None,
-        Ok(Standing::TakenBack(base)) => {
+        Ok(Standing::TakenBack { base, kept }) => {
             return Some(format!(
                 "the merge of {base} that Postil started was taken back during the turn (an \
-                 abort, `git reset` or `git stash`), so the conflicts are not resolved. {again}"
+                 abort, `git reset` or `git stash`), so the conflicts are not resolved. \
+                 {again}.{}",
+                kept_note(kept.as_deref())
             ));
         }
-        Ok(Standing::Spoiled(paths)) => {
+        Ok(Standing::Spoiled { paths, kept }) => {
             return Some(format!(
                 "the merge was committed during the turn with conflict markers left in {}. \
-                 {again}",
-                named(&paths)
+                 {again}.{}",
+                named(&paths),
+                kept_note(kept.as_deref())
             ));
         }
         Err(error) => return unread(&error),
@@ -560,13 +651,19 @@ pub(super) fn under_way_in(path: &Path) -> Option<Vec<String>> {
 
 /// Takes back the merge Postil started in `tree` (`git merge --abort`), its resolutions with
 /// it, and forgets its note. Whether there was one: a merge made by hand is left alone.
+/// With `keep`, the half-merged files are kept under a ref first ([`Repo::keep_worktree`]):
+/// the resolutions made so far are a turn's work, and are not thrown away for good unless
+/// the thread itself is.
 ///
 /// # Errors
 ///
-/// The git errors.
-pub(super) fn take_back(tree: &Repo) -> Result<bool> {
+/// The git errors; the merge is then left under way.
+pub(super) fn take_back(tree: &Repo, keep: bool) -> Result<bool> {
     match standing(tree, false)? {
-        Standing::UnderWay(_) => {
+        Standing::UnderWay(note) => {
+            if keep {
+                tree.keep_worktree(&note.head, &note.branch)?;
+            }
             tree.abort_merge()?;
             MergeNote::forget(tree);
             Ok(true)
@@ -797,7 +894,8 @@ impl Runner {
     /// Starts, or goes on with, the merge of commit `base` (the branch `label`) in thread
     /// `id`'s worktree ([`prepare`]), which is made again first when the thread was evicted.
     /// The caller holds the thread's lock. A merge that needed no agent moves the thread's
-    /// tip to its commit, as a turn's last commit does.
+    /// tip to its commit, as a turn's last commit does. With it comes what the asker is to
+    /// be told of a worktree that was put back first ([`prepare_saying`]).
     ///
     /// # Errors
     ///
@@ -807,7 +905,7 @@ impl Runner {
         id: &str,
         base: &str,
         label: &str,
-    ) -> Result<Prepared> {
+    ) -> Result<(Prepared, Option<String>)> {
         let (thread, opened) = self.open_thread_with_repo(id, true)?;
         let tree = if let Some(tree) = opened {
             tree
@@ -822,13 +920,14 @@ impl Runner {
             })?;
             thread::open(&self.repo, home, &thread)?
         };
-        let prepared = prepare(&tree, base, label)?;
+        let mut said = None;
+        let prepared = prepare_saying(&tree, base, label, &mut said)?;
         // The branch moved, by the commit of what was left or by the merge's: the record
         // follows it, so the push that comes next sends it.
         if let Some(head) = tree.head()? {
             thread::update(&self.repo, id, |stored| stored.tip = head)?;
         }
-        Ok(prepared)
+        Ok((prepared, said))
     }
 
     /// Takes back the merge this window just started in thread `id`'s worktree, whose
@@ -841,7 +940,8 @@ impl Runner {
         if let Ok(Some(thread)) = thread::find(&self.repo, id)
             && let Ok(tree) = thread::open(&self.repo, home, &thread)
         {
-            take_back(&tree).ok();
+            // Just started, with nothing resolved in it yet.
+            take_back(&tree, false).ok();
         }
     }
 
@@ -849,7 +949,8 @@ impl Runner {
     /// after a turn that did not finish it: the worktree goes back to the commit the merge
     /// started on, the resolutions made so far with it, and the thread can be pushed, applied,
     /// discarded or evicted again. The engineer's way out when the conflicts are not to be
-    /// resolved here after all.
+    /// resolved here after all. The half-merged files are kept under a ref of their own
+    /// ([`Repo::keep_worktree`]).
     ///
     /// # Errors
     ///
@@ -859,7 +960,7 @@ impl Runner {
         self.refuse_during_pull_work(id)?;
         let _held = self.hold_idle_thread(id)?;
         let (_, opened) = self.open_thread_with_repo(id, true)?;
-        if opened.map(|tree| take_back(&tree)).transpose()? == Some(true) {
+        if opened.map(|tree| take_back(&tree, true)).transpose()? == Some(true) {
             (self.notify)();
             return Ok(());
         }
@@ -872,13 +973,15 @@ impl Runner {
     /// the thread is discarded, deleted or evicted: its unfinished merge would otherwise
     /// refuse each of them ([`thread::check`]), and the thread would keep its worktree for
     /// good. The caller holds the thread's lock. A merge made by hand is left, and refused.
-    pub(super) fn drop_merge(&self, thread: &Thread) {
+    /// `keep` when the thread lives on (an eviction): the half-merged files are then kept
+    /// under a ref, and the merge is left where they could not be.
+    pub(super) fn drop_merge(&self, thread: &Thread, keep: bool) {
         if let Some(home) = self.home.as_deref()
             && thread.path.is_dir()
             && noted(&thread.path)
             && let Ok(tree) = thread::open(&self.repo, home, thread)
         {
-            take_back(&tree).ok();
+            take_back(&tree, keep).ok();
         }
     }
 
@@ -948,10 +1051,11 @@ impl Runner {
         let Some((base, label)) = self.stage_merge(&pending.thread.id, &run_id) else {
             return Ok(());
         };
+        let mut said = None;
         let prepared = (|| {
             let home = self.home.as_deref().ok_or(Error::NoHome)?;
             let tree = thread::open(&self.repo, home, &pending.thread)?;
-            prepare(&tree, &base, &label)
+            prepare_saying(&tree, &base, &label, &mut said)
         })()
         .map_err(|error| {
             Error::BadRequest(format!(
@@ -959,6 +1063,9 @@ impl Runner {
                 error_chain(&error)
             ))
         })?;
+        if let Some(said) = said {
+            pending.run.state().problem.get_or_insert(said);
+        }
         if prepared == Prepared::UpToDate {
             return Err(Error::BadRequest(has_base_already(
                 "the pull request's branch",
@@ -1016,6 +1123,88 @@ mod tests {
         fs::remove_file(root.join("gone.txt")).unwrap();
         repo.commit_all("ours").unwrap();
         (dir, repo, theirs)
+    }
+
+    /// The ref a failure or a notice says the worktree's files are kept at.
+    fn kept_in(said: &str) -> String {
+        let (_, after) = said
+            .split_once("is kept at `")
+            .unwrap_or_else(|| panic!("no ref named: {said}"));
+        after.split('`').next().unwrap().to_owned()
+    }
+
+    /// The engineer aborts the merge in a terminal and edits a file: nothing tells that from
+    /// what a reset leaves, so the worktree is put back, and the edit is kept under a ref.
+    #[test]
+    fn edits_made_by_hand_after_an_abort_are_kept_under_a_ref_before_the_worktree_is_put_back() {
+        let (dir, repo, theirs) = parted("conflicts-kept");
+        let root = dir.path();
+        let ours = repo.head().unwrap().unwrap();
+        prepare(&repo, &theirs, "upstream").unwrap();
+        git(root, &["merge", "--abort"]);
+        fs::write(root.join("a.txt"), "mine, by hand\n").unwrap();
+        fs::write(root.join("notes.txt"), "untracked\n").unwrap();
+
+        let Standing::TakenBack {
+            kept: Some(kept), ..
+        } = standing(&repo, false).unwrap()
+        else {
+            panic!("the worktree's files are kept");
+        };
+        assert_eq!(repo.head().unwrap().unwrap(), ours);
+        assert_eq!(repo.changed().unwrap(), Vec::<String>::new());
+        assert_eq!(
+            git(root, &["show", &format!("{kept}:a.txt")]),
+            "mine, by hand"
+        );
+        assert_eq!(
+            git(root, &["show", &format!("{kept}:notes.txt")]),
+            "untracked"
+        );
+        // Brought back as the note says.
+        git(root, &["checkout", &kept, "--", "a.txt"]);
+        assert_eq!(
+            fs::read_to_string(root.join("a.txt")).unwrap(),
+            "mine, by hand\n"
+        );
+        git(root, &["checkout", "HEAD", "--", "a.txt"]);
+
+        // Aborted and nothing edited: there is nothing to keep, and no ref is made.
+        prepare(&repo, &theirs, "upstream").unwrap();
+        git(root, &["merge", "--abort"]);
+        let refs = git(root, &["for-each-ref", "refs/postil/taken-back"]);
+        assert!(matches!(
+            standing(&repo, false).unwrap(),
+            Standing::TakenBack { kept: None, .. }
+        ));
+        assert_eq!(git(root, &["for-each-ref", "refs/postil/taken-back"]), refs);
+
+        // Asked to merge again over such edits, the asker is told where they are.
+        prepare(&repo, &theirs, "upstream").unwrap();
+        git(root, &["merge", "--abort"]);
+        fs::write(root.join("a.txt"), "mine again\n").unwrap();
+        let mut said = None;
+        prepare_saying(&repo, &theirs, "upstream", &mut said).unwrap();
+        let kept = kept_in(&said.unwrap());
+        assert_eq!(git(root, &["show", &format!("{kept}:a.txt")]), "mine again");
+
+        // The merge taken back from the page keeps what was resolved so far too.
+        fs::write(root.join("a.txt"), "half resolved\n").unwrap();
+        assert!(take_back(&repo, true).unwrap());
+        assert_eq!(repo.changed().unwrap(), Vec::<String>::new());
+        let all = git(
+            root,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/postil/taken-back",
+            ],
+        );
+        assert!(
+            all.lines()
+                .any(|kept| git(root, &["show", &format!("{kept}:a.txt")]) == "half resolved"),
+            "{all}"
+        );
     }
 
     #[test]
@@ -1130,6 +1319,16 @@ mod tests {
         assert_eq!(repo.changed().unwrap(), Vec::<String>::new());
         assert!(!root.join("added.txt").exists());
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "ours\n");
+        // What was there is kept, on no branch, and the failure says where.
+        let kept = kept_in(&left);
+        assert!(
+            kept.starts_with("refs/postil/taken-back/feature/"),
+            "{left}"
+        );
+        assert_eq!(git(root, &["show", &format!("{kept}:added.txt")]), "added");
+        assert!(git(root, &["show", &format!("{kept}:a.txt")]).contains("<<<<<<< "));
+        assert_eq!(git(root, &["rev-parse", &format!("{kept}^")]), ours);
+        assert_eq!(git(root, &["branch", "--contains", &kept]), "");
         assert!(!merging_in(root));
         assert_eq!(unfinished(&repo), None);
 
@@ -1184,7 +1383,7 @@ mod tests {
         let mine = repo.head().unwrap().unwrap();
         assert!(matches!(
             standing(&repo, false).unwrap(),
-            Standing::TakenBack(_)
+            Standing::TakenBack { .. }
         ));
         assert_eq!(repo.head().unwrap().unwrap(), mine);
         assert!(MergeNote::read(&repo).is_none());
@@ -1203,7 +1402,10 @@ mod tests {
         assert!(!merging_in(root));
         assert_eq!(under_way_in(root), None);
         assert_eq!(unfinished(&repo), None);
-        assert!(!take_back(&repo).unwrap(), "a merge by hand is left alone");
+        assert!(
+            !take_back(&repo, true).unwrap(),
+            "a merge by hand is left alone"
+        );
         assert!(repo.has_merge_head().unwrap());
         let refused = prepare(&repo, &theirs, "upstream").unwrap_err();
         assert!(

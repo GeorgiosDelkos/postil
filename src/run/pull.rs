@@ -860,13 +860,17 @@ impl Runner {
                 })?,
             };
             // The lock is let go before the follow-up, which takes it as any run does.
-            let prepared = {
+            let (prepared, said) = {
                 let _held = runner.hold_idle_thread(&id)?;
                 runner.merge_base_into_thread(&id, &oid, &base)?
             };
+            // Of a worktree Postil put back before merging: where what it held is kept.
+            let said = said.map_or_else(String::new, |said| format!("\n\n{said}"));
             match prepared {
                 Prepared::Conflicts { paths, started } => {
-                    let prompt = runner.conflict_prompt(&base, &oid, (&paths, started), untrusted);
+                    let mut prompt =
+                        runner.conflict_prompt(&base, &oid, (&paths, started), untrusted);
+                    prompt.push_str(&said);
                     let sent = runner.follow_up(&latest, agent, &prompt, memory);
                     if sent.is_err()
                         && started
@@ -877,10 +881,9 @@ impl Runner {
                     sent
                 }
                 Prepared::Merged(_) => Ok(()),
-                Prepared::UpToDate => Err(Error::BadRequest(super::conflicts::has_base_already(
-                    &format!("{id}'s branch"),
-                    &base,
-                    &oid,
+                Prepared::UpToDate => Err(Error::BadRequest(format!(
+                    "{}{said}",
+                    super::conflicts::has_base_already(&format!("{id}'s branch"), &base, &oid)
                 ))),
             }
         });

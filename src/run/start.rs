@@ -533,7 +533,12 @@ impl Runner {
         // A merge of Postil's that waits for its conflicts to be resolved cannot be committed:
         // the run then starts from the commit the merge started on (`run/conflicts.rs`).
         let waiting = if point == Point::Before {
-            super::conflicts::waits_at(&repo, &header)?
+            let waits = super::conflicts::waits_at(&repo, &header)?;
+            if let Some(notice) = waits.notice {
+                // Said on the run, which goes on: the engineer learns where their edits are.
+                run.state().problem.get_or_insert(notice);
+            }
+            waits.head
         } else {
             None
         };

@@ -2424,21 +2424,25 @@ export function runsView({
       });
 
     // A merge of the base branch that Postil started and a turn left unfinished: the thread
-    // is not pushed, applied or discarded half merged, so the ways on are here.
+    // is not pushed, applied or discarded half merged, so the ways on are here. Drawn as the
+    // banner of an Apply that conflicted is: what stands in the way, then what to do.
     if (actionable && Array.isArray(record.mergeUnderWay)) {
       const left = record.mergeUnderWay;
-      const box = el("div", "row-card runs-findings-list");
-      box.append(
+      const banner = el("div", "runs-conflict-banner");
+      const copy = el("div", "runs-conflict-copy");
+      copy.append(
+        el("strong", "", "A merge of the base branch is under way"),
         el(
-          "p",
-          "hub-insp-hint",
+          "span",
+          "meta",
           left.length === 0
-            ? "A merge of the base branch is under way, with every path resolved and nothing committed yet."
-            : `A merge of the base branch is under way, with conflicts left in ${left.join(", ")}.`,
+            ? "Every path is resolved, and nothing is committed yet."
+            : `Conflicts are left in ${left.join(", ")}.`,
         ),
       );
+      const ways = el("div", "runs-conflict-actions");
       if (pr?.state === "open") {
-        box.append(
+        ways.append(
           pill(
             "Resolve conflicts",
             () =>
@@ -2446,7 +2450,7 @@ export function runsView({
                 thread: root.id,
                 latestRun: latest.id,
               }),
-            { main: true, tone: "magenta", disabled, icon: "bolt", key: `resolve:${root.id}` },
+            { main: true, disabled, icon: "bolt", key: `resolve:${root.id}` },
           ),
         );
       }
@@ -2455,9 +2459,11 @@ export function runsView({
         () => void runThreadPrAction(root.id, "api/thread/take-back-merge", { thread: root.id }),
         { key: `take-back:${root.id}`, disabled, icon: "trash" },
       );
-      back.title = "Abort the merge: the branch goes back to where it was, resolutions and all";
-      box.append(back);
-      sections.push(box);
+      back.title =
+        "Abort the merge: the branch goes back to where it was, and what was resolved is kept under a ref";
+      ways.append(back);
+      banner.append(copy, ways);
+      sections.push(banner);
     }
 
     if (actionable && isReadOnly) {
