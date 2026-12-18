@@ -667,12 +667,14 @@ export function buildRepoHubTree(
 }
 
 // What an issue's evaluation says of the issue it repeats, for the line under the
-// evaluation's summary: null for anything but an issue whose evaluation names another issue
-// that is among `items`, the open items of the Hub, in the same repository. One that closed
-// since is no longer said.
+// evaluation's summary: null for anything but an issue whose evaluation, of the issue as it
+// is now (as the server's `eval::duplicate_of`), names another issue that is among `items`,
+// the open items of the Hub, in the same repository. One that closed since is no longer said.
 export function duplicateNote(item, items) {
-  const older = item?.aiEvaluation?.duplicateOf;
+  const evaluation = item?.aiEvaluation;
+  const older = evaluation?.duplicateOf;
   if (item?.kind !== "issue" || !Number.isInteger(older) || older <= 0) return null;
+  if (!item.revision || evaluation.issueRevision !== item.revision) return null;
   const open = (items ?? []).some(
     (each) => each.kind === "issue" && each.number === older && each.repoPath === item.repoPath,
   );

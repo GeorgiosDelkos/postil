@@ -819,13 +819,14 @@ test("one file is no plural", () => {
   assert.deepEqual([0, 1, 2].map(filesLabel), ["0 files", "1 file", "2 files"]);
 });
 
-test("an issue's evaluation says which open issue it repeats, and nothing of one that closed", async () => {
+test("an issue's evaluation of it as it is says which open issue it repeats, and nothing of one that closed", async () => {
   const { duplicateNote } = await import("./hub.js");
   const issue = (number, duplicateOf) => ({
     kind: "issue",
     number,
     repoPath: "/r",
-    aiEvaluation: { summary: "Same ask.", duplicateOf },
+    revision: "r1",
+    aiEvaluation: { summary: "Same ask.", duplicateOf, issueRevision: "r1" },
   });
   const open = [issue(13), issue(14, 13), { kind: "pullRequest", number: 12, repoPath: "/r" }];
   assert.equal(duplicateNote(issue(14, 13), open), "Reads as a duplicate of #13");
@@ -839,4 +840,10 @@ test("an issue's evaluation says which open issue it repeats, and nothing of one
   assert.equal(duplicateNote({ ...issue(14, 13), kind: "pullRequest" }, open), null);
   assert.equal(duplicateNote(issue(14, 13), undefined), null);
   assert.equal(duplicateNote(null, open), null);
+  // An evaluation of the issue before it was edited, or with no revision on either side.
+  assert.equal(duplicateNote({ ...issue(14, 13), revision: "r2" }, open), null);
+  const unknown = issue(14, 13);
+  unknown.revision = "";
+  unknown.aiEvaluation.issueRevision = "";
+  assert.equal(duplicateNote(unknown, open), null);
 });

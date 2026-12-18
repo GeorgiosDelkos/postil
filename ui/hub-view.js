@@ -257,7 +257,8 @@ export function hubView({
     doneCount: 0,
     embeddedSelectionKey: null,
     // Whether a pull request's page shows the fix that is not pushed in place of the
-    // pipeline it stands for, where the engineer chose (`fixNoticeOf`), by item.
+    // pipeline it stands for, where the engineer chose, by item: `{ pipelineId, shown }` of
+    // the fix chosen of (`fixNoticeOf`).
     fixShownByItem: new Map(),
     noticeDigest: null,
     lastStageKey: null,
@@ -1913,6 +1914,8 @@ export function hubView({
       reviewSubModeFor(selected, activeStage, { localPipelineIds });
     const mergeSubMode = ui.mergeSubModeByItem.get(selected.id) ?? "checklist";
     const fix = fixNoticeOf(selected, activeStage, ui.fixShownByItem.get(selected.id));
+    // Gone, pushed or let go of: a later fix starts from where its push leads again.
+    if (!fix) ui.fixShownByItem.delete(selected.id);
     renderFixNotice(dom, selected, fix);
     const embeddedTarget = fix?.shown
       ? { kind: "runs", key: `pipeline:${fix.pipelineId}`, prViewTab: null }
@@ -2177,7 +2180,7 @@ export function hubView({
       ? "Back to what this pull request's page showed"
       : "Open the fix's thread, where its commits are pushed from";
     row.addEventListener("click", () => {
-      ui.fixShownByItem.set(selected.id, !fix.shown);
+      ui.fixShownByItem.set(selected.id, { pipelineId: fix.pipelineId, shown: !fix.shown });
       render();
     });
     keepFocus(dom.notice, () => dom.notice.replaceChildren(row));

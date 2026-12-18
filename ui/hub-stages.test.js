@@ -956,12 +956,22 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
     shown: true,
   });
   // The engineer went back to the page's own pipeline, or opened the fix from another stage.
-  assert.deepEqual(fixNoticeOf(item, waits, false), {
+  const chose = (shown, pipelineId = "R3") => ({ pipelineId, shown });
+  assert.deepEqual(fixNoticeOf(item, waits, chose(false)), {
     pipelineId: "R3",
     text: "A fix by Claude is not pushed yet",
     shown: false,
   });
-  assert.equal(fixNoticeOf(item, { id: "merge", next: "push", unpushedFix }, true).shown, true);
+  assert.equal(
+    fixNoticeOf(item, { id: "merge", next: "push", unpushedFix }, chose(true)).shown,
+    true,
+  );
+  // A choice made of an earlier fix says nothing of this one.
+  assert.equal(fixNoticeOf(item, waits, chose(false, "R1")).shown, true);
+  assert.equal(
+    fixNoticeOf(item, { id: "merge", next: "push", unpushedFix }, chose(true, "R1")).shown,
+    false,
+  );
   // Until then the fix shows only where its push is what the Review stage waits for.
   for (const stage of [
     { id: "review_ci", next: "respond", unpushedFix },
@@ -972,7 +982,8 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
     assert.equal(fixNoticeOf(item, stage).shown, false, JSON.stringify(stage));
   }
   assert.equal(
-    fixNoticeOf({ ...item, unpushedFix: { pipelineId: "R3", agent: "" } }, waits, false).text,
+    fixNoticeOf({ ...item, unpushedFix: { pipelineId: "R3", agent: "" } }, waits, chose(false))
+      .text,
     "A fix by an agent is not pushed yet",
   );
   // No fix waits, or its thread is another repository's, which this window cannot show.

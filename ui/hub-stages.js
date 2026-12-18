@@ -340,13 +340,14 @@ export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) 
 
 // What a pull request's page says of a fix of it that is not pushed (`unpushedFixOf` in
 // hub-model.js): `{ pipelineId, text, shown }`, or null when none waits. `shown` is whether the
-// page shows the fix's thread in place of its own pipeline: as the engineer `chose`, and
+// page shows the fix's thread in place of its own pipeline: as the engineer `chose` of this
+// fix (`{ pipelineId, shown }`; a choice of an earlier fix says nothing of a later one), and
 // until then when pushing is what the Review stage, the one open, waits for.
 export function fixNoticeOf(item, stage, chose = null) {
   const fix = item?.unpushedFix ?? null;
   if (!fix || !item.isActiveRepo) return null;
   const leads = stage?.id === "review_ci" && stage.next === "push" && Boolean(stage.unpushedFix);
-  const shown = chose ?? leads;
+  const shown = chose?.pipelineId === fix.pipelineId ? chose.shown : leads;
   const by = fix.agent || "an agent";
   return {
     pipelineId: fix.pipelineId,
