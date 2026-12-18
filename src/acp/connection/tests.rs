@@ -205,6 +205,32 @@ fn a_turn_delivers_every_update_in_order_and_ends_with_the_stop_reason() {
     );
 }
 
+/// What `initialize` advertised is kept on the agent. A capability worded in a way the schema
+/// does not allow, or left out, is one the agent does not have, and the session opens all the
+/// same.
+#[test]
+fn the_session_capabilities_an_agent_advertises_are_kept_and_odd_ones_read_as_absent() {
+    let advertised = |scenario: &str| {
+        let (agent, _events) = start(scenario).expect("the session opens");
+        agent.session_capabilities()
+    };
+    let none = SessionCapabilities::default();
+    assert_eq!(
+        advertised("session-capabilities"),
+        SessionCapabilities {
+            load: true,
+            resume: true,
+            list: true,
+            close: true,
+        }
+    );
+    // The default scenario advertises `loadSession` alone.
+    assert_eq!(advertised("ok"), SessionCapabilities { load: true, ..none });
+    assert_eq!(advertised("no-capabilities"), none);
+    assert_eq!(advertised("malformed-capabilities"), none);
+    assert_eq!(advertised("capabilities-not-an-object"), none);
+}
+
 #[test]
 fn a_cancel_after_the_turn_ended_leaves_the_next_turn_s_requests_alone() {
     let (agent, events) = start("turn").unwrap();

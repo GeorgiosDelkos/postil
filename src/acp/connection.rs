@@ -22,8 +22,8 @@ use crate::acp::wire::{
     InitializeParams, InitializeResult, McpServer, ModelConfig, ModelOption, NewSessionParams,
     NewSessionResult, Notification, Outcome, PermissionOption, PermissionOutcome, PermissionParams,
     PermissionResult, PromptParams, PromptResult, PromptUsage, Request, Response, RpcError,
-    SessionUpdate, SetConfigOptionParams, SetConfigOptionResult, StopReason, ToolCallUpdate,
-    UpdateParams, UsageCost,
+    SessionCapabilities, SessionUpdate, SetConfigOptionParams, SetConfigOptionResult, StopReason,
+    ToolCallUpdate, UpdateParams, UsageCost,
 };
 use crate::agents;
 use crate::child;
@@ -185,8 +185,12 @@ pub(crate) struct Agent {
     /// reported in `session/new`, when it sent one.
     model: Option<String>,
     /// The models the agent's model select offered in `session/new`, in its order; empty when
-    /// it has none.
-    offered: Vec<ModelOption>,
+    /// it has none. A boxed slice, as the list never changes: an `Agent` is held by value in
+    /// the slot enum of `run/slots.rs`, whose variants clippy wants within 200 bytes of each
+    /// other, and a `Vec`'s spare capacity word would put it past that.
+    offered: Box<[ModelOption]>,
+    /// The session methods the agent advertised in `initialize`.
+    session_capabilities: SessionCapabilities,
 }
 
 impl Agent {
@@ -274,6 +278,7 @@ impl Starting {
                 wire::PROTOCOL_VERSION
             )));
         }
+        let session_capabilities = reply.session_capabilities;
 
         let cwd = cwd_text(&self.cwd)?;
         let NewSession {
@@ -295,7 +300,8 @@ impl Starting {
             process,
             session: reply.session_id,
             model,
-            offered: model_config.map_or_else(Vec::new, |config| config.options),
+            offered: model_config.map_or_else(Box::default, |config| config.options.into()),
+            session_capabilities,
         };
         Ok(Opened {
             agent,
@@ -393,6 +399,17 @@ impl Agent {
     /// offers no model choice.
     pub(crate) fn offered_models(&self) -> &[ModelOption] {
         &self.offered
+    }
+
+    /// The session methods the agent said it answers besides `session/new` (`session/load`,
+    /// `session/resume`, `session/list`, `session/close`). Nothing calls them yet: this is what
+    /// going on with a conversation after its process ended will ask first.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the session resume work that follows")
+    )]
+    pub(crate) fn session_capabilities(&self) -> SessionCapabilities {
+        self.session_capabilities
     }
 
     /// Waits up to `timeout` for the agent's initial `available_commands_update` notification,
