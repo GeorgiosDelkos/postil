@@ -885,6 +885,16 @@ fn an_image_over_the_limit_is_refused_and_one_at_it_is_served() {
 }
 
 #[test]
+fn a_source_is_read_whole_only_up_to_the_limit() {
+    use crate::site::image_routes::read_within;
+    assert_eq!(read_within(&b"abc"[..], 3).unwrap(), Some(b"abc".to_vec()));
+    assert_eq!(read_within(&b""[..], 3).unwrap(), Some(Vec::new()));
+    // One byte more, as a file that grew after its size was asked: refused, not cut short.
+    assert_eq!(read_within(&b"abcd"[..], 3).unwrap(), None);
+    assert_eq!(read_within(&b"abcdefgh"[..], 3).unwrap(), None);
+}
+
+#[test]
 fn an_image_is_refused_with_no_project_open() {
     let repo = TempRepo::new("image-no-project");
     fs::write(repo.root.join("a.png"), PNG).unwrap();

@@ -186,16 +186,11 @@ impl Site {
         if too_large(meta.len()) {
             return Err(not_an_image(real, "larger than the largest image shown"));
         }
-        // One byte past the limit at most is read, so a file that grows while it is read
-        // is refused as one that was too large from the start.
-        let mut bytes = Vec::new();
-        opened
-            .take(MAX_IMAGE + 1)
-            .read_to_end(&mut bytes)
-            .map_err(read_error)?;
-        if too_large(bytes.len() as u64) {
+        // A file that grew past the limit since its size was asked is refused as one that
+        // was too large from the start.
+        let Some(bytes) = read_within(opened, MAX_IMAGE).map_err(read_error)? else {
             return Err(not_an_image(real, "larger than the largest image shown"));
-        }
+        };
         if Kind::sniffed(&bytes) != Some(named) {
             return Err(not_an_image(real, "not an image of the kind it is named"));
         }
@@ -206,6 +201,14 @@ impl Site {
 /// Whether a file of `bytes` bytes is more than is served.
 fn too_large(bytes: u64) -> bool {
     bytes > MAX_IMAGE
+}
+
+/// All of `source` when it holds at most `limit` bytes, else `None`: one byte past the limit
+/// at most is read to tell.
+pub(super) fn read_within(source: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    source.take(limit + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
 }
 
 /// `path` on disk with every link in it followed, once that is known to be under the
