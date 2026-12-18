@@ -1242,8 +1242,8 @@ test("fillMarkdown draws footnotes as jumps between the text and the notes, with
     assert.deepEqual(
       backs.map((node) => [node.textContent, node.className]),
       [
-        ["↩", "md-file md-anchor md-footnote-back"],
-        ["↩2", "md-file md-anchor md-footnote-back"],
+        ["↩\uFE0E", "md-file md-anchor md-footnote-back"],
+        ["↩\uFE0E2", "md-file md-anchor md-footnote-back"],
       ],
     );
     cites[0].childNodes[0].listeners.click();
@@ -1259,6 +1259,6 @@ test("fillMarkdown draws footnotes as jumps between the text and the notes, with
     fillMarkdown(view, "T[^a]\n\n[^a]: Note.", { document: true });
     assert.equal(
       outline(view.childNodes[1]),
-      "section.md-footnotes(ol(li(p(Note. button.md-file.md-anchor.md-footnote-back(↩)))))",
+      "section.md-footnotes(ol(li(p(Note. button.md-file.md-anchor.md-footnote-back(↩\uFE0E)))))",
     );
   }));

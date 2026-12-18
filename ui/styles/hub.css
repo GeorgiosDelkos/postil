@@ -562,10 +562,10 @@ body.hub-mode > .divider {
 }
 
 /* A Markdown file's footnotes (markdown-view.js, `footnoteRef`, `footnotesBlock`): the raised
-   number in the text, and the notes under a rule at the document's end. */
-.code-markdown .md-footnote-ref {
-  font-size: 0.75em;
-  line-height: 0;
+   number in the text, and the notes under a rule at the document's end. The number is a
+   button, which has a height only with a line height of its own: `sup` has none. */
+.code-markdown .md-footnote-ref .md-anchor {
+  line-height: normal;
 }
 
 .code-markdown .md-footnote-ref .md-anchor::before {

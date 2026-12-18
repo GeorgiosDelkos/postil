@@ -686,11 +686,13 @@ function footnotesBlock(block, reuse) {
     item.setAttribute("data-md-anchor", noteAnchor(number));
     appendBlocks(item, note.blocks, reuse);
     // At the end of the note's last line, when it ends in one.
-    const ends = note.blocks.at(-1)?.type === "paragraph" ? item.childNodes.at(-1) : item;
+    const inLine = note.blocks.at(-1)?.type === "paragraph";
+    const ends = inLine ? item.childNodes[item.childNodes.length - 1] : item;
     for (let ref = 1; ref <= note.refs; ref += 1) {
       const back = anchorButton(`#${citeAnchor(number, ref)}`, reuse, "Back to the text");
       back.className = "md-file md-anchor md-footnote-back";
-      back.textContent = ref === 1 ? "↩" : `↩${ref}`;
+      // With the selector that keeps the arrow text where a font would draw a picture.
+      back.textContent = ref === 1 ? "↩\uFE0E" : `↩\uFE0E${ref}`;
       back.setAttribute("aria-label", `Back to citation ${ref} of footnote ${number}`);
       ends.append(" ", back);
     }
