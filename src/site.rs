@@ -985,6 +985,14 @@ impl Site {
                 PrChange::Pushed(commit) => hub_for_change.follow_pr(&root, url, Some(commit)),
             }
         }));
+        let (history, hub_changed) = (self.autopilot.clone(), Arc::clone(&self.signals.hub));
+        runner.set_autopilot_ended_callback(Arc::new(move |repo_root, pipeline| {
+            if let Some((outcome, detail)) = autopilot::step_outcome(pipeline)
+                && history.record_step(repo_root, &pipeline.id, outcome, detail)
+            {
+                (hub_changed)();
+            }
+        }));
         let hub_for_open = self.hub.clone();
         if let Some(weak_site) = self.self_weak.get().cloned() {
             let weak_space = std::sync::Weak::clone(&weak_site);

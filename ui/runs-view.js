@@ -41,7 +41,13 @@ import {
   statusLine,
   statusWord,
 } from "./run.js";
-import { checkTone, pipelineStatusLabel, prNumberOf, pullWorkText } from "./runs-overview.js";
+import {
+  autopilotStepNote,
+  checkTone,
+  pipelineStatusLabel,
+  prNumberOf,
+  pullWorkText,
+} from "./runs-overview.js";
 import {
   buildFindingsSectionView,
   formatFindingsFixPrompt,
@@ -1144,6 +1150,7 @@ export function runsView({
         ]),
         isIssuePipeline: pipeline.kind === "issue",
         infoOnly: going,
+        pipeline,
       });
       tools.push(...thread.tools);
       if (ended) {
@@ -2416,7 +2423,13 @@ export function runsView({
     latest,
     record,
     busy,
-    { reviewControl = null, standing = null, isIssuePipeline = false, infoOnly = false } = {},
+    {
+      reviewControl = null,
+      standing = null,
+      isIssuePipeline = false,
+      infoOnly = false,
+      pipeline = null,
+    } = {},
   ) {
     const parts = { info: [], tools: [], acts: [], more: [], sections: [] };
     const { tools, acts, more, sections } = parts;
@@ -2644,10 +2657,14 @@ export function runsView({
       sections.push(recovery);
     }
 
-    if (record.pullRequestWork?.kind === "failed") {
-      sections.push(
-        el("div", "hub-banner tone-error", `PR error: ${record.pullRequestWork.error}`),
-      );
+    // What Autopilot did not do for its own pipeline, and why; its failure is said once.
+    const stepNote = autopilotStepNote(pipeline, { hasPr: Boolean(pr), ahead: isAhead(record) });
+    const prError = record.pullRequestWork?.kind === "failed" ? record.pullRequestWork.error : null;
+    if (prError !== null && prError !== stepNote?.why) {
+      sections.push(el("div", "hub-banner tone-error", `PR error: ${prError}`));
+    }
+    if (stepNote) {
+      sections.push(el("div", `hub-banner tone-${stepNote.tone} autopilot-step`, stepNote.text));
     }
     const doing = pullWorkText(record.pullRequestWork);
     if (doing) sections.push(el("div", "hub-banner tone-info", doing));

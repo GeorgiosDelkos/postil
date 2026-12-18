@@ -14,7 +14,7 @@ use crate::autopilot::{self, AutopilotOutcome, AutopilotPlan, AutopilotRecord, R
 use crate::error::{Error, error_chain};
 use crate::hub::HubItem;
 use crate::lane::{self, WorkKind};
-use crate::run::pipeline::StartPipelineRequest;
+use crate::run::pipeline::{AutopilotEnd, AutopilotStep, PipelineRun, StartPipelineRequest};
 use crate::settings::Settings;
 use crate::sync::lock;
 
@@ -647,6 +647,41 @@ pub(super) fn ci_context_for(
         .or_else(|| failing_checks_for_prompt(item))
 }
 
+/// What Autopilot's history says of the step taken for `pipeline`, which it launched and
+/// which completed ([`crate::run::pipeline::AutopilotEnd`]): the outcome and its detail.
+/// `None` for a pipeline with no such step, or one still being taken.
+pub(super) fn step_outcome(pipeline: &PipelineRun) -> Option<(AutopilotOutcome, String)> {
+    let step = pipeline.autopilot_step()?;
+    let (opened, to_open) = match step {
+        AutopilotStep::Open => (
+            (
+                AutopilotOutcome::OpenedPullRequest,
+                "Opened the draft pull request",
+            ),
+            "open the draft pull request",
+        ),
+        AutopilotStep::Push => (
+            (
+                AutopilotOutcome::PushedFix,
+                "Pushed the fix to the pull request",
+            ),
+            "push the fix",
+        ),
+    };
+    Some(match pipeline.autopilot_end.as_ref()? {
+        AutopilotEnd::UnderWay => return None,
+        AutopilotEnd::Done => (opened.0, opened.1.to_owned()),
+        AutopilotEnd::Left { why } => (
+            AutopilotOutcome::SkippedPullRequest,
+            format!("Left for you to {to_open}: {why}"),
+        ),
+        AutopilotEnd::Failed { why } => (
+            AutopilotOutcome::Failed,
+            format!("Could not {to_open}: {why}"),
+        ),
+    })
+}
+
 pub(super) fn build_autopilot_request(
     item: &HubItem,
     plan: &AutopilotPlan,
@@ -686,5 +721,6 @@ pub(super) fn build_autopilot_request(
         resolve_conflicts: false,
         conflicts_only: false,
         is_draft: (item.kind == WorkKind::PullRequest).then_some(item.is_draft),
+        autopilot: Some(plan.rule),
     }
 }

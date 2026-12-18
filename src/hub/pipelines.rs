@@ -565,6 +565,9 @@ mod tests {
             conflict_base_oid: None,
             owner_pid: Some(std::process::id()),
             created_at,
+            pull_text: None,
+            autopilot: None,
+            autopilot_end: None,
             seen: None,
         }
     }

@@ -6,6 +6,7 @@ import {
   changedFiles,
   fileStats,
   freshAgent,
+  pullTextOf,
   replyShown,
   reportNotice,
   withoutReport,
@@ -605,6 +606,26 @@ test("the reply keeps its json block when the run has no report", () => {
   const block = fenced('{"port": 80}');
   const found = reportEntry({ steps: [], checks: [], cut: 0, block });
   assert.equal(replyShown(ran([found])), "Here is the config:");
+});
+
+test("the pull request an agent wrote is drawn once, as its title and text, not as marks", () => {
+  const block =
+    "<pull-request>\n<title>Cap the fee</title>\n<body>\nIt was never capped.\n</body>\n</pull-request>";
+  const report = fenced('{"steps": [], "checks": []}');
+  const text = `Done.\n\n${block}\n\n${report}`;
+  const ran = (entries) => streaming("R1", "ended", [said(text), ...entries]);
+  const pull = { kind: "pullText", title: "Cap the fee", body: "It was never capped.", block };
+  assert.equal(pullTextOf(ran([])), null);
+  assert.equal(pullTextOf(ran([pull])), pull);
+  // Without its entry the reply is as the agent wrote it.
+  assert.equal(replyShown(ran([])), text);
+  const drawn = "Done.\n\n**Pull request: Cap the fee**\n\nIt was never capped.";
+  assert.equal(replyShown(ran([pull])), `${drawn}\n\n${report}`, "the report stays");
+  const found = reportEntry({ steps: [], checks: [], cut: 0, block: report });
+  assert.equal(replyShown(ran([pull, found])), drawn, "both blocks are gone");
+  // A block the reply holds only inside a line is not the one read.
+  const inline = streaming("R1", "ended", [said(`See ${block} there.`), pull]);
+  assert.equal(replyShown(inline), `See ${block} there.`);
 });
 
 test("the run dialog says when the report is missing or partly left out", () => {

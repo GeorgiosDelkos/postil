@@ -7,6 +7,7 @@ mod analysis;
 mod asks;
 mod definitions;
 mod files;
+mod finishes;
 mod hub;
 mod memory;
 mod notes;

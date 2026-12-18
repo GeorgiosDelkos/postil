@@ -217,6 +217,21 @@ impl Runner {
     /// one whose pull request work is under way; [`Error::PullRequestRefused`] with the reason
     /// (module docs); as [`thread::check`], for work Postil did not commit; and the git errors.
     pub(crate) fn open_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
+        self.open_pull_request_then(id, |_| {})
+    }
+
+    /// [`Runner::open_pull_request`], with `after` called once the work it started has
+    /// ended and is no longer under way: with why it failed, or `None` when the pull request
+    /// is open. Not called when this returns an error, as nothing was started.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::open_pull_request`].
+    pub(super) fn open_pull_request_then(
+        self: &Arc<Self>,
+        id: &str,
+        after: impl FnOnce(Option<String>) + Send + 'static,
+    ) -> Result<()> {
         // Before the thread's lock, which an opening of this window holds: taking it again
         // would wait out its patience and blame another window.
         self.refuse_during_pull_work(id)?;
@@ -226,7 +241,7 @@ impl Runner {
         self.begin_pull_work(id, PullWork::Opening)?;
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
-        self.spawn_pull_work(id, move |search_path| {
+        self.spawn_pull_work_then(id, after, move |search_path| {
             let Opening {
                 thread,
                 remote,
@@ -476,6 +491,20 @@ impl Runner {
     /// [`Error::NoHome`], [`Error::TurnRunning`], [`Error::RunElsewhere`], [`Error::BadRequest`]
     /// when the thread has no open PR or PR work is already in flight, or git errors.
     pub(crate) fn push_pull_request(self: &Arc<Self>, id: &str) -> Result<()> {
+        self.push_pull_request_then(id, |_| {})
+    }
+
+    /// [`Runner::push_pull_request`], with `after` as [`Runner::open_pull_request_then`]
+    /// calls it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::push_pull_request`].
+    pub(super) fn push_pull_request_then(
+        self: &Arc<Self>,
+        id: &str,
+        after: impl FnOnce(Option<String>) + Send + 'static,
+    ) -> Result<()> {
         self.refuse_during_pull_work(id)?;
         let push = self.check_pushing(id)?;
         self.begin_pull_work(id, PullWork::Pushing)?;
@@ -487,7 +516,7 @@ impl Runner {
             .as_ref()
             .and_then(|pr| pr.target_ref.clone())
             .unwrap_or_else(|| push.thread.branch.clone());
-        self.spawn_pull_work(id, move |search_path| {
+        self.spawn_pull_work_then(id, after, move |search_path| {
             let _lock = push.lock;
             runner
                 .repo
@@ -1176,6 +1205,27 @@ impl Runner {
         job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
     ) {
         self.spawn_job(id, true, job);
+    }
+
+    /// As [`Runner::spawn_pull_work`], then calls `after` with why the work failed, as the
+    /// thread's [`PullWork`] now says it, or `None` when it did not.
+    fn spawn_pull_work_then(
+        self: &Arc<Self>,
+        id: &str,
+        after: impl FnOnce(Option<String>) + Send + 'static,
+        job: impl FnOnce(&OsStr) -> Result<()> + Send + 'static,
+    ) {
+        let runner = Arc::clone(self);
+        let thread_id = id.to_owned();
+        self.spawn_job_with_after(id, true, job, move |ok| {
+            let failure = match lock(&runner.pull_work).get(&thread_id) {
+                Some(PullWork::Failed { error, .. }) if !ok => Some(error.clone()),
+                _ => None,
+            };
+            // A failure the map no longer holds (an action of the page's replaced it) is
+            // one all the same.
+            after(failure.or_else(|| (!ok).then(|| "it failed".to_owned())));
+        });
     }
 
     /// Issue number associated with pipeline `id`, if `id` is an Issue pipeline.

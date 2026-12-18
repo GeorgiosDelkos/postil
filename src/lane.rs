@@ -19,6 +19,7 @@ use crate::error::{Error, Result};
 use crate::report;
 use crate::review::{self, Finding, MemoryBlock, Ruling, Verdict};
 use crate::settings::{CapabilityTier, Settings};
+use crate::written;
 
 /// Execution lane chosen for an issue or pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -828,6 +829,10 @@ pub(crate) struct ImplementInputs<'a> {
     /// Pre-fetched commit OID of the PR's base branch when `resolve_conflicts` is true, which
     /// Postil merges into the worktree before the implementer starts.
     pub(crate) conflict_base_oid: Option<&'a str>,
+    /// Whether the work ends as a pull request Postil opens, whose title and text the
+    /// implementer then writes ([`pull_request_ask`]): an issue's, never that of a pull
+    /// request there already.
+    pub(crate) writes_pull_request: bool,
 }
 
 /// Opening paragraph of [`issue_implement_prompt`].
@@ -925,8 +930,44 @@ pub(crate) fn issue_implement_prompt(
         );
     }
     text.push_str(IMPLEMENT_LEAVES);
+    if inputs.writes_pull_request {
+        // Before the report, which its own ask keeps the last thing in the reply.
+        text.push_str(&pull_request_ask());
+        text.push_str(
+            " Put it before the report asked for next, which stays the last thing in your \
+             reply, and leave it out when you stop with the needsDecision block.\n\n",
+        );
+    }
     text.push_str(report::ASK);
     text
+}
+
+/// What an agent whose work Postil opens as a pull request is asked to write of it: the
+/// title and the text, between marks ([`written::PULL_REQUEST`]), for a reader on GitHub. In
+/// words, never as a form, which a reply quoting the prompt would hand back as one. The
+/// caller says where in the reply it goes.
+pub(crate) fn pull_request_ask() -> String {
+    format!(
+        "Postil opens a pull request from this work, and you write its title and its text, for \
+         an engineer who reviews it on GitHub and has seen none of this conversation. The \
+         title is one line of at most 72 characters that says what the change does, with no \
+         full stop at its end. The text is GitHub Markdown: what changed and why, how it was \
+         verified, and anything left out or uncertain. Describe the change as it now stands, \
+         not how you got there: no account of your steps or of what you are waiting for, no \
+         path outside the repository, no greeting. Do not write a `Closes` line or list the \
+         changed files: Postil adds both. {}",
+        written::marks(written::PULL_REQUEST)
+    )
+}
+
+/// [`pull_request_ask`] as an issue's judge and fixer is asked, under the verdict lines it
+/// ends on: it changed the work last, so what it writes replaces the implementer's.
+pub(crate) fn pull_request_ask_of_judge() -> String {
+    format!(
+        "\n{} Write it after those lines, of the work as it stands with your changes: it \
+         replaces what the implementer wrote of its own.\n",
+        pull_request_ask()
+    )
 }
 
 /// What an implementer is told of where its work goes, and of a turn that leaves none

@@ -459,6 +459,16 @@ pub(crate) enum Entry {
     Report { report: Report },
     /// Where a [`Entry::Report`] would be: why no report could be read.
     NoReport { problem: String },
+    /// The title and the text of the pull request, which the agent of a pipeline's writable
+    /// run wrote between marks in its reply (`written::PULL_REQUEST`), logged with the run's
+    /// end when its turn ended well. `block` is the marks and what is between them as the
+    /// reply holds them: the page leaves exactly this out of the reply it draws, as it does a
+    /// report's block. A reply that holds none logs nothing.
+    PullText {
+        title: String,
+        body: String,
+        block: String,
+    },
     /// An analysis run's turn ended well and nothing was stored: `problem` says why (its reply
     /// was empty, or did not read, or the file could not be written). Logged with the run's
     /// end, and becomes the run's problem. A run whose analysis was stored logs nothing: its
@@ -1023,7 +1033,7 @@ impl Run {
     pub(super) fn record_event(
         &self,
         event: Event,
-        report: Option<Entry>,
+        report: Vec<Entry>,
         answer: Option<Entry>,
         root: &Path,
     ) -> Option<Vec<String>> {
@@ -1583,6 +1593,11 @@ impl RunState {
     /// text before a tool call, and no block would start a line; and the block the report
     /// keeps would not be found in the page's text.
     pub(super) fn reply(&self) -> String {
+        self.messages().join("\n\n")
+    }
+
+    /// The agent's messages in order, each trimmed, as [`RunState::reply`] joins them.
+    fn messages(&self) -> Vec<String> {
         let mut messages: Vec<String> = Vec::new();
         // The last thing drawn, when it is a message: where it is, and its id.
         let mut last: Option<(usize, Option<&str>)> = None;
@@ -1630,6 +1645,7 @@ impl RunState {
                 | Entry::Findings { .. }
                 | Entry::Report { .. }
                 | Entry::NoReport { .. }
+                | Entry::PullText { .. }
                 | Entry::NoAnalysis { .. }
                 | Entry::Undone { .. }
                 | Entry::Snapshot { .. } => {}
@@ -1637,9 +1653,30 @@ impl RunState {
         }
         messages
             .iter()
-            .map(|message| message.trim())
-            .collect::<Vec<_>>()
-            .join("\n\n")
+            .map(|message| message.trim().to_owned())
+            .collect()
+    }
+
+    /// The entry that logs the pull request's title and text this run's agent wrote between
+    /// marks, read from the last of its messages that holds them whole: a draft of them in
+    /// an earlier message is not the one it ended on. `None` when no message holds them.
+    pub(super) fn written_pull_text(&self) -> Option<Entry> {
+        self.messages().iter().rev().find_map(|message| {
+            let written = crate::written::parse(message, crate::written::PULL_REQUEST)?;
+            Some(Entry::PullText {
+                title: written.title,
+                body: written.body,
+                block: message[written.span].to_owned(),
+            })
+        })
+    }
+
+    /// The pull request's title and text the run logged with its end ([`Entry::PullText`]).
+    pub(super) fn pull_text(&self) -> Option<(String, String)> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::PullText { title, body, .. } => Some((title.clone(), body.clone())),
+            _ => None,
+        })
     }
 
     /// Latest human-readable tool/thought activity for live Planning Mode status display.
@@ -1754,27 +1791,35 @@ impl RunState {
             && self.status() == Status::Ended
     }
 
-    /// Summary inputs from a finished run for prefilling a pull-request description: the agent's
-    /// reply (with any logged report JSON block removed), the structured author [`Report`] if
-    /// present, and distinct passing verification commands executed by tool calls.
+    /// Summary inputs from a finished run for prefilling a pull-request description: the
+    /// agent's last message, which is what it concluded (with the logged report block and the
+    /// pull request text block removed), never the messages before it, which say what it was
+    /// doing in the middle of its turn; the structured author [`Report`] if present; and
+    /// distinct passing verification commands executed by tool calls.
     pub(super) fn pr_run_summary(&self) -> PrRunSummary {
-        let mut reply = self.reply();
+        let mut reply = self.messages().pop().unwrap_or_default();
         let report = self.entries.iter().rev().find_map(|entry| match entry {
             Entry::Report { report } => Some(report.clone()),
             _ => None,
         });
-        if let Some(rep) = &report
-            && !rep.block.is_empty()
-            && let Some(idx) = reply.rfind(&rep.block)
-        {
-            let before = reply[..idx].trim_end();
-            let after = reply[idx + rep.block.len()..].trim_start();
-            reply = match (before.is_empty(), after.is_empty()) {
-                (true, true) => String::new(),
-                (false, true) => before.to_owned(),
-                (true, false) => after.to_owned(),
-                (false, false) => format!("{before}\n\n{after}"),
-            };
+        let pull_block = self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::PullText { block, .. } => Some(block.as_str()),
+            _ => None,
+        });
+        let report_block = report.as_ref().map(|report| report.block.as_str());
+        for block in [report_block, pull_block].into_iter().flatten() {
+            if !block.is_empty()
+                && let Some(idx) = reply.rfind(block)
+            {
+                let before = reply[..idx].trim_end();
+                let after = reply[idx + block.len()..].trim_start();
+                reply = match (before.is_empty(), after.is_empty()) {
+                    (true, true) => String::new(),
+                    (false, true) => before.to_owned(),
+                    (true, false) => after.to_owned(),
+                    (false, false) => format!("{before}\n\n{after}"),
+                };
+            }
         }
 
         let verified_commands = collect_verified_commands(&self.entries);
@@ -1979,6 +2024,7 @@ impl RunState {
             | Entry::Findings { .. }
             | Entry::Report { .. }
             | Entry::NoReport { .. }
+            | Entry::PullText { .. }
             | Entry::Snapshot { .. } => {}
         }
         None

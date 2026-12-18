@@ -1049,3 +1049,66 @@ fn plan_issue_triggers_on_upgrade_update_and_is_capped_at_once_per_issue() {
     assert!(!mgr.has_launched_revision(&commented_easy, AutopilotRule::ImplementEasyIssue));
     assert!(mgr.already_launched_for_item(&commented_easy, AutopilotRule::ImplementEasyIssue));
 }
+
+#[test]
+fn what_came_of_a_pipeline_s_step_is_recorded_about_the_item_it_was_launched_for() {
+    let dir = crate::testing::TempDir::new("autopilot-step");
+    let mgr = AutopilotManager::new(None);
+    let mut issue = sample_issue("Fix the typo", &["postil:auto"]);
+    issue.repo_path = dir.path().to_string_lossy().into_owned();
+    mgr.record(
+        &issue,
+        AutopilotRecord {
+            rule: AutopilotRule::ImplementEasyIssue,
+            outcome: AutopilotOutcome::Launched,
+            detail: "started".to_owned(),
+            pipeline_id: Some("R4".to_owned()),
+        },
+    );
+    // A deferral that names the same pipeline is no launch of it.
+    let step = |repo: &Path, pipeline: &str| {
+        mgr.record_step(
+            repo,
+            pipeline,
+            AutopilotOutcome::OpenedPullRequest,
+            "Opened the draft pull request".to_owned(),
+        )
+    };
+    assert!(!step(dir.path(), "R5"), "no launch of that pipeline");
+    let elsewhere = crate::testing::TempDir::new("autopilot-step-elsewhere");
+    assert!(!step(elsewhere.path(), "R4"), "another repository's R4");
+    assert_eq!(mgr.view(true, 0).entries.len(), 1);
+
+    // By another way to the same folder too.
+    let other_way = dir.path().join(".");
+    assert!(step(&other_way, "R4"));
+    let entries = mgr.view(true, 0).entries;
+    assert_eq!(entries.len(), 2);
+    let (recorded, launched) = (&entries[0], &entries[1]);
+    assert_eq!(recorded.outcome, AutopilotOutcome::OpenedPullRequest);
+    assert_eq!(recorded.detail, "Opened the draft pull request");
+    assert_eq!(recorded.rule, AutopilotRule::ImplementEasyIssue);
+    assert_eq!(recorded.pipeline_id.as_deref(), Some("R4"));
+    assert_eq!(
+        (&recorded.repo_path, &recorded.repo_name, recorded.kind),
+        (&launched.repo_path, &launched.repo_name, launched.kind)
+    );
+    assert_eq!(
+        (recorded.number, &recorded.title, &recorded.revision),
+        (issue.number, &issue.title, &issue.revision)
+    );
+    assert_ne!(recorded.id, launched.id);
+    // It is no launch: the issue was launched for once.
+    assert_eq!(
+        mgr.launches_for(&issue, AutopilotRule::ImplementEasyIssue),
+        1
+    );
+    // None of the outcomes of a step waits in the queue.
+    for outcome in [
+        AutopilotOutcome::OpenedPullRequest,
+        AutopilotOutcome::PushedFix,
+        AutopilotOutcome::SkippedPullRequest,
+    ] {
+        assert!(!outcome.is_deferral(), "{outcome:?}");
+    }
+}

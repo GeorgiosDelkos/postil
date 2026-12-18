@@ -306,6 +306,22 @@ export function pullWorkText(work) {
   return Object.hasOwn(PULL_WORK_TEXT, work?.kind ?? "") ? PULL_WORK_TEXT[work.kind] : "";
 }
 
+// What a pipeline Autopilot launched says of the step Autopilot took when it completed
+// (`autopilotEnd`, src/run/pipeline.rs), while that still matters: `{ text, tone, why }` for a
+// draft pull request it did not open (until one is open, `hasPr`) or a fix it did not push
+// (while the thread is `ahead` of its pull request); null for one taken, one being taken, a
+// pipeline of the engineer's, and once the engineer has done it.
+export function autopilotStepNote(pipeline, { hasPr, ahead }) {
+  const end = pipeline?.autopilotEnd;
+  if (end?.state !== "left" && end?.state !== "failed") return null;
+  const opens = pipeline.kind === "issue";
+  if (opens ? hasPr : !ahead) return null;
+  const step = opens ? "open the draft pull request" : "push the fix";
+  return end.state === "left"
+    ? { text: `Autopilot left this for you to ${step}: ${end.why}`, tone: "info", why: end.why }
+    : { text: `Autopilot could not ${step}: ${end.why}`, tone: "error", why: end.why };
+}
+
 // What run `view` is of, for its card: the notes sent in it, else the issue or pull
 // request its lane works on and its stage of that lane ("#10 Reviewer 1"), else "".
 export function runWork(view, pipelines) {
