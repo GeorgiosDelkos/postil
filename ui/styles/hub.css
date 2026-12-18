@@ -548,6 +548,83 @@ body.hub-mode > .divider {
   margin-top: 0;
 }
 
+/* An image file of the repository a Markdown file shows (markdown-view.js, `imageNode`): no
+   wider than the column, at its own shape when that narrows it. A height given alone is
+   kept. */
+.code-markdown .md-image {
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.code-markdown .md-image:not([height]),
+.code-markdown .md-image[width][height] {
+  height: auto;
+}
+
+/* A Markdown file's footnotes (markdown-view.js, `footnoteRef`, `footnotesBlock`): the raised
+   number in the text, and the notes under a rule at the document's end. The number is a
+   button, which has a height only with a line height of its own: `sup` has none. */
+.code-markdown .md-footnote-ref .md-anchor {
+  line-height: normal;
+}
+
+.code-markdown .md-footnote-ref .md-anchor::before {
+  content: "[";
+}
+
+.code-markdown .md-footnote-ref .md-anchor::after {
+  content: "]";
+}
+
+.code-markdown .md-footnotes {
+  margin-top: 28px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-strong);
+  font-size: var(--fs-sm);
+  color: var(--text-soft);
+}
+
+.code-markdown .md-footnotes li {
+  scroll-margin-top: 16px;
+}
+
+.code-markdown .md-footnote-back {
+  text-decoration: none;
+}
+
+/* The front matter a Markdown file starts with (markdown-view.js, `frontMatterBlock`): its
+   keys and values in a small quiet table over the document, as GitHub shows them. */
+.code-markdown .md-frontmatter {
+  margin: 0 0 18px;
+  border-collapse: collapse;
+  font: var(--fs-xs) / 1.5 var(--font-mono);
+  color: var(--text-muted);
+}
+
+.code-markdown .md-frontmatter th,
+.code-markdown .md-frontmatter td {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.code-markdown .md-frontmatter th {
+  color: var(--text-soft);
+  background: var(--canvas);
+  white-space: nowrap;
+}
+
+.code-markdown .md-frontmatter-text {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  white-space: pre-wrap;
+}
+
 .hub-prose p {
   margin: 0 0 10px;
   white-space: pre-wrap;
