@@ -832,6 +832,17 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
     }
   }
 
+  // What became of a finished thread's changes says more than how its last run ended, unless
+  // that failed. The pull request first: merging one ends its thread as discarded.
+  const lastFailed = latest.status === "failed" || Boolean(latest.problem);
+  const became =
+    turnLive || lastFailed
+      ? null
+      : pr?.state === "merged"
+        ? "PR merged"
+        : pr?.state === "closed"
+          ? "PR closed"
+          : ENDED_AS[thread?.state];
   const statusText = review?.live
     ? "Reviewing…"
     : ahead
@@ -844,7 +855,7 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
             : "Open PR"
           : review && !turnLive && review.findingsCount > 0
             ? `${review.findingsCount === 1 ? "1 finding" : `${review.findingsCount} findings`}`
-            : (ENDED_AS[turnLive ? "" : thread?.state] ?? entryStatusWord(latest));
+            : (became ?? entryStatusWord(latest));
   const sub = `${root.agent} · ${statusText}`;
   const initial = Array.from(title)[0] ?? "R";
 
@@ -884,7 +895,6 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
   };
 }
 
-// What became of a thread's changes says more of a finished one than how its last run ended.
 const ENDED_AS = { applied: "Applied", discarded: "Discarded" };
 
 function matchesFilterAndQuery(node, filter, needle) {

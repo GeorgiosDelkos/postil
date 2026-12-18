@@ -105,16 +105,32 @@ describe("buildWorkTree", () => {
   it("says what became of a finished thread's changes", () => {
     const ended = (id) => ({ id, agent: "Claude", status: "ended", endReason: "end_turn" });
     const state = { R1: "applied", R2: "discarded", R3: "open" };
+    // Merging a pull request ends its thread as discarded.
+    const pulls = { R5: "merged", R6: "closed" };
+    const runIndex = [
+      ...["R1", "R2", "R3", "R5", "R6"].map(ended),
+      { ...ended("R4"), status: "running" },
+      { ...ended("R7"), status: "failed" },
+    ];
     const tree = buildWorkTree({
-      runIndex: [ended("R1"), ended("R2"), ended("R3"), { ...ended("R4"), status: "running" }],
+      runIndex,
       // A run goes on in a thread that was applied before: that is said of it first.
-      threadOf: (id) => ({ id, state: state[id] ?? "applied", fork: "a", tip: "a" }),
+      threadOf: (id) => ({
+        id,
+        state: state[id] ?? (pulls[id] ? "discarded" : "applied"),
+        fork: "a",
+        tip: "a",
+        pullRequest: pulls[id] ? { state: pulls[id], url: "https://github.com/o/r/pull/1" } : null,
+      }),
     });
     const said = new Map(tree.allRoots.map((node) => [node.key, node.sub]));
     assert.equal(said.get("thread:R1"), "Claude · Applied");
     assert.equal(said.get("thread:R2"), "Claude · Discarded");
     assert.equal(said.get("thread:R3"), "Claude · Done");
     assert.ok(!said.get("thread:R4").includes("Applied"), said.get("thread:R4"));
+    assert.equal(said.get("thread:R5"), "Claude · PR merged");
+    assert.equal(said.get("thread:R6"), "Claude · PR closed");
+    assert.ok(!said.get("thread:R7").includes("Applied"), said.get("thread:R7"));
   });
 
   it("nests Plan Gate, Run, and Review sub-work under an Issue pipeline", () => {

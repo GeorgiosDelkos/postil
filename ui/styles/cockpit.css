@@ -1472,7 +1472,8 @@ button.sheet-row:hover {
    it, so the dot of the first part of each line is cut off. */
 .hero-sub {
   margin-left: -16px;
-  clip-path: inset(0 0 0 16px);
+  /* Room on the other sides for the focus ring of a link in it. */
+  clip-path: inset(-4px -4px -4px 10px);
 }
 
 .hero-part {

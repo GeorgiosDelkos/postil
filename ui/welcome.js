@@ -306,6 +306,7 @@ export function welcomeScreen({
       } else {
         recentProjects = recentProjects.filter((project) => project.path !== path);
       }
+      drawGreeting();
       drawProjects(focusAt);
       if (gen !== recentGen && removing.size === 0) void loadRecent();
     } catch (error) {
