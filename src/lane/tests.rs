@@ -775,6 +775,14 @@ fn pipeline_prompts_explicitly_forbid_merging_prs_or_branches() {
         impl_prompt.contains("Never merge any pull request or branch"),
         "{impl_prompt}"
     );
+    assert!(
+        impl_prompt.contains("Leave GitHub alone") && impl_prompt.contains("no `git push`"),
+        "{impl_prompt}"
+    );
+    for resolve_conflicts in [false, true] {
+        let rules = follow_up_rules(resolve_conflicts);
+        assert!(rules.contains("Leave GitHub alone"), "{rules}");
+    }
 
     let pr_task = TaskContext {
         kind: WorkKind::PullRequest,

@@ -925,9 +925,23 @@ pub(crate) fn issue_implement_prompt(
         );
     }
     text.push_str(IMPLEMENT_LEAVES);
+    text.push_str(GITHUB_LEFT_ALONE);
+    text.push_str("\n\n");
     text.push_str(report::ASK);
     text
 }
+
+/// What a pipeline's implementer is told of GitHub: nothing there is its to change, and what
+/// it finds beside its task goes in its reply. The permission gate refuses the commands
+/// named when the agent asks for them (`is_github_write_tool_call` in `run/events.rs`).
+const GITHUB_LEFT_ALONE: &str = "Leave GitHub alone: open, close, edit or comment on no issue \
+     or pull request, change no label, make no release, and push nothing (no `gh issue \
+     create`, `gh pr create`, `gh pr comment`, `gh release create`, no `gh api` call that \
+     writes, no `git push`). Postil refuses these commands, pushes this branch itself, and \
+     opens its pull request. Reading with `gh` is fine (`gh issue view`, `gh pr view`, `gh pr \
+     diff`, `gh pr checks`). Anything you find outside this task, such as a defect elsewhere \
+     or a follow-up worth an issue, say in your reply, for the engineer to decide what to do \
+     with it.";
 
 /// What an implementer is told of where its work goes, and of a turn that leaves none
 /// (`Runner::unimplemented` in `run/pipeline.rs` fails its stage).
@@ -940,8 +954,9 @@ const IMPLEMENT_LEAVES: &str = "Leave your changes in this working tree, on the 
 
 /// The standing rules of a pipeline's implementer, for a fresh agent that goes on with its work
 /// in a follow-up and never read its prompt: where the work goes, what Postil's pushes need
-/// of the branch, that nothing is merged, and how to stop for a decision. `resolve_conflicts`
-/// is whether the pipeline merges its pull request's base in, the one merge allowed.
+/// of the branch, that nothing is merged, that GitHub is left alone, and how to stop for a
+/// decision. `resolve_conflicts` is whether the pipeline merges its pull request's base in,
+/// the one merge allowed.
 pub(crate) fn follow_up_rules(resolve_conflicts: bool) -> String {
     let merging = if resolve_conflicts {
         "Never merge this pull request or merge into the base/default branch (do not run `gh pr \
@@ -960,12 +975,12 @@ pub(crate) fn follow_up_rules(resolve_conflicts: bool) -> String {
          or check out another commit. Do not run `git fetch`, because remote credentials are \
          sandboxed, and do not run `git rebase`, because Postil pushes fast-forward updates \
          without force-pushing and new commits must descend from the ones the branch has. \
-         {merging} If what is asked needs a product, UX, API, security, or architectural \
-         decision, or is underspecified with multiple valid approaches, do not leave partial \
-         edits: stop and end your reply with one JSON object in a code block fenced as json \
-         with the fields: needsDecision (true), reason (concise explanation of why human \
-         judgment is needed), questions (array of specific questions for the engineer), and \
-         options (array of viable options with brief tradeoffs).\n"
+         {merging} {GITHUB_LEFT_ALONE} If what is asked needs a product, UX, API, security, \
+         or architectural decision, or is underspecified with multiple valid approaches, do \
+         not leave partial edits: stop and end your reply with one JSON object in a code \
+         block fenced as json with the fields: needsDecision (true), reason (concise \
+         explanation of why human judgment is needed), questions (array of specific questions \
+         for the engineer), and options (array of viable options with brief tradeoffs).\n"
     )
 }
 

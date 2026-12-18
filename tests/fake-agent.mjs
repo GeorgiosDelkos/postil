@@ -330,6 +330,7 @@ async function prompt(id, params) {
     case "pipeline-reverts":
     case "pipeline-locks-index":
     case "pipeline-finds":
+    case "pipeline-asks-github":
     case "pipeline-planner-edits": {
       const promptText = blocks[0] ?? "";
       // A planner, which may only read, that changes a file all the same.
@@ -364,6 +365,34 @@ async function prompt(id, params) {
         promptText.includes("Do not change any files")
       ) {
         say("No issues found.\n\n```json\n[]\n```");
+      } else if (scenario === "pipeline-asks-github") {
+        // An implementer that asks to read GitHub, to change it and to push, and says what
+        // it was answered.
+        const asked = [
+          "gh issue view 61 --comments",
+          "gh issue create --title 'Found while fixing #61' --body x",
+          "cargo test && gh pr comment 61 --body done",
+          "gh api repos/org/repo/issues/61",
+          "gh api repos/org/repo/issues -f title=Found",
+          "git push origin HEAD",
+        ];
+        for (const [index, command] of asked.entries()) {
+          const answer = await ask("session/request_permission", {
+            sessionId: "S1",
+            toolCall: {
+              toolCallId: `gh${prompts}-${index}`,
+              title: "Bash",
+              kind: "execute",
+              rawInput: { command },
+            },
+            options: [
+              { optionId: "once", name: "Allow", kind: "allow_once" },
+              { optionId: "no", name: "Reject", kind: "reject_once" },
+            ],
+          });
+          say(`[${command}] ${answer.result.outcome.optionId}; `);
+        }
+        writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
       } else if (scenario === "pipeline-describes") {
         // An implementer that says what it would change, and changes no file.
         say("I would split the slot lock in src/run.rs.");

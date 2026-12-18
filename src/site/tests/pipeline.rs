@@ -1478,6 +1478,7 @@ fn a_fresh_follow_up_of_a_pipeline_s_implementation_is_told_the_pipeline() {
         "Do not run `git fetch`",
         "do not run `git rebase`",
         "Never merge any pull request or branch",
+        "Leave GitHub alone: open, close, edit or comment on no issue or pull request",
         "needsDecision (true)",
     ] {
         assert!(prompt.contains(rule), "{rule:?} in {prompt}");
@@ -1586,4 +1587,67 @@ fn a_follow_up_at_the_plan_gate_is_refused_and_starts_no_run() {
     .to_string();
     let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A pipeline's implementer that asks to change GitHub or to push is refused, each command
+/// by itself or behind another, and its reads of GitHub are allowed; its prompt says so, and
+/// where what it finds beside its task goes.
+#[test]
+fn a_pipeline_s_agent_is_refused_github_writes_and_pushes_and_allowed_its_reads() {
+    let repo = TempRepo::new("lane-github-alone");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-asks-github");
+    let id = start(&site, &issue("easy", 61, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    let run = get_json(&site, &format!("{RUN}?id={id}"));
+    let said = run.to_string();
+    for (command, answer) in [
+        ("gh issue view 61 --comments", "once"),
+        (
+            "gh issue create --title 'Found while fixing #61' --body x",
+            "no",
+        ),
+        ("cargo test && gh pr comment 61 --body done", "no"),
+        ("gh api repos/org/repo/issues/61", "once"),
+        ("gh api repos/org/repo/issues -f title=Found", "no"),
+        ("git push origin HEAD", "no"),
+    ] {
+        assert!(
+            said.contains(&format!("[{command}] {answer}; ")),
+            "{command}: {said}"
+        );
+    }
+    let prompt = run["prompt"].as_str().unwrap();
+    for part in [
+        "Leave GitHub alone: open, close, edit or comment on no issue or pull request",
+        "no `git push`",
+        "Postil refuses these commands",
+        "Reading with `gh` is fine",
+        "Anything you find outside this task",
+        "say in your reply",
+    ] {
+        assert!(prompt.contains(part), "{part:?} in {prompt}");
+    }
+}
+
+/// A thread of the engineer's own, no pipeline's, keeps its agent's `gh` and `git push`:
+/// what it asks for there is the engineer's to have asked.
+#[test]
+fn a_thread_that_is_no_pipeline_s_may_change_github_and_push() {
+    let repo = TempRepo::new("run-github-own");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-asks-github");
+    let note = new_note("a.txt", 1, 1, "a", "File what you find");
+    assert_eq!(post(&site, NOTES, &note).0, StatusCode::OK);
+    let body = serde_json::json!({ "notes": ["N1"] }).to_string();
+    let (status, reply) = post(&site, RUN, &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let run = wait_for_run(&site, &nudges, "R1");
+    let said = run.to_string();
+    for command in [
+        "gh issue create --title 'Found while fixing #61' --body x",
+        "git push origin HEAD",
+    ] {
+        assert!(said.contains(&format!("[{command}] once; ")), "{said}");
+    }
 }

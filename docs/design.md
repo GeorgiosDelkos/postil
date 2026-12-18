@@ -1647,6 +1647,27 @@ engineer turns on one by one.
   `git merge`, GitHub merge API calls, and merge MCP tools) on pipeline runs so every PR stays open
   for the engineer to review and merge.
 
+  Nor does a pipeline's agent change GitHub or push. The implementer's prompt, and the rules a
+  follow-up in its thread is given, say that GitHub is left alone (no issue, pull request,
+  comment, label or release, and no push: Postil pushes the branch and opens the pull
+  request), and that what the agent finds beside its task goes in its reply, for the engineer
+  to decide on. The permission gate refuses, on a pipeline's runs: `gh issue`, `gh pr`,
+  `gh release` and `gh label` with any subcommand but those known to read (`list`, `view`,
+  `status`, `gh pr diff`, `gh pr checks`, `gh release download`); `gh api` with a method
+  other than GET or HEAD, or with fields or `--input` and no method (which `gh` sends as a
+  POST), or a GraphQL call that holds a mutation or reads its query from a file; `git push`
+  in any form; and the GitHub MCP server's writing tools by name. Chains, subshells and
+  wrappers are read as the merge guard reads them. Reading keeps working (`gh issue view`,
+  `gh pr view`, `gh pr diff`, `gh pr checks`, a `gh api` GET, `gh run view`). The answer to a
+  permission request is one of the options the agent offered, so a refusal carries no words
+  of its own: the prompt is where the agent is told why. The gate sees only what an agent
+  asks permission for, as the command it shows: an agent whose own permission mode runs
+  commands without asking, a script file that calls `gh`, `curl` with a token of its own, or
+  an MCP tool under another name passes unseen, and the prompt is then the only guard. Other
+  `gh` commands (`gh repo`, `gh workflow`, `gh run rerun`) are not refused. A thread of the
+  engineer's own is not a pipeline's, and keeps `gh` and `git push`; Postil's own `gh` calls
+  are the server's, not an agent's, and pass no gate.
+
   Both issue rules (`PlanIssue` and `ImplementEasyIssue`) launch at most once per issue, so later
   comments or edits never re-plan or re-implement an already-handled issue. An item with a label
   from the ignore list is passed over, and so is a revision a rule has already launched for. A CI fix while
