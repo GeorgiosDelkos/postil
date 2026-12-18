@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { after, before, test } from "node:test";
+import { crc32, deflateSync } from "node:zlib";
 
 import { webkit } from "playwright-core";
 
@@ -7721,6 +7722,289 @@ test("Markdown files render with GitHub alerts, toggle to Source, and switch on 
   assert.ok(await markdown.isHidden(), "a line note switches rendered Markdown to Source");
   assert.equal(await sourceBtn.getAttribute("aria-checked"), "true");
   await page.locator('#code-rows .ln[data-line="14"].noted').waitFor();
+});
+
+// A PNG of `width` by `height` pixels of one color, `rgb` its three bytes: the smallest image
+// a browser draws at a size the page can measure.
+function solidPng(width, height, rgb) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 3, Buffer.from(rgb))]);
+  const pixels = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([
+    Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(pixels)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+test("A Markdown file joins its lines and shows front matter, <details>, the repository's images and footnotes", async (t) => {
+  const guide = [
+    "---",
+    "title: Guide",
+    "owner: docs",
+    "---",
+    "# Guide",
+    "",
+    "A paragraph that is wrapped",
+    "over two source lines, with a [link to fees](../shelf/fees.py),  ",
+    "and a line of its own after two spaces.",
+    "",
+    "<details><summary>More</summary>",
+    "",
+    "Hidden text.",
+    "",
+    "## Folded heading",
+    "",
+    "- one",
+    "- two",
+    "",
+    "```sh",
+    "ls",
+    "```",
+    "",
+    "<details open>",
+    "<summary>Inner</summary>",
+    "",
+    "Inner text.",
+    "",
+    "</details>",
+    "",
+    "</details>",
+    "",
+    "![pic](pic.png)",
+    "",
+    '<img src="pic.png" alt="small pic" width="40">',
+    "",
+    "![logo](../art/logo.svg) ![text](notes.png) ![gone](gone.png) ![far](https://example.com/a.png)",
+    "",
+    "Text with <b>bold html</b> and a footnote[^1], cited twice[^1], and none[^none].",
+    "",
+    "Jump to the [folded heading](#folded-heading).",
+    "",
+    ...Array.from({ length: 30 }, (_, index) => `Filler paragraph ${index + 1}.\n`),
+    "[^1]: The note.",
+  ].join("\n");
+  const files = {
+    "docs/guide.md": `${guide}\n`,
+    "docs/only.md": "---\ntitle: Only\n---\n",
+    "docs/notes.png": "not an image\n",
+    "shelf/fees.py": "fee = 1\n",
+    "art/logo.svg":
+      '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24" onload="window.svgRan = true">' +
+      '<script>window.svgRan = true</script><rect width="48" height="24" fill="#3d7a62"/></svg>\n',
+  };
+  const { page, api } = await openProject(t, "plain", "new", { files, asShipped: true });
+  // An image is no text for the bridge to write: put there as its bytes, and the page told
+  // of the files there are now.
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "docs/pic.png"), solidPng(120, 60, [61, 122, 98]));
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  const asked = [];
+  page.on("request", (request) => asked.push(request.url()));
+  await openFile(page, "docs/guide.md");
+
+  const markdown = page.locator("#code-markdown");
+  await markdown.locator("h1").filter({ hasText: "Guide" }).waitFor();
+  const lines = guide.split("\n").length;
+  assert.equal(await page.locator("#file-meta").textContent(), `RenderedSource${lines} lines`);
+
+  // Front matter: a table over the document, and neither a rule nor a heading.
+  assert.deepEqual(await markdown.locator(".md-frontmatter tr").allTextContents(), [
+    "titleGuide",
+    "ownerdocs",
+  ]);
+  assert.equal(await markdown.locator("hr").count(), 0);
+  assert.equal(
+    await markdown.locator(":scope > :first-child").getAttribute("class"),
+    "md-frontmatter",
+  );
+
+  // The wrapped paragraph is one line of text, broken only where two spaces end a line.
+  const wrapped = markdown.locator("p").filter({ hasText: "A paragraph that is wrapped" });
+  assert.equal(
+    await wrapped.evaluate((node) => node.innerText),
+    "A paragraph that is wrapped over two source lines, with a link to fees,\nand a line of its own after two spaces.",
+  );
+  assert.equal(await wrapped.locator("br").count(), 1);
+
+  // `<details>`: closed until its summary is clicked, the one inside it open.
+  const details = markdown.locator(":scope > details");
+  assert.equal(await details.evaluate((node) => node.open), false);
+  assert.equal(await details.locator(":scope > summary").textContent(), "More");
+  assert.ok(await details.getByText("Hidden text.").isHidden());
+  await details.locator(":scope > summary").click();
+  await details.getByText("Hidden text.").waitFor();
+  assert.equal(await details.locator("details").evaluate((node) => node.open), true);
+  await details.getByText("Inner text.").waitFor();
+  assert.equal(await details.locator("li").count(), 2);
+  assert.equal(await details.locator("pre").first().textContent(), "ls");
+  assert.equal(await markdown.getByText("<details>").count(), 0);
+  await details.locator(":scope > summary").click();
+
+  // The repository's images are drawn from the app, no wider than the column; a file that
+  // is no image, a missing one and one on the web are the labels they were.
+  const images = markdown.locator("img");
+  // Each is loaded once it is near the view (`loading="lazy"`): brought there, then waited
+  // for by itself.
+  assert.equal(await images.count(), 3);
+  for (const image of await images.all()) {
+    await image.scrollIntoViewIfNeeded();
+    await until(page, (img) => img.complete && img.naturalWidth > 0, await image.elementHandle());
+  }
+  assert.deepEqual(await images.evaluateAll((all) => all.map((img) => img.draggable)), [
+    false,
+    false,
+    false,
+  ]);
+  assert.deepEqual(
+    await images.evaluateAll((all) =>
+      all.map((img) => [
+        img.getAttribute("src"),
+        img.alt,
+        img.naturalWidth,
+        img.width,
+        img.loading,
+      ]),
+    ),
+    [
+      ["api/image?path=docs%2Fpic.png", "pic", 120, 120, "lazy"],
+      ["api/image?path=docs%2Fpic.png", "small pic", 120, 40, "lazy"],
+      ["api/image?path=art%2Flogo.svg", "logo", 48, 48, "lazy"],
+    ],
+  );
+  assert.equal(await images.nth(1).evaluate((img) => img.height), 20);
+  await markdown
+    .locator("button.md-file")
+    .filter({ hasText: /^text$/ })
+    .waitFor();
+  await markdown
+    .locator(".md-ref")
+    .filter({ hasText: /^gone$/ })
+    .waitFor();
+  assert.equal(
+    await markdown.locator('a.md-link[href="https://example.com/a.png"]').textContent(),
+    "far",
+  );
+  assert.equal(await page.evaluate(() => window.svgRan), undefined, "an SVG runs no script");
+  assert.deepEqual(
+    asked.filter((url) => !url.startsWith(new URL(page.url()).origin)),
+    [],
+    "nothing is asked of another origin",
+  );
+  // The route itself: an image's reply, and none for a file that is not one.
+  const served = await fetch(new URL("api/image?path=art%2Flogo.svg", page.url()));
+  assert.equal(served.headers.get("content-type"), "image/svg+xml");
+  assert.equal(served.headers.get("x-content-type-options"), "nosniff");
+  // The bridge adds its own to every reply.
+  assert.match(served.headers.get("cache-control"), /^no-store\b/);
+  assert.equal(
+    served.headers.get("content-security-policy"),
+    "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  );
+  for (const path of ["docs%2Fnotes.png", "docs%2Fgone.png", "docs%2Fguide.md", "..%2Fpic.png"]) {
+    const refused = await fetch(new URL(`api/image?path=${path}`, page.url()));
+    assert.ok(refused.status >= 400, path);
+    assert.equal(refused.headers.get("content-type"), "text/plain");
+  }
+
+  // Inline HTML, and footnotes: the raised number jumps to the note at the end, and the
+  // note's arrow jumps back. A label with no note stays text.
+  assert.equal(await markdown.locator("p strong").filter({ hasText: "bold html" }).count(), 1);
+  const cites = markdown.locator("sup.md-footnote-ref");
+  assert.deepEqual(await cites.allTextContents(), ["1", "1"]);
+  await markdown.getByText("and none[^none].").waitFor();
+  assert.equal(await markdown.getByText("[^1]").count(), 0);
+  const note = markdown.locator(".md-footnotes li");
+  assert.equal(await note.count(), 1);
+  assert.equal(
+    await note.locator("p").evaluate((node) => node.innerText),
+    "The note. ↩\uFE0E ↩\uFE0E2",
+  );
+  assert.equal(await markdown.locator("[id]").count(), 0);
+  const code = page.locator("#code");
+  assert.equal(await code.evaluate((node) => node.scrollTop), 0);
+  await cites.first().locator("button").click();
+  await until(page, () => {
+    const pane = document.querySelector("#code").getBoundingClientRect();
+    const at = document.querySelector("#code-markdown .md-footnotes li").getBoundingClientRect();
+    return at.top >= pane.top && at.bottom <= pane.bottom;
+  });
+  assert.ok((await code.evaluate((node) => node.scrollTop)) > 100);
+  await note.locator("button").nth(1).click();
+  await until(page, () => {
+    const pane = document.querySelector("#code").getBoundingClientRect();
+    const at = document
+      .querySelector('#code-markdown [data-md-anchor="fnref:1:2"]')
+      .getBoundingClientRect();
+    return at.top >= pane.top && at.bottom <= pane.bottom;
+  });
+
+  // A jump to a heading folded away opens what folds it.
+  await markdown.getByRole("button", { name: "folded heading" }).click();
+  await until(page, () => document.querySelector("#code-markdown > details").open);
+  await markdown.locator("h2").filter({ hasText: "Folded heading" }).waitFor();
+
+  // The keyboard's focus on the rendered document is a line down its side, not a frame
+  // around it; on the source it is the frame it was.
+  // Tab, as the ring shows only for focus a key moved (`:focus-visible`).
+  const tabToCode = async () => {
+    await page.locator("#file-meta button").last().focus();
+    for (let tabs = 0; tabs < 12; tabs += 1) {
+      await page.keyboard.press("Tab");
+      if (await page.evaluate(() => document.activeElement.id === "code")) return;
+    }
+    assert.fail("Tab never reached the code pane");
+  };
+  // What the rules ask for is checked, not the style drawn: a window not in front (CI's)
+  // matches no `:focus-visible`. Focus on the pane after a key, the rendered view shown or
+  // not, and the rule that draws the line for the first.
+  const focused = () =>
+    page.evaluate(() => [
+      document.activeElement.id,
+      document.body.classList.contains("keyboard-input"),
+      !document.querySelector("#code-markdown").hidden,
+    ]);
+  await tabToCode();
+  assert.deepEqual(await focused(), ["code", true, true]);
+  const line = await page.evaluate(() => {
+    for (const sheet of document.styleSheets) {
+      for (const rule of sheet.cssRules) {
+        const selector = rule.selectorText ?? "";
+        if (/\.code:focus-visible:has\(.*\.code-markdown/.test(selector)) {
+          return [rule.style.outlineStyle || rule.style.outline, rule.style.boxShadow];
+        }
+      }
+    }
+    return null;
+  });
+  assert.ok(line, "the rule of the rendered view's focus line");
+  assert.equal(line[0], "none");
+  assert.match(line[1], /inset/);
+  assert.match(line[1], /2px/);
+
+  await page.locator('#file-meta [data-key="markdown-mode-source"]').click();
+  await page.locator("#code-rows").waitFor();
+  await tabToCode();
+  assert.deepEqual(await focused(), ["code", true, false]);
+
+  // A file that is only front matter is its table.
+  await openFile(page, "docs/only.md");
+  await markdown.locator(".md-frontmatter").waitFor();
+  assert.equal(await markdown.evaluate((node) => node.children.length), 1);
+  assert.equal(await markdown.locator(".md-frontmatter").textContent(), "titleOnly");
 });
 
 test("Check for Updates… says why it failed, offers a release, installs it and relaunches", async (t) => {

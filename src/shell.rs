@@ -581,6 +581,7 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
                 | "/api/working-diff"
                 | "/api/file/commits"
                 | "/api/file/commit"
+                | "/api/image"
                 | "/api/welcome/quote"
                 | "/api/run/changes"
                 | "/api/run/preview"
@@ -1368,6 +1369,7 @@ mod tests {
             ("GET", "postil://localhost/api/hub"),
             ("GET", "postil://localhost/api/search?q=foo"),
             ("GET", "postil://localhost/api/working-diff"),
+            ("GET", "postil://localhost/api/image?path=docs/pic.png"),
             ("GET", "postil://localhost/api/pr/diff?number=1"),
             ("POST", "postil://localhost/api/pr/submit-review"),
             ("POST", "postil://localhost/api/thread/pr"),

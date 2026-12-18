@@ -12,6 +12,7 @@ mod autopilot;
 mod cache;
 mod http;
 mod hub_routes;
+mod image_routes;
 mod issue_routes;
 mod plan_routes;
 mod run_routes;
@@ -1259,12 +1260,11 @@ impl Site {
                 },
                 _ => not_allowed("GET"),
             },
+            "/api/image" => self.respond_image(method, query),
             "/api/file/commits" => on(method, &Method::GET, "GET ?path=<path>", || {
                 self.file_commits(query)
             }),
-            "/api/file/commit" => on(method, &Method::GET, "GET ?path=<path>&id=<commit>", || {
-                self.file_commit(query)
-            }),
+            "/api/file/commit" => self.respond_file_commit(method, query),
             path if path == "/api/definitions" || path.starts_with("/api/definitions/") => {
                 self.respond_definitions(path, method, query)
             }
@@ -1632,6 +1632,13 @@ impl Site {
         }
         self.open(open_repo(&request.path)?, live)?;
         Ok(b"{}".to_vec())
+    }
+
+    /// The reply to `/api/file/commit`, as [`Site::respond`] gives it.
+    fn respond_file_commit(&self, method: &Method, query: &str) -> Reply {
+        on(method, &Method::GET, "GET ?path=<path>&id=<commit>", || {
+            self.file_commit(query)
+        })
     }
 
     fn file_view(&self, path: &str) -> Result<Vec<u8>> {

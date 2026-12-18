@@ -36,13 +36,17 @@ function decodeAnchor(raw) {
   return text.trim().toLowerCase();
 }
 
-// Scrolls to the heading inside `view` whose `data-md-anchor` matches `rawAnchor`.
-// Returns whether a matching heading was found.
+// Scrolls to the heading inside `view` whose `data-md-anchor` matches `rawAnchor`, opening
+// what is folded over it. Returns whether a matching heading was found.
 export function scrollToMarkdownAnchor(view, rawAnchor, scroller = null) {
   const slug = decodeAnchor(rawAnchor);
   if (!slug || !view?.querySelectorAll) return false;
   for (const heading of view.querySelectorAll("[data-md-anchor]")) {
     if (heading.getAttribute("data-md-anchor") !== slug) continue;
+    // One inside a closed `<details>` has no place on the page until that is open.
+    for (let above = heading.parentNode; above && above !== view; above = above.parentNode) {
+      if (above.tagName === "DETAILS") above.open = true;
+    }
     if (scroller) {
       const targetTop =
         scroller.scrollTop +
@@ -76,14 +80,16 @@ const drawnBlocks = new WeakMap();
 // `files: false` is for text of another repository than the open one (an issue in the Hub):
 // a path it names is not made a button, which would open this repository's file of that name.
 // `document: true` is for standalone Markdown files in the code pane: real `h1`–`h6` heading
-// levels with `data-md-anchor` slugs, in-document `#anchor` jump buttons, and relative file
-// link resolution from `basePath`.
+// levels with `data-md-anchor` slugs, in-document `#anchor` jump buttons, relative file
+// link resolution from `basePath`, and what only a file has: lines joined into paragraphs,
+// front matter, the repository's images and footnotes.
 export function fillMarkdown(
   view,
   text,
   { files = true, document: isDocument = false, basePath = null, onAnchor = null } = {},
 ) {
-  const trimmed = String(text ?? "").trim();
+  // A file keeps its first line as its first: front matter is only what it starts with.
+  const trimmed = isDocument ? String(text ?? "").trimEnd() : String(text ?? "").trim();
   const prev = drawnBlocks.get(view);
   // Nodes someone else moved or removed since, or files named that are no longer the
   // repository's: start over.
@@ -103,7 +109,7 @@ export function fillMarkdown(
   const from = kept ? prev.frozenLen : 0;
   const frozen = kept ? prev.frozen : 0;
   const rest = trimmed.slice(from);
-  const blocks = markdownBlocks(rest);
+  const blocks = markdownBlocks(rest, { document: isDocument });
   const keys = blocks.map((block) => JSON.stringify(block));
   const before = whole && prev.drawn.length > 0 ? prev.drawn : [];
   if (before.length === 0) view.replaceChildren();
@@ -133,6 +139,7 @@ export function fillMarkdown(
       spare,
       built,
       files,
+      images: files && isDocument,
       isDocument,
       basePath,
       headingSlugs,
@@ -252,21 +259,20 @@ function fileNamed(written, basePath = null) {
   }
   const target = fileTarget(candidate);
   if (!target) return null;
-  let path = null;
-  if (basePath) {
-    const rel = resolveRelativePath(basePath, target.path);
-    if (rel) {
-      const exact = fileLinks.resolve(rel);
-      if (exact === rel) path = exact;
-    }
-  }
-  if (!path) {
-    const found = fileLinks.resolve(target.path);
-    const explicit = /^(?:\.{1,2}\/|\/)/.test(target.path);
-    const whole = target.path.startsWith("/") && found && target.path.endsWith(`/${found}`);
-    if (!basePath || !explicit || whole) path = found;
-  }
+  const path = pathNamed(target.path, basePath);
   return path ? { path, line: target.line, anchor } : null;
+}
+
+// The repository's path for `written`, a path alone, as `fileNamed` finds it; or null.
+function pathNamed(written, basePath) {
+  if (basePath) {
+    const rel = resolveRelativePath(basePath, written);
+    if (rel && fileLinks.resolve(rel) === rel) return rel;
+  }
+  const found = fileLinks.resolve(written);
+  const explicit = /^(?:\.{1,2}\/|\/)/.test(written);
+  const whole = written.startsWith("/") && found && written.endsWith(`/${found}`);
+  return !basePath || !explicit || whole ? found : null;
 }
 
 // A button that reads as part of the text and opens `file` in the code pane.
@@ -287,11 +293,11 @@ function fileButton(file) {
 }
 
 // A button that jumps to an in-document heading anchor (`#section`).
-function anchorButton(rawHref, ctx) {
+function anchorButton(rawHref, ctx, title = `Jump to ${rawHref}`) {
   const anchor = rawHref.slice(1);
   const button = el("button", "md-file md-anchor");
   button.type = "button";
-  button.title = `Jump to ${rawHref}`;
+  button.title = title;
   button.setAttribute("data-md-href", rawHref);
   button.addEventListener("click", (event) => {
     event?.stopPropagation?.();
@@ -299,6 +305,53 @@ function anchorButton(rawHref, ctx) {
     else scrollToMarkdownAnchor(ctx.view, anchor);
   });
   return button;
+}
+
+// The image files the page draws, by how their names end: those `GET /api/image` serves
+// (src/site/image_routes.rs).
+const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+
+// The image file of the repository the address `href` of a file's image names, or null. The
+// address is one as GitHub takes them: `%20` for a space, and a `?query` or `#fragment` that
+// is no part of the file's name (`pic.png?raw=true`, `logo.png#gh-dark-mode-only`). An
+// address with a scheme or a host names no file, and neither does one the repository's
+// index does not know.
+function imageFile(href, basePath) {
+  let written = href.replace(/[?#].*$/s, "");
+  try {
+    written = decodeURIComponent(written);
+  } catch {
+    // Not percent-encoded after all: the name as written.
+  }
+  if (!written || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(written)) return null;
+  const path = pathNamed(written, basePath);
+  return path && IMAGE_FILE.test(path) ? path : null;
+}
+
+// An image a Markdown file shows (`part`, an `image` of ui/markdown.js): the file of the
+// repository its address names, found as a link's file is, drawn from `GET /api/image`.
+// One that names no image file here, and one the app will not serve (missing, too large,
+// not an image by its bytes), is its label, as an image of any other address is; so is
+// every image of a view that draws no files (`ctx.images`).
+function imageNode(part, ctx, links) {
+  const label = () => {
+    const parts = [{ type: "text", text: part.alt || "image" }];
+    const holder = appendInline(el("span"), [{ type: "ref", href: part.href, parts }], ctx, links);
+    return holder.childNodes[0];
+  };
+  const path = ctx.images && fileLinks ? imageFile(part.href, ctx.basePath) : null;
+  if (!path) return label();
+  const image = el("img", "md-image");
+  image.alt = part.alt;
+  image.loading = "lazy";
+  image.decoding = "async";
+  // Not to be dragged out of the page as a file, or onto its own text.
+  image.draggable = false;
+  if (part.width) image.width = part.width;
+  if (part.height) image.height = part.height;
+  image.addEventListener("error", () => image.replaceWith(label()), { once: true });
+  image.src = `api/image?path=${encodeURIComponent(path)}`;
+  return image;
 }
 
 // ---- Code blocks ---------------------------------------------------------------------------
@@ -608,6 +661,72 @@ function listBlock(block, reuse) {
   return list;
 }
 
+// The front matter a Markdown file starts with, as GitHub shows it: a small table of its
+// keys and values, or its text as written when it holds more than such lines.
+function frontMatterBlock(block) {
+  if (block.text !== undefined) return el("pre", "md-frontmatter md-frontmatter-text", block.text);
+  const table = el("table", "md-frontmatter");
+  const body = el("tbody");
+  for (const [key, value] of block.entries) {
+    const row = el("tr");
+    const name = el("th", "", key);
+    name.setAttribute("scope", "row");
+    row.append(name, el("td", "", value));
+    body.append(row);
+  }
+  table.append(body);
+  return table;
+}
+
+// The places a file's footnotes jump between, as `data-md-anchor` names: note `number`, and
+// its `ref`th citation in the text. A heading's name holds no colon (ui/markdown.js,
+// `headingSlug`), so none is ever one of these.
+const noteAnchor = (number) => `fn:${number}`;
+const citeAnchor = (number, ref) => (ref === 1 ? `fnref:${number}` : `fnref:${number}:${ref}`);
+
+// A footnote cited in the text: its number, raised, which jumps to the note. In a link's
+// label (`links` false) it is the number alone, as the link is what a click follows there.
+function footnoteRef(part, ctx, links) {
+  const mark = el("sup", "md-footnote-ref");
+  mark.setAttribute("data-md-anchor", citeAnchor(part.number, part.ref));
+  if (!links) {
+    mark.textContent = String(part.number);
+    return mark;
+  }
+  const jump = anchorButton(`#${noteAnchor(part.number)}`, ctx, `Footnote ${part.number}`);
+  jump.textContent = String(part.number);
+  mark.append(jump);
+  return mark;
+}
+
+// A file's footnotes, numbered as the text cites them, under a rule at its end. After each
+// comes a way back to every place that cites it.
+function footnotesBlock(block, reuse) {
+  const section = el("section", "md-footnotes");
+  section.setAttribute("aria-label", "Footnotes");
+  const list = el("ol");
+  block.notes.forEach((note, index) => {
+    const number = index + 1;
+    const item = el("li");
+    item.setAttribute("data-md-anchor", noteAnchor(number));
+    appendBlocks(item, note.blocks, reuse);
+    // At the end of the note's last line, when it ends in one.
+    const inLine = note.blocks.at(-1)?.type === "paragraph";
+    const ends = inLine ? item.childNodes[item.childNodes.length - 1] : item;
+    for (let ref = 1; ref <= note.refs; ref += 1) {
+      const back = anchorButton(`#${citeAnchor(number, ref)}`, reuse, "Back to the text");
+      back.className = "md-file md-anchor md-footnote-back";
+      // With the selector that keeps the arrow text where a font would draw a picture.
+      back.textContent = ref === 1 ? "↩\uFE0E" : `↩\uFE0E${ref}`;
+      back.setAttribute("aria-label", `Back to citation ${ref} of footnote ${number}`);
+      ends.append(" ", back);
+    }
+    list.append(item);
+  });
+  section.append(list);
+  return section;
+}
+
 function appendBlocks(view, blocks, reuse) {
   for (const block of blocks) {
     if (block.type === "code") {
@@ -634,6 +753,10 @@ function appendBlocks(view, blocks, reuse) {
       view.append(details);
     } else if (block.type === "list") {
       view.append(listBlock(block, reuse));
+    } else if (block.type === "frontmatter") {
+      view.append(frontMatterBlock(block));
+    } else if (block.type === "footnotes") {
+      view.append(footnotesBlock(block, reuse));
     } else if (block.type === "heading") {
       if (reuse.isDocument) {
         const tag = `h${Math.max(1, Math.min(block.level, 6))}`;
@@ -660,7 +783,14 @@ function appendInline(node, parts, context, links = true) {
   const ctx =
     typeof context === "object" && context !== null
       ? context
-      : { files: Boolean(context), isDocument: false, basePath: null, onAnchor: null, view: null };
+      : {
+          files: Boolean(context),
+          images: false,
+          isDocument: false,
+          basePath: null,
+          onAnchor: null,
+          view: null,
+        };
   const files = Boolean(ctx.files);
   const plainCtx = { ...ctx, files: false };
   for (const part of parts) {
@@ -705,6 +835,10 @@ function appendInline(node, parts, context, links = true) {
         if (part.href) ref.title = part.href;
         node.append(ref);
       }
+    } else if (part.type === "image") {
+      node.append(imageNode(part, ctx, links));
+    } else if (part.type === "footnote") {
+      node.append(footnoteRef(part, ctx, links));
     } else if (part.type === "span") {
       appendInline(node, part.parts, ctx, links);
     } else {
