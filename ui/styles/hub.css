@@ -561,6 +561,37 @@ body.hub-mode > .divider {
   height: auto;
 }
 
+/* A Markdown file's footnotes (markdown-view.js, `footnoteRef`, `footnotesBlock`): the raised
+   number in the text, and the notes under a rule at the document's end. */
+.code-markdown .md-footnote-ref {
+  font-size: 0.75em;
+  line-height: 0;
+}
+
+.code-markdown .md-footnote-ref .md-anchor::before {
+  content: "[";
+}
+
+.code-markdown .md-footnote-ref .md-anchor::after {
+  content: "]";
+}
+
+.code-markdown .md-footnotes {
+  margin-top: 28px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-strong);
+  font-size: var(--fs-sm);
+  color: var(--text-soft);
+}
+
+.code-markdown .md-footnotes li {
+  scroll-margin-top: 16px;
+}
+
+.code-markdown .md-footnote-back {
+  text-decoration: none;
+}
+
 /* The front matter a Markdown file starts with (markdown-view.js, `frontMatterBlock`): its
    keys and values in a small quiet table over the document, as GitHub shows them. */
 .code-markdown .md-frontmatter {

@@ -1143,3 +1143,122 @@ test("a file's images: one of the repository is drawn, and any other is its labe
     fillMarkdown(view, "![x](pic.png)", { document: true, basePath: "docs/guide.md" });
     assert.equal(outline(view), "div(p(span.md-ref(x)))");
   }));
+
+test("a file's footnotes: cited by number in the order of the text, and listed at its end", () => {
+  const source =
+    "Text[^one] and[^Big] again[^ONE], unknown[^nope], escaped\\[^one] and `[^one]`.\n\n" +
+    "[^one]: The note\ncarries on.\n\n    More of it[^big].\n\n" +
+    "[^big]: A *big* one.\n[^one]: A second of its label is dropped.\n[^unused]: Never cited.\n\n" +
+    "```\n[^code]: defines nothing\n```\nEnd.";
+  const blocks = fileBlocks(source);
+  const cite = (number, ref) => ({ type: "footnote", number, ref });
+  assert.deepEqual(blocks, [
+    paragraph(
+      text("Text"),
+      cite(1, 1),
+      text(" and"),
+      cite(2, 1),
+      text(" again"),
+      cite(1, 2),
+      text(", unknown[^nope], escaped[^one] and "),
+      { type: "code", text: "[^one]" },
+      text("."),
+    ),
+    { type: "code", lang: "", text: "[^code]: defines nothing" },
+    paragraph(text("End.")),
+    {
+      type: "footnotes",
+      notes: [
+        {
+          refs: 2,
+          blocks: [
+            paragraph(text("The note carries on.")),
+            paragraph(text("More of it"), cite(2, 2), text(".")),
+          ],
+        },
+        { refs: 2, blocks: [paragraph(text("A "), { type: "em", parts: [text("big")] }, text(" one."))] },
+      ],
+    },
+  ]);
+  // A note only another note cites is listed after it; one no text cites is not listed.
+  assert.deepEqual(fileBlocks("A[^a]\n\n[^a]: See[^b].\n[^b]: Last.\n[^c]: None.").at(-1), {
+    type: "footnotes",
+    notes: [
+      { refs: 1, blocks: [paragraph(text("See"), cite(2, 1), text("."))] },
+      { refs: 1, blocks: [paragraph(text("Last."))] },
+    ],
+  });
+  // A note holds blocks of its own, and what follows it unindented is the text's.
+  const held = fileBlocks("A[^a]\n\n[^a]: First.\n\n    - item\n\n    ```sh\n    ls\n    ```\n\nAfter.");
+  assert.deepEqual(types(held), ["paragraph", "paragraph", "footnotes"]);
+  assert.deepEqual(types(held[2].notes[0].blocks), ["paragraph", "list", "code"]);
+  // With no definition nothing is a footnote, and a reply has none at all.
+  assert.deepEqual(fileBlocks("A[^a] and [^b]"), [paragraph(text("A[^a] and [^b]"))]);
+  assert.deepEqual(markdownBlocks("A[^a]\n\n[^a]: Note."), [
+    paragraph(text("A[^a]")),
+    paragraph(text("[^a]: Note.")),
+  ]);
+  // A label is only a name: markup in one is never read, and a name of the object's own
+  // names no note.
+  const marked = fileBlocks("A[^<b>x</b>] B[^__proto__] C[^constructor]\n\n[^<b>x</b>]: Note.");
+  assert.deepEqual(marked[0], paragraph(text("A"), cite(1, 1), text(" B[^__proto__] C[^constructor]")));
+  assert.deepEqual(marked[1].notes, [{ refs: 1, blocks: [paragraph(text("Note."))] }]);
+});
+
+test("fillMarkdown draws footnotes as jumps between the text and the notes, with no id", () =>
+  withDocument(() => {
+    const jumped = [];
+    const view = new FakeNode("div");
+    fillMarkdown(view, "# fn 1\n\nText[^a] again[^a].\n\n[^a]: The *note*.\n\n    ```sh\n    ls\n    ```\n[^b]: Other[^b].", {
+      document: true,
+      onAnchor: (anchor) => jumped.push(anchor),
+    });
+    const [heading, para, notes] = view.childNodes;
+    // A heading's name is never a footnote's.
+    assert.equal(heading.attrs["data-md-anchor"], "fn-1");
+    assert.equal(
+      outline(para),
+      "p(Textsup.md-footnote-ref(button.md-file.md-anchor(1)) " +
+        "againsup.md-footnote-ref(button.md-file.md-anchor(1)).)",
+    );
+    const cites = para.childNodes.filter((node) => node.tag === "sup");
+    assert.deepEqual(
+      cites.map((node) => node.attrs["data-md-anchor"]),
+      ["fnref:1", "fnref:1:2"],
+    );
+    assert.equal(notes.tag, "section");
+    assert.equal(notes.className, "md-footnotes");
+    const [list] = notes.childNodes;
+    assert.equal(list.tag, "ol");
+    assert.equal(list.childNodes.length, 1);
+    const [item] = list.childNodes;
+    assert.equal(item.attrs["data-md-anchor"], "fn:1");
+    // The note ends in code, so the ways back come after it.
+    assert.deepEqual(
+      item.childNodes.map((node) => node.tag),
+      ["p", "div", "#text", "button", "#text", "button"],
+    );
+    const backs = item.childNodes.filter((node) => node.tag === "button");
+    assert.deepEqual(
+      backs.map((node) => [node.textContent, node.className]),
+      [
+        ["↩", "md-file md-anchor md-footnote-back"],
+        ["↩2", "md-file md-anchor md-footnote-back"],
+      ],
+    );
+    cites[0].childNodes[0].listeners.click();
+    cites[1].childNodes[0].listeners.click();
+    for (const back of backs) back.listeners.click();
+    assert.deepEqual(jumped, ["fn:1", "fn:1", "fnref:1", "fnref:1:2"]);
+    const all = (node) => [node, ...node.childNodes.flatMap(all)];
+    assert.equal(
+      all(view).some((node) => node.id !== undefined || "id" in node.attrs),
+      false,
+    );
+    // A note that ends in text has its way back at the end of that line.
+    fillMarkdown(view, "T[^a]\n\n[^a]: Note.", { document: true });
+    assert.equal(
+      outline(view.childNodes[1]),
+      "section.md-footnotes(ol(li(p(Note. button.md-file.md-anchor.md-footnote-back(↩)))))",
+    );
+  }));

@@ -80,8 +80,9 @@ const drawnBlocks = new WeakMap();
 // `files: false` is for text of another repository than the open one (an issue in the Hub):
 // a path it names is not made a button, which would open this repository's file of that name.
 // `document: true` is for standalone Markdown files in the code pane: real `h1`–`h6` heading
-// levels with `data-md-anchor` slugs, in-document `#anchor` jump buttons, and relative file
-// link resolution from `basePath`.
+// levels with `data-md-anchor` slugs, in-document `#anchor` jump buttons, relative file
+// link resolution from `basePath`, and what only a file has: lines joined into paragraphs,
+// front matter, the repository's images and footnotes.
 export function fillMarkdown(
   view,
   text,
@@ -292,11 +293,11 @@ function fileButton(file) {
 }
 
 // A button that jumps to an in-document heading anchor (`#section`).
-function anchorButton(rawHref, ctx) {
+function anchorButton(rawHref, ctx, title = `Jump to ${rawHref}`) {
   const anchor = rawHref.slice(1);
   const button = el("button", "md-file md-anchor");
   button.type = "button";
-  button.title = `Jump to ${rawHref}`;
+  button.title = title;
   button.setAttribute("data-md-href", rawHref);
   button.addEventListener("click", (event) => {
     event?.stopPropagation?.();
@@ -657,6 +658,48 @@ function frontMatterBlock(block) {
   return table;
 }
 
+// The places a file's footnotes jump between, as `data-md-anchor` names: note `number`, and
+// its `ref`th citation in the text. A heading's name holds no colon (ui/markdown.js,
+// `headingSlug`), so none is ever one of these.
+const noteAnchor = (number) => `fn:${number}`;
+const citeAnchor = (number, ref) => (ref === 1 ? `fnref:${number}` : `fnref:${number}:${ref}`);
+
+// A footnote cited in the text: its number, raised, which jumps to the note.
+function footnoteRef(part, ctx) {
+  const mark = el("sup", "md-footnote-ref");
+  mark.setAttribute("data-md-anchor", citeAnchor(part.number, part.ref));
+  const jump = anchorButton(`#${noteAnchor(part.number)}`, ctx, `Footnote ${part.number}`);
+  jump.textContent = String(part.number);
+  mark.append(jump);
+  return mark;
+}
+
+// A file's footnotes, numbered as the text cites them, under a rule at its end. After each
+// comes a way back to every place that cites it.
+function footnotesBlock(block, reuse) {
+  const section = el("section", "md-footnotes");
+  section.setAttribute("aria-label", "Footnotes");
+  const list = el("ol");
+  block.notes.forEach((note, index) => {
+    const number = index + 1;
+    const item = el("li");
+    item.setAttribute("data-md-anchor", noteAnchor(number));
+    appendBlocks(item, note.blocks, reuse);
+    // At the end of the note's last line, when it ends in one.
+    const ends = note.blocks.at(-1)?.type === "paragraph" ? item.childNodes.at(-1) : item;
+    for (let ref = 1; ref <= note.refs; ref += 1) {
+      const back = anchorButton(`#${citeAnchor(number, ref)}`, reuse, "Back to the text");
+      back.className = "md-file md-anchor md-footnote-back";
+      back.textContent = ref === 1 ? "↩" : `↩${ref}`;
+      back.setAttribute("aria-label", `Back to citation ${ref} of footnote ${number}`);
+      ends.append(" ", back);
+    }
+    list.append(item);
+  });
+  section.append(list);
+  return section;
+}
+
 function appendBlocks(view, blocks, reuse) {
   for (const block of blocks) {
     if (block.type === "code") {
@@ -685,6 +728,8 @@ function appendBlocks(view, blocks, reuse) {
       view.append(listBlock(block, reuse));
     } else if (block.type === "frontmatter") {
       view.append(frontMatterBlock(block));
+    } else if (block.type === "footnotes") {
+      view.append(footnotesBlock(block, reuse));
     } else if (block.type === "heading") {
       if (reuse.isDocument) {
         const tag = `h${Math.max(1, Math.min(block.level, 6))}`;
@@ -758,6 +803,8 @@ function appendInline(node, parts, context, links = true) {
       }
     } else if (part.type === "image") {
       node.append(imageNode(part, ctx, links));
+    } else if (part.type === "footnote") {
+      node.append(footnoteRef(part, ctx));
     } else if (part.type === "span") {
       appendInline(node, part.parts, ctx, links);
     } else {

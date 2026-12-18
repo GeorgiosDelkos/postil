@@ -5,8 +5,9 @@
 // (`align`, `header`, `rows`), `quote` (`alert`, `blocks`), `details` (`open`, `summary`,
 // `blocks`) and `list` (`ordered`, `start`, `loose`, `items` of `{ task, blocks }`). A list
 // item and a quote hold blocks of their own, so a numbered step keeps its code and its
-// bullets, and the numbers after it carry on. A Markdown file (`document`) has one more:
-// `frontmatter` (`entries` of `[key, value]`, or `text` when it is more than such lines).
+// bullets, and the numbers after it carry on. A Markdown file (`document`) has two more:
+// `frontmatter` (`entries` of `[key, value]`, or `text` when it is more than such lines) and,
+// last, `footnotes` (`notes` of `{ refs, blocks }`, in the order the text first cites them).
 //
 // Inline parts: `text`, `code`, `br`, `strong`, `em` and `del` (`parts`), `link` (`href`,
 // `parts`) and `ref` (`href`, `parts`): a link whose address is not an `https://` one, which
@@ -14,7 +15,8 @@
 // that names a file of the repository opens it in the code pane (`fileTarget`). An image is
 // a link or a ref to it under its label; in a Markdown file, one whose address is not an
 // `https://` one is an `image` (`href`, `alt`, and the `width` and `height` an `<img>` gave),
-// which the page draws when it is a file of the repository.
+// which the page draws when it is a file of the repository. A file's `footnote` (`number`,
+// `ref`) cites note `number` of its `footnotes`, as the note's `ref`th citation.
 
 // The deepest a list or a quote nests before what is inside is read as one paragraph: text
 // someone else wrote must not be able to exhaust the stack.
@@ -116,7 +118,9 @@ function startsBlock(line) {
 
 // What the parse of a Markdown file holds while it runs, and null while a reply is read. A
 // file is read as CommonMark reads one, where a reply is read as agents write them: a line
-// break inside a file's paragraph is a space, and one inside a reply's is kept.
+// break inside a file's paragraph is a space, and one inside a reply's is kept. `notes` are
+// the file's footnotes by their labels, each `{ lines, number, refs }`, and `cited` those the
+// text has cited so far, in order: `number` is a note's place among them, from 1.
 let file = null;
 
 // The agent's text as blocks of Markdown: fenced code, GFM tables, headings, nested lists
@@ -127,14 +131,90 @@ export function markdownBlocks(text, { document = false } = {}) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   if (!document) return blocksOf(lines, 0);
   const front = frontMatter(lines);
-  file = {};
+  const { rest, notes } = footnotes(front ? lines.slice(front.next) : lines);
+  file = { notes, cited: [] };
   try {
-    const blocks = blocksOf(front ? lines.slice(front.next) : lines, 0);
+    const blocks = blocksOf(rest, 0);
     if (front?.block) blocks.unshift(front.block);
+    // A note may cite another, which then joins the list while it is read.
+    const read = [];
+    for (let index = 0; index < file.cited.length; index += 1) {
+      read.push(blocksOf(file.cited[index].lines, 1));
+    }
+    if (read.length > 0) {
+      const cited = file.cited.map((note, index) => ({ refs: note.refs, blocks: read[index] }));
+      blocks.push({ type: "footnotes", notes: cited });
+    }
     return blocks;
   } finally {
     file = null;
   }
+}
+
+// A footnote's definition, `[^label]: text`, and a citation of one, `[^label]`.
+const FOOTNOTE = /^ {0,3}\[\^([^\]\s]{1,80})\]:[ \t]*(.*)$/;
+const FOOTNOTE_REF = /\[\^([^\]\s]{1,80})\]/y;
+
+// The footnotes `lines` define, by their labels in lower case, and the `rest` of the lines.
+// A definition is its line, the lines that carry on its paragraph, and whatever follows a
+// blank line indented by four, as GitHub reads one; the first of a label is the one kept. A
+// line inside fenced code defines nothing.
+function footnotes(lines) {
+  const notes = new Map();
+  const rest = [];
+  let fence = null;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const inCode = fence !== null;
+    if (fence) {
+      if (fence.close.test(line)) fence = null;
+    } else fence = fenceOpen(line);
+    const defined = inCode || fence ? null : line.match(FOOTNOTE);
+    if (!defined) {
+      rest.push(line);
+      continue;
+    }
+    const own = [defined[2]];
+    let next = index + 1;
+    for (;;) {
+      while (next < lines.length && carriesOn(lines[next])) {
+        own.push(outdent(lines[next], 4));
+        next += 1;
+      }
+      let ahead = next;
+      while (ahead < lines.length && lines[ahead].trim() === "") ahead += 1;
+      if (ahead === next || ahead >= lines.length || indentOf(lines[ahead]) < 4) break;
+      for (; next < ahead; next += 1) own.push("");
+    }
+    index = next - 1;
+    const label = defined[1].toLowerCase();
+    if (!notes.has(label)) notes.set(label, { lines: own, number: 0, refs: 0 });
+  }
+  return { rest, notes };
+}
+
+// Whether `line` is more of the footnote above it: indented under it, or the next line of
+// its paragraph.
+function carriesOn(line) {
+  if (line.trim() === "" || FOOTNOTE.test(line)) return false;
+  return indentOf(line) >= 4 || !(startsBlock(line) || itemOf(line));
+}
+
+// The citation of a footnote the file defines that starts at `index`, as `{ part, next }`,
+// or null: a label no definition has stays the text it is.
+function citedAt(text, index) {
+  const cited = at(FOOTNOTE_REF, text, index);
+  const note = cited ? file.notes.get(cited[1].toLowerCase()) : undefined;
+  if (!note) return null;
+  if (note.number === 0) {
+    file.cited.push(note);
+    note.number = file.cited.length;
+  }
+  note.refs += 1;
+  return {
+    part: { type: "footnote", number: note.number, ref: note.refs },
+    next: index + cited[0].length,
+  };
 }
 
 const FRONT_MATTER_ENTRY = /^([A-Za-z_][\w.-]*):[ \t]+(\S.*)$/;
@@ -1162,12 +1242,16 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
     } else if (!inLink && (ch === "[" || (ch === "!" && text[index + 1] === "["))) {
       const image = ch === "!";
       const open = image ? index + 1 : index;
-      const link = open < noLabelBefore ? null : linkAt(text, open);
+      const cited = file && text[index + 1] === "^" ? citedAt(text, index) : null;
+      const link = cited || open < noLabelBefore ? null : linkAt(text, open);
       if (link === false) {
         const lineEnd = text.indexOf("\n", open);
         noLabelBefore = lineEnd === -1 ? text.length : lineEnd;
       }
-      if (link && image && file && !isWeb(link.href)) {
+      if (cited) {
+        push(cited.part);
+        index = cited.next;
+      } else if (link && image && file && !isWeb(link.href)) {
         push({ type: "image", href: link.href, alt: link.label });
         index = link.next;
       } else if (link) {
