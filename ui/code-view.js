@@ -11,12 +11,16 @@ import {
   copyText as copyToClipboard,
   el,
   isComposing,
+  keepFocus,
   scrollSmoothly,
   showError,
   showToast,
   uiIcon,
 } from "./dom.js";
+import { fillMarkdown, scrollToMarkdownAnchor } from "./markdown-view.js";
+import { isMarkdownPath } from "./markdown.js";
 import { lineText, onLines } from "./note-place.js";
+import { segmented } from "./settings-controls.js";
 import { shouldReveal, whyNotShown } from "./tree.js";
 
 // `.code-rows` has this much padding above the first and below the last line (app.css).
@@ -59,11 +63,13 @@ function searchableLines(lines) {
 // - `onAsked()` follows the run a question asked from the composer started;
 // - `marginBox()` is the box the notes beside the code stand in, or null while they do not;
 // - `onFileShown()` is told a file was drawn, opened or read again;
-// - `onFileOpened()` is told a file was opened, not read again (the Memory tab recalls for it).
+// - `onFileOpened()` is told a file was opened, not read again (the Memory tab recalls for it);
+// - `onModeChanged()` is told a Markdown file switched between Rendered and Source.
 export function codeView({
   state,
   codeEl,
   rowsEl,
+  markdownEl,
   codeEmptyEl,
   menu,
   files,
@@ -81,6 +87,7 @@ export function codeView({
   onAsked,
   onFileOpened,
   onFileShown,
+  onModeChanged = () => {},
   marginBox,
 }) {
   // One code line's height in px: `--line-height` in app.css until the settings arrive, then
@@ -97,6 +104,70 @@ export function codeView({
   let overhang = 0;
 
   let lastFileRaw = null;
+  // How a Markdown file is shown: "rendered" by default, or "source" for line-anchored work.
+  let markdownMode = "source";
+
+  function isMarkdownFile() {
+    return Boolean(state.file && isMarkdownPath(state.file.path));
+  }
+
+  function isRendered() {
+    return isMarkdownFile() && markdownMode === "rendered";
+  }
+
+  function fileSourceText() {
+    return state.file.lines.map((tokens) => lineText(tokens)).join("\n");
+  }
+
+  function scrollToAnchor(anchor) {
+    return isRendered() ? scrollToMarkdownAnchor(markdownEl, anchor, codeEl) : false;
+  }
+
+  function syncMarkdownView({ forceCode = false } = {}) {
+    const showingRendered = isRendered();
+    rowsEl.hidden = showingRendered;
+    markdownEl.hidden = !showingRendered;
+    if (showingRendered) {
+      fillMarkdown(markdownEl, fileSourceText(), {
+        document: true,
+        basePath: state.file.path,
+        onAnchor: scrollToAnchor,
+      });
+    } else if (forceCode) {
+      renderCode({ force: true });
+    } else {
+      redecorateRows();
+    }
+  }
+
+  function setMarkdownMode(mode, { resetScroll = true } = {}) {
+    if (!isMarkdownFile()) return false;
+    const next = mode === "rendered" ? "rendered" : "source";
+    if (next === markdownMode) return true;
+    if (next === "rendered") {
+      if (state.composer?.text.trim()) {
+        state.composer.node.querySelector("textarea").focus();
+        return false;
+      }
+      if (state.composer) {
+        state.composer = null;
+        dropComposer();
+        onComposerClosed();
+      }
+      state.selection = null;
+      visualMode = false;
+      // No line is the place of a note here: the dock's Note and `c` both write on the file.
+      landed = null;
+      if (!findBar.hidden) closeFind();
+    }
+    markdownMode = next;
+    if (resetScroll) codeEl.scrollTop = 0;
+    if (!headerHeld()) renderHeader(state.file.path);
+    syncMarkdownView({ forceCode: next === "source" });
+    onActiveLine();
+    onModeChanged();
+    return true;
+  }
 
   // The reply to `api/file`: { ok, body, raw }, the body a file view or the reason it failed.
   async function fetchFile(path) {
@@ -195,6 +266,12 @@ export function codeView({
     }
     const unchanged =
       keepView && previous === path && reply.ok && reply.raw != null && reply.raw === lastFileRaw;
+    const isMd = reply.ok && isMarkdownPath(path);
+    if (!keepView || previous !== path) {
+      markdownMode = isMd ? "rendered" : "source";
+    } else if (!isMd) {
+      markdownMode = "source";
+    }
     if (reply.ok) {
       state.file = reply.body;
       lastFileRaw = reply.raw ?? null;
@@ -207,6 +284,7 @@ export function codeView({
     } else {
       state.file = null;
       lastFileRaw = null;
+      markdownMode = "source";
       codeEmptyEl.hidden = false;
       // Beside the pane's two hints, which come back with the next project: not in their place.
       codeEmptyEl.classList.add("has-problem");
@@ -227,15 +305,25 @@ export function codeView({
       held = null;
       landed = null;
     }
-    if (unchanged) {
-      redecorateRows();
+    if (isRendered()) {
+      if (!findBar.hidden) {
+        findBar.hidden = true;
+        findMatcher = null;
+      }
+      syncMarkdownView();
     } else {
-      renderCode({ force: true });
+      markdownEl.hidden = true;
+      rowsEl.hidden = false;
+      if (unchanged) {
+        redecorateRows();
+      } else {
+        renderCode({ force: true });
+      }
     }
     onActiveLine();
     // The matches found in the lines shown before are another file's, or this one's before
     // its lines moved: found again, and from where the find was when the file is the same.
-    if (!findBar.hidden) findInFile({ keep: keepView && previous === path });
+    if (!findBar.hidden && !isRendered()) findInFile({ keep: keepView && previous === path });
     onFileShown();
   }
 
@@ -249,7 +337,24 @@ export function codeView({
         .join(""),
     );
     crumbs.append(el("b", "", parts.at(-1)));
-    $("file-meta").textContent = state.file ? `${state.file.lines.length} lines` : "";
+    const meta = $("file-meta");
+    if (state.file && isMarkdownFile()) {
+      const toggle = segmented(
+        "markdown-mode",
+        [
+          ["rendered", "Rendered"],
+          ["source", "Source"],
+        ],
+        markdownMode,
+        (mode) => setMarkdownMode(mode),
+        { label: "Markdown view" },
+      );
+      keepFocus(meta, () =>
+        meta.replaceChildren(toggle, el("span", "meta-counts", `${state.file.lines.length} lines`)),
+      );
+    } else {
+      meta.textContent = state.file ? `${state.file.lines.length} lines` : "";
+    }
   }
 
   // Gives the pane's header back to the open file when a view over it closes; clears it when
@@ -304,6 +409,7 @@ export function codeView({
     const lines = anchor.target === "lines" ? anchor.lines : null;
     if (!(await bringFile(anchor.path))) return false;
     if (seq !== anchorSeq) return false;
+    if (lines && isRendered()) setMarkdownMode("source", { resetScroll: false });
     mapped = lines && { path: anchor.path, start: lines.start - 1, end: lines.end - 1 };
     held = lines && lines.start - 1;
     landed = held;
@@ -316,6 +422,7 @@ export function codeView({
   // file: the file list shows it (file-list.js, `showFolder`).
   async function showNote(note) {
     if (!(await bringFile(note.path))) return;
+    if (onLines(note) && isRendered()) setMarkdownMode("source", { resetScroll: false });
     // The note's lines, not the map's node, are what the pane shows now; a pane already there
     // does not scroll, so the map is told here.
     held = null;
@@ -350,6 +457,7 @@ export function codeView({
   let viewportHeight = 0;
 
   function renderCode({ force = false } = {}) {
+    if (isRendered()) return;
     const count = lineCount();
     const viewHeight = viewportHeight || codeEl.clientHeight;
     const visibleFirst = lineAt(codeEl.scrollTop);
@@ -598,6 +706,10 @@ export function codeView({
   }
 
   function redecorateRows() {
+    if (isRendered()) {
+      onActiveLine();
+      return;
+    }
     for (const row of rowsEl.querySelectorAll(".ln")) {
       decorateRow(row, Number(row.dataset.line));
     }
@@ -610,6 +722,7 @@ export function codeView({
   function activeLine() {
     const count = lineCount();
     if (count === 0) return null;
+    if (isRendered()) return { path: state.file.path, line: 1 };
     const index =
       state.composer?.start ?? state.selection?.head ?? held ?? lineAt(codeEl.scrollTop);
     return { path: state.file.path, line: Math.min(Math.max(index, 0), count - 1) + 1 };
@@ -619,6 +732,10 @@ export function codeView({
   // pixels, and the same offset at another line height would show another part of the file.
   function setLineHeight(height) {
     if (height === lineHeight) return;
+    if (isRendered()) {
+      lineHeight = height;
+      return;
+    }
     const top = lineAt(codeEl.scrollTop);
     lineHeight = height;
     if (!state.file) return;
@@ -1167,9 +1284,10 @@ export function codeView({
   function currentPlace() {
     return {
       path: state.file.path,
-      line: lineAt(codeEl.scrollTop) + 1,
+      line: isRendered() ? 1 : lineAt(codeEl.scrollTop) + 1,
       scrollTop: codeEl.scrollTop,
       selection: state.selection && { ...state.selection },
+      markdownMode: isMarkdownFile() ? markdownMode : null,
     };
   }
 
@@ -1185,16 +1303,21 @@ export function codeView({
       if (opened !== "shown") return opened;
     }
     const returning = place.scrollTop !== null;
-    if (returning) {
+    if (!returning && isRendered()) {
+      setMarkdownMode("source", { resetScroll: false });
+    } else if (returning && place.markdownMode && isMarkdownFile()) {
+      setMarkdownMode(place.markdownMode, { resetScroll: false });
+    }
+    if (returning && !isRendered()) {
       const fits = place.selection && Math.max(place.selection.anchor, place.selection.head);
       state.selection = fits !== null && fits < lineCount() ? { ...place.selection } : null;
     }
     // A place left before is wherever the pane was scrolled to: no line of it is marked.
-    jumped = returning ? null : { path: place.path, index: place.line - 1 };
-    landed = returning ? null : place.line - 1;
+    jumped = returning || isRendered() ? null : { path: place.path, index: place.line - 1 };
+    landed = returning || isRendered() ? null : place.line - 1;
     held = null;
     redecorateRows();
-    if (returning) codeEl.scrollTo({ top: place.scrollTop, behavior: "auto" });
+    if (returning || isRendered()) codeEl.scrollTo({ top: place.scrollTop ?? 0, behavior: "auto" });
     else scrollSmoothly(codeEl, lineTop(place.line - 1) - codeEl.clientHeight / 3);
     return "shown";
   }
@@ -1204,6 +1327,7 @@ export function codeView({
   // move the map, and at once, not smoothly, as each key typed in the find box moves it.
   function showLine(line) {
     if (!state.file) return;
+    if (isRendered()) setMarkdownMode("source", { resetScroll: false });
     jumped = { path: state.file.path, index: line - 1 };
     landed = line - 1;
     redecorateRows();
@@ -1265,7 +1389,7 @@ export function codeView({
   }
 
   codeEl.addEventListener("keydown", (event) => {
-    if (isComposing(event) || state.composer || !state.file) return;
+    if (isComposing(event) || state.composer || !state.file || isRendered()) return;
     if (event.target.matches("input, textarea, select, [contenteditable]")) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const max = lineCount() - 1;
@@ -1391,6 +1515,7 @@ export function codeView({
 
   // Opens the bar, with `initial` in its box when given: ":" for Cmd-G, the caret after it.
   function openFind(initial = "") {
+    if (isRendered()) setMarkdownMode("source", { resetScroll: false });
     findBar.hidden = false;
     if (initial !== "") findInput.value = initial;
     findInFile();
@@ -1457,6 +1582,7 @@ export function codeView({
   function openComposer(range = selectedRange() ?? cursorRange(true), options = {}) {
     const { intent = "change", text = "" } = options;
     if (!range || state.composer) return;
+    if (isRendered()) setMarkdownMode("source", { resetScroll: false });
     // A line asked for by number (a diff's, of a file that has shrunk since) may be past the
     // end: the note goes on the last line, as a composer past it would never be drawn.
     const last = lineCount() - 1;
@@ -1746,5 +1872,8 @@ export function codeView({
     cancelJump,
     jumpToName,
     stepHistory,
+    isRendered,
+    setMarkdownMode,
+    scrollToAnchor,
   };
 }

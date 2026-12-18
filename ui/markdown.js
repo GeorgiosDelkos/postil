@@ -31,6 +31,8 @@ const HTML_HEADING_OPEN = /^\s*<h([1-6])(?:\s+[^>]*)?>/i;
 const HTML_PRE_OPEN = /^\s*<pre(?:\s+[^>]*)?>/i;
 const HTML_BLOCK_OPEN =
   /^\s*<(blockquote|ul|ol|table|p|div|section|article|header|footer|center|figure|figcaption)(?:\s+([^>]*))?>/i;
+// GitHub's five standard alerts (NOTE, TIP, IMPORTANT, WARNING, CAUTION) plus Postil's INFO
+// extension.
 const ALERT = /^\[!(NOTE|INFO|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
 const TASK = /^\[([ xX])\]\s+(.*)$/;
 const COMMENT_OPEN = /^\s*<!--/;
@@ -1188,6 +1190,66 @@ export function fileTarget(written) {
   if (!match) return null;
   const line = match[2] ?? match[3];
   return { path: match[1], line: line === undefined ? null : Number(line) };
+}
+
+// Whether `path` names a Markdown file rendered in the code pane by default.
+export function isMarkdownPath(path) {
+  return typeof path === "string" && /\.(?:md|markdown)$/i.test(path);
+}
+
+// The plain text of inline `parts` with formatting marks stripped.
+export function inlinePlainText(parts) {
+  let out = "";
+  for (const part of parts) {
+    if (part.type === "br") out += " ";
+    else if (part.text !== undefined) out += part.text;
+    else if (part.parts) out += inlinePlainText(part.parts);
+  }
+  return out;
+}
+
+// GitHub-compatible heading anchor slug for `text`. When `seen` (a Map) is given, duplicate
+// slugs receive `-1`, `-2`, ... suffixes without colliding with earlier headings.
+export function headingSlug(text, seen = null) {
+  const base = String(text ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N} _-]/gu, "")
+    .replace(/ /g, "-");
+  if (!base) return "";
+  if (!seen) return base;
+  let slug = base;
+  let suffix = seen.get(base) ?? 0;
+  while (seen.has(slug)) {
+    suffix += 1;
+    slug = `${base}-${suffix}`;
+  }
+  seen.set(base, suffix);
+  seen.set(slug, 0);
+  return slug;
+}
+
+function normalizeSegments(segments) {
+  const out = [];
+  for (const seg of segments) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (out.length === 0) return null;
+      out.pop();
+    } else {
+      out.push(seg);
+    }
+  }
+  return out.length > 0 ? out.join("/") : null;
+}
+
+// Resolves `targetPath` relative to `basePath` (both repo-relative, `/`-separated). Returns
+// the normalized repo-relative path, or null when traversal escapes the repository root.
+export function resolveRelativePath(basePath, targetPath) {
+  if (!basePath || !targetPath) return null;
+  if (targetPath.startsWith("/")) return normalizeSegments(targetPath.slice(1).split("/"));
+  const dir = basePath.includes("/") ? basePath.slice(0, basePath.lastIndexOf("/")).split("/") : [];
+  return normalizeSegments([...dir, ...targetPath.split("/")]);
 }
 
 // Finds the file of the repository a path an agent wrote names. `files` are the repository's
