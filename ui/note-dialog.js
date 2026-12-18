@@ -567,7 +567,7 @@ export function noteDialog(
     const button = el("button", "button note-dialog-issue", busyNow ? "Creating…" : "Create Issue");
     button.type = "button";
     button.disabled = busyNow;
-    button.title = "Create a GitHub issue from this note";
+    button.title = "Have an agent write a GitHub issue from this note";
     button.addEventListener("click", async () => {
       if (creatingIssue === note.id) return;
       if (holdDraft("making an issue of it")) return;

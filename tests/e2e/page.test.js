@@ -6373,9 +6373,86 @@ test("a new plan's sheet turns into an issue's with what was typed in it", async
   await sheet.locator("textarea").fill("And this");
   await sheet.getByRole("button", { name: "Issue", exact: true }).click();
   await sheet.getByRole("heading", { name: "New issue" }).waitFor();
-  assert.equal(await sheet.locator("input").first().inputValue(), "Keep this");
-  assert.equal(await sheet.locator("textarea").inputValue(), "And this");
+  // An issue has no title to give: both are what the issue is, for the agent that writes it.
+  const said = sheet.locator("textarea");
+  assert.equal(await said.inputValue(), "Keep this\n\nAnd this");
+  assert.equal(await sheet.locator("input:visible").count(), 0);
   assert.deepEqual(await size(), before, "no edge moves");
+
+  // The agent writes it behind the page: a lane says so until the issue is open.
+  let view = null;
+  let asked = null;
+  let written = false;
+  await page.route("**/api/hub", async (route) => {
+    const response = await route.fetch();
+    view = await response.json();
+    const repo = { path: "/work/lib", name: "lib", exists: true, selected: true };
+    view = { ...view, repos: [repo] };
+    await route.fulfill({ response, json: view });
+  });
+  await page.route("**/api/hub/issues", async (route) => {
+    asked = route.request().postDataJSON();
+    await route.fulfill({ json: { id: "I1" } });
+  });
+  await page.route("**/api/hub/issues/draft?id=I1", (route) =>
+    route.fulfill({
+      json: written
+        ? { state: "done", item: { number: 9, title: "Kept things are lost" }, hub: view }
+        : { state: "writing", activity: "Reading lib.rs" },
+    }),
+  );
+  // The page says when it has seen an issue's end, and stops one from its lane.
+  const forgotten = [];
+  let opening = true;
+  await page.route("**/api/hub/issues/draft/stop", async (route) => {
+    forgotten.push(route.request().postDataJSON().id);
+    await route.fulfill({ json: { opening: forgotten.at(-1) === "I2" && opening } });
+  });
+  await said.fill("  \n");
+  await sheet.getByRole("button", { name: "Write it" }).click();
+  await sheet.locator(".sheet-error", { hasText: "Say what the issue is first." }).waitFor();
+  await said.fill("Keep this\n\nAnd this");
+  await sheet.getByRole("button", { name: "Write it" }).click();
+  await sheet.waitFor({ state: "hidden" });
+  assert.deepEqual(asked, { repo: "/work/lib", context: "Keep this\n\nAnd this", labels: [] });
+  const lane = page.locator("#hub .line-lane", { hasText: "Keep this" });
+  await lane.locator(".line-title[title*='Reading lib.rs']").waitFor();
+  await lane.locator(".line-title").click();
+  await lane.waitFor();
+  written = true;
+  await page.locator("#toast", { hasText: "Opened issue #9: Kept things are lost" }).waitFor();
+  await lane.waitFor({ state: "detached" });
+  assert.deepEqual(forgotten, ["I1"], "the end was seen, and the server told so");
+
+  // One asked for before the page was loaded is followed too: the Hub finds it when shown.
+  await page.route("**/api/hub/issues/drafts", (route) =>
+    route.fulfill({
+      json: { drafts: [{ id: "I2", repo: "/work/lib", said: "Asked earlier\nMore", since: 1 }] },
+    }),
+  );
+  await page.route("**/api/hub/issues/draft?id=I2", (route) =>
+    route.fulfill({ json: { state: "writing", activity: "Reading" } }),
+  );
+  await page.reload();
+  await page.locator("#toggle-hub").click();
+  const earlier = page.locator("#hub .line-lane", { hasText: "Asked earlier" });
+  await earlier.waitFor();
+  // Stopped while GitHub opens it, it stays; stopped while written, it goes and its words
+  // are in the next sheet.
+  const stop = earlier.getByRole("button", { name: "Stop writing the issue: Asked earlier" });
+  await earlier.hover();
+  await stop.click();
+  await page.locator("#toast", { hasText: "is being opened on GitHub" }).waitFor();
+  await earlier.waitFor();
+  opening = false;
+  await earlier.hover();
+  await earlier.getByRole("button", { name: "Stop writing the issue: Asked earlier" }).click();
+  await earlier.waitFor({ state: "detached" });
+  assert.deepEqual(forgotten, ["I1", "I2", "I2"]);
+  await page.locator("#hub .hub-new-btn").click();
+  await page.getByRole("menuitem", { name: "New issue" }).click();
+  await sheet.getByRole("heading", { name: "New issue" }).waitFor();
+  assert.equal(await sheet.locator("textarea").inputValue(), "Asked earlier\nMore");
 });
 
 test("a plan is created, edited, split and held by a quit on its item", async (t) => {

@@ -502,24 +502,15 @@ const noteDetail = noteDialog($("note-dialog"), {
   openMemory: (id) => memoryDetail.open(id),
   createIssue: async (note) => {
     if (!state.repo?.root) return false;
-    const firstLine = (note.body.split("\n")[0] ?? "").trim();
-    const title = firstLine.slice(0, 120) || `Follow up on ${note.path}`;
     const loc =
       note.target === "lines" && note.lines
         ? `${note.path}:${note.lines.start}-${note.lines.end}`
         : note.path;
-    const body = `${note.body}\n\n---\nSource: \`${loc}\` (Postil note ${note.id})`;
+    // The note is what the issue is, and where it was written is where the agent starts.
+    const context = `${note.body}\n\nThis is a review note written on \`${loc}\`.`;
     try {
-      const res = await fetch("api/hub/issues", {
-        method: "POST",
-        body: JSON.stringify({ repo: state.repo.root, title, body, labels: [] }),
-      });
-      if (!res.ok) {
-        showError(await res.text());
-        return false;
-      }
-      const created = await res.json();
-      showToast(`Created GitHub issue #${created.item?.number ?? ""}`);
+      await hub.writeIssue({ repo: state.repo.root, context });
+      showToast("An agent is writing the issue. It opens on GitHub once written.");
       return true;
     } catch (error) {
       showError(error?.message ?? error);

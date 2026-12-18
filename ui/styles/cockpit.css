@@ -1294,6 +1294,13 @@ button.sheet-row:hover {
   grid-row: 3;
 }
 
+/* What becomes of what is typed, under the field it is typed in. */
+.sheet-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
 /* The update sheet (ui/update-dialog.js): what it says, then the release's own notes. */
 .update-say {
   margin: 0;
