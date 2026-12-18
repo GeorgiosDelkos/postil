@@ -101,6 +101,13 @@ fn a_new_issue_needs_what_it_is_and_a_repository_of_the_hub() {
     repo.write("a.txt", "hello\n");
     let (site, _nudges) = run_site(&repo, "echo");
 
+    // Another repository being in the Hub does not make this one its.
+    let other = TempRepo::new("hub-write-issue-validation-other");
+    other.write("a.txt", "hello\n");
+    other.commit();
+    let add = serde_json::json!({ "action": "add", "path": other.root }).to_string();
+    let (status, body) = post(&site, HUB_REPOS, &add);
+    assert_eq!(status, StatusCode::OK, "{body}");
     let unmonitored = serde_json::json!({ "repo": repo.root, "context": "The fee is wrong" });
     let (status, body) = post(&site, HUB_ISSUES, &unmonitored.to_string());
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
