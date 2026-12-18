@@ -1013,10 +1013,12 @@ fn an_implementer_that_changes_no_file_fails_its_stage() {
     assert_eq!(failed["stages"][0]["status"], "failed", "{failed}");
     let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
     assert!(
-        error.contains("left no change on the thread's branch"),
+        error.starts_with(
+            "the implementer left no commit: nothing to open a pull request from — Retry \
+             runs it again; its reply begins: "
+        ),
         "{failed}"
     );
-    assert!(error.contains("its reply begins: "), "{failed}");
     assert!(failed["stages"][1]["runId"].is_null(), "{failed}");
     let thread = thread_record(&repo, &id);
     assert_eq!(thread["tip"], thread["fork"], "{thread}");
@@ -1033,46 +1035,85 @@ fn an_implementer_that_writes_only_outside_its_worktree_fails_its_stage() {
     let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
     let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
     assert!(
-        error.contains("left no change on the thread's branch"),
+        error.starts_with("the implementer left no commit: "),
         "{failed}"
     );
+    // It did write: in the home folder, which the repository's drop removes.
+    let worktree = thread_record(&repo, &id)["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let outside = Path::new(&worktree).parent().unwrap().join("outside.txt");
+    let home = repo.home().canonicalize().unwrap();
+    assert!(outside.starts_with(&home), "{}", outside.display());
+    assert!(outside.is_file(), "{}", outside.display());
 }
 
-/// An implementer that commits on a branch of its own did change the worktree, so its stage
-/// completes, and its pull request is refused: the thread's branch, which is the one
-/// pushed, does not hold the commit.
+/// An implementer that commits on a branch of its own left the thread's branch, which is
+/// the one pushed, where it started: its stage fails and names both branches, rather than
+/// complete and offer a pull request that is then refused.
 #[test]
-fn an_implementer_s_commit_on_a_branch_of_its_own_is_not_opened_as_a_pull_request() {
+fn an_implementer_that_commits_on_a_branch_of_its_own_fails_its_stage() {
     let repo = TempRepo::new("lane-impl-branches");
     repo.write("a.txt", "a\n");
-    let gh = fake_gh(&repo);
-    let (site, nudges) = site_with(&repo, "pipeline-branches", std::slice::from_ref(&gh));
-    let bare = repo.home().join("remote.git");
-    git_out(
-        &repo.root,
-        &["init", "--quiet", "--bare", bare.to_str().unwrap()],
-    );
-    repo.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
-    repo.git(&["push", "--quiet", "origin", "trunk"]);
+    let (site, nudges) = run_site(&repo, "pipeline-branches");
     let id = start(&site, &issue("easy", 64, false));
-    wait_for_pipeline(&site, &nudges, &id, "completed");
-
-    let body = serde_json::json!({ "thread": id }).to_string();
-    let (status, reply) = post(&site, "postil://localhost/api/thread/pr", &body);
-    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let thread = thread_record(&repo, &id);
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
     assert!(
-        reply.contains("branch agents-own, not the thread's"),
-        "{reply}"
+        error.starts_with(&format!(
+            "the implementer left its worktree on branch agents-own, not on the thread's \
+             branch {}",
+            thread["branch"].as_str().unwrap()
+        )),
+        "{failed}"
     );
-    let calls = fs::read_to_string(gh.join("calls")).unwrap_or_default();
-    assert!(!calls.contains("pr create"), "{calls}");
-    let branch = thread_record(&repo, &id)["branch"]
+    assert_ne!(thread["tip"], thread["fork"], "its commit moved the tip");
+}
+
+/// Commits that change no file between them (a change, then its revert) leave a pull
+/// request nothing to show: the stage fails, though the thread's branch moved.
+#[test]
+fn an_implementer_whose_commits_change_no_file_fails_its_stage() {
+    let repo = TempRepo::new("lane-impl-reverts");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-reverts");
+    let id = start(&site, &issue("easy", 65, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with("the implementer left commits that change no file: "),
+        "{failed}"
+    );
+    let thread = thread_record(&repo, &id);
+    assert_ne!(thread["tip"], thread["fork"], "{thread}");
+}
+
+/// Work Postil could not commit as the turn ended is not "no change": the stage fails with
+/// git's reason, and says the work is still in the worktree.
+#[test]
+fn an_implementer_whose_changes_cannot_be_committed_fails_with_the_reason() {
+    let repo = TempRepo::new("lane-impl-uncommitted");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-locks-index");
+    let id = start(&site, &issue("easy", 66, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with(
+            "the implementer's changes could not be committed and are still in its worktree: \
+             no snapshot of the files was taken: "
+        ),
+        "{failed}"
+    );
+    assert!(error.contains("index.lock"), "{failed}");
+    let worktree = thread_record(&repo, &id)["path"]
         .as_str()
         .unwrap()
         .to_owned();
     assert_eq!(
-        git_out(&bare, &["branch", "--list", &branch]),
-        "",
-        "nothing was pushed"
+        fs::read_to_string(Path::new(&worktree).join("a.txt")).unwrap(),
+        "implemented\n"
     );
 }

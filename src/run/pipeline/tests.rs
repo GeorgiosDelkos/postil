@@ -3000,25 +3000,96 @@ fn denied_tool_diagnostics_use_neutral_wording_on_writable_stages_and_ignore_non
     );
 }
 
-/// What a stage says of an implementer that left no change: the start of its reply, on one
-/// line, or that it gave none, and the tool call turned down when its turn ended on one.
+/// What a stage says of an implementer that left nothing: the point first, within what the
+/// timeline shows of an error, then what cannot be done with it for the kind of work, the
+/// tool call turned down, and the start of its reply on one line, marked when cut.
 #[test]
-fn an_implementer_that_left_no_change_is_quoted_with_what_was_refused() {
-    let described = unimplemented("I would split\nthe lock.", None);
-    assert!(
-        described.starts_with("the implementer ended its turn and left no change"),
-        "{described}"
+fn an_implementer_that_left_nothing_is_quoted_after_the_point() {
+    let described = nothing_implemented(
+        "left no commit",
+        WorkKind::Issue,
+        "I would split\nthe lock.",
+        None,
     );
-    assert!(
-        described.contains("its reply begins: I would split the lock."),
-        "{described}"
+    assert_eq!(
+        described,
+        "the implementer left no commit: nothing to open a pull request from — Retry runs it \
+         again; its reply begins: I would split the lock."
     );
-    let refused = unimplemented("  ", Some("tool call `git merge abc` was rejected"));
-    assert!(
-        refused.starts_with(
-            "the implementer ended its turn after tool call `git merge abc` was rejected and"
-        ),
-        "{refused}"
+    let point = described.split(';').next().unwrap();
+    assert!(point.chars().count() <= 140, "{point}");
+
+    let refused = nothing_implemented(
+        "left no commit",
+        WorkKind::PullRequest,
+        "  ",
+        Some("tool call `git merge abc` was rejected"),
     );
-    assert!(refused.contains("it gave no reply"), "{refused}");
+    assert_eq!(
+        refused,
+        "the implementer left no commit: nothing to push to the pull request (after tool call \
+         `git merge abc` was rejected) — Retry runs it again; it gave no reply"
+    );
+
+    let long = nothing_implemented("left no commit", WorkKind::Issue, &"a".repeat(201), None);
+    assert!(long.ends_with(&format!("{}…", "a".repeat(200))), "{long}");
+    let whole = nothing_implemented("left no commit", WorkKind::Issue, &"a".repeat(200), None);
+    assert!(whole.ends_with(&"a".repeat(200)), "{whole}");
+}
+
+/// A turn implements when it is the pipeline's running implementer, or a writable follow-up
+/// answering its decision; an answer that left nothing fails the implementer's stage
+/// instead of completing a pipeline with nothing in its thread.
+#[test]
+fn an_answer_to_a_decision_that_left_nothing_fails_the_implementer() {
+    let stages = [StageKind::Implement, StageKind::ReviewPropose];
+    let mut running = sample("R1", WorkKind::Issue, PipelineStatus::Running, &stages);
+    running.stages[0].run_id = Some("R1".to_owned());
+    assert!(implements(&running, "R1", false));
+    assert!(!implements(&running, "R2", true));
+    running.current_stage = 1;
+    running.stages[1].run_id = Some("R2".to_owned());
+    assert!(!implements(&running, "R2", false), "a reviewer's turn");
+
+    let asked = || {
+        let mut asked = sample(
+            "R1",
+            WorkKind::Issue,
+            PipelineStatus::NeedsDecision,
+            &stages,
+        );
+        asked.implement_run_id = Some("R1".to_owned());
+        asked.stages[0].status = StageStatus::Completed;
+        asked.stages[1].status = StageStatus::Skipped;
+        asked
+    };
+    assert!(implements(&asked(), "R2", true));
+    assert!(!implements(&asked(), "R2", false), "a turn that only reads");
+    assert!(!implements(&asked(), "R1", true), "the turn that asked");
+
+    let mut left_nothing = asked();
+    assert!(apply_decision_follow_up(
+        &mut left_nothing,
+        "R2",
+        "Understood, 422 it is.",
+        true,
+        Some("the implementer left no commit".to_owned()),
+    ));
+    assert_eq!(left_nothing.status, PipelineStatus::Failed);
+    assert_eq!(left_nothing.stages[0].status, StageStatus::Failed);
+    assert_eq!(
+        left_nothing.stages[0].error.as_deref(),
+        Some("the implementer left no commit")
+    );
+
+    let mut carried_out = asked();
+    assert!(apply_decision_follow_up(
+        &mut carried_out,
+        "R2",
+        "Returned 422.",
+        true,
+        None
+    ));
+    assert_eq!(carried_out.status, PipelineStatus::Completed);
+    assert_eq!(carried_out.stages[0].status, StageStatus::Completed);
 }

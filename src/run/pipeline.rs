@@ -679,25 +679,54 @@ fn unjudged(findings: &[Finding], reply: &str) -> Option<String> {
     ))
 }
 
-/// Why an implementer whose turn ended well implemented nothing: its thread's branch is where
-/// it started, so no file was changed in its worktree, or none could be committed. One that
-/// only described the change, wrote outside its worktree, or stopped to ask without the
-/// `needsDecision` block says so in its `reply`; marked completed, the pipeline would have
-/// its reviewers read nothing and offer a pull request with no commit. `refused` is the tool
-/// call Postil turned down last, when its turn ended on that.
-fn unimplemented(reply: &str, refused: Option<&str>) -> String {
-    let start: String = review::one_line(reply.trim()).chars().take(200).collect();
-    let said = if start.is_empty() {
+/// Whether the turn of run `ended` that just ended in `pipeline`'s thread is one that
+/// implements: its current stage, an implementer's, or a writable follow-up that answers the
+/// decision its implementer asked for.
+fn implements(pipeline: &PipelineRun, ended: &str, writable_follow_up: bool) -> bool {
+    match pipeline.status {
+        PipelineStatus::Running => {
+            pipeline
+                .stages
+                .get(pipeline.current_stage)
+                .is_some_and(|stage| {
+                    stage.kind == StageKind::Implement && stage.run_id.as_deref() == Some(ended)
+                })
+        }
+        PipelineStatus::NeedsDecision => {
+            writable_follow_up && pipeline.implement_run_id.as_deref() != Some(ended)
+        }
+        _ => false,
+    }
+}
+
+/// How many characters of an implementer's reply its stage quotes.
+const QUOTED_REPLY: usize = 200;
+
+/// What a stage says of an implementer whose turn ended well and `left` nothing a pull
+/// request of `kind` work would hold ("left no commit"): what cannot be done with it, the
+/// tool call Postil turned down last (`refused`) when its turn ended on that, and the start
+/// of its `reply`, since one that only described the change, or asked its question without
+/// the `needsDecision` block, says so there. The point comes first: the timeline shows the
+/// start of a stage's error.
+fn nothing_implemented(left: &str, kind: WorkKind, reply: &str, refused: Option<&str>) -> String {
+    let nothing = match kind {
+        WorkKind::Issue => "nothing to open a pull request from",
+        WorkKind::PullRequest => "nothing to push to the pull request",
+    };
+    let reply = review::one_line(reply.trim());
+    let said = if reply.is_empty() {
         "it gave no reply".to_owned()
     } else {
-        format!("its reply begins: {start}")
+        let start: String = reply.chars().take(QUOTED_REPLY).collect();
+        let cut = if reply.chars().count() > QUOTED_REPLY {
+            "…"
+        } else {
+            ""
+        };
+        format!("its reply begins: {start}{cut}")
     };
-    let after = refused.map_or_else(String::new, |refused| format!(" after {refused}"));
-    format!(
-        "the implementer ended its turn{after} and left no change on the thread's branch, so \
-         there is nothing to review or to open a pull request from; {said} — click Retry to \
-         run again"
-    )
+    let after = refused.map_or_else(String::new, |refused| format!(" (after {refused})"));
+    format!("the implementer {left}: {nothing}{after} — Retry runs it again; {said}")
 }
 
 /// Whether a line of `reply` gives finding `id` (`F1`) a verdict: names it, as a word of its
@@ -2430,20 +2459,19 @@ impl Runner {
             )
         };
 
-        // Read before the pipelines are locked: the run's end is committed by now
-        // ([`Runner::record_end_snapshot`]), so the thread's tip is where its work is.
-        let nothing_changed = ended_well
-            && crate::thread::find(&self.repo, thread_id)
-                .ok()
-                .flatten()
-                .is_some_and(|thread| thread.tip == thread.fork);
+        let writable_follow_up = is_follow_up && !is_read_only;
+        // Read before the pipelines are locked for good.
+        let unimplemented = if ended_well {
+            self.unimplemented(thread_id, ended)
+        } else {
+            None
+        };
 
         let step = {
             let mut map = lock(&self.pipelines);
             let Some(pipeline) = map.get_mut(thread_id) else {
                 return;
             };
-            let writable_follow_up = is_follow_up && !is_read_only;
             let history_updated =
                 record_pipeline_follow_up(pipeline, &ended_id, writable_follow_up);
             if pipeline.status != PipelineStatus::Running {
@@ -2453,6 +2481,7 @@ impl Runner {
                         &ended_id,
                         &reply_text,
                         ended_well && writable_follow_up,
+                        unimplemented,
                     );
                 if decision_updated || history_updated {
                     self.persist_pipelines(&mut map);
@@ -2478,16 +2507,15 @@ impl Runner {
                     is_read_only,
                     denied.as_ref(),
                 );
-                if outcome == StageOutcome::Continue
-                    && nothing_changed
-                    && pipeline.stages[current].kind == StageKind::Implement
-                {
-                    let refused = denied.as_ref().map(|denied| denied.describe(is_read_only));
-                    pipeline.stages[current].error =
-                        Some(unimplemented(&reply_text, refused.as_deref()));
-                    StageOutcome::Failed
-                } else {
-                    outcome
+                match unimplemented {
+                    Some(why)
+                        if outcome == StageOutcome::Continue
+                            && pipeline.stages[current].kind == StageKind::Implement =>
+                    {
+                        pipeline.stages[current].error = Some(why);
+                        StageOutcome::Failed
+                    }
+                    _ => outcome,
                 }
             } else {
                 // The run's own account when it has one: a read-only stage whose edits were
@@ -2517,6 +2545,80 @@ impl Runner {
             }
             Step::Rest => self.pipeline_changed(),
         }
+    }
+
+    /// Why the turn of `ended`, which ended well in thread `thread_id`, implemented nothing a
+    /// pull request would hold. `None` when it did, when it is no implementer's turn
+    /// ([`implements`]: no other turn reads the thread's record for this), when it asked for
+    /// a decision, or when the record cannot be read. The run's end is committed by now
+    /// ([`Runner::record_end_snapshot`]), so the record and the worktree say what it left.
+    /// In the order looked at: Postil could not commit what it left (the work is then still
+    /// in its worktree, and the run says why); its worktree is on another branch than the
+    /// thread's, which is the one pushed; the thread is where it started; or its commits
+    /// change no file. Marked completed, the pipeline would have its reviewers read nothing
+    /// and offer a pull request that is then refused.
+    fn unimplemented(&self, thread_id: &str, ended: &Run) -> Option<String> {
+        let (id, reply, writable_follow_up, refused, uncommitted, problem) = {
+            let state = ended.state();
+            let read_only = state.header.read_only;
+            (
+                state.header.id.clone(),
+                state.reply(),
+                state.header.follow_up.is_some() && !read_only,
+                state
+                    .last_denied_permission()
+                    .filter(|denied| denied.after_last_message)
+                    .map(|denied| denied.describe(read_only)),
+                state.snapshot(super::Point::Before).is_some()
+                    && state.snapshot(super::Point::After).is_none(),
+                state.problem.clone(),
+            )
+        };
+        if lane::parse_decision_request(&reply).is_some() {
+            return None;
+        }
+        let kind = lock(&self.pipelines)
+            .get(thread_id)
+            .filter(|pipeline| implements(pipeline, &id, writable_follow_up))
+            .map(|pipeline| pipeline.kind)?;
+        if uncommitted {
+            return Some(format!(
+                "the implementer's changes could not be committed and are still in its \
+                 worktree: {}",
+                problem.as_deref().unwrap_or("no snapshot was taken")
+            ));
+        }
+        let thread = crate::thread::find(&self.repo, thread_id).ok().flatten()?;
+        let on = self
+            .home
+            .as_deref()
+            .filter(|_| thread.path.is_dir())
+            .and_then(|home| crate::thread::open(&self.repo, home, &thread).ok())
+            .and_then(|tree| tree.branch().ok());
+        if let Some(on) = on.filter(|on| *on != thread.branch) {
+            let on = if on.is_empty() {
+                "with HEAD detached".to_owned()
+            } else {
+                format!("on branch {on}")
+            };
+            return Some(format!(
+                "the implementer left its worktree {on}, not on the thread's branch {}, the \
+                 one a pull request is pushed from — Retry runs it again",
+                thread.branch
+            ));
+        }
+        let left = if thread.tip == thread.fork {
+            "left no commit"
+        } else if self
+            .repo
+            .changed_paths(&thread.fork, &thread.tip)
+            .is_ok_and(|changed| changed.is_empty())
+        {
+            "left commits that change no file"
+        } else {
+            return None;
+        };
+        Some(nothing_implemented(left, kind, &reply, refused.as_deref()))
     }
 
     fn launch_next_pipeline_stage(
@@ -2903,18 +3005,33 @@ fn record_pipeline_follow_up(
 
 /// Applies a writable follow-up turn to an escalated `NeedsDecision` pipeline: either updates the
 /// decision card if the agent escalated again, or marks the pipeline completed once the engineer's
-/// answer was carried out. Read-only runs must never clear `NeedsDecision`.
+/// answer was carried out, or failed, with `unimplemented` as its implementer's error, when the
+/// turn left nothing ([`Runner::unimplemented`]). Read-only runs must never clear
+/// `NeedsDecision`.
 fn apply_decision_follow_up(
     pipeline: &mut PipelineRun,
     ended_id: &str,
     reply_text: &str,
     completed_writable_follow_up: bool,
+    unimplemented: Option<String>,
 ) -> bool {
     if !completed_writable_follow_up || pipeline.implement_run_id.as_deref() == Some(ended_id) {
         return false;
     }
     if let Some(req) = lane::parse_decision_request(reply_text) {
         pipeline.decision = Some(req);
+    } else if let Some(why) = unimplemented
+        && let Some(stage) = pipeline
+            .stages
+            .iter_mut()
+            .find(|stage| stage.kind == StageKind::Implement)
+    {
+        // The answer was carried out in words only: the edits made before the question were
+        // put back, so the thread holds nothing, and its implementer's stage says so.
+        pipeline.decision = None;
+        stage.status = StageStatus::Failed;
+        stage.error = Some(why);
+        pipeline.status = PipelineStatus::Failed;
     } else {
         pipeline.decision = None;
         pipeline.status = PipelineStatus::Completed;

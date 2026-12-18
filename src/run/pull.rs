@@ -303,6 +303,16 @@ impl Runner {
                 thread.branch
             )));
         }
+        // Nothing left uncommitted, which the push would leave out.
+        let tip = thread::check(&self.repo, home, &thread)?;
+        // The commit it started from: GitHub opens no pull request with no commit, and the
+        // push before it would leave a branch on the remote for nothing. Before anything is
+        // said of its base: there is nothing to push that first for.
+        if tip == thread.fork {
+            return Err(Error::PullRequestRefused(
+                "the thread left no commit, so there is nothing for a pull request".to_owned(),
+            ));
+        }
         let local = thread.base.clone().ok_or_else(|| {
             Error::PullRequestRefused(
                 "the thread started from a detached HEAD, so it has no branch to merge into"
@@ -334,15 +344,6 @@ impl Runner {
                  the pull request would show ({}{more}): push {local} first",
                 listed.join("; ")
             )));
-        }
-        // Nothing left uncommitted, which the push would leave out.
-        let tip = thread::check(&self.repo, home, &thread)?;
-        // The commit it started from: GitHub opens no pull request with no commit, and the
-        // push before it would leave a branch on the remote for nothing.
-        if tip == thread.fork {
-            return Err(Error::PullRequestRefused(
-                "the thread changed no file, so it has no commit for a pull request".to_owned(),
-            ));
         }
         let changed = self
             .repo

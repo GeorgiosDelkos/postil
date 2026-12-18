@@ -205,7 +205,7 @@ fn a_thread_that_changed_no_file_opens_no_pull_request_and_pushes_no_branch() {
 
     let (status, body) = ask(&site, "pr", "R1");
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(body.contains("the thread changed no file"), "{body}");
+    assert!(body.contains("the thread left no commit"), "{body}");
     let calls = fs::read_to_string(gh.join("calls")).unwrap_or_default();
     assert!(!calls.contains("pr create"), "{calls}");
     let branch = record["branch"].as_str().unwrap();

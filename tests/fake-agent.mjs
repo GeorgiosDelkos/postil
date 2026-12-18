@@ -297,6 +297,8 @@ async function prompt(id, params) {
     case "pipeline-describes":
     case "pipeline-writes-outside":
     case "pipeline-branches":
+    case "pipeline-reverts":
+    case "pipeline-locks-index":
     case "pipeline-planner-edits": {
       const promptText = blocks[0] ?? "";
       // A planner, which may only read, that changes a file all the same.
@@ -321,7 +323,23 @@ async function prompt(id, params) {
         say("I would split the slot lock in src/run.rs.");
       } else if (scenario === "pipeline-writes-outside") {
         // An implementer whose only file is beside its worktree, not in it.
-        writeFileSync(`${process.cwd()}/../outside-${process.pid}.txt`, "implemented\n");
+        writeFileSync(`${process.cwd()}/../outside.txt`, "implemented\n");
+        say("Implemented changes.");
+      } else if (scenario === "pipeline-reverts") {
+        // An implementer that commits a change, then commits it away.
+        const git = (...args) => execFileSync("git", args, { cwd: process.cwd() });
+        const who = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com"];
+        writeFileSync(`${process.cwd()}/a.txt`, "implemented\n");
+        git(...who, "commit", "--quiet", "--all", "--message", "Implement");
+        git(...who, "revert", "--no-edit", "HEAD");
+        say("Implemented changes.");
+      } else if (scenario === "pipeline-locks-index") {
+        // An implementer that changes a file and leaves git's index locked, as a git command
+        // of its own still running does: Postil cannot commit what it left.
+        const git = (...args) => execFileSync("git", args, { cwd: process.cwd() });
+        writeFileSync(`${process.cwd()}/a.txt`, "implemented\n");
+        const gitDir = git("rev-parse", "--absolute-git-dir").toString().trim();
+        writeFileSync(`${gitDir}/index.lock`, "");
         say("Implemented changes.");
       } else if (scenario === "pipeline-branches") {
         // An implementer that commits its change on a branch of its own.
