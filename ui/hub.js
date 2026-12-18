@@ -744,6 +744,39 @@ export function prQuickFixAction(item) {
   };
 }
 
+// The request that resolves the merge conflicts of the Hub's pull request `item`. Its `action`
+// sends it to the route that asks the thread already holding the pull request, or starts one
+// run of one stage when none does (`laneRoute`): never the stages of `lane`, which only says
+// whose implementing agent that one stage takes.
+export function conflictRequest(item, lane) {
+  return {
+    action: "resolveConflicts",
+    repoPath: item.repoPath,
+    lane: lane === "custom" ? "easy" : lane,
+    kind: "pullRequest",
+    number: item.number,
+    title: item.title,
+    body: item.body ?? "",
+    url: item.url ?? "",
+    labels: item.labels ?? [],
+    baseBranch: item.baseRef ?? null,
+    headBranch: item.headRef ?? null,
+    headOid: item.headOid ?? null,
+    memories: item.memories ?? [],
+    writablePr: true,
+    resolveConflicts: true,
+    isDraft: Boolean(item.isDraft),
+  };
+}
+
+// Where a lane request goes, and the body it is sent with: a lane's start, unless its `action`
+// names another route. The `action` is the page's own and never sent.
+export function laneRoute(payload) {
+  const { action, ...body } = payload;
+  const path = action === "resolveConflicts" ? "api/lane/resolve-conflicts" : "api/lane/start";
+  return { path, body };
+}
+
 // "1 file", "3 files".
 export function filesLabel(count) {
   return count === 1 ? "1 file" : `${count} files`;

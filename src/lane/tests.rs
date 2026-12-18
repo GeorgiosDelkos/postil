@@ -877,7 +877,7 @@ fn easy_lane_implement_prompt_scopes_work_without_affecting_other_lanes() {
 }
 
 #[test]
-fn resolve_conflicts_implement_prompt_merges_base_without_rebasing_or_merging_pr() {
+fn resolve_conflicts_implement_prompt_leaves_the_merge_to_postil_and_never_merges_the_pr() {
     let pr_task = TaskContext {
         kind: WorkKind::PullRequest,
         number: 162,
@@ -908,9 +908,24 @@ fn resolve_conflicts_implement_prompt_merges_base_without_rebasing_or_merging_pr
         "{prompt}"
     );
     assert!(prompt.contains("Merge conflict resolution:"), "{prompt}");
-    assert!(prompt.contains("git merge deadbeef1234"), "{prompt}");
-    assert!(prompt.contains("do not run `git fetch`"), "{prompt}");
-    assert!(prompt.contains("do not run `git rebase`"), "{prompt}");
+    // Postil merges, before the agent's turn; a pipeline's agent is refused `git merge`, so
+    // a prompt that told it to run one could not be followed.
+    for told in [
+        "Postil has already started the merge of the base branch's latest commit \
+         (`deadbeef1234`) into the PR branch",
+        "lists the conflicted paths at the end of this prompt",
+        "Do not run `git merge`, `git rebase`, `git commit`, `git reset` or `git stash`",
+        "mark it with `git add <path>`",
+    ] {
+        assert!(prompt.contains(told), "{told}: {prompt}");
+    }
+    for told in [
+        "git merge deadbeef1234",
+        "git commit --no-edit",
+        "git merge --abort",
+    ] {
+        assert!(!prompt.contains(told), "{told}: {prompt}");
+    }
     assert!(
         prompt.contains("Never merge this pull request or merge into the base/default branch"),
         "{prompt}"
@@ -926,13 +941,17 @@ fn resolve_conflicts_implement_prompt_merges_base_without_rebasing_or_merging_pr
         },
     );
     assert!(hard_plan.contains("Merge conflict context:"), "{hard_plan}");
-    assert!(hard_plan.contains("git merge deadbeef1234"), "{hard_plan}");
+    assert!(
+        hard_plan.contains("Postil itself starts the merge of `deadbeef1234`"),
+        "{hard_plan}"
+    );
+    assert!(!hard_plan.contains("git merge deadbeef1234"), "{hard_plan}");
     assert!(
         !hard_plan.contains("git diff HEAD...") && !hard_plan.contains("git merge-tree"),
         "read-only conflict plan prompt must not instruct running git shell commands:\n{hard_plan}"
     );
     assert!(
-        hard_plan.contains("must not prescribe `git rebase`"),
+        hard_plan.contains("must not prescribe `git merge`, `git rebase`"),
         "{hard_plan}"
     );
 
@@ -952,7 +971,7 @@ fn resolve_conflicts_implement_prompt_merges_base_without_rebasing_or_merging_pr
         "{hard_judge}"
     );
     assert!(
-        hard_judge.contains("git merge deadbeef1234"),
+        hard_judge.contains("Postil itself starts the merge of `deadbeef1234`"),
         "{hard_judge}"
     );
 

@@ -57,6 +57,8 @@
 //! launch fails before the run log exists. The page is told about every change through `notify`,
 //! and fetches what it has not seen.
 
+mod conflicts;
+pub(crate) use conflicts::CONFLICT_RULES;
 mod ending;
 mod events;
 mod log;

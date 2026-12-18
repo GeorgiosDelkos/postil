@@ -488,6 +488,12 @@ impl Site {
                 "POST {\"lane\": ..., \"kind\": ..., \"number\": ..., \"title\": ...}",
                 || self.start_lane(body),
             ),
+            "/api/lane/resolve-conflicts" => on(
+                method,
+                &Method::POST,
+                "POST {\"kind\": \"pullRequest\", \"number\": ..., \"title\": ...}",
+                || self.resolve_conflicts(body),
+            ),
             "/api/lane/gate/approve" => on(
                 method,
                 &Method::POST,
@@ -612,6 +618,25 @@ impl Site {
         }
         let pipeline = runner.start_pipeline(request, &settings)?;
         Ok(to_json(&pipeline))
+    }
+
+    /// The reply to `POST /api/lane/resolve-conflicts`: resolves the conflicts of the pull
+    /// request the body names, as a start request does, with the least that does it
+    /// ([`crate::run::Runner::resolve_conflicts`]). Answers `{"followUp": {...}}` when the
+    /// thread that holds the pull request was asked, and `{"pipeline": {...}}` when a run of
+    /// one stage started for it.
+    fn resolve_conflicts(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        let use_memory = settings.team_memory().resolve(self.memory.is_ready());
+        let (repo, runner) = self.repo_and_runner()?;
+        let repo_root = repo.root().to_string_lossy();
+        self.fill_start_request(&mut request, &repo_root, use_memory);
+        if !use_memory {
+            request.memories.clear();
+        }
+        let started = runner.resolve_conflicts(request, &settings)?;
+        Ok(to_json(&started))
     }
 
     /// Fills in from the Hub's cached item what a start request left out (the page sends only

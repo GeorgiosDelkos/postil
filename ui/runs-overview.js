@@ -299,6 +299,7 @@ const PULL_WORK_TEXT = {
   updating: "Updating the pull request on GitHub…",
   checking: "Reading the pull request's state…",
   fixingCi: "Reading the failing checks and their logs…",
+  resolvingConflicts: "Merging the base branch for its conflicts to be resolved…",
 };
 
 export function pullWorkText(work) {

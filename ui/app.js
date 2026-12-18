@@ -38,7 +38,7 @@ import {
 import { fileHistory } from "./file-history.js";
 import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
-import { memoryBackendSummary } from "./hub.js";
+import { laneRoute, memoryBackendSummary } from "./hub.js";
 import { hints } from "./hints.js";
 import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
@@ -658,15 +658,21 @@ function sameRepoPath(a, b) {
 const pipelineGate = planGateView();
 
 async function startLaneInCurrentRepo(payload) {
-  const response = await fetch("api/lane/start", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  const { path, body } = laneRoute(payload);
+  const response = await fetch(path, { method: "POST", body: JSON.stringify(body) });
   if (!response.ok) throw new Error(await response.text());
-  const started = await response.json();
+  const answer = await response.json();
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   drawViews();
   showHub();
+  if (path !== "api/lane/start") {
+    // Conflicts: the thread that holds the pull request was asked, or one stage started.
+    const thread = answer.followUp?.thread ?? answer.pipeline?.id;
+    if (thread) hub.selectWorkKey(answer.followUp ? `thread:${thread}` : `pipeline:${thread}`);
+    showToast(`Resolving the conflicts of #${body.number}`);
+    return;
+  }
+  const started = answer;
   hub.selectWorkKey(`pipeline:${started.id}`);
   showToast(`Started ${started.lane} lane for #${started.number}`);
 }

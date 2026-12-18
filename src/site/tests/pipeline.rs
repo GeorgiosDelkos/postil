@@ -950,3 +950,96 @@ fn discarding_a_pipeline_while_its_stage_runs_stops_the_agent_and_discards_the_t
         assert_eq!(pipeline(&site, &id)["status"], "stopped", "{scenario}");
     }
 }
+
+const LANE_RESOLVE: &str = "postil://localhost/api/lane/resolve-conflicts";
+
+/// A pull request no thread holds (another's, or one whose thread was ended) gets one run of
+/// one stage, whatever lane is chosen: Postil starts the merge in its new worktree, the agent
+/// resolves what it stopped on, and the stage's commit concludes it.
+#[test]
+fn resolving_the_conflicts_of_a_pull_request_with_no_thread_runs_one_stage_only() {
+    let repo = TempRepo::new("lane-conflicts-one-stage");
+    repo.write("a.txt", "a\n");
+    let gh = fake_gh(&repo);
+    let (site, nudges) = site_with(&repo, "resolves", std::slice::from_ref(&gh));
+    // The pull request's branch and its base both changed `a.txt` since they parted.
+    repo.git(&["checkout", "--quiet", "-b", "feature/fix"]);
+    repo.write("a.txt", "feature\n");
+    repo.commit();
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "--quiet", "trunk"]);
+    repo.write("a.txt", "trunk\n");
+    repo.commit();
+    let trunk = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    fs::write(gh.join("head"), &head).unwrap();
+    fs::write(gh.join("branch"), "feature/fix").unwrap();
+
+    let request = serde_json::json!({
+        "lane": "hard",
+        "kind": "pullRequest",
+        "number": 12,
+        "title": "Make a say b",
+        "url": "https://github.com/org/repo/pull/12",
+        "baseBranch": "trunk",
+        "headBranch": "feature/fix",
+        "headOid": head,
+        "humanGate": true,
+        "extraInstructions": "Also rewrite the parser.",
+    });
+    // An issue has no conflicts to resolve.
+    let mut issue = request.clone();
+    issue["kind"] = serde_json::json!("issue");
+    let (status, body) = post(&site, LANE_RESOLVE, &issue.to_string());
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, body) = post(&site, LANE_RESOLVE, &request.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = started["pipeline"]["id"].as_str().unwrap().to_owned();
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+
+    // The Hard lane's implementing stage alone: no plan, no gate, no reviewer, no judge.
+    let stages = done["stages"].as_array().unwrap();
+    assert_eq!(stages.len(), 1, "{done}");
+    assert_eq!(stages[0]["kind"], "implement", "{done}");
+    assert_eq!(stages[0]["runId"], id.as_str(), "{done}");
+    assert_eq!(get_json(&site, PIPELINES).as_array().unwrap().len(), 1);
+    let run = get_json(&site, &format!("{RUN}?id={id}"));
+    let said = run.to_string();
+    assert!(!said.contains("Also rewrite the parser."), "{said}");
+
+    // The agent was told the merge is started, and where it stopped, and was refused its own.
+    let prompt = run["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("Postil has already started the merge"),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&format!("(`{trunk}`)")), "{prompt}");
+    assert!(!prompt.contains("git merge --abort"), "{prompt}");
+    assert!(
+        said.contains("The merge Postil started stopped on these conflicted paths:\\n- `a.txt`"),
+        "{said}"
+    );
+    assert!(said.contains("merge no"), "{said}");
+
+    // The stage's commit concluded the merge of the base into the pull request's head.
+    let record = super::threads::thread(&site, &id);
+    let worktree = PathBuf::from(record["path"].as_str().unwrap());
+    let tip = record["tip"].as_str().unwrap();
+    let parents = git_out(&worktree, &["rev-list", "--parents", "-n", "1", tip]);
+    assert_eq!(parents, format!("{tip} {head} {trunk}"), "{record}");
+    assert_eq!(
+        fs::read_to_string(worktree.join("a.txt")).unwrap(),
+        "resolved\n"
+    );
+    assert_eq!(git_out(&worktree, &["status", "--porcelain"]), "");
+
+    // The pull request has a thread now: asked again, it is that thread's to answer, and no
+    // second pipeline starts.
+    let (status, body) = post(&site, LANE_RESOLVE, &request.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let again: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(again["followUp"]["thread"], id.as_str(), "{again}");
+    assert_eq!(again["followUp"]["latestRun"], id.as_str(), "{again}");
+    assert_eq!(get_json(&site, PIPELINES).as_array().unwrap().len(), 1);
+}

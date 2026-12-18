@@ -26,6 +26,7 @@ import {
   filesLabel,
   LANES,
   PRIORITY_META,
+  conflictRequest,
   editCustomStage,
   formatAge,
   initialLaneState,
@@ -914,6 +915,24 @@ export function hubView({
         }
       }
       await launchLane(payload);
+    } catch (error) {
+      onError(String(error.message ?? error));
+    } finally {
+      ui.launching = false;
+      render();
+    }
+  }
+
+  /**
+   * Resolves the merge conflicts of the pull request `item`: the server asks the thread that
+   * holds it, or starts one run of one stage. `lane` is never started.
+   */
+  async function resolveConflictsOf(item, lane) {
+    if (ui.launching) return;
+    ui.launching = true;
+    render();
+    try {
+      await launchLane(conflictRequest(item, lane));
     } catch (error) {
       onError(String(error.message ?? error));
     } finally {
@@ -1908,6 +1927,10 @@ export function hubView({
 
     const jumpToStage = (stageId) => selectStageForItem(selected.id, stageId);
     const onFixCi = (prItem, ciLane, fixAction) => {
+      if (fixAction.resolveConflicts) {
+        void resolveConflictsOf(prItem, ciLane);
+        return;
+      }
       void startSelected(prItem, ciLane, fixAction.extraInstructions, {
         writablePr: true,
         resolveConflicts: fixAction.resolveConflicts,
@@ -2125,11 +2148,7 @@ export function hubView({
           canOpenEmbedded: canEmbedMerge,
           onMarkReady: markHubPrReady,
           onFixConflicts: (prHub) => {
-            const ciLane = lane === "custom" ? "easy" : lane;
-            void startSelected(prHub, ciLane, null, {
-              writablePr: true,
-              resolveConflicts: true,
-            });
+            void resolveConflictsOf(prHub, lane);
           },
           onOpenEmbeddedControls: () => {
             ui.mergeSubModeByItem.set(selected.id, "embedded");

@@ -362,7 +362,7 @@ pub(super) struct MergeThreadPrBody {
     pub(super) cleanup: bool,
 }
 
-/// The body of `POST /api/thread/fix-ci`.
+/// The body of `POST /api/thread/fix-ci` and of `POST /api/thread/resolve-conflicts`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct FixThreadCiBody {

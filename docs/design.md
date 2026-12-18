@@ -1139,6 +1139,18 @@ Three things end a thread, each one of the engineer's clicks:
   - **Address comments** sends the comments the engineer ticked in the comments drawer, inline
     and in the conversation, as a follow-up: each fenced, with its file and line, and saying
     when the line is of an older version of the file or of the file before the change.
+  - **Resolve conflicts** (the Hub's Resolve Conflicts and Fix conflicts, `src/run/conflicts.rs`)
+    never starts a lane. Postil fetches the base branch and starts its merge in the thread's
+    worktree itself (`git merge --no-commit`), then sends the thread a follow-up naming the
+    conflicted paths: the agent edits them and runs the checks, and never runs `git merge`,
+    which it is refused while the merge is under way, as a pipeline's agent always is. The
+    turn's last commit concludes the merge, and Push is the next step. A merge with no
+    conflict is committed with no agent. A turn that leaves a path conflicted, or a conflict
+    marker in a file, ends as failed and commits nothing: the merge stays under way, the
+    thread is not pushed or applied meanwhile, and asking again goes on with it, whatever
+    the base is by then. A pull request no open thread holds gets one run of the chosen
+    lane's implementing stage in a new thread, readied the same way, and none of the lane's
+    other stages.
 
 **The safety check:** the worktree has no uncommitted change outside ignored files, and its
 branch is at the commit Postil made last or past it. Past it is a commit the engineer made

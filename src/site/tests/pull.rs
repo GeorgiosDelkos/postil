@@ -1256,3 +1256,263 @@ fn a_pull_request_opened_here_is_in_the_hub_at_once_and_followed() {
     assert_eq!(hub["items"][0]["number"], 7, "{raw}");
     assert_eq!(hub["items"][0]["settling"], true, "{raw}");
 }
+
+const RESOLVE: &str = "postil://localhost/api/lane/resolve-conflicts";
+
+/// As `published`, with the fake agent in `scenario`, one run of a note that changed `a.txt`,
+/// its pull request opened, and then a commit on `trunk`, pushed, that writes `text` to
+/// `file`: in `a.txt`, the pull request conflicts with its base. Returns the thread's record
+/// too, and that commit.
+fn behind_trunk(
+    name: &str,
+    scenario: &str,
+    (file, text): (&str, &str),
+) -> (
+    TempRepo,
+    Site,
+    mpsc::Receiver<()>,
+    serde_json::Value,
+    String,
+) {
+    let (repo, site, nudges, _gh, _bare) = published(name);
+    set_agents(&site, &[("Fake", &fake_agent(scenario))], "Fake");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    assert_eq!(opened["pullRequest"]["state"], "open", "{opened}");
+    repo.write(file, text);
+    repo.commit();
+    repo.git(&["push", "--quiet", "origin", "trunk"]);
+    let trunk = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    (repo, site, nudges, opened, trunk)
+}
+
+/// The parents of `commit` in the repository at `dir`.
+fn parents(dir: &Path, commit: &str) -> Vec<String> {
+    git_out(dir, &["rev-list", "--parents", "-n", "1", commit])
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn resolving_conflicts_follows_up_in_the_thread_and_the_turn_s_commit_concludes_the_merge() {
+    let (repo, site, nudges, opened, trunk) =
+        behind_trunk("pull-conflicts", "resolves", ("a.txt", "trunk\n"));
+    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+    let before = opened["tip"].as_str().unwrap().to_owned();
+
+    // Asked of the pull request, as the Hub's buttons ask, with a lane of many stages chosen.
+    let request = serde_json::json!({
+        "lane": "hard",
+        "kind": "pullRequest",
+        "number": 7,
+        "title": "Fix the parser",
+        "writablePr": true,
+        "resolveConflicts": true,
+    });
+    let (status, body) = post(&site, RESOLVE, &request.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        started,
+        serde_json::json!({ "followUp": { "thread": "R1", "latestRun": "R1" } })
+    );
+    let record = settled(&site, &nudges, "R1");
+    assert!(record["pullRequestWork"].is_null(), "{record}");
+    let run = run_done(&site, &nudges, "R2");
+    assert_eq!(run["status"], "ended", "{run}");
+
+    // The thread's own agent, in its own worktree: no lane, no pipeline, no other thread.
+    let prompt = run["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with("Postil started merging the base branch"),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&format!("(commit `{trunk}`)")), "{prompt}");
+    assert!(
+        prompt.contains("Conflicted paths:\n- `a.txt`\n"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Do not run `git merge`"), "{prompt}");
+    assert!(prompt.contains("Engineering standards:"), "{prompt}");
+    assert_eq!(
+        get_json(&site, "postil://localhost/api/pipelines"),
+        serde_json::json!([])
+    );
+    let threads: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(repo.root.join(".git/postil/threads.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(threads["threads"].as_array().unwrap().len(), 1, "{threads}");
+    let ids = get_json(&site, RUNS);
+    assert!(!ids.to_string().contains("R3"), "one follow-up only: {ids}");
+
+    // The agent asked to abort the merge and was refused, then only edited the file. Postil
+    // marked it resolved and concluded the merge with the turn's commit: both sides are its
+    // parents, and nothing is left under way.
+    assert!(run.to_string().contains("merge no"), "{run}");
+    let record = thread(&site, "R1");
+    assert_eq!(record["path"], opened["path"], "{record}");
+    let tip = record["tip"].as_str().unwrap();
+    assert_eq!(parents(&worktree, tip), [before, trunk], "{record}");
+    assert_eq!(
+        fs::read_to_string(worktree.join("a.txt")).unwrap(),
+        "resolved\n"
+    );
+    assert_eq!(git_out(&worktree, &["status", "--porcelain"]), "");
+    assert_eq!(git_out(&worktree, &["rev-parse", "HEAD"]), tip);
+
+    // Push is the next step, as after a Fix CI, and takes the merge to the pull request.
+    assert_eq!(ask(&site, "pr/push", "R1").0, StatusCode::OK);
+    let pushed = settled(&site, &nudges, "R1");
+    assert_eq!(pushed["pullRequest"]["lastPushed"], tip, "{pushed}");
+
+    // Now the branch has its base: asked again, nothing is merged, and it says so.
+    let again = serde_json::json!({ "thread": "R1", "latestRun": "R2" });
+    let (status, body) = ask_with(&site, "resolve-conflicts", &again);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let record = settled(&site, &nudges, "R1");
+    let error = record["pullRequestWork"]["error"].as_str().unwrap_or("");
+    assert!(error.contains("there is nothing to merge"), "{record}");
+    assert_eq!(record["tip"], tip, "{record}");
+}
+
+#[test]
+fn a_merge_with_no_conflict_is_committed_with_no_agent() {
+    let (_repo, site, nudges, opened, trunk) =
+        behind_trunk("pull-conflicts-clean", "resolves", ("other.txt", "other\n"));
+    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+    let before = opened["tip"].as_str().unwrap().to_owned();
+
+    // Refused as a Fix CI is: for another thread's run, and for no pull request.
+    let crossed = serde_json::json!({ "thread": "R1", "latestRun": "R9" });
+    let (status, body) = ask_with(&site, "resolve-conflicts", &crossed);
+    assert_ne!(status, StatusCode::OK, "{body}");
+
+    let resolve = serde_json::json!({ "thread": "R1", "latestRun": "R1" });
+    let (status, body) = ask_with(&site, "resolve-conflicts", &resolve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let record = settled(&site, &nudges, "R1");
+    assert!(record["pullRequestWork"].is_null(), "{record}");
+
+    let tip = record["tip"].as_str().unwrap();
+    assert_eq!(parents(&worktree, tip), [before, trunk], "{record}");
+    assert_eq!(
+        fs::read_to_string(worktree.join("other.txt")).unwrap(),
+        "other\n"
+    );
+    assert_eq!(git_out(&worktree, &["status", "--porcelain"]), "");
+    // No turn: the latest run is still the one of the note.
+    assert_eq!(get_json(&site, RUN)["id"], "R1");
+}
+
+#[test]
+fn a_turn_that_leaves_a_conflict_fails_and_asking_again_goes_on_with_the_merge() {
+    let (repo, site, nudges, opened, trunk) = behind_trunk(
+        "pull-conflicts-left",
+        "resolves-later",
+        ("a.txt", "trunk\n"),
+    );
+    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+    let before = opened["tip"].as_str().unwrap().to_owned();
+
+    let resolve = serde_json::json!({ "thread": "R1", "latestRun": "R1" });
+    let (status, body) = ask_with(&site, "resolve-conflicts", &resolve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    settled(&site, &nudges, "R1");
+    let run = run_done(&site, &nudges, "R2");
+
+    // The agent's turn ended, with the file still conflicted: the run failed, saying which,
+    // and nothing was committed. The merge is still under way, its markers in the file.
+    assert_eq!(run["status"], "failed", "{run}");
+    let said = run.to_string();
+    assert!(
+        said.contains("the merge is not finished: 1 path is still conflicted (a.txt)"),
+        "{said}"
+    );
+    let record = thread(&site, "R1");
+    assert_eq!(record["tip"], before.as_str(), "{record}");
+    assert_eq!(git_out(&worktree, &["rev-parse", "HEAD"]), before);
+    assert_eq!(git_out(&worktree, &["rev-parse", "MERGE_HEAD"]), trunk);
+    assert!(
+        fs::read_to_string(worktree.join("a.txt"))
+            .unwrap()
+            .contains("<<<<<<< "),
+        "the conflict is as git left it"
+    );
+    // Not pushed half merged.
+    let (status, body) = ask(&site, "pr/push", "R1");
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("unfinished merge"), "{body}");
+
+    // The base moved meanwhile: the merge under way is gone on with as it is, and finished.
+    repo.write("later.txt", "later\n");
+    repo.commit();
+    repo.git(&["push", "--quiet", "origin", "trunk"]);
+    let later = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    let again = serde_json::json!({ "thread": "R1", "latestRun": "R2" });
+    let (status, body) = ask_with(&site, "resolve-conflicts", &again);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let record = settled(&site, &nudges, "R1");
+    assert!(record["pullRequestWork"].is_null(), "{record}");
+    let run = run_done(&site, &nudges, "R3");
+    assert_eq!(run["status"], "ended", "{run}");
+    let prompt = run["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("is still under way in this worktree from an earlier turn"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("- `a.txt`"), "{prompt}");
+    let record = thread(&site, "R1");
+    let merged = record["tip"].as_str().unwrap().to_owned();
+    assert_eq!(parents(&worktree, &merged), [before, trunk], "{record}");
+    assert_eq!(
+        fs::read_to_string(worktree.join("a.txt")).unwrap(),
+        "resolved\n"
+    );
+
+    // Asked once more, the base as it is now merges with no conflict, and no agent runs.
+    let last = serde_json::json!({ "thread": "R1", "latestRun": "R3" });
+    let (status, body) = ask_with(&site, "resolve-conflicts", &last);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let record = settled(&site, &nudges, "R1");
+    assert!(record["pullRequestWork"].is_null(), "{record}");
+    let tip = record["tip"].as_str().unwrap();
+    assert_eq!(parents(&worktree, tip), [merged, later], "{record}");
+    assert_eq!(get_json(&site, RUN)["id"], "R3");
+}
+
+#[test]
+fn resolving_conflicts_in_an_evicted_thread_makes_its_worktree_again_first() {
+    let (_repo, site, nudges, opened, trunk) =
+        behind_trunk("pull-conflicts-evicted", "resolves", ("a.txt", "trunk\n"));
+    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+    let before = opened["tip"].as_str().unwrap().to_owned();
+    // One worktree at most: a second thread's takes the first one's place.
+    site.runner().unwrap().set_test_disk(crate::run::TestDisk {
+        max_worktrees: Some(1),
+        ..crate::run::TestDisk::default()
+    });
+    sent(&site, &nudges, "two");
+    assert_eq!(thread(&site, "R1")["state"], "evicted");
+    assert!(!worktree.exists());
+
+    let resolve = serde_json::json!({ "thread": "R1", "latestRun": "R1" });
+    let (status, body) = ask_with(&site, "resolve-conflicts", &resolve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let record = settled(&site, &nudges, "R1");
+    assert!(record["pullRequestWork"].is_null(), "{record}");
+    let run = run_done(&site, &nudges, "R3");
+    assert_eq!(run["status"], "ended", "{run}");
+
+    let record = thread(&site, "R1");
+    assert_eq!(record["state"], "open", "{record}");
+    let tip = record["tip"].as_str().unwrap();
+    assert_eq!(parents(&worktree, tip), [before, trunk], "{record}");
+    assert_eq!(
+        fs::read_to_string(worktree.join("a.txt")).unwrap(),
+        "resolved\n"
+    );
+}

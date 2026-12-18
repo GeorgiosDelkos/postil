@@ -67,6 +67,9 @@ impl Site {
             "/api/thread/fix-ci" => on(method, &Method::POST, "POST", || {
                 self.fix_pull_request_ci(body)
             }),
+            "/api/thread/resolve-conflicts" => on(method, &Method::POST, "POST", || {
+                self.resolve_pull_request_conflicts(body)
+            }),
             "/api/thread/address-comments" => on(method, &Method::POST, "POST", || {
                 self.address_pr_comments(body)
             }),
@@ -351,6 +354,19 @@ impl Site {
         let settings = self.current_settings();
         self.runner()?
             .fix_pull_request_ci(&request.thread, &request.latest_run, &settings)?;
+        Ok(b"{}".to_vec())
+    }
+
+    /// The reply to `POST /api/thread/resolve-conflicts`: has the thread's own agent resolve
+    /// its pull request's conflicts with the base branch, in a follow-up, and answers `{}`.
+    fn resolve_pull_request_conflicts(&self, body: &[u8]) -> Result<Vec<u8>> {
+        let request: FixThreadCiBody = parse_body(body, Error::BadRequest)?;
+        let settings = self.current_settings();
+        self.runner()?.resolve_pull_request_conflicts(
+            &request.thread,
+            &request.latest_run,
+            &settings,
+        )?;
         Ok(b"{}".to_vec())
     }
 

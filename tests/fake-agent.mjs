@@ -35,6 +35,9 @@ const say = (text) => {
   });
 };
 
+// How many prompts about a merge Postil started the "resolves" scenarios were sent.
+let conflictPrompts = 0;
+
 // The answer to a request the "between-turns" scenario sends after its first turn.
 let lateAnswer = null;
 
@@ -527,6 +530,43 @@ async function prompt(id, params) {
       writeFileSync(`${process.cwd()}/a.txt`, `a\nprompt ${prompts}\n`);
       writeFileSync(`${process.cwd()}/new.txt`, "new\n");
       return send({ id, result: { stopReason: "end_turn" } });
+    case "resolves":
+    case "resolves-later": {
+      // Told of a merge Postil started (src/run/conflicts.rs): asks to abort it, says how that
+      // was answered, then resolves `a.txt` by editing it alone, with no `git add`.
+      // "resolves-later" leaves the conflict as it is the first time it is told. Any other
+      // prompt is answered as "writes" answers it.
+      const text = blocks[0] ?? "";
+      const merging =
+        text.includes("Postil started merging") || text.includes("Merge conflict resolution:");
+      if (!merging) {
+        writeFileSync(`${process.cwd()}/a.txt`, `a\nprompt ${prompts}\n`);
+        writeFileSync(`${process.cwd()}/new.txt`, "new\n");
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      conflictPrompts += 1;
+      const abort = await ask("session/request_permission", {
+        sessionId: "S1",
+        toolCall: {
+          toolCallId: `g${prompts}`,
+          title: "git merge --abort",
+          kind: "execute",
+          rawInput: { command: "git merge --abort" },
+        },
+        options: [
+          { optionId: "once", name: "Allow", kind: "allow_once" },
+          { optionId: "no", name: "Reject", kind: "reject_once" },
+        ],
+      });
+      say(`merge ${abort.result.outcome.optionId}`);
+      if (scenario === "resolves" || conflictPrompts > 1) {
+        writeFileSync(`${process.cwd()}/a.txt`, "resolved\n");
+        say("Resolved a.txt.");
+      } else {
+        say("Left a.txt conflicted.");
+      }
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     case "writes-deep":
       // A new file in a folder of its own: outside the patterns of a sparse checkout.
       mkdirSync(`${process.cwd()}/outside`, { recursive: true });

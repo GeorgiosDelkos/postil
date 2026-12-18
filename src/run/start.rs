@@ -301,6 +301,18 @@ impl Runner {
                 return ready;
             }
         }
+        // After the worktree is there and the snapshot before the run is taken, so the run's
+        // changes are the merge's, and before the agent starts, which never merges itself.
+        if let Err(error) = self.merge_for_stage(pending) {
+            let error = format!(
+                "the merge of the base branch could not be started: {}",
+                error_chain(&error)
+            );
+            pending.run.record(Entry::Failed {
+                error: error.clone(),
+            });
+            return Readiness::Failed(error);
+        }
         if let Some(snapshots) = pending.review_recall.take()
             && (pending.memory == TeamMemory::On
                 || (pending.memory == TeamMemory::Auto && self.memory.is_ready()))
@@ -521,7 +533,23 @@ impl Runner {
             let home = self.home.as_deref().ok_or(Error::NoHome)?;
             thread::open(&self.repo, home, thread)?
         };
-        let commit = repo.commit_all(&message)?;
+        // A merge of Postil's that waits for its conflicts to be resolved cannot be committed:
+        // the run then starts from the commit the merge started on (`run/conflicts.rs`).
+        let waiting = if point == Point::Before {
+            super::conflicts::waits_at(&repo, &header)?
+        } else {
+            None
+        };
+        let commit = if let Some(head) = waiting {
+            head
+        } else if let Some(stderr) = super::conflicts::blocks_commit(&repo) {
+            return Err(Error::Git {
+                command: "commit".to_owned(),
+                stderr,
+            });
+        } else {
+            repo.commit_all(&message)?
+        };
         thread::update(&self.repo, &thread.id, |stored| {
             stored.tip.clone_from(&commit);
             if touch_last_run {

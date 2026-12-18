@@ -139,7 +139,10 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     };
     // Answer permissions outside `runner.slots()` so a slow or stalled agent connection never
     // blocks other live runs; still answered before the request is logged.
-    let forbid_merge = matches!(event, Event::Permission(_)) && runner.is_pipeline(id);
+    // While a merge Postil started is under way in the worktree too: an abort or a commit of
+    // the agent's would take it out of Postil's hands (`run/conflicts.rs`).
+    let forbid_merge = matches!(event, Event::Permission(_))
+        && (runner.is_pipeline(id) || super::conflicts::merging_in(&root_path));
     let known_kind = match (&event, &run) {
         (Event::Permission(req), Some(run)) if req.tool_call.kind.is_none() => {
             run.state().kind_of(&req.tool_call.tool_call_id)
@@ -164,6 +167,9 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     // escalation, revert any speculative worktree edits before `record_end_snapshot` commits them
     // so the branch stays clean while awaiting the engineer's choice.
     let mut skip_end_snapshot = false;
+    // Why a merge Postil started for this turn is still not finished, when it is not: the turn
+    // then ends as failed, saying so, with nothing committed.
+    let mut unfinished = None;
     if ends_turn
         && ended_well
         && !read_only
@@ -173,13 +179,23 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             let state = run.state();
             (state.header.id.clone(), state.reply())
         };
-        if runner.may_escalate_decision(id, &run_id)
-            && crate::lane::parse_decision_request(&reply).is_some()
-            && !undo_speculative_decision_edits(&runner, run, thread)
-        {
-            skip_end_snapshot = true;
+        let escalates = runner.may_escalate_decision(id, &run_id)
+            && crate::lane::parse_decision_request(&reply).is_some();
+        if escalates {
+            // Undoing the edits takes the merge back with them: the engineer decides first.
+            if !undo_speculative_decision_edits(&runner, run, thread) {
+                skip_end_snapshot = true;
+            }
+        } else if run.state().live() {
+            unfinished = unfinished_merge(&runner, thread);
+            skip_end_snapshot = unfinished.is_some();
         }
     }
+    let ended_well = ended_well && unfinished.is_none();
+    let event = match unfinished {
+        Some(error) => Event::TurnEnded(TurnEnd::Failed(error)),
+        None => event,
+    };
     // An analysis that changed files stores nothing: its tree is not the one it was given.
     let edited = undone.is_some();
     let (released, next) = if ends_turn {
@@ -242,6 +258,15 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     {
         runner.advance_pipeline(id, ended, ended_well && !edited);
     }
+}
+
+/// Why the merge Postil started in `thread`'s worktree cannot be committed as its turn ends
+/// ([`super::conflicts::unfinished`]); `None` with no such merge, or a worktree that cannot be
+/// opened, which the turn's commit then says.
+fn unfinished_merge(runner: &Runner, thread: &Thread) -> Option<String> {
+    let home = runner.home.as_deref()?;
+    let tree = thread::open(&runner.repo, home, thread).ok()?;
+    super::conflicts::unfinished(&tree)
 }
 
 /// Releases the slot's agent if needed and decides whether a review chain advances to its next
