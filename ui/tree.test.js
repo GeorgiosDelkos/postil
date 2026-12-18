@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ancestors, buildTree, folderCounts, shouldReveal, visibleRows } from "./tree.js";
+import {
+  ancestors,
+  buildTree,
+  folderCounts,
+  shouldReveal,
+  visibleRows,
+  whyNotShown,
+} from "./tree.js";
 
 const show = (rows) => rows.map((row) => `${"  ".repeat(row.depth)}${row.name}`);
 
@@ -109,4 +116,28 @@ test("natural sort handles leading zeros, unequal digit runs, and >53-bit number
   const expected = [...names].sort((a, b) => collator.compare(a, b) || (a < b ? -1 : 1));
   const actual = show(visibleRows(buildTree(names), new Set()));
   assert.deepEqual(actual, expected);
+});
+
+test("a file that cannot be shown is named by its place in the repository", () => {
+  const where = { root: "/home/me/repo", deleted: false };
+  const gone = { status: 404, body: "cannot read /home/me/repo/a/b.sh as text: No such file" };
+  assert.equal(whyNotShown("a/b.sh", gone, where), "a/b.sh is not there any more.");
+  assert.equal(
+    whyNotShown("a/b.sh", gone, { ...where, deleted: true }),
+    "a/b.sh is deleted, and that is not committed yet.",
+  );
+  const binary = {
+    status: 422,
+    body: "cannot read /home/me/repo/pic.png as text: invalid utf-8 sequence of 1 bytes",
+  };
+  assert.equal(
+    whyNotShown("pic.png", binary, where),
+    "pic.png is not text: there is nothing to show.",
+  );
+  // Another reason is the server's own, without the folder the repository is in.
+  const large = { status: 422, body: "/home/me/repo/big.bin is 30 MB, too large to show" };
+  assert.equal(whyNotShown("big.bin", large, where), "big.bin is 30 MB, too large to show");
+  const folder = { status: 422, body: "cannot read /home/me/repo/src as text: Is a directory" };
+  assert.equal(whyNotShown("src", folder, where), "cannot read src as text: Is a directory");
+  assert.equal(whyNotShown("x", { status: 500, body: "git failed" }, {}), "git failed");
 });

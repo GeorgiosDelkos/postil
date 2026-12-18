@@ -6725,6 +6725,47 @@ test("the map alone fills the window, and what is behind it is not lost or acted
   assert.ok(await page.locator("#filter").evaluate((el) => el === document.activeElement));
 });
 
+test("Go to File looks through every file, and a file that cannot be read says why", async (t) => {
+  const files = { "gone.txt": "soon gone\n" };
+  const { page, api } = await openProject(t, "plain", "new", { files, asShipped: true });
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "fresh.txt"), "brand new\n");
+  writeFileSync(join(root, "pic.bin"), Buffer.from([0x89, 0x50, 0xff, 0x00]));
+  unlinkSync(join(root, "gone.txt"));
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator('#mode-changed[aria-label="Changed (3)"]').waitFor();
+  await page.locator("#mode-changed").click();
+
+  // A file deleted and not committed is still listed: its row says what became of it.
+  const list = page.locator("#files");
+  await list.getByText("gone.txt").click();
+  const problem = page.locator("#code-empty .problem");
+  await problem.getByText("gone.txt is deleted, and that is not committed yet.").waitFor();
+  await list.getByText("pic.bin").click();
+  await problem.getByText("pic.bin is not text: there is nothing to show.").waitFor();
+  // Only the file last asked for has the mark, though neither became the open file.
+  assert.deepEqual(
+    await list.locator(".file.open").evaluateAll((rows) => rows.map((row) => row.dataset.path)),
+    ["pic.bin"],
+  );
+  await list.getByText("fresh.txt").click();
+  await page.locator("#code-rows").getByText("brand new").waitFor();
+  assert.ok(await page.locator("#code-empty").isHidden());
+
+  // Among the changed files Go to File would find only those: it looks through them all.
+  const filter = page.locator("#filter");
+  await page.evaluate(() => window.postil.menu("go-to-file"));
+  assert.equal(await filter.getAttribute("placeholder"), "Find file (or file:line)");
+  assert.ok(await filter.evaluate((el) => el === document.activeElement));
+  assert.ok(await page.locator("#mode-files").evaluate((el) => el.classList.contains("active")));
+  await page.keyboard.type("no-such-file-anywhere");
+  await list.getByText("No file by that name.").waitFor();
+  // From a search too, where the text would be looked for in the files.
+  await page.locator("#mode-search").click();
+  await page.evaluate(() => window.postil.menu("go-to-file"));
+  assert.equal(await filter.getAttribute("placeholder"), "Find file (or file:line)");
+});
+
 test("a file not in git yet shows as new from its bead", async (t) => {
   const { page, api } = await openProject(t, "plain", "new", { asShipped: true });
   const { root } = await api("api/repo");

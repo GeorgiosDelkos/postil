@@ -2571,8 +2571,7 @@ function goToFile() {
   if (hub.isShown()) hideHub();
   // The filter is in the file list, which focus mode or a collapsed drawer hides.
   showFiles();
-  filterEl.focus();
-  filterEl.select();
+  files.openFilter();
 }
 
 // ---- Settings -----------------------------------------------------------------------------

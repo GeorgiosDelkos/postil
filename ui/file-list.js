@@ -214,7 +214,9 @@ export function fileList({
 
     if (needle) {
       leaveTree();
-      replaceRows(filesEl, filteredFileRows(needle));
+      const rows = filteredFileRows(needle);
+      if (rows.length === 0) filesEl.replaceChildren(el("div", "empty", "No file by that name."));
+      else replaceRows(filesEl, rows);
       if (focused) filesEl.querySelector(rowSelector(focused))?.focus();
     } else {
       filesEl.setAttribute("role", "tree");
@@ -545,7 +547,7 @@ export function fileList({
 
   // Opens the folders around `path` so its row exists, marks it as the open file, and scrolls
   // it into view. Moves the mark without rebuilding the list when no folder had to open.
-  function revealFile(previous, path) {
+  function revealFile(path) {
     const closed = ancestors(path).filter((folder) => !state.expanded.has(folder));
     for (const folder of closed) state.expanded.add(folder);
 
@@ -553,8 +555,10 @@ export function fileList({
     if (rebuilt) {
       renderFiles();
       saveFolders();
-    } else if (previous) {
-      filesEl.querySelector(`.file${rowSelector(previous)}`)?.classList.remove("open");
+    } else {
+      // Every row that has the mark, not only the file open before: one that could not be
+      // read left no open file behind it, and its row would keep the mark.
+      for (const marked of filesEl.querySelectorAll(".file.open")) marked.classList.remove("open");
     }
     // The tree draws only the rows in view: scrolled to first, the file's row exists.
     const inTree = filesEl.getAttribute("role") === "tree" && treeIndexByPath.has(path);
@@ -770,6 +774,13 @@ export function fileList({
       filterEl.value = query;
       filterEl.dispatchEvent(new Event("input"));
       filterEl.focus();
+    },
+    // The filter with the focus, in the files' mode: among the changed files or in Search, Go
+    // to File would look through those, or for its text in the files.
+    openFilter() {
+      if (sidebarMode !== "files") setMode("files");
+      filterEl.focus();
+      filterEl.select();
     },
     openSearch() {
       setMode("search");

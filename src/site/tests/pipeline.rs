@@ -432,8 +432,17 @@ fn a_pipeline_and_a_plan_start_from_what_was_merged_since_the_last_pull() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let plan: serde_json::Value = serde_json::from_str(&body).unwrap();
     let turn = serde_json::json!({ "id": plan["id"], "prompt": "Draft it" }).to_string();
+    // Not committed: the checkout has it, the plan's worktree does not.
+    repo.write("draft.txt", "draft\n");
     let (status, body) = post(&site, "postil://localhost/api/plans/turn", &turn);
     assert_eq!(status, StatusCode::OK, "{body}");
+    // The planner is told of the files it will find: those of the commit it starts from.
+    let turned: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let run = turned["activeRunId"].as_str().unwrap();
+    let run = get_json(&site, &format!("{RUN}?id={run}"));
+    let prompt = run["prompt"].as_str().unwrap();
+    assert!(prompt.contains("- `a.txt`\n- `merged.txt`\n"), "{prompt}");
+    assert!(!prompt.contains("draft.txt"), "{prompt}");
     let threads = crate::thread::all(&Repo::open(&repo.root).unwrap()).unwrap();
     assert_eq!(threads.len(), 2, "{threads:?}");
     assert!(threads.iter().all(|thread| thread.fork == merged));

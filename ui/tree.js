@@ -141,6 +141,23 @@ export function shouldReveal(previous, path, { keepView }) {
   return !keepView || previous !== path;
 }
 
+// What the code pane says in place of file `path` it could not read. `reply` is the answer to
+// `api/file`: its status, and as `body` the server's words, which name the file by its place on
+// the disk. `root` is the repository's folder; `deleted` is whether git has the file as deleted
+// and not committed, so its row is still in the lists.
+export function whyNotShown(path, { status, body }, { root, deleted }) {
+  if (status === 404) {
+    return deleted
+      ? `${path} is deleted, and that is not committed yet.`
+      : `${path} is not there any more.`;
+  }
+  const words = String(body ?? "");
+  if (status === 422 && /as text: .*utf-?8/i.test(words)) {
+    return `${path} is not text: there is nothing to show.`;
+  }
+  return root ? words.replaceAll(`${root}/`, "") : words;
+}
+
 // The folders that contain `path`, outermost first: the ones to open to show it.
 export function ancestors(path) {
   const parts = path.split("/").slice(0, -1);

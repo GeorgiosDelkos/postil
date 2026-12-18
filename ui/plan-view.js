@@ -1085,6 +1085,9 @@ export function planView({
   function drawDock(plan) {
     const { dom } = ui;
     const busy = Boolean(plan.activeRunId) || ui.startingTurn.has(plan.id);
+    // Who is at it: the run's role once it has one, and until then the one just asked.
+    const asked = plan.activeRunId ? plan.activeRole : ui.lastRunKind.get(plan.id);
+    const atIt = asked === "judge" ? "judge" : "planner";
     const judge = iconButton("scale", "Ask the judge", () => void triggerJudge(plan), {
       key: "plan-judge",
       disabled: busy || !isPlanReadyToPublish(plan),
@@ -1107,7 +1110,7 @@ export function planView({
     dom.drawSay({
       key: `plan:${plan.id}`,
       focusKey: `plan-prompt:${plan.id}`,
-      placeholder: busy ? "The planner is at it…" : "Tell the planner",
+      placeholder: busy ? `The ${atIt} is at it…` : "Tell the planner",
       label: "Tell the planner",
       value: ui.promptDrafts.get(plan.id) ?? "",
       disabled: busy,

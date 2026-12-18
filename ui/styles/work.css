@@ -1036,15 +1036,23 @@
 .changes-split-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  border-bottom: 1px solid var(--border);
 }
 
+/* The unified lines' type, so a change reads the same either way. */
 .changes-split-cell {
   display: flex;
   align-items: baseline;
   min-width: 0;
-  font: var(--fs-sm) var(--font-mono);
+  font: var(--code-font-size) / 1.6 var(--font-mono);
   overflow-x: auto;
+}
+
+/* One width for every line's number, or the text of line 9 would start left of line 10's. */
+.changes-split-cell > .changes-number {
+  flex: none;
+  box-sizing: content-box;
+  min-width: 4ch;
+  padding-left: 8px;
 }
 
 .changes-split-cell + .changes-split-cell {
