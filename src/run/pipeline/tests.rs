@@ -1475,6 +1475,35 @@ fn only_a_pipeline_under_way_in_this_process_is_active() {
 }
 
 #[test]
+fn a_pipeline_at_its_gate_is_active_and_not_counted_as_running() {
+    let dir = TempDir::new("pipeline-running-count");
+    let runner = runner(&dir);
+    assert_eq!(runner.running_pipeline_count(), 0);
+    assert!(!runner.has_pipeline_at_gate());
+    insert(&runner, running("R0", std::process::id()));
+    assert!(
+        !runner.has_pipeline_at_gate(),
+        "a running one waits at no gate"
+    );
+    lock(&runner.pipelines).remove("R0");
+    insert(&runner, gated("R1"));
+    assert!(runner.has_pipeline_at_gate());
+    insert(
+        &runner,
+        sample("R2", WorkKind::Issue, PipelineStatus::Completed, &HARD[..1]),
+    );
+    assert!(runner.has_active_pipeline());
+    assert_eq!(
+        runner.running_pipeline_count(),
+        0,
+        "none has an agent at work"
+    );
+    insert(&runner, running("R3", std::process::id()));
+    insert(&runner, running("R4", std::process::id()));
+    assert_eq!(runner.running_pipeline_count(), 2);
+}
+
+#[test]
 fn closing_stops_only_the_pipelines_this_process_runs() {
     let dir = TempDir::new("pipeline-close");
     let runner = runner(&dir);

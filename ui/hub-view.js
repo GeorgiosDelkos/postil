@@ -550,25 +550,34 @@ export function hubView({
    * merged) is said so, and its event is read all the same: nothing more is to come of it.
    */
   async function openEvent(ev) {
+    if (await openItemOf(ev)) void markEventsRead(ev.id);
+  }
+
+  /**
+   * Opens the issue or pull request `about` names by its repository, kind and number (an
+   * event, or an entry of what Autopilot did), as `openEvent` says. Returns whether there is
+   * nothing more to try: false only when its repository could not be selected.
+   */
+  async function openItemOf(about) {
     const find = (hub) =>
       (hub?.items ?? []).find(
-        (it) => it.repoPath === ev.repoPath && it.kind === ev.kind && it.number === ev.number,
+        (it) =>
+          it.repoPath === about.repoPath && it.kind === about.kind && it.number === about.number,
       );
     let match = find(ui.data);
-    const repo = (ui.data?.repos ?? []).find((r) => r.path === ev.repoPath);
+    const repo = (ui.data?.repos ?? []).find((r) => r.path === about.repoPath);
     if (!match && repo && !repo.selected) {
       // The reply, not `ui.data`: a load started meanwhile may hold the data, from before.
       const next = await mutateRepo({ action: "select", path: repo.path, selected: true });
-      if (!next) return;
+      if (!next) return false;
       match = find(next);
     }
     if (!match) {
-      onError(`#${ev.number} is no longer in ${ev.repoName}'s list.`);
-      void markEventsRead(ev.id);
-      return;
+      onError(`#${about.number} is no longer in ${about.repoName}'s list.`);
+      return true;
     }
     revealItem(match);
-    void markEventsRead(ev.id);
+    return true;
   }
 
   function gatherRunsForModel() {
@@ -1493,6 +1502,7 @@ export function hubView({
             panel.close();
             openSettings?.("autopilot");
           },
+          openItem: (entry) => void openItemOf(entry),
         });
       } else {
         fillEvents(panel, {

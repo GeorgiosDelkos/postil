@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { autopilotIdle } from "./hub-sheets.js";
+import {
+  autopilotIdle,
+  autopilotOutcome,
+  autopilotReasonIsMarkdown,
+  autopilotRule,
+} from "./hub-sheets.js";
 
 test("the Autopilot sheet says why nothing was done", () => {
   const rules = { autoReviewPrs: false, autoImplementLabel: null };
@@ -10,4 +15,66 @@ test("the Autopilot sheet says why nothing was done", () => {
   assert.match(autopilotIdle({ enabled: true }, rules), /^No rule is on/);
   const ruled = { ...rules, autoImplementLabel: "postil:auto" };
   assert.match(autopilotIdle({ enabled: true }, ruled), /new on GitHub from now on/);
+});
+
+test("what Autopilot did is said in plain words, never by the server's names", () => {
+  const said = {
+    launched: "Started",
+    deferredQuota: "Waiting for quota",
+    deferredConcurrency: "Waiting for a free slot",
+    deferredUnknownUser: "Waiting for your GitHub sign-in",
+    skippedDuplicate: "Skipped: already done",
+    skippedActivePipeline: "Skipped: already under way",
+    skippedIgnoredLabel: "Skipped: label",
+    skippedNotMyPr: "Skipped: not your pull request",
+    skippedNotMyIssue: "Skipped: not your issue",
+    skippedForkPr: "Skipped: from a fork",
+    skippedNeedsDecision: "Skipped: needs your decision",
+    skippedConflictingPr: "Skipped: has conflicts",
+    droppedPending: "No longer needed",
+    failed: "Failed",
+  };
+  for (const [outcome, words] of Object.entries(said)) {
+    assert.equal(autopilotOutcome(outcome).words, words);
+  }
+  assert.equal(autopilotOutcome("launched").tone, "work");
+  assert.equal(autopilotOutcome("deferredConcurrency").tone, "you");
+  assert.equal(autopilotOutcome("skippedIgnoredLabel").tone, "rest");
+  assert.equal(autopilotOutcome("failed").tone, "fail");
+});
+
+test("an outcome a newer server sends is said by its name, in words", () => {
+  assert.deepEqual(autopilotOutcome("skippedArchivedRepo"), {
+    words: "Skipped archived repo",
+    tone: "rest",
+  });
+  assert.deepEqual(autopilotOutcome("deferredRateLimit"), {
+    words: "Deferred rate limit",
+    tone: "you",
+  });
+  assert.deepEqual(autopilotOutcome("launchFailed"), { words: "Launch failed", tone: "fail" });
+  assert.deepEqual(autopilotOutcome("handed_over"), { words: "Handed over", tone: "work" });
+  assert.deepEqual(autopilotOutcome(undefined), { words: "Noted", tone: "work" });
+  assert.deepEqual(autopilotOutcome(""), { words: "Noted", tone: "work" });
+});
+
+test("a rule is named as its switch in Settings is", () => {
+  assert.equal(autopilotRule("reviewPr"), "Review ready pull requests");
+  assert.equal(autopilotRule("planIssue"), "Plan urgent issues");
+  assert.equal(autopilotRule("fixFailingCi"), "Fix my failing checks");
+  assert.equal(autopilotRule("implementEasyIssue"), "Build labelled issues");
+  assert.equal(autopilotRule("closeStaleIssue"), "Close stale issue");
+  assert.equal(autopilotRule(undefined), "");
+});
+
+test("a failure's reason is an error's words and is shown as they are", () => {
+  assert.equal(autopilotReasonIsMarkdown("failed"), false);
+  for (const outcome of [
+    "launched",
+    "deferredConcurrency",
+    "skippedIgnoredLabel",
+    "somethingNew",
+  ]) {
+    assert.equal(autopilotReasonIsMarkdown(outcome), true, outcome);
+  }
 });

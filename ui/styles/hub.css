@@ -1635,6 +1635,28 @@ body.hub-mode > .divider {
   font-size: var(--fs-xs);
 }
 
+/* The item on one line, over what the rule was for and why it came out so: the reason is
+   what the engineer opened the sheet for, so it wraps rather than be cut. */
+.hub-ap-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 0;
+}
+
+.hub-ap-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-ap-why {
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+}
+
 .hub-repo-remove.armed {
   width: auto;
   padding: 0 6px;

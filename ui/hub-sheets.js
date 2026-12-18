@@ -4,6 +4,7 @@
 import { iconButton, pill } from "./cockpit-parts.js";
 import { actOnSecondClick, el, uiIcon } from "./dom.js";
 import { formatAge } from "./hub.js";
+import { fillInlineMarkdown } from "./markdown-view.js";
 import { sheetRow } from "./sheet.js";
 import { toggleSwitch } from "./settings-controls.js";
 
@@ -96,8 +97,116 @@ export function autopilotIdle(ap, rules) {
     : "No rule is on, so it does nothing. Turn one on under Rules.";
 }
 
-// `ap` is `api/autopilot`'s state, or null before it is read; `rules` the settings' own part.
-export function fillAutopilot(sheet, { ap, rules, busy, change, openRules }) {
+// A name the server sent that this page has no words for, as words: `skippedSomethingNew` reads
+// "Skipped something new". A newer server may know rules and outcomes this page does not.
+function plainWords(name) {
+  const words = String(name ?? "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+// What each rule is for, in the words of its switch in Settings.
+const RULES = {
+  reviewPr: "Review ready pull requests",
+  planIssue: "Plan urgent issues",
+  fixFailingCi: "Fix my failing checks",
+  implementEasyIssue: "Build labelled issues",
+};
+
+export function autopilotRule(rule) {
+  return Object.hasOwn(RULES, rule) ? RULES[rule] : plainWords(rule);
+}
+
+// What came of a rule's match, and its colour: sage for what was started, amber for what
+// waits, red for what failed, grey for what was passed over.
+const OUTCOMES = {
+  launched: ["Started", "work"],
+  deferredQuota: ["Waiting for quota", "you"],
+  deferredConcurrency: ["Waiting for a free slot", "you"],
+  deferredUnknownUser: ["Waiting for your GitHub sign-in", "you"],
+  skippedDuplicate: ["Skipped: already done", "rest"],
+  skippedActivePipeline: ["Skipped: already under way", "rest"],
+  skippedIgnoredLabel: ["Skipped: label", "rest"],
+  skippedNotMyPr: ["Skipped: not your pull request", "rest"],
+  skippedNotMyIssue: ["Skipped: not your issue", "rest"],
+  skippedForkPr: ["Skipped: from a fork", "rest"],
+  skippedNeedsDecision: ["Skipped: needs your decision", "rest"],
+  skippedConflictingPr: ["Skipped: has conflicts", "rest"],
+  droppedPending: ["No longer needed", "rest"],
+  failed: ["Failed", "fail"],
+};
+
+// `{ words, tone }` for an entry's outcome. One this page does not know is said by its name,
+// in the colour its name suggests.
+export function autopilotOutcome(outcome) {
+  const known = Object.hasOwn(OUTCOMES, outcome) ? OUTCOMES[outcome] : null;
+  if (known) return { words: known[0], tone: known[1] };
+  const words = plainWords(outcome) || "Noted";
+  const tone = /fail|error/i.test(words)
+    ? "fail"
+    : /defer|wait|block|queue/i.test(words)
+      ? "you"
+      : /skip|drop/i.test(words)
+        ? "rest"
+        : "work";
+  return { words, tone };
+}
+
+// Whether an entry's reason is drawn as Markdown. The server writes its own reasons with
+// `code` in them; a failure's is an error's own words, whose `*` and `_` (a glob, a file's
+// name) mean nothing and must show as they are.
+export function autopilotReasonIsMarkdown(outcome) {
+  return outcome !== "failed";
+}
+
+// One thing Autopilot did: the item, then what the rule was for and why it came out so, then
+// the outcome and when. The reason is the server's text, drawn as one line of Markdown unless
+// it is an error's (`autopilotReasonIsMarkdown`). The row opens its item.
+function autopilotRow(sheet, entry, openItem) {
+  const { words, tone } = autopilotOutcome(entry.outcome);
+  const item = [entry.repoName, entry.number ? `#${entry.number}` : ""].filter(Boolean).join(" ");
+  const rule = autopilotRule(entry.rule);
+  const title = [item, entry.title].filter(Boolean).join(" · ") || rule || words;
+  const row = el("button", "sheet-row hub-ap-entry");
+  row.type = "button";
+  row.dataset.focusKey = `ap-entry:${entry.id ?? ""}`;
+  const text = el("span", "hub-ap-text");
+  const name = el("span", "hub-ap-title", title);
+  name.title = title;
+  const why = el("span", "hub-ap-why");
+  why.title = [rule, entry.detail].filter(Boolean).join(" · ");
+  if (rule) why.append(el("span", "hub-ap-rule", rule));
+  if (rule && entry.detail) why.append(" · ");
+  if (entry.detail) {
+    why.append(
+      autopilotReasonIsMarkdown(entry.outcome)
+        ? fillInlineMarkdown(el("span", "hub-ap-detail"), entry.detail, {
+            files: false,
+            links: false,
+          })
+        : el("span", "hub-ap-detail", entry.detail),
+    );
+  }
+  text.append(name, why);
+  row.append(
+    dot(tone),
+    text,
+    el("span", `sheet-row-say hub-ap-outcome tone-${tone}`, words),
+    el("span", "sheet-row-say num", formatAge(entry.timestamp ?? "")),
+  );
+  row.addEventListener("click", () => {
+    sheet.close();
+    openItem(entry);
+  });
+  return row;
+}
+
+// `ap` is `api/autopilot`'s state, or null before it is read; `rules` the settings' own part;
+// `openItem` opens the issue or pull request an entry is about.
+export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openItem }) {
   sheet.heading.textContent = !ap
     ? "Autopilot"
     : !ap.enabled
@@ -105,22 +214,9 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules }) {
       : ap.paused
         ? "Autopilot is paused"
         : "Autopilot is on";
-  const entries = (ap?.entries ?? []).slice(0, 12).map((entry) => {
-    const outcome = entry.outcome || "event";
-    const item = [entry.repoName, entry.number ? `#${entry.number}` : ""].filter(Boolean).join(" ");
-    const title = [item, entry.title].filter(Boolean).join(" · ") || entry.rule || outcome;
-    const warns = /defer|skip|fail|block|error/i.test(outcome);
-    return sheetRow({
-      lead: dot(warns ? "you" : "work"),
-      title,
-      detail: [outcome, entry.detail].filter(Boolean).join(" · "),
-      end: [
-        el("span", `sheet-row-say${warns ? " tone-you" : ""}`, outcome),
-        el("span", "sheet-row-say num", formatAge(entry.timestamp ?? "")),
-      ],
-      className: "hub-ap-entry",
-    });
-  });
+  const entries = (ap?.entries ?? [])
+    .slice(0, 12)
+    .map((entry) => autopilotRow(sheet, entry, openItem));
   if (entries.length === 0) {
     entries.push(el("p", "sheet-none", autopilotIdle(ap, rules)));
   }
