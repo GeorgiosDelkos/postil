@@ -944,3 +944,46 @@ test("a fix of another pipeline that is not pushed is what the pull request wait
   ).stages.find((s) => s.id === "review_ci");
   assert.deepEqual([closed.unpushedFix, closed.checksFailing], [null, false]);
 });
+
+test("commits made on a head the pull request moved on from lead to no push", () => {
+  const at = (headOid) =>
+    buildItemTimeline({
+      id: "pr:/repo::7",
+      kind: "pr",
+      repoPath: "/repo",
+      number: 7,
+      title: "Fix",
+      hubItem: {
+        kind: "pullRequest",
+        number: 7,
+        isDraft: false,
+        checks: [],
+        reviewDecision: null,
+        headOid,
+      },
+      pipeline: {
+        id: "R20",
+        kind: "pullRequest",
+        writablePr: true,
+        status: "completed",
+        currentStage: 0,
+        stages: [{ kind: "implement", label: "Fixer", status: "completed" }],
+        createdAt: 200,
+      },
+      thread: {
+        state: "open",
+        fork: "bbb",
+        tip: "ccc",
+        pullRequest: {
+          url: "https://github.com/o/r/pull/7",
+          state: "open",
+          isDraft: false,
+          lastPushed: "bbb",
+        },
+      },
+    }).stages.find((s) => s.id === "review_ci");
+  assert.equal(at("bbb").next, "push");
+  assert.equal(at(undefined).next, "push", "GitHub's head not read yet");
+  assert.notEqual(at("ddd").next, "push");
+  assert.doesNotMatch(at("ddd").headline, /push/i);
+});

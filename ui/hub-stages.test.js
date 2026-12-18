@@ -397,6 +397,12 @@ test("hasUnpushedStageCommits pairs tip with the thread that owns pullRequest an
     },
   };
   assert.equal(hasUnpushedStageCommits(activePrThread), true);
+  // Pushed onto "old-sha", which GitHub's head still is; moved on from it, nothing can be pushed.
+  const at = (headOid) => ({ ...activePrThread, kind: "pr", hubItem: { headOid } });
+  assert.equal(hasUnpushedStageCommits(at("old-sha")), true);
+  assert.equal(hasUnpushedStageCommits(at("moved-sha")), false);
+  const issue = { ...activePrThread, kind: "issue", linkedPrItem: { headOid: "moved-sha" } };
+  assert.equal(hasUnpushedStageCommits(issue), false);
 });
 
 test("summarizeMergeCodeReview requires clean or pushed-fix review before marking green", () => {
@@ -954,6 +960,7 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
     pipelineId: "R3",
     text: "The fix by Claude, not pushed yet",
     shown: true,
+    outdated: false,
   });
   // The engineer went back to the page's own pipeline, or opened the fix from another stage.
   const chose = (shown, pipelineId = "R3") => ({ pipelineId, shown });
@@ -961,6 +968,7 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
     pipelineId: "R3",
     text: "A fix by Claude is not pushed yet",
     shown: false,
+    outdated: false,
   });
   assert.equal(
     fixNoticeOf(item, { id: "merge", next: "push", unpushedFix }, chose(true)).shown,
@@ -985,6 +993,18 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
     fixNoticeOf({ ...item, unpushedFix: { pipelineId: "R3", agent: "" } }, waits, chose(false))
       .text,
     "A fix by an agent is not pushed yet",
+  );
+  // A fix made on a head the pull request moved on from is out of date, whatever leads.
+  const stale = { ...item, unpushedFix: { ...unpushedFix, outdated: true } };
+  assert.deepEqual(fixNoticeOf(stale, { id: "review_ci", next: "merge", unpushedFix }), {
+    pipelineId: "R3",
+    text: "An earlier fix by Claude is out of date: the pull request moved on after it",
+    shown: false,
+    outdated: true,
+  });
+  assert.equal(
+    fixNoticeOf(stale, waits, chose(true)).text,
+    "The earlier fix by Claude, out of date: the pull request moved on after it",
   );
   // No fix waits, or its thread is another repository's, which this window cannot show.
   assert.equal(fixNoticeOf({ ...item, unpushedFix: null }, waits), null);

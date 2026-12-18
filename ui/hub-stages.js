@@ -9,6 +9,7 @@ import {
   checkBucket,
   formatAge,
   isConflictingPr,
+  isPrMovedOn,
   laneLabel,
   openPrInfo,
   prQuickFixAction,
@@ -33,7 +34,8 @@ export function effectiveStagePr(item, pipe = null) {
   );
 }
 
-// Whether local worktree commits exist that have not yet been pushed to the open PR branch.
+// Whether local worktree commits exist that have not yet been pushed to the open PR branch, and
+// may be: not those made on a head the pull request moved on from (`isPrMovedOn`).
 export function hasUnpushedStageCommits(item, pr = null) {
   const effective = pr ?? effectiveStagePr(item, item?.pipeline);
   if (!effective) return false;
@@ -42,7 +44,8 @@ export function hasUnpushedStageCommits(item, pr = null) {
   if (activeThread?.state === "discarded") return false;
   const tip = activeThread?.tip ?? null;
   const lastPushed = effective.lastPushed ?? null;
-  return Boolean(tip && lastPushed && tip !== lastPushed);
+  const headOid = (item?.kind === "pr" ? item.hubItem : item?.linkedPrItem)?.headOid;
+  return Boolean(tip && lastPushed && tip !== lastPushed && !isPrMovedOn(effective, headOid));
 }
 
 // Summarizes the Code Review row of the Merge Readiness Checklist consistently with
@@ -342,18 +345,22 @@ export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) 
 // hub-model.js): `{ pipelineId, text, shown }`, or null when none waits. `shown` is whether the
 // page shows the fix's thread in place of its own pipeline: as the engineer `chose` of this
 // fix (`{ pipelineId, shown }`; a choice of an earlier fix says nothing of a later one), and
-// until then when pushing is what the Review stage, the one open, waits for.
+// until then when pushing is what the Review stage, the one open, waits for. A fix made on a
+// head the pull request moved on from (`outdated`) is said to be out of date, and never leads.
 export function fixNoticeOf(item, stage, chose = null) {
   const fix = item?.unpushedFix ?? null;
   if (!fix || !item.isActiveRepo) return null;
   const leads = stage?.id === "review_ci" && stage.next === "push" && Boolean(stage.unpushedFix);
   const shown = chose?.pipelineId === fix.pipelineId ? chose.shown : leads;
   const by = fix.agent || "an agent";
-  return {
-    pipelineId: fix.pipelineId,
-    text: shown ? `The fix by ${by}, not pushed yet` : `A fix by ${by} is not pushed yet`,
-    shown,
-  };
+  const text = fix.outdated
+    ? shown
+      ? `The earlier fix by ${by}, out of date: the pull request moved on after it`
+      : `An earlier fix by ${by} is out of date: the pull request moved on after it`
+    : shown
+      ? `The fix by ${by}, not pushed yet`
+      : `A fix by ${by} is not pushed yet`;
+  return { pipelineId: fix.pipelineId, text, shown, outdated: Boolean(fix.outdated) };
 }
 
 // Whether the embedded side of an issue's Review stage is the work that built it: so it is

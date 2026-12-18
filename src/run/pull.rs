@@ -93,6 +93,9 @@ pub(crate) enum PullWork {
     /// The last pull request operation failed, saying why.
     Failed {
         error: String,
+        /// What the failing command said, when `error` says it in other words.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
         #[serde(skip)]
         checking: bool,
     },
@@ -538,7 +541,8 @@ impl Runner {
             };
             runner
                 .repo
-                .push_commit_to(&push.remote, &push.tip, &target, search_path)?;
+                .push_commit_to(&push.remote, &push.tip, &target, search_path)
+                .map_err(refusal_in_words)?;
             if let Some(pr) = &push.thread.pull_request {
                 runner.notify_pr_changed(&pr.url, PrChange::Pushed(&push.tip));
             }
@@ -1331,6 +1335,10 @@ impl Runner {
                     id.to_owned(),
                     PullWork::Failed {
                         error: error_chain(&error),
+                        detail: match error {
+                            Error::BranchMovedOn { git } => Some(git),
+                            _ => None,
+                        },
                         checking: false,
                     },
                 )),
@@ -1339,6 +1347,25 @@ impl Runner {
         (self.notify)();
         // The thread's pull request is part of what the Hub shows of an item's pipeline.
         (self.hub_notify)();
+    }
+}
+
+/// Whether git's `stderr` from a push says the remote branch is not where the push expected:
+/// the lease's "stale info" (also a branch deleted since), or a push that is no fast-forward.
+fn branch_moved(stderr: &str) -> bool {
+    ["stale info", "non-fast-forward", "fetch first"]
+        .iter()
+        .any(|reason| stderr.contains(reason))
+}
+
+/// `error` of a push to a pull request's branch, as [`Error::BranchMovedOn`] when the branch
+/// moved, which says so in plain words and keeps git's own text; any other as it is.
+fn refusal_in_words(error: Error) -> Error {
+    match &error {
+        Error::Git { stderr, .. } if branch_moved(stderr) => Error::BranchMovedOn {
+            git: error.to_string(),
+        },
+        _ => error,
     }
 }
 
@@ -1522,6 +1549,38 @@ pub(super) fn format_pr_verification(
 mod tests {
     use super::*;
     use crate::standards::{RepoGuidance, Role, attach_to_prompt, remove_block};
+
+    /// A push git refused for a branch that moved or is gone is said in words, git's own text
+    /// kept beside them; any other failure, of git or not, is passed on as it was.
+    #[test]
+    fn a_push_refused_for_a_moved_branch_is_said_in_plain_words() {
+        let refused = |stderr: &str| Error::Git {
+            command: "push --quiet --force-with-lease=refs/heads/b:87d217a origin f0ae8ac".into(),
+            stderr: stderr.to_owned(),
+        };
+        for stderr in [
+            " ! [rejected]        f0ae8ac -> b (stale info)\nerror: failed to push some refs",
+            " ! [rejected]        f0ae8ac -> b (non-fast-forward)\n",
+            " ! [rejected]        f0ae8ac -> b (fetch first)\n",
+        ] {
+            let said = refusal_in_words(refused(stderr));
+            assert_eq!(
+                said.to_string(),
+                "The pull request's branch moved on GitHub since this fix was made; nothing \
+                 was pushed.",
+                "{stderr}"
+            );
+            let Error::BranchMovedOn { git } = said else {
+                panic!("{said:?}");
+            };
+            assert!(git.contains("--force-with-lease") && git.contains(stderr.trim()));
+        }
+        let hook = " ! [remote rejected] f0ae8ac -> b (pre-receive hook declined)\n";
+        let said = refusal_in_words(refused(hook)).to_string();
+        assert!(said.contains("pre-receive hook declined"), "{said}");
+        let other = refusal_in_words(Error::BadRequest("no remote".into()));
+        assert_eq!(other.to_string(), "no remote");
+    }
 
     #[test]
     fn a_long_title_ends_after_a_whole_word_and_says_it_was_cut() {

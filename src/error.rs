@@ -393,6 +393,12 @@ pub enum Error {
     /// A pull request was asked for that cannot be opened as the thread stands; the text says
     /// why and what to do.
     PullRequestRefused(String),
+    /// git refused a push to a pull request's branch because the branch is not at the commit
+    /// the push was leased on: moved on the remote since, or deleted.
+    BranchMovedOn {
+        /// git's own error, the command and what it wrote, for whoever looks into it.
+        git: String,
+    },
     /// `gh` is not on the login shell's PATH.
     NoGh,
     /// A `gh` command failed.
@@ -798,6 +804,11 @@ impl fmt::Display for Error {
                 live.join(", ")
             ),
             Self::PullRequestRefused(why) => write!(f, "no pull request was opened: {why}"),
+            Self::BranchMovedOn { .. } => write!(
+                f,
+                "The pull request's branch moved on GitHub since this fix was made; nothing \
+                 was pushed."
+            ),
             Self::NoGh => write!(
                 f,
                 "GitHub's gh command is not installed (brew install gh, then gh auth login)"
@@ -958,6 +969,7 @@ impl std::error::Error for Error {
             | Self::TooManyWorktrees { .. }
             | Self::DiskFull { .. }
             | Self::PullRequestRefused(_)
+            | Self::BranchMovedOn { .. }
             | Self::NoGh
             | Self::GitHub { .. }
             | Self::RunInOpenProject

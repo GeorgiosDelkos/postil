@@ -1730,7 +1730,9 @@ fn a_ci_fix_that_ended_is_under_way_while_its_commits_wait_to_be_pushed() {
     let id = start_ci_fix(&site, &head, true);
     wait_for_pipeline(&site, &nudges, &id, "completed");
     assert!(runner.ci_fix_under_way(12, Some(&head)));
-    assert!(!runner.ci_fix_under_way(12, Some("f00d")), "pushed past");
+    // The pull request moved on past the commit the fix ended at: the fix is out of date,
+    // and a review of the new head does not wait for it.
+    assert!(!runner.ci_fix_under_way(12, Some("f00d")), "out of date");
     assert!(!runner.ci_fix_under_way(12, None));
 
     // Its commits pushed: nothing more is coming from it.

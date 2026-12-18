@@ -715,6 +715,14 @@ export function isConflictingPr(item) {
   return !item?.settling && String(item?.mergeable ?? "").toUpperCase() === "CONFLICTING";
 }
 
+// Whether the commits of a thread whose pull request record is `pr` were made on a head that is
+// no longer the pull request's: `headOid`, GitHub's head as the Hub last read it, is not the
+// commit last pushed. The push is leased on that commit (`Runner::push_pull_request`), so git
+// refuses it: the fix is out of date, not one to push. False while either is unknown.
+export function isPrMovedOn(pr, headOid) {
+  return Boolean(headOid && pr?.lastPushed && headOid !== pr.lastPushed);
+}
+
 // What GitHub says of merging a pull request, from the Hub's `item` of it: "conflicts", "failing",
 // "action" (a check waits for someone), "running" (so does one Postil just changed count, whose
 // checks are still to be told: `settling`), "unknown" while GitHub works out whether it merges,

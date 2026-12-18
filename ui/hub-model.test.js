@@ -571,7 +571,16 @@ test("a fix a later review took the place of is still known not to be pushed", (
     pipelineId: "R3",
     threadId: "R3",
     agent: "Claude",
+    outdated: false,
   });
+  // GitHub's head is the one last pushed: the fix may be pushed. Moved on from it since, the
+  // fix is out of date, and one that may still be pushed is told of before a newer such one.
+  assert.equal(unpushedFixOf([fix("R3", 100)], threads, review, "aaa").outdated, false);
+  assert.equal(unpushedFixOf([fix("R3", 100)], threads, review, "ddd").outdated, true);
+  const moved = { ...threads, R5: thread("R5", "eee"), R6: thread("R6", "fff") };
+  moved.R5.pullRequest = { ...moved.R5.pullRequest, lastPushed: "ddd" };
+  const older = unpushedFixOf([fix("R5", 100), fix("R6", 200)], moved, review, "ddd");
+  assert.deepEqual([older.pipelineId, older.outdated], ["R5", false]);
   // The newest of two that wait, and no agent named when no stage that writes names one.
   const two = { ...threads, R4: thread("R4", "ccc") };
   assert.equal(
@@ -598,32 +607,47 @@ test("a fix a later review took the place of is still known not to be pushed", (
   none([fix("R3", 100, { status: "running" })], threads);
   none([fix("R3", 100, { writablePr: false })], threads);
 
-  const model = buildUnifiedHubModel({
-    hubView: {
-      repos: [{ path: "/repo", name: "repo", selected: true }],
-      items: [
-        {
-          repoPath: "/repo",
-          repoName: "repo",
-          kind: "pullRequest",
-          number: 18,
-          title: "Fix lock order",
-          isDraft: false,
-          checksState: "failing",
-          checks: [{ name: "unit", status: "COMPLETED", conclusion: "FAILURE" }],
-        },
-      ],
-    },
-    pipelines: [fix("R3", 100), review],
-    threads,
-    activeRepoPath: "/repo",
-  });
-  const pr = model.byId.get("pr:/repo::18");
+  const modelOf = (extra) =>
+    buildUnifiedHubModel({
+      hubView: {
+        repos: [{ path: "/repo", name: "repo", selected: true }],
+        items: [
+          {
+            repoPath: "/repo",
+            repoName: "repo",
+            kind: "pullRequest",
+            number: 18,
+            title: "Fix lock order",
+            isDraft: false,
+            checksState: "failing",
+            checks: [{ name: "unit", status: "COMPLETED", conclusion: "FAILURE" }],
+            ...extra,
+          },
+        ],
+      },
+      pipelines: [fix("R3", 100), review],
+      threads,
+      activeRepoPath: "/repo",
+    });
+  const pr = modelOf({ headOid: "aaa" }).byId.get("pr:/repo::18");
   assert.equal(pr.pipeline.id, "R9", "the later review stands for the pull request");
-  assert.deepEqual(pr.unpushedFix, { pipelineId: "R3", threadId: "R3", agent: "Claude" });
+  assert.deepEqual(pr.unpushedFix, {
+    pipelineId: "R3",
+    threadId: "R3",
+    agent: "Claude",
+    outdated: false,
+  });
   const stage = pr.timeline.stages.find((each) => each.id === "review_ci");
   assert.deepEqual(
     [stage.next, stage.headline, stage.checksFailing],
     ["push", "A fix by Claude is not pushed yet", true],
   );
+
+  // The pull request moved on past the head the fix was made on, and its checks pass: the fix
+  // is out of date and leads nothing; what the pull request is at does.
+  const passing = { checksState: "passing", checks: [], headOid: "ddd", mergeable: "MERGEABLE" };
+  const movedOn = modelOf(passing).byId.get("pr:/repo::18");
+  assert.equal(movedOn.unpushedFix.outdated, true);
+  const now = movedOn.timeline.stages.find((each) => each.id === "review_ci");
+  assert.deepEqual([now.next, now.headline], ["submit", "PR review clean · ready to submit"]);
 });

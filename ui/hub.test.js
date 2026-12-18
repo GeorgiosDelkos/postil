@@ -17,6 +17,7 @@ import {
   memoryBackendSummary,
   parseIssueLabels,
   filesLabel,
+  isPrMovedOn,
   prQuickFixAction,
   prStanding,
   reEvaluatedLaneState,
@@ -798,6 +799,16 @@ test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and fork
   // The conflicts are resolved first, alone: the label promises no more than that.
   assert.equal(both.labelBase, "Resolve Conflicts");
   assert.equal(both.resolveConflicts, true);
+});
+
+test("a pull request moved on when GitHub's head is not the commit last pushed to it", () => {
+  const pr = { state: "open", lastPushed: "87d217a" };
+  assert.equal(isPrMovedOn(pr, "87d217a"), false);
+  assert.equal(isPrMovedOn(pr, "93417da"), true);
+  // Either unknown: nothing is said to have moved.
+  assert.equal(isPrMovedOn(pr, null), false);
+  assert.equal(isPrMovedOn({ state: "open" }, "93417da"), false);
+  assert.equal(isPrMovedOn(null, "93417da"), false);
 });
 
 test("a pull request is clear to merge only once the checks of its last push passed", () => {

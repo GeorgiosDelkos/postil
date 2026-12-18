@@ -143,6 +143,10 @@ Rules for this app:
   the same pull request holds commits it has not pushed (the fix of those checks, usually),
   the lane asks for the push, and the opened item has one row under its stages that says so
   and shows that pipeline's thread, where Push is the main action; the row leads back too.
+  Commits made on a head the pull request has moved on from (GitHub's head, as the Hub last
+  read it, is not the commit last pushed, which the push is leased on) are out of date, not
+  to push: the row says so in words, the lane and its page lead with what the pull request
+  itself waits for, and the thread offers no Push, only to be read or dropped.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
   anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
@@ -1656,7 +1660,8 @@ engineer turns on one by one.
   **The fix comes before the review.** While the CI-fix rule is on, a review waits in the
   queue (`deferredCiFix`) as long as a fix of its pull request's failing checks is queued or
   under way: a pipeline that fixes them is running, in this window or another, or ended at
-  the review's commit with commits its thread has not pushed yet. A review beside the fix
+  the review's commit with commits its thread has not pushed yet (one that ended at an older
+  commit is out of date, and is not waited for). A review beside the fix
   would read the failing commit and ask for changes the fix makes. Once the fix's commit is
   pushed the queued review is let go (its commit is no longer the pull request's), and the
   new commit's event plans the review of the fixed code. When no fix is coming the review
@@ -1781,7 +1786,10 @@ engineer turns on one by one.
   unless the branch was pushed to meanwhile. Every push to a pull request, the button's
   too, goes onto the head last pushed or given by `gh` (`--force-with-lease` on that commit,
   still a fast-forward): a branch deleted since, its pull request merged, is not made again,
-  and one moved since is not pushed to. Autopilot does not take the step, and leaves the
+  and one moved since is not pushed to. Such a refusal (git's "stale info", or no
+  fast-forward) is said in words, that the branch moved on GitHub and nothing was pushed;
+  git's command and output are kept beside them (`pullRequestWork.detail`, the error's hover
+  text). Autopilot does not take the step, and leaves the
   work for the engineer as their own pipeline would, when:
   - the pipeline stopped for a decision, failed or was stopped: only one that ran through
     to its end is finished. One the engineer's answer to its decision then completes is

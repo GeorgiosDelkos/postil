@@ -4,7 +4,7 @@
 // model powering the Left Bar, Middle Timeline, and Right Action Workbench.
 // Kept completely free of DOM globals so `node --test` tests every join and filter directly.
 
-import { buildRepoHubTree } from "./hub.js";
+import { buildRepoHubTree, isPrMovedOn } from "./hub.js";
 import { selectedUnpublishedSubIssues } from "./plan-helpers.js";
 import { isLive, waitsToSend } from "./run.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
@@ -109,8 +109,10 @@ function pickLatestReadOnlyPrReview(list) {
 // stands for, whose own thread the item already reads) and is not at work, whose thread holds
 // commits past the one last pushed. `{ pipelineId, threadId, agent }`, or null. A review
 // started after a fix takes the fix's place on the item, and the fix's commits would
-// otherwise wait where nothing says so.
-export function unpushedFixOf(list, threads, shown = null) {
+// otherwise wait where nothing says so. `outdated` when the pull request moved on since the
+// fix was made (`isPrMovedOn`, from `headOid`, GitHub's head of it): its push would be refused,
+// so a fix that may still be pushed is told of before a newer one that is out of date.
+export function unpushedFixOf(list, threads, shown = null, headOid = null) {
   const waiting = (list ?? [])
     .filter((pipe) => pipe.writablePr && pipe.id !== shown?.id && !isPipelineActive(pipe))
     .filter((pipe) => {
@@ -125,11 +127,16 @@ export function unpushedFixOf(list, threads, shown = null) {
         pr.lastPushed !== thread.tip,
       );
     })
-    .toSorted((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-  const pipe = waiting[0];
-  if (!pipe) return null;
+    .map((pipe) => ({ pipe, outdated: isPrMovedOn(threads[pipe.id].pullRequest, headOid) }))
+    .toSorted(
+      (a, b) =>
+        Number(a.outdated) - Number(b.outdated) ||
+        (b.pipe.createdAt ?? 0) - (a.pipe.createdAt ?? 0),
+    );
+  if (waiting.length === 0) return null;
+  const { pipe, outdated } = waiting[0];
   const agent = (pipe.stages ?? []).findLast((stage) => !stage.readOnly && stage.agent)?.agent;
-  return { pipelineId: pipe.id, threadId: pipe.id, agent: agent ?? "" };
+  return { pipelineId: pipe.id, threadId: pipe.id, agent: agent ?? "", outdated };
 }
 
 // Picks the best matching pipeline for a Hub item (active > awaitingGate/needsDecision > newest).
@@ -482,7 +489,9 @@ export function buildUnifiedHubModel({
           readOnlyPrReview?.prReviewSubmitted ?? pipeline?.prReviewSubmitted ?? null,
         thread,
         unpushedFix:
-          kind === "pr" && isActiveRepo ? unpushedFixOf(localList, threads, localPipeline) : null,
+          kind === "pr" && isActiveRepo
+            ? unpushedFixOf(localList, threads, localPipeline, hubItem.headOid)
+            : null,
         plan: null,
         liveRun: runInfo.liveRun,
         latestRun: runInfo.latestRun,

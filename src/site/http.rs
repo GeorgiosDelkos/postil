@@ -187,6 +187,7 @@ pub(super) fn status_of(error: &Error) -> StatusCode {
         | Error::TooManyRuns { .. }
         | Error::TooManyWorktrees { .. }
         | Error::PullRequestRefused(_)
+        | Error::BranchMovedOn { .. }
         | Error::RunInOpenProject
         | Error::ThreadChanged { .. }
         | Error::NotAWorktree { .. }
