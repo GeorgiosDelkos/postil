@@ -684,6 +684,7 @@ pub(super) fn build_autopilot_request(
         evaluation: crate::hub::eval::evaluation_note(item),
         writable_pr: plan.writable_pr,
         resolve_conflicts: false,
+        conflicts_only: false,
         is_draft: (item.kind == WorkKind::PullRequest).then_some(item.is_draft),
     }
 }

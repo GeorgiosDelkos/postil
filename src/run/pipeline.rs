@@ -450,10 +450,15 @@ pub(crate) struct StartPipelineRequest {
     /// head branch so agents can fix CI/comments and push updates to make the PR ready.
     #[serde(default)]
     pub(crate) writable_pr: bool,
-    /// When true together with `writable_pr`, instructs the implementer to fetch and merge the
-    /// base branch into the PR branch to resolve merge conflicts cleanly (never rebasing).
+    /// When true together with `writable_pr`, Postil merges the PR's base branch into the PR
+    /// branch before the implementing stage, which resolves the conflicts (never rebasing).
     #[serde(default)]
     pub(crate) resolve_conflicts: bool,
+    /// Set by the server, never read from a request ([`Runner::resolve_conflicts`]): the run
+    /// is the lane's implementing stage alone, which resolves the conflicts and verifies,
+    /// with none of the lane's planning or reviewing stages.
+    #[serde(skip)]
+    pub(crate) conflicts_only: bool,
     /// Whether the target PR is currently a draft on GitHub (hydrated from Hub cache).
     #[serde(default)]
     pub(crate) is_draft: Option<bool>,
@@ -906,6 +911,12 @@ fn stages_to_start(
         request.kind
     };
     let mut resolved = lane::resolve_stages(settings, template_lane, stage_kind)?;
+    if request.conflicts_only {
+        // The lane says which agent implements; its other stages are not run.
+        resolved.retain(|stage| stage.kind == StageKind::Implement);
+        resolved.truncate(1);
+        return Ok(resolved);
+    }
     if request.approved_plan.is_some() && stage_kind == WorkKind::Issue {
         let without_plan: Vec<ResolvedStage> = resolved
             .iter()

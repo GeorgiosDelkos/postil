@@ -555,6 +555,7 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
                 | "/api/memory/draft"
                 | "/api/notes/resolve"
                 | "/api/lane/start"
+                | "/api/lane/resolve-conflicts"
                 | "/api/lane/gate/approve"
                 | "/api/lane/gate/revise"
                 | "/api/lane/gate/discard"
@@ -568,6 +569,8 @@ fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
                 | "/api/thread/apply"
                 | "/api/thread/discard"
                 | "/api/thread/fix-ci"
+                | "/api/thread/resolve-conflicts"
+                | "/api/thread/take-back-merge"
                 | "/api/thread/address-comments"
                 | "/api/usage/refresh"
                 | "/api/highlight/batch"
@@ -1373,6 +1376,9 @@ mod tests {
             ("POST", "postil://localhost/api/open"),
             ("POST", "postil://localhost/api/init"),
             ("POST", "postil://localhost/api/lane/start"),
+            ("POST", "postil://localhost/api/lane/resolve-conflicts"),
+            ("POST", "postil://localhost/api/thread/resolve-conflicts"),
+            ("POST", "postil://localhost/api/thread/take-back-merge"),
             ("POST", "postil://localhost/api/lane/gate/approve"),
             ("POST", "postil://localhost/api/lane/gate/revise"),
             ("POST", "postil://localhost/api/lane/gate/discard"),

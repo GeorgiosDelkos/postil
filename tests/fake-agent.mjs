@@ -11,6 +11,7 @@ import { execFileSync, spawn } from "node:child_process";
 import {
   closeSync,
   mkdirSync,
+  readFileSync,
   readSync,
   renameSync,
   rmSync,
@@ -34,6 +35,9 @@ const say = (text) => {
     messageId: `m${messages}`,
   });
 };
+
+// How many prompts about a merge Postil started the "resolves" scenarios were sent.
+let conflictPrompts = 0;
 
 // The answer to a request the "between-turns" scenario sends after its first turn.
 let lateAnswer = null;
@@ -610,6 +614,86 @@ async function prompt(id, params) {
       writeFileSync(`${process.cwd()}/a.txt`, `a\nprompt ${prompts}\n`);
       writeFileSync(`${process.cwd()}/new.txt`, "new\n");
       return send({ id, result: { stopReason: "end_turn" } });
+    case "resolves":
+    case "resolves-later":
+    case "resolves-resets":
+    case "resolves-commits":
+    case "resolves-asks": {
+      // Told of a merge Postil started (src/run/conflicts.rs): asks for the git commands that
+      // would end it, says how each was answered, then resolves `a.txt` by editing it alone,
+      // with no `git add`, keeping both sides. "resolves-later" leaves the conflict as it is
+      // the first time it is told. "resolves-resets" and "resolves-commits" run `git reset`
+      // and `git commit` without asking, as an agent whose commands need no permission can.
+      // "resolves-asks" ends its first turn asking the engineer for a decision, and resolves
+      // when it is answered. Any other prompt is answered as "writes" answers it.
+      const text = blocks[0] ?? "";
+      const merging =
+        text.includes("Postil started merging") || text.includes("Merge conflict resolution:");
+      const file = `${process.cwd()}/a.txt`;
+      const resolve = () => {
+        const kept = readFileSync(file, "utf8")
+          .split("\n")
+          .filter((line) => !/^(<{7} |={7}$|>{7} )/.test(line));
+        writeFileSync(file, kept.join("\n"));
+      };
+      if (!merging && scenario === "resolves-asks" && conflictPrompts > 0) {
+        resolve();
+        say("Resolved a.txt as decided.");
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (!merging) {
+        writeFileSync(file, `a\nprompt ${prompts}\n`);
+        writeFileSync(`${process.cwd()}/new.txt`, "new\n");
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      conflictPrompts += 1;
+      if (scenario === "resolves-asks") {
+        say(
+          'Needs your call.\n```json\n{"needsDecision":true,"reason":"Both sides rename the option","questions":["Which name stays?"],"options":["a","b"]}\n```',
+        );
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      const asked = [
+        "git merge --abort",
+        "git reset",
+        "git commit --all --message merged",
+        "git stash",
+        "git checkout trunk",
+        "git checkout --theirs a.txt",
+      ];
+      for (const [index, command] of asked.entries()) {
+        const answer = await ask("session/request_permission", {
+          sessionId: "S1",
+          toolCall: {
+            toolCallId: `g${prompts}-${index}`,
+            title: command,
+            kind: "execute",
+            rawInput: { command },
+          },
+          options: [
+            { optionId: "once", name: "Allow", kind: "allow_once" },
+            { optionId: "no", name: "Reject", kind: "reject_once" },
+          ],
+        });
+        say(`${command.replace(/^git /, "")}: ${answer.result.outcome.optionId}; `);
+      }
+      const git = (...args) => execFileSync("git", args, { cwd: process.cwd() });
+      const who = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com"];
+      if (scenario === "resolves-resets") {
+        git("reset", "--quiet");
+        say("Reset the index.");
+      } else if (scenario === "resolves-commits") {
+        git("add", "--all");
+        git(...who, "commit", "--quiet", "--message", "Merged by the agent");
+        say("Committed the merge.");
+      } else if (scenario === "resolves" || conflictPrompts > 1) {
+        resolve();
+        say("Resolved a.txt.");
+      } else {
+        say("Left a.txt conflicted.");
+      }
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     case "writes-deep":
       // A new file in a folder of its own: outside the patterns of a sparse checkout.
       mkdirSync(`${process.cwd()}/outside`, { recursive: true });

@@ -171,6 +171,10 @@ test("a check is drawn failed, done, idle or working", () => {
 
 test("pull request work under way is said in words, and nothing else is", () => {
   assert.equal(pullWorkText({ kind: "fixingCi" }), "Reading the failing checks and their logs…");
+  assert.equal(
+    pullWorkText({ kind: "resolvingConflicts" }),
+    "Merging the base branch for its conflicts to be resolved…",
+  );
   assert.equal(pullWorkText({ kind: "pushing" }), "Pushing the new commits…");
   for (const work of [null, undefined, { kind: "failed", error: "x" }, { kind: "toString" }, {}]) {
     assert.equal(pullWorkText(work), "", JSON.stringify(work));

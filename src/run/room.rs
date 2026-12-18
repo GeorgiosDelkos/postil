@@ -244,6 +244,9 @@ impl Runner {
             Ok(_) => return Taken::Gone,
             Err(error) => return Taken::Kept(error_chain(&error)),
         };
+        // A merge Postil left under way would keep the worktree here for good: it is taken
+        // back, and resolving the conflicts again starts it over on the branch.
+        self.drop_merge(&thread, true);
         if let Err(error) = thread::check(&self.repo, home, &thread) {
             return Taken::Kept(error_chain(&error));
         }

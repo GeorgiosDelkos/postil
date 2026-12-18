@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   LANES,
   applyStageOverride,
+  conflictRequest,
   editCustomStage,
   filterHubItems,
   formatAge,
@@ -11,6 +12,7 @@ import {
   itemKey,
   keepMarkedReady,
   laneLabel,
+  laneRoute,
   laneSummary,
   memoryBackendSummary,
   parseIssueLabels,
@@ -702,6 +704,42 @@ test("draftCloseIssueComment builds prefilled closing comments for fixed and irr
   assert.match(irrelevant.comment, /Please reopen if this is still needed/);
 });
 
+test("resolving conflicts asks the conflict route, never a lane's start", () => {
+  const pr = {
+    repoPath: "/work/postil",
+    kind: "pullRequest",
+    number: 12,
+    title: "Make a say b",
+    url: "https://github.com/org/repo/pull/12",
+    baseRef: "main",
+    headRef: "feature/fix",
+    headOid: "abc123",
+    mergeable: "CONFLICTING",
+    isDraft: true,
+  };
+  // Whatever lane is chosen: the request is the page's for the one route that starts no lane.
+  for (const lane of ["easy", "middle", "hard", "custom"]) {
+    const request = conflictRequest(pr, lane);
+    const { path, body } = laneRoute(request);
+    assert.equal(path, "api/lane/resolve-conflicts", lane);
+    assert.equal(body.action, undefined, "the page's own mark is not sent");
+    assert.equal(body.lane, lane === "custom" ? "easy" : lane);
+    assert.deepEqual(
+      [body.kind, body.number, body.baseBranch, body.headBranch, body.headOid],
+      ["pullRequest", 12, "main", "feature/fix", "abc123"],
+    );
+    assert.equal(body.resolveConflicts, true);
+    assert.equal(body.writablePr, true);
+    // Nothing a lane's stages would be chosen or instructed by.
+    for (const key of ["stageOverrides", "baseLane", "extraInstructions", "humanGate"]) {
+      assert.equal(key in body, false, key);
+    }
+  }
+  // Any other request still starts its lane, sent as it is.
+  const start = { lane: "middle", kind: "issue", number: 3, title: "Fix it" };
+  assert.deepEqual(laneRoute(start), { path: "api/lane/start", body: start });
+});
+
 test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and forks", () => {
   const failingCheck = { name: "ci / test", status: "COMPLETED", conclusion: "FAILURE" };
   const passingCheck = { name: "ci / test", status: "COMPLETED", conclusion: "SUCCESS" };
@@ -757,7 +795,8 @@ test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and fork
     checks: [failingCheck],
   });
   assert.equal(both.kind, "conflicts_and_ci");
-  assert.equal(both.labelBase, "Resolve Conflicts & Fix CI");
+  // The conflicts are resolved first, alone: the label promises no more than that.
+  assert.equal(both.labelBase, "Resolve Conflicts");
   assert.equal(both.resolveConflicts, true);
 });
 

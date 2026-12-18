@@ -1153,6 +1153,34 @@ Three things end a thread, each one of the engineer's clicks:
   - **Address comments** sends the comments the engineer ticked in the comments drawer, inline
     and in the conversation, as a follow-up: each fenced, with its file and line, and saying
     when the line is of an older version of the file or of the file before the change.
+  - **Resolve conflicts** (the Hub's Resolve Conflicts and Fix conflicts, `src/run/conflicts.rs`)
+    never starts a lane. Postil fetches the base branch and starts its merge in the thread's
+    worktree itself (`git merge --no-commit`), then sends the thread a follow-up naming the
+    conflicted paths: the agent edits them and runs the checks, and never runs `git merge`.
+    While the merge is under way it is refused that, as a pipeline's agent always is, and
+    every git command that would end the merge or commit it: `git reset`, `git stash`,
+    `git commit`, `git cherry-pick`, `git revert`, `git rebase`, `git pull`, and a checkout
+    of anything but named paths. The turn's last commit concludes the merge, and Push is the
+    next step. A merge with no conflict is committed with no agent. A turn that leaves a
+    path conflicted, or a conflict marker in a file, ends as failed and commits nothing: the
+    merge stays under way, the thread is not pushed or applied meanwhile, and its page
+    offers to go on with it (asking again does, whatever the base is by then) or to take
+    it back. Discarding, deleting or evicting the thread takes it back first. A turn that
+    ended the merge all the same (a reset run without asking), or committed it with markers
+    left, fails too, and the worktree is put back to the commit the merge started on: what
+    a reset leaves of a merge are ordinary changes, the markers and the base's new files
+    among them, which the next commit would put in the branch. Nothing is thrown away for
+    good by that: what was in the worktree is first kept as a commit under
+    `refs/postil/taken-back/<branch>/<commit>`, on no branch and never pushed, and the
+    failure, or the next run, names the ref (an engineer who aborted the merge in a
+    terminal and edited files there finds them with `git checkout <ref> -- <path>`). Taking
+    the merge back from the page, or by an eviction, keeps the half-merged files the same
+    way. A file whose own content
+    has marker lines is resolved by the agent's `git add` alone. A conflict that needs the
+    engineer's decision leaves the merge under way for the turn that answers. A pull
+    request no open thread holds gets one run of the chosen lane's implementing stage in a
+    new thread, readied the same way, and none of the lane's other stages. Conflicts with
+    failing checks are resolved first, alone: Fix CI is the step after.
 
 **The safety check:** the worktree has no uncommitted change outside ignored files, and its
 branch is at the commit Postil made last or past it. Past it is a commit the engineer made

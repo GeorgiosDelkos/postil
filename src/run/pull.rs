@@ -32,6 +32,7 @@ use crate::agents::find_program;
 use crate::error::{Error, Result, error_chain};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
+use crate::run::conflicts::Prepared;
 use crate::run::log::hold_thread_lock;
 use crate::run::{PrChange, Runner};
 use crate::settings::Settings;
@@ -85,6 +86,9 @@ pub(crate) enum PullWork {
     Checking,
     /// Reading the failing checks and their logs for a Fix CI follow-up.
     FixingCi,
+    /// Fetching the base branch and starting its merge in the worktree, for the follow-up
+    /// that resolves the conflicts.
+    ResolvingConflicts,
     /// The last pull request operation failed, saying why.
     Failed {
         error: String,
@@ -113,6 +117,11 @@ pub(crate) struct ThreadView {
     #[serde(flatten)]
     thread: Thread,
     pull_request_work: Option<PullWork>,
+    /// The paths still conflicted in a merge of the base branch Postil started in the
+    /// thread's worktree and a turn left unfinished; absent with none under way. The page
+    /// then offers to go on with it or to take it back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge_under_way: Option<Vec<String>>,
 }
 
 /// Metadata for a draft pull request just opened by [`Runner::open_pull_request`], forwarded to
@@ -155,11 +164,14 @@ const ADDRESS_COMMENTS_OPENER: &str = "Address the following GitHub pull request
      each quoted as its reviewer wrote it. Make the requested fixes (or explain clearly if a comment should not be applied) and verify \
      your changes:\n\n";
 
-/// Whether a follow-up's `text` is one Postil wrote (Fix CI, Address comments), and so carries
+/// Whether a follow-up's `text` is one Postil wrote (Fix CI, Address comments, a conflict
+/// resolution), and so carries
 /// an engineering standards block of Postil's, rather than the engineer's own words, which are
 /// never altered.
 pub(super) fn written_by_postil(text: &str) -> bool {
-    text.starts_with(FIX_CI_OPENER) || text.starts_with(ADDRESS_COMMENTS_OPENER)
+    text.starts_with(FIX_CI_OPENER)
+        || text.starts_with(ADDRESS_COMMENTS_OPENER)
+        || text.starts_with(super::conflicts::CONFLICT_OPENER)
 }
 
 impl Runner {
@@ -172,6 +184,7 @@ impl Runner {
     pub(crate) fn thread_view(&self, id: &str) -> Result<Option<ThreadView>> {
         let work = lock(&self.pull_work).get(id).cloned();
         Ok(thread::find(&self.repo, id)?.map(|thread| ThreadView {
+            merge_under_way: Self::merge_under_way(&thread),
             thread,
             pull_request_work: work,
         }))
@@ -182,7 +195,11 @@ impl Runner {
         lock(&self.pull_work).values().any(|work| {
             matches!(
                 work,
-                PullWork::Opening | PullWork::Pushing | PullWork::Updating | PullWork::FixingCi
+                PullWork::Opening
+                    | PullWork::Pushing
+                    | PullWork::Updating
+                    | PullWork::FixingCi
+                    | PullWork::ResolvingConflicts
             )
         })
     }
@@ -769,6 +786,110 @@ impl Runner {
         Ok(())
     }
 
+    /// Resolves the merge conflicts of thread `thread_id`'s pull request with its base branch
+    /// in the thread itself: fetches the base, starts its merge in the thread's worktree
+    /// (`run/conflicts.rs`), and sends the thread a follow-up that resolves what the merge
+    /// stopped on, which the turn's last commit concludes. No other thread or pipeline starts.
+    /// The fetch and the merge run on a thread of their own
+    /// ([`PullWork::ResolvingConflicts`]), whose failure is shown as that work's; pushing the
+    /// result is the engineer's next step, as after a Fix CI.
+    ///
+    /// A merge that applies with no conflict is committed there with no agent. A branch that
+    /// has the base already is said so, as the work's failure: nothing was merged. A
+    /// follow-up that cannot start takes the merge back. `current_base` is the branch GitHub
+    /// says the pull request merges into now, when the asker knows it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when the thread only reads, has no open pull request or no base
+    /// branch, `latest_run_id` is not one of its turns, or pull request work is under way;
+    /// [`Error::TurnRunning`] while a run of the thread is; as [`Settings::chosen_agent`].
+    pub(crate) fn resolve_pull_request_conflicts(
+        self: &Arc<Self>,
+        thread_id: &str,
+        latest_run_id: &str,
+        current_base: Option<&str>,
+        settings: &Settings,
+    ) -> Result<()> {
+        let thread = thread::find(&self.repo, thread_id)?
+            .ok_or_else(|| Error::BadRequest(format!("{thread_id} has no pull request")))?;
+        let untrusted = self.is_pr_thread(&thread);
+        let pull = thread
+            .pull_request
+            .clone()
+            .ok_or_else(|| Error::BadRequest(format!("{thread_id} has no pull request")))?;
+        if !matches!(pull.state, PullState::Open) {
+            return Err(Error::BadRequest(format!(
+                "the pull request of {thread_id} is not open"
+            )));
+        }
+        if thread.mode == Mode::Read {
+            return Err(Error::BadRequest(format!(
+                "thread {thread_id} only reads: it cannot resolve conflicts"
+            )));
+        }
+        if self.root_run_id(latest_run_id)? != thread_id {
+            return Err(Error::BadRequest(format!(
+                "{latest_run_id} is not a turn of {thread_id}"
+            )));
+        }
+        let number = github::pr_number_from_url(&pull.url).ok_or_else(|| {
+            Error::BadRequest(format!(
+                "{} does not name a pull request's number",
+                pull.url
+            ))
+        })?;
+        let (remote, base) = self.pull_base(&thread, current_base)?;
+        // Refused here rather than as the work's failure a moment later.
+        if self.thread_busy(thread_id) {
+            return Err(Error::TurnRunning);
+        }
+        let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
+        let memory = settings.team_memory();
+        self.begin_pull_work(thread_id, PullWork::ResolvingConflicts)?;
+        let runner = Arc::clone(self);
+        let id = thread_id.to_owned();
+        let latest = latest_run_id.to_owned();
+        self.spawn_pull_work(thread_id, move |search_path| {
+            let oid = match &remote {
+                Some(remote) => runner
+                    .repo
+                    .fetch_pr_base(remote, number, &base, search_path)?,
+                None => runner.repo.local_branch_commit(&base)?.ok_or_else(|| {
+                    Error::BadRequest(format!("there is no branch {base} to merge"))
+                })?,
+            };
+            // The lock is let go before the follow-up, which takes it as any run does.
+            let (prepared, said) = {
+                let _held = runner.hold_idle_thread(&id)?;
+                runner.merge_base_into_thread(&id, &oid, &base)?
+            };
+            // Of a worktree Postil put back before merging: where what it held is kept.
+            let said = said.map_or_else(String::new, |said| format!("\n\n{said}"));
+            match prepared {
+                Prepared::Conflicts { paths, started } => {
+                    let mut prompt =
+                        runner.conflict_prompt(&base, &oid, (&paths, started), untrusted);
+                    prompt.push_str(&said);
+                    let sent = runner.follow_up(&latest, agent, &prompt, memory);
+                    if sent.is_err()
+                        && started
+                        && let Ok(_held) = runner.hold_idle_thread(&id)
+                    {
+                        runner.take_back_merge(&id);
+                    }
+                    sent
+                }
+                Prepared::Merged(_) => Ok(()),
+                Prepared::UpToDate => Err(Error::BadRequest(format!(
+                    "{}{said}",
+                    super::conflicts::has_base_already(&format!("{id}'s branch"), &base, &oid)
+                ))),
+            }
+        });
+        Ok(())
+    }
+
     /// The Fix CI follow-up's text: the failing checks of the pull request at `url`, and the
     /// failed logs of their first two Actions runs.
     fn fix_ci_prompt(
@@ -1001,7 +1122,7 @@ impl Runner {
     ///
     /// [`Error::TurnRunning`] while the thread is busy in this window, and as
     /// [`hold_thread_lock`].
-    fn hold_idle_thread(&self, id: &str) -> Result<File> {
+    pub(super) fn hold_idle_thread(&self, id: &str) -> Result<File> {
         // Check busyness before taking the thread's lock (never holding `slots` across
         // `hold_thread_lock`, matching `room.rs::take_idle` and avoiding lock-order inversion),
         // then re-check once the lock is held to close the TOCTOU window.

@@ -57,6 +57,8 @@
 //! launch fails before the run log exists. The page is told about every change through `notify`,
 //! and fetches what it has not seen.
 
+mod conflicts;
+pub(crate) use conflicts::CONFLICT_RULES;
 mod ending;
 mod events;
 mod log;
@@ -71,7 +73,9 @@ pub(crate) use ending::Ending;
 pub(crate) use events::is_read_only_tool_call;
 use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot, undo_if_live};
 #[cfg(test)]
-use events::{is_destructive_tool_call, is_merge_tool_call, permission_kinds};
+use events::{
+    ends_merge_tool_call, is_destructive_tool_call, is_merge_tool_call, permission_kinds,
+};
 pub(crate) use log::sanitize_denied_label;
 pub(crate) use pull::OpenedPullRequest;
 #[cfg(test)]

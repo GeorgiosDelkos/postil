@@ -31,6 +31,7 @@ import {
   filesLabel,
   LANES,
   PRIORITY_META,
+  conflictRequest,
   editCustomStage,
   formatAge,
   initialLaneState,
@@ -955,6 +956,24 @@ export function hubView({
         }
       }
       await launchLane(payload);
+    } catch (error) {
+      onError(String(error.message ?? error));
+    } finally {
+      ui.launching = false;
+      render();
+    }
+  }
+
+  /**
+   * Resolves the merge conflicts of the pull request `item`: the server asks the thread that
+   * holds it, or starts one run of one stage. `lane` is never started.
+   */
+  async function resolveConflictsOf(item, lane) {
+    if (ui.launching) return;
+    ui.launching = true;
+    render();
+    try {
+      await launchLane(conflictRequest(item, lane));
     } catch (error) {
       onError(String(error.message ?? error));
     } finally {
@@ -2122,6 +2141,10 @@ export function hubView({
 
     const jumpToStage = (stageId) => selectStageForItem(selected.id, stageId);
     const onFixCi = (prItem, ciLane, fixAction) => {
+      if (fixAction.resolveConflicts) {
+        void resolveConflictsOf(prItem, ciLane);
+        return;
+      }
       void startSelected(prItem, ciLane, fixAction.extraInstructions, {
         writablePr: true,
         resolveConflicts: fixAction.resolveConflicts,
@@ -2344,11 +2367,7 @@ export function hubView({
           onMarkReady: markHubPrReady,
           onReview: () => jumpToStage("review_ci"),
           onFixConflicts: (prHub) => {
-            const ciLane = lane === "custom" ? "easy" : lane;
-            void startSelected(prHub, ciLane, null, {
-              writablePr: true,
-              resolveConflicts: true,
-            });
+            void resolveConflictsOf(prHub, lane);
           },
           onOpenEmbeddedControls: () => {
             ui.mergeSubModeByItem.set(selected.id, "embedded");
@@ -3115,16 +3134,26 @@ export function hubView({
       const startBtn = el("button", "pill dock-main is-main");
       startBtn.type = "button";
       startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
-      startBtn.append(
-        uiIcon(item.kind === "pullRequest" && ui.prMode !== "fix" ? "shieldCheck" : "play"),
-        el("span", "", ui.launching ? "Starting…" : `${verb} · ${laneLabel(lane)}`),
-      );
       // What is red is named in the prompt, as the quick Fix of the review mode names it.
       const fix = ui.prMode === "fix" ? prQuickFixAction(item) : null;
-      if (fix) startBtn.title = fix.labelBase;
+      // Conflicts alone are never a lane's work: one turn of the pull request's own agent,
+      // and the button says so rather than naming a lane it does not start.
+      const conflictsOnly = fix?.kind === "conflicts";
+      const startLabel = conflictsOnly ? fix.labelBase : `${verb} · ${laneLabel(lane)}`;
+      startBtn.append(
+        uiIcon(item.kind === "pullRequest" && ui.prMode !== "fix" ? "shieldCheck" : "play"),
+        el("span", "", ui.launching ? "Starting…" : startLabel),
+      );
+      if (fix) {
+        startBtn.title =
+          fix.kind === "conflicts_and_ci" ? "Resolve Conflicts & Fix CI" : fix.labelBase;
+      }
       startBtn.addEventListener(
         "click",
-        () => void startSelected(item, lane, fix?.extraInstructions ?? null),
+        () =>
+          void (conflictsOnly
+            ? resolveConflictsOf(item, lane)
+            : startSelected(item, lane, fix?.extraInstructions ?? null)),
       );
       acts.push(startBtn);
     }

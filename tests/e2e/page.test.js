@@ -7532,3 +7532,134 @@ test("each way of the file list keeps what was typed in its own filter", async (
   await page.locator("#mode-search").click();
   assert.equal(await filter.inputValue(), "bee");
 });
+
+test("a merge left under way is shown on its thread, with the ways to go on with it and to take it back", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  // As the server answers for a thread whose conflict turn left a path conflicted. Set before
+  // the run, as the page reads the thread once it ends and keeps what it read.
+  await page.route(/\/api\/thread\?id=R1/, async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const thread = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...thread,
+        pullRequest: { url: "https://github.com/o/r/pull/7", state: "open", isDraft: true },
+        mergeUnderWay: ["src/a.rs"],
+      },
+    });
+  });
+  const note = await addNote(api, "Finish the merge.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await until(page, async () => (await (await fetch("api/run?id=R1")).json()).status === "ended");
+  const asked = [];
+  for (const path of ["resolve-conflicts", "take-back-merge"]) {
+    await page.route(`**/api/thread/${path}`, (route) => {
+      asked.push([path, JSON.parse(route.request().postData())]);
+      return route.fulfill({ json: {} });
+    });
+  }
+  await openWorkView(page);
+  await openLane(page, "thread:R1");
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.getByText("A merge of the base branch is under way").waitFor();
+  await view.getByText("Conflicts are left in src/a.rs.").waitFor();
+  const resolve = view.locator('button[data-focus-key="resolve:R1"]:not(:disabled)');
+  const back = view.locator('button[data-focus-key="take-back:R1"]:not(:disabled)');
+  await resolve.waitFor();
+  await back.waitFor();
+  // None of the thread's own actions leads over the banner: Mark ready and Push are refused
+  // half merged.
+  const leading = '[data-focus-key$=":R1"]:is(.is-main, .dock-main)';
+  assert.equal(await page.locator(`#hub ${leading}:not([data-focus-key^="resolve:"])`).count(), 0);
+
+  // Taking it back throws resolutions away: asked twice, then sent to its own route.
+  await back.click();
+  assert.deepEqual(asked, []);
+  await view.locator('button[data-focus-key="take-back:R1"]').click();
+  const deadline = Date.now() + 4000;
+  while (asked.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
+  assert.deepEqual(asked, [["take-back-merge", { thread: "R1" }]]);
+
+  await view.locator('button[data-focus-key="resolve:R1"]:not(:disabled)').click();
+  while (asked.length === 1 && Date.now() < deadline + 4000) await page.waitForTimeout(50);
+  assert.deepEqual(asked[1], ["resolve-conflicts", { thread: "R1", latestRun: "R1" }]);
+});
+
+test("the Fix mode's Start resolves a pull request's conflicts with the conflict route, never a lane's start", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const pull = {
+    repoPath: repo.root,
+    repoName: "r",
+    kind: "pullRequest",
+    number: 7,
+    title: "Fix the fees",
+    body: "",
+    url: "https://github.com/o/r/pull/7",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    mergeable: "CONFLICTING",
+    baseRef: "trunk",
+    headRef: "fees",
+    headOid: "abc1234",
+    isDraft: true,
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "hard",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: new Date(Date.now() - 3_600_000).toISOString(),
+    updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: "r", selected: true, exists: true, lastSynced: 1 }],
+        items: [pull],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const started = [];
+  const resolved = [];
+  await page.route("**/api/lane/start", (route) => {
+    started.push(JSON.parse(route.request().postData()));
+    return route.fulfill({ status: 409, contentType: "text/plain", body: "no lane starts here" });
+  });
+  await page.route("**/api/lane/resolve-conflicts", (route) => {
+    resolved.push(JSON.parse(route.request().postData()));
+    return route.fulfill({ json: { followUp: { thread: "R9", latestRun: "R9" } } });
+  });
+  await openHubView(page);
+  await openLane(page, "pr:");
+  const hub = page.locator("#hub");
+  await hub.locator('[data-focus-key="pr-mode:fix"]').click();
+  // Named for what it does: one turn that resolves the conflicts, whatever lane is chosen.
+  const start = hub.locator("button.dock-main, button.is-main", { hasText: "Resolve Conflicts" });
+  await start.first().click();
+  const deadline = Date.now() + 4000;
+  while (resolved.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].number, 7);
+  assert.equal(resolved[0].kind, "pullRequest");
+  assert.equal(resolved[0].resolveConflicts, true);
+  assert.equal(resolved[0].baseBranch, "trunk");
+  assert.equal("action" in resolved[0], false);
+  assert.deepEqual(started, []);
+});

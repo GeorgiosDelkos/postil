@@ -442,6 +442,17 @@ fn normalize_missing_path(path: &Path) -> PathBuf {
     }
 }
 
+/// How a merge Postil started in a thread's worktree stands ([`Repo::merge_no_commit`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MergeStart {
+    /// The branch has the commit already: nothing was started.
+    UpToDate,
+    /// Every change merged with no conflict; the merge waits to be committed.
+    Clean,
+    /// The merge stopped on these paths, which are unmerged in the index.
+    Conflicts(Vec<String>),
+}
+
 /// A git working tree on disk.
 #[derive(Debug)]
 pub(crate) struct Repo {
@@ -1778,6 +1789,97 @@ impl Repo {
         Ok(self.ref_commit("MERGE_HEAD")?.is_some())
     }
 
+    /// Keeps what is in the working tree before it is thrown away: a commit of every tracked
+    /// file and every untracked one that is not ignored ([`Repo::snapshot`]), on top of
+    /// `HEAD`, under a ref of its own, `refs/postil/taken-back/<name>/<commit>`. It is on no
+    /// branch and no push sends it; `git checkout <ref> -- <path>` brings a file back.
+    /// Returns the ref, or `None` when there is nothing to keep: `HEAD` is `start` and the
+    /// files are that commit's. `name` is reduced to what a ref may hold.
+    ///
+    /// # Errors
+    ///
+    /// As [`Repo::snapshot`], and the git errors; nothing is then kept, and the caller must
+    /// not go on to throw the files away.
+    pub(crate) fn keep_worktree(&self, start: &str, name: &str) -> Result<Option<String>> {
+        let tree = self.snapshot()?;
+        let head = self.head()?.ok_or(Error::NoCommit)?;
+        let started = git(
+            &self.root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{start}^{{tree}}"),
+            ],
+        )?;
+        if head == start && tree.trim() == started.trim() {
+            return Ok(None);
+        }
+        let message = "Postil: what was in the worktree before it was put back";
+        let kept = git(
+            &self.root,
+            &[
+                "-c",
+                "commit.gpgSign=false",
+                "commit-tree",
+                tree.trim(),
+                "-p",
+                &head,
+                "-m",
+                message,
+            ],
+        )?;
+        let kept = kept.trim();
+        let name: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let short = kept.get(..12).unwrap_or(kept);
+        let kept_at = format!("refs/postil/taken-back/{name}/{short}");
+        git(&self.root, &["update-ref", &kept_at, kept])?;
+        Ok(Some(kept_at))
+    }
+
+    /// The commit being merged into this worktree (`MERGE_HEAD`), or `None` with no merge
+    /// under way.
+    ///
+    /// # Errors
+    ///
+    /// The git error if `git rev-parse` fails unexpectedly.
+    pub(crate) fn merge_head(&self) -> Result<Option<String>> {
+        self.ref_commit("MERGE_HEAD")
+    }
+
+    /// The content one side of the merge under way has at the unmerged `path`: stage 2 is the
+    /// checked-out branch's, stage 3 the merged commit's. `None` when that side has no such
+    /// file (it deleted it, or never had it), or the path is not unmerged.
+    pub(crate) fn conflict_side(&self, stage: u8, path: &str) -> Option<Vec<u8>> {
+        run_git_bytes(&self.root, None, &["show", &format!(":{stage}:{path}")]).ok()
+    }
+
+    /// How many characters long git writes the conflict markers of `path`: its
+    /// `conflict-marker-size` attribute, or git's seven without one that is a number.
+    pub(crate) fn conflict_marker_size(&self, path: &str) -> usize {
+        const USUAL: usize = 7;
+        let attribute = "conflict-marker-size";
+        git(&self.root, &["check-attr", "-z", attribute, "--", path])
+            .ok()
+            .and_then(|listed| {
+                listed
+                    .split_terminator('\0')
+                    .nth(2)
+                    .and_then(|value| value.parse().ok())
+            })
+            .filter(|size| *size > 0)
+            .unwrap_or(USUAL)
+    }
+
     /// Sorted unique repository-relative paths currently marked unmerged (conflicted) in the
     /// index.
     ///
@@ -1795,6 +1897,87 @@ impl Repo {
             }
         }
         Ok(paths)
+    }
+
+    /// Starts merging `commit` into the checked-out branch and stops before the commit (`git
+    /// merge --no-commit --no-ff`), so the caller, not git, concludes it ([`Repo::commit_all`]).
+    /// No hook runs, and no editor opens. For a thread's worktree only, with nothing left
+    /// uncommitted in it: git refuses a merge over changes it would overwrite.
+    ///
+    /// A merge that stopped on conflicts is left as git left it, `MERGE_HEAD` and the unmerged
+    /// paths with it, for the agent to resolve. One that failed for any other reason (unrelated
+    /// histories, a file in the way) is taken back, so the worktree is as it was.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRequest`] when `commit` is not a hexadecimal object id, and the git error of
+    /// a merge that could not start.
+    pub(crate) fn merge_no_commit(&self, commit: &str) -> Result<MergeStart> {
+        check_object_id("commit", commit)?;
+        let merged = git(
+            &self.root,
+            &[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "merge",
+                "--no-commit",
+                "--no-ff",
+                "--no-edit",
+                "--quiet",
+                commit,
+            ],
+        );
+        // Told from what git left, not from its exit status: a conflict exits 1, as other
+        // failures do.
+        let merging = self.has_merge_head()?;
+        let unmerged = self.unmerged_paths()?;
+        match merged {
+            Ok(_) if !merging => Ok(MergeStart::UpToDate),
+            Ok(_) => Ok(MergeStart::Clean),
+            Err(_) if merging && !unmerged.is_empty() => Ok(MergeStart::Conflicts(unmerged)),
+            Err(error) => {
+                if merging {
+                    self.abort_merge().ok();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Takes back the merge under way in this worktree (`git merge --abort`): the files and the
+    /// index go back to `HEAD`. For a thread's worktree only: it throws the resolutions away.
+    ///
+    /// # Errors
+    ///
+    /// The git error, such as no merge being under way.
+    pub(crate) fn abort_merge(&self) -> Result<()> {
+        git(
+            &self.root,
+            &["-c", "core.hooksPath=/dev/null", "merge", "--abort"],
+        )
+        .map(drop)
+    }
+
+    /// Marks `paths` resolved in the index as they are in the working tree (`git add`), a path
+    /// deleted there as deleted. No hook runs.
+    ///
+    /// # Errors
+    ///
+    /// The git error.
+    pub(crate) fn stage(&self, paths: &[String]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec![
+            "-c",
+            "core.hooksPath=/dev/null",
+            "add",
+            "--all",
+            "--sparse",
+            "--",
+        ];
+        args.extend(paths.iter().map(String::as_str));
+        git(&self.root, &args).map(drop)
     }
 
     /// The commit a local branch `branch` (`refs/heads/<branch>`) resolves to, if it exists.

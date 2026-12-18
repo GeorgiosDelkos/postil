@@ -825,8 +825,8 @@ pub(crate) struct ImplementInputs<'a> {
     /// True when the engineer explicitly launched a writable PR run to resolve merge conflicts
     /// with the PR's base branch.
     pub(crate) resolve_conflicts: bool,
-    /// Pre-fetched commit OID of the PR's base branch when `resolve_conflicts` is true, so the
-    /// sandboxed implementer can run `git merge <oid>` without needing network credentials.
+    /// Pre-fetched commit OID of the PR's base branch when `resolve_conflicts` is true, which
+    /// Postil merges into the worktree before the implementer starts.
     pub(crate) conflict_base_oid: Option<&'a str>,
 }
 
@@ -865,39 +865,26 @@ pub(crate) fn issue_implement_prompt(
         );
     }
     if inputs.resolve_conflicts {
-        if let Some(base_oid) = inputs.conflict_base_oid {
-            writeln!(
-                text,
-                "Merge conflict resolution: this pull request currently has merge conflicts with \
-                 its base branch. The latest base branch commit (`{base_oid}`) has already been \
-                 fetched into this repository: inspect it and merge it directly into the current \
-                 PR branch with `git merge {base_oid}` (do not run `git fetch`, because remote \
-                 credentials are sandboxed, and do not run `git rebase`, because Postil pushes \
-                 fast-forward updates to the PR branch without force-pushing and requires new \
-                 commits to descend from the thread's starting commit). Resolve all conflict \
-                 markers cleanly while preserving the intent of both branches, commit the \
-                 completed merge (`git commit --no-edit`), fix any resulting build/test/CI \
-                 failures, and run the relevant checks and tests until they pass. If resolving a \
-                 conflict requires an ambiguous product, UX, API, security, or architectural \
-                 decision rather than a clear code merge, run `git merge --abort` and stop with \
-                 the `needsDecision` JSON block below.\n",
-            )
-            .expect("writing to String cannot fail");
-        } else {
-            text.push_str(
-                "Merge conflict resolution: this pull request currently has merge conflicts with \
-                 its base branch. Merge the latest base branch listed above into the current PR \
-                 branch (`git merge`). Do not run `git rebase`, because Postil pushes fast-forward \
-                 updates to the PR branch without force-pushing and requires new commits to \
-                 descend from the thread's starting commit. Resolve all conflict markers cleanly \
-                 preserving the intent of both branches, commit the completed merge (`git commit \
-                 --no-edit`), fix any resulting build/test/CI failures, and run the relevant \
-                 checks and tests until they pass. If resolving a conflict requires an ambiguous \
-                 product, UX, API, security, or architectural decision rather than a clear code \
-                 merge, run `git merge --abort` and stop with the `needsDecision` JSON block \
-                 below.\n\n",
-            );
-        }
+        // Postil starts the merge before this stage's agent does (`run/conflicts.rs`), and
+        // says where it stopped after everything here: the agent never merges, which a
+        // pipeline's agent is refused anyway.
+        let merged = inputs.conflict_base_oid.map_or_else(
+            || "the latest commit of the base branch listed above".to_owned(),
+            |base_oid| format!("the base branch's latest commit (`{base_oid}`)"),
+        );
+        writeln!(
+            text,
+            "Merge conflict resolution: this pull request has merge conflicts with its base \
+             branch. Postil has already started the merge of {merged} into the PR branch in this \
+             worktree (`git merge --no-commit`), and lists the conflicted paths at the end of \
+             this prompt; `git diff --name-only --diff-filter=U` lists them too. {} If a \
+             conflict requires an ambiguous product, UX, API, security, or architectural \
+             decision rather than a clear code merge, stop with the `needsDecision` JSON block \
+             below: the merge stays under way in this worktree, with what you resolved so \
+             far, until the engineer answers.\n",
+            crate::run::CONFLICT_RULES,
+        )
+        .expect("writing to String cannot fail");
         text.push_str(
             "Only implement changes directly if the resolution and fix are clear and \
              self-contained. If the task or CI failure requires a product, UX, API, security, or \
@@ -913,9 +900,9 @@ pub(crate) fn issue_implement_prompt(
              assertions just to make tests or CI pass (if a failing test reveals a genuine \
              behavior or spec conflict, stop and return needsDecision instead). Summarize what \
              you did. Never merge this pull request or merge into the base/default branch (do not \
-             run `gh pr merge` or checkout/merge into the base/default branch): only merge the \
-             base branch into this PR branch to resolve conflicts, and leave all pull requests \
-             and branches open for the engineer to review and merge.\n\n",
+             run `gh pr merge` or checkout/merge into the base/default branch): the only merge \
+             is the one Postil started of the base branch into this PR branch, and all pull \
+             requests and branches stay open for the engineer to review and merge.\n\n",
         );
     } else {
         text.push_str(
@@ -992,10 +979,11 @@ fn write_conflict_plan_guidance(text: &mut String, conflict_base_oid: Option<&st
         "Merge conflict context: this writable PR run must resolve merge conflicts against the \
          pre-fetched base branch commit `{base_oid}`. Use the pull request diff and your built-in \
          file-read and search tools to plan the resolution (do not run git or shell commands in \
-         this read-only stage). The implementation plan for the writable Implement stage must \
-         merge `{base_oid}` into the PR branch via `git merge {base_oid}` and must not prescribe \
-         `git rebase` or `git fetch`, because remote credentials are sandboxed and Postil requires \
-         fast-forward descendants of the PR head.\n",
+         this read-only stage). Postil itself starts the merge of `{base_oid}` into the PR branch \
+         before the writable Implement stage, whose agent only resolves the conflicted files and \
+         verifies: the plan must not prescribe `git merge`, `git rebase`, `git fetch` or `git \
+         commit`, because Postil starts and commits the merge and requires fast-forward \
+         descendants of the PR head.\n",
     )
     .expect("writing to String cannot fail");
 }

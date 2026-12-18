@@ -2477,6 +2477,49 @@ export function runsView({
         ...options,
       });
 
+    // A merge of the base branch that Postil started and a turn left unfinished: the thread
+    // is not pushed, applied or discarded half merged, so the ways on are here. Drawn as the
+    // banner of an Apply that conflicted is: what stands in the way, then what to do.
+    if (actionable && Array.isArray(record.mergeUnderWay)) {
+      const left = record.mergeUnderWay;
+      const banner = el("div", "runs-conflict-banner");
+      const copy = el("div", "runs-conflict-copy");
+      copy.append(
+        el("strong", "", "A merge of the base branch is under way"),
+        el(
+          "span",
+          "meta",
+          left.length === 0
+            ? "Every path is resolved, and nothing is committed yet."
+            : `Conflicts are left in ${left.join(", ")}.`,
+        ),
+      );
+      const ways = el("div", "runs-conflict-actions");
+      if (pr?.state === "open") {
+        ways.append(
+          pill(
+            "Resolve conflicts",
+            () =>
+              void runThreadPrAction(root.id, "api/thread/resolve-conflicts", {
+                thread: root.id,
+                latestRun: latest.id,
+              }),
+            { main: true, disabled, icon: "bolt", key: `resolve:${root.id}` },
+          ),
+        );
+      }
+      const back = confirmPill(
+        "Take the merge back",
+        () => void runThreadPrAction(root.id, "api/thread/take-back-merge", { thread: root.id }),
+        { key: `take-back:${root.id}`, disabled, icon: "trash" },
+      );
+      back.title =
+        "Abort the merge: the branch goes back to where it was, and what was resolved is kept under a ref";
+      ways.append(back);
+      banner.append(copy, ways);
+      sections.push(banner);
+    }
+
     if (actionable && isReadOnly) {
       more.push(cleanup("Clean up"));
     } else if (actionable && !pr && !busy && record.tip && record.tip === record.fork) {
@@ -2492,7 +2535,10 @@ export function runsView({
     } else if (actionable && pr.state === "open") {
       const ahead = isAhead(record);
       const isDraft = pr.isDraft !== false;
-      const next = prNextStep({ ahead, isDraft, standing });
+      // While a merge is under way its banner holds the ways on: nothing leads over it, and
+      // Push and Mark ready, which the server refuses half merged, are not put forward.
+      const merging = Array.isArray(record.mergeUnderWay);
+      const next = merging ? null : prNextStep({ ahead, isDraft, standing });
       const unreviewed = next === "review" || next === "fix";
       // Nothing is the main thing to do while the checks run or fail; Merge stays at hand.
       const held = !["clear", null].includes(standingOf(record));
@@ -2546,7 +2592,7 @@ export function runsView({
         } else if (reviewControl) {
           acts.push(reviewControl);
         }
-      } else {
+      } else if (next) {
         acts.push(next === "merge" && held ? buttons.merge : main(buttons[next]));
       }
       tools.push(
