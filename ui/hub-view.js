@@ -16,6 +16,7 @@ import {
   buildReviewStage,
   buildStageFallbackCard,
   effectiveStagePr,
+  fixNoticeOf,
   hasDualPlanModes,
   hasUnpushedStageCommits,
   itemHasPr,
@@ -254,6 +255,10 @@ export function hubView({
     triagePeek: "about",
     doneCount: 0,
     embeddedSelectionKey: null,
+    // Whether a pull request's page shows the fix that is not pushed in place of the
+    // pipeline it stands for, where the engineer chose (`fixNoticeOf`), by item.
+    fixShownByItem: new Map(),
+    noticeDigest: null,
     lastStageKey: null,
     // The minute the inspector's ages were drawn in: see `render`.
     inspMinute: null,
@@ -1292,7 +1297,9 @@ export function hubView({
     const wbFooter = el("footer", "dock");
     wbFooter.hidden = true;
     workbenchCol.append(wbScroll, wbEmbedded, wbFooter);
-    itemView.append(head, spineHost, workbenchCol);
+    // Always there, and empty unless a fix waits to be pushed: the item's rows count on it.
+    const notice = el("div", "item-notice");
+    itemView.append(head, spineHost, notice, workbenchCol);
 
     shell.append(ghBanner, home, itemView);
     hubEl.replaceChildren(shell);
@@ -1307,6 +1314,7 @@ export function hubView({
       reposBtn,
       reposDot,
       itemView,
+      notice,
       head,
       spine,
       workbenchCol,
@@ -1711,6 +1719,7 @@ export function hubView({
 
   function renderHome(dom) {
     ui.headDigest = null;
+    ui.noticeDigest = null;
     ui.wbDigest = null;
     ui.lastStageKey = null;
     dom.line.render(ui.lanes, {
@@ -1902,12 +1911,16 @@ export function hubView({
       ui.reviewSubModeByItem.get(selected.id) ??
       reviewSubModeFor(selected, activeStage, { localPipelineIds });
     const mergeSubMode = ui.mergeSubModeByItem.get(selected.id) ?? "checklist";
-    const embeddedTarget = resolveEmbeddedTarget(selected, activeStage, {
-      planSubMode,
-      reviewSubMode,
-      mergeSubMode,
-      localPipelineIds,
-    });
+    const fix = fixNoticeOf(selected, activeStage, ui.fixShownByItem.get(selected.id));
+    renderFixNotice(dom, selected, fix);
+    const embeddedTarget = fix?.shown
+      ? { kind: "runs", key: `pipeline:${fix.pipelineId}`, prViewTab: null }
+      : resolveEmbeddedTarget(selected, activeStage, {
+          planSubMode,
+          reviewSubMode,
+          mergeSubMode,
+          localPipelineIds,
+        });
     const availEmbedKey = availableEmbeddedKeyForStage(selected, activeStage, {
       localPipelineIds,
     });
@@ -2139,6 +2152,32 @@ export function hubView({
     }
     end.append(el("span", "item-tag num", where));
     keepFocus(dom.head, () => dom.head.replaceChildren(back, title, end));
+  }
+
+  // The row over a pull request's page that says a fix of it is not pushed, and leads to the
+  // fix's own thread, where Push is, or back to what the page showed.
+  function renderFixNotice(dom, selected, fix) {
+    const digest = JSON.stringify([selected.id, fix]);
+    if (digest === ui.noticeDigest) return;
+    ui.noticeDigest = digest;
+    if (!fix) {
+      dom.notice.replaceChildren();
+      return;
+    }
+    const row = el("button", "sheet-row is-link tone-you");
+    row.type = "button";
+    row.dataset.focusKey = "fix-notice";
+    row.dataset.shown = String(fix.shown);
+    row.append(uiIcon("cloud"), el("span", "sheet-row-text", fix.text));
+    row.append(el("span", "sheet-row-say", fix.shown ? "Back" : "Open"));
+    row.title = fix.shown
+      ? "Back to what this pull request's page showed"
+      : "Open the fix's thread, where its commits are pushed from";
+    row.addEventListener("click", () => {
+      ui.fixShownByItem.set(selected.id, !fix.shown);
+      render();
+    });
+    keepFocus(dom.notice, () => dom.notice.replaceChildren(row));
   }
 
   function renderNativeStageWorkbench(dom, selected, stage, settingsView, localPipelineIds = null) {

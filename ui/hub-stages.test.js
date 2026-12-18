@@ -8,6 +8,7 @@ import {
   buildPrReadiness,
   buildReviewStage,
   CONFIRM_AFTER_MS,
+  fixNoticeOf,
   hasDualPlanModes,
   hasUnpushedStageCommits,
   itemHasPr,
@@ -943,4 +944,39 @@ test("the Review stage opens on the work while a run asks or still changes it", 
   assert.equal(reviewSubModeFor(issue, stage("push")), "ci");
   assert.equal(reviewSubModeFor(issue, stage("respond")), "embedded");
   assert.equal(reviewSubModeFor(issue, stage("work")), "embedded");
+});
+
+test("a pull request's page says a fix of it is not pushed, and shows the fix when pushing is next", () => {
+  const unpushedFix = { pipelineId: "R3", threadId: "R3", agent: "Claude" };
+  const item = { id: "pr:/repo::7", kind: "pr", isActiveRepo: true, unpushedFix };
+  const waits = { id: "review_ci", next: "push", unpushedFix };
+  assert.deepEqual(fixNoticeOf(item, waits), {
+    pipelineId: "R3",
+    text: "The fix by Claude, not pushed yet",
+    shown: true,
+  });
+  // The engineer went back to the page's own pipeline, or opened the fix from another stage.
+  assert.deepEqual(fixNoticeOf(item, waits, false), {
+    pipelineId: "R3",
+    text: "A fix by Claude is not pushed yet",
+    shown: false,
+  });
+  assert.equal(fixNoticeOf(item, { id: "merge", next: "push", unpushedFix }, true).shown, true);
+  // Until then the fix shows only where its push is what the Review stage waits for.
+  for (const stage of [
+    { id: "review_ci", next: "respond", unpushedFix },
+    { id: "review_ci", next: "push", unpushedFix: null },
+    { id: "merge", next: "push", unpushedFix },
+    null,
+  ]) {
+    assert.equal(fixNoticeOf(item, stage).shown, false, JSON.stringify(stage));
+  }
+  assert.equal(
+    fixNoticeOf({ ...item, unpushedFix: { pipelineId: "R3", agent: "" } }, waits, false).text,
+    "A fix by an agent is not pushed yet",
+  );
+  // No fix waits, or its thread is another repository's, which this window cannot show.
+  assert.equal(fixNoticeOf({ ...item, unpushedFix: null }, waits), null);
+  assert.equal(fixNoticeOf({ ...item, isActiveRepo: false }, waits), null);
+  assert.equal(fixNoticeOf(null, waits), null);
 });

@@ -137,6 +137,12 @@ Rules for this app:
 - **Glow means state, and only state.** Amber waits for the engineer, sage is work under way,
   green is done, red has failed, and what rests does not glow. The tones are classes that set
   `--c` (`ui/styles/cockpit.css`), so a lane, its button, the Now line and the dock agree.
+- **Failing checks are red on the timeline, and a fix that waits is said.** A pull request
+  whose settled checks fail has a red lane with the alert mark and "Checks failing" for as long
+  as it waits for the engineer, whatever a review of it left behind. When another pipeline of
+  the same pull request holds commits it has not pushed (the fix of those checks, usually),
+  the lane asks for the push, and the opened item has one row under its stages that says so
+  and shows that pipeline's thread, where Push is the main action; the row leads back too.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
   anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,

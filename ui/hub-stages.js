@@ -338,6 +338,23 @@ export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) 
   );
 }
 
+// What a pull request's page says of a fix of it that is not pushed (`unpushedFixOf` in
+// hub-model.js): `{ pipelineId, text, shown }`, or null when none waits. `shown` is whether the
+// page shows the fix's thread in place of its own pipeline: as the engineer `chose`, and
+// until then when pushing is what the Review stage, the one open, waits for.
+export function fixNoticeOf(item, stage, chose = null) {
+  const fix = item?.unpushedFix ?? null;
+  if (!fix || !item.isActiveRepo) return null;
+  const leads = stage?.id === "review_ci" && stage.next === "push" && Boolean(stage.unpushedFix);
+  const shown = chose ?? leads;
+  const by = fix.agent || "an agent";
+  return {
+    pipelineId: fix.pipelineId,
+    text: shown ? `The fix by ${by}, not pushed yet` : `A fix by ${by} is not pushed yet`,
+    shown,
+  };
+}
+
 // Whether the embedded side of an issue's Review stage is the work that built it: so it is
 // unless a pipeline of the pull request's own, its review or its fix, is there to show. That
 // side is then the way back to the work, and the stage's own page is the review.
