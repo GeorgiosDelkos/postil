@@ -103,7 +103,7 @@ export function fillMarkdown(
   const from = kept ? prev.frozenLen : 0;
   const frozen = kept ? prev.frozen : 0;
   const rest = trimmed.slice(from);
-  const blocks = markdownBlocks(rest);
+  const blocks = markdownBlocks(rest, { document: isDocument });
   const keys = blocks.map((block) => JSON.stringify(block));
   const before = whole && prev.drawn.length > 0 ? prev.drawn : [];
   if (before.length === 0) view.replaceChildren();

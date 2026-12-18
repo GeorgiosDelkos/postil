@@ -881,3 +881,52 @@ test("fillMarkdown document mode: real h1-h6 levels, anchors, relative links, an
       setFileLinks(null);
     }
   }));
+
+const fileBlocks = (source) => markdownBlocks(source, { document: true });
+
+test("a file's paragraph is one line, broken only by two spaces or a backslash", () => {
+  const source =
+    "A paragraph that is wrapped\nover two lines,  \nbroken by spaces\\\nand by a backslash.  ";
+  assert.deepEqual(fileBlocks(source), [
+    paragraph(
+      text("A paragraph that is wrapped over two lines,"),
+      { type: "br" },
+      text("broken by spaces"),
+      { type: "br" },
+      text("and by a backslash."),
+    ),
+  ]);
+  // A reply keeps its lines as its agent wrote them.
+  assert.deepEqual(markdownBlocks(source), [
+    paragraph(
+      text(
+        "A paragraph that is wrapped\nover two lines,\nbroken by spaces\nand by a backslash.",
+      ),
+    ),
+  ]);
+  // An escaped backslash at a line's end is a backslash, and the line goes on.
+  assert.deepEqual(fileBlocks("a \\\\\nb"), [paragraph(text("a \\ b"))]);
+  // A link's label and a code span may wrap.
+  assert.deepEqual(fileBlocks("see [the\nguide](https://a.example) and `a\nb`"), [
+    paragraph(
+      text("see "),
+      { type: "link", href: "https://a.example", parts: [text("the guide")] },
+      text(" and "),
+      { type: "code", text: "a b" },
+    ),
+  ]);
+});
+
+test("a file's list items, quotes and alerts join their wrapped lines too", () => {
+  const blocks = fileBlocks(
+    "- item one\n  goes on\nand on  \n  then breaks\n\n> quoted\n> text\nstill quoted\n\n" +
+      "> [!NOTE]\n> an alert\n> on two lines",
+  );
+  assert.deepEqual(types(blocks), ["list", "quote", "quote"]);
+  assert.deepEqual(blocks[0].items[0].blocks, [
+    paragraph(text("item one goes on and on"), { type: "br" }, text("then breaks")),
+  ]);
+  assert.deepEqual(blocks[1].blocks, [paragraph(text("quoted text still quoted"))]);
+  assert.equal(blocks[2].alert, "note");
+  assert.deepEqual(blocks[2].blocks, [paragraph(text("an alert on two lines"))]);
+});

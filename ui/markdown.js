@@ -109,11 +109,42 @@ function startsBlock(line) {
   );
 }
 
+// What the parse of a Markdown file holds while it runs, and null while a reply is read. A
+// file is read as CommonMark reads one, where a reply is read as agents write them: a line
+// break inside a file's paragraph is a space, and one inside a reply's is kept.
+let file = null;
+
 // The agent's text as blocks of Markdown: fenced code, GFM tables, headings, nested lists
 // (with task boxes), blockquotes (with GitHub alerts), collapsible `<details>`, horizontal
-// rules and paragraphs. HTML comments are left out, as GitHub leaves them out.
-export function markdownBlocks(text) {
-  return blocksOf(text.replace(/\r\n?/g, "\n").split("\n"), 0);
+// rules and paragraphs. HTML comments are left out, as GitHub leaves them out. `document` is
+// for the text of a Markdown file (the code pane), and not for what an agent replied.
+export function markdownBlocks(text, { document = false } = {}) {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  if (!document) return blocksOf(lines, 0);
+  file = {};
+  try {
+    return blocksOf(lines, 0);
+  } finally {
+    file = null;
+  }
+}
+
+// A paragraph's line as it is kept until the paragraph ends: a file's with the spaces at its
+// end, which say whether the line breaks there.
+const proseLine = (line) => (file ? line.trimStart() : line.trim());
+
+// The lines of a file's paragraph as one text. A line that ends in two spaces or a backslash
+// breaks there, and is written with the backslash `inline` reads as a break; any other is
+// joined to the next with a space.
+function unwrapped(lines) {
+  return lines
+    .map((line, index) => {
+      const bare = line.trimEnd();
+      if (index === lines.length - 1) return bare;
+      if (/(?:^|[^\\])(?:\\\\)*\\$/.test(bare)) return `${bare}\n`;
+      return line.length - bare.length >= 2 ? `${bare}\\\n` : `${bare} `;
+    })
+    .join("");
 }
 
 function blocksOf(inputLines, depth) {
@@ -126,8 +157,10 @@ function blocksOf(inputLines, depth) {
   const blocks = [];
   let paragraph = [];
   const flush = () => {
-    if (paragraph.length > 0)
-      blocks.push({ type: "paragraph", inline: inline(paragraph.join("\n")) });
+    if (paragraph.length > 0) {
+      const text = file ? unwrapped(paragraph) : paragraph.join("\n");
+      blocks.push({ type: "paragraph", inline: inline(text) });
+    }
     paragraph = [];
   };
   for (let index = 0; index < lines.length; index += 1) {
@@ -297,7 +330,7 @@ function blocksOf(inputLines, depth) {
       blocks.push({ type: "code", lang: "", text: code.slice(0, end - index + 1).join("\n") });
       index = end;
     } else {
-      paragraph.push(line.trim());
+      paragraph.push(proseLine(line));
     }
   }
   flush();
@@ -345,7 +378,7 @@ function listBlock(lines, start, first, depth) {
       } else if (!prose || itemOf(line) || startsBlock(line)) {
         break;
       } else {
-        own.push(line.trim());
+        own.push(proseLine(line));
       }
       index += 1;
     }
@@ -1054,7 +1087,11 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
       index += 2;
     } else if (ch === "\\" && text[index + 1] === "\n") {
       // A hard break: the line break itself is kept (the views draw them), the mark is not.
-      index += 1;
+      // A file's is the only line break left in its paragraph, and is drawn as one.
+      if (file) {
+        push({ type: "br" });
+        index += 2;
+      } else index += 1;
     } else if (ch === "`") {
       const run = runOf(text, index);
       const span = unclosed.has(`\`${run}`) ? null : codeSpan(text, index + run, run);
