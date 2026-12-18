@@ -775,9 +775,10 @@ fn an_svg_is_served_only_when_its_first_element_is_svg() {
 #[test]
 fn a_file_that_is_no_image_of_the_repository_is_refused() {
     let repo = TempRepo::new("image-refused");
-    let outside = std::env::temp_dir().join(format!("postil-{}-outside", std::process::id()));
-    drop(fs::remove_dir_all(&outside));
-    fs::create_dir_all(&outside).unwrap();
+    // A folder no other test names: `TempRepo::new("outside")` is `postil-<pid>-outside`,
+    // and a test removing it while this one runs turned the links below into dangling ones.
+    let outside_dir = crate::testing::TempDir::new("image-refused-outside");
+    let outside = outside_dir.path();
     fs::write(outside.join("secret.png"), PNG).unwrap();
     fs::write(repo.root.join("real.png"), PNG).unwrap();
     fs::write(repo.root.join("text.png"), "not an image\n").unwrap();
@@ -786,7 +787,8 @@ fn a_file_that_is_no_image_of_the_repository_is_refused() {
     fs::write(repo.root.join(".git/in-git.png"), PNG).unwrap();
     fs::create_dir_all(repo.root.join("folder.png")).unwrap();
     std::os::unix::fs::symlink(outside.join("secret.png"), repo.root.join("out.png")).unwrap();
-    std::os::unix::fs::symlink(&outside, repo.root.join("out")).unwrap();
+    std::os::unix::fs::symlink(outside, repo.root.join("out")).unwrap();
+    std::os::unix::fs::symlink(outside.join("gone.png"), repo.root.join("out-gone.png")).unwrap();
     std::os::unix::fs::symlink("real.png", repo.root.join("in.png")).unwrap();
     std::os::unix::fs::symlink(".git/in-git.png", repo.root.join("git.png")).unwrap();
     std::os::unix::fs::symlink("gone.png", repo.root.join("dangling.png")).unwrap();
@@ -823,11 +825,44 @@ fn a_file_that_is_no_image_of_the_repository_is_refused() {
     assert_eq!(status("pipe.png"), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(status("missing.png"), StatusCode::NOT_FOUND);
     assert_eq!(status("dangling.png"), StatusCode::NOT_FOUND);
+    // A link out of the repository to nothing is missing, as one inside is: what is not
+    // there cannot be followed to see where it is.
+    assert_eq!(status("out-gone.png"), StatusCode::NOT_FOUND);
     // Nothing of a refused file is in the reply.
     let reply = image(&site, "out.png");
     assert_eq!(reply.headers()[CONTENT_TYPE], "text/plain");
     assert!(!reply.body().starts_with(b"\x89PNG"));
-    drop(fs::remove_dir_all(&outside));
+
+    // Opened by a path through a link, the repository refuses and serves the same files:
+    // its root and each file are compared with every link in both followed.
+    let linked = outside.join("linked-repo");
+    std::os::unix::fs::symlink(&repo.root, &linked).unwrap();
+    let through = repo.empty_site();
+    through
+        .open(Repo::open(&linked).unwrap(), LiveRun::Stop)
+        .unwrap();
+    for (path, expected) in [
+        ("real.png", StatusCode::OK),
+        ("in.png", StatusCode::OK),
+        ("out.png", StatusCode::BAD_REQUEST),
+        ("out%2Fsecret.png", StatusCode::BAD_REQUEST),
+        ("git.png", StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(image(&through, path).status(), expected, "{path}");
+    }
+    // Whatever the answer, a file out of the repository is never what comes back.
+    for site in [&site, &through] {
+        for path in [
+            "out.png",
+            "out%2Fsecret.png",
+            "out-gone.png",
+            "..%2Fsecret.png",
+        ] {
+            let reply = image(site, path);
+            assert_ne!(reply.status(), StatusCode::OK, "{path}");
+            assert_ne!(reply.body().as_ref(), PNG, "{path}");
+        }
+    }
 }
 
 #[test]
