@@ -1066,6 +1066,43 @@ test("a pull request stands under the issue it is for, a line dropping into it w
   assert.ok(Math.abs(shape.fork.right - shape.seam.left) <= 1, "which begins there");
   assert.ok(shape.fork.left > shape.track.left + 40 && shape.fork.right < shape.track.right);
   assert.ok(Math.abs(shape.parentSeam.left - shape.track.left) <= 1, "the issue's runs whole");
+  // The line fades on its way down: from the pull request's colour at the knot to the colour
+  // and weight of the seam it runs into, where the two meet without a step. Its gradient is
+  // laid in the drawing's own units, the way down having a box of no width.
+  const fade = await under.evaluate((lane) => {
+    const fork = lane.querySelector(".line-fork");
+    const path = fork.querySelector("path");
+    const gradient = fork.querySelector("linearGradient");
+    const [from, into] = [...gradient.querySelectorAll("stop")].map(
+      (stop) => getComputedStyle(stop).stopColor,
+    );
+    const seam = getComputedStyle(lane.querySelector(".line-seam"));
+    return {
+      stroke: path.getAttribute("stroke"),
+      painted: getComputedStyle(path).stroke,
+      named: document.querySelectorAll(`[id="${gradient.id}"]`).length,
+      id: gradient.id,
+      units: gradient.getAttribute("gradientUnits"),
+      ends: ["x1", "y1", "x2", "y2"].map((name) => Number(gradient.getAttribute(name))),
+      height: fork.viewBox.baseVal.height,
+      from,
+      into,
+      knot: getComputedStyle(fork.querySelector("circle")).fill,
+      seam: seam.backgroundColor,
+      width: getComputedStyle(path).strokeWidth,
+      seamHeight: seam.height,
+    };
+  });
+  assert.ok(fade.id);
+  assert.equal(fade.stroke, `url(#${fade.id})`);
+  assert.match(fade.painted, /^url\(/);
+  assert.equal(fade.named, 1, "its gradient's name is its own");
+  assert.equal(fade.units, "userSpaceOnUse");
+  assert.deepEqual(fade.ends, [0, 0, 0, fade.height], "from the knot down to the seam");
+  assert.equal(fade.from, fade.knot, "the knot's colour where it leaves");
+  assert.equal(fade.into, fade.seam, "the seam's where it arrives");
+  assert.notEqual(fade.from, fade.into);
+  assert.equal(fade.width, fade.seamHeight, "and as thick");
 });
 
 test("a pull request marked ready stays ready when a reply from before its sync comes back, and a mode chosen keeps the focus", async (t) => {

@@ -58,8 +58,12 @@ function spanNode(span, lane, nowSecs, range) {
   return node;
 }
 
+// Every drawn fork's gradient needs a name no other in the page has.
+let forks = 0;
+
 // The line from the lane `rise` lanes above down into this one: down from the other's seam,
-// and round into this one's, which begins there.
+// and round into this one's, which begins there. It fades on the way, from the lane's colour at
+// the knot to its seam's where the two meet (cockpit.css paints the two ends).
 function forkNode(lane, rise) {
   const height = rise * LANE;
   const svg = document.createElementNS(SVG, "svg");
@@ -67,11 +71,28 @@ function forkNode(lane, rise) {
   svg.setAttribute("viewBox", `0 0 ${FORK} ${height}`);
   svg.setAttribute("aria-hidden", "true");
   svg.style.height = `${height}px`;
+  // In the drawing's own units: its first stretch runs straight down and so has a box of no
+  // width, which a gradient laid over the box would not paint.
+  const fade = document.createElementNS(SVG, "linearGradient");
+  fade.id = `line-fork-fade-${(forks += 1)}`;
+  fade.setAttribute("gradientUnits", "userSpaceOnUse");
+  for (const [name, value] of Object.entries({ x1: 0, y1: 0, x2: 0, y2: height }))
+    fade.setAttribute(name, String(value));
+  for (const [offset, end] of [
+    ["0", "from"],
+    ["1", "into"],
+  ]) {
+    const stop = document.createElementNS(SVG, "stop");
+    stop.setAttribute("offset", offset);
+    stop.setAttribute("class", `line-fork-${end}`);
+    fade.append(stop);
+  }
   const path = document.createElementNS(SVG, "path");
   path.setAttribute("d", `M0 0L0 ${height - FORK}Q0 ${height} ${FORK} ${height}`);
+  path.setAttribute("stroke", `url(#${fade.id})`);
   const knot = document.createElementNS(SVG, "circle");
   knot.setAttribute("r", "2.5");
-  svg.append(path, knot);
+  svg.append(fade, path, knot);
   return svg;
 }
 
