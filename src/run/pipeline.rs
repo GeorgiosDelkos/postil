@@ -272,13 +272,19 @@ impl PipelineRun {
         }
     }
 
-    /// Whether the pipeline, one Autopilot launched for a step, completed with no step taken:
-    /// by the engineer's answer to its decision, which made the work theirs, as a pipeline
-    /// that runs to its end marks its step under way in the save that completes it.
-    fn completed_by_its_engineer(&self) -> bool {
-        self.status == PipelineStatus::Completed
+    /// Leaves the step of the pipeline, one Autopilot launched for a step, to the engineer
+    /// when it completed with no step taken: by the engineer's answer to its decision, which
+    /// made the work theirs, as a pipeline that runs to its end marks its step under way in
+    /// the save that completes it. Returns the pipeline so left.
+    fn leave_to_its_engineer(&mut self) -> Option<Self> {
+        let left = self.status == PipelineStatus::Completed
             && self.autopilot_step().is_some()
-            && self.autopilot_end.is_none()
+            && self.autopilot_end.is_none();
+        left.then(|| {
+            let why = "it stopped for your decision".to_owned();
+            self.autopilot_end = Some(AutopilotEnd::Left { why });
+            self.clone()
+        })
     }
 
     /// The title of the pull request an issue's pipeline opens: the agent's when it wrote
@@ -2856,15 +2862,14 @@ impl Runner {
                         ended_well && writable_follow_up,
                         unimplemented,
                     );
-                let decided = pipeline.completed_by_its_engineer();
-                if decision_updated || history_updated || text_updated {
+                let left = pipeline.leave_to_its_engineer();
+                if decision_updated || history_updated || text_updated || left.is_some() {
                     self.persist_pipelines(&mut map);
                     drop(map);
                     self.pipeline_changed();
                 }
-                if decided {
-                    let why = "it stopped for your decision".to_owned();
-                    self.end_autopilot_step(thread_id, AutopilotEnd::Left { why });
+                if let Some(ended) = left {
+                    self.tell_autopilot_end(&ended);
                 }
                 return;
             }
@@ -3034,6 +3039,14 @@ impl Runner {
         }
     }
 
+    /// Tells Autopilot's history what came of the step for `ended`, its end set.
+    fn tell_autopilot_end(&self, ended: &PipelineRun) {
+        let told = lock(&self.autopilot_ended_callback).clone();
+        if let Some(tell) = told {
+            tell(self.repo.root(), ended);
+        }
+    }
+
     /// Records what came of Autopilot's step for pipeline `id`, and tells Autopilot's history
     /// and the page. The history first: a page that sees the pipeline's step ended finds it
     /// there.
@@ -3042,10 +3055,7 @@ impl Runner {
             return;
         };
         ended.autopilot_end = Some(end.clone());
-        let told = lock(&self.autopilot_ended_callback).clone();
-        if let Some(tell) = told {
-            tell(self.repo.root(), &ended);
-        }
+        self.tell_autopilot_end(&ended);
         {
             let mut map = lock(&self.pipelines);
             if let Some(pipeline) = map.get_mut(id) {
