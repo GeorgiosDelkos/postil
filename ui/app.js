@@ -773,6 +773,7 @@ const hub = hubView({
   getThreads: () => runs.knownThreads(),
   getRuns: () => runs.knownViews(),
   getRunIndex: () => runs.index(),
+  requestRun: (id) => runs.byId(id),
   getPlans: () => plan.sessions(),
   getDraftPlanIds: () => plan.draftPlanIds(),
   getNotes: () => state.notes ?? [],

@@ -511,3 +511,27 @@ test("a plan leaves with the issue it was published as, once that is read as clo
   assert.equal(plansShown({}, 2000, many), 1, "the list may be cut");
   assert.equal(plansShown({}, 2000, many.slice(1)), 0);
 });
+
+test("an item knows the last run that could change its work, which a review is told old by", () => {
+  const issue = { repoPath: "/repo", repoName: "postil", kind: "issue", number: 7, title: "Fees" };
+  const build = (runs, stages) =>
+    buildUnifiedHubModel({
+      hubView: { repos: [{ path: "/repo", name: "postil", selected: true }], items: [issue] },
+      pipelines: [
+        { id: "R1", kind: "issue", number: 7, status: "completed", implementRunId: "R1", stages },
+      ],
+      runs,
+      activeRepoPath: "/repo",
+    }).byId.get("issue:/repo::7");
+  const implement = { kind: "implement", status: "completed", runId: "R1" };
+  const run = (id, extra = {}) => ({ id, status: "ended", ...extra });
+  // Its review, and a stage that only reads, change nothing; a follow-up turn may.
+  const reviewed = [run("R1"), run("R2", { reviewOf: "R1" })];
+  assert.equal(build(reviewed, [implement]).workAt, 1);
+  const read = { kind: "reviewPropose", status: "completed", runId: "R3", readOnly: true };
+  assert.equal(build([...reviewed, run("R3")], [implement, read]).workAt, 1);
+  const followed = [...reviewed, run("R4", { followUpOf: "R1" })];
+  assert.equal(build(followed, [implement]).workAt, 4);
+  const stage = (given) => given.timeline.stages.find((each) => each.id === "review_ci");
+  assert.equal(stage(build(followed, [implement])).review.state, "none");
+});

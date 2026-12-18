@@ -466,6 +466,8 @@ export function summarizePrReadiness(item) {
       label: "Not reviewed",
       detail: item?.isDraft ? "Draft PR · awaiting review" : "No review yet",
       tone: "attention",
+      // Nothing is known of a review, which one on record elsewhere may speak for.
+      none: true,
     };
   }
 

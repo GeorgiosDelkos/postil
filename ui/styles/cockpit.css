@@ -1435,8 +1435,9 @@ button.sheet-row:hover {
 
 /* ---- One item's work ------------------------------------------------------------------- */
 
-/* The card under it says the same, and more of it. */
-.hub-item.is-embedded .spine-say {
+/* The card under it says the same, and more of it; not what the stage says of Mark ready,
+   which the work's card does not, so that line stays. */
+.hub-item.is-embedded:not(.keeps-say) .spine-say {
   display: none;
 }
 
@@ -2184,6 +2185,83 @@ button.sheet-row:hover {
   border: 0;
   background: var(--raised);
   box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+/* Leading the dock, as the review of a draft does, it wears the main pill's ring. */
+.dock .split-button.is-main .button {
+  background: color-mix(in srgb, var(--cyan) var(--glow-fill), var(--surface));
+  box-shadow: inset 0 0 0 1.5px var(--cyan);
+  color: var(--cyan);
+}
+
+.dock .split-button.is-main .button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cyan) var(--glow-fill-hover), var(--surface));
+}
+
+.dock .split-button.is-main > .button:first-child {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 12px 0 16px;
+  border-radius: 999px 0 0 999px;
+}
+
+.dock .split-button.is-main .ui-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.dock .split-button.is-main > .split-button-more {
+  border-radius: 0 999px 999px 0;
+}
+
+/* The ways into a pull request's review, its changes and itself, one under another. */
+.review-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* What the review found, under its row: smaller, and set in from it. */
+.review-rows > .review-found {
+  min-height: 32px;
+  margin-top: -4px;
+  padding-left: 40px;
+  font-size: var(--fs-sm);
+}
+
+.review-rows > .review-found > .ui-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--c);
+}
+
+.review-rows > div.sheet-row > .ui-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--c);
+}
+
+/* Mark ready and what it asks once clicked, one over the other: the button is as wide as the
+   wider of the two, and does not move when it asks. */
+.mark-ready-text {
+  display: inline-grid;
+  justify-items: start;
+}
+
+.mark-ready-text > span {
+  grid-area: 1 / 1;
+}
+
+.mark-ready-ask,
+.is-armed .mark-ready-say {
+  visibility: hidden;
+}
+
+.is-armed .mark-ready-ask {
+  visibility: visible;
 }
 
 /* Held down, a button fills from the left; asked once, it stands in red. */

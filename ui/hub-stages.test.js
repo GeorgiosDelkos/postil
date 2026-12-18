@@ -1,14 +1,124 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { ARMED_FOR_MS } from "./dom.js";
 import {
   availableEmbeddedKeyForStage,
+  buildMergeChecklistStage,
+  buildPrReadiness,
+  buildReviewStage,
+  CONFIRM_AFTER_MS,
   hasDualPlanModes,
   hasUnpushedStageCommits,
+  itemHasPr,
+  markReadyAsk,
+  markReadyPill,
+  markReadyTitle,
+  MARK_READY_LABEL,
+  prArrivals,
   resolveEmbeddedTarget,
+  reviewEmbedsBuild,
+  reviewStageActs,
+  reviewStageOf,
+  reviewStandingOf,
   reviewSubModeFor,
   summarizeMergeCodeReview,
 } from "./hub-stages.js";
+
+// Enough of a page for the builders to draw into: elements that keep their classes, their
+// children and their listeners, and say their text. Put in place for `run`, then taken away.
+function withPage(run) {
+  class FakeNode extends EventTarget {
+    constructor(tag) {
+      super();
+      this.tagName = tag;
+      this.children = [];
+      this.dataset = {};
+      this.style = {};
+      this.names = new Set();
+      this.said = "";
+      this.attrs = {};
+    }
+    get className() {
+      return [...this.names].join(" ");
+    }
+    set className(value) {
+      this.names = new Set(String(value).split(/\s+/).filter(Boolean));
+    }
+    get classList() {
+      const names = this.names;
+      return {
+        add: (...more) => more.forEach((name) => names.add(name)),
+        remove: (...gone) => gone.forEach((name) => names.delete(name)),
+        contains: (name) => names.has(name),
+      };
+    }
+    get textContent() {
+      return this.said + this.children.map((child) => child.textContent).join("");
+    }
+    set textContent(value) {
+      this.children = [];
+      this.said = String(value);
+    }
+    get firstChild() {
+      return this.children[0] ?? null;
+    }
+    get lastChild() {
+      return this.children.at(-1) ?? null;
+    }
+    get childNodes() {
+      return this.children;
+    }
+    append(...nodes) {
+      for (const node of nodes) {
+        this.children.push(typeof node === "string" ? { textContent: node, children: [] } : node);
+      }
+    }
+    prepend(node) {
+      this.children.unshift(node);
+    }
+    setAttribute(name, value) {
+      this.attrs[name] = String(value);
+    }
+    getAttribute(name) {
+      return this.attrs[name] ?? null;
+    }
+    cloneNode() {
+      return new FakeNode(this.tagName);
+    }
+  }
+  const saved = [globalThis.document, globalThis.DOMParser];
+  globalThis.document = {
+    createElement: (tag) => new FakeNode(tag),
+    createElementNS: (_space, tag) => new FakeNode(tag),
+    importNode: (node) => node,
+  };
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return { documentElement: { childNodes: [] } };
+    }
+  };
+  try {
+    return run();
+  } finally {
+    [globalThis.document, globalThis.DOMParser] = saved;
+  }
+}
+
+// Every node under `node` with class `name`, itself included.
+function withClass(node, name) {
+  const found = node.names?.has(name) ? [node] : [];
+  return found.concat((node.children ?? []).flatMap((child) => withClass(child, name)));
+}
+
+const click = (node) => node.dispatchEvent(new Event("click"));
+
+// What a dock offers, the main action marked: its words as they show before it is asked.
+const dockOf = (acts) =>
+  acts.map((act) => {
+    const say = withClass(act, "mark-ready-say")[0]?.textContent ?? act.textContent;
+    return act.names.has("dock-main") ? `${say}!` : say;
+  });
 
 test("resolveEmbeddedTarget routes local open-notes, plans, and thread stages cleanly", () => {
   const notesItem = { id: "open-notes", kind: "open-notes", isActiveRepo: true };
@@ -73,12 +183,20 @@ test("resolveEmbeddedTarget mounts active-repo Issue stages and falls back for o
   assert.equal(resolveEmbeddedTarget(issue, { id: "implement" })?.key, "pipeline:R10");
   // Already has a linkedPrItem -> open_pr stays native summary card.
   assert.equal(resolveEmbeddedTarget(issue, { id: "open_pr" }), null);
-  // review_ci embeds PR review pipeline with review tab unless user toggled to "ci".
+  // review_ci embeds PR review pipeline with review tab unless user toggled to "ci": a review of
+  // the pull request is the review, so Review opens on it.
+  assert.equal(reviewSubModeFor(issue, { id: "review_ci" }), "embedded");
+  assert.equal(reviewEmbedsBuild(issue), false);
   const rev = resolveEmbeddedTarget(issue, { id: "review_ci" });
   assert.equal(rev?.key, "pipeline:R20");
   assert.equal(rev?.prViewTab, "review");
   assert.equal(rev?.canToggleNative, true);
   assert.equal(resolveEmbeddedTarget(issue, { id: "review_ci" }, { reviewSubMode: "ci" }), null);
+  // One that does not run here cannot be shown: Review then opens on its own page, not on the
+  // build that would be embedded in its place.
+  const elsewhere = { localPipelineIds: new Set(["R10"]) };
+  assert.equal(reviewEmbedsBuild(issue, elsewhere), true);
+  assert.equal(reviewSubModeFor(issue, { id: "review_ci" }, elsewhere), "ci");
 
   // merge defaults to native checklist, switches to embedded PR controls on demand.
   assert.equal(resolveEmbeddedTarget(issue, { id: "merge" }), null);
@@ -148,8 +266,25 @@ test("resolveEmbeddedTarget handles real active-repo PipelineRun (PR on thread) 
     )?.key,
     "pipeline:R55",
   );
+  // With only the build to embed, Review opens on its own page: the pull request, not the build
+  // again. The build stays one choice away, on the same key the Build stage shows.
+  const review = { id: "review_ci" };
+  const opens = reviewSubModeFor(activeIssue, review, { localPipelineIds: localIds });
+  assert.equal(opens, "ci");
   assert.equal(
-    resolveEmbeddedTarget(activeIssue, { id: "review_ci" }, { localPipelineIds: localIds })?.key,
+    resolveEmbeddedTarget(activeIssue, review, {
+      reviewSubMode: opens,
+      localPipelineIds: localIds,
+    }),
+    null,
+  );
+  const work = resolveEmbeddedTarget(activeIssue, review, {
+    reviewSubMode: "embedded",
+    localPipelineIds: localIds,
+  });
+  assert.equal(work?.key, "pipeline:R55");
+  assert.equal(
+    resolveEmbeddedTarget(activeIssue, { id: "implement" }, { localPipelineIds: localIds })?.key,
     "pipeline:R55",
   );
   assert.equal(hasUnpushedStageCommits(activeIssue), true);
@@ -206,9 +341,14 @@ test("resolveEmbeddedTarget handles real active-repo PipelineRun (PR on thread) 
     linkedPrItem: { kind: "pullRequest", number: 89 },
     thread: { id: "R88", state: "open" },
   };
+  const none = { localPipelineIds: new Set() };
+  assert.equal(reviewSubModeFor(threadBackedIssue, { id: "review_ci" }, none), "ci");
   assert.equal(
-    resolveEmbeddedTarget(threadBackedIssue, { id: "review_ci" }, { localPipelineIds: new Set() })
-      ?.key,
+    resolveEmbeddedTarget(
+      threadBackedIssue,
+      { id: "review_ci" },
+      { reviewSubMode: "embedded", ...none },
+    )?.key,
     "thread:R88",
   );
   assert.equal(
@@ -335,8 +475,472 @@ test("the Review stage opens on the checks when they hold something to fix", () 
   assert.equal(reviewSubModeFor({ kind: "pr", hubItem: pr }, failed), "ci");
   const clear = { ...pr, mergeable: "MERGEABLE" };
   assert.equal(reviewSubModeFor({ kind: "pr", hubItem: clear }, failed), "embedded");
-  assert.equal(reviewSubModeFor({ kind: "issue", linkedPrItem: null }, failed), "embedded");
+  // An issue with nothing of the pull request's to embed opens on its own page either way.
+  assert.equal(reviewSubModeFor({ kind: "issue", linkedPrItem: null }, failed), "ci");
+  const reviewedApart = { kind: "issue", linkedPrItem: clear, prReviewPipeline: { id: "R2" } };
+  assert.equal(reviewSubModeFor(reviewedApart, failed), "embedded");
+  assert.equal(reviewSubModeFor({ ...reviewedApart, linkedPrItem: pr }, failed), "ci");
   const run = { ...failed, byChecks: false };
   assert.equal(reviewSubModeFor({ kind: "pr", hubItem: pr }, run), "embedded", "a run failed");
   assert.equal(reviewSubModeFor({ kind: "pr", hubItem: pr }, undefined), "embedded");
+});
+
+test("a pull request that opens for an issue is noticed once, and not on first sight", () => {
+  const thread = (pullRequest) => ({ id: "R1", state: "open", pullRequest });
+  const issue = (extra = {}) => ({ id: "issue:/r::1", kind: "issue", ...extra });
+  const open = { url: "https://github.com/o/r/pull/9", state: "open", isDraft: true };
+  assert.equal(itemHasPr(issue()), false);
+  assert.equal(itemHasPr(issue({ thread: thread(open) })), true);
+  assert.equal(itemHasPr(issue({ linkedPrItem: { kind: "pullRequest", number: 9 } })), true);
+  assert.equal(itemHasPr({ id: "pr:/r::9", kind: "pr" }), true);
+
+  const had = new Map();
+  // Seen with its pull request already: nothing was shown of it without one.
+  assert.deepEqual(prArrivals(had, [issue({ thread: thread(open) })]), []);
+  had.clear();
+  assert.deepEqual(prArrivals(had, [issue({ thread: thread(null) })]), []);
+  assert.deepEqual(prArrivals(had, [issue({ thread: thread(null) })]), []);
+  assert.deepEqual(prArrivals(had, [issue({ thread: thread(open) })]), ["issue:/r::1"]);
+  assert.deepEqual(prArrivals(had, [issue({ thread: thread(open) })]), [], "once");
+  // Its thread forgotten to be read again shows no pull request for a moment: no second arrival.
+  const reading = () => true;
+  assert.deepEqual(prArrivals(had, [issue({ thread: null })], reading), []);
+  assert.deepEqual(prArrivals(had, [issue({ thread: thread(open) })], reading), []);
+  // An item gone from the Hub is forgotten, and a pull request's own item never arrives.
+  assert.deepEqual(prArrivals(had, [{ id: "pr:/r::9", kind: "pr" }]), []);
+  assert.equal(had.size, 0);
+});
+
+const PR9 = "https://github.com/o/r/pull/9";
+const draft9 = { kind: "pullRequest", number: 9, isDraft: true, checks: [], additions: 4 };
+// An issue whose thread R1 opened draft #9.
+const issue9 = (extra = {}) => ({
+  id: "issue:/r::1",
+  kind: "issue",
+  number: 1,
+  isActiveRepo: true,
+  linkedPrItem: draft9,
+  thread: {
+    id: "R1",
+    state: "open",
+    branch: "postil/r1",
+    tip: "b",
+    fork: "a",
+    pullRequest: { url: PR9, state: "open", isDraft: true, lastPushed: "b" },
+  },
+  ...extra,
+});
+const reviewerRun = (id = "R2", status = "ended", entries = []) => ({
+  id,
+  status,
+  agent: "Fake",
+  startedAt: 1000,
+  entries,
+  review: { of: "R1", reviewer: 1, reviewers: 1 },
+});
+const chainOf = (stage, extra = {}) => ({ stages: [stage], findings: [], ...extra });
+const finding = (id, text) => ({
+  id,
+  path: "src/a.rs",
+  line: 3,
+  text,
+  verdict: { word: "accepted", text: `${id}: accepted` },
+});
+
+test("a review stands as done only when it is of the work as it is and found nothing open", () => {
+  const state = (item) => reviewStandingOf(item).state;
+  assert.equal(state(null), "none");
+  assert.equal(state(issue9()), "none");
+  // The work alone, however it ended, is no review of it.
+  const built = {
+    id: "R1",
+    kind: "issue",
+    status: "completed",
+    stages: [{ kind: "implement", status: "completed" }],
+  };
+  assert.equal(state(issue9({ pipeline: built })), "none");
+  // The settings' reviewers: running, ended, and stopped halfway.
+  assert.equal(state(issue9({ postFixReview: chainOf(reviewerRun("R2", "running")) })), "live");
+  assert.equal(state(issue9({ postFixReview: chainOf(reviewerRun()) })), "done");
+  assert.equal(state(issue9({ postFixReview: chainOf(reviewerRun(), { stopped: true }) })), "none");
+  assert.equal(state(issue9({ postFixReview: chainOf(reviewerRun("R2", "failed")) })), "none");
+  // Known only by its runs' summaries, its findings were not read: not done yet.
+  const unread = chainOf({ id: "R2", status: "ended" });
+  assert.equal(state(issue9({ postFixReview: unread })), "none");
+
+  // A turn after the review changed the work: the review is of before it.
+  const reviewed = issue9({ postFixReview: chainOf(reviewerRun("R2")) });
+  assert.equal(state({ ...reviewed, workAt: 1 }), "done");
+  assert.equal(state({ ...reviewed, workAt: 3 }), "stale");
+  // What it found is open, until the work is changed after it.
+  const found = chainOf(reviewerRun("R2"), { findings: [finding("F1", "too short")] });
+  assert.deepEqual(reviewStandingOf(issue9({ postFixReview: found })), {
+    state: "open",
+    source: "here",
+    findings: 1,
+    why: "findings",
+  });
+  assert.equal(state(issue9({ postFixReview: found, workAt: 3 })), "stale");
+
+  // A lane that reviews its own work has not checked it: it is named, and counts for least.
+  const reviewedLane = {
+    ...built,
+    stages: [...built.stages, { kind: "reviewPropose", status: "completed" }],
+  };
+  assert.equal(state(issue9({ pipeline: reviewedLane })), "lane");
+  assert.equal(
+    state(issue9({ pipeline: reviewedLane, postFixReview: chainOf(reviewerRun()) })),
+    "done",
+  );
+
+  // The thread speaks for the pull request only when that is the one it opened.
+  const other = { ...draft9, number: 12 };
+  assert.equal(
+    state(issue9({ linkedPrItem: other, postFixReview: chainOf(reviewerRun()) })),
+    "none",
+  );
+  assert.equal(state(issue9({ linkedPrItem: other, pipeline: reviewedLane })), "none");
+
+  // A read-only review of the pull request, running and done; its fix is no review, and one
+  // that came after the review makes it a review of before.
+  const reader = (status, extra = {}) => ({
+    id: "R3",
+    kind: "pullRequest",
+    status,
+    writablePr: false,
+    createdAt: 5,
+    ...extra,
+  });
+  assert.equal(state(issue9({ prReviewPipeline: reader("running") })), "live");
+  assert.equal(state(issue9({ prReviewPipeline: reader("completed") })), "done");
+  assert.equal(state(issue9({ prReviewPipeline: reader("failed") })), "none");
+  assert.equal(
+    state(issue9({ prReviewPipeline: reader("completed", { findings: [{ id: "F1" }] }) })),
+    "open",
+  );
+  assert.equal(state(issue9({ prReviewPipeline: reader("completed"), workAt: 4 })), "stale");
+  const fix = { id: "R4", kind: "pullRequest", status: "completed", writablePr: true };
+  assert.equal(state(issue9({ prReviewPipeline: fix })), "none");
+  const prItem = (extra) => ({ id: "pr:/r::9", kind: "pr", number: 9, hubItem: draft9, ...extra });
+  assert.equal(state(prItem({ pipeline: reader("completed") })), "done");
+  assert.equal(state(prItem({ pipeline: fix })), "none");
+  assert.equal(
+    state(prItem({ pipeline: { ...fix, createdAt: 9 }, prReviewPipeline: reader("completed") })),
+    "stale",
+  );
+
+  // Posted from here: clean is done, with comments it is open. Decided on GitHub by whoever
+  // reviewed it there: approved is done, changes requested is open.
+  const posted = (commentsCount) => ({ verdict: "comment", commentsCount });
+  assert.equal(state(issue9({ submittedPrReview: posted(0) })), "done");
+  assert.equal(state(issue9({ submittedPrReview: posted(2) })), "open");
+  const decided = (reviewDecision) => ({ ...draft9, reviewDecision });
+  assert.equal(state(issue9({ linkedPrItem: decided("APPROVED") })), "done");
+  assert.equal(state(prItem({ hubItem: decided("APPROVED") })), "done");
+  assert.deepEqual(reviewStandingOf(issue9({ linkedPrItem: decided("CHANGES_REQUESTED") })), {
+    state: "open",
+    source: "github",
+    findings: 0,
+    why: "changes",
+  });
+  assert.equal(state(issue9({ linkedPrItem: decided("REVIEW_REQUIRED") })), "none");
+  // What was found outranks a clean review elsewhere.
+  assert.equal(state(issue9({ linkedPrItem: decided("APPROVED"), postFixReview: found })), "open");
+});
+
+test("the Review stage's dock leads with what the stage waits for", () => {
+  const ids = (acts) => acts.map((act) => (act.main ? `${act.id}!` : act.id));
+  const all = { work: true, review: true, findings: true, pr: true, ready: true, merge: true };
+  const standing = (state) => ({ state, source: "here", findings: 0, why: null });
+  const draft = (next, state = "none", can = all) =>
+    ids(reviewStageActs({ next, standing: standing(state), isDraft: true, can }));
+  // A fresh draft, one reviewed before the last commits, and one only its lane reviewed:
+  // Review is the main action, Mark ready stands by it.
+  for (const state of ["none", "stale", "lane"]) {
+    assert.deepEqual(draft("review", state), ["ready", "review!"], state);
+  }
+  assert.deepEqual(draft("wait", "live"), ["ready", "review!"]);
+  // Reviewed: marking it ready is next, and the review can be run again.
+  assert.deepEqual(draft("ready", "done"), ["review", "ready!"]);
+  // What a review found is next: Mark ready never leads over it.
+  assert.deepEqual(draft("fix", "open"), ["review", "ready", "findings!"]);
+  assert.deepEqual(draft("fix", "open", { ready: true }), ["ready"]);
+  // Nothing here can review it: Mark ready is offered, and still does not lead.
+  assert.deepEqual(draft("review", "none", { ready: true }), ["ready"]);
+  // A fix the checks wait for leads; without one, nothing does.
+  assert.deepEqual(draft("fix-ci", "none", { ...all, fix: true }), ["review", "ready", "fix!"]);
+  assert.deepEqual(draft("fix-ci"), ["review", "ready"]);
+  // A run that asks or still works, and commits to push, are the work's: Mark ready is out.
+  assert.deepEqual(draft("respond"), ["work!"]);
+  assert.deepEqual(draft("work"), ["work!"]);
+  assert.deepEqual(draft("push", "done"), ["review", "work!"]);
+  assert.deepEqual(draft("respond", "none", { ready: true, review: true }), []);
+  // A review that waits to be posted is posted from the pull request's own item.
+  assert.deepEqual(draft("submit"), ["review", "ready", "pr!"]);
+  // Ready already: no Mark ready, and the merge leads once that is next.
+  const ready = (next, state) =>
+    ids(reviewStageActs({ next, standing: standing(state), can: all }));
+  assert.deepEqual(ready("review", "none"), ["review!"]);
+  assert.deepEqual(ready("wait", "done"), ["review"]);
+  assert.deepEqual(ready("merge", "done"), ["review", "merge!"]);
+  // Merged or closed: nothing is offered.
+  for (const prState of ["merged", "closed"]) {
+    assert.deepEqual(reviewStageActs({ next: null, prState, isDraft: true, can: all }), []);
+  }
+});
+
+test("Mark ready says that it starts CI and reviews nothing", () => {
+  assert.equal(MARK_READY_LABEL, "Mark ready (starts CI)");
+  for (const state of ["done", "none", "stale", "open", "lane", "live"]) {
+    const standing = { state, source: "here", findings: 2, why: "findings" };
+    const title = markReadyTitle(standing);
+    assert.match(title, /Promotes the draft on GitHub, which starts its CI/);
+    assert.match(title, /does not review/);
+    assert.equal(/second click confirms/.test(title), state !== "done", state);
+    assert.equal(/click again/.test(markReadyAsk(standing)), state !== "done", state);
+  }
+  assert.match(markReadyTitle({ state: "stale" }), /before the last commits/);
+  assert.match(markReadyTitle({ state: "open", why: "changes" }), /Changes were requested/);
+  assert.match(markReadyTitle({ state: "lane" }), /Only the lane/);
+});
+
+test("Mark ready leads only after a review that is done, and otherwise asks before it acts", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  withPage(() => {
+    let now = 0;
+    const ran = [];
+    const make = (state, main = true) =>
+      markReadyPill({
+        standing: { state, source: "here", findings: 1, why: "findings" },
+        main,
+        run: () => ran.push(state),
+        clock: () => now,
+      });
+
+    // Done: it may lead, and one click runs it.
+    const sure = make("done");
+    assert.ok(sure.names.has("dock-main") && sure.names.has("is-main"));
+    click(sure);
+    assert.deepEqual(ran, ["done"]);
+    // The same key whether it leads or not: focus given back by key never lands on it from
+    // another main button.
+    assert.equal(sure.dataset.focusKey, "mark-ready");
+    assert.equal(make("done", false).dataset.focusKey, "mark-ready");
+
+    for (const state of ["none", "stale", "open", "lane", "live"]) {
+      ran.length = 0;
+      const button = make(state);
+      assert.ok(!button.names.has("dock-main") && !button.names.has("is-main"), state);
+      assert.equal(button.dataset.focusKey, "mark-ready");
+      assert.match(withClass(button, "mark-ready-ask")[0].textContent, /click again$/);
+      // The first click asks; a second right on it is the same gesture, and does nothing.
+      click(button);
+      assert.ok(button.names.has("is-armed"), state);
+      now += CONFIRM_AFTER_MS - 1;
+      click(button);
+      assert.deepEqual(ran, [], `${state}: a double click`);
+      assert.ok(button.names.has("is-armed"));
+      // Holding it down is no answer either.
+      button.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0 }));
+      t.mock.timers.tick(ARMED_FOR_MS - 1);
+      assert.deepEqual(ran, [], `${state}: a hold`);
+      now += 1;
+      click(button);
+      assert.deepEqual(ran, [state]);
+      assert.ok(!button.names.has("is-armed"));
+    }
+
+    // Left alone, or the focus gone, the question is taken back: the next click asks again.
+    ran.length = 0;
+    const left = make("none");
+    click(left);
+    t.mock.timers.tick(ARMED_FOR_MS);
+    assert.ok(!left.names.has("is-armed"), "after a while");
+    now += ARMED_FOR_MS;
+    click(left);
+    assert.ok(left.names.has("is-armed"));
+    left.dispatchEvent(new Event("blur"));
+    assert.ok(!left.names.has("is-armed"), "on blur");
+    now += 1000;
+    click(left);
+    assert.deepEqual(ran, []);
+    now += 1000;
+    click(left);
+    assert.deepEqual(ran, ["none"]);
+  });
+});
+
+test("the Review stage shows the pull request as it stands, and leads with what is next", () => {
+  withPage(() => {
+    const calls = [];
+    const on = (name) => () => calls.push(name);
+    const can = {
+      onMarkReady: on("ready"),
+      onReview: on("review"),
+      onOpenReview: on("open-review"),
+      onReviewPr: on("pr"),
+      onChanges: on("changes"),
+      onOpenPr: on("open-pr"),
+      onOpenWork: on("work"),
+      onMerge: on("merge"),
+      nowMs: 4_600_000,
+    };
+    const draw = (item) => {
+      const stage = reviewStageOf(item);
+      const built = buildReviewStage(item, stage, can);
+      const [head] = built.nodes;
+      const rows = built.nodes.flatMap((node) => withClass(node, "sheet-row"));
+      return {
+        stage,
+        head,
+        title: withClass(head, "hub-pane-title")[0].textContent,
+        review: head.dataset.review,
+        rows: rows.map((line) => [line.dataset.row, line.textContent, line.tagName]),
+        linked: rows.filter((line) => line.names.has("is-link")).map((line) => line.tagName),
+        lamps: built.nodes.some((node) => node.names.has("lamps")),
+        dock: dockOf(built.acts),
+        acts: built.acts,
+      };
+    };
+
+    // A fresh draft: not reviewed, said once; one line for the checks that have not run.
+    const fresh = draw(issue9());
+    assert.equal(fresh.title, "Draft PR #9 · not reviewed");
+    assert.equal(fresh.review, "none");
+    assert.deepEqual(fresh.dock, ["Mark ready (starts CI)", "Review!"]);
+    assert.equal(fresh.lamps, false);
+    assert.deepEqual(
+      fresh.rows.map(([key]) => key),
+      ["changes", "pr", "checks"],
+    );
+    assert.match(fresh.rows.at(-1)[1], /Not run · CI starts when you mark it ready/);
+    assert.match(fresh.head.textContent, /CI starts when you mark it ready/);
+    // Only rows that lead somewhere are buttons, and only those look like links.
+    assert.deepEqual(fresh.linked, ["button", "button"]);
+    assert.equal(fresh.rows.at(-1)[2], "div");
+    assert.equal(JSON.stringify(fresh.rows).match(/[Nn]ot reviewed/g), null);
+
+    // Reviewed, and nothing changed since: Mark ready leads, in one click.
+    const clean = chainOf(reviewerRun("R2"));
+    const reviewed = draw(issue9({ postFixReview: clean, workAt: 1 }));
+    assert.equal(reviewed.title, "Draft PR #9 · reviewed");
+    assert.deepEqual(reviewed.dock, ["Review again", "Mark ready (starts CI)!"]);
+    assert.match(reviewed.rows[0][1], /Review.*Fake · 1h ago/);
+    click(reviewed.acts.at(-1));
+    assert.deepEqual(calls, ["ready"]);
+
+    // A turn after the review: reviewed before the last commits, Review leads again and Mark
+    // ready asks first.
+    const stale = draw(issue9({ postFixReview: clean, workAt: 3 }));
+    assert.equal(stale.title, "Draft PR #9 · reviewed before the last commits");
+    assert.equal(stale.review, "stale");
+    assert.deepEqual(stale.dock, ["Mark ready (starts CI)", "Review again!"]);
+    assert.equal(stale.stage.headline, "Draft PR · reviewed before the last commits");
+    calls.length = 0;
+    click(stale.acts[0]);
+    assert.deepEqual(calls, [], "asked first");
+    assert.match(withClass(stale.acts[0], "mark-ready-ask")[0].textContent, /Review is old/);
+
+    // A review with findings: they are listed, and lead; Mark ready does not.
+    const found = chainOf(reviewerRun("R2"), {
+      findings: [1, 2, 3, 4, 5, 6, 7].map((n) => finding(`F${n}`, `finding ${n}`)),
+    });
+    const open = draw(issue9({ postFixReview: found }));
+    assert.equal(open.title, "Draft PR #9 · 7 findings open");
+    assert.equal(open.stage.next, "fix");
+    assert.deepEqual(open.dock, ["Review again", "Mark ready (starts CI)", "See the findings!"]);
+    const listed = open.rows.filter(([key]) => key.startsWith("finding"));
+    assert.equal(listed.length, 6, "five, and a line for the rest");
+    assert.match(listed[0][1], /F1 · finding 1.*src\/a\.rs:3 · accepted/);
+    assert.match(listed.at(-1)[1], /and 2 more/);
+
+    // Only the lane reviewed it: said so, and an independent review still leads.
+    const laneOnly = draw(
+      issue9({
+        pipeline: {
+          id: "R1",
+          kind: "issue",
+          status: "completed",
+          stages: [{ kind: "reviewPropose", status: "completed" }],
+        },
+      }),
+    );
+    assert.equal(laneOnly.title, "Draft PR #9 · reviewed in the lane");
+    assert.deepEqual(laneOnly.dock, ["Mark ready (starts CI)", "Review!"]);
+    assert.match(withClass(laneOnly.acts[0], "mark-ready-ask")[0].textContent, /Lane review only/);
+
+    // Commits not pushed: the push leads, from the work, and Mark ready is not offered.
+    const ahead = issue9({ postFixReview: clean, workAt: 1 });
+    ahead.thread = { ...ahead.thread, tip: "c" };
+    const unpushed = draw(ahead);
+    assert.equal(unpushed.stage.next, "push");
+    assert.deepEqual(unpushed.dock, ["Review again", "Push…!"]);
+    assert.equal(unpushed.title, "Draft PR #9 · commits not pushed");
+    calls.length = 0;
+    click(unpushed.acts.at(-1));
+    assert.deepEqual(calls, ["work"]);
+
+    // Merged, or closed, by the thread's own record: that is said, and nothing is offered.
+    for (const state of ["merged", "closed"]) {
+      const over = issue9({ linkedPrItem: null, postFixReview: clean });
+      over.thread = { ...over.thread, pullRequest: { url: PR9, state, isDraft: true } };
+      const gone = draw(over);
+      assert.equal(gone.title, `PR #9 · ${state}`);
+      assert.equal(gone.review, state);
+      assert.deepEqual(gone.dock, []);
+    }
+  });
+});
+
+test("a pull request's own stages lead with Mark ready only when its Review stage does", () => {
+  withPage(() => {
+    const prItem = (hubItem, extra = {}) => ({
+      id: "pr:/r::9",
+      kind: "pr",
+      number: 9,
+      isActiveRepo: true,
+      hubItem,
+      ...extra,
+    });
+    const readinessOf = (item) => {
+      const stage = reviewStageOf(item);
+      const built = buildPrReadiness(item.hubItem, {
+        onMarkReady: () => {},
+        standing: stage.review,
+        next: stage.next,
+      });
+      return [stage.headline, dockOf(built.acts)];
+    };
+    // Approved on GitHub: the headline says to mark it ready, and so does the dock.
+    const approved = prItem({ ...draft9, reviewDecision: "APPROVED" });
+    assert.deepEqual(readinessOf(approved), [
+      "Draft PR reviewed · mark ready to start CI",
+      ["Mark ready (starts CI)!"],
+    ]);
+    assert.deepEqual(readinessOf(prItem(draft9)), [
+      "Draft PR open · review before triggering CI",
+      ["Mark ready (starts CI)"],
+    ]);
+    assert.deepEqual(readinessOf(prItem({ ...draft9, reviewDecision: "CHANGES_REQUESTED" })), [
+      "Changes requested on GitHub",
+      ["Mark ready (starts CI)"],
+    ]);
+
+    // The merge checklist reads the same stage.
+    const merge = (item) =>
+      dockOf(buildMergeChecklistStage(item, { onMarkReady: () => {}, onReview: () => {} }).acts);
+    assert.deepEqual(merge(approved), ["Mark ready (starts CI)!"]);
+    assert.deepEqual(merge(prItem(draft9)), ["Mark ready (starts CI)", "Review!"]);
+    const stale = issue9({ postFixReview: chainOf(reviewerRun("R2")), workAt: 3 });
+    assert.deepEqual(merge(stale), ["Mark ready (starts CI)", "Review!"]);
+  });
+});
+
+test("the Review stage opens on the work while a run asks or still changes it", () => {
+  const issue = issue9({ pipeline: { id: "R1", kind: "issue", status: "completed" } });
+  const stage = (next) => ({ id: "review_ci", state: "attention", next });
+  assert.equal(reviewSubModeFor(issue, stage("review")), "ci");
+  assert.equal(reviewSubModeFor(issue, stage("push")), "ci");
+  assert.equal(reviewSubModeFor(issue, stage("respond")), "embedded");
+  assert.equal(reviewSubModeFor(issue, stage("work")), "embedded");
 });
