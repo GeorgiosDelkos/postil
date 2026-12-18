@@ -332,12 +332,15 @@ async function prompt(id, params) {
     case "pipeline-finds":
     case "pipeline-pr":
     case "pipeline-pr-finds":
+    case "pipeline-pr-refused":
     case "pipeline-planner-edits": {
       const promptText = blocks[0] ?? "";
       // The pull request an agent writes between marks when its prompt asks for one.
       const pullRequest = (title, body) =>
         `<pull-request>\n<title>${title}</title>\n<body>\n${body}\n</body>\n</pull-request>`;
-      const writesPr = scenario === "pipeline-pr" || scenario === "pipeline-pr-finds";
+      const writesPr = ["pipeline-pr", "pipeline-pr-finds", "pipeline-pr-refused"].includes(
+        scenario,
+      );
       const finds = scenario === "pipeline-finds" || scenario === "pipeline-pr-finds";
       // A planner, which may only read, that changes a file all the same.
       if (scenario === "pipeline-planner-edits" && promptText.includes("Lead Architect")) {
@@ -421,6 +424,10 @@ async function prompt(id, params) {
           say(
             `Implemented changes.\n\n${written}\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``,
           );
+          // A turn that ends badly after it wrote all of that.
+          if (scenario === "pipeline-pr-refused") {
+            return send({ id, result: { stopReason: "refusal" } });
+          }
         } else {
           say("Implemented changes.");
         }

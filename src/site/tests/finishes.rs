@@ -206,6 +206,37 @@ fn the_judge_that_fixes_has_the_say_on_the_pull_request_s_text() {
     assert!(!body.contains("Runs no longer wait"), "{body}");
 }
 
+/// A turn that ends badly logs no pull request, however whole the one its reply holds: its
+/// work is not what a pull request would be opened with.
+#[test]
+fn a_turn_that_ends_badly_logs_no_pull_request() {
+    let (_repo, site, nudges, _gh, _bare) = published("finish-refused", "pipeline-pr-refused");
+    let id = start(&site, &issue("easy", 61, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "failed");
+    assert!(done["pullText"].is_null(), "{done}");
+    let implement = done["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stage| stage["kind"] == "implement")
+        .and_then(|stage| stage["runId"].as_str())
+        .unwrap_or_else(|| panic!("no implementer's run in {done}"));
+    let run = get_json(&site, &format!("{RUN}?id={implement}"));
+    let entries = run["entries"].as_array().unwrap();
+    assert!(
+        entries.iter().any(|entry| entry["kind"] == "message"
+            && entry["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("<pull-request>")),
+        "{run}"
+    );
+    assert!(
+        entries.iter().all(|entry| entry["kind"] != "pullText"),
+        "{run}"
+    );
+}
+
 /// An agent that wrote no pull request leaves Postil to put one together, from the message
 /// its implementer ended on alone: never from what it said before that.
 #[test]
