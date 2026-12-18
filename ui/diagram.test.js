@@ -19,6 +19,7 @@ import {
   fileMarks,
   fitTransform,
   innermost,
+  clearSpot,
   layoutDiagram,
   nearestNode,
   nodeAtLine,
@@ -103,6 +104,48 @@ test("a boundary with children is drawn around them, and one without is a card",
   const toGroup = laid.edges.find(({ edge }) => edge.to === "D1.1");
   assert.equal(toGroup.points.length, 2);
   assert.ok(toGroup.points.every((point) => Number.isFinite(point.x) && Number.isFinite(point.y)));
+});
+
+test("a straight edge's label goes where no card is over the line", () => {
+  const line = [
+    { x: 0, y: 0 },
+    { x: 0, y: 480 },
+  ];
+  const half = { x: 40, y: 10 };
+  // A card over the middle of the line: the longer free stretch is under it.
+  const card = { x: -50, y: 100, width: 100, height: 100 };
+  const spot = clearSpot(line, [card], half);
+  assert.equal(spot.x, 0);
+  assert.ok(spot.y > 210 + half.y && spot.y < 480, `${spot.y}`);
+  // A card beside the line, further than half a label: the middle.
+  assert.deepEqual(clearSpot(line, [{ ...card, x: 41 }], half), { x: 0, y: 240 });
+  assert.equal(clearSpot(line, [{ x: -50, y: -50, width: 100, height: 600 }], half), null);
+
+  // The label of an edge into a boundary keeps clear of the card the edge passes under.
+  const nodes = [
+    node("D1.1"),
+    node("D1.2"),
+    node("D1.3", { group: "D1.2" }),
+    node("D1.4", { group: "D1.2" }),
+  ];
+  const edges = [
+    { from: "D1.3", to: "D1.4" },
+    { from: "D1.1", to: "D1.4", label: "asserts" },
+  ];
+  const laid = layoutDiagram(
+    { id: "D1", run: "R1", kind: "process", nodes, edges },
+    dagre,
+    new Map(),
+  );
+  const { labelPos } = laid.edges[1];
+  const over = laid.nodes.filter(
+    (box) =>
+      labelPos.x > box.x &&
+      labelPos.x < box.x + box.width &&
+      labelPos.y > box.y &&
+      labelPos.y < box.y + box.height,
+  );
+  assert.deepEqual(over, []);
 });
 
 test("200 nodes and 260 edges lay out, with edges across boundaries drawn straight", () => {

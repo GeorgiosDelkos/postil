@@ -1056,7 +1056,7 @@ body.resizing * {
 }
 
 .note-status {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -1067,8 +1067,13 @@ body.resizing * {
   font-family: "Geist", system-ui, sans-serif;
 }
 
+/* The place gives way first: the status says what became of the note. */
 .note-place {
-  flex: none;
+  flex: 0 100 auto;
+  min-width: 6ch;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .note.needs {

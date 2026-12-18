@@ -266,13 +266,13 @@ export function picker(select) {
 
 // A picker of `slot`'s model, among those `report` says its agent offers, with a dim line
 // under it while the agent is asked or when it could not say. `choose` gets the model id, or
-// null for the agent's default.
-export function modelSelect(key, slot, report, choose, { disabled = false } = {}) {
+// null for the agent's default. `of` names the slot among others, which may have the same agent.
+export function modelSelect(key, slot, report, choose, { disabled = false, of = "" } = {}) {
   const node = el("div", "model-select");
   const options = modelSelectOptions(report, slot.model);
   const select = selectBox(
     key,
-    `Model for ${slot.name}`,
+    `Model for ${of ? `${of}, ${slot.name}` : slot.name}`,
     options,
     slot.model ?? "",
     (value) => choose(value || null),
@@ -524,7 +524,7 @@ export function reviewerControls(
       slot,
       models[name],
       (chosen) => onModel(index, chosen),
-      { disabled },
+      { disabled, of: `reviewer ${index + 1}` },
     );
     const action = (icon, label, key, run) => {
       const button = controlButton("", key, run, "icon-button");

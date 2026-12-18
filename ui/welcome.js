@@ -37,6 +37,8 @@ export function welcomeScreen({
   let quoteLoadedOnce = false;
   let quoteBusy = false;
   let recentProjects = [];
+  // Whether the list was read: empty before that says nothing.
+  let recentKnown = false;
   let recentGen = 0;
   const removing = new Set();
   // Checked before the dialog opens too, so a folder is never chosen only to be refused.
@@ -182,7 +184,10 @@ export function welcomeScreen({
   }
 
   function drawGreeting() {
-    $("welcome-title").textContent = userName ? `Where were we, ${userName}?` : "Where were we?";
+    // Nowhere yet, before the first project.
+    const said = recentProjects.length === 0 && recentKnown ? "Welcome" : "Where were we";
+    const mark = said === "Welcome" ? "." : "?";
+    $("welcome-title").textContent = userName ? `${said}, ${userName}${mark}` : `${said}${mark}`;
     $("welcome-quote").textContent = `“${currentQuote.quote}” ${currentQuote.author}`;
   }
 
@@ -372,6 +377,8 @@ export function welcomeScreen({
     const response = await fetch("api/recent");
     if (gen !== recentGen || removing.size > 0) return;
     recentProjects = response.ok ? await response.json() : [];
+    recentKnown = response.ok;
+    drawGreeting();
     drawProjects();
   }
 

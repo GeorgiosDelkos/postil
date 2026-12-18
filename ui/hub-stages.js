@@ -583,7 +583,9 @@ export function buildMergeChecklistStage(
       ? mainPill("Mark ready", "check", () => onMarkReady(prHub, ready), "cyan")
       : null;
   if (canOpenEmbedded && onOpenEmbeddedControls) {
-    const open = mainPill("Merge or push", "gitMerge", () => onOpenEmbeddedControls(), "cyan");
+    // The work's own dock merges or pushes: this one says which is next there.
+    const next = unpushed ? "Push…" : conflicts ? "Merge or push" : "Merge…";
+    const open = mainPill(next, "gitMerge", () => onOpenEmbeddedControls(), "cyan");
     if (ready) open.classList.remove("is-main", "dock-main", "tone-cyan");
     acts.push(open);
   } else if (!item.isActiveRepo && item.pipeline && onSwitchRepo) {

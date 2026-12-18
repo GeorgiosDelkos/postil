@@ -57,11 +57,21 @@ export function layoutDiagram(diagram, dagre, cache) {
     byId.set(node.id, placed);
     (parents.has(node.id) ? groups : nodes).push(placed);
   }
-  const edges = diagram.edges.map((edge, index) => ({
-    edge,
-    points: geometry.points[index] ?? straight(byId.get(edge.from), byId.get(edge.to)),
-    labelPos: geometry.labelPos[index] ?? null,
-  }));
+  // An edge dagre did not route is drawn straight, under the cards between its ends: its
+  // label goes where none of them is over the line. Kept with the geometry, as it is as dear.
+  geometry.spots ??= new Map();
+  const edges = diagram.edges.map((edge, index) => {
+    const points = geometry.points[index] ?? straight(byId.get(edge.from), byId.get(edge.to));
+    let labelPos = geometry.labelPos[index] ?? null;
+    if (!labelPos && edge.label && !geometry.points[index]) {
+      if (!geometry.spots.has(index)) {
+        const half = { x: Math.min(26, edge.label.trim().length) * 3 + 8, y: 10 };
+        geometry.spots.set(index, clearSpot(points, nodes, half));
+      }
+      labelPos = geometry.spots.get(index);
+    }
+    return { edge, points, labelPos };
+  });
   return { width: geometry.width, height: geometry.height, nodes, groups, edges, byId };
 }
 
@@ -343,6 +353,35 @@ function straight(from, to) {
   const a = centre(from);
   const b = centre(to);
   return [border(from, a, b), border(to, b, a)];
+}
+
+// The middle of the longest stretch of the line from `a` to `b` where a label of half the size
+// `half` is over none of `boxes`, or null when one is everywhere: the line's own middle then.
+export function clearSpot([a, b], boxes, half) {
+  const STEPS = 48;
+  const at = (step) => ({
+    x: a.x + ((b.x - a.x) * step) / STEPS,
+    y: a.y + ((b.y - a.y) * step) / STEPS,
+  });
+  const covered = ({ x, y }) =>
+    boxes.some(
+      (box) =>
+        x > box.x - half.x &&
+        x < box.x + box.width + half.x &&
+        y > box.y - half.y &&
+        y < box.y + box.height + half.y,
+    );
+  let best = null;
+  let from = null;
+  for (let step = 0; step <= STEPS + 1; step += 1) {
+    const free = step <= STEPS && !covered(at(step));
+    if (free && from === null) from = step;
+    if (!free && from !== null) {
+      if (!best || step - from > best.length) best = { from, length: step - from };
+      from = null;
+    }
+  }
+  return best ? at(best.from + (best.length - 1) / 2) : null;
 }
 
 // Where the ray from `inside`, the centre of `box`, towards `toward` crosses the box's border.

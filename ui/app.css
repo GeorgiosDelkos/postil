@@ -295,6 +295,12 @@ kbd {
   line-height: 1.6;
 }
 
+/* Focus mode hides the file list, so no file is to be picked there. */
+body.focus-mode .out-of-focus,
+body:not(.focus-mode) .in-focus {
+  display: none;
+}
+
 /* A text field: the file filter, the agent form's inputs, and the text areas of a question,
    a follow-up and a note's edit. Each field's own rule, later in the file, sets its size. */
 .field {

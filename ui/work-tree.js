@@ -844,7 +844,7 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
             : "Open PR"
           : review && !turnLive && review.findingsCount > 0
             ? `${review.findingsCount === 1 ? "1 finding" : `${review.findingsCount} findings`}`
-            : entryStatusWord(latest);
+            : (ENDED_AS[turnLive ? "" : thread?.state] ?? entryStatusWord(latest));
   const sub = `${root.agent} · ${statusText}`;
   const initial = Array.from(title)[0] ?? "R";
 
@@ -883,6 +883,9 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
     },
   };
 }
+
+// What became of a thread's changes says more of a finished one than how its last run ended.
+const ENDED_AS = { applied: "Applied", discarded: "Discarded" };
 
 function matchesFilterAndQuery(node, filter, needle) {
   if (filter === "pipelines" && node.kind !== "pipeline") return false;

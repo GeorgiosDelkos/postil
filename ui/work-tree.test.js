@@ -102,6 +102,21 @@ function prPipeline(overrides = {}) {
 }
 
 describe("buildWorkTree", () => {
+  it("says what became of a finished thread's changes", () => {
+    const ended = (id) => ({ id, agent: "Claude", status: "ended", endReason: "end_turn" });
+    const state = { R1: "applied", R2: "discarded", R3: "open" };
+    const tree = buildWorkTree({
+      runIndex: [ended("R1"), ended("R2"), ended("R3"), { ...ended("R4"), status: "running" }],
+      // A run goes on in a thread that was applied before: that is said of it first.
+      threadOf: (id) => ({ id, state: state[id] ?? "applied", fork: "a", tip: "a" }),
+    });
+    const said = new Map(tree.allRoots.map((node) => [node.key, node.sub]));
+    assert.equal(said.get("thread:R1"), "Claude · Applied");
+    assert.equal(said.get("thread:R2"), "Claude · Discarded");
+    assert.equal(said.get("thread:R3"), "Claude · Done");
+    assert.ok(!said.get("thread:R4").includes("Applied"), said.get("thread:R4"));
+  });
+
   it("nests Plan Gate, Run, and Review sub-work under an Issue pipeline", () => {
     const tree = buildWorkTree({
       pipelines: [issuePipeline()],

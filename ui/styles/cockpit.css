@@ -1468,12 +1468,28 @@ button.sheet-row:hover {
   line-height: 20px;
 }
 
-.hero-sub > * {
+/* A part and the dot before it. The line starts a dot and a gap to the left of what shows of
+   it, so the dot of the first part of each line is cut off. */
+.hero-sub {
+  margin-left: -16px;
+  clip-path: inset(0 0 0 16px);
+}
+
+.hero-part {
+  display: flex;
+  gap: 8px;
   flex: none;
+  min-width: 0;
   max-width: 100%;
 }
 
-.hero-sub > code {
+.hero-dot {
+  flex: none;
+  width: 8px;
+  text-align: center;
+}
+
+.hero-part > code {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
