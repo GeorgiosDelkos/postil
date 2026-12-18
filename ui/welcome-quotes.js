@@ -152,8 +152,8 @@ export function partOfDay(date = new Date()) {
   return "night";
 }
 
-// What stands over the greeting: the part of the day, and the day, in the reader's `locale`.
-export function dayLine(date = new Date(), locale = undefined) {
+// What stands over the greeting: the part of the day, and the day, in the page's language.
+export function dayLine(date = new Date(), locale = "en") {
   const day = date.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long" });
   const part = partOfDay(date);
   const said = part === "night" ? "Late night" : `Good ${part}`;

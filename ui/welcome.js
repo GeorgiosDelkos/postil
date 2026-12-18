@@ -246,18 +246,24 @@ export function welcomeScreen({
   function showWelcome() {
     leaveFocus();
     document.body.classList.add("welcome-mode");
+    const wasHidden = welcomeEl.hidden;
     welcomeEl.hidden = false;
     // A question hidden with the screen (a draft to save first) still stands.
     if (asking !== null) $("welcome-error").hidden = false;
-    // The parts come in one after another, once: what is drawn again later stands still.
-    welcomeEl.classList.add("is-arriving");
-    clearTimeout(arriving);
-    arriving = setTimeout(() => welcomeEl.classList.remove("is-arriving"), ARRIVE_MS);
-    arriving.unref?.();
+    // The parts come in one after another, once: what is drawn again later stands still, as
+    // does a screen shown again while it shows (an open that failed).
+    if (wasHidden) {
+      welcomeEl.classList.add("is-arriving");
+      clearTimeout(arriving);
+      arriving = setTimeout(() => welcomeEl.classList.remove("is-arriving"), ARRIVE_MS);
+      arriving.unref?.();
+    }
     drawDay();
     drawGreeting();
     if (loadQuote && !quoteLoadedOnce) void refreshQuote();
-    drawProjects();
+    // With no project open, the list waits to be read: Open a folder alone would look like a
+    // first run for a moment.
+    if (recentKnown || state.projectOpen) drawProjects();
     void loadRecent();
     onToggle();
     focusTile($("recent").firstElementChild);
@@ -339,6 +345,8 @@ export function welcomeScreen({
     }
     const entries = [...$("recent").children];
     if (/^[1-9]$/.test(event.key)) {
+      // A key held down opens once, and nothing opens over a project that is opening.
+      if (event.repeat || state.switching) return false;
       const node = tileOf(entries[Number(event.key) - 1]);
       // The last line is Open a folder, which has no number.
       if (!node || node === entries.at(-1) || node.disabled) return false;
@@ -494,9 +502,12 @@ export function welcomeScreen({
     const response = await fetch("api/recent");
     if (gen !== recentGen || removing.size > 0) return;
     recentProjects = response.ok ? await response.json() : [];
+    const waited = !recentKnown && !state.projectOpen;
     recentKnown = response.ok;
     drawGreeting();
     drawProjects();
+    // Nothing was drawn to take the focus as the screen showed.
+    if (waited && !welcomeEl.hidden) focusTile($("recent").firstElementChild);
   }
 
   $("welcome-quote").addEventListener("click", () => void refreshQuote({ fresh: true }));

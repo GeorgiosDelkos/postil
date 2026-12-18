@@ -2502,6 +2502,7 @@ body.welcome-mode > .hub {
   color: var(--text-strong);
   font: 500 44px/50px var(--serif);
   letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
   text-wrap: balance;
 }
 
@@ -2552,12 +2553,14 @@ body.welcome-mode > .hub {
 }
 
 .welcome-quote-more {
-  color: var(--note);
-  opacity: 0;
-  transition: opacity 160ms ease;
+  opacity: 0.6;
+  transition:
+    color 160ms ease,
+    opacity 160ms ease;
 }
 
 .welcome-quote:is(:hover, :focus-visible) .welcome-quote-more {
+  color: var(--note);
   opacity: 1;
 }
 
@@ -2620,7 +2623,9 @@ body.welcome-mode > .hub {
 .project-tile {
   --c: var(--accent);
   display: grid;
-  grid-template-columns: 2ch 32px minmax(0, max-content) minmax(16px, 1fr) minmax(0, max-content);
+  grid-template-columns:
+    2ch 32px minmax(0, max-content) minmax(16px, 1fr)
+    fit-content(40%);
   align-items: center;
   gap: 12px;
   width: 100%;

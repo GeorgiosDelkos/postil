@@ -589,7 +589,27 @@ test("a digit opens the project it numbers, and the arrows move down and up the 
   assert.equal(welcome.key({ key: "1", target: { tagName: "INPUT" } }), false);
   assert.equal(welcomeEl.hidden, false);
 
+  // A key held down does not open again, and nothing opens over a project that is opening.
+  assert.equal(welcome.key({ key: "1", repeat: true }), false);
+  assert.equal(welcomeEl.hidden, false);
+
   // The open project is the first: its number leads back to it.
   assert.equal(welcome.key({ key: "1" }), true);
   assert.equal(welcomeEl.hidden, true);
+});
+
+test("with no project yet the page asks only for a folder, once the list was read", async () => {
+  setUp([]);
+  const welcomeEl = fakeElement();
+  const state = { projectOpen: false, repo: null, switching: false };
+  const welcome = await screen({ state, welcomeEl });
+  welcome.show();
+  const recent = document.getElementById("recent");
+  assert.equal(recent.children.length, 0, "nothing before the list is read");
+  assert.ok(!welcomeEl.classList.contains("is-first"));
+  await welcome.loadRecent();
+  assert.equal(recent.children.length, 1);
+  assert.ok(welcomeEl.classList.contains("is-first"));
+  assert.equal(document.activeElement, recent.children[0]);
+  assert.equal(welcome.key({ key: "1" }), false, "Open a folder has no number");
 });
