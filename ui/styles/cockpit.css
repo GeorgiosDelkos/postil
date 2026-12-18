@@ -415,6 +415,8 @@
   --line-who: 296px;
   --line-act: 112px;
   --line-future: 272px;
+  /* How far in a lane stands from the one it came from. */
+  --line-step: 20px;
   position: relative;
   display: grid;
   grid-template-rows: 40px minmax(0, 1fr);
@@ -702,15 +704,15 @@
    moment it began. `--depth` is how far down the line it is, `--rise` how many lanes up the
    other stands (line-view.js). */
 .line-lane.is-continued .line-who {
-  padding-left: calc(var(--depth, 1) * 20px);
+  padding-left: calc(var(--depth, 1) * var(--line-step));
 }
 
 .line-lane.is-continued::before {
   content: "";
   position: absolute;
   bottom: 23px;
-  left: calc(8px + var(--depth, 1) * 20px);
-  width: 10px;
+  left: calc(28px - var(--line-step) + var(--depth, 1) * var(--line-step));
+  width: calc(var(--line-step) - 10px);
   height: calc(var(--rise, 1) * 48px - 16px);
   border: solid color-mix(in srgb, var(--text-muted) 55%, transparent);
   border-width: 0 0 1.5px 1.5px;
@@ -846,10 +848,12 @@
   pointer-events: none;
 }
 
+/* A stage to come, `--at` steps past the Now line (line-view.js). */
 .line-next {
   position: absolute;
   z-index: 1;
   top: 50%;
+  left: calc(100% - var(--line-future) + var(--at, 1) * 48px);
   display: grid;
   place-items: center;
   width: 24px;
@@ -1071,6 +1075,13 @@
 .spine-stage.tone-fail .spine-rail {
   background: linear-gradient(90deg, color-mix(in srgb, var(--added) 55%, var(--canvas)), var(--c));
   box-shadow: 0 0 12px color-mix(in srgb, var(--c) 34%, transparent);
+}
+
+/* The way to a stage the work went past without stopping was travelled all the same: it is
+   not left grey between two stages that are done. */
+.spine-stage[data-state="skipped"]:has(~ :is(.tone-done, .tone-you, .tone-work, .tone-fail))
+  .spine-rail {
+  background: color-mix(in srgb, var(--added) 55%, var(--canvas));
 }
 
 .spine-stage[data-state="skipped"] .spine-head {
@@ -1421,9 +1432,16 @@ button.sheet-row:hover {
   border: 0;
 }
 
+/* The page ends behind the dock that floats over its foot: nothing of it shows again in the
+   strip under the dock, nor beside the dock's round corners. */
 .runs-detail-body {
   gap: 16px;
   padding: 16px 28px 104px;
+  mask-image: linear-gradient(
+    to bottom,
+    var(--text) calc(100% - 72px),
+    transparent calc(100% - 16px)
+  );
 }
 
 .runs-detail-body > * {
@@ -2219,11 +2237,18 @@ button.sheet-row:hover {
   .line {
     --line-who: 200px;
     --line-future: 64px;
+    --line-step: 16px;
   }
 
   .line-next:nth-last-child(n + 2),
   .line-repo {
     display: none;
+  }
+
+  /* The one stage left, where the work ends, stands in the one step there is room for:
+     further out it would be under the lane's button. */
+  .line-next {
+    left: calc(100% - var(--line-future) + 40px);
   }
 }
 

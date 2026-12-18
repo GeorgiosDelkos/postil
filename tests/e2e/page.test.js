@@ -6944,3 +6944,41 @@ test("the map is a view of its own, a node opens the code, and it can be put bes
   await page.locator("#code").waitFor();
   assert.ok(await page.locator("#map").isVisible(), "both");
 });
+
+test("a click on a line leaves the cursor there: c writes on it, again once put away, and j steps on", async (t) => {
+  const text = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n");
+  const { page } = await openProject(t, "plain", "new", { files: { "long.txt": `${text}\n` } });
+  await openFile(page, "long.txt");
+  await page.locator('#code-rows .ln[data-line="19"] .c').click();
+  assert.equal(await page.locator("#code-rows .ln.selected").count(), 0, "nothing selected");
+
+  const label = page.locator("#composer-host .composer-label");
+  await page.keyboard.press("c");
+  await label.filter({ hasText: "Note on line 20" }).waitFor();
+  await page.keyboard.type("A draft");
+  await page.keyboard.press("Escape");
+  await label.waitFor({ state: "detached" });
+  // The cursor is where the note was: the next one needs no step away and back.
+  await page.keyboard.press("q");
+  await label.filter({ hasText: "Ask on line 20" }).waitFor();
+  await page.keyboard.press("Escape");
+  await label.waitFor({ state: "detached" });
+
+  await page.locator('#code-rows .ln[data-line="9"] .c').click();
+  await page.keyboard.press("j");
+  await page.locator('#code-rows .ln.selected[data-line="10"]').waitFor();
+  assert.equal(await page.locator("#code-rows .ln.selected").count(), 1);
+});
+
+test("each way of the file list keeps what was typed in its own filter", async (t) => {
+  const { page } = await openProject(t);
+  const filter = page.locator("#filter");
+  await filter.fill("a.rs");
+  await page.locator("#mode-search").click();
+  assert.equal(await filter.inputValue(), "", "a file's name is not what to search for");
+  await filter.fill("bee");
+  await page.locator("#mode-files").click();
+  assert.equal(await filter.inputValue(), "a.rs");
+  await page.locator("#mode-search").click();
+  assert.equal(await filter.inputValue(), "bee");
+});

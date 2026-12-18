@@ -5,6 +5,7 @@
 // inline in the unified Work view.
 
 import { actOnSecondClick, el, keepFocus, statusIcon, uiIcon } from "./dom.js";
+import { plainTitle } from "./line-model.js";
 import { statusLine } from "./run.js";
 import { isPipelineActive, pipelineStatusLabel } from "./runs-overview.js";
 import {
@@ -199,13 +200,15 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     const itemId = node.meta?.pipelineId ?? node.meta?.threadId ?? node.key;
     btn.dataset.id = itemId;
     btn.dataset.focusKey = `inbox:${node.key}`;
-    btn.title = node.label;
+    btn.title = plainTitle(node.label);
 
     const mark = el("span", "inbox-mark");
-    if (MARK_ICON[node.mark]) mark.append(uiIcon(MARK_ICON[node.mark]));
+    if (MARK_ICON[node.mark] && !node.markIsLetter) mark.append(uiIcon(MARK_ICON[node.mark]));
     else mark.textContent = node.mark || "·";
     const text = el("span", "inbox-text");
-    text.append(el("span", "inbox-title", node.label), el("span", "inbox-sub", node.sub));
+    // The marks of inline code are not drawn here, so they are left out.
+    const title = el("span", "inbox-title", plainTitle(node.label));
+    text.append(title, el("span", "inbox-sub", node.sub));
     btn.append(mark, text);
     if (node.badge) {
       btn.append(el("span", `inbox-sub-badge tone-${node.tone}`, node.badge));

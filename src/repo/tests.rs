@@ -1430,7 +1430,7 @@ fn parse_grep_line_needs_all_four_fields() {
 }
 
 #[test]
-fn statuses_skip_a_rename_s_source_in_either_column() {
+fn statuses_list_a_rename_s_source_as_deleted_in_either_column() {
     let dir = TempDir::new("repo-file-statuses");
     let root = dir.path();
     git(root, &["init", "--quiet"]).unwrap();
@@ -1465,10 +1465,12 @@ fn statuses_skip_a_rename_s_source_in_either_column() {
     assert_eq!(
         found,
         [
+            ("aé.txt", "D"),
             ("b.txt", "R"),
             ("kept.txt", "M"),
             ("moved.txt", "R"),
             ("new.txt", "?"),
+            ("staged.txt", "D"),
         ]
     );
 }
@@ -1591,7 +1593,12 @@ fn files_and_statuses_matches_files_across_renames_and_untracked() {
     found.sort_unstable();
     assert_eq!(
         found,
-        [("kept.txt", "M"), ("moved.txt", "R"), ("new.txt", "?")]
+        [
+            ("kept.txt", "M"),
+            ("moved.txt", "R"),
+            ("new.txt", "?"),
+            ("old.txt", "D")
+        ]
     );
 }
 
