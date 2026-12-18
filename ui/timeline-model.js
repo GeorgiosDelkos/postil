@@ -129,11 +129,25 @@ function runAttentionReason(run) {
   return null;
 }
 
+// The number of run `id` ("R82" is 82), by which runs are told earlier from later; 0 for none.
+const runAt = (id) => (typeof id === "string" ? Number(id.slice(1)) || 0 : 0);
+
+const lastRunAt = (ids) => Math.max(0, ...ids.map(runAt));
+
 // What became of a thread's review by the settings' reviewers. `done` is a review that ran to
-// its end, with findings or without.
+// its end and was read, with findings or without: one known only by its runs' summaries, whose
+// findings were not read yet, is not. `at` is the number of its last run.
 export function summarizePostFixReview(postFixReview) {
   if (!postFixReview) {
-    return { live: false, failed: false, stopped: false, done: false, findings: 0, label: "" };
+    return {
+      live: false,
+      failed: false,
+      stopped: false,
+      done: false,
+      findings: 0,
+      label: "",
+      at: 0,
+    };
   }
   const live = Boolean(postFixReview.live || postFixReview.stages?.some((stage) => isLive(stage)));
   const hasFullStages =
@@ -157,35 +171,99 @@ export function summarizePostFixReview(postFixReview) {
     live,
     failed,
     stopped,
-    done: !live && !failed && !stopped,
+    done: Boolean(outcome) && !live && !failed && !stopped,
     findings,
     label: outcome?.label ?? "",
+    at: lastRunAt((postFixReview.stages ?? []).map((stage) => stage?.id)),
   };
 }
 
-// Whether the work of a pull request was reviewed: "live" while a review of it runs, "done"
-// once one is on record, else "none". On record is a review by the settings' reviewers that ran
-// to its end (`postFix`, as `summarizePostFixReview` gives it), a review stage one of
-// `pipelines` completed, a read-only review of the pull request that completed
-// (`readOnlyReview`) or was posted (`submitted`), and a review decided on GitHub (`prItem`).
-// Marking a draft ready starts its CI and reviews nothing, so it leads only after "done".
-export function reviewRecord({
-  postFix = null,
-  pipelines = [],
-  readOnlyReview = null,
-  submitted = null,
-  prItem = null,
-} = {}) {
-  const reader = readOnlyReview && !readOnlyReview.writablePr ? readOnlyReview : null;
-  if (postFix?.live || reader?.status === "running" || reader?.status === "awaitingGate") {
-    return "live";
-  }
-  const inLane = pipelines.some((pipe) =>
-    (pipe?.stages ?? []).some((st) => st.kind === "reviewPropose" && st.status === "completed"),
+// Whether `pipeline` reviewed its own work, as one of its stages.
+export function laneReviewed(pipeline) {
+  return (pipeline?.stages ?? []).some(
+    (st) => st.kind === "reviewPropose" && st.status === "completed",
   );
-  const decided = ["APPROVED", "CHANGES_REQUESTED"].includes(prItem?.reviewDecision);
-  const read = reader?.status === "completed";
-  return postFix?.done || inLane || read || submitted || decided ? "done" : "none";
+}
+
+// Where the review of a pull request stands, `{ state, source, findings, why }`. The state:
+//
+// - "live": a review of it runs.
+// - "open": a review found what is not dealt with, or asked for changes (`why` is "findings" or
+//   "changes", `findings` how many).
+// - "done": a review of the work as it is now ended without that.
+// - "stale": a review is on record, and the work was changed after it.
+// - "lane": only the lane that built the work reviewed it, as one of its own stages.
+// - "none": nothing is on record.
+//
+// `source` is where the review is: "here" for one by the settings' reviewers (`postFix`, as
+// `summarizePostFixReview` gives it), "pr" for a read-only review of the pull request
+// (`reader`), "posted" for one posted to GitHub (`submitted`, with `posted` as
+// `evaluatePostedPrReview` reads it), "github" for a decision there (`prItem`) and "lane" for
+// a review stage of one of `lane`'s pipelines. A review is tied to no commit, so it is told
+// stale by the runs: `workAt` is the number of the last run that could change the work, and a
+// review whose own last run is before it reviewed something older; so did a read-only review
+// that a fix came after (`fixNewer`).
+//
+// Marking a draft ready starts its CI and reviews nothing: it leads only at "done", and asks
+// once more at every other state. What a review found outranks a clean one elsewhere, and a
+// review of the lane's own counts for least: the lane does not check itself.
+export function reviewStanding({
+  postFix = null,
+  lane = [],
+  reader = null,
+  submitted = null,
+  posted = null,
+  prItem = null,
+  workAt = 0,
+  fixNewer = false,
+} = {}) {
+  const read = reader && !reader.writablePr ? reader : null;
+  if (postFix?.live) return { state: "live", source: "here", findings: 0, why: null };
+  if (read?.status === "running" || read?.status === "awaitingGate") {
+    return { state: "live", source: "pr", findings: 0, why: null };
+  }
+  const marks = [];
+  const mark = (source, state, findings = 0, why = null) => {
+    marks.push({ state, source, findings, why: state === "open" ? why : null });
+  };
+  if (postFix?.done) {
+    const state = workAt > postFix.at ? "stale" : postFix.findings > 0 ? "open" : "done";
+    mark("here", state, postFix.findings, "findings");
+  }
+  const readAt = read
+    ? lastRunAt([read.id, ...(read.stages ?? []).map((stage) => stage.runId)])
+    : 0;
+  const readStale = fixNewer || (readAt > 0 && workAt > readAt);
+  if (submitted) {
+    const found = posted?.postedUnfixedFindingsCount ?? 0;
+    const asked = Boolean(posted?.changesRequestedLocally);
+    const state =
+      posted?.fixedAfterReview || readStale ? "stale" : found > 0 || asked ? "open" : "done";
+    mark("posted", state, found, found > 0 ? "findings" : "changes");
+  } else if (read?.status === "completed") {
+    const found = read.findings?.length ?? 0;
+    mark("pr", readStale ? "stale" : found > 0 ? "open" : "done", found, "findings");
+  }
+  if (prItem?.reviewDecision === "APPROVED") mark("github", "done");
+  if (prItem?.reviewDecision === "CHANGES_REQUESTED") {
+    mark("github", posted?.fixSuppressesChangesRequested ? "stale" : "open", 0, "changes");
+  }
+  if (lane.some(laneReviewed)) mark("lane", "lane");
+  for (const state of ["open", "done", "stale", "lane"]) {
+    const found = marks.find((each) => each.state === state);
+    if (found) return found;
+  }
+  return { state: "none", source: null, findings: 0, why: null };
+}
+
+// What leads the dock of a pull request that is open, from where its review stands
+// (`reviewStanding`): new commits are pushed first, a draft is reviewed before it is marked
+// ready, and what a review found is dealt with before that; a ready one is merged.
+export function prNextStep({ ahead = false, isDraft = false, standing = null } = {}) {
+  if (ahead) return "push";
+  if (!isDraft) return "merge";
+  if (standing?.state === "done") return "ready";
+  return standing?.state === "open" ? "fix" : "review";
 }
 
 // Effective thread/pipeline PR metadata (handles both active-repo `Thread.pullRequest` and
@@ -707,6 +785,10 @@ function buildReviewAndCiStage({
   hasPr,
   skippedByLocalEnd,
   nowMs,
+  // The pipelines whose own review stage counts as a review in the lane, and the number of
+  // the last run that could change the work (`reviewStanding`).
+  lane = [],
+  workAt = 0,
 }) {
   const pr = effectivePullRequest(thread, ownerPipeline);
   const prNumber = prItem?.number ?? (pr ? Number(prNumberOf(pr.url)) || null : null);
@@ -764,13 +846,7 @@ function buildReviewAndCiStage({
       prPipeline === fixPipeline ||
       (fixPipeline.createdAt ?? 0) >= (prPipeline.createdAt ?? 0)),
   );
-  const {
-    fixedAfterReview,
-    fixSuppressesChangesRequested,
-    reviewClearedWithoutFix,
-    postedUnfixedFindingsCount,
-    changesRequestedLocally,
-  } = evaluatePostedPrReview({
+  const posted = evaluatePostedPrReview({
     reviewSubmitted,
     fixPipeline,
     thread,
@@ -778,20 +854,33 @@ function buildReviewAndCiStage({
     pr,
     ahead,
   });
+  const {
+    fixedAfterReview,
+    fixSuppressesChangesRequested,
+    reviewClearedWithoutFix,
+    postedUnfixedFindingsCount,
+    changesRequestedLocally,
+  } = posted;
   const ownerFixIncomplete = Boolean(
     ownerPipeline?.writablePr && ownerPipeline.status !== "completed",
   );
   const olderReadOnlyReview = Boolean(
     ownerPipeline?.writablePr && prPipeline && !prPipeline.writablePr && fixNewerThanReview,
   );
-  const reviewed =
-    reviewRecord({
-      postFix,
-      pipelines: [ownerPipeline, prPipeline],
-      readOnlyReview: prPipeline,
-      submitted: reviewSubmitted,
-      prItem,
-    }) === "done";
+  const standing = reviewStanding({
+    postFix,
+    lane,
+    reader: prPipeline,
+    submitted: reviewSubmitted,
+    posted,
+    prItem,
+    workAt,
+    fixNewer: Boolean(
+      fixPipeline && prPipeline && prPipeline !== fixPipeline && fixNewerThanReview,
+    ),
+  });
+  // What the review found counts until the work is changed: after that it is of before.
+  const foundHere = postFix.findings > 0 && !(postFix.done && workAt > postFix.at);
 
   const chips = [];
   if (readiness) {
@@ -833,6 +922,11 @@ function buildReviewAndCiStage({
   let actionHint = "";
   // Failed for what GitHub says of the pull request, not for a run of Postil's.
   let byChecks = false;
+  // What the stage waits for, which every dock of the pull request leads with: "respond" to a
+  // run that asks, "work" while a run changes it, "wait" for a review or the checks, "push",
+  // "review", "fix" for what a review found, "submit" a review, "fix-ci", "checks", "ready"
+  // to mark the draft ready, and "merge". Null when the pull request is not open.
+  let next = null;
 
   if (skippedByLocalEnd && !hasPr) {
     state = "skipped";
@@ -846,16 +940,19 @@ function buildReviewAndCiStage({
       headline = "PR closed on GitHub";
     } else if (permOrQuestion) {
       state = "attention";
+      next = "respond";
       headline = permOrQuestion;
       subline = runAgentSubline(liveRun, null, nowMs);
       actionHint = "Respond Now →";
     } else if (isFollowUpLive) {
       state = "active";
+      next = "work";
       headline = "Applying PR follow-up fixes…";
       subline = runAgentSubline(liveRun, null, nowMs);
     } else if (prReviewLive) {
       const stage = prPipeline.stages?.[prPipeline.currentStage ?? 0] ?? null;
       state = prPipeline.status === "awaitingGate" ? "attention" : "active";
+      next = state === "attention" ? "respond" : prPipeline.writablePr ? "work" : "wait";
       headline =
         prPipeline.status === "awaitingGate"
           ? "Fix PR Plan Gate awaiting approval"
@@ -866,48 +963,58 @@ function buildReviewAndCiStage({
       if (state === "attention") actionHint = "Approve Plan →";
     } else if (postFix.live) {
       state = "active";
+      next = "wait";
       headline = "Running final pre-push review…";
       subline = runAgentSubline(liveRun, null, nowMs);
     } else if (ownerFixIncomplete) {
       state = "upcoming";
+      next = "work";
       headline =
         ownerPipeline.status === "running"
           ? "Waiting for fixes to finish"
           : "Fix PR needs attention";
     } else if (ahead && olderReadOnlyReview) {
       state = "attention";
+      next = "push";
       headline = "Unpushed fixes ready to push";
       actionHint = "Review & Push Updates →";
     } else if (prReviewFailed && !olderReadOnlyReview) {
       const failed = prPipeline.stages?.find((st) => st.status === "failed");
       state = "failed";
+      next = "review";
       headline = `${failed?.label ?? "PR review"} failed`;
       preview = truncateText(failed?.error ?? "Retry PR review", 140);
       actionHint = "Retry Review →";
     } else if (prReviewNeedsDecision && !olderReadOnlyReview) {
       state = "attention";
+      next = "respond";
       headline = "PR review needs your decision";
       preview = truncateText(prPipeline.decision?.reason ?? "", 140);
       actionHint = "Answer Decision →";
     } else if (prReviewStopped && !olderReadOnlyReview) {
       state = "attention";
+      next = "review";
       headline = "PR review stopped";
       actionHint = "Retry Review →";
     } else if (postFix.failed) {
       state = "failed";
+      next = "review";
       headline = "Final review failed";
       actionHint = "Inspect or Re-run Review →";
     } else if (postFix.stopped) {
       state = "attention";
+      next = "review";
       headline = "Final review stopped";
       actionHint = "Re-run Review or Push →";
-    } else if (postFix.findings > 0) {
+    } else if (foundHere) {
       state = "attention";
+      next = "fix";
       headline = `Final review found ${postFix.findings} ${postFix.findings === 1 ? "issue" : "issues"}`;
       actionHint = "Fix Findings →";
     } else if (prReviewUnposted && !olderReadOnlyReview) {
       const n = prPipeline.findings?.length ?? 0;
       state = "attention";
+      next = "submit";
       headline =
         n > 0
           ? `PR review ready · ${n} ${n === 1 ? "finding" : "findings"}`
@@ -915,49 +1022,78 @@ function buildReviewAndCiStage({
       actionHint = "Submit PR Review →";
     } else if (ahead) {
       state = "attention";
+      next = "push";
       headline = "Unpushed fixes ready to push";
       actionHint = "Review & Push Updates →";
     } else if (hasConflicts && hasFailingCi) {
       state = "failed";
       byChecks = true;
+      next = "fix-ci";
       headline = "Merge conflicts & failing CI";
       preview = truncateText(prItem?.ciFailureExcerpt ?? "", 140);
       actionHint = "Resolve Conflicts & Fix CI →";
     } else if (hasConflicts) {
       state = "failed";
       byChecks = true;
+      next = "fix-ci";
       headline = "Merge conflicts with base branch";
       actionHint = "Resolve Conflicts →";
     } else if (hasFailingCi) {
       state = "failed";
       byChecks = true;
+      next = "fix-ci";
       headline = `CI failing (${readiness?.failures.detail || "check logs"})`;
       preview = truncateText(prItem?.ciFailureExcerpt ?? "", 140);
       actionHint = "Fix Failing CI →";
     } else if (hasActionCi) {
       state = "attention";
+      next = "checks";
       headline = `CI requires action (${readiness?.failures.detail || "approval needed"})`;
       actionHint = "Inspect CI Checks →";
     } else if (prItem?.reviewDecision === "CHANGES_REQUESTED" && !fixSuppressesChangesRequested) {
       state = "attention";
+      next = "fix";
       headline = "Changes requested on GitHub";
       actionHint = "Address PR Comments →";
     } else if (postedUnfixedFindingsCount > 0) {
       state = "attention";
+      next = "fix";
       headline = `Review posted · ${postedUnfixedFindingsCount} ${postedUnfixedFindingsCount === 1 ? "finding" : "findings"} to address`;
       actionHint = "Fix PR →";
-    } else if (prDraft && reviewed) {
+    } else if (prDraft && standing.state === "done") {
       state = "attention";
+      next = "ready";
       headline = "Draft PR reviewed · mark ready to start CI";
       subline = "Marking it ready promotes the draft on GitHub";
-      actionHint = "Mark Ready (starts CI) →";
+      actionHint = "Mark ready (starts CI) →";
+    } else if (prDraft && standing.state === "open") {
+      // A review of the pull request that was not posted, behind a fix of before it.
+      state = "attention";
+      next = "fix";
+      headline = "Draft PR reviewed · its findings are open";
+      subline = "Marking it ready starts CI; it does not review";
+      actionHint = "See the Findings →";
+    } else if (prDraft && standing.state === "stale") {
+      state = "attention";
+      next = "review";
+      headline = "Draft PR · reviewed before the last commits";
+      subline = "Review the new commits; marking it ready starts CI and does not review";
+      actionHint = "Review Again →";
+    } else if (prDraft && standing.state === "lane") {
+      state = "attention";
+      next = "review";
+      headline = "Draft PR open · reviewed in the lane only";
+      subline = "Marking it ready starts CI; it does not review";
+      actionHint = "Review the Draft →";
     } else if (prDraft) {
       state = "attention";
+      next = "review";
       headline = "Draft PR open · review before triggering CI";
       subline = "Marking it ready starts CI; it does not review";
       actionHint = "Review the Draft →";
     } else if (hasRunningCi) {
       state = "active";
+      next = "wait";
       headline = settling
         ? "Waiting for its CI checks"
         : `CI checks running (${readiness?.failures.detail || "in progress"})`;
@@ -969,6 +1105,7 @@ function buildReviewAndCiStage({
         reviewClearedWithoutFix)
     ) {
       state = "done";
+      next = "merge";
       headline = fixedAfterReview
         ? "Review posted & fixes pushed · ready to merge"
         : (readiness?.counts.passed ?? 0) > 0
@@ -976,6 +1113,7 @@ function buildReviewAndCiStage({
           : "Review approved · ready to merge";
     } else if (prOpen) {
       state = "upcoming";
+      next = "review";
       headline = "Awaiting review or CI checks";
       actionHint = "Review PR →";
     }
@@ -986,6 +1124,10 @@ function buildReviewAndCiStage({
     title: "Review & CI",
     state,
     byChecks,
+    next,
+    review: standing,
+    prState: !hasPr ? null : prMerged ? "merged" : prClosed ? "closed" : "open",
+    ahead,
     headline,
     subline,
     chips,
@@ -1107,8 +1249,17 @@ function buildIssueTimeline(item, nowMs) {
     nowMs,
   );
   const prThread = item.prThread ?? thread;
-  const prPostFix = item.prPostFixReview ? summarizePostFixReview(item.prPostFixReview) : postFix;
+  // The thread that built the issue speaks for the pull request only when that is the one it
+  // opened: the Hub links an issue to any pull request that names it.
+  const ownPr = !prItem || (pr && Number(prNumberOf(pr.url)) === prItem.number);
+  const prPostFix = item.prPostFixReview
+    ? summarizePostFixReview(item.prPostFixReview)
+    : ownPr
+      ? postFix
+      : summarizePostFixReview(null);
   const reviewCi = buildReviewAndCiStage({
+    lane: ownPr ? [pipeline] : [],
+    workAt: Math.max(ownPr ? (item.workAt ?? 0) : 0, item.prWorkAt ?? 0),
     prItem,
     prPipeline,
     ownerPipeline: pipeline,
@@ -1213,6 +1364,8 @@ function buildPrTimeline(item, nowMs) {
     hasPr: true,
     skippedByLocalEnd: false,
     nowMs,
+    lane: isWritableFix ? [pipeline] : [],
+    workAt: item.workAt ?? 0,
   });
   const merge = buildMergeStage({
     prItem,

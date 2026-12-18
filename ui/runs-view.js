@@ -55,10 +55,16 @@ import {
   formatFreedBytes,
 } from "./runs-view-turns.js";
 import { prStanding } from "./hub.js";
-import { markReadyPill, prNextStep } from "./hub-stages.js";
+import { markReadyPill } from "./hub-stages.js";
 import { toggleSwitch } from "./settings-controls.js";
 import { reviewCandidates } from "./settings.js";
-import { reviewRecord, summarizePostFixReview } from "./timeline-model.js";
+import {
+  evaluatePostedPrReview,
+  laneReviewed,
+  prNextStep,
+  reviewStanding,
+  summarizePostFixReview,
+} from "./timeline-model.js";
 import {
   liveRunActivity,
   noteStatus,
@@ -1119,11 +1125,7 @@ export function runsView({
         const candidates = reviewCandidates(choices.reviewers, choices.enabled);
         keepPick(ui.reviewPick, root.id, candidates, choices);
         const options = { candidates, pick: ui.reviewPick, redraw: redrawDetail };
-        const hadReview =
-          Boolean(postFixReview) ||
-          (pipeline.stages ?? []).some(
-            (st) => st.kind === "reviewPropose" && st.status === "completed",
-          );
+        const hadReview = Boolean(postFixReview) || laneReviewed(pipeline);
         reviewControl = reviewButton({
           ...options,
           reviewed: hadReview,
@@ -1136,7 +1138,10 @@ export function runsView({
       // writable (`record.mode === "work"`), so pass the thread's own mode.
       thread = threadParts({ ...root, readOnly: record.mode === "read" }, latest, record, busy, {
         reviewControl,
-        reviewed: threadReviewed(record, postFixReview, pipeline),
+        standing: threadStanding(record, postFixReview, pipeline, [
+          ...followUpTurns.map((turn) => turn.id),
+          ...(pipeline.stages ?? []).filter((st) => !st.readOnly).map((st) => st.runId),
+        ]),
         isIssuePipeline: pipeline.kind === "issue",
         infoOnly: going,
       });
@@ -2064,7 +2069,7 @@ export function runsView({
       if (record) {
         parts = threadParts(root, latest, record, Boolean(busy), {
           reviewControl,
-          reviewed: threadReviewed(record, review),
+          standing: threadStanding(record, review, null, [latest?.id]),
         });
         tools.push(...parts.tools);
         acts.push(...parts.acts);
@@ -2359,36 +2364,59 @@ export function runsView({
     });
   }
 
-  // Whether a review of the pull request of thread `record` is on record (timeline-model.js,
-  // `reviewRecord`): its own `review` by the settings' reviewers, a review stage of `pipeline`,
-  // a read-only review of the pull request among the pipelines, or one decided on GitHub.
-  function threadReviewed(record, review, pipeline = null) {
+  // Where the review of the pull request of thread `record` stands (timeline-model.js,
+  // `reviewStanding`, which the Hub's Review stage reads too): its own `review` by the
+  // settings' reviewers, a review stage of `pipeline`, a read-only review of the pull request
+  // among the pipelines, a fix of it, or what GitHub decided. `workIds` are the runs that could
+  // change the work, the thread's turns and the pipeline's stages that write: a review before
+  // the last of them is of older work.
+  function threadStanding(record, review, pipeline, workIds) {
     const number = Number(prNumberOf(record?.pullRequest?.url)) || null;
     const ofPr = (each) => each.kind === "pullRequest" && each.number === number;
-    const readers = number
-      ? pipelineGate.pipelines().filter((each) => ofPr(each) && !each.writablePr)
-      : [];
-    const said = reviewRecord({
+    const others = number ? pipelineGate.pipelines().filter(ofPr) : [];
+    const newest = (list) =>
+      list.reduce(
+        (best, each) => (!best || (each.createdAt ?? 0) > (best.createdAt ?? 0) ? each : best),
+        null,
+      );
+    const readers = others.filter((each) => !each.writablePr);
+    const reader = newest(readers.filter((each) => each.prReviewSubmitted)) ?? newest(readers);
+    const fix = pipeline?.writablePr ? pipeline : newest(others.filter((each) => each.writablePr));
+    const submitted = reader?.prReviewSubmitted ?? pipeline?.prReviewSubmitted ?? null;
+    const prItem = number ? hubPrOf(number) : null;
+    const pr = record?.pullRequest ?? null;
+    const runAt = (id) => Number(String(id ?? "").slice(1)) || 0;
+    return reviewStanding({
       postFix: summarizePostFixReview(review),
-      pipelines: [pipeline],
-      readOnlyReview: readers.find((each) => each.status === "completed") ?? null,
-      submitted: readers.some((each) => each.prReviewSubmitted) || pipeline?.prReviewSubmitted,
-      prItem: number ? hubPrOf(number) : null,
+      lane: [pipeline],
+      reader,
+      submitted,
+      posted: evaluatePostedPrReview({
+        reviewSubmitted: submitted,
+        fixPipeline: fix,
+        thread: record,
+        prItem,
+        pr,
+        ahead: isAhead(record),
+      }),
+      prItem,
+      workAt: Math.max(0, ...(workIds ?? []).map(runAt)),
+      fixNewer: Boolean(fix && reader && (fix.createdAt ?? 0) >= (reader.createdAt ?? 0)),
     });
-    return said === "done";
   }
 
   // What can be done with the work of thread `root`, from its `record`: `info` for the quiet line
   // of the card, `tools`, `acts` and `more` for the dock, and `sections` for what is open or
   // failed. One action is the main one: what brings the work a step on. `infoOnly` while the
-  // pipeline still goes. `reviewed` is whether a review of its pull request is on record
-  // (`threadReviewed`): until one is, the review leads a draft, not Mark ready, which starts CI.
+  // pipeline still goes. `standing` is where the review of its pull request stands
+  // (`threadStanding`): until one is done, the review leads a draft, not Mark ready, which
+  // starts CI, and while what one found is open nothing leads.
   function threadParts(
     root,
     latest,
     record,
     busy,
-    { reviewControl = null, reviewed = false, isIssuePipeline = false, infoOnly = false } = {},
+    { reviewControl = null, standing = null, isIssuePipeline = false, infoOnly = false } = {},
   ) {
     const parts = { info: [], tools: [], acts: [], more: [], sections: [] };
     const { tools, acts, more, sections } = parts;
@@ -2464,12 +2492,12 @@ export function runsView({
     } else if (actionable && pr.state === "open") {
       const ahead = isAhead(record);
       const isDraft = pr.isDraft !== false;
-      const next = prNextStep({ ahead, isDraft, reviewed });
-      const unreviewed = next === "review";
+      const next = prNextStep({ ahead, isDraft, standing });
+      const unreviewed = next === "review" || next === "fix";
       // Nothing is the main thing to do while the checks run or fail; Merge stays at hand.
       const held = !["clear", null].includes(standingOf(record));
       // New commits are reviewed before they are pushed; otherwise a review is the rarer wish.
-      if (reviewControl && next !== "review") (ahead ? acts : more).push(reviewControl);
+      if (reviewControl && !unreviewed) (ahead ? acts : more).push(reviewControl);
       const buttons = {
         push: onPr("Push", "api/thread/pr/push", {
           key: `push:${root.id}`,
@@ -2479,7 +2507,7 @@ export function runsView({
         }),
         ready: isDraft
           ? markReadyPill({
-              reviewed,
+              standing,
               main: next === "ready",
               key: `ready:${root.id}`,
               disabled,
@@ -2507,12 +2535,16 @@ export function runsView({
       for (const [id, button] of Object.entries(buttons)) {
         if (button && id !== next && !(id === "ready" && unreviewed)) more.push(button);
       }
-      if (next === "review") {
+      if (unreviewed) {
         // Mark ready stands by the review, asking twice; with no reviewer to start, alone.
+        // What a review found is dealt with in its own section: nothing leads over that.
         acts.push(buttons.ready);
-        if (reviewControl) {
+        if (reviewControl && next === "review") {
           reviewControl.classList.add("is-main");
+          reviewControl.firstChild.prepend(uiIcon("shieldCheck"));
           acts.push(main(reviewControl));
+        } else if (reviewControl) {
+          acts.push(reviewControl);
         }
       } else {
         acts.push(next === "merge" && held ? buttons.merge : main(buttons[next]));

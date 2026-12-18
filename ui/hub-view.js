@@ -22,7 +22,7 @@ import {
   prArrivals,
   resolveEmbeddedTarget,
   reviewEmbedsBuild,
-  reviewRecordOf,
+  reviewStandingOf,
   reviewSubModeFor,
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
@@ -61,6 +61,9 @@ import { resolveInspectedStage, summarizePostFixReview } from "./timeline-model.
 const POLL_SYNC_MS = 1000;
 // How often the Hub looks again while only Autopilot launches wait to start.
 const POLL_DEFERRED_MS = 10_000;
+// How long Review stays "Starting…" after its request returned, for the review to show as
+// running: after that it can be asked for again.
+const REVIEW_START_WAIT_MS = 8000;
 const LANE_SAYS = {
   issue: {
     easy: "One agent",
@@ -152,6 +155,8 @@ export function hubView({
   getThreads = () => ({}),
   getRuns = () => [],
   getRunIndex = () => [],
+  // Reads run `id` in full, so that it is among `getRuns()` once it is there.
+  requestRun = null,
   getPlans = () => [],
   getDraftPlanIds = () => [],
   getNotes = () => [],
@@ -641,6 +646,13 @@ export function hubView({
       requestThread(item.prReviewPipeline.id);
     }
     if (item.threadId) requestThread(item.threadId);
+    // A review known only by its runs' summaries says nothing of what it found: its runs are
+    // read, and until then it does not count as done (timeline-model.js, `reviewStanding`).
+    for (const review of [item.postFixReview, item.prPostFixReview]) {
+      for (const stage of review?.stages ?? []) {
+        if (stage?.id && !Array.isArray(stage.entries)) requestRun?.(stage.id);
+      }
+    }
   }
 
   function pruneItemMaps(model) {
@@ -1744,6 +1756,9 @@ export function hubView({
     });
     renderItemHead(dom, selected, modes);
     dom.itemView.classList.toggle("is-embedded", Boolean(embeddedTarget));
+    // The work's own card names the pull request, not what marking it ready does and does not.
+    const saysMore = activeStage?.id === "review_ci" && Boolean(activeStage.subline);
+    dom.itemView.classList.toggle("keeps-say", saysMore);
 
     if (embeddedTarget?.kind === "plan") {
       const planMain = getPlanView?.();
@@ -1837,7 +1852,10 @@ export function hubView({
       activeStage?.headline ?? null,
       activeStage?.state ?? null,
       Boolean(availEmbedKey),
-      reviewRecordOf(selected),
+      activeStage?.review ?? null,
+      activeStage?.next ?? null,
+      activeStage?.prState ?? null,
+      reviewStandingOf(selected),
       reviewSayOf(selected),
       ui.reviewStarting,
     ]).concat(
@@ -1865,7 +1883,14 @@ export function hubView({
   // What the review of `selected` by the settings' reviewers came to, for the redraw check.
   function reviewSayOf(selected) {
     const review = summarizePostFixReview(selected.prPostFixReview ?? selected.postFixReview);
-    return [review.label, review.findings, review.failed, review.stopped];
+    const found = (selected.prPostFixReview ?? selected.postFixReview)?.findings ?? [];
+    return [
+      review.label,
+      review.findings,
+      review.failed,
+      review.stopped,
+      found.map((each) => [each.id, each.verdict?.word ?? null]),
+    ];
   }
 
   // The two ways to look at a stage that has two, `[{ label, on, pick }]`, or an empty list.
@@ -2116,7 +2141,10 @@ export function hubView({
     if (stage?.id === "review_ci") {
       const prHub = selected.kind === "pr" ? item : selected.linkedPrItem;
       if (selected.kind !== "pr" && itemHasPr(selected)) {
-        const can = reviewStageActions(selected, lane, onFixCi, settingsView);
+        const canWork = Boolean(
+          availableEmbeddedKeyForStage(selected, stage, { localPipelineIds }),
+        );
+        const can = reviewStageActions(selected, stage, lane, onFixCi, settingsView, canWork);
         show(buildReviewStage(selected, stage, can));
         return;
       }
@@ -2140,15 +2168,24 @@ export function hubView({
         launching: ui.launching,
         onFixCi: quickFix,
         onMarkReady: markHubPrReady,
-        reviewed: reviewRecordOf(selected) === "done",
+        standing: stage.review,
+        next: stage.next,
       });
       const options = { onJumpToStage: jumpToStage, isActiveRepo: selected.isActiveRepo };
+      const launch = launchActs(prHub, prPipe, prActive, lane, options);
+      // Mark ready leads when the stage's headline says so: the launch then stands by it.
+      const lead = readiness.acts.find(
+        (act) => act.classList.contains("mark-ready") && act.classList.contains("dock-main"),
+      );
+      if (lead) {
+        for (const act of launch) act.classList.remove("is-main", "dock-main", "tone-cyan");
+      }
       show({
         nodes: [
           ...readiness.nodes,
           ...buildLaunchWorkbenchSections(prHub, prPipe, prActive, lane, settingsView, options),
         ],
-        acts: [...readiness.acts, ...launchActs(prHub, prPipe, prActive, lane, options)],
+        acts: [...readiness.acts.filter((act) => act !== lead), ...launch, ...(lead ? [lead] : [])],
       });
       return;
     }
@@ -2189,7 +2226,7 @@ export function hubView({
       launching: ui.launching,
       onFixCi: quickFix,
       onMarkReady: markHubPrReady,
-      reviewed: reviewRecordOf(selected) === "done",
+      standing: reviewStandingOf(selected),
     });
     const last = buildLastRun(item, pipe, activePipe, { selected, ...options });
     show({
@@ -2207,16 +2244,21 @@ export function hubView({
     });
   }
 
-  // What the Review stage of issue `selected` can do (`buildReviewStage`). A review by the
-  // settings' reviewers needs them, and the work here, done and still at hand; otherwise the
-  // review is started from the pull request's own item, in a lane.
-  function reviewStageActions(selected, lane, onFixCi, settingsView) {
+  // What the Review stage `stage` of issue `selected` can do (`buildReviewStage`). The thread
+  // that built the issue speaks for the pull request only when that is the one it opened: the
+  // Hub links an issue to any pull request that names it. A review by the settings' reviewers
+  // needs them, and that work here, done and still at hand; otherwise the review is started
+  // from the pull request's own item, in a lane. `canWork` is whether the stage has a Work side.
+  function reviewStageActions(selected, stage, lane, onFixCi, settingsView, canWork) {
     const jump = (stageId) => () => selectStageForItem(selected.id, stageId);
     const prHub = selected.linkedPrItem ?? null;
     const pipe = selected.pipeline ?? null;
     const thread = selected.thread ?? null;
     const runsMain = getRunsMain?.() ?? null;
-    const here = selected.isActiveRepo && pipe?.id && !pipe.runsElsewhere && thread?.id === pipe.id;
+    const opened = Number(prNumberOf(thread?.pullRequest?.url)) || null;
+    const ownPr = !prHub || opened === prHub.number;
+    const here =
+      ownPr && selected.isActiveRepo && pipe?.id && !pipe.runsElsewhere && thread?.id === pipe.id;
     const atHand = here && thread.mode !== "read" && ["open", "evicted"].includes(thread.state);
     const reviewers = settingsView?.settings?.reviewers ?? [];
     const canReview =
@@ -2238,6 +2280,17 @@ export function hubView({
         render();
       });
     };
+    // Starting holds until the review shows as running: the request returns before its run
+    // is known here, and a second click would start a second review.
+    if (ui.reviewStarting === selected.id && stage?.review?.state === "live") {
+      ui.reviewStarting = null;
+    }
+    const startedOrNot = () => {
+      if (ui.reviewStarting !== selected.id) return;
+      ui.reviewStarting = null;
+      ui.wbDigest = null;
+      render();
+    };
     return {
       lane,
       launching: ui.launching,
@@ -2250,12 +2303,13 @@ export function hubView({
           : null,
       onReview: canReview
         ? () => {
+            if (ui.reviewStarting) return;
             ui.reviewStarting = selected.id;
             render();
-            void Promise.resolve(runsMain.startReview(pipe.id)).finally(() => {
-              ui.reviewStarting = null;
-              render();
-            });
+            void Promise.resolve(runsMain.startReview(pipe.id)).then(
+              () => setTimeout(startedOrNot, REVIEW_START_WAIT_MS),
+              startedOrNot,
+            );
           }
         : null,
       onOpenReview: here && hasReview ? () => showWork(`thread:${pipe.id}:review`) : null,
@@ -2265,7 +2319,8 @@ export function hubView({
           ? () => runsMain.showChangesOf(pipe.id)
           : null,
       onOpenPr: prHub ? () => revealItem(prHub) : null,
-      onMerge: jump("merge"),
+      onOpenWork: canWork ? () => showWork(null) : null,
+      onMerge: stage?.next === "merge" ? jump("merge") : null,
     };
   }
 
