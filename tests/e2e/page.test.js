@@ -5132,6 +5132,61 @@ test("a long branch is cut before the project name in the rail's pill", async (t
   assert.ok(branch.x + branch.width <= pill.x + pill.width, "the branch stays in the pill");
 });
 
+test("the project's pill is as wide as its content, which is centred in it", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const show = (project, branch) =>
+    page.evaluate(
+      ([project, branch]) => {
+        document.querySelector("#repo-name").textContent = project;
+        document.querySelector("#repo-branch").textContent = branch;
+      },
+      [project, branch],
+    );
+  // The pill's box, the space left and right of its content, and the column it stands in.
+  const measure = () =>
+    page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const [pill, name, branch, column, views] = [
+        ".repo-pill",
+        "#repo-name",
+        "#repo-branch",
+        ".top-start",
+        ".top-views",
+      ].map(box);
+      return {
+        width: pill.width,
+        content: branch.right - name.left,
+        left: name.left - pill.left,
+        right: pill.right - branch.right,
+        inColumn: pill.left >= column.left - 0.5 && pill.right <= column.right + 0.5,
+        clearOfViews: pill.right <= views.left,
+      };
+    });
+  const cut = (element) => element.scrollWidth > element.clientWidth;
+  // The pill's padding and border, both sides: all it adds to its content.
+  const chrome = 2 * (14 + 1);
+
+  await show("ab", "main");
+  const short = await measure();
+  assert.ok(short.width <= short.content + chrome + 1, JSON.stringify(short));
+  assert.ok(Math.abs(short.left - short.right) <= 1, JSON.stringify(short));
+
+  await show("a-project-with-quite-a-long-name", "main");
+  const long = await measure();
+  assert.ok(long.width > short.width + 100, `${long.width} against ${short.width}`);
+  assert.ok(long.width <= long.content + chrome + 1, JSON.stringify(long));
+  assert.ok(Math.abs(long.left - long.right) <= 1, JSON.stringify(long));
+  assert.equal(await page.locator("#repo-name").evaluate(cut), false, "the long name is whole");
+  assert.ok(long.inColumn && long.clearOfViews, JSON.stringify(long));
+
+  // In a narrow window the pill ends with its column, short of the views in the middle.
+  await page.setViewportSize({ width: 560, height: 700 });
+  const narrow = await measure();
+  assert.ok(narrow.inColumn && narrow.clearOfViews, JSON.stringify(narrow));
+  assert.ok(Math.abs(narrow.left - narrow.right) <= 1, JSON.stringify(narrow));
+  assert.equal(await page.locator("#repo-name").evaluate(cut), true, "the name is cut to fit");
+});
+
 test("each view's button in the top bar is named by its hover text", async (t) => {
   // WCAG 2.5.3: a voice user says what they see, which for a button of one icon is its hint.
   const { page } = await openProject(t, "plain");
