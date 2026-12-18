@@ -200,7 +200,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     const itemId = node.meta?.pipelineId ?? node.meta?.threadId ?? node.key;
     btn.dataset.id = itemId;
     btn.dataset.focusKey = `inbox:${node.key}`;
-    btn.title = node.label;
+    btn.title = plainTitle(node.label);
 
     const mark = el("span", "inbox-mark");
     if (MARK_ICON[node.mark] && !node.markIsLetter) mark.append(uiIcon(MARK_ICON[node.mark]));

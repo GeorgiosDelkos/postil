@@ -1454,7 +1454,7 @@ export function codeView({
   // to the selection between the right-click and the click. With `intent` "ask" it asks a
   // question about the lines instead (docs/review-assist.md, "Ask without changing"): saving
   // sends it at once to the default agent, which only reads.
-  function openComposer(range = selectedRange() ?? cursorRange(), options = {}) {
+  function openComposer(range = selectedRange() ?? cursorRange(true), options = {}) {
     const { intent = "change", text = "" } = options;
     if (!range || state.composer) return;
     // A line asked for by number (a diff's, of a file that has shrunk since) may be past the
@@ -1490,8 +1490,11 @@ export function codeView({
   }
 
   // The line the cursor was left on with nothing selected (a note just saved or put away, a
-  // jump): `c` and `q` write about it, as they would after one press of an arrow.
-  function cursorRange() {
+  // jump, a click): `c` and `q` write about it, as they would after one press of an arrow.
+  // The cursor is not drawn, so with `keys` it counts only while the code has the keys: from
+  // the Run tab or the notes, a key would open a note on a line nobody is looking at.
+  function cursorRange(keys = false) {
+    if (keys && !codeEl.contains(document.activeElement)) return null;
     const line = landedLine();
     return line === null ? null : { start: line, end: line };
   }
@@ -1677,9 +1680,10 @@ export function codeView({
     hostEl.style.top = `${Math.round(Math.max(pane.top + 8, Math.min(top, last)))}px`;
   }
 
-  // A note on the selected lines, or, with none selected, what `otherwise` offers.
+  // A note on the selected lines or the cursor's, or, with neither, what `otherwise` offers.
   function noteHere(intent, otherwise) {
-    if (selectedRange()) openComposer(selectedRange(), { intent });
+    const range = selectedRange() ?? cursorRange();
+    if (range) openComposer(range, { intent });
     else if (state.file) otherwise(state.file.path);
   }
 

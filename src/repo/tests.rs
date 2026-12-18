@@ -1430,7 +1430,7 @@ fn parse_grep_line_needs_all_four_fields() {
 }
 
 #[test]
-fn statuses_skip_a_rename_s_source_in_either_column() {
+fn statuses_list_a_rename_s_source_as_deleted_in_either_column() {
     let dir = TempDir::new("repo-file-statuses");
     let root = dir.path();
     git(root, &["init", "--quiet"]).unwrap();

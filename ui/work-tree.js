@@ -858,7 +858,8 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
             : (became ?? entryStatusWord(latest));
   const sub = `${root.agent} · ${statusText}`;
   // The first letter or digit: a title may begin with the mark of inline code.
-  const initial = title.match(/[\p{L}\p{N}]/u)?.[0].toUpperCase() ?? "R";
+  // One glyph: a letter that is two in capitals (ß) gives its first.
+  const initial = [...(title.match(/[\p{L}\p{N}]/u)?.[0].toUpperCase() ?? "R")][0];
 
   const isFailed = latest.status === "failed" || Boolean(latest.problem);
   return {

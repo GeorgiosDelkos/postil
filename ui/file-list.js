@@ -719,6 +719,9 @@ export function fileList({
       if (event.key === "Escape") {
         event.stopPropagation();
         filterEl.value = "";
+        // The whole tree, as before the search: a filter left there would hide it unseen,
+        // the focus being in the code already.
+        typed.files = "";
         setMode("files");
         codeEl.focus();
       }
