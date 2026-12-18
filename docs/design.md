@@ -291,6 +291,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `src/run/pull.rs`, `src/github.rs`, `src/github/reviews.rs` | A thread's pull request: opening, pushing, readying and merging it, fixing its CI and answering its review comments, through `gh`. |
 | `src/run/pipeline.rs`, `src/lane.rs` | Lane pipelines: the stages of an issue's or a pull request's work, the agents and models each stage gets from the capability tiers, the Plan Gate, and `pipelines.json`. |
 | `src/hub.rs`, `src/hub/{cache,events,follow}.rs`, `src/autopilot.rs` | The Hub and Autopilot ("The Hub and Autopilot"): monitored repositories, persistent cache, sync scheduler, events, and the rules that launch pipelines. |
+| `src/site/issue_routes.rs` | A new issue: the engineer says what it is, a read-only run writes its title and text, and Postil opens it on GitHub from that reply (`/api/hub/issues`, `/api/hub/issues/draft`). |
 | `src/plans.rs`, `src/site/plan_routes.rs` | Hub Planning Mode: read-only planning sessions, structured plan/sub-issue parsing, Judge review, GitHub issue publishing, and `/api/plans*` routes. |
 | `src/standards.rs`, `src/skills.rs` | What every prompt that writes or judges code carries: the engineering standards block and the repository's guidance ("The prompt"); the agent's own skills to load, named from the commands the agent lists whose names are
 letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the same name, or from the built-in agent's own profile when it lists none within 150 ms of its session opening. |
@@ -501,7 +502,7 @@ since 2026-07-20 and changes how a turn ends; the app does not negotiate it.
 
 | Direction | Method | Used for |
 |---|---|---|
-| app to agent | `initialize` | Version and capabilities. The app advertises `fs` and `terminal` as false, and form questions (`elicitation.form`). |
+| app to agent | `initialize` | Version and capabilities. The app advertises `fs` and `terminal` as false, and form questions (`elicitation.form`). From the reply it keeps which session methods the agent offers (`agentCapabilities.loadSession`, and `sessionCapabilities.resume`, `list` and `close`), read as "not offered" when absent or in a shape the schema does not give; nothing calls them yet. |
 | app to agent | `session/new` | `cwd` is the run's worktree. `mcpServers` holds hippius-mem in the stdio form when team memory is on and Ready, else it is empty; an agent that refuses the server is asked once more with none (docs/review-assist.md, "Agents get it"). The reply's model id (the model select's current value, else `models.currentModelId`, else Grok's `_meta`) is kept for the usage ledger. |
 | app to agent | `session/set_config_option` | Sets the session's model, when Settings names one the agent offers, before any prompt. |
 | app to agent | `session/prompt` | The notes. The response's `stopReason` ends the turn; its token counts (`usage`, or Grok's `_meta.usage`) and per-turn cost (Grok's `_meta.usage.costUsdTicks`) go to the usage ledger. |

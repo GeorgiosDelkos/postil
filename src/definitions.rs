@@ -160,7 +160,7 @@ impl Definitions {
     /// # Panics
     ///
     /// When they take longer than a minute: a test's repository takes milliseconds, and a
-    /// machine busy with other builds has held one up for over ten seconds.
+    /// loaded machine running every test at once has taken more than ten seconds.
     #[cfg(test)]
     pub(crate) fn wait(&self) {
         let state = self.shared.lock();

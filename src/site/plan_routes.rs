@@ -215,7 +215,7 @@ impl Site {
         Ok(to_json(&serde_json::json!({ "ok": true, "id": id })))
     }
 
-    fn resolve_plan_agent(
+    pub(super) fn resolve_plan_agent(
         settings: &Settings,
         requested_agent: Option<&str>,
         requested_model: Option<&str>,

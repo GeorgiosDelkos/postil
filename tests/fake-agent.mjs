@@ -89,12 +89,38 @@ let leftOpen = null;
 // The client's capabilities, as `initialize` gave them.
 let capabilities = null;
 
+// What the agent says it can do. "session-capabilities" advertises every session method the
+// way the schema spells it, as each catalog agent did on 2026-12-18; "malformed-capabilities"
+// and "capabilities-not-an-object" word them in ways the schema does not allow, and
+// "no-capabilities" leaves the field out. The app reads none of the odd ones as support.
+const agentCapabilities = () => {
+  switch (scenario) {
+    case "session-capabilities":
+      return {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, list: {}, close: {}, fork: {} },
+        promptCapabilities: { image: true, embeddedContext: true },
+      };
+    case "malformed-capabilities":
+      return {
+        loadSession: "yes",
+        sessionCapabilities: { resume: true, list: null, close: [] },
+      };
+    case "capabilities-not-an-object":
+      return "all of them";
+    case "no-capabilities":
+      return undefined;
+    default:
+      return { loadSession: true, _meta: { "x.ai/fs_notify": true } };
+  }
+};
+
 const initialize = (id) =>
   send({
     id,
     result: {
       protocolVersion: scenario === "version-2" ? 2 : 1,
-      agentCapabilities: { loadSession: true, _meta: { "x.ai/fs_notify": true } },
+      agentCapabilities: agentCapabilities(),
       authMethods: [],
     },
   });
@@ -1032,6 +1058,20 @@ async function prompt(id, params) {
       );
       return send({ id, result: { stopReason: "end_turn" } });
     }
+    case "writes-issue": {
+      // The run that writes a new issue (src/site/issue_routes.rs): a title from the last
+      // line of what the engineer said, and a body that quotes the form's own marks.
+      const said = blocks[0].trimEnd().split("\n").at(-1);
+      say(
+        `I read a.txt.\n\n<issue>\n<title>${said}</title>\n<body>\n## What is wrong\n\n` +
+          `${said}, as \`a.txt:1\` shows; \`</body>\` is text here.\n</body>\n</issue>`,
+      );
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
+    case "silent-issue":
+      // Ends the turn of a new issue's run with no issue in its reply.
+      say("The fee is capped already, as far as I can see.");
+      return send({ id, result: { stopReason: "end_turn" } });
     case "memory-draft-hang":
       // Answers its notes, and never ends a memory draft's turn: the draft stays under way.
       if (!blocks[0].includes("as a team memory")) {

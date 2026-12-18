@@ -12,6 +12,7 @@ mod autopilot;
 mod cache;
 mod http;
 mod hub_routes;
+mod issue_routes;
 mod plan_routes;
 mod run_routes;
 mod update_routes;
@@ -295,6 +296,11 @@ pub(crate) struct Site {
     /// either ([`Site::shutdown`]), nor does the Hub's scheduler: its drain of the queue
     /// leaves a held lock for its next tick, as its thread also starts the syncs.
     autopilot_lock: Mutex<()>,
+    /// The new issues agents are writing, by the id the page follows each with
+    /// (`site/issue_routes.rs`). Shared with each run's end, which has no `Site`.
+    issue_drafts: Arc<Mutex<std::collections::HashMap<String, issue_routes::IssueDraft>>>,
+    /// Numbers the issue drafts.
+    issue_draft_seq: AtomicU64,
     /// The app's own updates from GitHub's releases (`update.rs`).
     updater: Updater,
     /// Set by [`Site::shutdown`]: the background services then start nothing more.
@@ -409,6 +415,8 @@ impl Site {
             autopilot,
             issue_eval: crate::hub::eval::IssueEvaluator::new(),
             autopilot_lock: Mutex::new(()),
+            issue_drafts: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            issue_draft_seq: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             agents,
             quotas: QuotaPoller::live(),
