@@ -21,7 +21,7 @@ use super::Site;
 use super::http::{Reply, not_allowed, reply, required, status_of};
 use crate::error::{Error, Result, error_chain};
 use crate::repo::Repo;
-use crate::standards::{O_NOFOLLOW, O_NONBLOCK};
+use crate::standards::OPEN_NOW_NOT_A_LINK;
 
 /// The largest image served, in bytes. Arbitrary: far past a screenshot or a diagram, and
 /// short of what would hold a page worker and the webview's memory for long.
@@ -176,7 +176,7 @@ impl Site {
         };
         let opened = OpenOptions::new()
             .read(true)
-            .custom_flags(O_NONBLOCK | O_NOFOLLOW)
+            .custom_flags(OPEN_NOW_NOT_A_LINK)
             .open(&real)
             .map_err(read_error)?;
         let meta = opened.metadata().map_err(read_error)?;
