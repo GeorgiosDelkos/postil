@@ -975,6 +975,20 @@ async function prompt(id, params) {
       );
       return send({ id, result: { stopReason: "end_turn" } });
     }
+    case "writes-issue": {
+      // The run that writes a new issue (src/site/issue_routes.rs): a title from the last
+      // line of what the engineer said, and a body that quotes the form's own marks.
+      const said = blocks[0].trimEnd().split("\n").at(-1);
+      say(
+        `I read a.txt.\n\n<issue>\n<title>${said}</title>\n<body>\n## What is wrong\n\n` +
+          `${said}, as \`a.txt:1\` shows; \`</body>\` is text here.\n</body>\n</issue>`,
+      );
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
+    case "silent-issue":
+      // Ends the turn of a new issue's run with no issue in its reply.
+      say("The fee is capped already, as far as I can see.");
+      return send({ id, result: { stopReason: "end_turn" } });
     case "memory-draft-hang":
       // Answers its notes, and never ends a memory draft's turn: the draft stays under way.
       if (!blocks[0].includes("as a team memory")) {
