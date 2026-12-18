@@ -789,6 +789,9 @@ function buildReviewAndCiStage({
   // the last run that could change the work (`reviewStanding`).
   lane = [],
   workAt = 0,
+  // A fix of another pipeline of the pull request that is not pushed (`unpushedFixOf` in
+  // hub-model.js), which `thread` does not show.
+  unpushedFix = null,
 }) {
   const pr = effectivePullRequest(thread, ownerPipeline);
   const prNumber = prItem?.number ?? (pr ? Number(prNumberOf(pr.url)) || null : null);
@@ -867,6 +870,10 @@ function buildReviewAndCiStage({
   const olderReadOnlyReview = Boolean(
     ownerPipeline?.writablePr && prPipeline && !prPipeline.writablePr && fixNewerThanReview,
   );
+  // Failing checks or conflicts come before what a review of the pull request left to do (a
+  // failed or stopped one to run again, a finished one to post): the fix changes the code
+  // that review read. Commits not pushed come first still, as they may be the fix.
+  const checksLead = prOpen && !ahead && !unpushedFix && (hasConflicts || hasFailingCi);
   const standing = reviewStanding({
     postFix,
     lane,
@@ -978,7 +985,13 @@ function buildReviewAndCiStage({
       next = "push";
       headline = "Unpushed fixes ready to push";
       actionHint = "Review & Push Updates →";
-    } else if (prReviewFailed && !olderReadOnlyReview) {
+    } else if (unpushedFix && !ahead) {
+      state = "attention";
+      next = "push";
+      headline = `A fix by ${unpushedFix.agent || "an agent"} is not pushed yet`;
+      subline = "Its commits wait in the fix's own thread";
+      actionHint = "Open the Fix →";
+    } else if (prReviewFailed && !olderReadOnlyReview && !checksLead) {
       const failed = prPipeline.stages?.find((st) => st.status === "failed");
       state = "failed";
       next = "review";
@@ -991,7 +1004,7 @@ function buildReviewAndCiStage({
       headline = "PR review needs your decision";
       preview = truncateText(prPipeline.decision?.reason ?? "", 140);
       actionHint = "Answer Decision →";
-    } else if (prReviewStopped && !olderReadOnlyReview) {
+    } else if (prReviewStopped && !olderReadOnlyReview && !checksLead) {
       state = "attention";
       next = "review";
       headline = "PR review stopped";
@@ -1011,7 +1024,7 @@ function buildReviewAndCiStage({
       next = "fix";
       headline = `Final review found ${postFix.findings} ${postFix.findings === 1 ? "issue" : "issues"}`;
       actionHint = "Fix Findings →";
-    } else if (prReviewUnposted && !olderReadOnlyReview) {
+    } else if (prReviewUnposted && !olderReadOnlyReview && !checksLead) {
       const n = prPipeline.findings?.length ?? 0;
       state = "attention";
       next = "submit";
@@ -1125,6 +1138,9 @@ function buildReviewAndCiStage({
     title: "Review & CI",
     state,
     byChecks,
+    // The pull request's checks fail, whatever the stage waits for first.
+    checksFailing: Boolean(hasPr && prOpen && hasFailingCi),
+    unpushedFix: hasPr && prOpen ? unpushedFix : null,
     next,
     review: standing,
     prState: !hasPr ? null : prMerged ? "merged" : prClosed ? "closed" : "open",
@@ -1367,6 +1383,7 @@ function buildPrTimeline(item, nowMs) {
     nowMs,
     lane: isWritableFix ? [pipeline] : [],
     workAt: item.workAt ?? 0,
+    unpushedFix: item.unpushedFix ?? null,
   });
   const merge = buildMergeStage({
     prItem,

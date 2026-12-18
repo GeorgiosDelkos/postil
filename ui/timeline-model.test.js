@@ -828,3 +828,119 @@ test("the Review stage says what it waits for, and never Mark ready over an open
   assert.equal(prNextStep({ isDraft: true, standing: { state: "done" } }), "ready");
   assert.equal(prNextStep({ isDraft: false }), "merge");
 });
+
+// A pull request that is not a draft, with one check of `conclusion` and what `extra` adds.
+function openPr(conclusion, extra = {}) {
+  return {
+    id: "pr:/repo::7",
+    kind: "pr",
+    repoPath: "/repo",
+    number: 7,
+    title: "A fix",
+    hubItem: {
+      kind: "pullRequest",
+      number: 7,
+      isDraft: false,
+      checks: [{ name: "unit", status: "COMPLETED", conclusion }],
+      mergeable: "MERGEABLE",
+    },
+    ...extra,
+  };
+}
+
+const reviewOfPr = (given) => buildItemTimeline(given).stages.find((s) => s.id === "review_ci");
+
+// A read-only review of the pull request in `status`, not posted.
+const readerOf = (status, extra = {}) => ({
+  id: "R5",
+  kind: "pullRequest",
+  number: 7,
+  writablePr: false,
+  status,
+  createdAt: 50,
+  stages: [{ kind: "review", label: "Reviewer", status, error: "It broke" }],
+  findings: [{ path: "a.rs", line: 1, finding: "x" }],
+  ...extra,
+});
+
+test("failing checks come before what a review of the pull request left to do", () => {
+  for (const status of ["completed", "failed", "stopped"]) {
+    const failing = reviewOfPr(openPr("FAILURE", { pipeline: readerOf(status) }));
+    assert.deepEqual(
+      [failing.state, failing.byChecks, failing.next, failing.checksFailing],
+      ["failed", true, "fix-ci", true],
+      status,
+    );
+    assert.match(failing.headline, /^CI failing/, status);
+    assert.equal(failing.actionHint, "Fix Failing CI →", status);
+    // With the checks passing the review is what waits, as before.
+    const passing = reviewOfPr(openPr("SUCCESS", { pipeline: readerOf(status) }));
+    assert.equal(passing.checksFailing, false, status);
+    assert.equal(passing.byChecks, false, status);
+    assert.notEqual(passing.next, "fix-ci", status);
+  }
+  assert.equal(
+    reviewOfPr(openPr("SUCCESS", { pipeline: readerOf("completed") })).headline,
+    "PR review ready · 1 finding",
+  );
+  // Conflicts lead the same way.
+  const conflicting = openPr("SUCCESS", { pipeline: readerOf("completed") });
+  conflicting.hubItem.mergeable = "CONFLICTING";
+  assert.equal(reviewOfPr(conflicting).headline, "Merge conflicts with base branch");
+  assert.equal(reviewOfPr(conflicting).checksFailing, false);
+  // A review that asks the engineer something is answered first, and the lane still knows.
+  const asks = reviewOfPr(openPr("FAILURE", { pipeline: readerOf("needsDecision") }));
+  assert.deepEqual([asks.next, asks.checksFailing], ["respond", true]);
+  // Checks still to be told, after a push, fail nothing.
+  const settling = openPr("FAILURE", { pipeline: readerOf("completed") });
+  settling.hubItem.settling = true;
+  assert.equal(reviewOfPr(settling).checksFailing, false);
+});
+
+test("commits of the pull request's own thread that are not pushed lead over failing checks", () => {
+  const thread = {
+    id: "R5",
+    state: "open",
+    tip: "bbb",
+    fork: "aaa",
+    pullRequest: { url: "https://github.com/o/r/pull/7", state: "open", lastPushed: "aaa" },
+  };
+  const ahead = reviewOfPr(
+    openPr("FAILURE", { pipeline: readerOf("completed", { writablePr: true }), thread }),
+  );
+  assert.deepEqual([ahead.next, ahead.ahead, ahead.checksFailing], ["push", true, true]);
+  assert.equal(ahead.unpushedFix, null);
+});
+
+test("a fix of another pipeline that is not pushed is what the pull request waits for", () => {
+  const unpushedFix = { pipelineId: "R3", threadId: "R3", agent: "Claude" };
+  const waits = reviewOfPr(openPr("FAILURE", { pipeline: readerOf("completed"), unpushedFix }));
+  assert.deepEqual(
+    [waits.state, waits.next, waits.headline, waits.actionHint],
+    ["attention", "push", "A fix by Claude is not pushed yet", "Open the Fix →"],
+  );
+  assert.deepEqual(waits.unpushedFix, unpushedFix);
+  assert.equal(waits.checksFailing, true);
+  assert.equal(waits.byChecks, false);
+  // With no agent named, and whatever the checks say.
+  const unnamed = reviewOfPr(
+    openPr("SUCCESS", { pipeline: readerOf("failed"), unpushedFix: { pipelineId: "R3" } }),
+  );
+  assert.equal(unnamed.headline, "A fix by an agent is not pushed yet");
+  assert.equal(unnamed.next, "push");
+  // A review at work, or one that asks, is not talked over.
+  const live = reviewOfPr(openPr("FAILURE", { pipeline: readerOf("running"), unpushedFix }));
+  assert.equal(live.next, "wait");
+  // A pull request that is closed has nothing to push.
+  const closed = buildItemTimeline(
+    issueItem({
+      thread: {
+        id: "R1",
+        state: "open",
+        pullRequest: { url: "https://github.com/o/r/pull/7", state: "closed" },
+      },
+      pipeline: { id: "R1", kind: "issue", status: "completed", stages: [] },
+    }),
+  ).stages.find((s) => s.id === "review_ci");
+  assert.deepEqual([closed.unpushedFix, closed.checksFailing], [null, false]);
+});

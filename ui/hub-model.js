@@ -103,6 +103,35 @@ function pickLatestReadOnlyPrReview(list) {
   }
   return [...readOnly].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
 }
+
+// The work of another pipeline of the same pull request that GitHub does not have: of `list`,
+// the pull request's pipelines, the newest that may write, is not `shown` (the one the item
+// stands for, whose own thread the item already reads) and is not at work, whose thread holds
+// commits past the one last pushed. `{ pipelineId, threadId, agent }`, or null. A review
+// started after a fix takes the fix's place on the item, and the fix's commits would
+// otherwise wait where nothing says so.
+export function unpushedFixOf(list, threads, shown = null) {
+  const waiting = (list ?? [])
+    .filter((pipe) => pipe.writablePr && pipe.id !== shown?.id && !isPipelineActive(pipe))
+    .filter((pipe) => {
+      const thread = threads?.[pipe.id] ?? null;
+      const pr = thread?.pullRequest ?? null;
+      return Boolean(
+        thread &&
+        thread.state !== "discarded" &&
+        pr?.state === "open" &&
+        pr.lastPushed &&
+        thread.tip &&
+        pr.lastPushed !== thread.tip,
+      );
+    })
+    .toSorted((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+  const pipe = waiting[0];
+  if (!pipe) return null;
+  const agent = (pipe.stages ?? []).findLast((stage) => !stage.readOnly && stage.agent)?.agent;
+  return { pipelineId: pipe.id, threadId: pipe.id, agent: agent ?? "" };
+}
+
 // Picks the best matching pipeline for a Hub item (active > awaitingGate/needsDecision > newest).
 function pickBestPipeline(list) {
   if (!list || list.length === 0) return null;
@@ -452,6 +481,8 @@ export function buildUnifiedHubModel({
         submittedPrReview:
           readOnlyPrReview?.prReviewSubmitted ?? pipeline?.prReviewSubmitted ?? null,
         thread,
+        unpushedFix:
+          kind === "pr" && isActiveRepo ? unpushedFixOf(localList, threads, localPipeline) : null,
         plan: null,
         liveRun: runInfo.liveRun,
         latestRun: runInfo.latestRun,

@@ -8240,3 +8240,272 @@ test("the Fix mode's Start resolves a pull request's conflicts with the conflict
   assert.equal("action" in resolved[0], false);
   assert.deepEqual(started, []);
 });
+
+test("a pull request whose checks fail reads as failing on the timeline, and a fix of it that is not pushed is said and led to", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const pull = (number, title, extra = {}) => ({
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "pullRequest",
+    number,
+    title,
+    body: "",
+    url: `https://github.com/o/r/pull/${number}`,
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: new Date(Date.now() - 7_200_000).toISOString(),
+    updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
+    isDraft: false,
+    checks: [],
+    headRef: `branch-${number}`,
+    baseRef: "main",
+    headOid: "aaa",
+    additions: 4,
+    deletions: 1,
+    changedFiles: 1,
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    ...extra,
+  });
+  const failing = {
+    checksState: "failing",
+    checks: [
+      { name: "unit", status: "COMPLETED", conclusion: "FAILURE", workflowName: "ci" },
+      { name: "lint", status: "COMPLETED", conclusion: "SUCCESS", workflowName: "ci" },
+    ],
+  };
+  const items = [
+    pull(6, "Round the fees once", failing),
+    pull(7, "Split the slot lock", failing),
+    pull(8, "Draft the notes", { isDraft: true }),
+  ];
+  // The fix of #7 ended with a commit GitHub does not have; a review started after it.
+  const fix = {
+    id: "R3",
+    kind: "pullRequest",
+    number: 7,
+    lane: "easy",
+    writablePr: true,
+    title: items[1].title,
+    status: "completed",
+    currentStage: 0,
+    implementRunId: "R3",
+    stages: [
+      {
+        index: 0,
+        kind: "implement",
+        label: "Implementer",
+        agent: "Claude",
+        status: "completed",
+        runId: "R3",
+      },
+    ],
+    findings: [],
+    createdAt: 100,
+  };
+  const review = {
+    id: "R9",
+    kind: "pullRequest",
+    number: 7,
+    lane: "easy",
+    writablePr: false,
+    title: items[1].title,
+    status: "completed",
+    currentStage: 0,
+    stages: [],
+    findings: [{ id: "F1", severity: "medium", text: "Needs a test.", path: "a.rs", line: 1 }],
+    createdAt: 200,
+  };
+  const threads = {
+    R3: {
+      id: "R3",
+      state: "open",
+      mode: "work",
+      branch: "branch-7",
+      fork: "aaa",
+      tip: "bbb",
+      pullRequest: { url: items[1].url, state: "open", isDraft: false, lastPushed: "aaa" },
+    },
+    R9: { id: "R9", state: "open", mode: "read", branch: "branch-7", fork: "aaa", tip: "aaa" },
+  };
+  const runsList = [
+    { id: "R3", agent: "Claude", title: fix.title, status: "ended", notes: [] },
+    { id: "R9", agent: "Codex", title: review.title, status: "ended", notes: [] },
+  ];
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({ json: { runs: runsList.map((r) => r.id), index: runsList, live: [] } }),
+  );
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [fix, review] }));
+  await page.route(/api\/thread\?id=(R3|R9)/, (route) =>
+    route.fulfill({ json: threads[new URL(route.request().url()).searchParams.get("id")] }),
+  );
+  await page.route(/\/api\/run\?id=(R3|R9)/, (route) => {
+    const id = new URL(route.request().url()).searchParams.get("id");
+    const run = runsList.find((each) => each.id === id);
+    return route.fulfill({
+      json: { ...run, entries: [{ kind: "ended", reason: "end_turn" }] },
+    });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+
+  // Failing checks alone: the lane is the failing tone's, with its mark, and leads to the fix.
+  const lane = (number) => laneOf(page, `pr:${repo.root}::${number}`);
+  const says = async (number) => {
+    const ask = lane(number).locator(".line-ask");
+    return {
+      head: await lane(number).locator(".line-head").getAttribute("class"),
+      ask: await ask.textContent(),
+      why: await ask.getAttribute("title"),
+    };
+  };
+  await lane(6).waitFor();
+  const red = await says(6);
+  assert.match(red.head, /\btone-fail\b/);
+  assert.equal(red.ask, "Fix");
+  assert.match(red.why, /^Checks failing \(/);
+  // A draft that waits for its review keeps the waiting tone and its own word.
+  const amber = await says(8);
+  assert.match(amber.head, /\btone-you\b/);
+  assert.equal(amber.ask, "Review");
+  assert.doesNotMatch(amber.why, /Checks failing/);
+
+  // The fix that waits: the lane fails too, says both, and asks for the push.
+  await lane(7).locator(".line-ask", { hasText: "Push" }).waitFor();
+  const waits = await says(7);
+  assert.match(waits.head, /\btone-fail\b/);
+  assert.equal(waits.ask, "Push");
+  assert.equal(waits.why, "Checks failing · A fix by Claude is not pushed yet");
+
+  // Its page opens on the fix's own thread, where Push leads, under a row that says so.
+  await lane(7).locator(".line-ask").click();
+  const hub = page.locator("#hub");
+  const notice = hub.locator(".item-notice .sheet-row");
+  await notice.waitFor();
+  assert.equal(
+    await notice.locator(".sheet-row-text").textContent(),
+    "The fix by Claude, not pushed yet",
+  );
+  assert.equal(await notice.locator(".sheet-row-say").textContent(), "Back");
+  await hub.locator("button.dock-main, button.is-main", { hasText: "Push" }).first().waitFor();
+
+  // Back is the review that took the fix's place, with the row still leading to the fix.
+  await notice.click();
+  await hub.locator('.item-notice .sheet-row[data-shown="false"]').waitFor();
+  assert.equal(
+    await notice.locator(".sheet-row-text").textContent(),
+    "A fix by Claude is not pushed yet",
+  );
+  assert.equal(await notice.locator(".sheet-row-say").textContent(), "Open");
+  assert.equal(
+    await hub.locator("button.dock-main, button.is-main", { hasText: "Push" }).count(),
+    0,
+  );
+  await notice.click();
+  await hub.locator('.item-notice .sheet-row[data-shown="true"]').waitFor();
+  await hub.locator("button.dock-main, button.is-main", { hasText: "Push" }).first().waitFor();
+
+  // A pull request with no fix waiting has no such row.
+  await openLane(page, `pr:${repo.root}::6`);
+  assert.equal(await hub.locator(".item-notice .sheet-row").count(), 0);
+});
+
+test("an issue's evaluation says which open issue it repeats, quietly, where its summary is", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const issue = (number, title, aiEvaluation = null) => ({
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "issue",
+    number,
+    title,
+    body: "",
+    url: `https://github.com/o/r/issues/${number}`,
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: new Date(Date.now() - 7_200_000).toISOString(),
+    updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    ...(aiEvaluation ? { aiEvaluation } : {}),
+  });
+  const evaluation = {
+    relevance: "relevant",
+    summary: "Asks again for the export in CSV.",
+    considerations: [],
+    agent: "Claude",
+    evaluatedAt: Math.floor(Date.now() / 1000),
+    issueRevision: "1",
+    duplicateOf: 13,
+  };
+  let items = [issue(13, "Export the fees as CSV"), issue(14, "CSV export of fees", evaluation)];
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  await openLane(page, `issue:${repo.root}::14`);
+
+  // Under the summary, in the hint's quiet tone, while #13 is open.
+  const hub = page.locator("#hub");
+  await hub.locator('button[data-focus-key="peek:why"]').click();
+  const repeats = hub.locator(".hub-ai-duplicate");
+  await repeats.waitFor();
+  assert.equal(await repeats.textContent(), "Reads as a duplicate of #13");
+  assert.match(await repeats.getAttribute("class"), /\bhub-insp-hint\b/);
+  assert.equal(await hub.locator(".hub-ai-eval-summary + .hub-ai-duplicate").count(), 1);
+
+  // #13 closed: the line goes, and the summary stays.
+  items = [items[1]];
+  await page.evaluate(() => window.postil.hubChanged());
+  await repeats.waitFor({ state: "detached" });
+  assert.equal(
+    await hub.locator(".hub-ai-eval-summary").textContent(),
+    "Asks again for the export in CSV.",
+  );
+});

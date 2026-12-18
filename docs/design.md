@@ -137,6 +137,12 @@ Rules for this app:
 - **Glow means state, and only state.** Amber waits for the engineer, sage is work under way,
   green is done, red has failed, and what rests does not glow. The tones are classes that set
   `--c` (`ui/styles/cockpit.css`), so a lane, its button, the Now line and the dock agree.
+- **Failing checks are red on the timeline, and a fix that waits is said.** A pull request
+  whose settled checks fail has a red lane with the alert mark and "Checks failing" for as long
+  as it waits for the engineer, whatever a review of it left behind. When another pipeline of
+  the same pull request holds commits it has not pushed (the fix of those checks, usually),
+  the lane asks for the push, and the opened item has one row under its stages that says so
+  and shows that pipeline's thread, where Push is the main action; the row leads back too.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
   anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
@@ -1536,8 +1542,10 @@ engineer turns on one by one.
   for weeks, which would end the shortcut for good: it is seen at the next full fetch, within
   15 minutes, and its review waits until then. One marked ready from the Hub is drawn ready at
   once, in the cache too (`HubManager::mark_ready`), so Mark ready does not come back in the
-  meantime, and it is followed as above, so a fetch that read the draft before GitHub
-  took the change is corrected. So is one marked ready from its thread. A Re-evaluate that ends while a sync fetches keeps its
+  meantime, and it is followed as above, so its checks are read as they start. So is one
+  marked ready from its thread. A fetch that read the draft before GitHub took the change
+  does not draw it a draft again: for 5 minutes after the click a fetch that still lists a
+  draft is drawn ready, until one lists it ready. A Re-evaluate that ends while a sync fetches keeps its
   memories and score through that sync when the item's revision is the same
   (`carry_sync_state`); one that finds a newer revision keeps the item's own memories and
   leaves it to be asked again. The events check sends its `ETag` whether or not the shortcut
@@ -1582,6 +1590,12 @@ engineer turns on one by one.
   item's revision is the one evaluated (and never when either revision is empty), one line
   each and bounded, and quoted in a fence as
   an earlier agent's reading to verify, since it was written from an issue anyone may open.
+  An issue's evaluation is also shown the repository's other open issues (the newest 50,
+  number and title, fenced as data) and may name the one this issue repeats (`duplicateOf`).
+  The Hub keeps the name only when it is an older issue (a lower number) that is open in the
+  same repository, checked as the evaluation is stored: of two issues that ask the same the
+  newer is the duplicate, so two evaluations never each name the other. The Triage card says
+  it in one quiet line ("Reads as a duplicate of #13") while that issue is open.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
   events. The first sync of a repository makes none: everything would be new. Nor does the
   first after it is added again: its last snapshot shows at once, but what changed while it
@@ -1596,6 +1610,17 @@ engineer turns on one by one.
   cancelled or runs. A run cancelled (most often for a newer push) or awaiting a maintainer's
   approval fails nothing. A pull request first seen with its checks failing is opened and
   failing.
+- **A change made here** is in the snapshot before any sync, so no comparison finds it: a
+  pull request marked ready in Postil, and one Postil opens that is not a draft, raise their
+  event (marked ready, opened) themselves, once, as the snapshot is changed
+  (`HubManager::raise_here`). It goes where a sync's events go, so the rules see it, and it
+  joins the events feed already read: the engineer made the change, so it neither counts as
+  unread nor sends a desktop notification, which no event that comes read does. The fetch
+  that follows finds the snapshot ready already and raises nothing; nor does one that read
+  GitHub before the click (above). A second click on a pull request already drawn ready
+  raises nothing, nor does a repository that is not selected or was never synced, nor a
+  pull request `gh pr create` found already open and the Hub already holds. A draft Postil
+  opens raises nothing until it is marked ready.
 - **CI logs.** When a pull request's checks fail, the log of its first failing check that
   links to a GitHub Actions run is fetched in the background, its last 40 non-blank lines (at
   most 2400 bytes) kept with the item. Third-party statuses have no log. While another job of
@@ -1628,6 +1653,45 @@ engineer turns on one by one.
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
 
+  **The fix comes before the review.** While the CI-fix rule is on, a review waits in the
+  queue (`deferredCiFix`) as long as a fix of its pull request's failing checks is queued or
+  under way: a pipeline that fixes them is running, in this window or another, or ended at
+  the review's commit with commits its thread has not pushed yet. A review beside the fix
+  would read the failing commit and ask for changes the fix makes. Once the fix's commit is
+  pushed the queued review is let go (its commit is no longer the pull request's), and the
+  new commit's event plans the review of the fixed code. When no fix is coming the review
+  launches, failing checks or not: a fix of that commit already ran and pushed nothing, was
+  refused or failed to start, the rule was turned on after the checks failed, or the pull
+  request is someone else's, from a fork, conflicting, labelled for a decision, or out of
+  its 3 fixes. A pull request's failing-checks events are planned before the other events of
+  one sync, and fixes before reviews when the queue is retried, so a review sees the fix that
+  comes with it.
+
+  **The review waits for checks that just started.** Marking a pull request ready starts its
+  checks, and a review launched at once would hold the slot a failure's fix needs. While the
+  rule is on and would fix a failure of this pull request, its review waits in the queue
+  (`deferredChecks`) as long as its checks run (`pending`) or the Hub has not yet been told
+  what a change made here started (the page's `settling`), 15 minutes at most from the first
+  wait at that revision; then it launches as it would with the rule off. Checks that settle
+  passing let the review launch; a failure plans the fix, and the review then waits for it.
+  This is checked as a review is about to launch, from an event or from the queue, so a
+  review queued for a slot waits as well. A review already running when the checks fail is
+  not stopped.
+
+  **An issue that repeats another is not built.** The plan or implementation of an issue
+  whose evaluation names an older open issue is not launched (`skippedDuplicate`, "Issue #14
+  reads as a duplicate of #13 — left for you"); the name counts only while the evaluation is
+  of the issue as it is now and the older issue is open. As an issue's event comes before its
+  evaluation, a plan for an issue with no evaluation of its present revision waits in the
+  queue (`deferredEvaluation`) while one is on its way: Autopilot asks for it ahead of the
+  background queue, and takes a refusal (automatic triage off, no agent to evaluate, the
+  quota spent, the last try failed within its backoff) as none coming, launching as it would
+  without. The wait ends 10 minutes after it was first recorded for that revision, so an
+  evaluation that never lands does not keep the issue from being worked on. An evaluation
+  that lands may also change the issue's lane or priority, and a queued plan the rule no
+  longer picks is dropped as any other. The evaluation tells a duplicate by the other
+  issues' titles, not their bodies, and only among the newest 50; what it misses is built.
+
   Writable pipeline stages only implement trivial, unambiguous fixes (and write/run tests for
   every code change without weakening existing assertions); when an issue or CI failure requires
   human judgment, the agent stops without editing files and returns a structured `needsDecision`
@@ -1639,6 +1703,35 @@ engineer turns on one by one.
   pipeline prompts forbid merging, and the permission gate rejects merge commands (`gh pr merge`,
   `git merge`, GitHub merge API calls, and merge MCP tools) on pipeline runs so every PR stays open
   for the engineer to review and merge.
+
+  Nor does a pipeline's agent change GitHub or push. The implementer's prompt, and the rules a
+  follow-up in its thread is given, say that GitHub is left alone (no issue, pull request,
+  comment, label or release, and no push: Postil pushes the branch and opens the pull
+  request), and that what the agent finds beside its task goes in its reply, for the engineer
+  to decide on. The permission gate refuses, on a pipeline's runs, what it knows can change
+  GitHub, best-effort: of the `gh` groups that can (`issue`, `pr`, `release`, `label`, `repo`,
+  `workflow`, `run`, `secret`, `variable`, `gist`, `cache`, `project`, `ruleset`), any
+  subcommand but those known to read or to work on this machine alone (`list` and its `ls`,
+  `view`, `status`, `gh pr diff`, `gh pr checks`, `gh pr checkout`, `gh release download`,
+  `gh repo clone`, `gh run watch`, `gh variable get`, `gh ruleset check`), so that one it
+  does not know is refused rather than run; `gh api` with a method other than GET or HEAD,
+  or with fields or `--input` and no method (which `gh` sends as a POST), or a GraphQL call
+  that holds a mutation or whose query it cannot see (read from a file, or holding a `$` or a
+  backtick, which a shell variable or a command substitution puts there; a read with GraphQL
+  variables is refused with them); `git push` in any form; and a GitHub MCP tool whose name
+  begins with a verb that writes (`create_`, `update_`, `delete_`, `add_`, `merge_`,
+  `rerun_` and the like) or ends in `_write`, under a server named for GitHub or none.
+  Chains, subshells and wrappers are read as the merge guard reads them, and a command
+  substitution leaves its mark in the command it stands in. Reading keeps working (`gh issue
+  view`, `gh pr view`, `gh pr diff`, `gh pr checks`, a `gh api` GET, `gh run view`, `gh
+  search`). The answer to a permission request is one of the options the agent offered, so a
+  refusal carries no words of its own: the prompt is where the agent is told why. The gate
+  sees only what an agent asks permission for, as the command it shows: an agent whose own
+  permission mode runs commands without asking, a script file that calls `gh`, `curl` with a
+  token of its own, a command built from a shell variable (`$GH issue create`), or an MCP
+  tool under another name passes unseen, and the prompt is then the only guard. A thread of
+  the engineer's own is not a pipeline's, and keeps `gh` and `git push`; Postil's own `gh`
+  calls are the server's, not an agent's, and pass no gate.
 
   Both issue rules (`PlanIssue` and `ImplementEasyIssue`) launch at most once per issue, so later
   comments or edits never re-plan or re-implement an already-handled issue. An item with a label
@@ -1746,6 +1839,9 @@ engineer turns on one by one.
   - its item no longer calls for it: a review once the PR has a new commit (which plans its
     own) or is a draft again, a CI fix once the commit changed or the checks pass, an issue's
     plan once the rule no longer picks the issue (its label or priority changed).
+
+  A queued review whose commit's checks have failed since, with a fix coming, is not dropped
+  but recorded as giving way to the fix (above).
 
   A change that only moves the item's revision (a comment, an unrelated label) drops nothing,
   as no new event would plan the work again. Autopilot can be paused from the Hub; the sync

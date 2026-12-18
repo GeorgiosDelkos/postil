@@ -321,8 +321,19 @@ fn notifications_follow_the_level_and_batch_into_one() {
     .unwrap();
     assert_eq!(title, "Postil · postil");
     assert!(body.contains("#42 Fix worker"), "{body}");
-    let (title, _) = notification_for(&[updated, failed], NotificationLevel::All).unwrap();
+    let (title, _) =
+        notification_for(&[updated.clone(), failed.clone()], NotificationLevel::All).unwrap();
     assert_eq!(title, "Postil · 2 updates");
+    // One that came already read is the engineer's own doing: not told, nor counted.
+    let mut mine = sample_event(&pr, HubEventKind::PrReadyForReview);
+    mine.read = true;
+    assert_eq!(
+        notification_for(std::slice::from_ref(&mine), NotificationLevel::All),
+        None
+    );
+    let (title, body) = notification_for(&[mine, failed], NotificationLevel::All).unwrap();
+    assert_eq!(title, "Postil · postil");
+    assert!(body.starts_with("CI checks failing"), "{body}");
 }
 
 /// A busy repository's skips fill the history: they go before a launch does, so the
@@ -1121,4 +1132,243 @@ fn what_came_of_a_pipeline_s_step_is_recorded_about_the_item_it_was_launched_for
     ] {
         assert!(!outcome.is_deferral(), "{outcome:?}");
     }
+}
+
+#[test]
+fn a_review_waits_for_a_fix_that_is_coming_and_not_for_one_that_would_be() {
+    let on = AutopilotSettings {
+        enabled: true,
+        auto_review_prs: true,
+        auto_fix_my_failing_ci: true,
+        ignore_labels: vec!["wontfix".to_owned()],
+        ..Default::default()
+    };
+    let mut pr = sample_pr("alice", &[], false);
+    pr.checks_state = Some("failing".to_owned());
+    pr.settled_checks = hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
+    let coming = ReviewContext {
+        fix_coming: true,
+        ..ReviewContext::default()
+    };
+    assert_eq!(
+        review_waits(&pr, &on, Some("alice"), coming),
+        Some(ReviewWaits::ForTheFix)
+    );
+    // Whoever's it is: the fix is there.
+    assert_eq!(
+        review_waits(&pr, &on, Some("bob"), coming),
+        Some(ReviewWaits::ForTheFix)
+    );
+    // Failing, and no fix coming (one ran, was refused, or the rule came on after): no wait.
+    for me in [Some("alice"), None, Some("bob")] {
+        assert_eq!(review_waits(&pr, &on, me, ReviewContext::default()), None);
+    }
+    assert!(AutopilotOutcome::DeferredCiFix.is_deferral());
+    assert!(AutopilotOutcome::DeferredChecks.is_deferral());
+
+    // The rule is off, or the item is an issue.
+    let off = AutopilotSettings {
+        auto_fix_my_failing_ci: false,
+        ..on.clone()
+    };
+    assert_eq!(review_waits(&pr, &off, Some("alice"), coming), None);
+    let mut issue = pr.clone();
+    issue.kind = WorkKind::Issue;
+    assert_eq!(review_waits(&issue, &on, Some("alice"), coming), None);
+}
+
+#[test]
+fn a_review_waits_for_starting_checks_the_rule_would_fix_for_the_hold_at_most() {
+    let on = AutopilotSettings {
+        enabled: true,
+        auto_review_prs: true,
+        auto_fix_my_failing_ci: true,
+        ignore_labels: vec!["wontfix".to_owned()],
+        ..Default::default()
+    };
+    let starting = || {
+        let mut pr = sample_pr("alice", &[], false);
+        pr.checks_state = Some("pending".to_owned());
+        pr
+    };
+    let now = 10_000;
+    let fresh = ReviewContext {
+        now,
+        ..ReviewContext::default()
+    };
+    let pr = starting();
+    assert_eq!(
+        review_waits(&pr, &on, Some("alice"), fresh),
+        Some(ReviewWaits::ForItsChecks)
+    );
+    // Whose it is not known yet: a fix may come.
+    assert_eq!(
+        review_waits(&pr, &on, None, fresh),
+        Some(ReviewWaits::ForItsChecks)
+    );
+    assert_eq!(review_waits(&pr, &on, Some("bob"), fresh), None);
+
+    // Settling: marked ready here, and no fetch has shown what that started.
+    let mut told_passing = starting();
+    told_passing.checks_state = Some("passing".to_owned());
+    let settling = ReviewContext {
+        settling: true,
+        ..fresh
+    };
+    assert_eq!(
+        review_waits(&told_passing, &on, Some("alice"), settling),
+        Some(ReviewWaits::ForItsChecks)
+    );
+    assert_eq!(review_waits(&told_passing, &on, Some("alice"), fresh), None);
+
+    // The hold ends, past checks that run ten minutes.
+    let held = |since: u64| ReviewContext {
+        held_since: Some(since),
+        ..fresh
+    };
+    assert_eq!(
+        review_waits(&pr, &on, Some("alice"), held(now - 10 * 60)),
+        Some(ReviewWaits::ForItsChecks)
+    );
+    assert_eq!(
+        review_waits(&pr, &on, Some("alice"), held(now - CHECKS_HOLD_SECS + 1)),
+        Some(ReviewWaits::ForItsChecks)
+    );
+    assert_eq!(
+        review_waits(&pr, &on, Some("alice"), held(now - CHECKS_HOLD_SECS)),
+        None
+    );
+
+    // Pull requests the rule leaves alone, and the rule off.
+    let mut fork = starting();
+    fork.is_fork = true;
+    let mut conflicting = starting();
+    conflicting.mergeable = Some("CONFLICTING".to_owned());
+    let mut ignored = starting();
+    ignored.labels = vec!["wontfix".to_owned()];
+    let mut decision = starting();
+    decision.labels = vec!["needs-decision".to_owned()];
+    assert!(hub::decision_label_match(&decision.labels).is_some());
+    for (why, item) in [
+        ("fork", fork),
+        ("conflicting", conflicting),
+        ("ignored", ignored),
+        ("decision", decision),
+    ] {
+        assert_eq!(
+            review_waits(&item, &on, Some("alice"), fresh),
+            None,
+            "{why}"
+        );
+    }
+    let off = AutopilotSettings {
+        auto_fix_my_failing_ci: false,
+        ..on.clone()
+    };
+    assert_eq!(review_waits(&pr, &off, Some("alice"), fresh), None);
+}
+
+#[test]
+fn a_plan_in_the_queue_is_found_by_its_rule_and_item() {
+    let mgr = AutopilotManager::new(None);
+    let pr = sample_pr("alice", &[], false);
+    assert!(!mgr.is_pending(&pr, AutopilotRule::FixFailingCi));
+    mgr.enqueue_pending(pr.clone(), plan(AutopilotRule::FixFailingCi));
+    assert!(mgr.is_pending(&pr, AutopilotRule::FixFailingCi));
+    assert!(!mgr.is_pending(&pr, AutopilotRule::ReviewPr));
+    let mut other = pr.clone();
+    other.number += 1;
+    assert!(!mgr.is_pending(&other, AutopilotRule::FixFailingCi));
+    let mut elsewhere = pr.clone();
+    elsewhere.repo_path = "/tmp/other".to_owned();
+    assert!(!mgr.is_pending(&elsewhere, AutopilotRule::FixFailingCi));
+    let mut issue = pr;
+    issue.kind = WorkKind::Issue;
+    assert!(!mgr.is_pending(&issue, AutopilotRule::FixFailingCi));
+}
+
+#[test]
+fn queued_reviews_ask_for_the_signed_in_user_only_when_ci_fixes_are_on() {
+    let mgr = AutopilotManager::new(None);
+    mgr.enqueue_pending(
+        sample_pr("alice", &[], false),
+        plan(AutopilotRule::ReviewPr),
+    );
+    let mut issue = sample_issue("Plan me", &[]);
+    issue.url = "https://github.com/org/repo/issues/7".to_owned();
+    mgr.enqueue_pending(issue, plan(AutopilotRule::PlanIssue));
+    assert_eq!(mgr.pending_authorship_hosts(false), []);
+    assert_eq!(
+        mgr.pending_authorship_hosts(true),
+        [("/tmp/repo".to_owned(), "github.com".to_owned())]
+    );
+}
+
+#[test]
+fn a_wait_for_an_evaluation_is_a_deferral_that_ends_with_the_hold() {
+    assert!(AutopilotOutcome::DeferredEvaluation.is_deferral());
+    assert_eq!(EVALUATION_HOLD_SECS, 600, "ten minutes");
+    assert!(!evaluation_hold_is_over(None, u64::MAX), "not waited yet");
+    assert!(!evaluation_hold_is_over(Some(1_000), 1_000));
+    assert!(!evaluation_hold_is_over(
+        Some(1_000),
+        1_000 + EVALUATION_HOLD_SECS - 1
+    ));
+    assert!(evaluation_hold_is_over(
+        Some(1_000),
+        1_000 + EVALUATION_HOLD_SECS
+    ));
+    assert!(
+        !evaluation_hold_is_over(Some(1_000), 10),
+        "a clock set back"
+    );
+}
+
+#[test]
+fn the_first_record_of_an_outcome_is_of_the_item_s_rule_and_revision() {
+    let mgr = AutopilotManager::new(None);
+    let issue = sample_issue("Fix the typo", &[]);
+    let record = |item: &HubItem, rule, outcome| {
+        mgr.record(
+            item,
+            AutopilotRecord {
+                rule,
+                outcome,
+                detail: String::new(),
+                pipeline_id: None,
+            },
+        );
+    };
+    let waits = AutopilotOutcome::DeferredEvaluation;
+    let implement = AutopilotRule::ImplementEasyIssue;
+    assert_eq!(mgr.first_recorded(&issue, implement, waits), None);
+
+    record(&issue, implement, waits);
+    let first = mgr
+        .first_recorded(&issue, implement, waits)
+        .expect("recorded");
+    assert_eq!(
+        mgr.first_recorded(&issue, AutopilotRule::PlanIssue, waits),
+        None
+    );
+    assert_eq!(
+        mgr.first_recorded(&issue, implement, AutopilotOutcome::DeferredQuota),
+        None
+    );
+    let mut edited = issue.clone();
+    edited.revision = format!("{}-new", issue.revision);
+    assert_eq!(mgr.first_recorded(&edited, implement, waits), None);
+    let mut other = issue.clone();
+    other.number += 1;
+    assert_eq!(mgr.first_recorded(&other, implement, waits), None);
+
+    // Recorded again later, after another outcome: the first time stands.
+    mgr.age_history(100);
+    record(&issue, implement, AutopilotOutcome::DeferredQuota);
+    record(&issue, implement, waits);
+    assert_eq!(mgr.view(true, 0).entries.len(), 3);
+    assert_eq!(
+        mgr.first_recorded(&issue, implement, waits),
+        Some(first - 100)
+    );
 }

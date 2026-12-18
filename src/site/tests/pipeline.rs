@@ -116,7 +116,7 @@ pub(super) fn site_with(
 }
 
 /// The folder of a fake `gh`, in the site's home folder, which the repository's drop removes.
-fn fake_gh(repo: &TempRepo) -> PathBuf {
+pub(super) fn fake_gh(repo: &TempRepo) -> PathBuf {
     let gh = repo.home().join("test-gh");
     fs::create_dir_all(&gh).unwrap();
     fs::write(gh.join("gh"), FAKE_GH).unwrap();
@@ -1478,6 +1478,7 @@ fn a_fresh_follow_up_of_a_pipeline_s_implementation_is_told_the_pipeline() {
         "Do not run `git fetch`",
         "do not run `git rebase`",
         "Never merge any pull request or branch",
+        "Leave GitHub alone: open, close, edit or comment on no issue or pull request",
         "needsDecision (true)",
     ] {
         assert!(prompt.contains(rule), "{rule:?} in {prompt}");
@@ -1586,4 +1587,160 @@ fn a_follow_up_at_the_plan_gate_is_refused_and_starts_no_run() {
     .to_string();
     let (status, body) = post(&site, &format!("{RUN}/follow"), &body);
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A pipeline's implementer that asks to change GitHub or to push is refused, each command
+/// by itself or behind another, and its reads of GitHub are allowed; its prompt says so, and
+/// where what it finds beside its task goes.
+#[test]
+fn a_pipeline_s_agent_is_refused_github_writes_and_pushes_and_allowed_its_reads() {
+    let repo = TempRepo::new("lane-github-alone");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-asks-github");
+    let id = start(&site, &issue("easy", 61, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    let run = get_json(&site, &format!("{RUN}?id={id}"));
+    let said = run.to_string();
+    for (command, answer) in [
+        ("gh issue view 61 --comments", "once"),
+        (
+            "gh issue create --title 'Found while fixing #61' --body x",
+            "no",
+        ),
+        ("cargo test && gh pr comment 61 --body done", "no"),
+        ("gh api repos/org/repo/issues/61", "once"),
+        ("gh api repos/org/repo/issues -f title=Found", "no"),
+        ("git push origin HEAD", "no"),
+        // Refused as a merge in a pipeline, with no merge of Postil's under way.
+        ("git merge main", "no"),
+        // What would end a merge of Postil's is allowed while none is under way.
+        ("git commit -m wip", "once"),
+    ] {
+        assert!(
+            said.contains(&format!("[{command}] {answer}; ")),
+            "{command}: {said}"
+        );
+    }
+    let prompt = run["prompt"].as_str().unwrap();
+    for part in [
+        "Leave GitHub alone: open, close, edit or comment on no issue or pull request",
+        "no `git push`",
+        "Postil refuses these commands",
+        "Reading with `gh` is fine",
+        "Anything you find outside this task",
+        "say in your reply",
+    ] {
+        assert!(prompt.contains(part), "{part:?} in {prompt}");
+    }
+}
+
+/// A thread of the engineer's own, no pipeline's, keeps its agent's `gh` and `git push`:
+/// what it asks for there is the engineer's to have asked.
+#[test]
+fn a_thread_that_is_no_pipeline_s_may_change_github_and_push() {
+    let repo = TempRepo::new("run-github-own");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-asks-github");
+    let note = new_note("a.txt", 1, 1, "a", "File what you find");
+    assert_eq!(post(&site, NOTES, &note).0, StatusCode::OK);
+    let body = serde_json::json!({ "notes": ["N1"] }).to_string();
+    let (status, reply) = post(&site, RUN, &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let run = wait_for_run(&site, &nudges, "R1");
+    let said = run.to_string();
+    for command in [
+        "gh issue create --title 'Found while fixing #61' --body x",
+        "git push origin HEAD",
+        "git commit -m wip",
+    ] {
+        assert!(said.contains(&format!("[{command}] once; ")), "{said}");
+    }
+}
+
+/// A writable pipeline of pull request 12 at `head` that fixes its failing checks, or only
+/// works on it when not `fixes_ci`, as Autopilot starts one.
+fn start_ci_fix(site: &Site, head: &str, fixes_ci: bool) -> String {
+    let mut request: crate::run::pipeline::StartPipelineRequest =
+        serde_json::from_value(serde_json::json!({
+            "lane": "easy",
+            "kind": "pullRequest",
+            "number": 12,
+            "title": "Make a say b",
+            "url": "https://github.com/org/repo/pull/12",
+            "writablePr": true,
+            "headBranch": "main",
+            "headOid": head,
+        }))
+        .unwrap();
+    if fixes_ci {
+        request.ci_context = Some("error: boom".to_owned());
+        request.ci_context_head = Some(head.to_owned());
+    }
+    site.runner()
+        .unwrap()
+        .start_pipeline(request, &site.current_settings())
+        .unwrap()
+        .id
+}
+
+/// A fix of a pull request's failing checks may push while it runs, and stopped, no more.
+#[test]
+fn a_ci_fix_is_under_way_while_it_runs_and_not_once_it_is_stopped() {
+    let repo = TempRepo::new("lane-ci-fix-running");
+    repo.write("a.txt", "a\n");
+    repo.commit();
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    let gh = fake_gh(&repo);
+    fs::write(gh.join("head"), &head).unwrap();
+    // An agent that asks a question and waits: the fix runs until it is stopped.
+    let (site, nudges) = site_with(&repo, "cancel", std::slice::from_ref(&gh));
+    let runner = site.runner().unwrap();
+    let id = start_ci_fix(&site, &head, true);
+    assert!(runner.ci_fix_under_way(12, Some(&head)));
+    assert!(
+        runner.ci_fix_under_way(12, Some("f00d")),
+        "it pushes past any head"
+    );
+    assert!(
+        !runner.ci_fix_under_way(13, Some(&head)),
+        "another pull request"
+    );
+    runner.stop_pipeline(&id);
+    wait_for_pipeline(&site, &nudges, &id, "stopped");
+    assert!(!runner.ci_fix_under_way(12, Some(&head)));
+}
+
+/// A fix that ended with commits not pushed yet may still push them, at the head it fixed;
+/// work on the pull request that fixes no checks is no fix, and pushed commits push no more.
+#[test]
+fn a_ci_fix_that_ended_is_under_way_while_its_commits_wait_to_be_pushed() {
+    let repo = TempRepo::new("lane-ci-fix-ended");
+    repo.write("a.txt", "a\n");
+    repo.commit();
+    let head = git_out(&repo.root, &["rev-parse", "HEAD"]);
+    let gh = fake_gh(&repo);
+    fs::write(gh.join("head"), &head).unwrap();
+    let (site, nudges) = site_with(&repo, "pipeline", std::slice::from_ref(&gh));
+    let runner = site.runner().unwrap();
+
+    let work = start_ci_fix(&site, &head, false);
+    wait_for_pipeline(&site, &nudges, &work, "completed");
+    assert!(!runner.ci_fix_under_way(12, Some(&head)), "no fix");
+
+    let id = start_ci_fix(&site, &head, true);
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert!(runner.ci_fix_under_way(12, Some(&head)));
+    assert!(!runner.ci_fix_under_way(12, Some("f00d")), "pushed past");
+    assert!(!runner.ci_fix_under_way(12, None));
+
+    // Its commits pushed: nothing more is coming from it.
+    let tip = crate::thread::find(runner.repo(), &id)
+        .unwrap()
+        .unwrap()
+        .tip;
+    crate::thread::update(runner.repo(), &id, |thread| {
+        thread.pull_request.as_mut().unwrap().last_pushed = Some(tip);
+    })
+    .unwrap();
+    assert!(!runner.ci_fix_under_way(12, Some(&head)));
 }

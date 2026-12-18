@@ -1129,6 +1129,42 @@ impl Runner {
         read(&list)
     }
 
+    /// Whether a fix of pull request `number`'s failing checks may still push a new commit: a
+    /// pipeline that fixes them is under way, in this window or another, or ended at `head`
+    /// with commits its thread has not pushed yet. One that ended with nothing to push, failed
+    /// or stopped, or whose commits were pushed or let go of, pushes no more.
+    pub(crate) fn ci_fix_under_way(&self, number: u64, head: Option<&str>) -> bool {
+        self.refresh_pipelines();
+        let fixes: Vec<(String, bool)> = self.with_pipelines(|list| {
+            list.iter()
+                .filter(|p| {
+                    p.kind == WorkKind::PullRequest
+                        && p.number == number
+                        && p.writable_pr
+                        && !p.resolve_conflicts
+                        && p.ci_context.is_some()
+                })
+                .filter(|p| {
+                    p.status.is_active()
+                        || (p.status == PipelineStatus::Completed
+                            && head.is_some()
+                            && p.head_oid.as_deref() == head)
+                })
+                .map(|p| (p.id.clone(), p.status.is_active()))
+                .collect()
+        });
+        if fixes.iter().any(|&(_, active)| active) {
+            return true;
+        }
+        !fixes.is_empty()
+            && crate::thread::all(&self.repo).is_ok_and(|threads| {
+                threads.iter().any(|thread| {
+                    fixes.iter().any(|(id, _)| *id == thread.id)
+                        && Self::has_unapplied_or_unpushed(thread)
+                })
+            })
+    }
+
     /// Returns one pipeline by its root thread id.
     pub(crate) fn pipeline(&self, id: &str) -> Option<PipelineRun> {
         lock(&self.pipelines).get(id).cloned()

@@ -938,7 +938,7 @@ pub(super) fn sample_opened_event(id: &str, item: &crate::hub::HubItem) -> crate
 }
 
 /// Turns Autopilot on with one pipeline at a time and no automatic rule but the label
-/// `postil:auto`, ignoring items labelled `ignore_labels`.
+/// `postil:auto`, ignoring items labelled `ignore_labels`, and automatic triage off.
 pub(super) fn enable_autopilot(site: &Site, ignore_labels: &[&str]) {
     let mut settings = get_json(site, SETTINGS)["settings"].clone();
     settings["autopilot"] = serde_json::json!({
@@ -953,6 +953,9 @@ pub(super) fn enable_autopilot(site: &Site, ignore_labels: &[&str]) {
         "autoImplementLabel": "postil:auto",
         "ignoreLabels": ignore_labels,
     });
+    // With automatic triage on, an issue's plan waits for the issue's evaluation first; the
+    // tests of that turn it on again (`triage_automatically`).
+    settings["lanes"]["autoTriage"] = serde_json::json!(false);
     let (status, reply) = save(site, &settings.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
     // Tests using `sample_auto_issue` author issues as `alice`.
@@ -2494,7 +2497,8 @@ fn a_hub_change_nudges_the_hub_s_signal_and_not_the_runs() {
     pr.is_draft = true;
     site.hub.seed_snapshot(&path, vec![pr]);
     site.hub.mark_ready(&path, "7");
-    assert_eq!(hubs.load(Ordering::SeqCst), 2);
+    // Once for the item, and once for the event raised of it in the feed.
+    assert_eq!(hubs.load(Ordering::SeqCst), 3);
     assert_eq!(runs.load(Ordering::SeqCst), 0, "no run changed");
 }
 
@@ -2627,6 +2631,7 @@ fn hub_evaluate_respects_freshness_on_open_regardless_of_autopilot() {
         priority_reason: "Likely fixed".to_owned(),
         recommended_lane: crate::lane::Lane::Easy,
         lane_reason: "Close check".to_owned(),
+        duplicate_of: None,
     });
     site.hub.seed_snapshot(&repo_path, vec![fresh]);
 
@@ -2984,6 +2989,7 @@ fn evaluated_issue(repo_path: &str, number: u64, revision: Option<&str>) -> crat
         priority_reason: "A crash".to_owned(),
         recommended_lane: crate::lane::Lane::Easy,
         lane_reason: "One line".to_owned(),
+        duplicate_of: None,
     });
     item.ai_evaluation.as_mut().unwrap().issue_revision = read_at;
     item
@@ -3136,4 +3142,552 @@ fn a_pipeline_is_told_the_hub_s_fresh_evaluation_of_its_issue() {
     let stale: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(stale.get("evaluation").is_none(), "{stale}");
     wait_for_pipeline_status(&site, &nudges, stale["id"].as_str().unwrap(), "completed");
+}
+
+/// A site with Autopilot's reviews on, its CI fixes on when `fixes_ci`, alice signed in, a
+/// fake `gh` that prints a pull request's diff, and pull request 7 of hers, not a draft, as
+/// the Hub's snapshot: its checks failing at its commit when `failing`.
+fn site_reviewing(
+    name: &str,
+    fixes_ci: bool,
+    failing: bool,
+) -> (TempRepo, Site, crate::hub::HubItem) {
+    let repo = TempRepo::new(name);
+    repo.write("a.txt", "a\n");
+    let gh = super::pipeline::fake_gh(&repo);
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[gh]);
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    settings["autopilot"] = serde_json::json!({
+        "enabled": true,
+        "syncIntervalSecs": 120,
+        "notifications": "off",
+        "maxConcurrentPipelines": 1,
+        "quotaPauseThresholdPercent": 80,
+        "autoReviewPrs": true,
+        "autoPlanHighPriorityIssues": false,
+        "autoFixMyFailingCi": fixes_ci,
+        "ignoreLabels": [],
+    });
+    let (status, reply) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    site.autopilot.set_gh_user("github.com", Some("alice"));
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pr = failing_ci_pr(&path, 7);
+    pr.labels.clear();
+    // A commit the repository holds, as a review starts from the pull request's.
+    pr.head_oid = Repo::open(&repo.root).unwrap().head().unwrap();
+    if failing {
+        pr.settled_checks = crate::hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
+    } else {
+        pr.checks_state = Some("passing".to_owned());
+        pr.checks.clear();
+    }
+    site.hub.seed_snapshot(&path, vec![pr.clone()]);
+    (repo, site, pr)
+}
+
+/// A pull request's event of `kind`, as a sync raises it.
+fn pr_event(pr: &crate::hub::HubItem, kind: crate::hub::HubEventKind) -> crate::hub::HubEvent {
+    let mut event = sample_opened_event("ev-pr", pr);
+    event.event_kind = kind;
+    kind.summary().clone_into(&mut event.summary);
+    event
+}
+
+/// The outcomes Autopilot recorded for reviews, newest first.
+fn review_outcomes(site: &Site) -> Vec<String> {
+    get_json(site, AUTOPILOT)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["rule"] == "reviewPr")
+        .map(|entry| entry["outcome"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The plan of a fix of a pull request's failing checks, as the CI-fix rule makes it.
+fn ci_fix_plan() -> crate::autopilot::AutopilotPlan {
+    crate::autopilot::AutopilotPlan {
+        rule: crate::autopilot::AutopilotRule::FixFailingCi,
+        lane: crate::lane::Lane::Middle,
+        writable_pr: true,
+        human_gate: false,
+        reason: "CI failed".to_owned(),
+    }
+}
+
+/// A review and the fix of the same commit's failing checks come in one batch, the review
+/// first: the fix is planned first, and the review waits while it is queued. Once no fix is
+/// coming the review launches.
+#[test]
+fn a_review_waits_while_a_fix_of_the_failing_checks_is_queued_and_launches_without_one() {
+    use crate::hub::HubEventKind::{PrCiFailed, PrUpdated};
+    let (_repo, site, pr) = site_reviewing("autopilot-review-behind-fix", true, true);
+    site.autopilot.set_gh_user("github.com", None);
+    let mut failed = pr_event(&pr, PrCiFailed);
+    failed.id = "ev-ci".to_owned();
+    site.process_autopilot_events(
+        &[pr_event(&pr, PrUpdated), failed],
+        std::slice::from_ref(&pr),
+    );
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(review_outcomes(&site), ["deferredCiFix"], "{view}");
+    let detail = view["entries"][0]["detail"].as_str().unwrap();
+    assert_eq!(
+        detail,
+        "Deferred: a fix of PR #7's failing checks is queued or under way — the commit it \
+         pushes is reviewed"
+    );
+    assert_eq!(view["pendingCount"], 2, "{view}");
+
+    // The fix waits on, and so does the review, which says nothing new.
+    assert!(site.drain_pending_autopilot());
+    assert_eq!(review_outcomes(&site), ["deferredCiFix"]);
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 2);
+
+    // Someone else's: no fix is made, and the failing commit is reviewed as it is.
+    site.autopilot.set_gh_user("github.com", Some("bob"));
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(review_outcomes(&site), ["launched", "deferredCiFix"]);
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 0);
+}
+
+/// The last fix a pull request is allowed leaves it out of fixes while it is still to come:
+/// the review waits for it all the same.
+#[test]
+fn a_review_waits_for_the_last_fix_allowed() {
+    use crate::autopilot::{AutopilotOutcome, AutopilotRecord, AutopilotRule, MAX_CI_FIXES};
+    use crate::hub::HubEventKind::PrUpdated;
+    let (_repo, site, pr) = site_reviewing("autopilot-review-last-fix", true, true);
+    for n in 0..MAX_CI_FIXES {
+        let mut earlier = pr.clone();
+        earlier.revision = format!("2026-11-0{}T10:00:00Z", n + 1);
+        site.autopilot.record(
+            &earlier,
+            AutopilotRecord {
+                rule: AutopilotRule::FixFailingCi,
+                outcome: AutopilotOutcome::Launched,
+                detail: "fixing".to_owned(),
+                pipeline_id: Some(format!("P{n}")),
+            },
+        );
+    }
+    assert!(
+        site.autopilot
+            .out_of_tries(&pr, AutopilotRule::FixFailingCi)
+            .is_some()
+    );
+    site.autopilot.enqueue_pending(pr.clone(), ci_fix_plan());
+    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+    assert_eq!(review_outcomes(&site), ["deferredCiFix"]);
+}
+
+/// A review queued before its commit's checks failed, with the fix queued after it, waits for
+/// the fix: the queue is retried fixes first.
+#[test]
+fn a_queued_review_waits_for_the_fix_queued_after_it() {
+    use crate::hub::HubEventKind::PrUpdated;
+    let (_repo, site, pr) = site_reviewing("autopilot-review-queued", true, false);
+    pause_autopilot(&site, true);
+    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+    let mut failed = pr.clone();
+    failed.checks_state = Some("failing".to_owned());
+    failed.settled_checks =
+        crate::hub::SettledChecks::of(Some("failing"), failed.head_oid.as_ref());
+    site.hub.seed_snapshot(&pr.repo_path, vec![failed.clone()]);
+    site.autopilot.enqueue_pending(failed, ci_fix_plan());
+    site.autopilot.set_gh_user("github.com", None);
+    pause_autopilot(&site, false);
+    assert!(site.drain_pending_autopilot());
+    assert_eq!(review_outcomes(&site), ["deferredCiFix"]);
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 2);
+}
+
+#[test]
+fn a_review_launches_when_no_fix_of_the_failing_checks_is_coming() {
+    use crate::autopilot::{AutopilotOutcome, AutopilotRecord, AutopilotRule};
+    use crate::hub::HubEventKind::PrUpdated;
+    let review = |name: &str,
+                  fixes_ci: bool,
+                  failing: bool,
+                  before: &dyn Fn(&Site, &crate::hub::HubItem)| {
+        let (_repo, site, pr) = site_reviewing(name, fixes_ci, failing);
+        before(&site, &pr);
+        site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+        assert_eq!(
+            review_outcomes(&site),
+            ["launched"],
+            "{name}: {}",
+            get_json(&site, AUTOPILOT)
+        );
+    };
+    let nothing = |_: &Site, _: &crate::hub::HubItem| {};
+    let fix_recorded = |outcome: AutopilotOutcome| {
+        move |site: &Site, pr: &crate::hub::HubItem| {
+            site.autopilot.record(
+                pr,
+                AutopilotRecord {
+                    rule: AutopilotRule::FixFailingCi,
+                    outcome,
+                    detail: "the fix".to_owned(),
+                    pipeline_id: None,
+                },
+            );
+        }
+    };
+    // The rule is off, or was turned on after the checks failed: no fix was planned.
+    review("autopilot-review-no-fix-rule", false, true, &nothing);
+    review("autopilot-review-rule-on-after", true, true, &nothing);
+    // Someone else's pull request, which the rule does not fix.
+    review("autopilot-review-not-mine", true, true, &|site, _| {
+        site.autopilot.set_gh_user("github.com", Some("bob"));
+    });
+    // A fix of this commit ran and ended with nothing to push, or was refused.
+    review(
+        "autopilot-review-fix-ended",
+        true,
+        true,
+        &fix_recorded(AutopilotOutcome::Launched),
+    );
+    review(
+        "autopilot-review-fix-refused",
+        true,
+        true,
+        &fix_recorded(AutopilotOutcome::SkippedActivePipeline),
+    );
+    // The checks pass.
+    review("autopilot-review-passing", true, false, &nothing);
+}
+
+/// A pull request marked ready starts its checks: its review waits for them while the CI-fix
+/// rule would fix a failure, and launches once they settle.
+#[test]
+fn a_review_waits_for_checks_still_running_and_launches_once_they_settle() {
+    use crate::hub::HubEventKind::PrReadyForReview;
+    let (_repo, site, mut pr) = site_reviewing("autopilot-review-checks-running", true, false);
+    pr.checks_state = Some("pending".to_owned());
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+    site.process_autopilot_events(
+        &[pr_event(&pr, PrReadyForReview)],
+        std::slice::from_ref(&pr),
+    );
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(review_outcomes(&site), ["deferredChecks"], "{view}");
+    assert_eq!(
+        view["entries"][0]["detail"],
+        "Deferred: PR #7's checks are still running, and a failure is fixed before the review"
+    );
+    assert!(site.drain_pending_autopilot(), "still running");
+    assert_eq!(review_outcomes(&site), ["deferredChecks"]);
+
+    pr.checks_state = Some("passing".to_owned());
+    pr.settled_checks = crate::hub::SettledChecks::of(Some("passing"), pr.head_oid.as_ref());
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(review_outcomes(&site), ["launched", "deferredChecks"]);
+}
+
+/// Checks that run for longer than the hold, or that no fix would follow, keep no review.
+#[test]
+fn a_review_waits_for_running_checks_no_longer_than_the_hold() {
+    use crate::hub::HubEventKind::PrReadyForReview;
+    let (_repo, site, mut pr) = site_reviewing("autopilot-review-checks-hold", true, false);
+    pr.checks_state = Some("pending".to_owned());
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+    let ready = pr_event(&pr, PrReadyForReview);
+    site.process_autopilot_events(std::slice::from_ref(&ready), std::slice::from_ref(&pr));
+    assert_eq!(review_outcomes(&site), ["deferredChecks"]);
+    site.autopilot
+        .age_history(crate::autopilot::CHECKS_HOLD_SECS - 60);
+    site.drain_pending_autopilot();
+    assert_eq!(review_outcomes(&site), ["deferredChecks"], "not yet");
+    site.autopilot.age_history(60);
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(review_outcomes(&site), ["launched", "deferredChecks"]);
+
+    // Someone else's: a failure is not fixed, so nothing is waited for.
+    let (_repo, site, mut pr) = site_reviewing("autopilot-review-checks-theirs", true, false);
+    pr.checks_state = Some("pending".to_owned());
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+    site.autopilot.set_gh_user("github.com", Some("bob"));
+    site.process_autopilot_events(
+        &[pr_event(&pr, PrReadyForReview)],
+        std::slice::from_ref(&pr),
+    );
+    assert_eq!(review_outcomes(&site), ["launched"]);
+}
+
+/// The event raised as a pull request is marked ready here comes already read. It launches the
+/// review as a sync's would, and coming again for the same revision launches no second.
+#[test]
+fn a_pull_request_marked_ready_here_is_reviewed_once() {
+    let (_repo, site, pr) = site_reviewing("autopilot-review-marked-ready", false, false);
+    let mut ready = pr_event(&pr, crate::hub::HubEventKind::PrReadyForReview);
+    ready.read = true;
+    site.handle_hub_events(std::slice::from_ref(&ready), std::slice::from_ref(&pr));
+    assert_eq!(review_outcomes(&site), ["launched"]);
+    site.handle_hub_events(std::slice::from_ref(&ready), std::slice::from_ref(&pr));
+    assert_eq!(
+        review_outcomes(&site),
+        ["launched"],
+        "one launch a revision"
+    );
+}
+
+/// Turns automatic triage on again, which [`enable_autopilot`] turned off: issues are
+/// evaluated, and their plans wait for it.
+fn triage_automatically(site: &Site) {
+    let mut settings = get_json(site, SETTINGS)["settings"].clone();
+    settings["lanes"]["autoTriage"] = serde_json::json!(true);
+    let (status, reply) = save(site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+/// Keeps on issue `number` an evaluation of it as it is, an easy change of no weight, that
+/// names `duplicate_of` as the issue it repeats.
+fn evaluate_as(site: &Site, path: &str, number: u64, duplicate_of: Option<u64>) {
+    let item = site.hub.find_item(path, WorkKind::Issue, number).unwrap();
+    let applied = site.hub.set_ai_evaluation(
+        path,
+        WorkKind::Issue,
+        number,
+        crate::hub::IssueEvaluation {
+            evaluated_at: crate::usage::now_secs(),
+            repo_head: None,
+            issue_revision: item.revision,
+            agent: "Fake".to_owned(),
+            relevance: crate::hub::IssueRelevance::Relevant,
+            summary: "Still asked for.".to_owned(),
+            considerations: Vec::new(),
+            priority: item.priority,
+            priority_score: item.priority_score,
+            priority_reason: "As triaged".to_owned(),
+            recommended_lane: item.recommended_lane,
+            lane_reason: "As triaged".to_owned(),
+            duplicate_of,
+        },
+    );
+    assert_eq!(applied, crate::hub::eval::AiEvalApply::Applied);
+}
+
+/// A site with Autopilot implementing labelled issues and automatic triage on, and issues 13
+/// and 14 of alice's as the Hub's snapshot: 13 evaluated already, 14 not yet.
+fn site_with_two_issues(name: &str) -> (TempRepo, Site, String) {
+    site_with_two_issues_and_agent(name, "writes")
+}
+
+/// As [`site_with_two_issues`], with the fake agent playing `scenario`.
+fn site_with_two_issues_and_agent(name: &str, scenario: &str) -> (TempRepo, Site, String) {
+    let repo = TempRepo::new(name);
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, scenario);
+    enable_autopilot(&site, &[]);
+    triage_automatically(&site);
+    let path = repo.root.to_string_lossy().into_owned();
+    site.hub.seed_snapshot(
+        &path,
+        vec![
+            sample_auto_issue(&path, 13, "Fix the typo in the fee note"),
+            sample_auto_issue(&path, 14, "Fix typo in fee note"),
+        ],
+    );
+    evaluate_as(&site, &path, 13, None);
+    (repo, site, path)
+}
+
+/// Raises the opening of issue `number` as the Hub holds it now.
+fn open_issue_event(site: &Site, path: &str, number: u64) {
+    let issue = site.hub.find_item(path, WorkKind::Issue, number).unwrap();
+    site.process_autopilot_events(
+        &[sample_opened_event(&format!("ev-{number}"), &issue)],
+        std::slice::from_ref(&issue),
+    );
+}
+
+/// What Autopilot's history says of issue `number`, newest first, as outcome and detail.
+fn said_of(site: &Site, number: u64) -> Vec<(String, String)> {
+    get_json(site, AUTOPILOT)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["number"] == number)
+        .map(|entry| {
+            let text = |key: &str| entry[key].as_str().unwrap().to_owned();
+            (text("outcome"), text("detail"))
+        })
+        .collect()
+}
+
+#[test]
+fn an_issue_waits_for_its_evaluation_and_one_that_repeats_an_open_issue_is_left() {
+    // An agent that ends no turn: the evaluation neither lands nor fails while this runs.
+    let (repo, site, path) = site_with_two_issues_and_agent("autopilot-duplicate-issue", "cancel");
+
+    // No evaluation of 14 yet: its implementation waits, said once however often retried.
+    open_issue_event(&site, &path, 14);
+    assert!(site.drain_pending_autopilot(), "it waits on");
+    let waits = said_of(&site, 14);
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert_eq!(waits[0].0, "deferredEvaluation");
+    assert_eq!(
+        waits[0].1,
+        "Deferred: issue #14 is being evaluated, which says whether it repeats another open issue"
+    );
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+
+    // The evaluation names 13, open still: 14 is not built.
+    evaluate_as(&site, &path, 14, Some(13));
+    assert!(!site.drain_pending_autopilot());
+    let left = said_of(&site, 14);
+    assert_eq!(left[0].0, "skippedDuplicate", "{left:?}");
+    assert_eq!(
+        left[0].1,
+        "Issue #14 reads as a duplicate of #13 — left for you"
+    );
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 0);
+    assert!(
+        site.runner_for_repo(&repo.root)
+            .unwrap()
+            .pipelines()
+            .is_empty()
+    );
+
+    // The older one is evaluated already and repeats none: built at once.
+    open_issue_event(&site, &path, 13);
+    assert_eq!(said_of(&site, 13)[0].0, "launched");
+}
+
+#[test]
+fn an_issue_whose_evaluation_names_no_open_issue_is_built_after_it() {
+    let (repo, site, path) = site_with_two_issues("autopilot-evaluated-issue");
+    open_issue_event(&site, &path, 14);
+    assert_eq!(said_of(&site, 14)[0].0, "deferredEvaluation");
+
+    // It names 13, which closed meanwhile: nothing open is repeated.
+    evaluate_as(&site, &path, 14, Some(13));
+    let fourteen = site.hub.find_item(&path, WorkKind::Issue, 14).unwrap();
+    site.hub.seed_snapshot(&path, vec![fourteen]);
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(
+        said_of(&site, 14)[0].0,
+        "launched",
+        "{:?}",
+        said_of(&site, 14)
+    );
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 14);
+}
+
+/// A plan that was queued for another reason and now waits for its issue's evaluation is
+/// news for the page, though as many plans wait as before.
+#[test]
+fn a_queued_plan_that_starts_to_wait_for_its_evaluation_nudges_the_hub() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let repo = TempRepo::new("autopilot-evaluation-nudge");
+    repo.write("a.txt", "a\n");
+    let hubs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hubs);
+    let signals = Signals {
+        run: Arc::new(|| {}),
+        hub: Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+    };
+    // An agent that ends no turn: the evaluation neither lands nor fails while this runs.
+    let site = agent_site(&repo, "cancel", signals);
+    enable_autopilot(&site, &[]);
+    triage_automatically(&site);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 14, "Fix typo in fee note");
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    let plan = crate::autopilot::AutopilotPlan {
+        rule: crate::autopilot::AutopilotRule::ImplementEasyIssue,
+        lane: crate::lane::Lane::Easy,
+        writable_pr: false,
+        human_gate: false,
+        reason: "queued".to_owned(),
+    };
+    // Its evaluation is under way already, asked for when the issue was opened.
+    assert!(site.request_issue_evaluation(&issue, None));
+    site.autopilot.enqueue_pending(issue, plan);
+
+    let before = hubs.load(Ordering::SeqCst);
+    assert!(site.drain_pending_autopilot(), "it waits on");
+    assert_eq!(said_of(&site, 14)[0].0, "deferredEvaluation");
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+    assert!(hubs.load(Ordering::SeqCst) > before, "the wait is news");
+}
+
+#[test]
+fn an_issue_waits_for_its_evaluation_no_longer_than_the_hold() {
+    // An agent that ends no turn: the evaluation neither lands nor fails while this runs.
+    let (_repo, site, path) = site_with_two_issues_and_agent("autopilot-evaluation-hold", "cancel");
+    open_issue_event(&site, &path, 14);
+    assert_eq!(said_of(&site, 14)[0].0, "deferredEvaluation");
+
+    site.autopilot
+        .age_history(crate::autopilot::EVALUATION_HOLD_SECS - 60);
+    site.drain_pending_autopilot();
+    assert_eq!(said_of(&site, 14)[0].0, "deferredEvaluation", "not yet");
+
+    site.autopilot.age_history(60);
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(
+        said_of(&site, 14)[0].0,
+        "launched",
+        "{:?}",
+        said_of(&site, 14)
+    );
+}
+
+#[test]
+fn an_issue_whose_evaluation_failed_is_built_without_it() {
+    let (repo, site, path) = site_with_two_issues("autopilot-evaluation-failed");
+    open_issue_event(&site, &path, 14);
+    assert_eq!(said_of(&site, 14)[0].0, "deferredEvaluation");
+
+    // The agent's reply is no evaluation: the try fails, and none is on its way.
+    let deadline = Instant::now() + WAIT;
+    while site
+        .issue_eval
+        .error_for(&path, WorkKind::Issue, 14)
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "the evaluation never failed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(
+        said_of(&site, 14)[0].0,
+        "launched",
+        "{:?}",
+        said_of(&site, 14)
+    );
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 14);
+}
+
+#[test]
+fn a_plan_of_an_issue_that_repeats_an_open_one_is_not_made() {
+    let (repo, site, path) = site_with_two_issues("autopilot-duplicate-plan");
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    settings["autopilot"]["autoPlanHighPriorityIssues"] = serde_json::json!(true);
+    settings["autopilot"]["autoImplementLabel"] = serde_json::Value::Null;
+    let (status, reply) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let mut urgent = site.hub.find_item(&path, WorkKind::Issue, 14).unwrap();
+    urgent.priority = crate::hub::Priority::P0;
+    let thirteen = site.hub.find_item(&path, WorkKind::Issue, 13).unwrap();
+    site.hub.seed_snapshot(&path, vec![thirteen, urgent]);
+    evaluate_as(&site, &path, 14, Some(13));
+
+    open_issue_event(&site, &path, 14);
+    let said = said_of(&site, 14);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, "skippedDuplicate");
+    assert!(
+        site.runner_for_repo(&repo.root)
+            .unwrap()
+            .pipelines()
+            .is_empty()
+    );
 }

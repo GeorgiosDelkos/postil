@@ -666,6 +666,21 @@ export function buildRepoHubTree(
   return entries;
 }
 
+// What an issue's evaluation says of the issue it repeats, for the line under the
+// evaluation's summary: null for anything but an issue whose evaluation, of the issue as it
+// is now (as the server's `eval::duplicate_of`), names another issue that is among `items`,
+// the open items of the Hub, in the same repository. One that closed since is no longer said.
+export function duplicateNote(item, items) {
+  const evaluation = item?.aiEvaluation;
+  const older = evaluation?.duplicateOf;
+  if (item?.kind !== "issue" || !Number.isInteger(older) || older <= 0) return null;
+  if (!item.revision || evaluation.issueRevision !== item.revision) return null;
+  const open = (items ?? []).some(
+    (each) => each.kind === "issue" && each.number === older && each.repoPath === item.repoPath,
+  );
+  return open ? `Reads as a duplicate of #${older}` : null;
+}
+
 // Drafts a prefilled GitHub closing comment and default close reason (`completed` vs
 // `not_planned`) from an issue's AI evaluation so the engineer can review/edit before posting.
 export function draftCloseIssueComment(item) {

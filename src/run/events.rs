@@ -142,7 +142,8 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     // While a merge Postil started is under way in the worktree too: an abort or a commit of
     // the agent's would take it out of Postil's hands (`run/conflicts.rs`).
     let merging = matches!(event, Event::Permission(_)) && super::conflicts::merging_in(&root_path);
-    let forbid_merge = matches!(event, Event::Permission(_)) && (runner.is_pipeline(id) || merging);
+    let in_pipeline = matches!(event, Event::Permission(_)) && runner.is_pipeline(id);
+    let forbid_merge = in_pipeline || merging;
     let known_kind = match (&event, &run) {
         (Event::Permission(req), Some(run)) if req.tool_call.kind.is_none() => {
             run.state().kind_of(&req.tool_call.tool_call_id)
@@ -157,6 +158,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         Forbidden {
             merge: forbid_merge,
             ending_merge: merging,
+            github_writes: in_pipeline,
         },
     );
     // Run `undo_read_only` outside `runner.slots()` so 4-6 synchronous git subprocesses never
@@ -384,6 +386,9 @@ struct Forbidden {
     merge: bool,
     /// Ending or committing the merge Postil started in the run's worktree.
     ending_merge: bool,
+    /// Changing anything on GitHub, or pushing: a pipeline's run, whose work Postil pushes
+    /// and whose findings are the engineer's to file.
+    github_writes: bool,
 }
 
 /// Answers `event` when it is a permission request to `held`, a ready agent, as Postil does on
@@ -396,7 +401,9 @@ struct Forbidden {
 /// or branch (`gh pr merge`, `git merge`, GitHub merge API calls, or merge MCP tools) is
 /// always rejected so PRs and branches remain open for the engineer to merge. While a merge
 /// Postil started is under way in the run's worktree (`forbidden.ending_merge`), so is any
-/// git command that would end it or commit it ([`ends_merge_tool_call`]). `None` for
+/// git command that would end it or commit it ([`ends_merge_tool_call`]). When
+/// `forbidden.github_writes` is set (a pipeline's run), so is a command that changes GitHub
+/// or pushes ([`is_github_write_tool_call`]). `None` for
 /// any other event, when no option fits, or when a Stop already answered the request (and
 /// logged that) or the agent is gone; the run then shows the request open until it ends.
 fn auto_answer(
@@ -412,7 +419,9 @@ fn auto_answer(
     let call = &request.tool_call;
     let effective_kind = call.kind.or(known_kind);
     let (title, input) = (call.title.as_deref(), call.raw_input.as_ref());
-    let kinds = if forbidden.ending_merge && ends_merge_tool_call(effective_kind, title, input) {
+    let refused = (forbidden.ending_merge && ends_merge_tool_call(effective_kind, title, input))
+        || (forbidden.github_writes && is_github_write_tool_call(effective_kind, title, input));
+    let kinds = if refused {
         [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
     } else {
         permission_kinds(effective_kind, title, input, read_only, forbidden.merge)
@@ -463,6 +472,184 @@ enum ShellGuard {
     /// `git cherry-pick`, `git revert`, `git rebase`, `git pull`, `git am`, `git switch`,
     /// and a `git checkout` of anything but named paths.
     EndsMerge,
+    /// Changing GitHub or pushing: the write forms of `gh issue`, `gh pr`, `gh release` and
+    /// `gh label`, a `gh api` call that writes, and `git push`.
+    GitHubWrite,
+}
+
+/// Whether an ACP tool permission request would change something on GitHub, or push: a `gh`
+/// command that writes ([`gh_tokens_write`]), `git push` in any form, or a GitHub MCP tool
+/// that writes ([`is_github_write_mcp_tool`]). A pipeline's agent is refused these: Postil
+/// pushes its branch and opens its pull request, and what the agent finds beside its task is
+/// for the engineer to file. Reading stays allowed (`gh issue view`, `gh pr view`, `gh pr
+/// diff`, `gh pr checks`, a `gh api` GET).
+///
+/// Only a command the agent asks permission for, and shows, is seen: one run without asking
+/// (the agent's own permission mode decides), a script file that calls `gh`, or `curl` with a
+/// token of its own passes unseen.
+pub(super) fn is_github_write_tool_call(
+    kind: Option<ToolKind>,
+    title: Option<&str>,
+    input: Option<&Value>,
+) -> bool {
+    if matches!(
+        kind,
+        Some(
+            ToolKind::Read
+                | ToolKind::Search
+                | ToolKind::Think
+                | ToolKind::Edit
+                | ToolKind::Delete
+                | ToolKind::Move
+                | ToolKind::SwitchMode
+                | ToolKind::Fetch
+        )
+    ) {
+        return false;
+    }
+    if let Some(title) = title
+        && matches!(kind, None | Some(ToolKind::Other))
+        && is_github_write_mcp_tool(title)
+    {
+        return true;
+    }
+    tool_call_matches_shell_guard(kind, title, input, ShellGuard::GitHubWrite)
+}
+
+/// The verbs a GitHub MCP tool that writes begins with (`create_issue`, `merge_pull_request`,
+/// `rerun_failed_jobs`); one that reads begins with `get_`, `list_` or `search_`.
+const GITHUB_MCP_WRITE_VERBS: &[&str] = &[
+    "create_", "update_", "delete_", "add_", "remove_", "submit_", "run_", "rerun_", "cancel_",
+    "fork_", "assign_", "request_", "merge_", "push_", "edit_", "close_", "reopen_", "dismiss_",
+    "mark_", "star_", "unstar_", "lock_", "unlock_", "set_", "manage_",
+];
+
+/// Whether `title` names a GitHub MCP tool that writes: one whose name begins with a verb that
+/// changes something ([`GITHUB_MCP_WRITE_VERBS`]), or ends in `_write` (`issue_write`), so
+/// that a tool a newer server adds is refused rather than let through. The server's name
+/// before it, when the adapter gives one (`mcp__github__`, `github:`), is to name GitHub;
+/// another server's tools are not GitHub's to guard.
+fn is_github_write_mcp_tool(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    let mut parts = lower.rsplit([':', '/', '.']);
+    let tail = parts.next().unwrap_or(&lower).trim();
+    let mut names = tail.rsplit("__");
+    let tool = names.next().unwrap_or(tail);
+    let server = names.next().or_else(|| parts.next()).map(str::trim);
+    if server.is_some_and(|server| !server.contains("github") && server != "gh") {
+        return false;
+    }
+    tool.ends_with("_write")
+        || GITHUB_MCP_WRITE_VERBS
+            .iter()
+            .any(|verb| tool.starts_with(verb))
+}
+
+/// The first two words of `gh <args>` that are not flags, lowercased (`pr`, `view`); a flag
+/// that takes a value (`-R owner/repo`) is passed over with it.
+fn gh_words(args: &[String]) -> (Option<String>, Option<String>) {
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < args.len() && words.len() < 2 {
+        let arg = args[i].as_str();
+        if matches!(arg, "-R" | "--repo" | "-H" | "--hostname") {
+            i += 2;
+            continue;
+        }
+        if !arg.starts_with('-') {
+            words.push(arg.to_ascii_lowercase());
+        }
+        i += 1;
+    }
+    let mut words = words.into_iter();
+    (words.next(), words.next())
+}
+
+/// Whether `gh <args>` changes something on GitHub. Of the groups that can (`issue`, `pr`,
+/// `release`, `label`, `repo`, `workflow`, `run`, `secret`, `variable`, `gist`, `cache`,
+/// `project`, `ruleset`), only the subcommands known to read, or to work on this machine
+/// alone (`gh pr checkout`, `gh repo clone`), are let through, so one this list does not know
+/// is refused rather than run; `gh api` is refused when it writes ([`gh_api_writes`]). Every
+/// other `gh` command is let through (`gh auth status`, `gh search issues`, `gh status`).
+fn gh_tokens_write(args: &[String]) -> bool {
+    let (Some(group), sub) = gh_words(args) else {
+        return false;
+    };
+    let reads: &[&str] = match group.as_str() {
+        "issue" => &["list", "ls", "view", "status"],
+        "pr" => &["list", "ls", "view", "diff", "checks", "status", "checkout"],
+        "release" => &["list", "view", "download"],
+        "label" | "secret" | "cache" => &["list"],
+        "repo" => &["list", "view", "clone", "gitignore", "license"],
+        "workflow" => &["list", "view"],
+        "run" => &["list", "view", "watch", "download"],
+        "variable" => &["list", "get"],
+        "gist" => &["list", "view", "clone"],
+        "project" => &["list", "view", "field-list", "item-list"],
+        "ruleset" => &["list", "view", "check"],
+        "api" => {
+            // Every argument is read: the method and the fields come on either side of the
+            // endpoint, and no flag before `api` is one of them.
+            return gh_api_writes(args);
+        }
+        _ => return false,
+    };
+    // With no subcommand `gh` prints the group's help.
+    sub.is_some_and(|sub| !reads.contains(&sub.as_str()))
+}
+
+/// Whether `gh api <args>` writes: a method other than GET or HEAD (`-X`, `--method`), or
+/// fields (`-f`, `-F`, `--field`, `--raw-field`, `--input`) with no method, which `gh` sends
+/// as a POST. A GraphQL call is always a POST with fields: it writes when any argument
+/// holds a mutation, or when its query cannot be seen: read from a file (`query=@file`,
+/// `--input`), or holding a `$` or a backtick, as a shell variable or a command substitution
+/// would put it there (a GraphQL variable's `$` is refused with them).
+fn gh_api_writes(args: &[String]) -> bool {
+    let mut method: Option<String> = None;
+    let mut fields = false;
+    let mut graphql = false;
+    let mut unseen_query = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let value = |i: usize| args.get(i + 1).map_or("", String::as_str);
+        if matches!(arg, "-X" | "--method") {
+            method = Some(value(i).to_ascii_uppercase());
+            i += 2;
+            continue;
+        }
+        if let Some(inline) = arg
+            .strip_prefix("--method=")
+            .or_else(|| arg.strip_prefix("-X").filter(|rest| !rest.is_empty()))
+        {
+            method = Some(inline.to_ascii_uppercase());
+        } else if matches!(arg, "-f" | "-F" | "--field" | "--raw-field" | "--input") {
+            fields = true;
+            unseen_query |= value(i).starts_with("query=@") || arg == "--input";
+            i += 2;
+            continue;
+        } else if let Some(inline) = ["--field=", "--raw-field=", "--input=", "-f", "-F"]
+            .into_iter()
+            .find_map(|flag| arg.strip_prefix(flag))
+        {
+            fields = true;
+            unseen_query |= inline.starts_with("query=@") || arg.starts_with("--input=");
+        } else if !arg.starts_with('-') {
+            graphql |= arg.eq_ignore_ascii_case("graphql");
+        }
+        i += 1;
+    }
+    if graphql {
+        return unseen_query
+            || args.iter().any(|arg| {
+                arg.to_ascii_lowercase().contains("mutation") || arg.contains(['$', '`'])
+            });
+    }
+    match method.as_deref() {
+        Some("GET" | "HEAD") => false,
+        Some(_) => true,
+        None => fields,
+    }
 }
 
 /// Whether an ACP tool permission request runs a git command that would take a merge under
@@ -693,6 +880,8 @@ fn command_matches_guard(command: &str, guard: ShellGuard, depth: usize) -> bool
 /// Splits a shell command into statements on unquoted separators (`;`, `|`, `&`, `\n`, `(`, `)`,
 /// `{`, `}`), and extracts inner bodies of `$(...)` and backtick substitutions (even inside double
 /// quotes) so nested compound commands like `echo "$(echo ok && gh pr merge 1)"` are split too.
+/// The command a substitution stands in keeps a mark of it, `$(` or a backtick, where its
+/// value would go: what it says cannot be seen there.
 fn split_shell_segments(command: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut current = String::new();
@@ -735,11 +924,15 @@ fn split_shell_segments(command: &str) -> Vec<String> {
         }
         if !*in_single && ch == '$' && chars.peek() == Some(&'(') {
             chars.next();
+            current.push_str("$(");
             flush(&mut segments, &mut current);
             frames.push((false, false));
             continue;
         }
         if !*in_single && ch == '`' {
+            if !in_backtick {
+                current.push('`');
+            }
             flush(&mut segments, &mut current);
             if in_backtick {
                 in_backtick = false;
@@ -989,6 +1182,11 @@ fn tokens_match_guard(tokens: &[String], guard: ShellGuard, depth: usize) -> boo
             "curl" | "http" | "wget" => rest.iter().any(|t| is_github_merge_api_arg(t)),
             _ => false,
         },
+        ShellGuard::GitHubWrite => match bin.as_str() {
+            "git" => git_matches_guard(rest, guard, depth),
+            "gh" => gh_tokens_write(rest),
+            _ => false,
+        },
         ShellGuard::Destructive { .. } | ShellGuard::EndsMerge => {
             bin == "git" && git_matches_guard(rest, guard, depth)
         }
@@ -1140,6 +1338,7 @@ fn git_matches_guard(args: &[String], guard: ShellGuard, depth: usize) -> bool {
     match guard {
         ShellGuard::Merge => cmd.subcommand.eq_ignore_ascii_case("merge"),
         ShellGuard::EndsMerge => git_tokens_end_merge(&cmd),
+        ShellGuard::GitHubWrite => cmd.subcommand.eq_ignore_ascii_case("push"),
         ShellGuard::Destructive { forbid_rebase } => {
             git_tokens_are_destructive(&cmd, forbid_rebase)
         }
