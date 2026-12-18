@@ -3,9 +3,8 @@
 Status: 2026-12-12. The UI layer is decided (a system webview through wry, core in Rust).
 Milestones 0 to 6 are built; milestones 7 to 10 are in `docs/review-assist.md`. Section "Decisions" lists what is settled and what is still assumed.
 
-Mockups: https://claude.ai/code/artifact/68e1a720-a3d5-4d71-92d4-9acd76ea9d5e (private to the
-owner until shared). The Dusk redesign of every view and dialog, chosen by the owner on 2026-12-09:
-https://claude.ai/artifact/1uoo3Zzc9TYfBSdHuRSEuN (also private to the owner).
+Mockups: HTML pages the owner keeps privately, not in this repository. The Dusk redesign of
+every view and dialog, chosen by the owner on 2026-12-09, is a second such page.
 
 What comes after milestone 6 is designed in `docs/review-assist.md` (2026-11-25): reviewer
 aids, the map of a repository, team memory and voice, as milestones 7 to 10. Where that
@@ -2048,7 +2047,7 @@ retired; the measured numbers above are the baseline to not regress.
    holding an App Store Connect API key, both named in environment variables, so no credential
    is in the repository; `scripts/install.sh` runs it when they are set.
    `.github/workflows/release.yml` does the same in CI from a `v*` tag, with the secrets of
-   the `release` environment that GeorgiosDelkos/vigil's release uses, and publishes a zip of
+   this repository's `release` environment, and publishes a zip of
    the app (Apple Silicon only, the runner's architecture).
 6. **Threads side by side.** Built. A worktree and a branch per thread (section
    "Worktrees"), one pull request per step, so the main branch works after each. The owner
