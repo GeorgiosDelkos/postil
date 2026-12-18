@@ -2774,11 +2774,10 @@ impl Runner {
                 record_pipeline_follow_up(pipeline, &ended_id, writable_follow_up);
             // Logged only for a writable turn that ended well: the latest one that wrote the
             // pull request's text has the say.
-            let text_updated = pull_text.is_some_and(|text| {
-                let changed = pipeline.pull_text.as_ref() != Some(&text);
-                pipeline.pull_text = Some(text);
-                changed
-            });
+            let text_updated = pull_text.is_some();
+            if pull_text.is_some() {
+                pipeline.pull_text = pull_text;
+            }
             if pipeline.status != PipelineStatus::Running {
                 let decision_updated = pipeline.status == PipelineStatus::NeedsDecision
                     && apply_decision_follow_up(

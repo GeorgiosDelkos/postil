@@ -1774,10 +1774,19 @@ fn every_stage_s_prompt_names_its_task() {
         let mut pipeline = sample("R1", kind, PipelineStatus::Running, &stages);
         pipeline.writable_pr = writable;
         pipeline.pr_diff = Some(Arc::from("diff --git a/x b/x\n"));
-        for index in 0..stages.len() {
+        for (index, stage) in stages.iter().enumerate() {
             let prompt = runner.build_stage_prompt(&pipeline, index, Some("Smaller."));
             assert!(
                 prompt.contains("Split the slot lock"),
+                "{kind:?} {writable} {index}: {prompt}"
+            );
+            // Only an issue's implementer and its judge that fixes write the pull request
+            // Postil opens: a pull request's work goes to the one there already.
+            let writes = kind == WorkKind::Issue
+                && matches!(stage, StageKind::Implement | StageKind::ReviewJudge);
+            assert_eq!(
+                prompt.contains("<pull-request>"),
+                writes,
                 "{kind:?} {writable} {index}: {prompt}"
             );
         }

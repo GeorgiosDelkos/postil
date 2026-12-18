@@ -1218,13 +1218,13 @@ impl Runner {
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
         self.spawn_job_with_after(id, true, job, move |ok| {
-            let failure = match lock(&runner.pull_work).get(&thread_id) {
-                Some(PullWork::Failed { error, .. }) if !ok => Some(error.clone()),
-                _ => None,
-            };
-            // A failure the map no longer holds (an action of the page's replaced it) is
-            // one all the same.
-            after(failure.or_else(|| (!ok).then(|| "it failed".to_owned())));
+            let failure = (!ok).then(|| match lock(&runner.pull_work).get(&thread_id) {
+                Some(PullWork::Failed { error, .. }) => error.clone(),
+                // A failure the map no longer holds (an action of the page's replaced it) is
+                // one all the same.
+                _ => "it failed".to_owned(),
+            });
+            after(failure);
         });
     }
 
