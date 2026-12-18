@@ -225,6 +225,9 @@ pub(crate) struct RawSettings {
     /// Whether a start without a folder opens the most recent project instead of the
     /// welcome screen.
     reopen_last_project: bool,
+    /// Whether Postil asks GitHub once a day whether a newer release exists (`update.rs`).
+    /// Checking from the menu works either way.
+    check_for_updates: bool,
 
     /// Agents the engineer added, beside the built-in ones.
     custom_agents: Vec<CustomAgent>,
@@ -275,6 +278,10 @@ impl Settings {
 
     pub(crate) fn reopen_last_project(&self) -> bool {
         self.0.reopen_last_project
+    }
+
+    pub(crate) fn check_for_updates(&self) -> bool {
+        self.0.check_for_updates
     }
 
     pub(crate) fn team_memory(&self) -> TeamMemory {
@@ -659,6 +666,8 @@ impl Default for RawSettings {
             code_font_size: 13,
             tab_width: 4,
             reopen_last_project: false,
+            // On: a release may fix what an agent can reach, and the check sends nothing.
+            check_for_updates: true,
             custom_agents: Vec::new(),
             enabled_agents: Vec::new(),
             agent: None,
@@ -866,6 +875,7 @@ mod tests {
     "codeFontSize": 14,
     "tabWidth": 2,
     "reopenLastProject": true,
+    "checkForUpdates": true,
     "customAgents": [
       {
         "name": "Local",
