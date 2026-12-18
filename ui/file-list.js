@@ -684,6 +684,12 @@ export function fileList({
   });
 
   let filterFrame = 0;
+  // The row Enter opens is lit while the filter has the keys (app.css, `.filter-has-keys`).
+  // The page says so itself: a window that is not the front one matches no `:focus`.
+  filterEl.addEventListener("focus", () => filesEl.classList.add("filter-has-keys"));
+  filterEl.addEventListener("blur", () => filesEl.classList.remove("filter-has-keys"));
+  if (document.activeElement === filterEl) filesEl.classList.add("filter-has-keys");
+
   filterEl.addEventListener("input", () => {
     activeMatch = 0;
     if (sidebarMode === "search") {

@@ -286,32 +286,181 @@ export function orderLanes(lanes) {
   return lanes.toSorted(compare);
 }
 
-// The lanes of a Hub model. A pull request that its issue's lane already speaks for (it is the
-// issue's own, and both are in the same group or an agent is on the issue) has no lane of its
-// own: what waits on the pull request is what the agent is at.
+// A lane for where another's work came from, which the Hub's model folds into that other: the
+// notes a pull request was opened for, the plan an issue was published from. It ended when
+// what it led to began, and opens the same item.
+function sourceLaneOf(lane, { id, kind, tag, title, past = [], born, ended }) {
+  return {
+    ...lane,
+    id: `from:${id}:${lane.id}`,
+    kind,
+    tag,
+    source: true,
+    title: plainTitle(title),
+    group: "done",
+    tone: "done",
+    stage: "merge",
+    stageTitle: "Done",
+    why:
+      lane.kind === "pr" ? `Led to pull request #${lane.number}` : `Led to issue #${lane.number}`,
+    ask: "Open",
+    agent: past.at(-1)?.agent ?? "",
+    past,
+    born,
+    since: ended,
+    liveFrom: null,
+    next: [],
+    score: 0,
+    ended,
+  };
+}
+
+// The notes behind a pull request's lane: the run that opened it is the first of a thread of
+// its own (a pipeline's thread is named for the pipeline, and is the issue's work).
+function notesBehind(lane, runById) {
+  const { item } = lane;
+  const id = item.kind === "pr" ? item.thread?.id : null;
+  const ofPipeline = id === item.pipeline?.id || id === item.prReviewPipeline?.id;
+  const run = id && !ofPipeline ? runById.get(id) : null;
+  if (!run || item.parentIssueId || run.review) return null;
+  const from = run.startedAt ?? null;
+  const ended = lane.born ?? run.endedAt ?? from;
+  // A thread that took up a pull request already there did not lead to it.
+  if (from !== null && ended !== null && from > ended) return null;
+  return sourceLaneOf(lane, {
+    id: run.id,
+    kind: "note",
+    tag: run.id,
+    title: run.title?.trim() || run.notes?.join(" · ") || run.id,
+    past: from
+      ? [
+          {
+            stage: "run",
+            from,
+            to: run.endedAt ?? null,
+            agent: run.agent ?? "",
+            live: false,
+            failed: false,
+            runId: run.id,
+          },
+        ]
+      : [],
+    born: from,
+    ended,
+  });
+}
+
+// The plan behind an issue's lane: the one the issue was published from. A plan made for an
+// issue that was there before is a stage of the issue's own.
+function planBehind(lane) {
+  const { item } = lane;
+  const plan = item.kind === "issue" ? item.plan : null;
+  const published = (plan?.publishedIssues ?? []).some((each) => each?.number === item.number);
+  if (!published || plan.sourceIssue?.number === item.number) return null;
+  const born = secondsOf(plan.createdAt);
+  if (born !== null && lane.born !== null && born > lane.born) return null;
+  return sourceLaneOf(lane, {
+    id: plan.id,
+    kind: "plan",
+    tag: plan.id,
+    title: plan.title || `Plan ${plan.id}`,
+    born,
+    ended: lane.born ?? secondsOf(plan.updatedAt) ?? born,
+  });
+}
+
+// The stages of an issue that are its pull request's.
+const PULL_STAGES = new Set(["review_ci", "peer_review", "merge"]);
+
+// The lanes of a Hub model. What one piece of work went through stands together, each lane
+// under the one it came from (`from`, and how far down the line, `depth`): the notes or the
+// plan, the issue, the pull request. They stand in the group of the most pressing of them
+// (`shelf`).
+//
+// An issue whose own pull request is what waits has handed the work on: its lane rests, and the
+// pull request's asks, unless the issue alone waits for the engineer. While an agent is on the
+// issue the pull request has no lane of its own: what waits on it is what the agent is at.
 export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.now() } = {}) {
   const lanes = new Map();
   for (const item of model?.flatItems ?? []) lanes.set(item.id, laneOf(item, { nowMs, runById }));
   for (const item of model?.flatItems ?? []) {
     const parent = item.parentIssueId ? lanes.get(item.parentIssueId) : null;
-    const spoken = parent?.item.linkedPrItem?.number === item.number;
-    if (!parent || !spoken) continue;
-    if (parent.group === "work" || parent.group === lanes.get(item.id).group) {
+    if (!parent) continue;
+    const spoken = parent.item.linkedPrItem?.number === item.number;
+    const lane = lanes.get(item.id);
+    if (spoken && parent.group === "work") {
       lanes.delete(item.id);
+      continue;
+    }
+    lane.from = parent.id;
+    // Not while the issue waits for the engineer and its pull request does not: what the
+    // issue asks (an answer, its own work to push) is not the pull request's to ask.
+    const handed = lane.group === "you" || parent.group !== "you";
+    if (spoken && handed && PULL_STAGES.has(parent.stage)) {
+      Object.assign(parent, {
+        group: "next",
+        tone: "rest",
+        stage: "open_pr",
+        stageTitle: "Pull request",
+        why: `Goes on in pull request #${item.number}`,
+        ask: "Open",
+        liveFrom: null,
+        next: [],
+      });
     }
   }
-  return orderLanes([...lanes.values(), ...done.map((node) => doneLaneOf(node, runById))]);
+  const sources = [];
+  for (const lane of lanes.values()) {
+    const source = notesBehind(lane, runById) ?? planBehind(lane);
+    if (!source) continue;
+    lane.from = source.id;
+    sources.push(source);
+  }
+  const finished = done.map((node) => doneLaneOf(node, runById));
+  return gathered([...lanes.values(), ...sources]).concat(orderLanes(finished));
+}
+
+// Each lane after the one it came from, the families in the order of their most pressing lane.
+function gathered(lanes) {
+  const byId = new Map(lanes.map((lane) => [lane.id, lane]));
+  const next = new Map();
+  const firsts = [];
+  for (const lane of lanes) {
+    const parent = lane.from ? byId.get(lane.from) : null;
+    if (!parent) {
+      delete lane.from;
+      firsts.push(lane);
+    } else next.set(parent.id, [...(next.get(parent.id) ?? []), lane]);
+  }
+  const families = firsts.map((first) => {
+    const members = [];
+    const walk = (lane, depth) => {
+      members.push(Object.assign(lane, { depth }));
+      for (const child of orderLanes(next.get(lane.id) ?? [])) walk(child, depth + 1);
+    };
+    walk(first, 0);
+    const [lead] = orderLanes(members);
+    for (const member of members) member.shelf = lead.group;
+    return { lead, members };
+  });
+  const order = new Map(orderLanes(families.map(({ lead }) => lead)).map((lane, at) => [lane, at]));
+  return families
+    .toSorted((a, b) => order.get(a.lead) - order.get(b.lead))
+    .flatMap(({ members }) => members);
 }
 
 // The light of the room: warm while something waits, red while the first thing is broken, calm
 // otherwise.
 export function moodOf(lanes) {
-  const first = lanes.find((lane) => lane.group === "you");
-  return first ? first.tone : "work";
+  // The broken come first of what waits, but for one that stands under what it came from.
+  const waiting = lanes.filter((lane) => lane.group === "you");
+  if (waiting.some((lane) => lane.tone === "fail")) return "fail";
+  return waiting[0]?.tone ?? "work";
 }
 
 // What a lane is called in one short breath: "#12", "P3", "Notes", "R7".
 export function laneTag(lane) {
+  if (lane.tag) return lane.tag;
   if (lane.number !== null) return `#${lane.number}`;
   if (lane.kind === "plan") return lane.item?.plan?.id ?? "Plan";
   if (lane.kind === "open-notes") return "Notes";

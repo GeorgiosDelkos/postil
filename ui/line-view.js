@@ -1,6 +1,7 @@
 // Draws the timeline (line-model.js): a ruler, one 48 px lane per open item in the groups You,
-// Agents, Up next and Done, and the Now line every lane's head sits on. The lanes are drawn
-// again only when what they show changed; a running clock alone is written in place.
+// Agents, Up next and Done, and the Now line every lane's head sits on. A lane that came from
+// another stands under it, and a line drops into it from the other's where it began. The lanes are
+// drawn again only when what they show changed; a running clock alone is written in place.
 
 import { agentLogoIcon, el, keepFocus, uiIcon } from "./dom.js";
 import {
@@ -20,11 +21,16 @@ const KIND = {
   pr: { icon: "pr", label: "Pull request" },
   plan: { icon: "plan", label: "Plan" },
   thread: { icon: "terminal", label: "Run" },
+  note: { icon: "note", label: "Notes" },
   "open-notes": { icon: "note", label: "Notes" },
 };
 
 // How far apart the coming stages stand, in px: the grid's 8, six times.
 const STEP = 48;
+// A lane's height, and how wide the line that drops from one lane into the next turns, in px.
+const LANE = 48;
+const FORK = 16;
+const SVG = "http://www.w3.org/2000/svg";
 
 const onAxis = (place) => `calc((100% - var(--line-future)) * ${place.toFixed(4)})`;
 
@@ -52,9 +58,43 @@ function spanNode(span, lane, nowSecs, range) {
   return node;
 }
 
-function trackNode(lane, nowSecs, range) {
+// The line from the lane `rise` lanes above down into this one: down from the other's seam,
+// and round into this one's, which begins there.
+function forkNode(lane, rise) {
+  const height = rise * LANE;
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("class", `line-fork tone-${lane.tone}`);
+  svg.setAttribute("viewBox", `0 0 ${FORK} ${height}`);
+  svg.setAttribute("aria-hidden", "true");
+  svg.style.height = `${height}px`;
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("d", `M0 0L0 ${height - FORK}Q0 ${height} ${FORK} ${height}`);
+  const knot = document.createElementNS(SVG, "circle");
+  knot.setAttribute("r", "2.5");
+  svg.append(path, knot);
+  return svg;
+}
+
+// `rise` is how many lanes above the one this lane came from stands, or 0 for none.
+function trackNode(lane, nowSecs, range, rise = 0) {
   const track = el("div", "line-track");
-  track.append(el("span", "line-seam"));
+  const seam = el("span", "line-seam");
+  track.append(seam);
+  if (lane.source && lane.ended !== null) {
+    // Its line ends where what it led to takes over.
+    const end = onAxis(placeOnLine((nowSecs - lane.ended) / 60, range.minutes));
+    seam.style.right = `calc(100% - ${end})`;
+  }
+  // The line drops in where this lane began, when that is known and on the axis: one from
+  // before it was there all along, and the names alone say what it came from.
+  const began = rise > 0 ? lane.born : null;
+  if (began !== null && began >= nowSecs - range.minutes * 60) {
+    const at = onAxis(placeOnLine((nowSecs - began) / 60, range.minutes));
+    seam.style.left = `calc(${at} + ${FORK}px)`;
+    const fork = forkNode(lane, rise);
+    fork.style.left = at;
+    track.append(fork);
+  }
   const oldest = nowSecs - range.minutes * 60;
   for (const span of lane.past) {
     const end = span.live ? nowSecs : (span.to ?? span.from);
@@ -165,7 +205,8 @@ export function lineView({ host, onOpen, onClear, onRange }) {
       if (lane.ended !== null) {
         act.append(el("span", "num", shortAge((nowSecs - lane.ended) / 60)));
       }
-      if (onClear) {
+      // Where another lane's work came from is not a thing of its own to delete.
+      if (onClear && !lane.source) {
         const clear = el("button", "icon-button line-clear");
         clear.type = "button";
         clear.append(uiIcon("trash"));
@@ -186,9 +227,15 @@ export function lineView({ host, onOpen, onClear, onRange }) {
     return act;
   }
 
-  function laneNode(lane, nowSecs, manyRepos) {
+  // `rise` is how many lanes above the one this lane came from, `parent`, stands; 0 for none.
+  function laneNode(lane, nowSecs, manyRepos, rise = 0, parent = null) {
     const kind = KIND[lane.kind] ?? KIND.thread;
     const node = el("div", `line-lane group-${lane.group}`);
+    if (rise > 0) {
+      node.classList.add("is-continued");
+      node.style.setProperty("--depth", String(lane.depth ?? 1));
+      node.style.setProperty("--rise", String(rise));
+    }
     node.dataset.unifiedId = lane.id;
     // Coming back to the timeline focuses the lane itself, not a button, so Space still goes to
     // the next thing that waits; Enter opens it.
@@ -208,7 +255,11 @@ export function lineView({ host, onOpen, onClear, onRange }) {
     title.type = "button";
     title.title = `${lane.title}\n${lane.why}`;
     title.dataset.focusKey = `lane:${lane.id}`;
-    title.setAttribute("aria-label", `${kind.label} ${laneTag(lane)}: ${lane.title}. ${lane.why}`);
+    const came = parent ? `, from ${laneTag(parent)}` : "";
+    title.setAttribute(
+      "aria-label",
+      `${kind.label} ${laneTag(lane)}${came}: ${lane.title}. ${lane.why}`,
+    );
     // The whole lane opens it, its track too; its buttons say their own.
     node.addEventListener("click", (event) => {
       const button = event.target.closest("button");
@@ -219,7 +270,7 @@ export function lineView({ host, onOpen, onClear, onRange }) {
       tag.prepend(el("span", "line-repo", lane.repoName), " ");
     }
     who.append(icon, title, tag);
-    node.append(who, trackNode(lane, nowSecs, ui.range), actNode(lane, nowSecs));
+    node.append(who, trackNode(lane, nowSecs, ui.range, rise), actNode(lane, nowSecs));
     return node;
   }
 
@@ -247,17 +298,27 @@ export function lineView({ host, onOpen, onClear, onRange }) {
     const parts = [];
     for (const group of LINE_GROUPS) {
       if (onlyMine && group.id !== "you") continue;
-      const mine = lanes.filter((lane) => lane.group === group.id);
+      // A lane stands with what it came from or led to, in the group of the most pressing.
+      const mine = lanes.filter((lane) => (lane.shelf ?? lane.group) === group.id);
       if (mine.length === 0) {
         if (group.id === "you") parts.push(calm);
         continue;
       }
       const head = el("h2", `line-group tone-${group.tone}`, group.label);
       const more = group.id === "done" && doneCount > mine.length;
-      const count = el("span", "num", more ? `${mine.length} of ${doneCount}` : `${mine.length}`);
-      if (more) count.title = `The latest ${mine.length}`;
+      // Those that stand here for another's sake are not counted as the group's own.
+      const own = mine.filter((lane) => lane.group === group.id).length;
+      const count = el("span", "num", more ? `${own} of ${doneCount}` : `${own}`);
+      if (more) count.title = `The latest ${own}`;
       head.append(count);
-      parts.push(head, ...mine.map((lane) => laneNode(lane, nowMs / 1000, manyRepos)));
+      const rows = mine.map((lane, at) => {
+        const above = lane.from
+          ? mine.findLastIndex((each, i) => i < at && each.id === lane.from)
+          : -1;
+        if (above < 0) return laneNode(lane, nowMs / 1000, manyRepos);
+        return laneNode(lane, nowMs / 1000, manyRepos, at - above, mine[above]);
+      });
+      parts.push(head, ...rows);
     }
     const scroll = lanesEl.scrollTop;
     keepFocus(lanesEl, () => lanesEl.replaceChildren(...parts));

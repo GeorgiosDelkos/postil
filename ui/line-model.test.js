@@ -152,7 +152,7 @@ test("lanes come broken first, then waiting, at work, next, and done newest firs
   assert.equal(moodOf(lanes.slice(2)), "work");
 });
 
-test("a pull request its issue speaks for has no lane, unless the two are in other groups", () => {
+test("an issue whose pull request waits rests over it, and an agent on the issue speaks for both", () => {
   const pr = (state) =>
     item(7, [stage("review_ci", state)], {
       id: "pr:/r::7",
@@ -160,8 +160,25 @@ test("a pull request its issue speaks for has no lane, unless the two are in oth
       parentIssueId: "issue:/r::1",
     });
   const issue = item(1, [stage("review_ci", "attention")], { linkedPrItem: { number: 7 } });
-  assert.equal(lanesOf({ flatItems: [issue, pr("attention")] }, { nowMs }).length, 1);
-  assert.equal(lanesOf({ flatItems: [issue, pr("active")] }, { nowMs }).length, 2);
+  const [over, under] = lanesOf({ flatItems: [issue, pr("attention")] }, { nowMs });
+  assert.deepEqual(
+    [over.id, over.group, over.tone, over.ask, over.why, over.next],
+    ["issue:/r::1", "next", "rest", "Open", "Goes on in pull request #7", []],
+  );
+  assert.deepEqual(
+    [under.id, under.from, under.group, under.shelf, over.shelf],
+    ["pr:/r::7", over.id, "you", "you", "you"],
+  );
+  // What the issue alone asks is not the pull request's to ask: it goes on waiting.
+  const [asks, checks] = lanesOf({ flatItems: [issue, pr("active")] }, { nowMs });
+  assert.deepEqual(
+    [asks.group, asks.ask, asks.shelf, checks.group, checks.shelf, checks.from],
+    ["you", "Review", "you", "work", "you", asks.id],
+  );
+  // Neither waits: the pull request's lane is the one that goes on.
+  const calm = item(1, [stage("review_ci", "upcoming")], { linkedPrItem: { number: 7 } });
+  const [rests] = lanesOf({ flatItems: [calm, pr("active")] }, { nowMs });
+  assert.deepEqual([rests.group, rests.shelf, rests.stage], ["next", "work", "open_pr"]);
   // An agent fixes the pull request under its issue: what it waits for is in hand.
   const busy = item(1, [stage("review_ci", "active")], { linkedPrItem: { number: 7 } });
   const lanes = lanesOf({ flatItems: [busy, pr("failed")] }, { nowMs });
@@ -210,4 +227,100 @@ test("a title shows its code without the marks", () => {
   assert.equal(plainTitle("`<` should be ``a`` in `b c`"), "< should be a in b c");
   assert.equal(plainTitle("a ` left open"), "a ` left open");
   assert.equal(plainTitle(undefined), "");
+});
+
+test("a lane stands under the one it came from, in the group of the most pressing", () => {
+  // An issue that could start, whose pull request waits for the engineer, and two others.
+  const issue = item(1, [stage("triage", "upcoming")], { linkedPrItem: { number: 7 } });
+  const pull = item(7, [stage("merge", "attention")], {
+    id: "pr:/r::7",
+    kind: "pr",
+    parentIssueId: "issue:/r::1",
+    hubItem: { createdAt: "2026-12-02T00:00:00Z", priorityScore: 10 },
+  });
+  const urgent = item(2, [stage("plan", "failed")]);
+  const later = item(3, [stage("triage", "upcoming")]);
+  const lanes = lanesOf({ flatItems: [later, issue, pull, urgent] }, { nowMs });
+  assert.deepEqual(
+    lanes.map((lane) => [laneTag(lane), lane.group, lane.shelf, lane.depth, lane.from ?? null]),
+    [
+      ["#2", "you", "you", 0, null],
+      ["#1", "next", "you", 0, null],
+      ["#7", "you", "you", 1, "issue:/r::1"],
+      ["#3", "next", "next", 0, null],
+    ],
+  );
+});
+
+test("the notes a pull request was opened for stand over it, ended where it began", () => {
+  const born = Date.parse("2026-12-02T00:00:00Z") / 1000;
+  const pull = item(7, [stage("merge", "attention")], {
+    id: "pr:/r::7",
+    kind: "pr",
+    thread: { id: "R1" },
+    hubItem: { createdAt: "2026-12-02T00:00:00Z", priorityScore: 10 },
+  });
+  const run = { id: "R1", title: "Cap the `fee`", agent: "Claude", startedAt: born - 600 };
+  const runById = new Map([["R1", { ...run, endedAt: born - 60 }]]);
+  const [notes, lane] = lanesOf({ flatItems: [pull] }, { nowMs, runById });
+  assert.equal(lane.from, notes.id);
+  assert.deepEqual(
+    [notes.kind, laneTag(notes), notes.title, notes.group, notes.shelf, notes.ended, notes.source],
+    ["note", "R1", "Cap the fee", "done", "you", born, true],
+  );
+  assert.deepEqual(
+    notes.past.map((span) => [span.stage, span.from, span.to, span.agent]),
+    [["run", born - 600, born - 60, "Claude"]],
+  );
+  assert.equal(notes.item, pull, "it opens the pull request");
+
+  // A pipeline's thread is the item's own work, and an issue's pull request came from the issue.
+  const piped = { ...pull, pipeline: { id: "R1" } };
+  assert.equal(lanesOf({ flatItems: [piped] }, { nowMs, runById }).length, 1);
+  const reviewed = { ...pull, prReviewPipeline: { id: "R1" } };
+  assert.equal(lanesOf({ flatItems: [reviewed] }, { nowMs, runById }).length, 1);
+  assert.equal(lanesOf({ flatItems: [pull] }, { nowMs }).length, 1, "a run not known");
+  // A thread that took up a pull request already there did not lead to it.
+  const late = new Map([["R1", { ...run, startedAt: born + 60 }]]);
+  assert.equal(lanesOf({ flatItems: [pull] }, { nowMs, runById: late }).length, 1);
+});
+
+test("the plan an issue was published from stands over it, and its pull request under", () => {
+  // Before the issue was opened (`item`).
+  const MADE = Date.parse("2026-11-30T00:00:00Z") / 1000;
+  const plan = {
+    id: "P3",
+    title: "Cache it",
+    createdAt: MADE,
+    publishedIssues: [{ number: 1 }],
+  };
+  const issue = item(1, [stage("implement", "active")], { plan });
+  const pull = item(7, [stage("merge", "attention")], {
+    id: "pr:/r::7",
+    kind: "pr",
+    parentIssueId: "issue:/r::1",
+  });
+  const lanes = lanesOf({ flatItems: [pull, issue] }, { nowMs });
+  assert.deepEqual(
+    lanes.map((lane) => [laneTag(lane), lane.kind, lane.shelf, lane.depth]),
+    [
+      ["P3", "plan", "you", 0],
+      ["#1", "issue", "you", 1],
+      ["#7", "pr", "you", 2],
+    ],
+  );
+  assert.equal(lanes[0].born, MADE);
+
+  // A plan made for an issue that was there before is a stage of the issue.
+  const asked = { ...plan, sourceIssue: { number: 1 } };
+  const own = lanesOf(
+    { flatItems: [item(1, [stage("plan", "active")], { plan: asked })] },
+    { nowMs },
+  );
+  assert.deepEqual(own.map(laneTag), ["#1"]);
+  const after = { ...plan, createdAt: NOW };
+  assert.equal(lanesOf({ flatItems: [item(1, [], { plan: after })] }, { nowMs }).length, 1);
+  // The broken colours the room though it stands under what it came from.
+  const failing = { ...pull, timeline: item(7, [stage("merge", "failed")]).timeline };
+  assert.equal(moodOf(lanesOf({ flatItems: [failing, issue] }, { nowMs })), "fail");
 });

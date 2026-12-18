@@ -1622,7 +1622,8 @@ export function hubView({
   // What the palette finds in the Hub: the work first, then what can be done.
   function paletteEntries() {
     const model = buildModel();
-    const lanes = currentLanes(model, Date.now());
+    // Where a lane's work came from is found by that lane.
+    const lanes = currentLanes(model, Date.now()).filter((lane) => !lane.source);
     const icons = { pr: "pr", plan: "plan", thread: "terminal", "open-notes": "note" };
     const run = (action) => () => {
       if (!ui.shown) showSelf();

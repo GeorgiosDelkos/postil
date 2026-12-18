@@ -187,6 +187,8 @@ export function welcomeScreen({
       return button;
     });
     $("welcome-error-actions").replaceChildren(...buttons);
+    // The answer most asked for is one Return away.
+    buttons[0]?.focus();
   }
 
   function drawGreeting() {

@@ -147,6 +147,7 @@ test("a run in progress offers to keep it running or stop it, and sends the choi
     const page = setUp([{ status: 409 }, { status: 200 }]);
     const welcome = await screen();
     assert.equal(await welcome.requestProject("api/open", "/work/other"), "conflict");
+    assert.equal(document.activeElement, page.error().actions[0], "one Return away");
     assert.deepEqual(page.sent[0].body, {
       path: "/work/other",
       stop: false,
