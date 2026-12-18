@@ -1354,6 +1354,8 @@ export function hubView({
 
   // Focus goes to the item's name and not to a button, so Space still opens the next one.
   function openLane(lane) {
+    // The lane to come back to: two may open one item (the notes, and their pull request).
+    ui.openedLane = lane.id;
     eased(() => {
       if (lane.item) selectUnifiedItem(lane.item, { fromUser: true });
       else selectWorkKeyInternal(lane.node.key, { pin: true });
@@ -1362,7 +1364,8 @@ export function hubView({
   }
 
   function backToLine() {
-    const left = ui.selectedId;
+    const opened = ui.lanes.find((lane) => lane.id === ui.openedLane);
+    const left = opened?.item?.id === ui.selectedId ? opened.id : ui.selectedId;
     eased(() => {
       ui.selectedId = null;
       ui.selectedKey = null;
