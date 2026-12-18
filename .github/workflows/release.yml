@@ -1,6 +1,6 @@
 # Builds, signs, notarizes and publishes Postil.app from a version tag `v*`, after the pattern of
-# GeorgiosDelkos/vigil's release workflow, with the same secret names, so one Developer ID and
-# App Store Connect key serve both apps.
+# the release workflow of the owner's other app, with the same secret names, so one Developer ID
+# and App Store Connect key serve both apps.
 #
 # Two macOS jobs, so the code that builds the app never shares a machine with the Developer ID:
 # - build: no secrets and read-only. It checks that the commit is on main and that a tag is the
@@ -20,8 +20,16 @@
 # release. It runs from main, or from a tag on main; the build job stops a dry run of any other
 # commit, and the Environment's deployment policy (main and v* tags) refuses other refs too.
 #
+# Only the owner releases. Both jobs run only in GeorgiosDelkos/postil, and only when the owner
+# both started the run (github.actor) and, on a re-run, asked for it again
+# (github.triggering_actor): in a fork, or for any other account or bot, both jobs are skipped
+# and no runner starts. That is one of three locks, each of which holds without the others: a
+# ruleset keeps the tags v* to the repository's admins, and the Environment `release` waits for
+# the owner's approval before the sign job sees a secret. Contributors need none of this: they
+# build an unsigned app with scripts/bundle.sh, as the README says.
+#
 # Secrets live only in the GitHub Environment `release` of this repository (required reviewer:
-# the owner; deployment policy: branch main and tags v*; set up on 2026-11-23, as vigil's), never
+# the owner; deployment policy: branch main and tags v*; set up on 2026-11-23), never
 # at repository level, and each reaches only the steps that use it. Environments belong to one
 # repository, so the values are entered here again from the original files:
 #
@@ -59,6 +67,11 @@ env:
 jobs:
   build:
     name: macos / build
+    # The owner only, in this repository only: see the top of this file.
+    if: >-
+      github.repository == 'GeorgiosDelkos/postil'
+      && github.actor == 'GeorgiosDelkos'
+      && github.triggering_actor == 'GeorgiosDelkos'
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -133,6 +146,11 @@ jobs:
   sign:
     name: macos / sign and publish
     needs: build
+    # The owner only, in this repository only: see the top of this file.
+    if: >-
+      github.repository == 'GeorgiosDelkos/postil'
+      && github.actor == 'GeorgiosDelkos'
+      && github.triggering_actor == 'GeorgiosDelkos'
     runs-on: macos-15
     environment: release
     permissions:

@@ -6138,12 +6138,12 @@ test("the projects screen greets by name, shows the project's light, and leads b
   const quotes = ["Calm water reflects clearly.", "Small steps go far."];
   await page.route(/api\/welcome\/quote/, (route) =>
     route.fulfill({
-      json: { quote: quotes.shift(), author: "Test Sage", live: true, userName: "Georgios" },
+      json: { quote: quotes.shift(), author: "Test Sage", live: true, userName: "Sam" },
     }),
   );
   await page.locator("#repo-name").click();
   const welcome = page.locator("#welcome");
-  await welcome.locator("#welcome-title", { hasText: "Where were we, Georgios?" }).waitFor();
+  await welcome.locator("#welcome-title", { hasText: "Where were we, Sam?" }).waitFor();
   const quote = welcome.locator("#welcome-quote");
   await quote.filter({ hasText: "Calm water reflects clearly." }).waitFor();
   assert.equal(await quote.locator(".welcome-quote-author").innerText(), "— TEST SAGE");
@@ -6188,7 +6188,7 @@ test("the projects screen greets by name, shows the project's light, and leads b
   // With no project opened before there is nowhere to have been.
   await page.route(/api\/recent$/, (route) => route.fulfill({ json: [] }));
   await page.locator("#repo-name").click();
-  await welcome.locator("#welcome-title", { hasText: "Welcome, Georgios." }).waitFor();
+  await welcome.locator("#welcome-title", { hasText: "Welcome, Sam." }).waitFor();
 
   // Focus mode hides the file list: no file is to be picked on the left there.
   await page.locator("#toggle-files").click();
@@ -6600,7 +6600,7 @@ test("a lane opens its item at the stage that waits, the stages step by click an
     url: "https://github.com/o/r/issues/42",
     labels: ["enhancement"],
     assignees: [],
-    author: "georgios",
+    author: "sam",
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-02T00:00:00Z",
     isDraft: false,
@@ -6991,4 +6991,42 @@ test("Check for Updates… says why it failed, offers a release, installs it and
   await sheet.getByRole("button", { name: "Relaunch" }).click();
   await page.waitForFunction(() => window.posted.includes("quit"));
   assert.deepEqual(asked, ["check", "check", "install", "relaunch"]);
+});
+
+test("a click on a line leaves the cursor there: c writes on it, again once put away, and j steps on", async (t) => {
+  const text = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n");
+  const { page } = await openProject(t, "plain", "new", { files: { "long.txt": `${text}\n` } });
+  await openFile(page, "long.txt");
+  await page.locator('#code-rows .ln[data-line="19"] .c').click();
+  assert.equal(await page.locator("#code-rows .ln.selected").count(), 0, "nothing selected");
+
+  const label = page.locator("#composer-host .composer-label");
+  await page.keyboard.press("c");
+  await label.filter({ hasText: "Note on line 20" }).waitFor();
+  await page.keyboard.type("A draft");
+  await page.keyboard.press("Escape");
+  await label.waitFor({ state: "detached" });
+  // The cursor is where the note was: the next one needs no step away and back.
+  await page.keyboard.press("q");
+  await label.filter({ hasText: "Ask on line 20" }).waitFor();
+  await page.keyboard.press("Escape");
+  await label.waitFor({ state: "detached" });
+
+  await page.locator('#code-rows .ln[data-line="9"] .c').click();
+  await page.keyboard.press("j");
+  await page.locator('#code-rows .ln.selected[data-line="10"]').waitFor();
+  assert.equal(await page.locator("#code-rows .ln.selected").count(), 1);
+});
+
+test("each way of the file list keeps what was typed in its own filter", async (t) => {
+  const { page } = await openProject(t);
+  const filter = page.locator("#filter");
+  await filter.fill("a.rs");
+  await page.locator("#mode-search").click();
+  assert.equal(await filter.inputValue(), "", "a file's name is not what to search for");
+  await filter.fill("bee");
+  await page.locator("#mode-files").click();
+  assert.equal(await filter.inputValue(), "a.rs");
+  await page.locator("#mode-search").click();
+  assert.equal(await filter.inputValue(), "bee");
 });

@@ -857,7 +857,9 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
             ? `${review.findingsCount === 1 ? "1 finding" : `${review.findingsCount} findings`}`
             : (became ?? entryStatusWord(latest));
   const sub = `${root.agent} · ${statusText}`;
-  const initial = Array.from(title)[0] ?? "R";
+  // The first letter or digit: a title may begin with the mark of inline code.
+  // One glyph: a letter that is two in capitals (ß) gives its first.
+  const initial = [...(title.match(/[\p{L}\p{N}]/u)?.[0].toUpperCase() ?? "R")][0];
 
   const isFailed = latest.status === "failed" || Boolean(latest.problem);
   return {
@@ -879,6 +881,8 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
             : "done",
     icon: needsYou ? "needs" : working ? "working" : entryIconKind(latest),
     mark: initial,
+    // A letter of its title, not the name of an icon: "R" is both.
+    markIsLetter: true,
     children,
     defaultExpanded: needsYou || working,
     meta: {
@@ -988,6 +992,22 @@ export function buildWorkTree({
     );
     return node;
   });
+
+  // A pull request reviewed again has a review pipeline for each time: only the newest
+  // stands as the open pull request, the earlier ones are behind it, among what is done.
+  const newestReview = new Map();
+  const readOnlyReview = (p) => p.kind === "pullRequest" && !p.writablePr;
+  for (const p of pipelines.filter(readOnlyReview)) {
+    const newest = newestReview.get(p.number);
+    if (!newest || (p.createdAt ?? 0) > (newest.createdAt ?? 0)) newestReview.set(p.number, p);
+  }
+  for (const node of pipelineNodes) {
+    const p = node.meta.pipeline;
+    if (!readOnlyReview(p) || newestReview.get(p.number) === p) continue;
+    if (!node.meta.isOpenPr) continue;
+    node.meta.isOpenPr = false;
+    node.sub = `PR #${p.number} · Earlier review`;
+  }
 
   // Collect standalone root threads (excluding review stages, follow-ups, analysis, remember,
   // planning turns, and pipeline-owned roots).
