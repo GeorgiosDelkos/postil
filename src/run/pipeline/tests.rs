@@ -3673,6 +3673,14 @@ fn a_follow_up_on_a_finished_pipeline_is_saved_with_the_text_it_wrote() {
         })
     );
 
+    // The same turn read again with another text, its run in the history already: the text
+    // alone is new, and is saved.
+    let text =
+        "{\"kind\":\"pullText\",\"title\":\"Cap it now\",\"body\":\"Capped.\",\"block\":\"x\"}\n";
+    let saved = follow_up("R12", false, text).unwrap();
+    assert_eq!(saved.history_run_ids, ["R11", "R12"]);
+    assert_eq!(saved.pull_text.unwrap().title, "Cap it now");
+
     // A read-only follow-up is not the pipeline's work.
     let saved = follow_up("R13", true, "").unwrap();
     assert_eq!(saved.history_run_ids, ["R11", "R12"]);
