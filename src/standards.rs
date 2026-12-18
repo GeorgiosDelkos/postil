@@ -404,8 +404,10 @@ fn strip_fenced_section<'a>(text: &'a str, header: &str) -> &'a str {
         return &after_open[pos + closing.len()..];
     }
     let closing_eof = format!("\n{fence}\n");
-    if let Some(pos) = after_open.find(&closing_eof) {
-        return &after_open[pos + closing_eof.len()..];
+    if let Some(pos) = after_open.find(&closing_eof)
+        && pos + closing_eof.len() == after_open.len()
+    {
+        return "";
     }
     text
 }
@@ -517,20 +519,50 @@ mod tests {
         assert!(!dbg.contains("prefer enums"), "{dbg}");
         assert!(!dbg.contains("data loss"), "{dbg}");
 
-        // `REVIEW.md` is rendered only for review roles, never for Implement/Plan.
-        let impl_block = render(Role::Implement, &guidance);
-        assert!(!impl_block.contains(REVIEW_RULES_HEADER), "{impl_block}");
-        let rev_block = render(Role::ReviewPropose, &trusted);
-        assert!(rev_block.contains(REVIEW_RULES_HEADER), "{rev_block}");
-        assert!(
-            rev_block.contains("Failure means data loss."),
-            "{rev_block}"
-        );
+        // `REVIEW.md` is rendered for all review roles and omitted for all non-review roles.
+        for review_role in [
+            Role::ReviewPropose,
+            Role::ReviewJudge,
+            Role::PrContext,
+            Role::PrSynthesis,
+        ] {
+            let rev_block = render(review_role, &trusted);
+            assert!(rev_block.contains(REVIEW_RULES_HEADER), "{review_role:?}");
+            assert!(
+                rev_block.contains("Failure means data loss."),
+                "{review_role:?}"
+            );
+        }
+        for non_review_role in [
+            Role::Plan,
+            Role::PlanJudge,
+            Role::Implement,
+            Role::FixCi,
+            Role::AddressComments,
+        ] {
+            let block = render(non_review_role, &guidance);
+            assert!(!block.contains(REVIEW_RULES_HEADER), "{non_review_role:?}");
+        }
 
-        // Round-trip `attach_to_prompt` -> `remove_block` with both custom and review rules.
+        // Round-trip `attach_to_prompt` -> `remove_block` with both custom and review rules,
+        // and with `review_rules` alone (`custom_rules: None`).
         let pr_prompt = "You are reviewing a PR.\n\nPR #1\n";
         let attached = attach_to_prompt(pr_prompt, Role::ReviewPropose, &trusted);
         assert_eq!(remove_block(&attached), pr_prompt);
+        let review_only = RepoGuidance {
+            review_rules: guidance.review_rules.clone(),
+            ..RepoGuidance::default()
+        };
+        let attached_review_only = attach_to_prompt(pr_prompt, Role::ReviewPropose, &review_only);
+        assert_eq!(remove_block(&attached_review_only), pr_prompt);
+
+        // User text starting with `REVIEW_RULES_HEADER` followed by a single newline must not be
+        // stripped mid-prompt when `REVIEW.md` was not rendered.
+        let user_with_header =
+            "Review this.\n\nRepository review rules (REVIEW.md):\n```\nExample\n```\nKeep this.\n";
+        let attached_impl =
+            attach_to_prompt(user_with_header, Role::Implement, &RepoGuidance::default());
+        assert_eq!(remove_block(&attached_impl), user_with_header);
     }
 
     #[test]
@@ -594,6 +626,25 @@ mod tests {
             RepoGuidance::discover(&repo).is_empty(),
             "a link into .git is not read"
         );
+        fs::remove_file(&rules).unwrap();
+
+        // `REVIEW.md` enforces the exact same FIFO / directory / external-symlink / `.git` guards.
+        let review_md = repo.join("REVIEW.md");
+        crate::testing::make_fifo(&review_md);
+        assert!(RepoGuidance::discover(&repo).is_empty());
+        fs::remove_file(&review_md).unwrap();
+
+        fs::create_dir(&review_md).unwrap();
+        assert!(RepoGuidance::discover(&repo).is_empty());
+        fs::remove_dir(&review_md).unwrap();
+
+        std::os::unix::fs::symlink(&secret, &review_md).unwrap();
+        assert!(RepoGuidance::discover(&repo).is_empty());
+        fs::remove_file(&review_md).unwrap();
+
+        std::os::unix::fs::symlink(".GIT/config", &review_md).unwrap();
+        assert!(RepoGuidance::discover(&repo).is_empty());
+        fs::remove_file(&review_md).unwrap();
     }
 
     /// What `rules_file` found may be swapped for a FIFO, or a link, before it is opened: the

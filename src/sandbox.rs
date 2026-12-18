@@ -64,26 +64,32 @@ const ALLOWED_HOME_WRITES: &[&str] = &[
 /// Persistent agent configuration, instruction, and MCP files under `$HOME` whose writes are
 /// denied AFTER [`ALLOWED_HOME_WRITES`] so a malicious PR agent cannot plant hooks, skills, or
 /// MCP servers that would execute unsandboxed on the next trusted run.
+///
+/// Includes the top-level writable agent folders (`.claude`, `.codex`, `.grok`, `.gemini`) and
+/// `.gemini/antigravity*` as `literal` denies so an agent cannot rename/swap a parent directory
+/// with a symlink in `/tmp` to bypass nested denies, while keeping ephemeral session subfolders
+/// writable inside them.
 #[cfg(any(target_os = "macos", test))]
 const DENIED_HOME_CONFIG_FILES: &[&str] = &[
+    ".claude",
     ".claude.json",
     ".claude/settings.json",
     ".claude/settings.local.json",
     ".claude/CLAUDE.md",
+    ".codex",
     ".codex/auth.json",
     ".codex/config.toml",
     ".codex/AGENTS.md",
+    ".gemini",
     ".gemini/settings.json",
     ".gemini/GEMINI.md",
-    // Deny modifying/renaming the parent directories themselves so an agent cannot swap them with
-    // symlinks to bypass the `mcp_config.json` literal denies, while keeping ephemeral session
-    // subfolders writable inside them.
     ".gemini/antigravity",
     ".gemini/antigravity/mcp_config.json",
     ".gemini/antigravity-cli",
     ".gemini/antigravity-cli/mcp_config.json",
     ".gemini/antigravity-ide",
     ".gemini/antigravity-ide/mcp_config.json",
+    ".grok",
     ".grok/settings.json",
     ".grok/user-settings.json",
     ".grok/config.toml",
@@ -442,20 +448,14 @@ fn push_home_denies(
     allow_codex_auth_read: bool,
 ) -> std::io::Result<()> {
     for rel in DENIED_HOME_CONFIG_DIRS {
-        push_deny_rule(
-            lines,
-            "file-write*",
-            "subpath",
-            &Path::new(home_real).join(rel),
-        )?;
+        let target = Path::new(home_real).join(rel);
+        push_deny_rule(lines, "file-write*", "subpath", &target)?;
+        push_ci_regex_deny(lines, "file-write*", &target, true)?;
     }
     for rel in DENIED_HOME_CONFIG_FILES {
-        push_deny_rule(
-            lines,
-            "file-write*",
-            "literal",
-            &Path::new(home_real).join(rel),
-        )?;
+        let target = Path::new(home_real).join(rel);
+        push_deny_rule(lines, "file-write*", "literal", &target)?;
+        push_ci_regex_deny(lines, "file-write*", &target, false)?;
     }
     // Deny credential reads (both raw and canonical paths so symlinked dotfiles like
     // `~/.ssh -> ~/dotfiles/ssh` are also blocked).
@@ -552,6 +552,70 @@ fn canonical_or_raw(path: &Path) -> String {
         .into_owned()
 }
 
+/// Emits a case-insensitive SBPL `(regex #"^...$")` deny rule for `path` (and its canonical
+/// target if symlinked) so creating non-existent config files or folders under alternate casing
+/// (e.g., `~/.grok/grok.md` or `~/.grok/HOOKS`) cannot bypass case-sensitive `literal`/`subpath`
+/// denies on case-insensitive macOS APFS.
+#[cfg(any(target_os = "macos", test))]
+fn push_ci_regex_deny(
+    lines: &mut Vec<String>,
+    op: &str,
+    path: &Path,
+    is_subpath: bool,
+) -> std::io::Result<()> {
+    let raw = path.to_string_lossy();
+    lines.push(format!(
+        "(deny {op} (regex #\"{}\"))",
+        sbpl_ci_regex(&raw, is_subpath)?
+    ));
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        let canon_str = canon.to_string_lossy();
+        if canon_str != raw {
+            lines.push(format!(
+                "(deny {op} (regex #\"{}\"))",
+                sbpl_ci_regex(&canon_str, is_subpath)?
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Builds a case-insensitive POSIX ERE regex string for SBPL `#""` matching `raw` exactly (or
+/// `raw` and its descendants when `is_subpath` is true).
+#[cfg(any(target_os = "macos", test))]
+fn sbpl_ci_regex(raw: &str, is_subpath: bool) -> std::io::Result<String> {
+    let mut out = String::with_capacity(raw.len() * 2 + 8);
+    out.push('^');
+    for ch in raw.chars() {
+        match ch {
+            '\n' | '\r' | '\0' => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "sandbox path contains an unsupported control character",
+                ));
+            }
+            'a'..='z' | 'A'..='Z' => {
+                out.push('[');
+                out.push(ch.to_ascii_lowercase());
+                out.push(ch.to_ascii_uppercase());
+                out.push(']');
+            }
+            '\\' => out.push_str("\\\\\\\\"),
+            '"' => out.push_str("\\\""),
+            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+    if is_subpath {
+        out.push_str("(/|$)");
+    } else {
+        out.push('$');
+    }
+    Ok(out)
+}
 /// Escapes `\` and `"` for Seatbelt SBPL double-quoted string literals, rejecting control
 /// characters (`\n`, `\r`, `\0`) that would otherwise silently mangle a deny rule target.
 #[cfg(any(target_os = "macos", test))]
@@ -615,20 +679,6 @@ mod tests {
         assert!(
             profile.contains("(deny file-write* (literal \"/Users/dev/.gemini/antigravity\"))")
         );
-        assert!(
-            profile.contains("(deny file-write* (literal \"/Users/dev/.gemini/antigravity-cli\"))")
-        );
-        assert!(profile.contains("(deny file-write* (subpath \"/Users/dev/.gemini/config\"))"));
-        assert!(profile.contains("(deny file-write* (subpath \"/Users/dev/.gemini/hooks\"))"));
-        assert!(profile.contains("(deny file-write* (literal \"/Users/dev/.grok/config.toml\"))"));
-        assert!(
-            profile
-                .contains("(deny file-write* (literal \"/Users/dev/.grok/trusted_folders.toml\"))")
-        );
-        assert!(profile.contains("(deny file-write* (literal \"/Users/dev/.grok/GROK.md\"))"));
-        assert!(profile.contains("(deny file-write* (subpath \"/Users/dev/.grok/hooks\"))"));
-        assert!(profile.contains("(deny file-write* (subpath \"/Users/dev/.grok/rules\"))"));
-        assert!(profile.contains("(deny file-write* (subpath \"/Users/dev/.grok/skills\"))"));
         assert!(!profile.contains("(allow file-write* (subpath \"/Users/dev/.npm\"))"));
         assert!(!profile.contains("(allow file-write* (subpath \"/Users/dev/.cache\"))"));
         assert!(
@@ -669,6 +719,49 @@ mod tests {
         assert!(
             codex_profile.contains("(deny file-write* (literal \"/Users/dev/.codex/auth.json\"))")
         );
+    }
+
+    #[test]
+    fn seatbelt_profile_denies_top_level_agent_dirs_agy_grok_and_case_variants() {
+        let profile = build_profile(
+            Path::new("/Users/dev/.postil/worktrees/pr-42"),
+            Some(Path::new("/Users/dev")),
+            Some(Path::new("/var/folders/ab/tmp")),
+            false,
+            false,
+        )
+        .unwrap();
+        let allow_gemini = profile
+            .find("(allow file-write* (subpath \"/Users/dev/.gemini\"))")
+            .unwrap();
+        let allow_grok = profile
+            .find("(allow file-write* (subpath \"/Users/dev/.grok\"))")
+            .unwrap();
+        for expected in [
+            "(deny file-write* (literal \"/Users/dev/.claude\"))",
+            "(deny file-write* (literal \"/Users/dev/.codex\"))",
+            "(deny file-write* (literal \"/Users/dev/.gemini\"))",
+            "(deny file-write* (literal \"/Users/dev/.grok\"))",
+            "(deny file-write* (literal \"/Users/dev/.gemini/antigravity-cli\"))",
+            "(deny file-write* (literal \"/Users/dev/.gemini/antigravity-cli/mcp_config.json\"))",
+            "(deny file-write* (literal \"/Users/dev/.gemini/antigravity-ide\"))",
+            "(deny file-write* (literal \"/Users/dev/.gemini/antigravity-ide/mcp_config.json\"))",
+            "(deny file-write* (subpath \"/Users/dev/.gemini/config\"))",
+            "(deny file-write* (subpath \"/Users/dev/.gemini/hooks\"))",
+            "(deny file-write* (literal \"/Users/dev/.grok/config.toml\"))",
+            "(deny file-write* (literal \"/Users/dev/.grok/trusted_folders.toml\"))",
+            "(deny file-write* (literal \"/Users/dev/.grok/GROK.md\"))",
+            "(deny file-write* (subpath \"/Users/dev/.grok/hooks\"))",
+            "(deny file-write* (subpath \"/Users/dev/.grok/rules\"))",
+            "(deny file-write* (subpath \"/Users/dev/.grok/skills\"))",
+            "(deny file-write* (regex #\"^/[uU][sS][eE][rR][sS]/[dD][eE][vV]/\\.[gG][rR][oO][kK]/[gG][rR][oO][kK]\\.[mM][dD]$\"))",
+            "(deny file-write* (regex #\"^/[uU][sS][eE][rR][sS]/[dD][eE][vV]/\\.[gG][rR][oO][kK]/[hH][oO][oO][kK][sS](/|$)\"))",
+        ] {
+            let pos = profile
+                .find(expected)
+                .unwrap_or_else(|| panic!("missing {expected} in:\n{profile}"));
+            assert!(pos > allow_gemini && pos > allow_grok, "{expected}");
+        }
     }
 
     #[test]
