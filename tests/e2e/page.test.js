@@ -1557,24 +1557,17 @@ test("Up and Down in the file filter move the highlight, and Enter opens that fi
   assert.deepEqual(await highlighted(), ["src/b.rs"]);
   assert.equal(await filter.inputValue(), "rs");
 
-  // The highlight shows while the filter has the keys: away from it, a row lit beside the
-  // open file's would read as a second open file. The colour fades in and out.
-  const lit = (paths) =>
-    page.waitForFunction(
-      (wanted) =>
-        [...document.querySelectorAll("#files .file")]
-          .filter((row) => getComputedStyle(row).backgroundColor !== "rgba(0, 0, 0, 0)")
-          .map((row) => row.dataset.path)
-          .join() === wanted,
-      paths.join(),
-    );
-  await page.mouse.move(600, 400);
+  // The highlight shows while the filter has the keys (app.css, `.filter-has-keys`): away from
+  // it, a row lit beside the open file's would read as a second open file. The colour itself
+  // fades, and a window that is not in front does not run the fade: the mark is what is read.
+  const hasKeys = () =>
+    page.evaluate(() => document.querySelector("#files").classList.contains("filter-has-keys"));
   await filter.focus();
-  await lit(["src/a.rs", "src/b.rs"]);
+  assert.equal(await hasKeys(), true);
   // The focus goes to the code, as it does when a file opens.
   await page.locator("#code").focus();
   assert.deepEqual(await highlighted(), ["src/b.rs"]);
-  await lit(["src/a.rs"]);
+  assert.equal(await hasKeys(), false);
   await filter.focus();
 
   await filter.press("Enter");
