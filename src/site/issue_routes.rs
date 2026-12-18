@@ -17,14 +17,11 @@ use crate::github::NewIssue;
 use crate::hub::HubItem;
 use crate::run::PlanRunRequest;
 use crate::sync::lock;
+use crate::written;
 
 /// What the header of an issue-writing run names as its plan: the run is a read-only side run
 /// as a planner's is, shown among the runs and nowhere as work of its own.
 const ISSUE_RUN: &str = "new-issue";
-
-/// GitHub refuses a title longer than 256 characters, and a body longer than 65536.
-const TITLE_MAX: usize = 240;
-const BODY_MAX: usize = 65_000;
 
 /// The body of `POST /api/hub/issues`.
 #[derive(Debug, Deserialize)]
@@ -362,6 +359,7 @@ fn issue_prompt(context: &str, labels: &[String]) -> String {
             labels.join(", ")
         )
     };
+    let marks = written::marks(written::ISSUE);
     format!(
         "You are writing a GitHub issue for this repository. Below, the engineer explains what \
 the issue is. Read the code to understand it: where it happens, why, and what it touches. You \
@@ -380,10 +378,7 @@ Keep to what the engineer says and what the code shows: invent no fact, person, 
 date. Write no greeting and no signature. Do not open the issue yourself and do not run \
 `gh`: Postil opens it from your reply.
 {labels}
-End your reply with the issue between marks, and nothing after them. Write `<issue>` on a \
-line of its own; on the next line the title between `<title>` and `</title>`; then `<body>` \
-on a line of its own, the body under it, and `</body>` on a line of its own; and last \
-`</issue>` on a line of its own.
+End your reply with the issue between marks, and nothing after them. {marks}
 
 ## The engineer's explanation
 
@@ -392,99 +387,36 @@ on a line of its own, the body under it, and `</body>` on a line of its own; and
     )
 }
 
-/// The title and the body of the issue a reply holds, or `None` when it holds none. The issue
-/// starts at the first `<issue>` that a title and a body follow, with nothing but space between
-/// the marks, so that neither a mention of the marks before it nor one in its body is taken for
-/// it; its body runs to the last `</body>`, so that the Markdown may hold one of its own.
+/// The title and the body of the issue a reply holds between its marks ([`written::parse`]),
+/// or `None` when it holds none.
 fn parse_issue(reply: &str) -> Option<(String, String)> {
-    const OPEN: &str = "<issue>";
-    let mut from = 0;
-    while let Some(at) = reply[from..].find(OPEN) {
-        from += at + OPEN.len();
-        if let Some(found) = issue_at(&reply[from..]) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-/// The issue whose `<issue>` mark `rest` follows, if a whole one does.
-fn issue_at(rest: &str) -> Option<(String, String)> {
-    let rest = rest.trim_start().strip_prefix("<title>")?;
-    let (title, rest) = rest.split_once("</title>")?;
-    let rest = rest.trim_start().strip_prefix("<body>")?;
-    let body = rest[..rest.rfind("</body>")?].trim();
-
-    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    let title: String = title.chars().take(TITLE_MAX).collect();
-    if title.is_empty() || body.is_empty() {
-        return None;
-    }
-    let mut cut: String = body.chars().take(BODY_MAX).collect();
-    if cut.len() < body.len() {
-        cut.push_str("\n\n_The text was longer than GitHub takes, and is cut here._");
-    }
-    Some((title, cut))
+    written::parse(reply, written::ISSUE).map(|issue| (issue.title, issue.body))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BODY_MAX, first_words, issue_prompt, parse_issue};
+    use super::{first_words, issue_prompt, parse_issue};
 
     #[test]
-    fn the_issue_is_the_first_whole_one_and_its_body_may_hold_the_marks() {
-        let reply = "I read `ui/app.js`. The marks are `<issue>` and `<title>`.\n\n<issue>\n\
-<title>  Book titles are\n written as HTML </title>\n<body>\n## What is wrong\n\nThe list \
-writes `<body>` text as markup: `</body>` closes it. A reply is read for `<issue>`, as in\n\n\
-<issue>\n<title>The title</title>\n<body>\nThe body\n</body>\n</issue>\n\n- [ ] Escaped\n\
-</body>\n</issue>\nThat is all.";
-        let (title, body) = parse_issue(reply).unwrap();
-        assert_eq!(title, "Book titles are written as HTML");
-        assert!(body.starts_with("## What is wrong"), "{body}");
-        assert!(body.contains("<title>The title</title>"), "{body}");
-        assert!(body.ends_with("- [ ] Escaped"), "{body}");
-    }
-
-    #[test]
-    fn a_reply_without_a_whole_issue_holds_none() {
-        for reply in [
-            "",
-            "The fee is never capped.",
-            "<issue><title>Only a title</title></issue>",
-            "<issue><title></title><body>Text</body></issue>",
-            "<issue><title>Title</title><body>  \n</body></issue>",
-            "<issue><body>Text</body><title>Late</title></issue>",
-            "<title>No issue</title><body>Text</body>",
-            "<issue> is the mark, then <title>Title</title><body>Text</body>",
-        ] {
-            assert_eq!(parse_issue(reply), None, "{reply}");
-        }
-        // The instructions said back are no issue, and one after them is.
+    fn the_issue_is_read_between_its_marks_and_the_prompt_said_back_is_none() {
         let prompt = issue_prompt("The fee is never capped.", &[]);
+        assert!(
+            prompt.contains("`<issue>` on a line of its own"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("`</issue>` on a line of its own.\n\n## The"),
+            "{prompt}"
+        );
         assert_eq!(parse_issue(&prompt), None);
         let after = format!("{prompt}\n<issue><title>Fee</title><body>Uncapped</body></issue>");
         assert_eq!(
             parse_issue(&after),
             Some(("Fee".to_owned(), "Uncapped".to_owned()))
         );
-    }
-
-    #[test]
-    fn a_title_and_a_body_longer_than_github_takes_are_cut_at_a_character() {
-        let long = "é".repeat(300);
-        let text = "ü".repeat(BODY_MAX + 10);
-        let reply = format!("<issue><title>{long}</title><body>{text}</body></issue>");
-        let (title, body) = parse_issue(&reply).unwrap();
-        assert_eq!(title.chars().count(), 240);
-        assert!(body.starts_with(&"ü".repeat(BODY_MAX)));
-        assert!(
-            body.ends_with("is cut here._"),
-            "{}",
-            &body[body.len() - 80..]
-        );
-        assert!(body.chars().count() < 65_536);
-        let short = "<issue><title>T</title><body>Whole</body></issue>";
-        assert_eq!(parse_issue(short).unwrap().1, "Whole");
+        // A pull request's marks hold no issue.
+        let other = "<pull-request><title>Fee</title><body>Uncapped</body></pull-request>";
+        assert_eq!(parse_issue(other), None);
     }
 
     #[test]
