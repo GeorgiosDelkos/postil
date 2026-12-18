@@ -638,6 +638,18 @@ describe("tree flattening, breadcrumbs, and keyboard navigation", () => {
       tree.openPrs.map((n) => [n.key, n.sub]),
       [["pipeline:R72", "Issue #72 · Draft PR"]],
     );
+
+    // A thread still where it started has no commit: no pull request is offered for it.
+    threads.set("R70", { ...threads.get("R70"), tip: "aaa" });
+    const unchanged = buildWorkTree({
+      pipelines: [issueNoPr],
+      threadOf: (id) => threads.get(id) ?? null,
+    });
+    assert.deepEqual(unchanged.needsYou, []);
+    assert.deepEqual(
+      unchanged.allRoots.map((n) => [n.key, n.sub]),
+      [["pipeline:R70", "Issue #70 · No changes"]],
+    );
     assert.equal(tree.done.length, 0);
 
     const openPrsOnly = buildWorkTree({

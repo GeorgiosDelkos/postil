@@ -791,6 +791,13 @@ fn pipeline_prompts_explicitly_forbid_merging_prs_or_branches() {
             && impl_prompt.contains("needsDecision"),
         "{impl_prompt}"
     );
+    // Where its work goes, and what a turn that leaves none comes to, before the report.
+    assert!(
+        impl_prompt.contains("Postil commits them on that branch when your turn ends")
+            && impl_prompt.contains("do not switch branches")
+            && impl_prompt.contains("A turn that ends with no change to any file fails"),
+        "{impl_prompt}"
+    );
     assert!(review_prompt.contains("[Decision]"), "{review_prompt}");
     assert!(synth_prompt.contains("Decisions for you"), "{synth_prompt}");
 }
