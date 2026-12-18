@@ -173,6 +173,64 @@ pub(crate) struct FsCapabilities {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InitializeResult {
     pub(crate) protocol_version: u32,
+    /// What the agent can do with a session other than open a new one, read out of
+    /// `agentCapabilities`.
+    #[serde(
+        default,
+        rename = "agentCapabilities",
+        deserialize_with = "session_capabilities"
+    )]
+    pub(crate) session_capabilities: SessionCapabilities,
+}
+
+/// The session methods an agent says it answers besides `session/new`, from the
+/// `agentCapabilities` of its `initialize` reply. Each is optional in the protocol, and a
+/// client must not call one the agent did not advertise.
+///
+/// Every agent in the catalog advertised all four on 2026-12-18 (claude-agent-acp 0.118.1,
+/// codex-acp 0.16.0, agy 1.6.0, Grok 1.0.112, OpenCode 1.19.6), so the flags tell little apart
+/// today; they are read so that an agent without one is never asked for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent flags of the protocol, not states of one thing"
+)]
+pub(crate) struct SessionCapabilities {
+    /// `session/load`: reopens a session and replays its whole history as `session/update`
+    /// notifications (`agentCapabilities.loadSession`).
+    pub(crate) load: bool,
+    /// `session/resume`: reopens a session without replaying anything
+    /// (`agentCapabilities.sessionCapabilities.resume`).
+    pub(crate) resume: bool,
+    /// `session/list` (`agentCapabilities.sessionCapabilities.list`).
+    pub(crate) list: bool,
+    /// `session/close` (`agentCapabilities.sessionCapabilities.close`).
+    pub(crate) close: bool,
+}
+
+/// Reads [`SessionCapabilities`] out of `agentCapabilities`, whatever its shape. A capability
+/// counts only in the form the schema gives it: `loadSession` as `true`, the others as an
+/// object (`{}`, how ACP says "supported"). Anything else (a missing or `null` field, a string,
+/// `true` where an object belongs, `agentCapabilities` itself not an object) reads as "not
+/// supported" instead of failing `initialize`: the capabilities only add ways to go on with an
+/// old session, and an agent that words them oddly can still run a new one.
+fn session_capabilities<'de, D>(deserializer: D) -> Result<SessionCapabilities, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let agent = Value::deserialize(deserializer)?;
+    let session = agent.get("sessionCapabilities");
+    let offers = |name: &str| {
+        session
+            .and_then(|session| session.get(name))
+            .is_some_and(Value::is_object)
+    };
+    Ok(SessionCapabilities {
+        load: agent.get("loadSession").and_then(Value::as_bool) == Some(true),
+        resume: offers("resume"),
+        list: offers("list"),
+        close: offers("close"),
+    })
 }
 
 /// `session/new` params.
@@ -798,6 +856,81 @@ pub(crate) enum PermissionOutcome<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A capability counts only as the schema spells it; any other shape is "not supported",
+    /// and none of them makes the reply unreadable.
+    #[test]
+    fn session_capabilities_are_read_as_the_schema_spells_them_and_never_fail_the_reply() {
+        let read = |capabilities: Value| -> SessionCapabilities {
+            let reply: InitializeResult = serde_json::from_value(serde_json::json!({
+                "protocolVersion": 1,
+                "agentCapabilities": capabilities,
+            }))
+            .expect("the reply is read whatever its capabilities");
+            reply.session_capabilities
+        };
+        let none = SessionCapabilities::default();
+        let all = SessionCapabilities {
+            load: true,
+            resume: true,
+            list: true,
+            close: true,
+        };
+
+        // As Grok 1.0.112 answered on 2026-12-18, with the fields the app does not read.
+        assert_eq!(
+            read(serde_json::json!({
+                "loadSession": true,
+                "promptCapabilities": {"image": true, "audio": false},
+                "sessionCapabilities": {"list": {}, "resume": {}, "close": {}},
+                "auth": {},
+                "_meta": {"x.ai/fs_notify": true},
+            })),
+            all
+        );
+        // Each one stands alone.
+        assert_eq!(
+            read(serde_json::json!({"loadSession": true})),
+            SessionCapabilities { load: true, ..none }
+        );
+        assert_eq!(
+            read(serde_json::json!({"sessionCapabilities": {"resume": {"_meta": null}}})),
+            SessionCapabilities {
+                resume: true,
+                ..none
+            }
+        );
+        assert_eq!(
+            read(serde_json::json!({"loadSession": false, "sessionCapabilities": {"close": {}}})),
+            SessionCapabilities {
+                close: true,
+                ..none
+            }
+        );
+
+        for odd in [
+            serde_json::json!({}),
+            Value::Null,
+            serde_json::json!("all of them"),
+            serde_json::json!([{"loadSession": true}]),
+            serde_json::json!({"loadSession": "true", "sessionCapabilities": null}),
+            serde_json::json!({"loadSession": 1, "sessionCapabilities": ["resume", "list"]}),
+            serde_json::json!({
+                "loadSession": null,
+                "sessionCapabilities": {"resume": true, "list": null, "close": "yes"},
+            }),
+            // Antigravity 1.6.0 repeats its capabilities in snake case; only the schema's
+            // spelling is read.
+            serde_json::json!({"load_session": true, "session_capabilities": {"resume": {}}}),
+        ] {
+            assert_eq!(read(odd.clone()), none, "{odd}");
+        }
+
+        // No `agentCapabilities` at all.
+        let reply: InitializeResult =
+            serde_json::from_value(serde_json::json!({"protocolVersion": 1})).expect("read");
+        assert_eq!(reply.session_capabilities, none);
+    }
 
     /// The model select's value, else `models`, else `_meta`; a blank one is passed over.
     #[test]

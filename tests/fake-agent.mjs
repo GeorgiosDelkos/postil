@@ -89,12 +89,38 @@ let leftOpen = null;
 // The client's capabilities, as `initialize` gave them.
 let capabilities = null;
 
+// What the agent says it can do. "session-capabilities" advertises every session method the
+// way the schema spells it, as each catalog agent did on 2026-12-18; "malformed-capabilities"
+// and "capabilities-not-an-object" word them in ways the schema does not allow, and
+// "no-capabilities" leaves the field out. The app reads none of the odd ones as support.
+const agentCapabilities = () => {
+  switch (scenario) {
+    case "session-capabilities":
+      return {
+        loadSession: true,
+        sessionCapabilities: { resume: {}, list: {}, close: {}, fork: {} },
+        promptCapabilities: { image: true, embeddedContext: true },
+      };
+    case "malformed-capabilities":
+      return {
+        loadSession: "yes",
+        sessionCapabilities: { resume: true, list: null, close: [] },
+      };
+    case "capabilities-not-an-object":
+      return "all of them";
+    case "no-capabilities":
+      return undefined;
+    default:
+      return { loadSession: true, _meta: { "x.ai/fs_notify": true } };
+  }
+};
+
 const initialize = (id) =>
   send({
     id,
     result: {
       protocolVersion: scenario === "version-2" ? 2 : 1,
-      agentCapabilities: { loadSession: true, _meta: { "x.ai/fs_notify": true } },
+      agentCapabilities: agentCapabilities(),
       authMethods: [],
     },
   });
