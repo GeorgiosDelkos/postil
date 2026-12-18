@@ -820,9 +820,16 @@ impl Repo {
         };
         let mut files = parse_tracked_files(&self.root, &tracked)?;
         let mut map = HashMap::new();
-        for (xy, path, _) in status_entries(&raw) {
+        for (xy, path, source) in status_entries(&raw) {
             if path.is_empty() {
                 continue;
+            }
+            // The page's diff shows a rename as a deletion and an addition (`PAGE_DIFF`), so
+            // the name the file left has a status too, deleted, as a file removed with
+            // `git rm` has: the two count the same files.
+            if let Some(source) = source.filter(|_| xy.contains('R')) {
+                map.entry(source.to_owned())
+                    .or_insert_with(|| "D".to_owned());
             }
             if xy == "??" {
                 // git lists an untracked repository as its directory, with a trailing slash.

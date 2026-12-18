@@ -28,6 +28,12 @@ body.keyboard-input .changes-view:focus-visible {
   font-size: var(--fs-md);
 }
 
+/* Why a file shows no lines, inside its card: inset as the file's name over it is. */
+.changes-no-hunks {
+  margin: 0;
+  padding: 10px var(--card-pad-x);
+}
+
 .changes-file {
   margin-bottom: 16px;
   background: var(--card);
