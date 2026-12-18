@@ -938,7 +938,7 @@ fn sample_opened_event(id: &str, item: &crate::hub::HubItem) -> crate::hub::HubE
 }
 
 /// Turns Autopilot on with one pipeline at a time and no automatic rule but the label
-/// `postil:auto`, ignoring items labelled `ignore_labels`.
+/// `postil:auto`, ignoring items labelled `ignore_labels`, and automatic triage off.
 fn enable_autopilot(site: &Site, ignore_labels: &[&str]) {
     let mut settings = get_json(site, SETTINGS)["settings"].clone();
     settings["autopilot"] = serde_json::json!({
@@ -953,6 +953,9 @@ fn enable_autopilot(site: &Site, ignore_labels: &[&str]) {
         "autoImplementLabel": "postil:auto",
         "ignoreLabels": ignore_labels,
     });
+    // With automatic triage on, an issue's plan waits for the issue's evaluation first; the
+    // tests of that turn it on again (`triage_automatically`).
+    settings["lanes"]["autoTriage"] = serde_json::json!(false);
     let (status, reply) = save(site, &settings.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
     // Tests using `sample_auto_issue` author issues as `alice`.
@@ -2628,6 +2631,7 @@ fn hub_evaluate_respects_freshness_on_open_regardless_of_autopilot() {
         priority_reason: "Likely fixed".to_owned(),
         recommended_lane: crate::lane::Lane::Easy,
         lane_reason: "Close check".to_owned(),
+        duplicate_of: None,
     });
     site.hub.seed_snapshot(&repo_path, vec![fresh]);
 
@@ -2985,6 +2989,7 @@ fn evaluated_issue(repo_path: &str, number: u64, revision: Option<&str>) -> crat
         priority_reason: "A crash".to_owned(),
         recommended_lane: crate::lane::Lane::Easy,
         lane_reason: "One line".to_owned(),
+        duplicate_of: None,
     });
     item.ai_evaluation.as_mut().unwrap().issue_revision = read_at;
     item
@@ -3322,5 +3327,222 @@ fn a_pull_request_marked_ready_here_is_reviewed_once() {
         review_outcomes(&site),
         ["launched"],
         "one launch a revision"
+    );
+}
+
+/// Turns automatic triage on again, which [`enable_autopilot`] turned off: issues are
+/// evaluated, and their plans wait for it.
+fn triage_automatically(site: &Site) {
+    let mut settings = get_json(site, SETTINGS)["settings"].clone();
+    settings["lanes"]["autoTriage"] = serde_json::json!(true);
+    let (status, reply) = save(site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+/// Keeps on issue `number` an evaluation of it as it is, an easy change of no weight, that
+/// names `duplicate_of` as the issue it repeats.
+fn evaluate_as(site: &Site, path: &str, number: u64, duplicate_of: Option<u64>) {
+    let item = site.hub.find_item(path, WorkKind::Issue, number).unwrap();
+    let applied = site.hub.set_ai_evaluation(
+        path,
+        WorkKind::Issue,
+        number,
+        crate::hub::IssueEvaluation {
+            evaluated_at: crate::usage::now_secs(),
+            repo_head: None,
+            issue_revision: item.revision,
+            agent: "Fake".to_owned(),
+            relevance: crate::hub::IssueRelevance::Relevant,
+            summary: "Still asked for.".to_owned(),
+            considerations: Vec::new(),
+            priority: item.priority,
+            priority_score: item.priority_score,
+            priority_reason: "As triaged".to_owned(),
+            recommended_lane: item.recommended_lane,
+            lane_reason: "As triaged".to_owned(),
+            duplicate_of,
+        },
+    );
+    assert_eq!(applied, crate::hub::eval::AiEvalApply::Applied);
+}
+
+/// A site with Autopilot implementing labelled issues and automatic triage on, and issues 13
+/// and 14 of alice's as the Hub's snapshot: 13 evaluated already, 14 not yet.
+fn site_with_two_issues(name: &str) -> (TempRepo, Site, String) {
+    site_with_two_issues_and_agent(name, "writes")
+}
+
+/// As [`site_with_two_issues`], with the fake agent playing `scenario`.
+fn site_with_two_issues_and_agent(name: &str, scenario: &str) -> (TempRepo, Site, String) {
+    let repo = TempRepo::new(name);
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, scenario);
+    enable_autopilot(&site, &[]);
+    triage_automatically(&site);
+    let path = repo.root.to_string_lossy().into_owned();
+    site.hub.seed_snapshot(
+        &path,
+        vec![
+            sample_auto_issue(&path, 13, "Fix the typo in the fee note"),
+            sample_auto_issue(&path, 14, "Fix typo in fee note"),
+        ],
+    );
+    evaluate_as(&site, &path, 13, None);
+    (repo, site, path)
+}
+
+/// Raises the opening of issue `number` as the Hub holds it now.
+fn open_issue_event(site: &Site, path: &str, number: u64) {
+    let issue = site.hub.find_item(path, WorkKind::Issue, number).unwrap();
+    site.process_autopilot_events(
+        &[sample_opened_event(&format!("ev-{number}"), &issue)],
+        std::slice::from_ref(&issue),
+    );
+}
+
+/// What Autopilot's history says of issue `number`, newest first, as outcome and detail.
+fn said_of(site: &Site, number: u64) -> Vec<(String, String)> {
+    get_json(site, AUTOPILOT)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["number"] == number)
+        .map(|entry| {
+            let text = |key: &str| entry[key].as_str().unwrap().to_owned();
+            (text("outcome"), text("detail"))
+        })
+        .collect()
+}
+
+#[test]
+fn an_issue_waits_for_its_evaluation_and_one_that_repeats_an_open_issue_is_left() {
+    // An agent that ends no turn: the evaluation neither lands nor fails while this runs.
+    let (repo, site, path) = site_with_two_issues_and_agent("autopilot-duplicate-issue", "cancel");
+
+    // No evaluation of 14 yet: its implementation waits, said once however often retried.
+    open_issue_event(&site, &path, 14);
+    assert!(site.drain_pending_autopilot(), "it waits on");
+    let waits = said_of(&site, 14);
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert_eq!(waits[0].0, "deferredEvaluation");
+    assert_eq!(
+        waits[0].1,
+        "Deferred: issue #14 is being evaluated, which says whether it repeats another open issue"
+    );
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+
+    // The evaluation names 13, open still: 14 is not built.
+    evaluate_as(&site, &path, 14, Some(13));
+    assert!(!site.drain_pending_autopilot());
+    let left = said_of(&site, 14);
+    assert_eq!(left[0].0, "skippedDuplicate", "{left:?}");
+    assert_eq!(
+        left[0].1,
+        "Issue #14 reads as a duplicate of #13 — left for you"
+    );
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 0);
+    assert!(
+        site.runner_for_repo(&repo.root)
+            .unwrap()
+            .pipelines()
+            .is_empty()
+    );
+
+    // The older one is evaluated already and repeats none: built at once.
+    open_issue_event(&site, &path, 13);
+    assert_eq!(said_of(&site, 13)[0].0, "launched");
+}
+
+#[test]
+fn an_issue_whose_evaluation_names_no_open_issue_is_built_after_it() {
+    let (repo, site, path) = site_with_two_issues("autopilot-evaluated-issue");
+    open_issue_event(&site, &path, 14);
+    assert_eq!(said_of(&site, 14)[0].0, "deferredEvaluation");
+
+    // It names 13, which closed meanwhile: nothing open is repeated.
+    evaluate_as(&site, &path, 14, Some(13));
+    let fourteen = site.hub.find_item(&path, WorkKind::Issue, 14).unwrap();
+    site.hub.seed_snapshot(&path, vec![fourteen]);
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(
+        said_of(&site, 14)[0].0,
+        "launched",
+        "{:?}",
+        said_of(&site, 14)
+    );
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 14);
+}
+
+#[test]
+fn an_issue_waits_for_its_evaluation_no_longer_than_the_hold() {
+    // An agent that ends no turn: the evaluation neither lands nor fails while this runs.
+    let (_repo, site, path) = site_with_two_issues_and_agent("autopilot-evaluation-hold", "cancel");
+    open_issue_event(&site, &path, 14);
+    assert_eq!(said_of(&site, 14)[0].0, "deferredEvaluation");
+
+    site.autopilot
+        .age_history(crate::autopilot::EVALUATION_HOLD_SECS - 60);
+    site.drain_pending_autopilot();
+    assert_eq!(said_of(&site, 14)[0].0, "deferredEvaluation", "not yet");
+
+    site.autopilot.age_history(60);
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(
+        said_of(&site, 14)[0].0,
+        "launched",
+        "{:?}",
+        said_of(&site, 14)
+    );
+}
+
+#[test]
+fn an_issue_whose_evaluation_failed_is_built_without_it() {
+    let (repo, site, path) = site_with_two_issues("autopilot-evaluation-failed");
+    open_issue_event(&site, &path, 14);
+    assert_eq!(said_of(&site, 14)[0].0, "deferredEvaluation");
+
+    // The agent's reply is no evaluation: the try fails, and none is on its way.
+    let deadline = Instant::now() + WAIT;
+    while site
+        .issue_eval
+        .error_for(&path, WorkKind::Issue, 14)
+        .is_none()
+    {
+        assert!(Instant::now() < deadline, "the evaluation never failed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(
+        said_of(&site, 14)[0].0,
+        "launched",
+        "{:?}",
+        said_of(&site, 14)
+    );
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 14);
+}
+
+#[test]
+fn a_plan_of_an_issue_that_repeats_an_open_one_is_not_made() {
+    let (repo, site, path) = site_with_two_issues("autopilot-duplicate-plan");
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    settings["autopilot"]["autoPlanHighPriorityIssues"] = serde_json::json!(true);
+    settings["autopilot"]["autoImplementLabel"] = serde_json::Value::Null;
+    let (status, reply) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let mut urgent = site.hub.find_item(&path, WorkKind::Issue, 14).unwrap();
+    urgent.priority = crate::hub::Priority::P0;
+    let thirteen = site.hub.find_item(&path, WorkKind::Issue, 13).unwrap();
+    site.hub.seed_snapshot(&path, vec![thirteen, urgent]);
+    evaluate_as(&site, &path, 14, Some(13));
+
+    open_issue_event(&site, &path, 14);
+    let said = said_of(&site, 14);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, "skippedDuplicate");
+    assert!(
+        site.runner_for_repo(&repo.root)
+            .unwrap()
+            .pipelines()
+            .is_empty()
     );
 }

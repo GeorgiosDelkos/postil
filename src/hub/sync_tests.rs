@@ -1479,6 +1479,7 @@ fn carry_sync_state_preserves_background_ai_issue_evaluation_across_syncs() {
         priority_reason: "Likely already fixed".to_owned(),
         recommended_lane: crate::lane::Lane::Easy,
         lane_reason: "Only close check needed".to_owned(),
+        duplicate_of: None,
     });
     let mut fetched = vec![evaluate_issue(
         "/tmp/r",
@@ -1807,6 +1808,7 @@ fn ai_evaluation_respects_revision_across_sync_set_and_cache_reload() {
         priority_reason: "Likely already fixed".to_owned(),
         recommended_lane: Lane::Easy,
         lane_reason: "Only verification needed".to_owned(),
+        duplicate_of: None,
     };
 
     // Stale revision is rejected by set_ai_evaluation.
@@ -1929,6 +1931,7 @@ fn pr_ai_evaluation_is_dropped_when_ci_or_mergeable_status_changes() {
         priority_reason: "Low risk".to_owned(),
         recommended_lane: Lane::Easy,
         lane_reason: "Straightforward".to_owned(),
+        duplicate_of: None,
     });
 
     // Same revision + same status carries the PR evaluation forward.
@@ -2167,4 +2170,107 @@ fn pull_requests_marked_ready_here_are_each_kept_once() {
     assert_eq!(kept(), [5, 6]);
     fake.hub.mark_ready(&fake.repo, "5");
     assert_eq!(kept(), [5, 6]);
+}
+
+/// An open issue `number` of `repo`, as a sync lists it.
+fn open_issue(repo: &str, number: u64, title: &str) -> HubItem {
+    evaluate_issue(
+        repo,
+        "repo",
+        github::GhIssue {
+            number,
+            title: title.to_owned(),
+            body: String::new(),
+            url: format!("https://github.com/o/r/issues/{number}"),
+            labels: Vec::new(),
+            assignees: Vec::new(),
+            author: "alice".to_owned(),
+            created_at: "2026-12-01T00:00:00Z".to_owned(),
+            updated_at: "2026-12-01T00:00:00Z".to_owned(),
+        },
+        Vec::new(),
+        &[],
+    )
+}
+
+/// What an evaluation says an issue repeats is kept only for an older issue that is open in
+/// the same repository: not the issue itself, not a newer one, not a pull request's number,
+/// not one the snapshot does not hold.
+#[test]
+fn an_evaluation_s_duplicate_is_kept_only_for_an_older_open_issue_of_the_repository() {
+    let fake = Fake::new("hub-ai-eval-duplicate");
+    let mut pr = open_issue(&fake.repo, 12, "A pull request");
+    pr.kind = WorkKind::PullRequest;
+    let issues = [
+        open_issue(&fake.repo, 13, "Round the fees once"),
+        open_issue(&fake.repo, 14, "Fees are rounded twice"),
+        open_issue(&fake.repo, 15, "Split the slot lock"),
+    ];
+    let mut items = issues.to_vec();
+    items.push(pr);
+    fake.hub.seed_snapshot(&fake.repo, items);
+    fake.hub.open_repo(&fake.repo).unwrap();
+
+    let kept = |number: u64, claimed: Option<u64>| {
+        let item = fake
+            .hub
+            .find_item(&fake.repo, WorkKind::Issue, number)
+            .unwrap();
+        let eval = IssueEvaluation {
+            evaluated_at: 1_000,
+            repo_head: None,
+            issue_revision: item.revision,
+            agent: "Claude".to_owned(),
+            relevance: IssueRelevance::Relevant,
+            summary: "Asks what another issue asks.".to_owned(),
+            considerations: Vec::new(),
+            priority: Priority::P2,
+            priority_score: 50,
+            priority_reason: "Plain".to_owned(),
+            recommended_lane: Lane::Easy,
+            lane_reason: "Small".to_owned(),
+            duplicate_of: claimed,
+        };
+        assert_eq!(
+            fake.hub
+                .set_ai_evaluation(&fake.repo, WorkKind::Issue, number, eval),
+            eval::AiEvalApply::Applied
+        );
+        fake.hub
+            .find_item(&fake.repo, WorkKind::Issue, number)
+            .unwrap()
+            .ai_evaluation
+            .unwrap()
+            .duplicate_of
+    };
+    assert_eq!(kept(14, Some(13)), Some(13));
+    assert_eq!(kept(14, None), None);
+    assert_eq!(kept(14, Some(14)), None, "itself");
+    assert_eq!(kept(14, Some(15)), None, "a newer issue");
+    assert_eq!(kept(14, Some(12)), None, "a pull request");
+    assert_eq!(kept(14, Some(11)), None, "not open here");
+    assert_eq!(
+        kept(13, Some(14)),
+        None,
+        "the older of the two is never the duplicate"
+    );
+
+    // What an evaluation is shown: the other open issues, newest first, no pull request.
+    let titled = |number: u64, title: &str| (number, title.to_owned());
+    assert_eq!(
+        fake.hub.other_open_issues(&fake.repo, 14, 50),
+        [
+            titled(15, "Split the slot lock"),
+            titled(13, "Round the fees once")
+        ]
+    );
+    assert_eq!(
+        fake.hub.other_open_issues(&fake.repo, 13, 1),
+        [titled(15, "Split the slot lock")]
+    );
+    assert_eq!(fake.hub.other_open_issues("/no/such/repository", 1, 50), []);
+    assert!(fake.hub.is_open_issue(&fake.repo, 13));
+    assert!(!fake.hub.is_open_issue(&fake.repo, 12), "a pull request");
+    assert!(!fake.hub.is_open_issue(&fake.repo, 11));
+    assert!(!fake.hub.is_open_issue("/no/such/repository", 13));
 }

@@ -1144,3 +1144,72 @@ fn queued_reviews_ask_for_the_signed_in_user_only_when_ci_fixes_are_on() {
         [("/tmp/repo".to_owned(), "github.com".to_owned())]
     );
 }
+
+#[test]
+fn a_wait_for_an_evaluation_is_a_deferral_that_ends_with_the_hold() {
+    assert!(AutopilotOutcome::DeferredEvaluation.is_deferral());
+    assert_eq!(EVALUATION_HOLD_SECS, 600, "ten minutes");
+    assert!(!evaluation_hold_is_over(None, u64::MAX), "not waited yet");
+    assert!(!evaluation_hold_is_over(Some(1_000), 1_000));
+    assert!(!evaluation_hold_is_over(
+        Some(1_000),
+        1_000 + EVALUATION_HOLD_SECS - 1
+    ));
+    assert!(evaluation_hold_is_over(
+        Some(1_000),
+        1_000 + EVALUATION_HOLD_SECS
+    ));
+    assert!(
+        !evaluation_hold_is_over(Some(1_000), 10),
+        "a clock set back"
+    );
+}
+
+#[test]
+fn the_first_record_of_an_outcome_is_of_the_item_s_rule_and_revision() {
+    let mgr = AutopilotManager::new(None);
+    let issue = sample_issue("Fix the typo", &[]);
+    let record = |item: &HubItem, rule, outcome| {
+        mgr.record(
+            item,
+            AutopilotRecord {
+                rule,
+                outcome,
+                detail: String::new(),
+                pipeline_id: None,
+            },
+        );
+    };
+    let waits = AutopilotOutcome::DeferredEvaluation;
+    let implement = AutopilotRule::ImplementEasyIssue;
+    assert_eq!(mgr.first_recorded(&issue, implement, waits), None);
+
+    record(&issue, implement, waits);
+    let first = mgr
+        .first_recorded(&issue, implement, waits)
+        .expect("recorded");
+    assert_eq!(
+        mgr.first_recorded(&issue, AutopilotRule::PlanIssue, waits),
+        None
+    );
+    assert_eq!(
+        mgr.first_recorded(&issue, implement, AutopilotOutcome::DeferredQuota),
+        None
+    );
+    let mut edited = issue.clone();
+    edited.revision = format!("{}-new", issue.revision);
+    assert_eq!(mgr.first_recorded(&edited, implement, waits), None);
+    let mut other = issue.clone();
+    other.number += 1;
+    assert_eq!(mgr.first_recorded(&other, implement, waits), None);
+
+    // Recorded again later, after another outcome: the first time stands.
+    mgr.age_history(100);
+    record(&issue, implement, AutopilotOutcome::DeferredQuota);
+    record(&issue, implement, waits);
+    assert_eq!(mgr.view(true, 0).entries.len(), 3);
+    assert_eq!(
+        mgr.first_recorded(&issue, implement, waits),
+        Some(first - 100)
+    );
+}

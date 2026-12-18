@@ -55,6 +55,9 @@ pub(crate) enum AutopilotOutcome {
     /// A CI fix waiting until the signed-in `gh` user is known (offline, or not signed in
     /// yet): whether the pull request is theirs cannot be told before.
     DeferredUnknownUser,
+    /// An issue's plan or implementation waiting for the issue's first evaluation, which
+    /// says whether it repeats another open issue ([`evaluation_hold_is_over`]).
+    DeferredEvaluation,
     SkippedDuplicate,
     SkippedActivePipeline,
     SkippedIgnoredLabel,
@@ -79,7 +82,10 @@ impl AutopilotOutcome {
     pub(crate) fn is_deferral(self) -> bool {
         matches!(
             self,
-            Self::DeferredQuota | Self::DeferredConcurrency | Self::DeferredUnknownUser
+            Self::DeferredQuota
+                | Self::DeferredConcurrency
+                | Self::DeferredUnknownUser
+                | Self::DeferredEvaluation
         )
     }
 }
@@ -179,6 +185,17 @@ pub(crate) fn pending_still_applies(
                 && matches!(now.priority, Priority::P0 | Priority::P1)
         }
     }
+}
+
+/// The longest an issue's plan or implementation waits for the issue's evaluation: a few
+/// times what one evaluation takes, as others may be queued before it. Past it the rule goes
+/// ahead as it would with automatic triage off.
+pub(crate) const EVALUATION_HOLD_SECS: u64 = 10 * 60;
+
+/// Whether a plan that has waited for its issue's evaluation since `held_since` (`None`: it
+/// has not waited yet) waits no longer at `now`.
+pub(crate) fn evaluation_hold_is_over(held_since: Option<u64>, now: u64) -> bool {
+    held_since.is_some_and(|since| now.saturating_sub(since) >= EVALUATION_HOLD_SECS)
 }
 
 /// What a review waits for while its pull request's checks fail and the CI-fix rule is on.
@@ -500,6 +517,32 @@ impl AutopilotManager {
                     && e.is_of(item, rule)
                     && e.revision == item.revision
             })
+    }
+
+    /// When the history first recorded `outcome` for `rule` on `item` at the revision it is
+    /// at, in this process or another; `None` when it never did.
+    pub(crate) fn first_recorded(
+        &self,
+        item: &HubItem,
+        rule: AutopilotRule,
+        outcome: AutopilotOutcome,
+    ) -> Option<u64> {
+        let mut state = lock(&self.state);
+        self.merge_file(&mut state);
+        state
+            .entries
+            .iter()
+            .filter(|e| e.outcome == outcome && e.is_of(item, rule) && e.revision == item.revision)
+            .map(|e| e.timestamp)
+            .min()
+    }
+
+    /// Moves every entry of the history `secs` back in time, as if it had been recorded then.
+    #[cfg(test)]
+    pub(crate) fn age_history(&self, secs: u64) {
+        for entry in &mut lock(&self.state).entries {
+            entry.timestamp = entry.timestamp.saturating_sub(secs);
+        }
     }
 
     /// How many times `rule` launched for `item`'s pull request or issue, at any revision, in

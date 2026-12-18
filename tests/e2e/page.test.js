@@ -8136,3 +8136,79 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
   await openLane(page, `pr:${repo.root}::6`);
   assert.equal(await hub.locator(".item-notice .sheet-row").count(), 0);
 });
+
+test("an issue's evaluation says which open issue it repeats, quietly, where its summary is", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const issue = (number, title, aiEvaluation = null) => ({
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "issue",
+    number,
+    title,
+    body: "",
+    url: `https://github.com/o/r/issues/${number}`,
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: new Date(Date.now() - 7_200_000).toISOString(),
+    updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    ...(aiEvaluation ? { aiEvaluation } : {}),
+  });
+  const evaluation = {
+    relevance: "relevant",
+    summary: "Asks again for the export in CSV.",
+    considerations: [],
+    agent: "Claude",
+    evaluatedAt: Math.floor(Date.now() / 1000),
+    issueRevision: "1",
+    duplicateOf: 13,
+  };
+  let items = [issue(13, "Export the fees as CSV"), issue(14, "CSV export of fees", evaluation)];
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  await openLane(page, `issue:${repo.root}::14`);
+
+  // Under the summary, in the hint's quiet tone, while #13 is open.
+  const hub = page.locator("#hub");
+  await hub.locator('button[data-focus-key="peek:why"]').click();
+  const repeats = hub.locator(".hub-ai-duplicate");
+  await repeats.waitFor();
+  assert.equal(await repeats.textContent(), "Reads as a duplicate of #13");
+  assert.match(await repeats.getAttribute("class"), /\bhub-insp-hint\b/);
+  assert.equal(await hub.locator(".hub-ai-eval-summary + .hub-ai-duplicate").count(), 1);
+
+  // #13 closed: the line goes, and the summary stays.
+  items = [items[1]];
+  await page.evaluate(() => window.postil.hubChanged());
+  await repeats.waitFor({ state: "detached" });
+  assert.equal(
+    await hub.locator(".hub-ai-eval-summary").textContent(),
+    "Asks again for the export in CSV.",
+  );
+});

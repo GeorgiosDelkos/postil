@@ -818,3 +818,25 @@ test("a pull request is clear to merge only once the checks of its last push pas
 test("one file is no plural", () => {
   assert.deepEqual([0, 1, 2].map(filesLabel), ["0 files", "1 file", "2 files"]);
 });
+
+test("an issue's evaluation says which open issue it repeats, and nothing of one that closed", async () => {
+  const { duplicateNote } = await import("./hub.js");
+  const issue = (number, duplicateOf) => ({
+    kind: "issue",
+    number,
+    repoPath: "/r",
+    aiEvaluation: { summary: "Same ask.", duplicateOf },
+  });
+  const open = [issue(13), issue(14, 13), { kind: "pullRequest", number: 12, repoPath: "/r" }];
+  assert.equal(duplicateNote(issue(14, 13), open), "Reads as a duplicate of #13");
+  // Closed since, of another repository, a pull request, or not a number: not said.
+  assert.equal(duplicateNote(issue(14, 11), open), null);
+  assert.equal(duplicateNote({ ...issue(14, 13), repoPath: "/other" }, open), null);
+  assert.equal(duplicateNote(issue(14, 12), open), null);
+  assert.equal(duplicateNote(issue(14, "13"), open), null);
+  assert.equal(duplicateNote(issue(14, 0), [issue(0)]), null);
+  assert.equal(duplicateNote(issue(14), open), null);
+  assert.equal(duplicateNote({ ...issue(14, 13), kind: "pullRequest" }, open), null);
+  assert.equal(duplicateNote(issue(14, 13), undefined), null);
+  assert.equal(duplicateNote(null, open), null);
+});

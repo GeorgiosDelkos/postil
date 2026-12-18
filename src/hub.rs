@@ -279,6 +279,11 @@ pub(crate) struct IssueEvaluation {
     pub(crate) recommended_lane: Lane,
     /// Concise rationale for the lane recommendation.
     pub(crate) lane_reason: String,
+    /// The older open issue of the same repository this one asks the same of, as the agent
+    /// read it and [`eval::valid_duplicate`] let it stand. It names an issue that was open
+    /// when the evaluation was kept, which may have closed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) duplicate_of: Option<u64>,
 }
 
 /// A pull request's checks as they last settled ([`HubItem::settled_checks`]).
@@ -1507,7 +1512,7 @@ impl HubManager {
         repo_path: &str,
         kind: WorkKind,
         number: u64,
-        eval: IssueEvaluation,
+        mut eval: IssueEvaluation,
     ) -> eval::AiEvalApply {
         let canonical = canonical_or_raw(repo_path);
         let writing = lock(&self.cache_writes);
@@ -1518,6 +1523,10 @@ impl HubManager {
             };
             let mut applied = false;
             let snapshot = inner.by_path.get_mut(&key).and_then(|state| {
+                // The agent's word for which issue this one repeats is kept only when it names
+                // an older issue that is open here now.
+                eval.duplicate_of =
+                    eval::valid_duplicate(kind, number, eval.duplicate_of, &state.items);
                 if let Some(slot) = state
                     .items
                     .iter_mut()
@@ -1565,6 +1574,40 @@ impl HubManager {
             out.extend(repo_items.into_iter().filter(|i| i.kind == WorkKind::Issue));
         }
         out
+    }
+
+    /// The open issues of `repo_path` other than `except`, newest first and `limit` at most,
+    /// each as its number and title: what an evaluation is given to tell a duplicate by.
+    pub(crate) fn other_open_issues(
+        &self,
+        repo_path: &str,
+        except: u64,
+        limit: usize,
+    ) -> Vec<(u64, String)> {
+        let mut issues = self
+            .read_state(repo_path, |state| {
+                state
+                    .items
+                    .iter()
+                    .filter(|item| item.kind == WorkKind::Issue && item.number != except)
+                    .map(|item| (item.number, item.title.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        issues.sort_unstable_by_key(|(number, _)| std::cmp::Reverse(*number));
+        issues.truncate(limit);
+        issues
+    }
+
+    /// Whether issue `number` of `repo_path` is open, as the last sync listed it.
+    pub(crate) fn is_open_issue(&self, repo_path: &str, number: u64) -> bool {
+        self.read_state(repo_path, |state| {
+            state
+                .items
+                .iter()
+                .any(|item| item.kind == WorkKind::Issue && item.number == number)
+        })
+        .unwrap_or(false)
     }
 
     /// Cheap check (no repo opening or pipeline disk I/O) for whether any selected repository

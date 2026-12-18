@@ -33,6 +33,7 @@ import {
   LANES,
   PRIORITY_META,
   conflictRequest,
+  duplicateNote,
   editCustomStage,
   formatAge,
   initialLaneState,
@@ -2042,6 +2043,8 @@ export function hubView({
       reviewStandingOf(selected),
       reviewSayOf(selected),
       ui.reviewStarting,
+      // Hangs on another item: the issue it repeats, which may close.
+      item ? duplicateNote(item, ui.data?.items) : null,
     ]).concat(
       "\n",
       item ? itemDigest(item) : "",
@@ -2764,6 +2767,8 @@ export function hubView({
       if (aiEval.summary) {
         evalCard.append(el("p", "hub-ai-eval-summary", aiEval.summary));
       }
+      const repeats = duplicateNote(item, ui.data?.items);
+      if (repeats) evalCard.append(el("p", "hub-insp-hint hub-ai-duplicate", repeats));
       if (aiEval.considerations?.length) {
         const list = el("ul", "hub-ai-considerations");
         for (const note of aiEval.considerations) {

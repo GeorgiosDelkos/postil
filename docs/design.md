@@ -1569,6 +1569,12 @@ engineer turns on one by one.
   item's revision is the one evaluated (and never when either revision is empty), one line
   each and bounded, and quoted in a fence as
   an earlier agent's reading to verify, since it was written from an issue anyone may open.
+  An issue's evaluation is also shown the repository's other open issues (the newest 50,
+  number and title, fenced as data) and may name the one this issue repeats (`duplicateOf`).
+  The Hub keeps the name only when it is an older issue (a lower number) that is open in the
+  same repository, checked as the evaluation is stored: of two issues that ask the same the
+  newer is the duplicate, so two evaluations never each name the other. The Triage card says
+  it in one quiet line ("Reads as a duplicate of #13") while that issue is open.
 - **A new snapshot** is compared with the last one, item by item, and the differences become
   events. The first sync of a repository makes none: everything would be new. Nor does the
   first after it is added again: its last snapshot shows at once, but what changed while it
@@ -1640,6 +1646,20 @@ engineer turns on one by one.
   commit waits for the engineer's Push) leaves that commit unreviewed by Autopilot: the
   engineer has the fix's thread to look at. A review already running when the checks fail is
   not stopped.
+
+  **An issue that repeats another is not built.** The plan or implementation of an issue
+  whose evaluation names an older open issue is not launched (`skippedDuplicate`, "Issue #14
+  reads as a duplicate of #13 — left for you"); the name counts only while the evaluation is
+  of the issue as it is now and the older issue is open. As an issue's event comes before its
+  evaluation, a plan for an issue with no evaluation of its present revision waits in the
+  queue (`deferredEvaluation`) while one is on its way: Autopilot asks for it ahead of the
+  background queue, and takes a refusal (automatic triage off, no agent to evaluate, the
+  quota spent, the last try failed within its backoff) as none coming, launching as it would
+  without. The wait ends 10 minutes after it was first recorded for that revision, so an
+  evaluation that never lands does not keep the issue from being worked on. An evaluation
+  that lands may also change the issue's lane or priority, and a queued plan the rule no
+  longer picks is dropped as any other. The evaluation tells a duplicate by the other
+  issues' titles, not their bodies, and only among the newest 50; what it misses is built.
 
   Writable pipeline stages only implement trivial, unambiguous fixes (and write/run tests for
   every code change without weakening existing assertions); when an issue or CI failure requires

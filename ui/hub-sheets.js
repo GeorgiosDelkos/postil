@@ -127,7 +127,9 @@ const OUTCOMES = {
   deferredQuota: ["Waiting for quota", "you"],
   deferredConcurrency: ["Waiting for a free slot", "you"],
   deferredUnknownUser: ["Waiting for your GitHub sign-in", "you"],
-  skippedDuplicate: ["Skipped: already done", "rest"],
+  deferredEvaluation: ["Waiting for its evaluation", "you"],
+  // Also an issue that repeats another open one, which that one covers.
+  skippedDuplicate: ["Skipped: already covered", "rest"],
   skippedCiFixFirst: ["Skipped: its checks are fixed first", "rest"],
   skippedActivePipeline: ["Skipped: already under way", "rest"],
   skippedIgnoredLabel: ["Skipped: label", "rest"],
