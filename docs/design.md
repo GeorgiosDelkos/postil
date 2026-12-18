@@ -1633,10 +1633,14 @@ engineer turns on one by one.
   only once 200 launches are newer do a pull request's fixes fall out of it, and its count
   starts again.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
-  across every repository, one per repository. Every pipeline under way counts, the
-  engineer's own included, and so does one stopped at its Plan Gate: it holds its worktree
-  until the engineer answers, and plans waiting there do not pile up faster than they are
-  read. A launch while one of its agents has used `quotaPauseThresholdPercent` (10 to 100, 80
+  across every repository, one per repository. Every pipeline with an agent at work counts,
+  the engineer's own included. One stopped at its Plan Gate does not: it can wait there for
+  days with nothing running, and Autopilot's own planning rule would otherwise hold its
+  repository, and a slot, against everything else Autopilot does. It still owns its issue, so a second pipeline for that issue is refused and recorded
+  as skipped. A plan the engineer approves starts building whatever Autopilot launched in
+  its repository meanwhile, as that is the engineer's doing: the repository then has two
+  running, and Autopilot launches no third there until both are done. A launch while one of
+  its agents has used `quotaPauseThresholdPercent` (10 to 100, 80
   by default) of its quota window waits too: by the last reading the page's polls left, which
   counts only when under 15 minutes old and only for windows that have not reset since, so a
   page hidden for hours neither holds Autopilot back nor lets it past a limit on old numbers.
@@ -1663,7 +1667,8 @@ engineer turns on one by one.
   and per-item launch counts persist in `<config dir>/autopilot-state.json` so restarts and the
   200-entry UI history cap never drop queued work or re-trigger already-launched items.
 - **On the page.** The Hub's Autopilot button counts the pipelines running in this window (the
-  engineer's own too, as the limit does) and the launches waiting. While any wait, Autopilot is
+  engineer's own too, and none that waits at its Plan Gate, as the limit does) and the
+  launches waiting. While any wait, Autopilot is
   not paused and the window is shown, the page looks again every 10 seconds (less often after
   failed reads, to 15), so one that starts shows without a reload.
 - **Where its pipelines run.** In the open project when the item is in it, else in a project

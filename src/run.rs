@@ -2782,12 +2782,14 @@ impl Runner {
         true
     }
 
-    /// How many of the pipelines this runner holds are active, counted without cloning them as
-    /// [`Runner::pipelines`] does.
-    pub(crate) fn active_pipeline_count(&self) -> usize {
+    /// How many of the pipelines this runner holds have an agent at work, counted without
+    /// cloning them as [`Runner::pipelines`] does. One stopped at its Plan Gate is not among
+    /// them: it is active still, and owns its item, but nothing runs until the engineer
+    /// answers.
+    pub(crate) fn running_pipeline_count(&self) -> usize {
         lock(&self.pipelines)
             .values()
-            .filter(|pipeline| pipeline.status.is_active())
+            .filter(|pipeline| pipeline.status == pipeline::PipelineStatus::Running)
             .count()
     }
 
