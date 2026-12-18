@@ -88,6 +88,15 @@ impl AutopilotOutcome {
             Self::DeferredQuota | Self::DeferredConcurrency | Self::DeferredUnknownUser
         )
     }
+
+    /// Whether an entry with this outcome and a pipeline's id says how the step Autopilot
+    /// takes when that pipeline completes ended ([`AutopilotManager::record_step`]).
+    fn ends_a_step(self) -> bool {
+        matches!(
+            self,
+            Self::OpenedPullRequest | Self::PushedFix | Self::SkippedPullRequest | Self::Failed
+        )
+    }
 }
 
 /// One persisted entry in the Autopilot activity & deduplication ledger.
@@ -576,6 +585,15 @@ impl AutopilotManager {
         let launched = {
             let mut state = lock(&self.state);
             self.merge_file(&mut state);
+            // A step's end is recorded once, whichever window or start tells it.
+            let recorded = state.entries.iter().any(|entry| {
+                entry.pipeline_id.as_deref() == Some(pipeline_id)
+                    && entry.outcome.ends_a_step()
+                    && same_repo(&entry.repo_path, repo)
+            });
+            if recorded {
+                return false;
+            }
             state
                 .entries
                 .iter()

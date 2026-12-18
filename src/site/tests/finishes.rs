@@ -170,7 +170,7 @@ fn a_pull_request_is_opened_with_the_title_and_text_its_agent_wrote() {
     assert!(
         calls(&gh).contains(&format!(
             "pr create --draft --base trunk --head {branch} --title Split the slot lock \
-             --body-file -"
+             (#61) --body-file -"
         )),
         "{}",
         calls(&gh)
@@ -292,7 +292,7 @@ fn an_issue_autopilot_builds_ends_as_a_draft_pull_request_opened_once() {
     assert_eq!(opened(&gh), 1, "{}", calls(&gh));
     assert!(
         calls(&gh).contains("pr create --draft --base trunk")
-            && calls(&gh).contains("--title Split the slot lock --body-file -"),
+            && calls(&gh).contains("--title Split the slot lock (#5) --body-file -"),
         "{}",
         calls(&gh)
     );
@@ -547,4 +547,19 @@ fn a_fix_the_remote_refuses_is_not_forced_and_says_why() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(history(&site).len(), 2, "{:?}", history(&site));
     assert_eq!(pipeline(&site, id)["autopilotEnd"]["why"], why.as_str());
+}
+
+/// The pull request was merged while its fix ran, and GitHub deleted its branch: the push
+/// is refused, and the branch is not made again.
+#[test]
+fn a_fix_of_a_pull_request_whose_branch_is_gone_is_not_pushed() {
+    let (repo, site, _nudges, gh, bare) = published("finish-autopilot-gone", "pipeline");
+    let (pr, failed) = failing_pull_request(&repo, &site, &gh);
+    git_out(&bare, &["branch", "--quiet", "-D", "feature/fix"]);
+
+    site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+    let done = stepped(&site, 12);
+    assert_eq!(done["autopilotEnd"]["state"], "failed", "{done}");
+    let branches = git_out(&bare, &["branch", "--list", "feature/fix"]);
+    assert!(branches.trim().is_empty(), "made again: {branches}");
 }

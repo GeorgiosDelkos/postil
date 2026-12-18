@@ -179,6 +179,14 @@ enum FileKind {
     Submodule,
 }
 
+/// Where [`Repo::push_commit_to`] pushes on a remote: its branch, and the commit that branch
+/// must hold for the push to go onto it, when that is known.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PushTarget<'a> {
+    pub(crate) branch: &'a str,
+    pub(crate) expected: Option<&'a str>,
+}
+
 /// A local branch's branch on a remote ([`Repo::upstream`]).
 #[derive(Debug)]
 pub(crate) struct Upstream {
@@ -1571,20 +1579,33 @@ impl Repo {
     /// their remote, which a hook may guard (a secret scanner). Takes as long as the push and
     /// the hook.
     ///
+    /// With `target.expected`, the push goes only onto that commit of the remote's branch: a branch
+    /// deleted (its pull request merged) or moved since is refused, never made anew or moved
+    /// back. The lease is all git checks of it; the push is still a fast-forward.
+    ///
     /// # Errors
     ///
-    /// The git error, such as a non-fast-forward rejection or missing credential.
+    /// The git error, such as a non-fast-forward rejection, a lease the remote's branch no
+    /// longer holds, or a missing credential.
     pub(crate) fn push_commit_to(
         &self,
         remote: &str,
         commit: &str,
-        remote_branch: &str,
+        target: &PushTarget<'_>,
         search_path: &OsStr,
     ) -> Result<()> {
+        let PushTarget {
+            branch: remote_branch,
+            expected,
+        } = *target;
         let refspec = format!("{commit}:refs/heads/{remote_branch}");
-        let args = ["push", "--quiet", remote, refspec.as_str()].map(OsStr::new);
+        let lease =
+            expected.map(|sha| format!("--force-with-lease=refs/heads/{remote_branch}:{sha}"));
+        let mut args = vec![OsStr::new("push"), OsStr::new("--quiet")];
+        args.extend(lease.as_deref().map(OsStr::new));
+        args.extend([OsStr::new(remote), OsStr::new(refspec.as_str())]);
         let mut command = git_command(&self.root, Search::Here);
-        command.args(args).env("PATH", search_path);
+        command.args(&args).env("PATH", search_path);
         output_of(command, &args, None).map(drop)
     }
 

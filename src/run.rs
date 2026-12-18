@@ -455,7 +455,17 @@ impl Runner {
 
     /// Wires the callback told what came of Autopilot's step for a pipeline it launched
     /// (`Runner::take_autopilot_step`), which Autopilot's history records.
+    /// A step this Postil found cut short when it loaded the pipelines is told at once: the
+    /// history records it once, however often this is wired.
     pub(crate) fn set_autopilot_ended_callback(&self, cb: AutopilotEndedCallback) {
+        let interrupted: Vec<pipeline::PipelineRun> = lock(&self.pipelines)
+            .values()
+            .filter(|p| pipeline::step_interrupted(p))
+            .cloned()
+            .collect();
+        for ended in &interrupted {
+            cb(self.repo.root(), ended);
+        }
         *lock(&self.autopilot_ended_callback) = Some(cb);
     }
 

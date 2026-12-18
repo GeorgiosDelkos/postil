@@ -337,6 +337,7 @@ pub(crate) fn read_pipelines_summary(file: &Path) -> Vec<PipelineRun> {
             .into_iter()
             .map(|mut p| {
                 stop_if_interrupted(file, &mut p);
+                end_if_interrupted(file, &mut p);
                 p
             })
             .collect(),
@@ -374,6 +375,12 @@ pub(super) fn end_if_interrupted(file: &Path, p: &mut PipelineRun) -> bool {
         why: STEP_INTERRUPTED.to_owned(),
     });
     true
+}
+
+/// Whether the step Autopilot was taking for `p` was marked failed as one Postil closed on
+/// ([`end_if_interrupted`]).
+pub(in crate::run) fn step_interrupted(p: &PipelineRun) -> bool {
+    matches!(&p.autopilot_end, Some(AutopilotEnd::Failed { why }) if why == STEP_INTERRUPTED)
 }
 
 /// Loads persisted pipelines from `<git dir>/postil/pipelines.json`.

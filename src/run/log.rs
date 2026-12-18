@@ -1671,6 +1671,21 @@ impl RunState {
         })
     }
 
+    /// [`RunState::reply`] without the pull request's block the run logged with its end
+    /// ([`Entry::PullText`]): what the stage's own output, such as a judge's verdicts, is
+    /// read from, so that nothing in the pull request's text is taken for it.
+    pub(super) fn reply_without_pull_text(&self) -> String {
+        let reply = self.reply();
+        let block = self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::PullText { block, .. } if !block.is_empty() => Some(block.as_str()),
+            _ => None,
+        });
+        match block.and_then(|block| Some((reply.rfind(block)?, block.len()))) {
+            Some((at, len)) => format!("{}{}", &reply[..at], &reply[at + len..]),
+            None => reply,
+        }
+    }
+
     /// The pull request's title and text the run logged with its end ([`Entry::PullText`]).
     pub(super) fn pull_text(&self) -> Option<(String, String)> {
         self.entries.iter().rev().find_map(|entry| match entry {

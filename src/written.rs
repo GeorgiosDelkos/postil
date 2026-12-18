@@ -42,8 +42,8 @@ pub(crate) fn marks(mark: &str) -> String {
 /// The title and the body `reply` holds between the marks of `mark`, or `None` when it holds
 /// none. It starts at the first `<mark>` that a title and a body follow, with nothing but
 /// space between the marks, so that neither a mention of the marks before it nor one in its
-/// body is taken for it; its body runs to the last `</body>`, so that the Markdown may hold
-/// one of its own.
+/// body is taken for it; its body runs to the last `</body>` that the closing mark follows,
+/// so that the Markdown may hold one of its own and the words after the block may too.
 pub(crate) fn parse(reply: &str, mark: &str) -> Option<Written> {
     let open = format!("<{mark}>");
     let close = format!("</{mark}>");
@@ -70,7 +70,14 @@ fn written_at(rest: &str, close: &str) -> Option<(String, String, usize)> {
     let after_title = rest.trim_start().strip_prefix("<title>")?;
     let (title, after) = after_title.split_once("</title>")?;
     let text = after.trim_start().strip_prefix("<body>")?;
-    let body_len = text.rfind(BODY_END)?;
+    // The body ends at the last `</body>` the closing mark follows: words after the block,
+    // such as a report that names `</body>`, are not its. Without the closing mark, at the
+    // last `</body>`.
+    let body_len = text
+        .rmatch_indices(BODY_END)
+        .map(|(at, _)| at)
+        .find(|&at| text[at + BODY_END.len()..].trim_start().starts_with(close))
+        .or_else(|| text.rfind(BODY_END))?;
     let body = text[..body_len].trim();
 
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -117,6 +124,18 @@ writes `<body>` text as markup: `</body>` closes it. A reply is read for `<issue
         assert_eq!(&reply[written.span.end..], "\nThat is all.");
         // The marks of another kind are not these.
         assert_eq!(parse(reply, PULL_REQUEST), None);
+    }
+
+    #[test]
+    fn words_after_the_block_that_name_its_marks_are_not_its_body() {
+        let reply = "<pull-request>\n<title>Load it late</title>\n<body>\nThe tag is before \
+`</body>` now.\n</body>\n</pull-request>\n\nLoad the script just before </body> in index.html.";
+        let written = parse(reply, PULL_REQUEST).unwrap();
+        assert_eq!(written.body, "The tag is before `</body>` now.");
+        assert_eq!(
+            &reply[written.span.end..],
+            "\n\nLoad the script just before </body> in index.html."
+        );
     }
 
     #[test]

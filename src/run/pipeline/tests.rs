@@ -1473,6 +1473,14 @@ fn only_a_pipeline_under_way_in_this_process_is_active() {
         !runner.has_active_pipeline(),
         "one done, one another process's"
     );
+    assert!(!runner.busy());
+    // A completed one whose step of Autopilot's is under way keeps the project busy.
+    let mut stepping = sample("R4", WorkKind::Issue, PipelineStatus::Completed, &HARD[..1]);
+    stepping.autopilot_end = Some(AutopilotEnd::UnderWay);
+    insert(&runner, stepping);
+    assert!(runner.has_active_pipeline(), "a step under way here");
+    assert!(runner.busy(), "a step under way here");
+    lock(&runner.pipelines).remove("R4");
     insert(&runner, gated("R3"));
     assert!(runner.has_active_pipeline(), "a gate waiting here");
 }
@@ -3550,7 +3558,7 @@ fn a_pull_request_takes_the_agent_s_title_and_text_and_else_only_its_last_messag
     let (title, body) = runner
         .pipeline_pr_text_with_changes("R1", &changed)
         .unwrap();
-    assert_eq!(title, "Cap the fee at the limit");
+    assert_eq!(title, "Cap the fee at the limit (#14)");
     assert_eq!(
         body,
         "Closes #14\n\nImplemented in Postil (Easy Lane, thread R1).\n\nThe fee was never \
@@ -3559,14 +3567,17 @@ fn a_pull_request_takes_the_agent_s_title_and_text_and_else_only_its_last_messag
     let (_, bare) = runner.pipeline_pr_text_with_changes("R1", &[]).unwrap();
     assert!(bare.ends_with("fee = min(fee, cap)\n```\n"), "{bare}");
 
-    // A text longer than GitHub takes is cut, and says so.
+    // A text longer than GitHub takes is cut, and says so; a title longer than the button's
+    // is cut as its are, beside the issue's number.
     pipe.pull_text = Some(PullText {
-        title: "T".to_owned(),
+        title: "Cap the fee ".repeat(10),
         body: "x".repeat(super::super::pull::BODY_LENGTH),
     });
     insert(&runner, pipe);
-    let (_, long) = runner.pipeline_pr_text_with_changes("R1", &[]).unwrap();
-    assert!(long.ends_with("(The plan goes on; the rest is in Postil.)"));
+    let (long_title, long) = runner.pipeline_pr_text_with_changes("R1", &[]).unwrap();
+    assert!(long.ends_with("(The text goes on; the rest is in Postil.)"));
+    assert!(long_title.ends_with(" (#14)"), "{long_title}");
+    assert!(long_title.chars().count() <= 72, "{long_title}");
     assert!(long.chars().count() < super::super::pull::BODY_LENGTH + 50);
 }
 
@@ -3665,4 +3676,164 @@ fn a_follow_up_on_a_finished_pipeline_is_saved_with_the_text_it_wrote() {
     // A read-only follow-up is not the pipeline's work.
     let saved = follow_up("R13", true, "").unwrap();
     assert_eq!(saved.history_run_ids, ["R11", "R12"]);
+}
+
+/// A pipeline of Autopilot's that stopped for a decision and that the engineer's answer
+/// completed takes no step of Autopilot's: it is left for them, and Autopilot is told so.
+#[test]
+fn a_pipeline_the_engineer_s_answer_completed_is_left_to_them() {
+    let dir = TempDir::new("pipeline-decided-left");
+    let runner = runner(&dir);
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tell = Arc::clone(&told);
+    runner.set_autopilot_ended_callback(Arc::new(move |_, pipeline| {
+        lock(&tell).push(pipeline.autopilot_end.clone());
+    }));
+    let mut pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::NeedsDecision,
+        &[StageKind::Implement],
+    );
+    pipe.stages[0].run_id = Some("R1".to_owned());
+    pipe.implement_run_id = Some("R1".to_owned());
+    pipe.autopilot = Some(AutopilotRule::ImplementEasyIssue);
+    insert(&runner, pipe);
+    let runs_dir = runner.repo.runs_dir();
+    fs::create_dir_all(&runs_dir).unwrap();
+    let header = serde_json::json!({
+        "version": 10, "id": "R2", "agent": "Claude", "notes": [], "prompt": "do it",
+        "startedAt": 2, "followUp": {"of": "R1", "text": "do it"},
+    });
+    fs::write(
+        runs_dir.join("R2.jsonl"),
+        format!(
+            "{header}\n{{\"kind\":\"message\",\"text\":\"Done.\"}}\n\
+             {{\"kind\":\"ended\",\"reason\":\"end_turn\"}}\n"
+        ),
+    )
+    .unwrap();
+    runner.advance_pipeline("R1", &runner.run_by_id("R2").unwrap(), true);
+
+    let left = Some(AutopilotEnd::Left {
+        why: "it stopped for your decision".to_owned(),
+    });
+    let done = runner.pipeline("R1").unwrap();
+    assert_eq!(done.status, PipelineStatus::Completed);
+    assert_eq!(done.autopilot_end, left);
+    assert_eq!(
+        load_pipelines(&runner.repo.pipelines_file())["R1"].autopilot_end,
+        left
+    );
+    assert_eq!(*lock(&told), [left]);
+}
+
+/// A step Postil closed on is said so wherever the file is read, and a Postil that loads it
+/// tells Autopilot's history as soon as the history is wired.
+#[test]
+fn a_step_postil_closed_on_is_marked_on_every_read_and_told_once_loaded() {
+    let dir = TempDir::new("pipeline-step-interrupted-told");
+    let first = runner(&dir);
+    let file = first.repo.pipelines_file();
+    drop(first);
+    let mut cut = sample("R3", WorkKind::Issue, PipelineStatus::Completed, &[]);
+    cut.autopilot = Some(AutopilotRule::ImplementEasyIssue);
+    cut.autopilot_end = Some(AutopilotEnd::UnderWay);
+    cut.owner_pid = None;
+    write_file(&file, &[cut]);
+    let failed = |end: &Option<AutopilotEnd>| matches!(end, Some(AutopilotEnd::Failed { why }) if why.starts_with("Postil closed"));
+    assert!(failed(&read_pipelines_summary(&file)[0].autopilot_end));
+
+    let runner = runner(&dir);
+    assert!(failed(&runner.pipeline("R3").unwrap().autopilot_end));
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tell = Arc::clone(&told);
+    runner.set_autopilot_ended_callback(Arc::new(move |_, pipeline| {
+        lock(&tell).push((pipeline.id.clone(), pipeline.autopilot_end.clone()));
+    }));
+    let told = lock(&told).clone();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, "R3");
+    assert!(failed(&told[0].1), "{told:?}");
+}
+
+/// The engineer opened the pull request of a pipeline Autopilot built before its step was
+/// taken: the step is theirs, left, and not failed.
+#[test]
+fn a_pull_request_the_engineer_opened_first_leaves_autopilot_s_step() {
+    let dir = TempDir::new("pipeline-step-taken-first");
+    let runner = runner(&dir);
+    seed_pr_thread(&runner.repo, dir.path(), "R1", 9, true);
+    let mut built = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &[]);
+    built.autopilot = Some(AutopilotRule::ImplementEasyIssue);
+    built.autopilot_end = Some(AutopilotEnd::UnderWay);
+    built.pull_text = Some(PullText {
+        title: "Cap it".to_owned(),
+        body: "Capped.".to_owned(),
+    });
+    insert(&runner, built);
+    runner.take_autopilot_step("R1");
+    assert_eq!(
+        runner.pipeline("R1").unwrap().autopilot_end,
+        Some(AutopilotEnd::Left {
+            why: "its pull request was opened already".to_owned()
+        })
+    );
+
+    // Or their own opening of it is under way in this window.
+    let mut pushing = sample("R2", WorkKind::Issue, PipelineStatus::Completed, &[]);
+    pushing.autopilot = Some(AutopilotRule::ImplementEasyIssue);
+    pushing.autopilot_end = Some(AutopilotEnd::UnderWay);
+    insert(&runner, pushing);
+    lock(&runner.pull_work).insert("R2".to_owned(), crate::run::pull::PullWork::Opening);
+    runner.take_autopilot_step("R2");
+    assert_eq!(
+        runner.pipeline("R2").unwrap().autopilot_end,
+        Some(AutopilotEnd::Left {
+            why: "your own work on its pull request was under way".to_owned()
+        })
+    );
+}
+
+/// A judge's verdicts are read from its reply without the pull request it wrote: a line of
+/// the pull request's text that reads as a verdict is none.
+#[test]
+fn a_judge_s_verdicts_are_not_read_from_its_pull_request() {
+    let dir = TempDir::new("pipeline-judge-pr-verdicts");
+    let runner = runner(&dir);
+    let mut judged = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Running,
+        &[StageKind::ReviewJudge],
+    );
+    judged.stages[0].run_id = Some("R1".to_owned());
+    judged.findings = vec![Finding {
+        id: "F1".to_owned(),
+        note: None,
+        path: Some("src/a.rs".to_owned()),
+        line: Some(4),
+        text: "The lock is held too long.".to_owned(),
+        fix: None,
+        memory: None,
+        verdict: None,
+    }];
+    insert(&runner, judged);
+    let block = "<pull-request>\n<title>Hold it less</title>\n<body>\nF1: rejected - an old \
+                 note\n</body>\n</pull-request>";
+    write_log(
+        &runner,
+        "R1",
+        &[&format!("F1: accepted - narrowed the lock\n\n{block}")],
+        &[serde_json::json!({
+            "kind": "pullText", "title": "Hold it less", "body": "F1: rejected - an old note",
+            "block": block,
+        })],
+    );
+    runner.advance_pipeline("R1", &runner.run_by_id("R1").unwrap(), true);
+    let done = runner.pipeline("R1").unwrap();
+    assert_eq!(done.status, PipelineStatus::Completed, "{done:?}");
+    let verdict = done.findings[0].verdict.as_ref().unwrap();
+    assert_eq!(verdict.word, Ruling::Accepted, "{verdict:?}");
+    assert_eq!(done.pull_text.unwrap().title, "Hold it less");
 }

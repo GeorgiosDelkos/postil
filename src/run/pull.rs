@@ -32,6 +32,7 @@ use crate::agents::find_program;
 use crate::error::{Error, Result, error_chain};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
+use crate::repo::PushTarget;
 use crate::run::conflicts::Prepared;
 use crate::run::log::hold_thread_lock;
 use crate::run::{PrChange, Runner};
@@ -253,9 +254,15 @@ impl Runner {
                 lock: held,
             } = opening;
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
-            runner
-                .repo
-                .push_commit_to(&remote, &tip, &thread.branch, search_path)?;
+            runner.repo.push_commit_to(
+                &remote,
+                &tip,
+                &PushTarget {
+                    branch: &thread.branch,
+                    expected: None,
+                },
+                search_path,
+            )?;
             let new = NewPullRequest {
                 base: &base,
                 head: &thread.branch,
@@ -518,9 +525,20 @@ impl Runner {
             .unwrap_or_else(|| push.thread.branch.clone());
         self.spawn_pull_work_then(id, after, move |search_path| {
             let _lock = push.lock;
+            // Onto the head last pushed, or the one GitHub gave when the pipeline started: a
+            // pull request merged or pushed to meanwhile is not pushed to again.
+            let expected = push
+                .thread
+                .pull_request
+                .as_ref()
+                .and_then(|pr| pr.last_pushed.as_deref());
+            let target = PushTarget {
+                branch: &target_ref,
+                expected,
+            };
             runner
                 .repo
-                .push_commit_to(&push.remote, &push.tip, &target_ref, search_path)?;
+                .push_commit_to(&push.remote, &push.tip, &target, search_path)?;
             if let Some(pr) = &push.thread.pull_request {
                 runner.notify_pr_changed(&pr.url, PrChange::Pushed(&push.tip));
             }
@@ -1167,6 +1185,13 @@ impl Runner {
             return Err(Error::TurnRunning);
         }
         Ok(lock)
+    }
+
+    /// Whether pull request work is under way for thread `id` in this window.
+    pub(super) fn pull_work_under_way(&self, id: &str) -> bool {
+        lock(&self.pull_work)
+            .get(id)
+            .is_some_and(PullWork::under_way)
     }
 
     /// Refuses while pull request work is under way for thread `id` in this window: the work

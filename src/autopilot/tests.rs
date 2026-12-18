@@ -1098,6 +1098,16 @@ fn what_came_of_a_pipeline_s_step_is_recorded_about_the_item_it_was_launched_for
         (issue.number, &issue.title, &issue.revision)
     );
     assert_ne!(recorded.id, launched.id);
+    // Its end told again, by another window or start, is not recorded twice, whatever it
+    // says; a launch entry of the same pipeline is no end of its step.
+    assert!(!step(dir.path(), "R4"));
+    assert!(!mgr.record_step(
+        dir.path(),
+        "R4",
+        AutopilotOutcome::Failed,
+        "Could not open".to_owned()
+    ));
+    assert_eq!(mgr.view(true, 0).entries.len(), 2);
     // It is no launch: the issue was launched for once.
     assert_eq!(
         mgr.launches_for(&issue, AutopilotRule::ImplementEasyIssue),
