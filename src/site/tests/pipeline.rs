@@ -116,7 +116,7 @@ pub(super) fn site_with(
 }
 
 /// The folder of a fake `gh`, in the site's home folder, which the repository's drop removes.
-fn fake_gh(repo: &TempRepo) -> PathBuf {
+pub(super) fn fake_gh(repo: &TempRepo) -> PathBuf {
     let gh = repo.home().join("test-gh");
     fs::create_dir_all(&gh).unwrap();
     fs::write(gh.join("gh"), FAKE_GH).unwrap();

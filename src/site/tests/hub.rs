@@ -3138,3 +3138,189 @@ fn a_pipeline_is_told_the_hub_s_fresh_evaluation_of_its_issue() {
     assert!(stale.get("evaluation").is_none(), "{stale}");
     wait_for_pipeline_status(&site, &nudges, stale["id"].as_str().unwrap(), "completed");
 }
+
+/// A site with Autopilot's reviews on, its CI fixes on when `fixes_ci`, alice signed in, a
+/// fake `gh` that prints a pull request's diff, and pull request 7 of hers, not a draft, as
+/// the Hub's snapshot: its checks failing at its commit when `failing`.
+fn site_reviewing(
+    name: &str,
+    fixes_ci: bool,
+    failing: bool,
+) -> (TempRepo, Site, crate::hub::HubItem) {
+    let repo = TempRepo::new(name);
+    repo.write("a.txt", "a\n");
+    let gh = super::pipeline::fake_gh(&repo);
+    let (site, _nudges) = super::pipeline::site_with(&repo, "echo", &[gh]);
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    settings["autopilot"] = serde_json::json!({
+        "enabled": true,
+        "syncIntervalSecs": 120,
+        "notifications": "off",
+        "maxConcurrentPipelines": 1,
+        "quotaPauseThresholdPercent": 80,
+        "autoReviewPrs": true,
+        "autoPlanHighPriorityIssues": false,
+        "autoFixMyFailingCi": fixes_ci,
+        "ignoreLabels": [],
+    });
+    let (status, reply) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    site.autopilot.set_gh_user("github.com", Some("alice"));
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut pr = failing_ci_pr(&path, 7);
+    pr.labels.clear();
+    // A commit the repository holds, as a review starts from the pull request's.
+    pr.head_oid = Repo::open(&repo.root).unwrap().head().unwrap();
+    if failing {
+        pr.settled_checks = crate::hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
+    } else {
+        pr.checks_state = Some("passing".to_owned());
+        pr.checks.clear();
+    }
+    site.hub.seed_snapshot(&path, vec![pr.clone()]);
+    (repo, site, pr)
+}
+
+/// A pull request's event of `kind`, as a sync raises it.
+fn pr_event(pr: &crate::hub::HubItem, kind: crate::hub::HubEventKind) -> crate::hub::HubEvent {
+    let mut event = sample_opened_event("ev-pr", pr);
+    event.event_kind = kind;
+    kind.summary().clone_into(&mut event.summary);
+    event
+}
+
+/// The outcomes Autopilot recorded for reviews, newest first.
+fn review_outcomes(site: &Site) -> Vec<String> {
+    get_json(site, AUTOPILOT)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["rule"] == "reviewPr")
+        .map(|entry| entry["outcome"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_review_gives_way_to_the_fix_of_the_commit_s_failing_checks() {
+    use crate::hub::HubEventKind::PrUpdated;
+    let (repo, site, pr) = site_reviewing("autopilot-review-behind-fix", true, true);
+    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(review_outcomes(&site), ["skippedCiFixFirst"], "{view}");
+    let detail = view["entries"][0]["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("PR #7's checks fail at this commit"),
+        "{detail}"
+    );
+    assert_eq!(view["pendingCount"], 0, "it is not queued: {view}");
+
+    // The commit the fix pushes has no settled failure of its own: its review launches.
+    let mut fixed = pr.clone();
+    repo.write("a.txt", "fixed\n");
+    repo.commit();
+    fixed.head_oid = Repo::open(&repo.root).unwrap().head().unwrap();
+    assert_ne!(fixed.head_oid, pr.head_oid);
+    fixed.revision = "2026-12-02T10:00:00Z".to_owned();
+    site.hub.seed_snapshot(&pr.repo_path, vec![fixed.clone()]);
+    site.process_autopilot_events(&[pr_event(&fixed, PrUpdated)], std::slice::from_ref(&fixed));
+    assert_eq!(
+        review_outcomes(&site),
+        ["launched", "skippedCiFixFirst"],
+        "{}",
+        get_json(&site, AUTOPILOT)
+    );
+}
+
+#[test]
+fn a_review_launches_as_before_when_no_fix_of_the_failing_checks_is_coming() {
+    use crate::hub::HubEventKind::PrUpdated;
+    // The rule is off.
+    let (_repo, site, pr) = site_reviewing("autopilot-review-no-fix-rule", false, true);
+    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+    assert_eq!(review_outcomes(&site), ["launched"]);
+
+    // Someone else's pull request, which the rule does not fix.
+    let (_repo, site, pr) = site_reviewing("autopilot-review-not-mine", true, true);
+    site.autopilot.set_gh_user("github.com", Some("bob"));
+    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+    assert_eq!(review_outcomes(&site), ["launched"]);
+
+    // Out of fixes: none is coming, so the commit is reviewed as it is.
+    let (_repo, site, pr) = site_reviewing("autopilot-review-fixes-spent", true, true);
+    for n in 0..crate::autopilot::MAX_CI_FIXES {
+        let mut earlier = pr.clone();
+        earlier.revision = format!("2026-11-0{}T10:00:00Z", n + 1);
+        site.autopilot.record(
+            &earlier,
+            crate::autopilot::AutopilotRecord {
+                rule: crate::autopilot::AutopilotRule::FixFailingCi,
+                outcome: crate::autopilot::AutopilotOutcome::Launched,
+                detail: "fixing".to_owned(),
+                pipeline_id: Some(format!("P{n}")),
+            },
+        );
+    }
+    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+    assert_eq!(review_outcomes(&site), ["launched"]);
+
+    // The checks pass.
+    let (_repo, site, pr) = site_reviewing("autopilot-review-passing", true, false);
+    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+    assert_eq!(review_outcomes(&site), ["launched"]);
+}
+
+#[test]
+fn a_review_waits_for_the_signed_in_user_before_it_gives_way_or_launches() {
+    use crate::hub::HubEventKind::PrUpdated;
+    for (me, ends) in [("alice", "skippedCiFixFirst"), ("bob", "launched")] {
+        let (_repo, site, pr) = site_reviewing(&format!("autopilot-review-whose-{me}"), true, true);
+        site.autopilot.set_gh_user("github.com", None);
+        site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+        let view = get_json(&site, AUTOPILOT);
+        assert_eq!(review_outcomes(&site), ["deferredUnknownUser"], "{view}");
+        assert_eq!(view["pendingCount"], 1, "{view}");
+        // Still unknown: it waits on, and is not written again.
+        assert!(site.drain_pending_autopilot());
+        assert_eq!(review_outcomes(&site), ["deferredUnknownUser"]);
+        site.autopilot.set_gh_user("github.com", Some(me));
+        assert!(!site.drain_pending_autopilot());
+        assert_eq!(review_outcomes(&site), [ends, "deferredUnknownUser"]);
+        assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 0);
+    }
+}
+
+/// A review queued while Autopilot was paused, whose commit's checks then failed, gives way
+/// as one planned after the failure would.
+#[test]
+fn a_queued_review_gives_way_once_its_commit_s_checks_fail() {
+    use crate::hub::HubEventKind::PrUpdated;
+    let (_repo, site, pr) = site_reviewing("autopilot-review-queued", true, false);
+    pause_autopilot(&site, true);
+    site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+    let mut failed = pr.clone();
+    failed.checks_state = Some("failing".to_owned());
+    failed.settled_checks =
+        crate::hub::SettledChecks::of(Some("failing"), failed.head_oid.as_ref());
+    site.hub.seed_snapshot(&pr.repo_path, vec![failed]);
+    pause_autopilot(&site, false);
+    assert!(!site.drain_pending_autopilot());
+    assert_eq!(review_outcomes(&site), ["skippedCiFixFirst"]);
+}
+
+/// The event raised as a pull request is marked ready here comes already read. It launches the
+/// review as a sync's would, and coming again for the same revision launches no second.
+#[test]
+fn a_pull_request_marked_ready_here_is_reviewed_once() {
+    let (_repo, site, pr) = site_reviewing("autopilot-review-marked-ready", false, false);
+    let mut ready = pr_event(&pr, crate::hub::HubEventKind::PrReadyForReview);
+    ready.read = true;
+    site.handle_hub_events(std::slice::from_ref(&ready), std::slice::from_ref(&pr));
+    assert_eq!(review_outcomes(&site), ["launched"]);
+    site.handle_hub_events(std::slice::from_ref(&ready), std::slice::from_ref(&pr));
+    assert_eq!(
+        review_outcomes(&site),
+        ["launched"],
+        "one launch a revision"
+    );
+}

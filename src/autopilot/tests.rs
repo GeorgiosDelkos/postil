@@ -1060,3 +1060,87 @@ fn plan_issue_triggers_on_upgrade_update_and_is_capped_at_once_per_issue() {
     assert!(!mgr.has_launched_revision(&commented_easy, AutopilotRule::ImplementEasyIssue));
     assert!(mgr.already_launched_for_item(&commented_easy, AutopilotRule::ImplementEasyIssue));
 }
+
+#[test]
+fn a_review_gives_way_only_to_a_fix_the_rule_would_make_of_this_commit() {
+    let on = AutopilotSettings {
+        enabled: true,
+        auto_review_prs: true,
+        auto_fix_my_failing_ci: true,
+        ignore_labels: vec!["wontfix".to_owned()],
+        ..Default::default()
+    };
+    let failing = || {
+        let mut pr = sample_pr("alice", &[], false);
+        pr.settled_checks = hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
+        pr
+    };
+    let pr = failing();
+    assert_eq!(
+        ci_fix_comes_first(&pr, &on, Some("alice")),
+        Some(ReviewWaits::ForTheFix)
+    );
+    // Whose it is decides whether a fix is made at all.
+    assert_eq!(
+        ci_fix_comes_first(&pr, &on, None),
+        Some(ReviewWaits::ForTheUser)
+    );
+    assert_eq!(ci_fix_comes_first(&pr, &on, Some("bob")), None);
+    assert!(!AutopilotOutcome::SkippedCiFixFirst.is_deferral());
+
+    // The rule is off.
+    let off = AutopilotSettings {
+        auto_fix_my_failing_ci: false,
+        ..on.clone()
+    };
+    assert_eq!(ci_fix_comes_first(&pr, &off, Some("alice")), None);
+    // The checks settled failing at another commit, pass, or never settled.
+    let mut pushed = failing();
+    pushed.head_oid = Some("sha2".to_owned());
+    let mut passing = failing();
+    passing.settled_checks = hub::SettledChecks::of(Some("passing"), passing.head_oid.as_ref());
+    let mut unsettled = failing();
+    unsettled.settled_checks = None;
+    // Pull requests the rule leaves alone.
+    let mut fork = failing();
+    fork.is_fork = true;
+    let mut conflicting = failing();
+    conflicting.mergeable = Some("CONFLICTING".to_owned());
+    let mut ignored = failing();
+    ignored.labels = vec!["wontfix".to_owned()];
+    let mut decision = failing();
+    decision.labels = vec!["needs-decision".to_owned()];
+    assert!(hub::decision_label_match(&decision.labels).is_some());
+    // An issue has no checks to fix, whatever it carries.
+    let mut issue = failing();
+    issue.kind = WorkKind::Issue;
+    for (why, item) in [
+        ("pushed", pushed),
+        ("passing", passing),
+        ("unsettled", unsettled),
+        ("fork", fork),
+        ("conflicting", conflicting),
+        ("ignored", ignored),
+        ("decision", decision),
+        ("issue", issue),
+    ] {
+        assert_eq!(ci_fix_comes_first(&item, &on, Some("alice")), None, "{why}");
+    }
+}
+
+#[test]
+fn queued_reviews_ask_for_the_signed_in_user_only_when_ci_fixes_are_on() {
+    let mgr = AutopilotManager::new(None);
+    mgr.enqueue_pending(
+        sample_pr("alice", &[], false),
+        plan(AutopilotRule::ReviewPr),
+    );
+    let mut issue = sample_issue("Plan me", &[]);
+    issue.url = "https://github.com/org/repo/issues/7".to_owned();
+    mgr.enqueue_pending(issue, plan(AutopilotRule::PlanIssue));
+    assert_eq!(mgr.pending_authorship_hosts(false), []);
+    assert_eq!(
+        mgr.pending_authorship_hosts(true),
+        [("/tmp/repo".to_owned(), "github.com".to_owned())]
+    );
+}

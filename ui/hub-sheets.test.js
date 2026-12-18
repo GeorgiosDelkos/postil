@@ -24,6 +24,7 @@ test("what Autopilot did is said in plain words, never by the server's names", (
     deferredConcurrency: "Waiting for a free slot",
     deferredUnknownUser: "Waiting for your GitHub sign-in",
     skippedDuplicate: "Skipped: already done",
+    skippedCiFixFirst: "Skipped: its checks are fixed first",
     skippedActivePipeline: "Skipped: already under way",
     skippedIgnoredLabel: "Skipped: label",
     skippedNotMyPr: "Skipped: not your pull request",

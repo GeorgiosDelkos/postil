@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::TryLockError;
 
 use super::Site;
-use crate::autopilot::{self, AutopilotOutcome, AutopilotPlan, AutopilotRecord, RuleMatch};
+use crate::autopilot::{
+    self, AutopilotOutcome, AutopilotPlan, AutopilotRecord, AutopilotRule, ReviewWaits, RuleMatch,
+};
 use crate::error::{Error, error_chain};
 use crate::hub::HubItem;
 use crate::lane::{self, WorkKind};
@@ -212,8 +214,8 @@ impl Site {
     /// wait behind a launch under way, which this does not wait for.
     /// Pre-fetches signed-in GitHub users and missing CI failure excerpts for queued Autopilot
     /// plans before taking `autopilot_lock`. Returns `false` if the window is closing.
-    fn prefetch_pending_autopilot_context(&self) -> bool {
-        for (repo, host) in self.autopilot.pending_authorship_hosts() {
+    fn prefetch_pending_autopilot_context(&self, fixes_ci: bool) -> bool {
+        for (repo, host) in self.autopilot.pending_authorship_hosts(fixes_ci) {
             if self.is_closing() {
                 return false;
             }
@@ -242,7 +244,8 @@ impl Site {
         if !initial_settings.autopilot().enabled || self.autopilot.is_paused() {
             return false;
         }
-        if !self.prefetch_pending_autopilot_context() {
+        let fixes_ci = initial_settings.autopilot().auto_fix_my_failing_ci;
+        if !self.prefetch_pending_autopilot_context(fixes_ci) {
             return false;
         }
         // Not waited for: a launch under way holds it while `gh` fetches a pull request, and
@@ -298,15 +301,14 @@ impl Site {
             // found, and queued again while it is still not.
             if matches!(
                 entry.plan.rule,
-                autopilot::AutopilotRule::FixFailingCi
-                    | autopilot::AutopilotRule::ImplementEasyIssue
+                AutopilotRule::FixFailingCi | AutopilotRule::ImplementEasyIssue
             ) {
                 let me = crate::github::url_host(&item.url)
                     .and_then(|host| self.autopilot.known_gh_user(host));
                 match autopilot::authorship(&item, me.as_deref()) {
                     autopilot::Authorship::Mine => {}
                     autopilot::Authorship::Theirs => {
-                        let skip = if entry.plan.rule == autopilot::AutopilotRule::FixFailingCi {
+                        let skip = if entry.plan.rule == AutopilotRule::FixFailingCi {
                             autopilot::not_my_pr(&item)
                         } else {
                             autopilot::not_my_issue(&item)
@@ -460,6 +462,24 @@ impl Site {
         None
     }
 
+    /// Whether a review of `item` gives way to a fix of its failing checks
+    /// ([`autopilot::ci_fix_comes_first`]), with the signed-in user as last read: asked of `gh`
+    /// before Autopilot's lock, when the event came or the queue was retried. A pull request
+    /// out of CI fixes gets none, so its review goes ahead.
+    fn review_behind_ci_fix(
+        &self,
+        item: &HubItem,
+        ap: &crate::settings::AutopilotSettings,
+    ) -> Option<ReviewWaits> {
+        let me =
+            crate::github::url_host(&item.url).and_then(|host| self.autopilot.known_gh_user(host));
+        autopilot::ci_fix_comes_first(item, ap, me.as_deref()).filter(|_| {
+            self.autopilot
+                .out_of_tries(item, AutopilotRule::FixFailingCi)
+                .is_none()
+        })
+    }
+
     /// Launches `plan` on `item` when `room` and the quota allow, counting it in `room`, and
     /// records what came of it; returns whether anything was recorded: not for a plan that
     /// waits on as it did (the same deferral again), which each retry of the queue would
@@ -494,6 +514,31 @@ impl Site {
         };
         if let Some(why) = self.autopilot_skip_reason(item, plan) {
             return record_outcome(AutopilotOutcome::SkippedDuplicate, why, None);
+        }
+        if plan.rule == AutopilotRule::ReviewPr
+            && let Some(waits) = self.review_behind_ci_fix(item, settings.autopilot())
+        {
+            return match waits {
+                ReviewWaits::ForTheFix => record_outcome(
+                    AutopilotOutcome::SkippedCiFixFirst,
+                    format!(
+                        "PR #{}'s checks fail at this commit and Autopilot fixes them first — \
+                         the commit the fix pushes is reviewed",
+                        item.number
+                    ),
+                    None,
+                ),
+                ReviewWaits::ForTheUser => {
+                    let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
+                    record_outcome(
+                        AutopilotOutcome::DeferredUnknownUser,
+                        "Deferred: the checks fail, and whether they are yours to fix is not \
+                         known until the signed-in GitHub user is"
+                            .to_owned(),
+                        None,
+                    ) || dropped
+                }
+            };
         }
         let repo_root = std::fs::canonicalize(&item.repo_path)
             .unwrap_or_else(|_| PathBuf::from(&item.repo_path));

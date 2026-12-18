@@ -1620,6 +1620,21 @@ engineer turns on one by one.
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
 
+  **The fix comes before the review.** A review is not launched of a commit whose checks
+  last settled failing while the CI-fix rule is on and would fix it (the signed-in user's
+  pull request, not from a fork, not conflicting, with no decision label, and not out of its
+  3 fixes): it would read the failing commit and ask for changes the fix already made. The
+  history says so once (`skippedCiFixFirst`), nothing is queued, and the commit the fix
+  pushes raises its own event, which plans the review of the fixed code. While the signed-in
+  user is not known the review waits in the queue (`deferredUnknownUser`), as the fix does,
+  and then gives way or launches. This is checked as a review is about to launch, from an
+  event or from the queue, so a review queued for a slot whose commit's checks fail
+  meanwhile gives way too. With the rule off, or for a pull request it does not fix, the
+  review launches as before. A fix that pushes nothing (it stopped for a decision, or its
+  commit waits for the engineer's Push) leaves that commit unreviewed by Autopilot: the
+  engineer has the fix's thread to look at. A review already running when the checks fail is
+  not stopped.
+
   Writable pipeline stages only implement trivial, unambiguous fixes (and write/run tests for
   every code change without weakening existing assertions); when an issue or CI failure requires
   human judgment, the agent stops without editing files and returns a structured `needsDecision`
@@ -1679,6 +1694,9 @@ engineer turns on one by one.
   - its item no longer calls for it: a review once the PR has a new commit (which plans its
     own) or is a draft again, a CI fix once the commit changed or the checks pass, an issue's
     plan once the rule no longer picks the issue (its label or priority changed).
+
+  A queued review whose commit's checks have failed since, with a fix coming, is not dropped
+  but recorded as giving way to the fix (above).
 
   A change that only moves the item's revision (a comment, an unrelated label) drops nothing,
   as no new event would plan the work again. Autopilot can be paused from the Hub; the sync

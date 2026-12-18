@@ -128,6 +128,7 @@ const OUTCOMES = {
   deferredConcurrency: ["Waiting for a free slot", "you"],
   deferredUnknownUser: ["Waiting for your GitHub sign-in", "you"],
   skippedDuplicate: ["Skipped: already done", "rest"],
+  skippedCiFixFirst: ["Skipped: its checks are fixed first", "rest"],
   skippedActivePipeline: ["Skipped: already under way", "rest"],
   skippedIgnoredLabel: ["Skipped: label", "rest"],
   skippedNotMyPr: ["Skipped: not your pull request", "rest"],

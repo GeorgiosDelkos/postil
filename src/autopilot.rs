@@ -65,6 +65,9 @@ pub(crate) enum AutopilotOutcome {
     SkippedNeedsDecision,
     /// Skipped because the PR has merge conflicts that require human resolution.
     SkippedConflictingPr,
+    /// A review not made of a commit whose failing checks Autopilot fixes: the fix pushes a
+    /// new commit, and that one is reviewed ([`ci_fix_comes_first`]).
+    SkippedCiFixFirst,
     /// A deferred plan let go of before it launched: its item is gone or no longer calls for
     /// it, or its repository is no longer monitored.
     DroppedPending,
@@ -175,6 +178,42 @@ pub(crate) fn pending_still_applies(
             settings.auto_plan_high_priority_issues
                 && matches!(now.priority, Priority::P0 | Priority::P1)
         }
+    }
+}
+
+/// What a review waits for while its pull request's checks fail and the CI-fix rule is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewWaits {
+    /// The fix: the review is not made of this commit.
+    ForTheFix,
+    /// The signed-in user to be known, which says whether the fix is made at all.
+    ForTheUser,
+}
+
+/// Whether a review of `item` gives way to a fix of its failing checks: `Some` when its
+/// checks last settled failing at the commit it is at and the CI-fix rule is on and takes such
+/// a pull request (the signed-in user's, not from a fork, not conflicting, with no decision
+/// label nor one to ignore), `None` when no fix is coming and the review goes ahead. A review
+/// launched beside the fix would read the failing commit and ask for changes the fix already
+/// made; the fix's push is a new commit, whose own event plans the review of the fixed code.
+/// The limit on fixes is the caller's to check ([`AutopilotManager::out_of_tries`]).
+pub(crate) fn ci_fix_comes_first(
+    item: &HubItem,
+    settings: &AutopilotSettings,
+    current_user: Option<&str>,
+) -> Option<ReviewWaits> {
+    let failing_here = item
+        .settled_checks
+        .as_ref()
+        .is_some_and(|settled| settled.state == "failing" && settled.head_oid == item.head_oid);
+    if !settings.auto_fix_my_failing_ci || item.kind != WorkKind::PullRequest || !failing_here {
+        return None;
+    }
+    let ignored = ignored_label_match(item, &settings.ignore_labels);
+    match evaluate_ci_failed(item, ignored, current_user) {
+        RuleMatch::Launch(_) => Some(ReviewWaits::ForTheFix),
+        RuleMatch::Defer { .. } => Some(ReviewWaits::ForTheUser),
+        RuleMatch::Skip { .. } => None,
     }
 }
 
@@ -831,15 +870,14 @@ impl AutopilotManager {
     /// The repository and host of each queued plan that requires verifying the signed-in GitHub
     /// user (CI fixes and auto-implement issues), so `gh` can be asked before Autopilot's lock
     /// is taken.
-    pub(crate) fn pending_authorship_hosts(&self) -> Vec<(String, String)> {
+    pub(crate) fn pending_authorship_hosts(&self, reviews_too: bool) -> Vec<(String, String)> {
         lock(&self.state)
             .pending
             .iter()
-            .filter(|p| {
-                matches!(
-                    p.plan.rule,
-                    AutopilotRule::FixFailingCi | AutopilotRule::ImplementEasyIssue
-                )
+            .filter(|p| match p.plan.rule {
+                AutopilotRule::FixFailingCi | AutopilotRule::ImplementEasyIssue => true,
+                AutopilotRule::ReviewPr => reviews_too,
+                AutopilotRule::PlanIssue => false,
             })
             .filter_map(|p| {
                 let host = github::url_host(&p.item.url)?;
