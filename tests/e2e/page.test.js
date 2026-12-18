@@ -6138,12 +6138,12 @@ test("the projects screen greets by name, shows the project's light, and leads b
   const quotes = ["Calm water reflects clearly.", "Small steps go far."];
   await page.route(/api\/welcome\/quote/, (route) =>
     route.fulfill({
-      json: { quote: quotes.shift(), author: "Test Sage", live: true, userName: "Georgios" },
+      json: { quote: quotes.shift(), author: "Test Sage", live: true, userName: "Sam" },
     }),
   );
   await page.locator("#repo-name").click();
   const welcome = page.locator("#welcome");
-  await welcome.locator("#welcome-title", { hasText: "Where were we, Georgios?" }).waitFor();
+  await welcome.locator("#welcome-title", { hasText: "Where were we, Sam?" }).waitFor();
   const quote = welcome.locator("#welcome-quote");
   await quote.filter({ hasText: "Calm water reflects clearly." }).waitFor();
   assert.equal(await quote.locator(".welcome-quote-author").innerText(), "— TEST SAGE");
@@ -6188,7 +6188,7 @@ test("the projects screen greets by name, shows the project's light, and leads b
   // With no project opened before there is nowhere to have been.
   await page.route(/api\/recent$/, (route) => route.fulfill({ json: [] }));
   await page.locator("#repo-name").click();
-  await welcome.locator("#welcome-title", { hasText: "Welcome, Georgios." }).waitFor();
+  await welcome.locator("#welcome-title", { hasText: "Welcome, Sam." }).waitFor();
 
   // Focus mode hides the file list: no file is to be picked on the left there.
   await page.locator("#toggle-files").click();
@@ -6600,7 +6600,7 @@ test("a lane opens its item at the stage that waits, the stages step by click an
     url: "https://github.com/o/r/issues/42",
     labels: ["enhancement"],
     assignees: [],
-    author: "georgios",
+    author: "sam",
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-02T00:00:00Z",
     isDraft: false,
