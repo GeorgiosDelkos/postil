@@ -7955,18 +7955,37 @@ test("A Markdown file joins its lines and shows front matter, <details>, the rep
     }
     assert.fail("Tab never reached the code pane");
   };
-  const ring = () =>
-    code.evaluate((node) => {
-      const style = getComputedStyle(node);
-      return [style.outlineStyle, style.boxShadow !== "none"];
-    });
+  // What the rules ask for is checked, not the style drawn: a window not in front (CI's)
+  // matches no `:focus-visible`. Focus on the pane after a key, the rendered view shown or
+  // not, and the rule that draws the line for the first.
+  const focused = () =>
+    page.evaluate(() => [
+      document.activeElement.id,
+      document.body.classList.contains("keyboard-input"),
+      !document.querySelector("#code-markdown").hidden,
+    ]);
   await tabToCode();
-  assert.deepEqual(await ring(), ["none", true]);
+  assert.deepEqual(await focused(), ["code", true, true]);
+  const line = await page.evaluate(() => {
+    for (const sheet of document.styleSheets) {
+      for (const rule of sheet.cssRules) {
+        const selector = rule.selectorText ?? "";
+        if (/\.code:focus-visible:has\(.*\.code-markdown/.test(selector)) {
+          return [rule.style.outlineStyle || rule.style.outline, rule.style.boxShadow];
+        }
+      }
+    }
+    return null;
+  });
+  assert.ok(line, "the rule of the rendered view's focus line");
+  assert.equal(line[0], "none");
+  assert.match(line[1], /inset/);
+  assert.match(line[1], /2px/);
 
   await page.locator('#file-meta [data-key="markdown-mode-source"]').click();
   await page.locator("#code-rows").waitFor();
   await tabToCode();
-  assert.deepEqual(await ring(), ["solid", false]);
+  assert.deepEqual(await focused(), ["code", true, false]);
 
   // A file that is only front matter is its table.
   await openFile(page, "docs/only.md");

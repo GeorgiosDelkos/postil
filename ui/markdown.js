@@ -107,9 +107,14 @@ function itemOf(line) {
   };
 }
 
+// The line a file's footnote definition leaves in its text: it ends the block above it, as
+// the definition did, and is nothing of its own.
+const NOTE_GAP = "\u0000";
+
 // Whether `line` starts a block of its own, and so cannot carry on the paragraph above it.
 function startsBlock(line) {
   return (
+    line === NOTE_GAP ||
     fenceOpen(line) !== null ||
     RULE.test(line) ||
     HEADING.test(line) ||
@@ -166,22 +171,31 @@ const FOOTNOTE_REF = /\[\^([^\]\s]{1,80})\]/y;
 // The footnotes `lines` define, by their labels in lower case, and the `rest` of the lines.
 // A definition is its line, the lines that carry on its paragraph, and whatever follows a
 // blank line indented by four, as GitHub reads one; the first of a label is the one kept. A
-// line inside fenced code defines nothing.
+// line inside fenced code, a comment or `<pre>` defines nothing. A definition leaves a
+// `NOTE_GAP` in its place, so the blocks around it stay apart.
 function footnotes(lines) {
   const notes = new Map();
   const rest = [];
   let fence = null;
+  // The tag that ends the comment or `<pre>` a line is inside, or null.
+  let ends = null;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
-    const inCode = fence !== null;
+    const inside = fence !== null || ends !== null;
     if (fence) {
       if (fence.close.test(line)) fence = null;
-    } else fence = fenceOpen(line);
-    const defined = inCode || fence ? null : line.match(FOOTNOTE);
+    } else if (ends) {
+      if (ends.test(line)) ends = null;
+    } else {
+      fence = fenceOpen(line);
+      ends = fence ? null : textEnds(line);
+    }
+    const defined = inside || fence || ends ? null : line.match(FOOTNOTE);
     if (!defined) {
       rest.push(line);
       continue;
     }
+    rest.push(NOTE_GAP);
     const own = [defined[2]];
     let next = index + 1;
     // Only its first paragraph goes on unindented: after a blank line, what is not indented
@@ -205,11 +219,21 @@ function footnotes(lines) {
   return { rest, notes };
 }
 
+// The closing tag of the comment or `<pre>` that `line` opens and does not close, or null.
+function textEnds(line) {
+  if (COMMENT_OPEN.test(line)) {
+    return line.includes("-->", line.indexOf("<!--") + 4) ? null : /-->/;
+  }
+  if (HTML_PRE_OPEN.test(line)) return /<\/pre\s*>/i.test(line) ? null : /<\/pre\s*>/i;
+  return null;
+}
+
 // Whether `line` is more of the footnote above it: indented under it, or, when `lazy`, the
-// next line of its paragraph.
+// next line of its paragraph, which a line that closes a comment or a tag is not.
 function carriesOn(line, lazy) {
   if (line.trim() === "" || FOOTNOTE.test(line)) return false;
-  return indentOf(line) >= 4 || (lazy && !(startsBlock(line) || itemOf(line)));
+  if (indentOf(line) >= 4) return true;
+  return lazy && !(startsBlock(line) || itemOf(line) || /-->|^\s*<\//.test(line));
 }
 
 // The citation of a footnote the file defines that starts at `index`, as `{ part, next }`,
@@ -297,9 +321,12 @@ function blocksOf(inputLines, depth) {
   const lines = [...inputLines];
   const unclosedHtml = new Set();
   // Which line closes the `<details>` each line opens, found once for all of them and only
-  // when one opens; `added` counts the lines put in since the start, and `addedAt` those
-  // before the pairs were found, as every line still to come has moved down by that many.
+  // when one opens, and the closing lines none of them took (`free`, the next at `freeAt`);
+  // `added` counts the lines put in since the start, and `addedAt` those before the pairs
+  // were found, as every line still to come has moved down by that many.
   let pairs = null;
+  let free = [];
+  let freeAt = 0;
   let added = 0;
   let addedAt = 0;
   let addedLine = -1;
@@ -321,6 +348,10 @@ function blocksOf(inputLines, depth) {
   };
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
+    if (line === NOTE_GAP) {
+      flush();
+      continue;
+    }
     const fence = fenceOpen(line);
     if (fence) {
       flush();
@@ -363,13 +394,21 @@ function blocksOf(inputLines, depth) {
       let close = index;
       if (!opening.close) {
         if (!pairs) {
-          pairs = detailsPairs(lines);
+          ({ pairs, free } = detailsPairs(lines));
           addedAt = added;
           addedLine = -1;
         }
-        // A line put back was no line when the pairs were found: it opens nothing.
         const moved = added - addedAt;
-        const found = index === addedLine ? undefined : pairs.get(index - moved);
+        let found;
+        if (index === addedLine) {
+          // A line put back was no line when the pairs were found. Opened after the line it
+          // came from (`from`, as the pairs count), it is closed by the first closing line
+          // after that which no other took, as the others opened after it nest inside it.
+          const from = index - moved;
+          while (freeAt < free.length && free[freeAt] <= from) freeAt += 1;
+          found = free[freeAt];
+          if (found !== undefined) freeAt += 1;
+        } else found = pairs.get(index - moved);
         close = found === undefined ? -1 : found + moved;
       }
       if (close !== -1) {
@@ -898,11 +937,12 @@ function detailsOpening(line) {
 }
 
 // The line that closes the `<details>` each line of `lines` opens, by the opening line's
-// index: a closing tag alone on its line closes the last one still open. Read in one pass,
-// so a text of many that never close is not searched again for each. Fenced code holds no
-// tags.
+// index (`pairs`): a closing tag alone on its line closes the last one still open; and the
+// closing lines with none open (`free`), in order. Read in one pass, so a text of many that
+// never close is not searched again for each. Fenced code holds no tags.
 function detailsPairs(lines) {
   const pairs = new Map();
+  const free = [];
   const open = [];
   let fence = null;
   lines.forEach((line, index) => {
@@ -914,11 +954,12 @@ function detailsPairs(lines) {
     if (fence) return;
     if (DETAILS_CLOSE.test(line)) {
       if (open.length > 0) pairs.set(open.pop(), index);
+      else free.push(index);
     } else if (detailsOpening(line)?.close === null) {
       open.push(index);
     }
   });
-  return pairs;
+  return { pairs, free };
 }
 
 // The `<details>` that `lines[start]` opens (`opening`, from `detailsOpening`) and

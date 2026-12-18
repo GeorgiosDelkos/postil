@@ -1530,3 +1530,51 @@ test("a file's images as they are commonly written, and none in a view that draw
       setFileLinks(null);
     }
   }));
+
+test("a file's footnote definitions: none inside a comment or <pre>, and blocks stay apart", () => {
+  // A definition inside a comment is the comment's: it neither takes the line that closes
+  // the comment nor leaves it open over the rest of the file.
+  const commented = fileBlocks(
+    "# Doc\n\nIntro.\n\n<!--\n[^old]: a retired note\n-->\n\n## Section\n\nBody text.",
+  );
+  assert.deepEqual(types(commented), ["heading", "paragraph", "heading", "paragraph"]);
+  assert.deepEqual(commented[3], paragraph(text("Body text.")));
+  const pre = fileBlocks("<pre>\n[^1]: in pre\n</pre>\n\nafter");
+  assert.deepEqual(types(pre), ["code", "paragraph"]);
+  assert.equal(pre[0].text, "[^1]: in pre");
+  // Nor does a note's paragraph go on over a line that closes a comment or a tag.
+  const closing = fileBlocks("A[^n]\n\n[^n]: note\n-->\n</div>");
+  assert.deepEqual(closing.at(-1).notes[0].blocks, [paragraph(text("note"))]);
+  // What was above a definition and what is below it are two blocks, as they were.
+  assert.deepEqual(types(fileBlocks("Para\n[^1]: n\n---")), ["paragraph", "hr"]);
+  const lists = fileBlocks("- a\n- b\n\n[^1]: x\n- c");
+  assert.deepEqual(types(lists), ["list", "list"]);
+  assert.deepEqual(
+    lists.map((list) => list.items.length),
+    [2, 1],
+  );
+  assert.deepEqual(types(fileBlocks("> quote\n[^1]: n\n> more")), ["quote", "quote"]);
+  // Cited, each note is still listed.
+  const cited = fileBlocks("Para[^1]\n[^1]: n\n---");
+  assert.deepEqual(types(cited), ["paragraph", "hr", "footnotes"]);
+});
+
+test("a <details> whose tag follows another block's closing tag folds, as on main", () => {
+  const source =
+    "<details>\na\n</details>\n<div>x</div><details>\n<summary>S</summary>\nbody\n</details>";
+  for (const blocks of [markdownBlocks(source), fileBlocks(source)]) {
+    assert.deepEqual(types(blocks), ["details", "paragraph", "details"]);
+    assert.deepEqual(blocks[2].summary, [text("S")]);
+    assert.deepEqual(blocks[2].blocks, [paragraph(text("body"))]);
+  }
+  // Many of them, each closed or none closed, are still read in one pass.
+  for (const many of [
+    `${"<div>x</div><details>\n".repeat(20_000)}${"</details>\n".repeat(20_000)}`,
+    "<div>x</div> <details>\n<details>\nx\n</details>\n".repeat(10_000),
+  ]) {
+    const started = performance.now();
+    markdownBlocks(many);
+    const took = performance.now() - started;
+    assert.ok(took < 5000, `${took} ms`);
+  }
+});
