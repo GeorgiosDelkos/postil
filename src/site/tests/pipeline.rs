@@ -204,6 +204,13 @@ fn revising_a_plan_gate_plans_again_with_the_feedback_and_gates_again() {
     assert_eq!(revised["status"], "running");
     assert_eq!(revised["currentStage"], 0);
     assert!(revised["plan"].is_null() && revised["planJudge"].is_null());
+    // Taken off the gate, and kept for the planner that revises them.
+    assert_eq!(revised["revisedPlan"]["plan"], gated["plan"], "{revised}");
+    assert_eq!(
+        revised["revisedPlan"]["judge"], gated["planJudge"],
+        "{revised}"
+    );
+    assert!(!gated["plan"].is_null() && !gated["planJudge"].is_null());
     let history = revised["historyRunIds"].as_array().unwrap();
     for run in &first_runs {
         assert!(history.contains(run), "{run} kept: {revised}");
@@ -213,6 +220,12 @@ fn revising_a_plan_gate_plans_again_with_the_feedback_and_gates_again() {
     // The planner got the feedback: the fake agent's reply quotes its prompt.
     let reply = again["planReply"].as_str().unwrap();
     assert!(reply.contains("Take smaller steps."), "{reply}");
+    // And the plan they are about, with its judge's critique.
+    assert!(
+        reply.contains("Previous plan:") && reply.contains("Summary: Refactor locks"),
+        "{reply}"
+    );
+    assert!(reply.contains("The lock order holds."), "{reply}");
     let stages = again["stages"].as_array().unwrap();
     assert!(!first_runs.contains(&stages[0]["runId"]), "{again}");
     assert_eq!(stages[1]["status"], "completed");

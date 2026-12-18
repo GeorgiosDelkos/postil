@@ -552,6 +552,8 @@ mod tests {
             extra_instructions: None,
             ci_context: None,
             revision_feedback: None,
+            revised_plan: None,
+            evaluation: None,
             findings: Vec::new(),
             memories: Vec::new(),
             implement_run_id: None,

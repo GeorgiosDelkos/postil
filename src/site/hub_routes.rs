@@ -622,11 +622,13 @@ impl Site {
         root: &str,
         use_memory: bool,
     ) {
+        let item = self.hub.find_item(root, request.kind, request.number);
+        // The Hub's evaluation of this item, from the Hub's own copy of it: a request cannot
+        // say what it is, nor pass off another item's or one the item has outgrown.
+        request.evaluation = item.as_ref().and_then(crate::hub::eval::EvaluationNote::of);
         // A run that pushes to a pull request is told its CI failure as the Hub last read it;
         // a request cannot say what it is (`ci_context` is the server's).
-        let cached = (request.body.is_empty() || request.writable_pr)
-            .then(|| self.hub.find_item(root, request.kind, request.number))
-            .flatten();
+        let cached = item.filter(|_| request.body.is_empty() || request.writable_pr);
         if request.writable_pr
             && let Some(cached) = &cached
         {

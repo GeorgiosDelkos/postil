@@ -302,7 +302,7 @@ async function prompt(id, params) {
       }
       if (promptText.includes("You are an independent Principal Engineer judging")) {
         say(
-          'Plan looks solid.\n\n```json\n{"verdict":"approve","summary":"Looks good.","proposals":[]}\n```',
+          'Plan looks solid.\n\n```json\n{"verdict":"approve","summary":"Looks good.","critique":"The lock order holds.","proposals":[]}\n```',
         );
       } else if (promptText.includes("You are the Lead Architect planning")) {
         say(

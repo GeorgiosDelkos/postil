@@ -16,9 +16,10 @@ use crate::agents::{self, AgentChoice};
 use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored, load_versioned};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
+use crate::hub::eval::EvaluationNote;
 use crate::lane::{
     self, DecisionRequest, Lane, PlanDocument, PlanJudgeResult, PlanProposal, ResolvedStage,
-    StageKind, TaskContext, WorkKind,
+    RevisedPlan, StageKind, TaskContext, WorkKind,
 };
 use crate::memory::{HubMemoryHit, HubRecallRequest};
 use crate::notes::Prompt;
@@ -166,6 +167,15 @@ pub(crate) struct PipelineRun {
     /// fails and is retried plans again with it rather than without.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) revision_feedback: Option<String>,
+    /// The plan that feedback is about and its judge's critique, which a Revise takes off the
+    /// pipeline: kept for the planner that plans again, a fresh agent that saw neither, and
+    /// for a retry of its stage. Let go when a plan is approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) revised_plan: Option<RevisedPlan>,
+    /// What the Hub's evaluation of the item said when the pipeline started, if it was fresh
+    /// then: every stage's prompt quotes it under the task ([`lane::write_task_header`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) evaluation: Option<EvaluationNote>,
     pub(crate) findings: Vec<Finding>,
     pub(crate) memories: Vec<HubMemoryHit>,
     pub(crate) implement_run_id: Option<String>,
@@ -222,6 +232,7 @@ impl PipelineRun {
             base_branch: self.base_branch.clone(),
             head_branch: self.head_branch.clone(),
             diff,
+            evaluation: self.evaluation.clone(),
         }
     }
 
@@ -332,6 +343,28 @@ impl PipelineRun {
         })
     }
 
+    /// The task as one who did not implement it reads it: the item, the approved plan and
+    /// proposals, and the engineer's instructions ([`lane::issue_review_task`]). The reviewers
+    /// read it, and a fresh agent that follows up on the pipeline's thread: never the
+    /// implementer's prompt, whose instructions to edit and to recall memory are not theirs,
+    /// and whose memory block would come twice.
+    fn review_task(&self) -> String {
+        let accepted = self.accepted_proposal_items();
+        lane::issue_review_task(
+            &self.task_context(None),
+            &lane::ImplementInputs {
+                lane: self.lane,
+                plan: self.plan.as_ref(),
+                accepted_proposals: &accepted,
+                extra_instructions: self.extra_instructions.as_deref(),
+                ci_context: self.ci_context.as_deref(),
+                with_team_memory_hint: false,
+                resolve_conflicts: false,
+                conflict_base_oid: None,
+            },
+        )
+    }
+
     fn accepted_proposal_items(&self) -> Vec<PlanProposal> {
         let Some(judge) = &self.plan_judge else {
             return Vec::new();
@@ -409,6 +442,10 @@ pub(crate) struct StartPipelineRequest {
     /// older one is then let go, as it may be gone, rather than sent after.
     #[serde(skip)]
     pub(crate) ci_context_head: Option<String>,
+    /// Set by the server from the Hub's own item, never read from a request: see
+    /// [`PipelineRun::evaluation`].
+    #[serde(skip)]
+    pub(crate) evaluation: Option<EvaluationNote>,
 }
 
 /// Converts resolved lane stages into persisted initial stage records (stage 0 running).
@@ -1327,6 +1364,8 @@ impl Runner {
             extra_instructions: request.extra_instructions,
             ci_context,
             revision_feedback: None,
+            revised_plan: None,
+            evaluation: request.evaluation,
             findings: Vec::new(),
             memories,
             implement_run_id: None,
@@ -1636,6 +1675,7 @@ impl Runner {
             let prior = self.claim(pipeline)?;
             pipeline.accepted_proposals = request.accepted_proposals;
             pipeline.extra_instructions = request.extra_instructions;
+            pipeline.revised_plan = None;
             // Saturating: `current_stage` comes from a file, which may hold anything.
             let next = pipeline.current_stage.saturating_add(1);
             if next >= pipeline.stages.len() {
@@ -1673,9 +1713,14 @@ impl Runner {
             let mut map = lock(&self.pipelines);
             let pipeline = self.take_up(&mut map, &request.pipeline, AT_GATE, refreshed)?;
             let prior = self.claim(pipeline)?;
-            pipeline.plan = None;
+            // A plan sent back twice is revised from its latest form, the one this feedback
+            // is about. With no plan to keep (none is at a gate without one), the one kept
+            // before stays.
+            let judge = pipeline.plan_judge.take();
+            if let Some(plan) = pipeline.plan.take() {
+                pipeline.revised_plan = Some(RevisedPlan { plan, judge });
+            }
             pipeline.plan_reply = None;
-            pipeline.plan_judge = None;
             pipeline.accepted_proposals.clear();
             pipeline.revision_feedback = Some(request.feedback.clone());
             pipeline.findings.clear();
@@ -2607,6 +2652,7 @@ impl Runner {
                 &task,
                 &mem_block,
                 &lane::PlanInputs {
+                    revised: pipeline.revised_plan.as_ref(),
                     revision_feedback: revision_feedback.or(pipeline.revision_feedback.as_deref()),
                     ci_context: pipeline.ci_context.as_deref(),
                     extra_instructions: pipeline.extra_instructions.as_deref(),
@@ -2679,22 +2725,7 @@ impl Runner {
         pipeline: &PipelineRun,
         memories: MemoryBlock,
     ) -> Work {
-        // The reviewers read the task, never the implementer's prompt: its instructions to
-        // edit and to recall memory are not theirs, and its memory block would come twice.
-        let accepted = pipeline.accepted_proposal_items();
-        let task = lane::issue_review_task(
-            &pipeline.task_context(None),
-            &lane::ImplementInputs {
-                lane: pipeline.lane,
-                plan: pipeline.plan.as_ref(),
-                accepted_proposals: &accepted,
-                extra_instructions: pipeline.extra_instructions.as_deref(),
-                ci_context: pipeline.ci_context.as_deref(),
-                with_team_memory_hint: false,
-                resolve_conflicts: false,
-                conflict_base_oid: None,
-            },
-        );
+        let task = pipeline.review_task();
         let impl_id = pipeline.implement_run_id.as_deref().unwrap_or(&pipeline.id);
         if let Ok(run) = self.run_by_id(impl_id) {
             let mut work = run.state().work();
