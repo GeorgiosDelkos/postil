@@ -960,13 +960,18 @@ impl Process {
             for secret in [
                 "GH_TOKEN",
                 "GITHUB_TOKEN",
+                "GH_ENTERPRISE_TOKEN",
+                "GITHUB_ENTERPRISE_TOKEN",
                 "AWS_ACCESS_KEY_ID",
                 "AWS_SECRET_ACCESS_KEY",
                 "AWS_SESSION_TOKEN",
                 "AWS_PROFILE",
                 "GOOGLE_APPLICATION_CREDENTIALS",
                 "NPM_TOKEN",
+                "NODE_AUTH_TOKEN",
                 "CARGO_REGISTRY_TOKEN",
+                "PYPI_API_TOKEN",
+                "TWINE_PASSWORD",
                 "DOCKER_AUTH_CONFIG",
             ] {
                 command.env_remove(secret);

@@ -161,7 +161,7 @@ fn gates_publish_until_plan_is_complete_and_flags_empty_reply_errors() {
         &["src/run.rs".to_owned(), "src/site.rs".to_owned()],
         false,
     );
-    assert!(prompt.contains("CRITICAL READ-ONLY TOOL RULE"));
+    assert!(prompt.contains("Read-only tool constraint:"));
     assert!(prompt.contains("- `src/run.rs`"));
 
     let tok = mgr.next_launch_token();

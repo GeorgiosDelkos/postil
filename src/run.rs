@@ -71,7 +71,7 @@ pub(crate) use ending::Ending;
 pub(crate) use events::is_read_only_tool_call;
 use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot, undo_if_live};
 #[cfg(test)]
-use events::{is_merge_tool_call, permission_kinds};
+use events::{is_destructive_tool_call, is_merge_tool_call, permission_kinds};
 pub(crate) use log::sanitize_denied_label;
 pub(crate) use pull::OpenedPullRequest;
 #[cfg(test)]
