@@ -155,9 +155,16 @@ export function autopilotOutcome(outcome) {
   return { words, tone };
 }
 
+// Whether an entry's reason is drawn as Markdown. The server writes its own reasons with
+// `code` in them; a failure's is an error's own words, whose `*` and `_` (a glob, a file's
+// name) mean nothing and must show as they are.
+export function autopilotReasonIsMarkdown(outcome) {
+  return outcome !== "failed";
+}
+
 // One thing Autopilot did: the item, then what the rule was for and why it came out so, then
-// the outcome and when. The reason is the server's text and may hold `code`, so it is drawn as
-// one line of Markdown. The row opens its item.
+// the outcome and when. The reason is the server's text, drawn as one line of Markdown unless
+// it is an error's (`autopilotReasonIsMarkdown`). The row opens its item.
 function autopilotRow(sheet, entry, openItem) {
   const { words, tone } = autopilotOutcome(entry.outcome);
   const item = [entry.repoName, entry.number ? `#${entry.number}` : ""].filter(Boolean).join(" ");
@@ -175,7 +182,12 @@ function autopilotRow(sheet, entry, openItem) {
   if (rule && entry.detail) why.append(" · ");
   if (entry.detail) {
     why.append(
-      fillInlineMarkdown(el("span", "hub-ap-detail"), entry.detail, { files: false, links: false }),
+      autopilotReasonIsMarkdown(entry.outcome)
+        ? fillInlineMarkdown(el("span", "hub-ap-detail"), entry.detail, {
+            files: false,
+            links: false,
+          })
+        : el("span", "hub-ap-detail", entry.detail),
     );
   }
   text.append(name, why);

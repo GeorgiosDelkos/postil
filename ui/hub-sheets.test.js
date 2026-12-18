@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { autopilotIdle, autopilotOutcome, autopilotRule } from "./hub-sheets.js";
+import {
+  autopilotIdle,
+  autopilotOutcome,
+  autopilotReasonIsMarkdown,
+  autopilotRule,
+} from "./hub-sheets.js";
 
 test("the Autopilot sheet says why nothing was done", () => {
   const rules = { autoReviewPrs: false, autoImplementLabel: null };
@@ -60,4 +65,16 @@ test("a rule is named as its switch in Settings is", () => {
   assert.equal(autopilotRule("implementEasyIssue"), "Build labelled issues");
   assert.equal(autopilotRule("closeStaleIssue"), "Close stale issue");
   assert.equal(autopilotRule(undefined), "");
+});
+
+test("a failure's reason is an error's words and is shown as they are", () => {
+  assert.equal(autopilotReasonIsMarkdown("failed"), false);
+  for (const outcome of [
+    "launched",
+    "deferredConcurrency",
+    "skippedIgnoredLabel",
+    "somethingNew",
+  ]) {
+    assert.equal(autopilotReasonIsMarkdown(outcome), true, outcome);
+  }
 });

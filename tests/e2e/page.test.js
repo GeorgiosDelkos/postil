@@ -1141,6 +1141,14 @@ test("what Autopilot did is said in words, with the rule and the reason, and a r
     ),
     { ...entry("ap-3", 11, "Crash on start", "planIssue", "launched", ""), pipelineId: "R1" },
     entry("ap-4", 10, "Something later", "closeStaleIssue", "handedOver", ""),
+    entry(
+      "ap-5",
+      9,
+      "Fix the build",
+      "fixFailingCi",
+      "failed",
+      "Pipeline start failed: no file matches *_test.rs in `src`",
+    ),
   ];
   await page.route("**/api/autopilot", (route) =>
     route.fulfill({
@@ -1155,7 +1163,7 @@ test("what Autopilot did is said in words, with the rule and the reason, and a r
   const sheet = page.locator("#hub-autopilot");
   await sheet.getByRole("heading", { name: "Autopilot is on" }).waitFor();
   const rows = sheet.locator(".hub-ap-entry");
-  await rows.nth(3).waitFor();
+  await rows.nth(4).waitFor();
   const said = await rows.evaluateAll((all) =>
     all.map((row) => [
       row.querySelector(".hub-ap-title").textContent,
@@ -1176,7 +1184,14 @@ test("what Autopilot did is said in words, with the rule and the reason, and a r
     ],
     ["playground #11 · Crash on start", "Plan urgent issues", "Started"],
     ["playground #10 · Something later", "Close stale issue", "Handed over"],
+    // An error's words, shown as they are: its `*`, `_` and backticks mean nothing.
+    [
+      "playground #9 · Fix the build",
+      "Fix my failing checks · Pipeline start failed: no file matches *_test.rs in `src`",
+      "Failed",
+    ],
   ]);
+  assert.equal(await rows.nth(4).locator(".hub-ap-detail code").count(), 0);
   // The reason's `code` is drawn, not shown with its backticks, and no name of the server's
   // shows anywhere.
   assert.equal(await rows.nth(1).locator(".hub-ap-detail code").textContent(), "blocked");
