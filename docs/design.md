@@ -1682,13 +1682,29 @@ engineer turns on one by one.
   ran the pipeline. Pausing Autopilot or turning a rule off stops launches, not the step of
   a pipeline already launched.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
-  across every repository, one per repository. Every pipeline under way counts, the
-  engineer's own included, and so does one stopped at its Plan Gate: it holds its worktree
-  until the engineer answers, and plans waiting there do not pile up faster than they are
-  read. A launch while one of its agents has used `quotaPauseThresholdPercent` (10 to 100, 80
-  by default) of its quota window waits too: by the last reading the page's polls left, which
-  counts only when under 15 minutes old and only for windows that have not reset since, so a
-  page hidden for hours neither holds Autopilot back nor lets it past a limit on old numbers.
+  across every repository, one per repository. Every pipeline with an agent at work counts,
+  the engineer's own included. One stopped at its Plan Gate does not: it can wait there for
+  days with nothing running, and Autopilot's own planning rule would otherwise hold its
+  repository, and a slot, against everything else Autopilot does. What a gate still holds:
+  - **The next plan of its repository.** A launch that would itself stop at the Plan Gate
+    (the planning rule's) waits while a plan of its repository waits there, queued as
+    `deferredConcurrency` with "Deferred: a plan in this repository waits for your approval",
+    and launches once that gate is answered: plans waiting there do not pile up faster than
+    they are read, however many urgent issues a repository has. Reviews, CI fixes and
+    labelled issues stop at no gate, and are not held by one.
+  - **Its own item.** The plan owns its issue until it ends, so a launch for that very issue
+    is refused, and recorded as `skippedActivePipeline`. It is not queued, and so not tried
+    again: before, it waited behind the gate as any launch in that repository did.
+
+  A plan the engineer approves starts building beside whatever Autopilot launched in its
+  repository meanwhile, as that is the engineer's doing: the repository then has two running,
+  and Autopilot launches no third there until both are done. Only the repository's own limit
+  of live runs (`MAX_LIVE`, 3) can refuse the approval, and the plan is then put back at its
+  gate to be approved again. A launch while one of its agents has used
+  `quotaPauseThresholdPercent` (10 to 100, 80 by default) of its quota window waits too: by
+  the last reading the page's polls left, which counts only when under 15 minutes old and
+  only for windows that have not reset since, so a page hidden for hours neither holds
+  Autopilot back nor lets it past a limit on old numbers.
 - **The queue.** A launch that waits is queued, at most 16 (a 17th drops the oldest, which the
   history records), and tried again on the scheduler's thread every 30 seconds while any wait.
   One item waits once per rule: a launch queued for a rule and item already waiting takes the
@@ -1712,9 +1728,16 @@ engineer turns on one by one.
   and per-item launch counts persist in `<config dir>/autopilot-state.json` so restarts and the
   200-entry UI history cap never drop queued work or re-trigger already-launched items.
 - **On the page.** The Hub's Autopilot button counts the pipelines running in this window (the
-  engineer's own too, as the limit does) and the launches waiting. While any wait, Autopilot is
+  engineer's own too, and none that waits at its Plan Gate, as the limit does) and the
+  launches waiting. While any wait, Autopilot is
   not paused and the window is shown, the page looks again every 10 seconds (less often after
-  failed reads, to 15), so one that starts shows without a reload.
+  failed reads, to 15), so one that starts shows without a reload. Its sheet lists the last
+  12 things Autopilot did, each a row that opens its item: the item, then what the rule was
+  for, in the words of its switch in Settings, and the server's reason, drawn as one line of
+  Markdown (a failure's as plain text, being an error's own words); then the outcome in
+  plain words ("Started", "Waiting for a free slot", "Skipped: label") and its age. An
+  outcome or rule of a newer server that the page has no words for is said by its name,
+  spaced out (`ui/hub-sheets.js`, `autopilotOutcome`).
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
   kept in the background: opened without a window of its own, with no symbol index. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too
