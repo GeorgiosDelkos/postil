@@ -546,16 +546,16 @@ fn the_etag_shortcut_needs_a_recent_full_fetch_and_no_pull_request_waiting_on_gi
     let now = 100_000;
     let mut state = synced_state(now);
     assert!(
-        !state.etag_shortcut_allowed(now),
+        !state.etag_shortcut_allowed(now, FULL_REFRESH_SECS),
         "no full fetch in this process"
     );
     state.last_full_fetch = Some(now - FULL_REFRESH_SECS);
     assert!(
-        !state.etag_shortcut_allowed(now),
+        !state.etag_shortcut_allowed(now, FULL_REFRESH_SECS),
         "the full fetch is too old"
     );
     state.last_full_fetch = Some(now - 10);
-    assert!(state.etag_shortcut_allowed(now));
+    assert!(state.etag_shortcut_allowed(now, FULL_REFRESH_SECS));
 
     let pr = |checks: &str, mergeable: &str| {
         let mut item = evaluate_pr(
@@ -591,12 +591,12 @@ fn the_etag_shortcut_needs_a_recent_full_fetch_and_no_pull_request_waiting_on_gi
         item
     };
     state.items = vec![pr("passing", "MERGEABLE")];
-    assert!(state.etag_shortcut_allowed(now));
+    assert!(state.etag_shortcut_allowed(now, FULL_REFRESH_SECS));
     // A CI result or a computed mergeability never shows in the events feed.
     state.items = vec![pr("pending", "MERGEABLE")];
-    assert!(!state.etag_shortcut_allowed(now));
+    assert!(!state.etag_shortcut_allowed(now, FULL_REFRESH_SECS));
     state.items = vec![pr("passing", "UNKNOWN")];
-    assert!(!state.etag_shortcut_allowed(now));
+    assert!(!state.etag_shortcut_allowed(now, FULL_REFRESH_SECS));
     // Pending on a pull request untouched for an hour: a run stuck in a queue, left to the
     // next full fetch. Touched within it, or at a time ahead of now, it still holds it off.
     let mut stuck = pr("pending", "MERGEABLE");
@@ -607,7 +607,11 @@ fn the_etag_shortcut_needs_a_recent_full_fetch_and_no_pull_request_waiting_on_gi
     ] {
         stuck.updated_at = updated.to_owned();
         state.items = vec![stuck.clone()];
-        assert_eq!(state.etag_shortcut_allowed(now), allowed, "{updated}");
+        assert_eq!(
+            state.etag_shortcut_allowed(now, FULL_REFRESH_SECS),
+            allowed,
+            "{updated}"
+        );
     }
     // Checks that wait only on a deployment's approval may wait for days: left to the next
     // full fetch, as a draft is. One still running beside them is not.
@@ -621,17 +625,20 @@ fn the_etag_shortcut_needs_a_recent_full_fetch_and_no_pull_request_waiting_on_gi
     let mut waiting = pr("pending", "MERGEABLE");
     waiting.checks = vec![check("COMPLETED"), check("SUCCESS"), check("WAITING")];
     state.items = vec![waiting.clone()];
-    assert!(state.etag_shortcut_allowed(now));
+    assert!(state.etag_shortcut_allowed(now, FULL_REFRESH_SECS));
     for running in ["IN_PROGRESS", "PENDING", "QUEUED"] {
         waiting.checks.push(check(running));
         state.items = vec![waiting.clone()];
-        assert!(!state.etag_shortcut_allowed(now), "{running}");
+        assert!(
+            !state.etag_shortcut_allowed(now, FULL_REFRESH_SECS),
+            "{running}"
+        );
         waiting.checks.pop();
     }
     waiting.checks = vec![check("COMPLETED")];
     state.items = vec![waiting];
     assert!(
-        !state.etag_shortcut_allowed(now),
+        !state.etag_shortcut_allowed(now, FULL_REFRESH_SECS),
         "pending, with nothing waiting"
     );
 }
@@ -1014,10 +1021,10 @@ fn a_pull_request_postil_changed_is_settling_until_its_checks_are_told_and_follo
 
     let early = state(pr("a", Some("success")), told - 1, None);
     assert_eq!(says(&early, told), (true, true), "fetched too soon");
-    assert!(!early.etag_shortcut_allowed(told));
+    assert!(!early.etag_shortcut_allowed(told, FULL_REFRESH_SECS));
     let done = state(pr("a", Some("success")), told, None);
     assert_eq!(says(&done, told), (false, false));
-    assert!(done.etag_shortcut_allowed(told));
+    assert!(done.etag_shortcut_allowed(told, FULL_REFRESH_SECS));
     let runs = state(pr("a", Some("pending")), told, None);
     assert_eq!(says(&runs, told), (false, true), "its checks run");
     let mut unknown = state(pr("a", Some("success")), told, None);
@@ -1122,4 +1129,28 @@ fn a_followed_repository_is_synced_every_few_seconds_but_still_backs_off() {
     lock(&manager.inner).repos[0].selected = false;
     manager.follow_pr(&path, "7", None);
     assert_eq!(lock(&manager.inner).by_path[&path].followed, Vec::new());
+}
+
+#[test]
+fn a_full_fetch_is_owed_each_interval_with_autopilot_on_and_each_15_minutes_with_it_off() {
+    let pace = |interval_secs, autopilot| SyncPace {
+        interval_secs,
+        autopilot,
+    };
+    assert_eq!(pace(60, true).full_refresh_secs(), 60);
+    assert_eq!(pace(60, false).full_refresh_secs(), FULL_REFRESH_SECS);
+    assert_eq!(
+        pace(3_600, true).full_refresh_secs(),
+        FULL_REFRESH_SECS,
+        "never longer than with Autopilot off"
+    );
+    assert_eq!(pace(3_600, false).full_refresh_secs(), FULL_REFRESH_SECS);
+
+    let now = 100_000;
+    let mut state = synced_state(now);
+    state.last_full_fetch = Some(now - 59);
+    assert!(state.etag_shortcut_allowed(now, 60));
+    state.last_full_fetch = Some(now - 60);
+    assert!(!state.etag_shortcut_allowed(now, 60));
+    assert!(state.etag_shortcut_allowed(now, FULL_REFRESH_SECS));
 }

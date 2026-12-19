@@ -1701,7 +1701,10 @@ fn a_wake_before_the_scheduler_starts_leaves_its_grace_in_place() {
     let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counted = Arc::clone(&ticks);
     fake.hub.start_scheduler(
-        Arc::new(|| Duration::from_secs(600)),
+        Arc::new(|| SyncPace {
+            interval_secs: 600,
+            autopilot: false,
+        }),
         Arc::new(|| false),
         Arc::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
@@ -1737,7 +1740,10 @@ fn the_scheduler_syncs_a_selected_repository_when_woken_and_ends_when_stopped() 
     let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let counted = Arc::clone(&ticks);
     fake.hub.start_scheduler(
-        Arc::new(|| Duration::from_secs(600)),
+        Arc::new(|| SyncPace {
+            interval_secs: 600,
+            autopilot: false,
+        }),
         Arc::new(|| false),
         Arc::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
@@ -1746,7 +1752,10 @@ fn the_scheduler_syncs_a_selected_repository_when_woken_and_ends_when_stopped() 
     );
     // Started twice, it runs once.
     fake.hub.start_scheduler(
-        Arc::new(|| Duration::from_secs(600)),
+        Arc::new(|| SyncPace {
+            interval_secs: 600,
+            autopilot: false,
+        }),
         Arc::new(|| false),
         Arc::new(|| panic!("a second scheduler")),
     );
@@ -2285,4 +2294,126 @@ fn an_evaluation_s_duplicate_is_kept_only_for_an_older_open_issue_of_the_reposit
     assert!(!fake.hub.is_open_issue(&fake.repo, 12), "a pull request");
     assert!(!fake.hub.is_open_issue(&fake.repo, 11));
     assert!(!fake.hub.is_open_issue("/no/such/repository", 13));
+}
+
+/// Moves `fake`'s last sync and full fetch `secs` back, as though that long had passed.
+fn age_sync(fake: &Fake, secs: u64) {
+    let mut inner = lock(&fake.hub.inner);
+    let state = inner.by_path.get_mut(&fake.repo).unwrap();
+    let then = now_secs() - secs;
+    state.last_synced = Some(then);
+    state.last_full_fetch = Some(then);
+}
+
+#[test]
+fn with_autopilot_on_each_sync_at_the_interval_reads_the_lists_though_the_feed_is_unchanged() {
+    let fake = Fake::new("hub-sync-autopilot-pace");
+    fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]", "", 0);
+    fake.answer("issues", &issues(&[1]), "", 0);
+    fake.answer("prs", "[]", "", 0);
+    // The first sync tells the items' host, the second takes the feed's etag.
+    fake.sync(false);
+    fake.sync(false);
+    fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
+    let lists = || {
+        fake.calls()
+            .iter()
+            .filter(|call| call.starts_with("issue list"))
+            .count()
+    };
+    let set_pace = |autopilot: bool| {
+        lock(&fake.hub.inner).pace = Some(SyncPace {
+            interval_secs: 60,
+            autopilot,
+        });
+    };
+
+    // Autopilot off: a minute after a full fetch, an unchanged feed stands in for one.
+    set_pace(false);
+    age_sync(&fake, 60);
+    let before = lists();
+    fake.sync(false);
+    assert_eq!(lists(), before, "the shortcut holds with Autopilot off");
+
+    // Autopilot on, with the same interval: the lists are read again, as the feed may not
+    // show a push made outside Postil for minutes.
+    set_pace(true);
+    age_sync(&fake, 60);
+    fake.sync(false);
+    assert_eq!(lists(), before + 1, "a full fetch at the interval");
+    // Sooner than the interval (a sync woken early), the shortcut still holds.
+    fake.sync(false);
+    assert_eq!(lists(), before + 1, "no full fetch before the interval");
+
+    // Turned off again: the next sync at the interval takes the shortcut once more.
+    set_pace(false);
+    age_sync(&fake, 60);
+    fake.sync(false);
+    assert_eq!(
+        lists(),
+        before + 1,
+        "the shortcut is back with Autopilot off"
+    );
+    // But not past `FULL_REFRESH_SECS`.
+    age_sync(&fake, FULL_REFRESH_SECS);
+    fake.sync(false);
+    assert_eq!(lists(), before + 2, "a full fetch every 15 minutes still");
+}
+
+#[test]
+fn the_scheduler_s_pace_holds_from_its_next_sync_and_starts_none_for_a_repository_under_way() {
+    let fake = Fake::new("hub-sync-due-pace");
+    let other = fake.dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    Repo::init(&other).unwrap();
+    let other = other.to_string_lossy().into_owned();
+    {
+        let mut inner = lock(&fake.hub.inner);
+        for (path, selected) in [(&fake.repo, true), (&other, false)] {
+            inner.repos.push(MonitoredRepo {
+                path: path.clone(),
+                selected,
+                added_at: 0,
+            });
+            inner.by_path.insert(
+                path.clone(),
+                RepoSyncState {
+                    // Under way, for the selected one.
+                    syncing: selected,
+                    generation: 7,
+                    last_synced: Some(now_secs() - 3_600),
+                    ..RepoSyncState::default()
+                },
+            );
+        }
+    }
+    assert_eq!(lock(&fake.hub.inner).full_refresh_secs(), FULL_REFRESH_SECS);
+    let on = SyncPace {
+        interval_secs: 60,
+        autopilot: true,
+    };
+    fake.hub.sync_due(on, false);
+    let inner = lock(&fake.hub.inner);
+    assert_eq!(inner.pace, Some(on));
+    assert_eq!(inner.full_refresh_secs(), 60);
+    // Neither started a sync: one is under way, and the other is not selected.
+    for path in [&fake.repo, &other] {
+        assert_eq!(inner.by_path[path].generation, 7, "{path}");
+    }
+    assert_eq!(inner.sync_generation, 0);
+    drop(inner);
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+
+    fake.hub.sync_due(
+        SyncPace {
+            interval_secs: 60,
+            autopilot: false,
+        },
+        false,
+    );
+    assert_eq!(
+        lock(&fake.hub.inner).full_refresh_secs(),
+        FULL_REFRESH_SECS,
+        "Autopilot turned off holds from the next wake"
+    );
 }

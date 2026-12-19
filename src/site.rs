@@ -451,18 +451,24 @@ impl Site {
             };
             site.handle_hub_events(events, items);
         }));
-        let weak_interval = Arc::downgrade(self);
+        let weak_pace = Arc::downgrade(self);
         let weak_mem = Arc::downgrade(self);
         let weak_tick = Arc::downgrade(self);
         self.hub.start_scheduler(
             Arc::new(move || {
-                weak_interval
-                    .upgrade()
-                    .map_or(std::time::Duration::from_secs(600), |site| {
-                        std::time::Duration::from_secs(
-                            site.current_settings().autopilot().sync_interval_secs,
-                        )
-                    })
+                weak_pace.upgrade().map_or(
+                    crate::hub::SyncPace {
+                        interval_secs: 600,
+                        autopilot: false,
+                    },
+                    |site| {
+                        let settings = site.current_settings();
+                        crate::hub::SyncPace {
+                            interval_secs: settings.autopilot().sync_interval_secs,
+                            autopilot: settings.autopilot().enabled,
+                        }
+                    },
+                )
             }),
             Arc::new(move || {
                 weak_mem.upgrade().is_some_and(|site| {

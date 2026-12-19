@@ -466,6 +466,29 @@ const MAX_BACKOFF_SECS: u64 = 900;
 /// events `ETag` says: GitHub's events feed carries no check run or status events and can lag.
 const FULL_REFRESH_SECS: u64 = 15 * 60;
 
+/// How the scheduler syncs, from the settings it reads each time it wakes: a change to them
+/// holds from its next wake, which saving them asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SyncPace {
+    /// How long a repository goes between syncs (`autopilot.syncIntervalSecs`).
+    pub(crate) interval_secs: u64,
+    /// Autopilot is on: each sync at the interval reads the lists in full, as GitHub's events
+    /// feed can say nothing of a push for minutes, and Autopilot acts on what the Hub sees.
+    pub(crate) autopilot: bool,
+}
+
+impl SyncPace {
+    /// The longest a repository goes without a full fetch: the interval while Autopilot is on
+    /// (never longer than [`FULL_REFRESH_SECS`]), and [`FULL_REFRESH_SECS`] while it is off.
+    fn full_refresh_secs(self) -> u64 {
+        if self.autopilot {
+            self.interval_secs.min(FULL_REFRESH_SECS)
+        } else {
+            FULL_REFRESH_SECS
+        }
+    }
+}
+
 /// How long an issue created here is kept in the list though a full fetch leaves it out:
 /// a sync already under way fetched before it existed, and GitHub's list can lag behind its
 /// creation. Past it, an issue a fetch leaves out is taken as gone (closed since, say).
@@ -653,18 +676,19 @@ impl RepoSyncState {
         self.next_retry_at = now_secs().saturating_add(backoff_secs);
     }
 
-    /// Whether the events `ETag` may stand in for a full fetch: a full fetch landed within
-    /// [`FULL_REFRESH_SECS`], and no pull request waits on something the events feed does not
-    /// report (checks still running, mergeability GitHub has not computed yet). A draft marked
-    /// ready is not reported either, and is left to the next full fetch: drafts can stay drafts
-    /// for weeks, and holding the shortcut off for them would hold it off for good. So, for the
-    /// same reason, are checks that wait only on a deployment's approval, and checks still
-    /// pending on a pull request untouched for [`STALE_PENDING_SECS`] (a run queued for a
-    /// runner that is offline): the full fetch sees them end within [`FULL_REFRESH_SECS`].
-    fn etag_shortcut_allowed(&self, now: u64) -> bool {
+    /// Whether the events `ETag` may stand in for a full fetch: a full fetch landed less than
+    /// `full_refresh_secs` before `now` ([`SyncPace::full_refresh_secs`]), and no pull request
+    /// waits on something the events feed does not report (checks still running, mergeability
+    /// GitHub has not computed yet). A draft marked ready is not reported either, and is left
+    /// to the next full fetch: drafts can stay drafts for weeks, and holding the shortcut off
+    /// for them would hold it off for good. So, for the same reason, are checks that wait only
+    /// on a deployment's approval, and checks still pending on a pull request untouched for
+    /// [`STALE_PENDING_SECS`] (a run queued for a runner that is offline): the full fetch sees
+    /// them end within `full_refresh_secs`.
+    fn etag_shortcut_allowed(&self, now: u64, full_refresh_secs: u64) -> bool {
         let fresh = self
             .last_full_fetch
-            .is_some_and(|ts| ts <= now && now - ts < FULL_REFRESH_SECS);
+            .is_some_and(|ts| ts <= now && now - ts < full_refresh_secs);
         fresh
             && !self.is_following(now)
             && !self.items.iter().any(|item| {
@@ -728,9 +752,18 @@ struct Inner {
     seen: Option<crate::repo::FileStamp>,
     events: EventStore,
     event_seq: u64,
+    /// How the scheduler last said to sync ([`HubManager::sync_due`]); `None` until it has,
+    /// when Autopilot is taken as off.
+    pace: Option<SyncPace>,
 }
 
 impl Inner {
+    /// The longest a repository goes without a full fetch, at the pace last set.
+    fn full_refresh_secs(&self) -> u64 {
+        self.pace
+            .map_or(FULL_REFRESH_SECS, SyncPace::full_refresh_secs)
+    }
+
     /// Whether a sync of `path` may start: it is monitored still (it may have been removed
     /// since it was picked) and none is under way.
     fn syncable(&self, path: &str) -> bool {
@@ -881,6 +914,7 @@ impl HubManager {
                 // clock did since (`ev-<time>-<seq>`).
                 event_seq: events.highest_seq(),
                 events,
+                pace: None,
             })),
             on_events: Arc::new(Mutex::new(None)),
             scheduler: Arc::new(SchedulerControl::default()),
@@ -902,7 +936,7 @@ impl HubManager {
     /// [`PENDING_RETRY`], so a freed slot is used within that rather than a whole interval.
     pub(crate) fn start_scheduler(
         &self,
-        interval_fn: Arc<dyn Fn() -> Duration + Send + Sync>,
+        pace_fn: Arc<dyn Fn() -> SyncPace + Send + Sync>,
         use_memory_fn: Arc<dyn Fn() -> bool + Send + Sync>,
         on_tick: Arc<dyn Fn() -> bool + Send + Sync>,
     ) {
@@ -936,11 +970,14 @@ impl HubManager {
                     if control.stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    let interval =
-                        interval_fn().clamp(Duration::from_secs(30), Duration::from_secs(3600));
-                    manager.sync_due(interval.as_secs(), use_memory_fn());
+                    let asked = pace_fn();
+                    let pace = SyncPace {
+                        interval_secs: asked.interval_secs.clamp(30, 3600),
+                        ..asked
+                    };
+                    manager.sync_due(pace, use_memory_fn());
                     let pending = on_tick();
-                    wait = manager.next_due_wait(interval.as_secs());
+                    wait = manager.next_due_wait(pace.interval_secs);
                     if pending {
                         wait = wait.min(PENDING_RETRY);
                     }
@@ -1214,13 +1251,16 @@ impl HubManager {
         (self.notify)();
     }
 
-    /// Syncs selected monitored repositories whose cache is older than `interval_secs` and whose
-    /// backoff window has elapsed, using conditional `ETag` (`304 Not Modified`) checks to avoid
-    /// unnecessary full issue/PR fetches.
-    pub(crate) fn sync_due(&self, interval_secs: u64, use_memory: bool) {
+    /// Syncs selected monitored repositories whose cache is older than the `pace`'s interval and
+    /// whose backoff window has elapsed, using conditional `ETag` (`304 Not Modified`) checks to
+    /// avoid unnecessary full issue/PR fetches, as often as the `pace` lets them
+    /// ([`SyncPace::full_refresh_secs`]). One under way is not synced again until it ends.
+    pub(crate) fn sync_due(&self, pace: SyncPace, use_memory: bool) {
         self.follow_file();
+        let interval_secs = pace.interval_secs;
         let due_paths: Vec<String> = {
-            let inner = lock(&self.inner);
+            let mut inner = lock(&self.inner);
+            inner.pace = Some(pace);
             // Under the lock, as in `next_due_wait`.
             let now = now_secs();
             let mut selected_due = Vec::new();
@@ -2620,6 +2660,7 @@ impl HubManager {
         };
         let (prev_by_key, prev_etag, shortcut) = {
             let mut inner = lock(&self.inner);
+            let full_refresh_secs = inner.full_refresh_secs();
             let Some(state) = inner.by_path.get_mut(path) else {
                 return Ok(SyncFetch::Stale);
             };
@@ -2634,8 +2675,9 @@ impl HubManager {
                 .map(|i| ((i.kind, i.number), i.clone()))
                 .collect::<HashMap<(WorkKind, u64), HubItem>>();
             let etag = state.events_etag.clone();
-            let shortcut =
-                !wanted && state.has_synced_once && state.etag_shortcut_allowed(now_secs());
+            let shortcut = !wanted
+                && state.has_synced_once
+                && state.etag_shortcut_allowed(now_secs(), full_refresh_secs);
             (prev_map, etag, shortcut)
         };
 

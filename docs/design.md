@@ -1541,7 +1541,17 @@ engineer turns on one by one.
   issue and pull request lists. It is not taken:
   - by Sync all or the sync an add starts, which always fetch in full, nor by the next sync
     of a repository Sync all found already syncing;
-  - with no full fetch in the last 15 minutes, or none since the start;
+  - with no full fetch in the last 15 minutes, or none since the start; while Autopilot is
+    on, with none within its sync interval (`autopilot.syncIntervalSecs`, or 15 minutes when
+    that is longer), so each sync at the interval fetches in full. GitHub's events feed can say
+    nothing of a push for many minutes (a push made outside Postil was once seen 11 minutes
+    late), and Autopilot acts on new pushes, checks, issues and pull requests, which it then
+    sees within one interval. A sync woken sooner than the interval may still take the
+    shortcut. The scheduler reads the setting at each wake, and saving the settings wakes it,
+    so turning Autopilot on or off or changing the interval holds from the next sync, without
+    a restart. Only selected repositories are synced, one sync of a repository at a time (one
+    under way is not started again), four at once, and a failed sync's backoff stands, a rate
+    limit included, so a slow full fetch neither stacks nor retries early;
   - while a pull request Postil just changed is followed (above);
   - while a pull request's checks are pending or its mergeability is unknown, which change
     without an event. Checks that wait only on a deployment's approval (which can take days)
