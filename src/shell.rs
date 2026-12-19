@@ -302,6 +302,13 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     // it has closed the site, or the quit deadline passed (`QUIT_WAIT`) with the site still
     // open, and a request it may be on would wait for this thread's run loop, which has
     // stopped. The process ending stops it.
+    //
+    // A request still unanswered, on a worker or dropped after the close, holds its own
+    // reference to the native webview. If it let go last, the webview would be freed off the
+    // main thread, which AppKit does not allow. One reference is kept until the process ends,
+    // as wry did itself before 0.58.
+    #[cfg(target_os = "macos")]
+    objc2::rc::Retained::into_raw(wry::WebViewExtMacOS::webview(&webview));
     drop(webview);
     drop(window);
     if timed_out {

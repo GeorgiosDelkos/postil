@@ -20,10 +20,10 @@ dictation = ["dep:block2", "dep:objc2-avf-audio", "dep:objc2-speech"]
 [dependencies]
 # The system webview (WKWebView on macOS) that draws the page. `os-webview` is the webview
 # itself and is required on every platform.
-wry = { version = "0.57.3", default-features = false, features = ["os-webview"] }
+wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
 # The window and event loop the webview lives in. `rwh_06` is the window-handle version wry
 # builds against.
-tao = { version = "0.37.3", default-features = false, features = ["rwh_06"] }
+tao = { version = "0.38.0", default-features = false, features = ["rwh_06"] }
 # JSON for the page: the file list and the highlighted lines.
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std", "raw_value"] }
