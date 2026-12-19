@@ -121,6 +121,22 @@ impl Runner {
                 _ => None,
             };
 
+            // Kept before the prompt goes, so the session is on record when the turn ends: a
+            // follow-up sent the moment it ends reopens it. Written before the slots lock is
+            // taken, as `keep_session` must be.
+            if let Ok(opened) = &opened {
+                let under = OpenedUnder {
+                    choice: &pending.agent,
+                    cwd: &pending.thread.path,
+                    // Whether the agent was asked with team memory, which a follow-up asks
+                    // the same way: one that refused it is reopened with it asked again, and
+                    // refuses it as it did, saying so.
+                    mcp: !servers.is_empty(),
+                    sandboxed: pending.untrusted_checkout,
+                };
+                let session = resume::reopenable(&opened.agent);
+                runner.keep_session(&pending.thread, &pending.run, session, &under);
+            }
             let mut slots = runner.slots();
             if slots.let_go(&id, generation) {
                 // The run already says why. An agent that started after all is stopped by
@@ -137,17 +153,6 @@ impl Runner {
                     failed(&error);
                 }
                 Ok(opened) => {
-                    let session = resume::reopenable(&opened.agent);
-                    // Whether the agent was asked with team memory, which a follow-up asks
-                    // the same way: one that refused it is reopened with it asked again, and
-                    // refuses it as it did, saying so.
-                    let mcp = !servers.is_empty();
-                    let (choice, thread, run) = (
-                        pending.agent.clone(),
-                        pending.thread.clone(),
-                        Arc::clone(&pending.run),
-                    );
-                    let sandboxed = pending.untrusted_checkout;
                     Self::finish_opened_session(
                         slot,
                         pending,
@@ -156,13 +161,6 @@ impl Runner {
                         available_commands.as_deref(),
                     );
                     drop(slots);
-                    let under = OpenedUnder {
-                        choice: &choice,
-                        cwd: &thread.path,
-                        mcp,
-                        sandboxed,
-                    };
-                    runner.keep_session(&thread, &run, session, &under);
                 }
             }
             (runner.notify)();
