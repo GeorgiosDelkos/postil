@@ -1046,23 +1046,24 @@ patterns.
   worktree by deleting git's record of it, the lock with it, so it never unlocks one. Chosen
   2026-11-25 over locking only while a run is live, which the design said before: that takes
   two git calls per run and a sweep to unlock what a crash left locked, and guards less.
-- **The record** is `<git dir>/postil/threads.json` (version 8), one entry per thread: `id`,
+- **The record** is `<git dir>/postil/threads.json` (version 9), one entry per thread: `id`,
   its first run; `path`, the worktree's absolute path; `branch`; `fork`, the commit it starts
   from; `base`, the branch `HEAD` was on at send; `tip`, the last commit Postil made or found,
   before or after a run; `lastRun`, when its latest run started, in milliseconds since the
   Unix epoch; `skipped`, what the worktree was not given; and `state`: `open`, `evicted`,
   `applied` or `discarded`; and `pullRequest`, once one is opened, with its `url` and `state`
-  (`open`, `merged` or `closed`) as last read, `isDraft` and `lastPushed` (the tip last pushed
+  (`open`, `merged` or `closed`) as last read, `isDraft`, `isDraftAt` (when that was learned,
+  in seconds) and `lastPushed` (the tip last pushed
   to it, or the head `gh` gave as a pipeline of the pull request started), `lastPushedAt`
   (when that was recorded, in seconds), and `targetRef`, the branch on the remote a push goes
   to when it is not the thread's own; and `mode`, `work` or `read` (an ask's thread, which
   clones no build folders and cannot be applied, reviewed or opened as a pull request); and
   `session`, the ACP session a follow-up reopens (section "Follow-ups"): its `id`, `run`, the
   latest run sent to it, the `agent`, `command` and `model` it ran, its `cwd`, and whether it
-  was asked with team memory (`mcp`) and ran in the sandbox (`sandboxed`). Only version 8 is read, and
-  versions 6 and 7, which lack only `lastPushedAt` (added in 7) and `session` (added in 8) and
-  are read as they are (decided with the owner on 2026-12-10 that no older shape is read; each
-  is the shape of 8 with optional fields fewer, an exception the owner approved on 2026-12-19,
+  was asked with team memory (`mcp`) and ran in the sandbox (`sandboxed`). Only version 9 is read, and
+  versions 6, 7 and 8, which lack only `lastPushedAt` (added in 7), `session` (added in 8) and
+  `isDraftAt` (added in 9) and are read as they are (decided with the owner on 2026-12-10 that
+  no older shape is read; each is the shape of 9 with optional fields fewer, an exception the owner approved on 2026-12-19,
   as an older Postil, whose record denies unknown fields, would otherwise fail on the new field
   rather than refuse the version): a record of any other version, older or newer, is refused
   with its version named and left as it is, never read as no threads, since the sweep would

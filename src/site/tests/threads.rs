@@ -489,12 +489,12 @@ fn an_unreadable_thread_record_fails_the_send_and_is_never_written_over() {
 
     // A record of another version, newer or older, is refused, not read as this version or
     // as no threads, and kept.
-    for version in [9, 5] {
+    for version in [10, 5] {
         let other = format!(r#"{{"version": {version}, "threads": []}}"#);
         fs::write(&record, &other).unwrap();
         let (status, body) = send(&site, &["N1"]);
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-        let wanted = format!("version {version}, and this build of Postil reads version 8");
+        let wanted = format!("version {version}, and this build of Postil reads version 9");
         assert!(body.contains(&wanted), "{body}");
         assert_eq!(fs::read_to_string(&record).unwrap(), other);
     }
