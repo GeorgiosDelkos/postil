@@ -630,6 +630,10 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     // How full the context window of the agent session of the thread that starts at run `root`
     // is, as last read: `{ run, used, size }`, or null while it has none open.
     contextOf: (root) => contexts.get(root) ?? null,
+    // The same, by the run a follow-up would go on from in that session (`run` of the entry):
+    // a pipeline stage's run shows it only while its own agent would take the next follow-up,
+    // never a reviewer's run beside it in the thread.
+    contextOfRun: (id) => [...contexts.values()].find((context) => context.run === id) ?? null,
     started,
     startReview,
     thread,
