@@ -18,6 +18,7 @@ import {
   agentLogoIcon,
   el,
   focusUnlessTyping,
+  forgetArmed,
   keepFocus,
   postilCheckbox,
   showToast,
@@ -491,6 +492,8 @@ export function runsView({
 
     const moved = ui.selectedKey !== ui.shownKey;
     ui.shownKey = ui.selectedKey;
+    // Another thread or part: what was armed in the one left is not armed here.
+    if (moved) forgetArmed();
     keepFocus(ui.embeddedHost, () =>
       renderDetailPane(tree, pipelines, liveRuns, knownViews, notes),
     );
@@ -2604,7 +2607,7 @@ export function runsView({
       const back = confirmPill(
         "Take the merge back",
         () => void runThreadPrAction(root.id, "api/thread/take-back-merge", { thread: root.id }),
-        { key: `take-back:${root.id}`, disabled, icon: "trash" },
+        { key: `take-back:${root.id}`, armKey: `take-back:${root.id}`, disabled, icon: "trash" },
       );
       back.title =
         "Abort the merge: the branch goes back to where it was, and what was resolved is kept under a ref";
@@ -3095,6 +3098,8 @@ export function runsView({
     ui.embeddedRootKey = null;
     ui.embeddedPrViewTab = null;
     ui.selectedKey = null;
+    // Left: a thread come back to is drawn at rest.
+    forgetArmed();
     ui.detailDigest = null;
     ui.dom?.shell.remove();
     ui.activePermissionRunId = null;

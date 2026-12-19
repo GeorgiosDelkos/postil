@@ -23,11 +23,14 @@ export function iconButton(icon, label, run, { key = null, disabled = false, pre
 }
 
 // An icon button for what cannot be taken back: held down, or clicked twice, it runs `act`.
-export function holdButton(icon, label, act, { key = null, disabled = false } = {}) {
+// `armKey`, which names what it acts on, keeps it armed when the view is drawn again
+// (dom.js, `actOnSecondClick`).
+export function holdButton(icon, label, act, { key = null, disabled = false, armKey = null } = {}) {
   const button = iconButton(icon, `${label} (hold, or click twice)`, null, { key, disabled });
   button.setAttribute("aria-label", label);
   const say = (text) => button.setAttribute("aria-label", text);
   actOnSecondClick(button, {
+    armKey,
     arm: () => {
       button.classList.add("is-armed");
       say(`Confirm ${label}`);
@@ -58,11 +61,13 @@ export function pill(
 }
 
 // A pill that asks once more before it acts: its second click, or a hold, runs `act`.
-export function confirmPill(label, act, options = {}) {
+// `options` are `pill`'s, and `armKey`, as `holdButton` takes it.
+export function confirmPill(label, act, { armKey = null, ...options } = {}) {
   const button = pill(label, null, options);
   const text = button.lastChild;
   button.title = `${label} (hold, or click twice)`;
   actOnSecondClick(button, {
+    armKey,
     arm: () => {
       button.classList.add("is-armed");
       text.textContent = `Confirm ${label.toLowerCase()}`;
