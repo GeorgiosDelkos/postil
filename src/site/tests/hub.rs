@@ -4031,7 +4031,10 @@ fn an_issue_that_came_while_autopilot_was_off_is_built_once_it_is_turned_on() {
     assert_eq!(launches_of(&site, 25), 1, "{}", get_json(&site, AUTOPILOT));
     wait_until_completed(&runner, 25);
     assert!(!site.catch_up_autopilot(), "idle");
-    let entries = entries_of(&site);
+    // Each run's end is recorded once its pipeline completed.
+    wait_until("the runs' ends were never recorded", || {
+        entries_of(&site) == 4
+    });
 
     // Off and on again: what was built is not built again, though commented on meanwhile,
     // and nothing is said of it.
@@ -4041,7 +4044,7 @@ fn an_issue_that_came_while_autopilot_was_off_is_built_once_it_is_turned_on() {
     turn_autopilot(&site, false);
     turn_autopilot(&site, true);
     assert!(!site.catch_up_autopilot());
-    assert_eq!(entries_of(&site), entries, "{}", get_json(&site, AUTOPILOT));
+    assert_eq!(entries_of(&site), 4, "{}", get_json(&site, AUTOPILOT));
     for number in [24, 25] {
         let built = runner
             .pipelines()
@@ -4348,7 +4351,9 @@ fn a_labelled_issue_its_evaluation_finds_easy_is_built_then() {
     site.consider_evaluated_issue(&item);
     assert_eq!(said_of(&site, 24).len(), 1);
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 24);
-    let said = said_of(&site, 24).len();
+    wait_until("the run's end was never recorded", || {
+        said_of(&site, 24).len() == 2
+    });
 
     // Built, a plan that would wait for the signed-in user is not queued either.
     site.autopilot.set_gh_user("github.com", None);
@@ -4356,7 +4361,7 @@ fn a_labelled_issue_its_evaluation_finds_easy_is_built_then() {
     commented.revision = format!("{}-commented", commented.revision);
     site.consider_evaluated_issue(&commented);
     let view = get_json(&site, AUTOPILOT);
-    assert_eq!(said_of(&site, 24).len(), said, "{view}");
+    assert_eq!(said_of(&site, 24).len(), 2, "{view}");
     assert_eq!(view["pendingCount"], 0, "{view}");
 }
 
@@ -4521,4 +4526,86 @@ fn a_failure_that_came_while_autopilot_was_off_is_taken_up_on_catching_up() {
     turn_autopilot(&site, true);
     site.catch_up_autopilot();
     assert_eq!(fixes(&site), ["launched"], "{}", get_json(&site, AUTOPILOT));
+}
+
+/// What a rule took up of an item is told by the item and the rule: a plan queued for it, or
+/// an entry at the revision it is at; not one of another item, rule or revision.
+#[test]
+fn what_a_rule_took_up_is_told_by_its_item_rule_and_revision() {
+    let repo = TempRepo::new("autopilot-considered");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    let path = repo.root.to_string_lossy().into_owned();
+    let queued = sample_auto_issue(&path, 24, "Fix the typo");
+    let other = sample_auto_issue(&path, 25, "Fix the typo");
+    let plan = crate::autopilot::AutopilotPlan {
+        rule: crate::autopilot::AutopilotRule::ImplementEasyIssue,
+        lane: crate::lane::Lane::Easy,
+        writable_pr: false,
+        human_gate: false,
+        reason: "Easy".to_owned(),
+    };
+    site.autopilot.enqueue_pending(queued.clone(), plan);
+    let considered = |item: &crate::hub::HubItem, rule| site.autopilot.considered(item, rule);
+    assert!(considered(
+        &queued,
+        crate::autopilot::AutopilotRule::ImplementEasyIssue
+    ));
+    assert!(!considered(
+        &queued,
+        crate::autopilot::AutopilotRule::PlanIssue
+    ));
+    assert!(!considered(
+        &other,
+        crate::autopilot::AutopilotRule::ImplementEasyIssue
+    ));
+
+    site.autopilot.record(
+        &other,
+        crate::autopilot::AutopilotRecord {
+            rule: crate::autopilot::AutopilotRule::ImplementEasyIssue,
+            outcome: crate::autopilot::AutopilotOutcome::SkippedNotMyIssue,
+            detail: "Not mine".to_owned(),
+            pipeline_id: None,
+        },
+    );
+    assert!(considered(
+        &other,
+        crate::autopilot::AutopilotRule::ImplementEasyIssue
+    ));
+    let mut commented = other;
+    commented.revision = format!("{}-commented", commented.revision);
+    assert!(!considered(
+        &commented,
+        crate::autopilot::AutopilotRule::ImplementEasyIssue
+    ));
+}
+
+/// A repository with a pipeline running takes no launch of a catch-up, though the limit
+/// allows more: the rest waits, unqueued and unrecorded.
+#[test]
+fn a_catch_up_launches_one_at_a_time_in_a_repository() {
+    let repo = TempRepo::new("autopilot-catch-up-per-repo");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    set_autopilot(&site, |ap| {
+        ap["enabled"] = serde_json::json!(false);
+        ap["maxConcurrentPipelines"] = serde_json::json!(2);
+    });
+    let path = repo.root.to_string_lossy().into_owned();
+    site.hub.seed_snapshot(
+        &path,
+        vec![
+            sample_auto_issue(&path, 24, "Fix the typo in the fee note"),
+            sample_auto_issue(&path, 25, "Fix the typo in the tooltip"),
+        ],
+    );
+    turn_autopilot(&site, true);
+    assert!(site.catch_up_autopilot());
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(launches_of(&site, 24), 1, "{view}");
+    assert_eq!(said_of(&site, 25), [], "{view}");
+    assert_eq!(view["pendingCount"], 0, "{view}");
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 24);
 }
