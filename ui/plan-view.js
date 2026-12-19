@@ -3,7 +3,15 @@
 // judge and publish.
 
 import { confirmPill, hero, iconButton, peekRow, pill } from "./cockpit-parts.js";
-import { agentLogoIcon, el, keepFocus, postilCheckbox, uiIcon, webUrl } from "./dom.js";
+import {
+  agentLogoIcon,
+  el,
+  forgetArmed,
+  keepFocus,
+  postilCheckbox,
+  uiIcon,
+  webUrl,
+} from "./dom.js";
 import { formatAge, laneLabel, parseIssueLabels } from "./hub.js";
 import { itemFrame, linksKey } from "./item-frame.js";
 import { fillMarkdown, markdownView } from "./markdown-view.js";
@@ -995,7 +1003,7 @@ export function planView({
     const remove = confirmPill("Delete", () => void deletePlan(plan), {
       icon: "trash",
       disabled: Boolean(plan.activeRunId),
-      key: "plan-delete",
+      key: `plan-delete:${plan.id}`,
     });
     nodes.push(lanes, save, remove);
     return nodes;
@@ -1123,6 +1131,11 @@ export function planView({
     if (!isRendered() || !ui.dom) return;
     const { dom } = ui;
     const plan = currentPlan();
+    // Another plan, or none: what was armed in the one left is not armed here.
+    if ((plan?.id ?? null) !== ui.armedFor) {
+      ui.armedFor = plan?.id ?? null;
+      forgetArmed();
+    }
     if (!plan) {
       ui.mainDigest = null;
       ui.liveRefs = null;

@@ -8798,10 +8798,18 @@ test("a merge left under way is shown on its thread, with the ways to go on with
   const leading = '[data-focus-key$=":R1"]:is(.is-main, .dock-main)';
   assert.equal(await page.locator(`#hub ${leading}:not([data-focus-key^="resolve:"])`).count(), 0);
 
-  // Taking it back throws resolutions away: asked twice, then sent to its own route.
+  // Taking it back throws resolutions away: asked twice, then sent to its own route. The
+  // thread read again between the clicks (the window regaining the focus reads every thread
+  // again) draws the view again, and the button drawn in place of the one clicked is still
+  // armed: the second click acts, where it would arm once more.
   await back.click();
   assert.deepEqual(asked, []);
-  await view.locator('button[data-focus-key="take-back:R1"]').click();
+  const clicked = await view
+    .locator('button[data-focus-key="take-back:R1"].is-armed')
+    .elementHandle();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await until(page, (button) => !button.isConnected, clicked);
+  await view.locator('button[data-focus-key="take-back:R1"].is-armed').click();
   const deadline = Date.now() + 4000;
   while (asked.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
   assert.deepEqual(asked, [["take-back-merge", { thread: "R1" }]]);

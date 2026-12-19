@@ -364,7 +364,7 @@ export function notesTray({
     const button = el("button", "note-delete", "×");
     button.type = "button";
     button.setAttribute("aria-label", `Delete note ${note.id}`);
-    button.dataset.focusKey = `delete:${note.id}`;
+    button.dataset.focusKey = `note-delete:${note.id}`;
     actOnSecondClick(button, {
       area: item,
       arm: () => {

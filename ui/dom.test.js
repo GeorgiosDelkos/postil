@@ -6,6 +6,7 @@ import {
   HOLD_MS,
   actOnSecondClick,
   composingGate,
+  forgetArmed,
   isComposing,
   keepFocus,
   latestOnly,
@@ -112,6 +113,127 @@ test("an armed button disarms on its own after a while, and acting starts over",
   t.mock.timers.tick(1);
   fire(button, "blur");
   assert.deepEqual(calls.slice(3), ["act", "arm", "disarm"]);
+});
+
+// Draws buttons as a view does, each logged in `calls` under its name: `armKey` is
+// `actOnSecondClick`'s, and `focusKey` the button's own.
+function drawer(calls) {
+  return (name, { armKey = null, focusKey = null } = {}) => {
+    const button = Object.assign(new EventTarget(), {
+      dataset: focusKey ? { focusKey } : {},
+      isConnected: true,
+    });
+    actOnSecondClick(button, {
+      armKey,
+      arm: () => calls.push(`${name} arm`),
+      disarm: () => calls.push(`${name} disarm`),
+      act: () => calls.push(`${name} act`),
+    });
+    return button;
+  };
+}
+
+const click = (button) => button.dispatchEvent(new Event("click"));
+
+test("a button drawn again in place of one armed is armed, until the first would disarm", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  forgetArmed();
+  const calls = [];
+  const drawn = drawer(calls);
+  const draw = (name, armKey = "take-back:R1") => drawn(name, { armKey });
+  const first = draw("first");
+  click(first);
+  t.mock.timers.tick(1000);
+  // Drawn again: the old one is taken out, and the blur its removal may send disarms nothing.
+  const second = draw("second");
+  first.isConnected = false;
+  first.dispatchEvent(new Event("blur"));
+  // One of another key is not.
+  draw("other", "take-back:R2");
+  assert.deepEqual(calls, ["first arm", "second arm"]);
+  click(second);
+  assert.deepEqual(calls.slice(2), ["second act"]);
+  // Acted on, the next one drawn is not armed.
+  const third = draw("third");
+  click(third);
+  assert.deepEqual(calls.slice(3), ["third arm"]);
+
+  // Drawn again late, it disarms when the first would have, and one drawn after is not armed.
+  calls.length = 0;
+  t.mock.timers.tick(ARMED_FOR_MS - 1);
+  const fourth = draw("fourth");
+  third.isConnected = false;
+  t.mock.timers.tick(1);
+  draw("fifth");
+  assert.deepEqual(calls, ["fourth arm", "fourth disarm"]);
+
+  // Losing the focus while drawn disarms it, and the one drawn after it is not armed.
+  click(fourth);
+  fourth.dispatchEvent(new Event("blur"));
+  draw("sixth");
+  assert.deepEqual(calls.slice(2), ["fourth arm", "fourth disarm"]);
+});
+
+test("the same action drawn for another thing is never armed by the first one's click", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  forgetArmed();
+  const calls = [];
+  const draw = drawer(calls);
+  // WebKit focuses no clicked button, so no blur disarms plan A's Delete when plan B is opened.
+  const a = draw("A", { focusKey: "plan-delete:A" });
+  click(a);
+  t.mock.timers.tick(1500);
+  a.isConnected = false;
+  const b = draw("B", { focusKey: "plan-delete:B" });
+  click(b);
+  assert.deepEqual(calls, ["A arm", "B arm"], "one click on B only arms it");
+
+  // Nor with an `armKey`, which names the thing acted on.
+  calls.length = 0;
+  click(draw("R1", { armKey: "take-back:R1" }));
+  t.mock.timers.tick(1500);
+  click(draw("R2", { armKey: "take-back:R2" }));
+  assert.deepEqual(calls, ["R1 arm", "R2 arm"]);
+
+  // A focus key alone carries nothing, even the same one drawn again.
+  calls.length = 0;
+  forgetArmed();
+  click(draw("first", { focusKey: "discard-gate:P1" }));
+  draw("again", { focusKey: "discard-gate:P1" });
+  assert.deepEqual(calls, ["first arm"]);
+});
+
+test("going to another thread, item or plan forgets what was armed", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  forgetArmed();
+  const calls = [];
+  const draw = drawer(calls);
+  const first = draw("first", { armKey: "take-back:R1" });
+  click(first);
+  first.isConnected = false;
+  forgetArmed();
+  const back = draw("back", { armKey: "take-back:R1" });
+  assert.deepEqual(calls, ["first arm"], "drawn at rest on coming back");
+  click(back);
+  assert.deepEqual(calls, ["first arm", "back arm"]);
+});
+
+test("a hold that acts forgets what was armed", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  forgetArmed();
+  const calls = [];
+  const draw = drawer(calls);
+  const first = draw("first", { armKey: "delete:R1" });
+  click(first);
+  t.mock.timers.tick(100);
+  first.isConnected = false;
+  const held = draw("held", { armKey: "delete:R1" });
+  held.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0 }));
+  t.mock.timers.tick(HOLD_MS);
+  held.dispatchEvent(new Event("pointerup"));
+  held.dispatchEvent(new Event("click"));
+  draw("after", { armKey: "delete:R1" });
+  assert.deepEqual(calls, ["first arm", "held arm", "held act"]);
 });
 
 test("latestOnly sends one body at a time and skips those a newer one replaced", async () => {
