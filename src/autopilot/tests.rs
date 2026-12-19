@@ -1560,7 +1560,29 @@ fn a_review_launched_at_a_commit_counts_at_any_revision_of_it_and_across_process
     let mut prefix = ready.clone();
     prefix.head_oid = Some("ha1".to_owned());
     assert!(!two.has_reviewed_head(&prefix));
-    let mut no_head = ready;
+    let mut no_head = ready.clone();
     no_head.head_oid = None;
     assert!(!two.has_reviewed_head(&no_head));
+    // The same number and commit in another repository, or an issue, is not this pull request.
+    let mut elsewhere = draft.clone();
+    elsewhere.repo_path = "/elsewhere".to_owned();
+    let mut issue = draft.clone();
+    issue.kind = WorkKind::Issue;
+    let fresh = |name: &str| {
+        let dir = crate::testing::TempDir::new(name);
+        let manager = AutopilotManager::new(Some(dir.path().join("autopilot.json")));
+        (dir, manager)
+    };
+    let (_dir, other_repo) = fresh("autopilot-reviewed-elsewhere");
+    launched(&other_repo, &elsewhere, AutopilotOutcome::Launched);
+    launched(&other_repo, &issue, AutopilotOutcome::Launched);
+    assert!(!other_repo.has_reviewed_head(&ready));
+
+    // The launch is kept past the history that lists it, in the state file.
+    let (dir, kept) = fresh("autopilot-reviewed-kept");
+    launched(&kept, &draft, AutopilotOutcome::Launched);
+    drop(kept);
+    std::fs::remove_file(dir.path().join("autopilot.json")).unwrap();
+    let later = AutopilotManager::new(Some(dir.path().join("autopilot.json")));
+    assert!(later.has_reviewed_head(&ready));
 }
