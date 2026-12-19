@@ -904,6 +904,29 @@ fn a_finished_pipeline_another_window_moved_on_is_not_put_back_by_a_stale_copy()
 /// A pipeline between two stages holds no run, but its next stage starts in its thread
 /// with no request: the thread is not ended, forgotten or evicted meanwhile.
 #[test]
+fn only_the_current_stage_of_a_running_pipeline_is_a_running_stage() {
+    let dir = TempDir::new("pipeline-running-stage");
+    let runner = runner(&dir);
+    let staged = |id: &str, status| {
+        let mut pipeline = sample(id, WorkKind::Issue, status, &HARD);
+        pipeline.stages[0].run_id = Some(format!("{id}-stage"));
+        pipeline
+    };
+    insert(&runner, staged("R1", PipelineStatus::Running));
+    insert(&runner, staged("R2", PipelineStatus::Completed));
+    assert!(runner.is_running_stage("R1", "R1-stage"));
+    assert!(
+        !runner.is_running_stage("R1", "R1-follow-up"),
+        "an engineer's turn in the thread is no stage"
+    );
+    assert!(
+        !runner.is_running_stage("R2", "R2-stage"),
+        "a finished pipeline runs no stage"
+    );
+    assert!(!runner.is_running_stage("R3", "R3-stage"));
+}
+
+#[test]
 fn a_running_pipeline_s_thread_counts_as_busy_between_its_stages() {
     let dir = TempDir::new("pipeline-thread-busy");
     let runner = runner(&dir);
