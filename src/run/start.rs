@@ -182,10 +182,10 @@ impl Runner {
 
     /// Starts `pending`'s agent, with `servers`, looked for on `search_path`, and opens its
     /// session: the thread's session to reopen when `pending` names one, else a new one. An
-    /// agent that exits or falls silent as it reopens the session is let go, and a new process
-    /// opens a new session ([`Pending::fall_back`]); the one let go has a generation of its
-    /// own, so what it still reports is dropped. `None` when the agent was let go meanwhile
-    /// (the run stopped, the project closed).
+    /// agent that exits or falls silent as it reopens the session is let go, the thread
+    /// forgets the session, and a new process opens a new session ([`Pending::fall_back`]);
+    /// the one let go has a generation of its own, so what it still reports is dropped.
+    /// `None` when the agent was let go meanwhile (the run stopped, the project closed).
     fn open_agent(
         self: &Arc<Self>,
         pending: &mut Pending,
@@ -250,7 +250,11 @@ impl Runner {
             };
             // A process that failed to reopen the session goes on holding its exit, which the
             // reader may report only after the error came back here: it is never let through.
-            let Some(from) = pending.reopen.take() else {
+            // Only one that exited or fell silent as it tried is replaced: an agent that refused
+            // the session opened a new one itself (`Starting::reopen_session`), and any other
+            // error would come from a new process too, so the run fails as a start does.
+            let exited = matches!(error, Error::AgentExited { .. } | Error::AgentSilent { .. });
+            let Some(from) = pending.reopen.take_if(|_| exited) else {
                 return Some(opened);
             };
             // The process that failed goes, under a generation of its own, so nothing it still
@@ -266,6 +270,7 @@ impl Runner {
                 released
             };
             drop(released);
+            self.forget_session(&pending.thread, &from.session.id);
             pending.fall_back(*from, &error_chain(error));
         }
     }

@@ -855,7 +855,11 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
   thread's latest run, in three ways tried in order (`run/resume.rs`):
   1. When the kept agent is that agent and ran that run, it gets the engineer's words alone,
      as the next prompt of its session; a memory draft or a review since then ran beside it
-     and left it so.
+     and left it so. A review of the thread since that run, in this window or another (read
+     from the run logs), is told with the words. The thread's `session` records the follow-up
+     before its prompt goes. An agent that goes after the follow-up chose it, before the
+     prompt reached it, is replaced as in 2 when its session can be reopened; otherwise the
+     follow-up fails, to be sent again.
   2. Otherwise (the agent exited, another agent took the thread, the window let it go for
      room, or Postil restarted), when the thread keeps the session that ran that run (`session` in
      `threads.json`), a new process of the same agent reopens it (`session/resume`, else
@@ -868,13 +872,14 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
      session of the agent that wrote its work, one that offers a way to reopen it: a run of
      notes, a follow-up, or a pipeline's implementer. A reviewer's, a judge's, a planner's, an
      analysis's and a memory draft's never are, so a follow-up never reopens a conversation
-     that was told to review or only read. A run of these that goes on in the author's kept
-     agent leaves its turn in the author's session, which the thread then keeps no more.
+     that was told to review or only read; they run on agents of their own, so the author's
+     session holds none of their turns.
   3. Otherwise a fresh agent gets the thread's earlier prompts and replies first, then the
      words, with the edited files linked; the follow-up's dialog says so. A session that
      could not be reopened (the agent refused it, did not know it, offers no way to reopen
-     one, or exited as it tried) falls back to this, and the follow-up's dialog says why
-     (`sessionNotice`); its log's header holds the words alone, as the run was sent, and a
+     one, or exited or fell silent as it tried) falls back to this, and the thread forgets it;
+     an error that is not the session's (one a new session would meet too) fails the run as a
+     start does. On a fallback the follow-up's dialog says why (`sessionNotice`); its log's header holds the words alone, as the run was sent, and a
      `sessionNotice` entry says why they went to a new agent, so the dialog says so after a
      restart too. Two windows can briefly hold one session, a window's kept agent and another
      window's reopening process; the thread's lock lets one run at a time, and a kept agent

@@ -469,3 +469,120 @@ fn an_author_that_exits_beside_a_memory_draft_leaves_its_session_to_reopen() {
     assert_eq!(kept_session(&repo, "R1")["id"], session["id"]);
     assert_eq!(kept_session(&repo, "R1")["run"], "R3");
 }
+
+/// A kept author that goes after a follow-up chose it, before the launch reaches it (here let
+/// go by the window), is replaced by a new process that reopens its session: the follow-up
+/// goes on in the same conversation rather than failing. The session is on record as running
+/// the follow-up before its prompt goes, so a restart while it runs leaves it to reopen.
+#[test]
+fn a_kept_author_that_goes_before_the_follow_up_reaches_it_has_its_session_reopened() {
+    let repo = TempRepo::new("resume-kept-goes");
+    repo.write("a.txt", "a\n");
+    let scenario = keeping(&repo, "resumable");
+    let (site, nudges) = run_site(&repo, &scenario);
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    let session = kept_session(&repo, "R1");
+    let runner = site.runner().unwrap();
+    let (release, held) = runner.hold_kept_launch();
+    std::thread::scope(|scope| {
+        let posted = scope.spawn(|| {
+            let body = serde_json::json!({ "of": "R1", "text": "and more" }).to_string();
+            post(&site, &format!("{RUN}/follow"), &body)
+        });
+        held.recv_timeout(WAIT).expect("the launch got to the gate");
+        assert_eq!(
+            kept_session(&repo, "R1")["run"],
+            "R2",
+            "on record before the prompt goes"
+        );
+        runner.let_thread_agents_go("R1");
+        drop(release);
+        let (status, body) = posted.join().unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    });
+    let next = wait_for_run(&site, &nudges, "R2");
+    assert_eq!(
+        kinds(&next)[1..4],
+        [
+            "message:reopened by session/resume".to_owned(),
+            reminded("and more"),
+            "message:prompt 2".to_owned()
+        ],
+        "{next}"
+    );
+    assert_eq!(kept_session(&repo, "R1")["id"], session["id"]);
+    assert_eq!(kept_session(&repo, "R1")["run"], "R2");
+}
+
+/// A review another window ran of the thread since its kept author's last turn is told to
+/// the author with the follow-up, as one run beside it is: read from the run logs, which
+/// every window shares.
+#[test]
+fn a_kept_author_is_told_of_a_review_another_window_ran() {
+    let repo = TempRepo::new("resume-kept-reviewed");
+    repo.write("a.txt", "a\n");
+    let scenario = keeping(&repo, "resumable");
+    let (site, nudges) = run_site(&repo, &scenario);
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    // Another window's review of R1: its log's header names the run it reviews.
+    let runs = repo.root.join(".git/postil/runs");
+    let first = fs::read_to_string(runs.join("R1.jsonl")).unwrap();
+    let mut header: serde_json::Value =
+        serde_json::from_str(first.lines().next().unwrap()).unwrap();
+    header["id"] = "R2".into();
+    header["review"] = serde_json::json!({ "of": "R1", "reviewer": 1, "reviewers": 1 });
+    fs::write(runs.join("R2.jsonl"), format!("{header}\n")).unwrap();
+
+    let next = follow_up(&site, &nudges, "R1", "and more", "R3");
+    assert_eq!(
+        kinds(&next)[1..3],
+        [
+            format!(
+                "message:got and more\n\n{}\n\n{}",
+                crate::run::REVIEWED_SINCE,
+                crate::report::ASK_AGAIN
+            ),
+            "message:prompt 2".to_owned()
+        ],
+        "{next}"
+    );
+}
+
+/// A reopen that fails for a reason not the session's (here the new session the agent is
+/// asked for once it refused the old one) fails the follow-up, as a start that fails does:
+/// no second process is tried, and the thread keeps the session it had.
+#[test]
+fn a_reopen_that_fails_for_another_reason_than_the_session_fails_the_follow_up() {
+    let repo = TempRepo::new("resume-new-fails");
+    repo.write("a.txt", "a\n");
+    let scenario = keeping(&repo, "resume-refused-new-fails");
+    let (site, nudges) = run_site(&repo, &scenario);
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    let session = kept_session(&repo, "R1");
+    drop(site);
+
+    let (site, nudges) = run_site(&repo, &scenario);
+    let second = follow_up(&site, &nudges, "R1", "and more", "R2");
+    assert_eq!(second["status"], "failed", "{second}");
+    let failed = second["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["kind"] == "failed")
+        .unwrap()["error"]
+        .clone();
+    assert!(
+        failed
+            .as_str()
+            .is_some_and(|error| error.contains("no new session after a refused reopen")),
+        "{second}"
+    );
+    assert_eq!(second["sessionNotice"], serde_json::Value::Null, "{second}");
+    assert_eq!(kept_session(&repo, "R1"), session);
+}

@@ -189,12 +189,14 @@ impl Runner {
             .map(|run| run.state().header.id.clone())
             .collect();
         let dir = self.repo.runs_dir();
-        let Ok(numbers) = run_numbers(&dir) else {
+        let Ok(mut numbers) = run_numbers(&dir) else {
             return false;
         };
+        // Newest first: a review is most likely just before the follow-up.
+        numbers.sort_unstable_by(|a, b| b.cmp(a));
         numbers
             .into_iter()
-            .filter(|newer| *newer > number)
+            .take_while(|newer| *newer > number)
             .any(|newer| {
                 read_header(&dir.join(format!("R{newer}.jsonl")))
                     .ok()
@@ -291,28 +293,33 @@ impl Runner {
         }));
     }
 
-    /// Records that kept session `session` now runs `run` in `thread`, so a follow-up of
-    /// `run` reopens it, when it is the session the thread keeps and `run` is one to keep it
-    /// for. What it was opened under stays as recorded, since the same process goes on. When
-    /// `run` is not one to keep it for (a memory draft on the author's agent), the session now
-    /// holds a turn that is not the author's, and the thread keeps it no more: no follow-up
-    /// reopens it.
+    /// Records that kept session `session` runs `run` in `thread`, a follow-up of the kept
+    /// agent, so a follow-up of `run` reopens it, when it is the session the thread keeps and
+    /// `run` is one to keep it for. What it was opened under stays as recorded, since the same
+    /// process goes on. Only a follow-up goes on in a kept agent: a memory draft and a review
+    /// run on agents of their own beside it.
     pub(super) fn session_runs(&self, thread: &Thread, run: &Run, session: &str) {
-        let keeps = self.keeps_session(thread, run);
+        if !self.keeps_session(thread, run) {
+            return;
+        }
         let id = run.state().header.id.clone();
+        drop(thread::update(&self.repo, &thread.id, |stored| {
+            if let Some(kept) = stored.session.as_mut().filter(|kept| kept.id == session) {
+                kept.run = id;
+            }
+        }));
+    }
+
+    /// Forgets session `session` as `thread`'s once it could not be reopened: the new
+    /// agent's session, when it offers a way to reopen one, is kept in its place, and no
+    /// follow-up tries the old one again.
+    pub(super) fn forget_session(&self, thread: &Thread, session: &str) {
         drop(thread::update(&self.repo, &thread.id, |stored| {
             if stored
                 .session
                 .as_ref()
-                .is_none_or(|kept| kept.id != session)
+                .is_some_and(|kept| kept.id == session)
             {
-                return;
-            }
-            if keeps {
-                if let Some(kept) = stored.session.as_mut() {
-                    kept.run = id;
-                }
-            } else {
                 stored.session = None;
             }
         }));

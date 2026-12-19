@@ -112,6 +112,7 @@ const agentCapabilities = () => {
     case "resumable-null":
     case "resume-refused":
     case "resume-exits":
+    case "resume-refused-new-fails":
       return {
         loadSession: true,
         sessionCapabilities: { resume: {}, list: {}, close: {}, fork: {} },
@@ -144,6 +145,8 @@ const agentCapabilities = () => {
 // exits as it is asked to reopen one. "resumable-refuses-servers" reopens as "resumable-exits"
 // does, but refuses a session, new or reopened, that names MCP servers, as "refuse-servers"
 // does. "resumable-null" reopens as "resumable" does, but answers with a `null` result.
+// "resume-refused-new-fails" refuses a reopen as "resume-refused" does, and then the new
+// session the app asks the same process for, an error that is not the session's.
 const REOPENS = [
   "resumable",
   "resumable-exits",
@@ -152,6 +155,7 @@ const REOPENS = [
   "loadable",
   "resume-refused",
   "resume-exits",
+  "resume-refused-new-fails",
 ];
 const sessionStore =
   extra[0] ??
@@ -170,6 +174,8 @@ const storedSessions = () => {
 let sessionId = null;
 // How the session was reopened, said once in the next turn, so a test sees it.
 let reopenedBy = null;
+// Whether this process refused to reopen a session ("resume-refused-new-fails").
+let refusedReopen = false;
 // Settles once the replay of a loaded session was all sent.
 let replayed = Promise.resolve();
 const saveSession = () => {
@@ -184,7 +190,8 @@ const reopen = (id, method, params) => {
     return send({ id, error: { code: -32602, message: "MCP servers are disabled" } });
   }
   const stored = storedSessions()[params.sessionId];
-  if (scenario === "resume-refused" || stored === undefined) {
+  if (scenario === "resume-refused-new-fails") refusedReopen = true;
+  if (scenario === "resume-refused" || refusedReopen || stored === undefined) {
     return send({
       id,
       error: { code: -32002, message: `Resource not found: ${params.sessionId}` },
@@ -1630,6 +1637,10 @@ const handle = (line) => {
           id: message.id,
           error: { code: -32602, message: "MCP servers are disabled" },
         });
+      }
+      if (refusedReopen) {
+        const refused = "no new session after a refused reopen";
+        return send({ id: message.id, error: { code: -32603, message: refused } });
       }
       if (scenario === "refuse-sessions") {
         return send({ id: message.id, error: { code: -32602, message: "no sessions today" } });

@@ -386,6 +386,11 @@ pub(crate) struct Runner {
     /// otherwise.
     #[cfg(test)]
     making_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Holds the next launch for a kept agent, once, before it looks again whether the agent
+    /// is there, until a test lets it go ([`Runner::hold_kept_launch`]): the agent may go in
+    /// that window, which no request can otherwise be timed into.
+    #[cfg(test)]
+    kept_gate: Mutex<Option<MergeGate>>,
     /// Holds the next analysis merge, once, once it claimed the run's end, until a test lets it
     /// go ([`Runner::hold_merge`]): a merge takes milliseconds, too short to Stop or close the
     /// project during it otherwise. The sender says the merge got there.
@@ -454,6 +459,8 @@ impl Runner {
             next_stage_gate: Mutex::new(None),
             #[cfg(test)]
             making_gate: Mutex::new(None),
+            #[cfg(test)]
+            kept_gate: Mutex::new(None),
             #[cfg(test)]
             merge_gate: Mutex::new(None),
             #[cfg(test)]
@@ -1234,7 +1241,16 @@ impl Runner {
             .session_to_reopen(&record, followed, &agent, memory)
             .filter(|_| resume::may_reopen(told_to_change_nothing, pipeline.as_ref(), of));
         let kept_before = keeps(&self.slots()).is_some();
-        let mut told = (!kept_before).then(&so_far);
+        // Whether a review ran since the author's last turn, read from the run logs before
+        // the slots' lock as the pipeline is, for a kept author (one run from another window
+        // too) and a reopened session alike: its judge may have changed files the author
+        // remembers otherwise.
+        let reviewed_since = record.mode == Mode::Work
+            && (kept_before || reopenable.is_some())
+            && self.reviewed_since(&thread, of);
+        // A fresh agent is told the pipeline: one starts when no agent is kept, and when a
+        // reopen falls back.
+        let mut told = (!kept_before || reopenable.is_some()).then(&so_far);
         let mut slots = self.slots();
         let kept = keeps(&slots);
         // The kept agent went between the two looks: the fresh one is told the pipeline too.
@@ -1244,17 +1260,10 @@ impl Runner {
             slots = self.slots();
         }
         let pipeline = told.flatten();
-        // No kept agent: the thread's session may still be reopened by a new process of the
-        // same agent (`run/resume.rs`).
-        let reopen = reopenable.filter(|_| kept.is_none());
-        let same_conversation = kept.is_some() || reopen.is_some();
-        // A review ran since the author's last turn, beside the kept author or before its
-        // session is reopened: its judge may have changed files the author remembers otherwise.
-        let reviewed = match (&kept, &reopen) {
-            (Some((_, reviewed)), _) => *reviewed,
-            (None, Some(session)) => self.reviewed_since(&thread, &session.run),
-            (None, None) => false,
-        };
+        // No kept agent, or one that goes before the launch reaches it: the thread's session
+        // may still be reopened by a new process of the same agent (`run/resume.rs`).
+        let same_conversation = kept.is_some() || reopenable.is_some();
+        let reviewed = reviewed_since || kept.as_ref().is_some_and(|(_, reviewed)| *reviewed);
         let fresh = |mode| Prompt {
             text: fresh_follow_up(&thread, text, mode, pipeline.as_deref()),
             files: thread_files(&thread, mode),
@@ -1264,12 +1273,15 @@ impl Runner {
         } else {
             fresh(record.mode)
         };
-        let conversation = match (&kept, reopen) {
-            (Some(_), _) => Conversation::Kept,
-            (None, Some(session)) => Conversation::Reopen(Box::new(ReopenFrom {
+        let reopen = reopenable.map(|session| {
+            Box::new(ReopenFrom {
                 session,
                 fresh: fresh(record.mode),
-            })),
+            })
+        });
+        let conversation = match (&kept, reopen) {
+            (Some(_), reopen) => Conversation::Kept(reopen),
+            (None, Some(from)) => Conversation::Reopen(from),
             (None, None) => Conversation::Fresh,
         };
         let agent = kept.map_or(agent, |(choice, _)| choice);
@@ -2078,6 +2090,21 @@ impl Runner {
             }
         };
 
+        // The kept agent's session is to run this run: on record before the prompt goes, as a
+        // new session is (`run/start.rs`), so a restart while it runs leaves a follow-up of it
+        // to reopen. Written without the slots' lock, which `threads.lock` is never taken
+        // under. Should the agent go before the lock is taken again, the session is reopened
+        // and kept again, or the run fails, and a failed run is reopened by no follow-up.
+        let kept_session = matches!(conversation, Conversation::Kept(_))
+            .then(|| self.slots().live_session(&thread.id, &agent))
+            .flatten();
+        if let Some(session) = kept_session {
+            self.session_runs(&thread, &run, &session);
+        }
+        #[cfg(test)]
+        if matches!(conversation, Conversation::Kept(_)) {
+            self.pass_kept_gate();
+        }
         let mut slots = self.slots();
         reservation.clear_under(&mut slots);
         let id = thread.id.clone();
@@ -2100,11 +2127,17 @@ impl Runner {
         // thread's lock, and another window may have evicted the thread since. Its worktree is
         // then made again on the start thread, which a reused agent would skip.
         let reuse = matches!(worktree, Worktree::Made)
-            && matches!(conversation, Conversation::Kept)
+            && matches!(conversation, Conversation::Kept(_))
             && slots.has_live_agent(&id, &agent);
-        if matches!(conversation, Conversation::Kept) && !reuse {
-            return Err(self.kept_agent_lost(&run, slots));
-        }
+        // The kept agent went since the follow-up chose it: the thread's session is reopened
+        // in its place when it can be, with the same prompt, which a reopened session gets too.
+        let conversation = match conversation {
+            Conversation::Kept(Some(from)) if !reuse => Conversation::Reopen(from),
+            Conversation::Kept(None) if !reuse => {
+                return Err(self.kept_agent_lost(&run, slots));
+            }
+            conversation => conversation,
+        };
         // A sidecar keeps the thread's author beside it, a process too: room is made for both,
         // and when there is none the author goes, as before sidecars kept it.
         let keeping = sidecar && slots.by_thread.get(&id).is_some_and(Slot::can_park);
@@ -2140,14 +2173,11 @@ impl Runner {
         slot.run = Some(Arc::clone(&run));
         slot.thread = thread.clone();
         slot.used = used;
-        // The kept agent's session now runs this run: kept for a follow-up of it to reopen.
-        let mut kept_session = None;
         let (replaced, start_failed) = if reuse && let Held::Ready { agent: kept, .. } = &slot.agent
         {
             run.set_cost_baseline(prev_session_cost);
             run.set_context_baseline(prev_context);
             begin(kept, &run, &marks, &prompt, &thread.path);
-            kept_session = Some((kept.session_id().to_owned(), thread.clone()));
             (unparked, None)
         } else {
             // The thread's agent kept from its last run, if any, is stopped when this is
@@ -2160,7 +2190,7 @@ impl Runner {
             let untrusted_checkout = untrusted_checkout || thread.untrusted;
             let reopen = match conversation {
                 Conversation::Reopen(from) => Some(from),
-                Conversation::Kept | Conversation::Fresh => None,
+                Conversation::Kept(_) | Conversation::Fresh => None,
             };
             let pending = Pending {
                 agent,
@@ -2193,9 +2223,6 @@ impl Runner {
             (replaced, start_failed)
         };
         drop(slots);
-        if let Some((session, thread)) = kept_session {
-            self.session_runs(&thread, &run, &session);
-        }
         // Dropping an agent waits for its process to be reaped.
         drop(replaced);
         drop(evicted);
@@ -3043,6 +3070,34 @@ impl Runner {
             held.send(()).ok();
             gate.recv().ok();
         }
+    }
+
+    /// Holds the next launch for a kept agent before it looks again whether the agent is
+    /// there, until the returned sender sends or is dropped; the returned receiver gets a
+    /// message once the launch is held. Once.
+    pub(crate) fn hold_kept_launch(
+        &self,
+    ) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+        let (release, gate) = std::sync::mpsc::channel();
+        let (held, reached) = std::sync::mpsc::channel();
+        *lock(&self.kept_gate) = Some(MergeGate { gate, held });
+        (release, reached)
+    }
+
+    /// Waits at the gate [`Runner::hold_kept_launch`] set, if any.
+    fn pass_kept_gate(&self) {
+        let gate = lock(&self.kept_gate).take();
+        if let Some(MergeGate { gate, held }) = gate {
+            held.send(()).ok();
+            gate.recv().ok();
+        }
+    }
+
+    /// Lets go of the agents `thread` holds, parked author and all, as making room for another
+    /// thread would: the next run in it finds none kept.
+    pub(crate) fn let_thread_agents_go(&self, thread: &str) {
+        let released = self.slots().by_thread.get_mut(thread).map(Slot::release);
+        drop(released);
     }
 
     /// Waits at the gate [`Runner::hold_making`] set, if any.
