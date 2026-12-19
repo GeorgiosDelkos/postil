@@ -279,6 +279,37 @@ mod tests {
     }
 
     #[test]
+    fn code_spans_and_fences_end_where_commonmark_ends_them() {
+        // A span holding a shorter run of backticks ends at the run as long as its own.
+        assert_eq!(
+            md("`` a`b `` fixes #1 ``fixes #2``", None),
+            format!("`` a`b `` f{J}ixes #1 ``fixes #2``")
+        );
+        // A span ends after its closing backtick, not before it.
+        assert_eq!(
+            md("`x` fixes #1 `fixes #2`", None),
+            format!("`x` f{J}ixes #1 `fixes #2`")
+        );
+        // A backtick that nothing closes is a backtick.
+        assert_eq!(md("see `fixes #1", None), format!("see `f{J}ixes #1"));
+        // Two backticks open no fence, four do, and a fence ends only on a bare run.
+        assert_eq!(
+            md("`` a `` fixes #1\nfixes #2\n", None),
+            format!("`` a `` f{J}ixes #1\nf{J}ixes #2\n")
+        );
+        assert_eq!(
+            md("````\nfixes #1\n````\nfixes #2", None),
+            format!("````\nfixes #1\n````\nf{J}ixes #2")
+        );
+        assert_eq!(
+            md("```\n``` fixes #1\n```\nfixes #2", None),
+            format!("```\n``` fixes #1\n```\nf{J}ixes #2")
+        );
+        // A word that runs on from an underscore is no keyword.
+        assert_eq!(md("_fixes #1", None), "_fixes #1");
+    }
+
+    #[test]
     fn defused_text_says_nothing_to_the_hub_and_reads_the_same() {
         let text = "Fixes #1, closes owner/repo#2, resolves https://github.com/owner/repo/issues/3";
         let repo = Some(("github.com", "owner/repo"));
