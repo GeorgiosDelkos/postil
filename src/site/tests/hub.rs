@@ -4104,6 +4104,11 @@ fn two_windows_catching_up_launch_each_item_once() {
     assert!(first.catch_up_autopilot(), "left for the next tick");
     assert_eq!(launches_of(&first, 24), 0);
     drop(held);
+    // A launch of the window's own holds Autopilot's lock: not waited for either.
+    let launching = lock(&first.autopilot_lock);
+    assert!(first.catch_up_autopilot(), "left for the next tick");
+    assert_eq!(launches_of(&first, 24), 0);
+    drop(launching);
 
     assert!(!first.catch_up_autopilot());
     assert_eq!(
@@ -4314,15 +4319,28 @@ fn a_repository_selected_again_is_caught_up_again() {
 /// the CI-fix rule, as its failure's event would have been.
 #[test]
 fn a_failure_that_came_while_autopilot_was_off_is_taken_up_on_catching_up() {
-    let (_repo, site, _pr) = site_reviewing("autopilot-catch-up-ci", true, true);
+    let (_repo, site, mut pr) = site_reviewing("autopilot-catch-up-ci", true, true);
+    pr.head_ref = Some("speed-up".to_owned());
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
     site.catch_up_autopilot();
-    let view = get_json(&site, AUTOPILOT);
-    assert!(
-        view["entries"]
+    let fixes = |site: &Site| -> Vec<String> {
+        get_json(site, AUTOPILOT)["entries"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| entry["rule"] == "fixFailingCi"),
-        "{view}"
-    );
+            .filter(|entry| entry["rule"] == "fixFailingCi")
+            .map(|entry| entry["outcome"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(fixes(&site), ["launched"], "{}", get_json(&site, AUTOPILOT));
+
+    // Commented on, its commit still failing: the fix launched at it is not launched again.
+    let mut commented = pr.clone();
+    commented.revision = format!("{}-commented", pr.revision);
+    site.hub.seed_snapshot(&pr.repo_path, vec![commented]);
+    turn_autopilot(&site, false);
+    site.catch_up_autopilot();
+    turn_autopilot(&site, true);
+    site.catch_up_autopilot();
+    assert_eq!(fixes(&site), ["launched"], "{}", get_json(&site, AUTOPILOT));
 }

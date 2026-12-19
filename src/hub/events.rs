@@ -281,7 +281,8 @@ pub(crate) fn standing_events(items: &[HubItem], summary: &str) -> Vec<HubEvent>
             WorkKind::PullRequest => HubEventKind::PrOpened,
         };
         out.push(standing_event(item, opened, summary));
-        if item.kind == WorkKind::PullRequest && matches!(settled(item), Some(("failing", _))) {
+        // An issue has no checks.
+        if matches!(settled(item), Some(("failing", _))) {
             out.push(standing_event(item, HubEventKind::PrCiFailed, summary));
         }
     }
