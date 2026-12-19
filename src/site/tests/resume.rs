@@ -326,3 +326,27 @@ fn an_ask_s_follow_up_reopens_its_session_after_a_restart() {
         "{second}"
     );
 }
+
+/// A memory draft in a thread never takes the place of the session its author ran in: a
+/// follow-up of the author's run still reopens that one.
+#[test]
+fn a_memory_draft_leaves_the_thread_s_session_to_its_author() {
+    let repo = TempRepo::new("resume-draft");
+    repo.write("a.txt", "a\n");
+    let scenario = keeping(&repo, "resumable");
+    let (site, nudges) = run_site(&repo, &scenario);
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    let session = kept_session(&repo, "R1");
+    let body = serde_json::json!({ "note": "N1" }).to_string();
+    let (status, reply) = post(&site, "postil://localhost/api/memory/draft", &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let draft = super::memory::run_ended(&site, &nudges, "R2");
+    assert_eq!(
+        draft["remember"],
+        serde_json::json!({ "of": "R1" }),
+        "{draft}"
+    );
+    assert_eq!(kept_session(&repo, "R1"), session);
+}

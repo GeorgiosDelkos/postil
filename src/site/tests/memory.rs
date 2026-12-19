@@ -1561,7 +1561,7 @@ fn servers_of(run: &serde_json::Value) -> serde_json::Value {
 }
 
 /// Waits until run `id` has ended or failed, and returns it.
-fn run_ended(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
+pub(super) fn run_ended(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::Value {
     let deadline = Instant::now() + 3 * WAIT;
     loop {
         let run = get_json(site, &format!("{RUN}?id={id}"));
