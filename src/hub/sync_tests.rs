@@ -2348,6 +2348,7 @@ fn age_sync(fake: &Fake, secs: u64) {
     let then = now_secs() - secs;
     state.last_synced = Some(then);
     state.last_full_fetch = Some(then);
+    state.heads_read_at = Some(then);
     drop(inner);
     age_cached_fetch(fake, then);
 }
@@ -2741,4 +2742,97 @@ fn a_sync_waits_for_another_window_fetching_the_repository_and_takes_what_it_wro
     syncing.join().unwrap();
     assert_eq!(count_calls(&fake, "issue list"), lists, "no second fetch");
     assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 3).is_some());
+}
+
+#[test]
+fn a_full_fetch_another_window_started_before_this_one_s_is_not_taken_though_it_landed_later() {
+    let fake = synced_fake("hub-sync-adopt-older-start");
+    autopilot_at_a_minute(&fake, 120);
+    // This window's last full fetch started 20 seconds ago; the other's started 30 seconds
+    // ago and landed 5 seconds ago, after this one's: it may have read GitHub before a push
+    // this one saw.
+    {
+        let mut inner = lock(&fake.hub.inner);
+        let state = inner.by_path.get_mut(&fake.repo).unwrap();
+        state.heads_read_at = Some(now_secs() - 20);
+        state.last_full_fetch = Some(now_secs() - 120);
+    }
+    let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+    let landed = now_secs() - 5;
+    save_repo_cache(
+        &repo,
+        landed,
+        &[listed_issue(&fake, 1), listed_issue(&fake, 4)],
+        SyncMarks {
+            events_etag: None,
+            full_fetch: Some((now_secs() - 30, landed)),
+        },
+    );
+    let lists = count_calls(&fake, "issue list");
+    fake.sync(false);
+    assert_eq!(count_calls(&fake, "issue list"), lists + 1, "read again");
+    assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 4).is_none());
+}
+
+#[test]
+fn a_sync_waits_out_a_stuck_window_once_then_only_tries_its_lock_until_it_is_free() {
+    let mut fake = synced_fake("hub-sync-fetch-lock-stuck");
+    fake.hub.fetch_wait = Duration::from_millis(300);
+    let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+    let stuck = |fake: &Fake| lock(&fake.hub.inner).by_path[&fake.repo].fetch_lock_stuck;
+    let lists = count_calls(&fake, "issue list");
+    autopilot_at_a_minute(&fake, 120);
+    let other = cache::hold_fetch(&repo, Duration::ZERO).expect("the lock is free");
+
+    // The first sync waits the whole wait, then fetches without the lock.
+    let begun = std::time::Instant::now();
+    fake.sync(false);
+    assert!(begun.elapsed() >= Duration::from_millis(300), "it waited");
+    assert_eq!(count_calls(&fake, "issue list"), lists + 1, "and went on");
+    assert!(stuck(&fake));
+
+    // The next only tries it.
+    fake.hub.fetch_wait = Duration::from_secs(60);
+    autopilot_at_a_minute(&fake, 120);
+    let begun = std::time::Instant::now();
+    fake.sync(false);
+    assert!(begun.elapsed() < Duration::from_secs(30), "no second wait");
+    assert_eq!(count_calls(&fake, "issue list"), lists + 2);
+    assert!(stuck(&fake), "still held");
+
+    // Let go, the lock is taken again, and the other window is no longer taken as stuck.
+    drop(other);
+    autopilot_at_a_minute(&fake, 120);
+    fake.sync(false);
+    assert!(!stuck(&fake));
+}
+
+#[test]
+fn a_forced_sync_waits_for_no_other_window_and_a_failed_sync_lets_the_lock_go() {
+    let mut fake = synced_fake("hub-sync-fetch-lock-forced");
+    fake.hub.fetch_wait = Duration::from_secs(60);
+    let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+    let lists = count_calls(&fake, "issue list");
+    let other = cache::hold_fetch(&repo, Duration::ZERO).expect("the lock is free");
+    let begun = std::time::Instant::now();
+    fake.sync(true);
+    assert!(
+        begun.elapsed() < Duration::from_secs(30),
+        "Sync all does not wait"
+    );
+    assert_eq!(count_calls(&fake, "issue list"), lists + 1);
+    assert!(
+        !lock(&fake.hub.inner).by_path[&fake.repo].fetch_lock_stuck,
+        "nor takes the other window as stuck"
+    );
+    drop(other);
+
+    // A sync that fails after taking the lock gives it back.
+    fake.answer("issues", "", "gh: HTTP 502\n", 1);
+    let failed = fake.sync(true);
+    assert!(failed.error.is_some());
+    assert!(
+        cache::hold_fetch(&repo, Duration::ZERO).is_some(),
+        "the lock is free again"
+    );
 }

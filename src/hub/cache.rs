@@ -300,7 +300,7 @@ pub(super) const FETCH_WAIT: std::time::Duration = std::time::Duration::from_sec
 
 /// Takes the lock beside `repo`'s cache that a window holds from asking GitHub to writing what
 /// it read, so two windows do not fetch the same repository at once: the second waits, up to
-/// `wait`, and then finds the first's fetch in the cache ([`super::HubManager::adopt_cache`]).
+/// `wait`, and then finds the first's fetch in the cache ([`super::adopt_cache`]).
 /// `None` when the lock cannot be made or `wait` passes, and the sync goes on without it.
 pub(super) fn hold_fetch(repo: &Repo, wait: std::time::Duration) -> Option<std::fs::File> {
     let path = repo.postil_dir().join("hub-fetch.lock");

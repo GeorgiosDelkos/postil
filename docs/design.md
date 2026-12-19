@@ -1516,7 +1516,9 @@ engineer turns on one by one.
   check's `ETag`, and when the full fetch it is of started and landed, so the Hub shows
   something at once after a restart and other windows can take that fetch (below). Version 3
   is the same without the full fetch's times, and is read as it is. One an older Postil wrote
-  is let go, and the sync that replaces it, as a first sync, makes no events. Events are
+  is let go, and the sync that replaces it, as a first sync, makes no events. An older Postil
+  running beside this one, as at any such change of version, reads a version 4 cache as newer:
+  it neither reads nor writes it, and after a restart it starts that repository cold. Events are
   kept in `<config dir>/hub-events.json`, the newest 200, with what was read: an issue opened,
   updated or closed; a pull request opened, pushed to, marked ready for review, conflicting,
   approved, with changes requested, whose checks failed or recovered, merged or closed. A start
@@ -1566,14 +1568,18 @@ engineer turns on one by one.
 
     Windows share the cost rather than multiply it. A sync holds a lock beside the
     repository's cache (`hub-fetch.lock`) from asking GitHub to writing what it read, so one
-    window syncs a repository at a time; another waits for it, up to two minutes, then goes on
-    without it. And a scheduled sync first reads the cache: a full fetch another window landed
-    within the interval, and later than the last this window holds, is taken as this window's
-    own, its items diffed into events here as a fetch's are (each window raises its own, as
-    ever, once for each change), with the heads as of when that fetch started; the cache is not
-    written again. A fetch asked for is made whatever the cache holds: Sync all, the one after
-    Mark ready or Sync all found the repository syncing, and those while a pull request is
-    followed;
+    window syncs a repository at a time. Another window's scheduled sync of it waits for the
+    lock, holding none of its four places meanwhile, up to two minutes; past that the first is
+    taken as stuck and the sync goes on without the lock, and its later syncs only try the lock
+    until they find it free. A fetch asked for waits for none: Sync all, the one after Mark
+    ready or a Sync all that found the repository syncing, and those while a pull request is
+    followed take the lock if it is free and go on without it if not. A scheduled sync then
+    reads the cache: a full fetch another window landed within the interval, and started after
+    the last this window holds (by its start, as two fetches that overlapped may land in
+    either order), is taken as this window's own, its items diffed into events here as a
+    fetch's are (each window raises its own, as ever, once for each change), with the heads as
+    of when that fetch started; the cache is not written again. A fetch asked for is made
+    whatever the cache holds;
   - while a pull request Postil just changed is followed (above);
   - while a pull request's checks are pending or its mergeability is unknown, which change
     without an event. Checks that wait only on a deployment's approval (which can take days)
