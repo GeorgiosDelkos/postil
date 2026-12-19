@@ -632,6 +632,7 @@ function turnShown(turn) {
     turn.review ?? null,
     turn.followUp ?? null,
     turn.followUp ? freshAgent(turn) : null,
+    turn.sessionNotice ?? null,
     turn.analysis ?? null,
     turn.remember ?? null,
     turn.draft ?? null,

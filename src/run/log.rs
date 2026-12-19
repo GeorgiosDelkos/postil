@@ -277,6 +277,10 @@ pub(super) struct RunState {
     /// agent starts, it would hide every later one, and the page reads `problem` as the run's
     /// trouble. Not in the log, as `problem` is not.
     pub(super) memory_notice: Option<String>,
+    /// Why a follow-up's earlier conversation could not be reopened, its prompt going to a
+    /// new agent told the thread so far (`run/resume.rs`), as its [`Entry::SessionNotice`]
+    /// says.
+    pub(super) session_notice: Option<String>,
 }
 
 /// The first line of a run log.
@@ -455,6 +459,9 @@ pub(crate) enum Entry {
     },
     /// The agent sent something the app could not read; the run goes on.
     Unreadable { problem: String },
+    /// Why a follow-up's earlier conversation could not be reopened: its prompt went to a new
+    /// agent told the thread so far (`run/resume.rs`), not the words alone the header holds.
+    SessionNotice { notice: String },
     /// The engineer asked the agent to stop.
     CancelRequested,
     /// The turn ended.
@@ -626,6 +633,9 @@ pub(crate) struct RunView {
     /// Why the agent started without team memory, when the run says so (`memory.rs`,
     /// "Agents"). Apart from `problem`, which the page reads as the run's trouble.
     memory_notice: Option<String>,
+    /// Why a follow-up's earlier conversation could not be reopened ([`RunState::session_notice`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_notice: Option<String>,
     /// Milliseconds until a second Stop ends the agent, 0 once it would, while this process
     /// is stopping the run; the page offers Force stop from then on, after a reload too.
     force_in: Option<u64>,
@@ -1234,6 +1244,7 @@ impl Run {
             total: state.entries.len(),
             problem: state.problem.clone(),
             memory_notice: state.memory_notice.clone(),
+            session_notice: state.session_notice.clone(),
             force_in: state.cancel_asked.filter(|_| state.live()).map(|at| {
                 u64::try_from(FORCE_AFTER.saturating_sub(at.elapsed()).as_millis())
                     .expect("at most FORCE_AFTER, 3 s")
@@ -1515,6 +1526,7 @@ impl RunState {
             outputs: HashMap::new(),
             problem: None,
             memory_notice: None,
+            session_notice: None,
         }
     }
 
@@ -1678,6 +1690,7 @@ impl RunState {
                 | Entry::Unreadable { .. }
                 | Entry::Failed { .. } => last = None,
                 Entry::Started
+                | Entry::SessionNotice { .. }
                 | Entry::Plan { .. }
                 | Entry::Answer { .. }
                 | Entry::Reply { .. }
@@ -2061,6 +2074,7 @@ impl RunState {
             Entry::Undone { text } => {
                 self.problem.get_or_insert_with(|| text.clone());
             }
+            Entry::SessionNotice { notice } => self.session_notice = Some(notice.clone()),
             Entry::NoAnalysis { problem } => {
                 self.problem.get_or_insert_with(|| problem.clone());
             }

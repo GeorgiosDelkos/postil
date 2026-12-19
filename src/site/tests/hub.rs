@@ -3736,6 +3736,7 @@ fn opened_here_by(repo: &TempRepo, pr: &crate::hub::HubItem, agent: &str) {
             }),
             mode: crate::thread::Mode::Work,
             untrusted: false,
+            session: None,
         },
     )
     .unwrap();

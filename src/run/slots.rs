@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::notes::Prompt;
 use crate::review::{Finding, Stage, Work};
 use crate::run::log::{InThread, MAX_LIVE, Origin, Run, run_number};
+use crate::run::resume::ReopenFrom;
 use crate::settings::TeamMemory;
 use crate::skills::{SkillAccess, SkillTask};
 use crate::thread::{Mode, Thread};
@@ -234,17 +235,21 @@ impl Slots {
     /// Whether `thread` keeps a live ready agent matching `choice`: its parked author when it
     /// has one, else the agent it holds.
     pub(super) fn has_live_agent(&self, thread: &str, choice: &AgentChoice) -> bool {
-        self.by_thread.get(thread).is_some_and(|slot| {
-            let Held::Ready {
-                choice: kept,
-                agent: live,
-                ..
-            } = slot.kept()
-            else {
-                return false;
-            };
-            kept == choice && live.is_alive()
-        })
+        self.live_session(thread, choice).is_some()
+    }
+
+    /// The session of the live ready agent matching `choice` that `thread` keeps
+    /// ([`Slots::has_live_agent`]), if any.
+    pub(super) fn live_session(&self, thread: &str, choice: &AgentChoice) -> Option<String> {
+        let Held::Ready {
+            choice: kept,
+            agent: live,
+            ..
+        } = self.by_thread.get(thread)?.kept()
+        else {
+            return None;
+        };
+        (kept == choice && live.is_alive()).then(|| live.session_id().to_owned())
     }
 
     /// After the agent started in `thread` as number `generation` exited: lets that thread's
@@ -497,6 +502,8 @@ pub(super) struct Pending {
     pub(super) skill_task: Option<(SkillTask, SkillAccess)>,
     /// True when the worktree holds an untrusted checkout (e.g., a GitHub PR head).
     pub(super) untrusted_checkout: bool,
+    /// The thread's session to reopen in place of a new one ([`Conversation::Reopen`]).
+    pub(super) reopen: Option<Box<ReopenFrom>>,
 }
 
 /// The snapshots taken before and after a reviewed run, when it has them: the paths that
@@ -606,9 +613,14 @@ impl Place {
 #[derive(Debug)]
 pub(super) enum Conversation {
     /// The kept agent, whose conversation the run continues, when it is the run's agent and
-    /// alive; otherwise a fresh one. A follow-up checks the same, under the same lock, to
-    /// choose its prompt.
-    Kept,
+    /// alive. A follow-up checks the same, under the same lock, to choose its prompt; the
+    /// launch checks again once the run is made, without the lock between. When the agent
+    /// went meanwhile, the thread's session is reopened instead from what this holds, if it
+    /// can be; otherwise the run fails ([`super::Runner::kept_agent_lost`]).
+    Kept(Option<Box<ReopenFrom>>),
     /// A fresh agent, which replaces the kept one.
     Fresh,
+    /// A fresh agent's process, which reopens the thread's kept session (`run/resume.rs`), or
+    /// opens a new one and gets the prompt for one when that fails.
+    Reopen(Box<ReopenFrom>),
 }

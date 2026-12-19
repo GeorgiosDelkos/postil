@@ -15,6 +15,7 @@ mod page_e2e;
 mod pipeline;
 mod projects;
 mod pull;
+mod resume;
 mod room;
 mod routes;
 mod runs;

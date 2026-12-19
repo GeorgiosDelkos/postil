@@ -56,14 +56,17 @@ use crate::files::{Versioned, other_version, parse_versioned, save_json};
 use crate::repo::{Checkout, Repo};
 use crate::sync::lock;
 
-/// The format version of `threads.json`, the one written; read too is version 6, which lacks
-/// only `lastPushedAt` (added in 7). A record of another version is refused and left as it is,
-/// never read as no threads, since the sweep would then free the worktrees its threads use; an
-/// older Postil refuses a record of version 7 so, where its own fields would fail it.
-const THREADS_VERSION: u32 = 7;
+/// The format version of `threads.json`, the one written; read too are versions 6 and 7, which
+/// lack only optional fields: `lastPushedAt` (added in 7) and `session` (added in 8). A record
+/// of another version is refused and left as it is, never read as no threads, since the sweep
+/// would then free the worktrees its threads use; an older Postil refuses a record of version 8
+/// so, where its own fields would fail it.
+const THREADS_VERSION: u32 = 8;
 
-/// The older version read as it is: its shape is version 7's, with no `lastPushedAt`.
-const THREADS_VERSION_READ: u32 = 6;
+/// The older versions read as they are: their shape is version 8's, without the optional
+/// fields added since (the owner approved reading the previous version and writing the next
+/// on 2026-12-19).
+const THREADS_VERSIONS_READ: [u32; 2] = [6, 7];
 
 /// The longest slug a branch name takes from a note, in characters. Arbitrary: long enough to
 /// tell threads apart in `git branch`, short enough for a pull request's head.
@@ -106,6 +109,38 @@ pub(crate) struct Thread {
     /// after the originating pipeline is pruned from `pipelines.json`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) untrusted: bool,
+    /// The ACP session of the agent that wrote the thread's latest work, kept so a follow-up
+    /// after that agent's process ended (Postil restarted, or the window let it go) can reopen
+    /// the conversation (`run/resume.rs`). `None` until such an agent, one that offers
+    /// `session/resume` or `session/load`, opened a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session: Option<AgentSession>,
+}
+
+/// An agent's ACP session, as a thread keeps it for a later follow-up to reopen, with what it
+/// was opened under: it is reopened only by the same agent, command and model, in the same
+/// worktree, with team memory and the sandbox as they were (`run/resume.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AgentSession {
+    /// The agent's session id.
+    pub(crate) id: String,
+    /// The latest run sent to the session: a follow-up of that run reopens it.
+    pub(crate) run: String,
+    /// The agent's name in the settings.
+    pub(crate) agent: String,
+    /// The command that started it.
+    pub(crate) command: String,
+    /// The model the session was set to, `None` for the agent's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model: Option<String>,
+    /// The session's working directory, the thread's worktree.
+    pub(crate) cwd: PathBuf,
+    /// Whether the session was asked with hippius-mem's MCP server: an agent may have
+    /// refused it.
+    pub(crate) mcp: bool,
+    /// Whether the agent ran in the sandbox of an untrusted checkout.
+    pub(crate) sandboxed: bool,
 }
 
 /// Whether a thread's runs may change files (docs/review-assist.md, "Where read-only agents
@@ -255,6 +290,7 @@ pub(crate) fn plan(
         pull_request: None,
         mode: Mode::Work,
         untrusted: false,
+        session: None,
     })
 }
 
@@ -738,6 +774,7 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
             pull_request: None,
             mode: Mode::Work,
             untrusted: false,
+            session: None,
         };
         if let Ok(Some(trashed)) = free(repo, &home, &orphan) {
             trashed.delete_later();
@@ -1179,7 +1216,9 @@ fn read(file: &Path) -> Result<Threads> {
     };
     parse_versioned(&json, THREADS_VERSION)
         .or_else(|error| match error {
-            Versioned::Other(THREADS_VERSION_READ) => read_older().map_err(Versioned::Parse),
+            Versioned::Other(version) if THREADS_VERSIONS_READ.contains(&version) => {
+                read_older().map_err(Versioned::Parse)
+            }
             other => Err(other),
         })
         .map_err(|error| match error {
@@ -1380,6 +1419,7 @@ mod tests {
             pull_request: None,
             mode,
             untrusted: false,
+            session: None,
         };
         let threads = Threads {
             version: THREADS_VERSION,
@@ -1398,17 +1438,18 @@ mod tests {
             )
         };
         let expected = format!(
-            "{{\n  \"version\": 7,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
+            "{{\n  \"version\": 8,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
             entry("r1", "work"),
             entry("r2", "read")
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);
     }
 
-    /// A record of version 6, from before `lastPushedAt`, is read as it is and written back as
-    /// version 7; one of version 5, or of a later version, is refused and left as it is.
+    /// A record of version 6, from before `lastPushedAt`, or of version 7, from before
+    /// `session`, is read as it is and written back as version 8; one of version 5, or of a
+    /// later version, is refused and left as it is.
     #[test]
-    fn a_version_6_record_is_read_and_written_as_version_7() {
+    fn a_version_6_or_7_record_is_read_and_written_as_version_8() {
         let dir = TempDir::new("thread-version-6");
         let repo = Repo::init(dir.path()).unwrap();
         let file = threads_file(&repo);
@@ -1421,18 +1462,58 @@ mod tests {
                 "state": "open", "lastPushed": "f0"}}}}]}}"#
             )
         };
-        fs::write(&file, record(6)).unwrap();
-        let read = all(&repo).unwrap();
-        assert_eq!(read[0].pull_request.as_ref().unwrap().last_pushed_at, None);
-        change(&repo, |_| Ok(())).unwrap();
-        let written = fs::read_to_string(&file).unwrap();
-        assert!(written.starts_with("{\n  \"version\": 7,"), "{written}");
-        for version in [5, 8] {
+        for version in [6, 7] {
+            fs::write(&file, record(version)).unwrap();
+            let read = all(&repo).unwrap();
+            assert_eq!(read[0].pull_request.as_ref().unwrap().last_pushed_at, None);
+            assert_eq!(read[0].session, None);
+            change(&repo, |_| Ok(())).unwrap();
+            let written = fs::read_to_string(&file).unwrap();
+            assert!(written.starts_with("{\n  \"version\": 8,"), "{written}");
+        }
+        for version in [5, 9] {
             fs::write(&file, record(version)).unwrap();
             let error = all(&repo).unwrap_err().to_string();
             assert!(error.contains(&format!("version {version}")), "{error}");
             assert_eq!(fs::read_to_string(&file).unwrap(), record(version));
         }
+    }
+
+    /// A thread's session is written with every field it holds, and read back the same; one
+    /// with a field this build does not know is refused, as the whole record is.
+    #[test]
+    fn a_thread_s_session_is_written_and_read_back() {
+        let dir = TempDir::new("thread-session");
+        let repo = Repo::init(dir.path()).unwrap();
+        let file = threads_file(&repo);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let session = |extra: &str| {
+            format!(
+                r#"{{"version": 8, "threads": [{{"id": "R1", "path": "/w/R1",
+                "branch": "postil/r1", "fork": "f0", "tip": "t1", "lastRun": 1,
+                "state": "open", "mode": "work", "session": {{"id": "S9", "run": "R2",
+                "agent": "Claude", "command": "claude-agent-acp", "model": "opus",
+                "cwd": "/w/R1", "mcp": true, "sandboxed": false{extra}}}}}]}}"#
+            )
+        };
+        fs::write(&file, session("")).unwrap();
+        let read = all(&repo).unwrap();
+        let expected = AgentSession {
+            id: "S9".to_owned(),
+            run: "R2".to_owned(),
+            agent: "Claude".to_owned(),
+            command: "claude-agent-acp".to_owned(),
+            model: Some("opus".to_owned()),
+            cwd: PathBuf::from("/w/R1"),
+            mcp: true,
+            sandboxed: false,
+        };
+        assert_eq!(read[0].session.as_ref(), Some(&expected));
+        change(&repo, |_| Ok(())).unwrap();
+        assert_eq!(all(&repo).unwrap()[0].session.as_ref(), Some(&expected));
+        fs::write(&file, session(r#", "fork": true"#)).unwrap();
+        let error = all(&repo).unwrap_err().to_string();
+        assert!(error.contains("unknown field `fork`"), "{error}");
     }
 
     #[test]
@@ -1559,6 +1640,7 @@ mod tests {
             pull_request: None,
             mode: Mode::Work,
             untrusted: false,
+            session: None,
         };
         // No branch: the tip.
         assert_eq!(check(&repo, dir.path(), &thread).unwrap(), tip);
@@ -1605,6 +1687,7 @@ mod tests {
             pull_request: None,
             mode: Mode::Work,
             untrusted: false,
+            session: None,
         };
         let place = |path: PathBuf| check_place(&repo, &home, &at(path));
 
@@ -1634,18 +1717,20 @@ mod tests {
             }
         };
         // A version this Postil reads: the parse error, not the version.
-        let known = problem(r#"{"version":7,"threads":"none"}"#);
+        let known = problem(r#"{"version":8,"threads":"none"}"#);
         assert!(known.contains("invalid type"), "{known}");
-        let older = problem(r#"{"version":6,"threads":"none"}"#);
-        assert!(older.contains("invalid type"), "{older}");
+        for older in [6, 7] {
+            let older = problem(&format!(r#"{{"version":{older},"threads":"none"}}"#));
+            assert!(older.contains("invalid type"), "{older}");
+        }
         // Another one, whether or not the rest parses: the version.
         let newer = problem(r#"{"version":99,"threads":"none"}"#);
         assert_eq!(
             newer,
-            "version 99, and this build of Postil reads version 7"
+            "version 99, and this build of Postil reads version 8"
         );
         let older = problem(r#"{"version":5,"threads":[]}"#);
-        assert_eq!(older, "version 5, and this build of Postil reads version 7");
+        assert_eq!(older, "version 5, and this build of Postil reads version 8");
         // No file: no threads.
         fs::remove_file(&file).unwrap();
         assert_eq!(read(&file).unwrap().threads.len(), 0);

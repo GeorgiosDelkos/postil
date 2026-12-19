@@ -2224,6 +2224,7 @@ fn seed_test_thread(
             pull_request: None,
             mode: crate::thread::Mode::Work,
             untrusted: false,
+            session: None,
         },
     )
     .unwrap();
@@ -2357,6 +2358,7 @@ fn seed_pr_thread(repo: &Repo, wt_base: &Path, id: &str, pr_num: u64, pushed: bo
             }),
             mode: crate::thread::Mode::Work,
             untrusted: false,
+            session: None,
         },
     )
     .unwrap();
@@ -3933,6 +3935,55 @@ fn pipelines_merged_from_the_file_say_a_step_postil_closed_on_failed() {
         store::step_interrupted(&map["R1"]),
         "{:?}",
         map["R1"].autopilot_end
+    );
+}
+
+/// A follow-up of a pipeline's stage goes on in that stage's reopened session only when no
+/// stage ran after it, and never when the stage was told to change nothing.
+#[test]
+fn a_follow_up_reopens_a_stage_s_session_only_when_no_stage_ran_after_it() {
+    use crate::run::resume::may_reopen;
+    let stages = [StageKind::Implement, StageKind::ReviewPropose];
+    let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &stages);
+    pipeline.stages[0].run_id = Some("R1".to_owned());
+    assert!(
+        may_reopen(false, Some(&pipeline), "R1"),
+        "the last stage that ran"
+    );
+    assert!(
+        !may_reopen(true, Some(&pipeline), "R1"),
+        "told to change nothing"
+    );
+    pipeline.stages[1].run_id = Some("R2".to_owned());
+    assert!(
+        !may_reopen(false, Some(&pipeline), "R1"),
+        "a reviewer ran after it"
+    );
+    assert!(
+        may_reopen(false, Some(&pipeline), "R2"),
+        "the reviewer itself ran last"
+    );
+    assert!(
+        may_reopen(false, Some(&pipeline), "R3"),
+        "a follow-up of the pipeline"
+    );
+    assert!(may_reopen(false, None, "R1"), "no pipeline");
+    assert!(!may_reopen(true, None, "R1"));
+}
+
+#[test]
+fn a_pipeline_s_thread_keeps_the_session_of_its_implementer_and_its_follow_ups_only() {
+    use crate::run::resume::authors_in;
+    let stages = [StageKind::Implement, StageKind::ReviewPropose];
+    let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &stages);
+    pipeline.stages[0].run_id = Some("R1".to_owned());
+    pipeline.stages[1].run_id = Some("R2".to_owned());
+    assert!(authors_in(None, "R1"), "a thread without a pipeline");
+    assert!(authors_in(Some(&pipeline), "R1"), "the implementer");
+    assert!(!authors_in(Some(&pipeline), "R2"), "a reviewer");
+    assert!(
+        authors_in(Some(&pipeline), "R3"),
+        "a follow-up of the pipeline"
     );
 }
 

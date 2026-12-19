@@ -49,7 +49,7 @@ mod connection;
 mod wire;
 
 pub(crate) use crate::acp::connection::{
-    Agent, Event, Launch, Opened, PermissionResponder, Stopper, TurnEnd,
+    Agent, Event, Launch, Opened, PermissionResponder, Reopened, Stopper, TurnEnd,
 };
 pub(crate) use crate::acp::wire::{
     AUTH_REQUIRED, AvailableCommand, ContentBlock, ElicitationReply, EnvVariable, Location,

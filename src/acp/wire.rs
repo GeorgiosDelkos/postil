@@ -189,7 +189,8 @@ pub(crate) struct InitializeResult {
 ///
 /// Every agent in the catalog advertised all four on 2026-12-18 (claude-agent-acp 0.118.1,
 /// codex-acp 0.16.0, agy 1.6.0, Grok 1.0.112, OpenCode 1.19.6), so the flags tell little apart
-/// today; they are read so that an agent without one is never asked for it.
+/// today; they are read so that an agent without one is never asked for it. The pinned schema
+/// has no `session/fork` and no fork capability, so none is read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -251,6 +252,45 @@ pub(crate) struct NewSessionParams<'a> {
     /// The MCP servers the agent starts for this session, besides those of its own
     /// configuration: hippius-mem when team memory is on, else none.
     pub(crate) mcp_servers: &'a [McpServer],
+}
+
+/// `session/resume` and `session/load` params: the session to reopen, in the same working
+/// directory and with the same MCP servers it was opened with (`mcpServers` is required by
+/// `session/load` and optional for `session/resume`, so it is always sent).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReopenSessionParams<'a> {
+    pub(crate) session_id: &'a str,
+    pub(crate) cwd: &'a str,
+    pub(crate) mcp_servers: &'a [McpServer],
+}
+
+/// The answer to `session/resume` or `session/load`: the session's settings, as `session/new`
+/// gives them, and no session id, which Grok's and OpenCode's adapters leave out (probed
+/// 2026-12-18): the session is the one asked for. A `null` result, which the schema allows
+/// for a reply with nothing to say, reads as one with no settings ([`Default`]).
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReopenSessionResult {
+    #[serde(default)]
+    models: Option<SessionModels>,
+    #[serde(default, rename = "_meta")]
+    meta: Option<Value>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    config_options: Vec<Value>,
+}
+
+impl ReopenSessionResult {
+    /// The reply as the session `session` would have been opened with, so the model is read
+    /// from it as from `session/new`'s.
+    pub(crate) fn into_session(self, session: &str) -> NewSessionResult {
+        NewSessionResult {
+            session_id: session.to_owned(),
+            models: self.models,
+            meta: self.meta,
+            config_options: self.config_options,
+        }
+    }
 }
 
 /// An MCP server the agent starts over stdio: the schema's `McpServerStdio`, the one form

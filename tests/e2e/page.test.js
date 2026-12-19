@@ -366,6 +366,32 @@ test("a question's field in the Hub workbench keeps the focus when the detail is
   assert.equal(await why.inputValue(), "it is late");
 });
 
+// A follow-up whose earlier conversation could not be reopened went to a fresh agent, though its
+// log holds the engineer's words alone: its turn says why (src/run/resume.rs). The
+// `resume-refused` agent exits after each turn and refuses to reopen its session.
+test("a follow-up whose conversation could not be reopened says why in its turn", async (t) => {
+  const { page, api } = await openProject(t, "resume-refused");
+  const note = await addNote(api, "One.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  const ended = async (id) => {
+    for (let tries = 0; ; tries += 1) {
+      const run = await api("api/run");
+      if (run?.id === id && run.status === "ended") return run;
+      assert.ok(tries < 200, `${id} did not end`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  await ended("R1");
+  const follow = { of: "R1", text: "And more." };
+  await api("api/run/follow", { method: "POST", body: JSON.stringify(follow) });
+  const run = await ended("R2");
+  assert.match(run.sessionNotice, /could not be reopened \(session\/resume failed: /);
+  await page.locator("#tab-run").click();
+  const detail = await openRunDetail(page, page.locator("#run .run-entry").first());
+  await detail.locator(".note-dialog-said", { hasText: run.sessionNotice }).waitFor();
+  assert.equal(await detail.getByText("the earlier conversation had ended").count(), 0);
+});
+
 test("a stage's run that cannot be read opens as why, not as the run shown before", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const note = await addNote(api, "One.");

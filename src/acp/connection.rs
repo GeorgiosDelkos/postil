@@ -21,9 +21,10 @@ use crate::acp::wire::{
     ElicitationCapabilities, ElicitationParams, ElicitationReply, Empty, FsCapabilities, Incoming,
     InitializeParams, InitializeResult, McpServer, ModelConfig, ModelOption, NewSessionParams,
     NewSessionResult, Notification, Outcome, PermissionOption, PermissionOutcome, PermissionParams,
-    PermissionResult, PromptParams, PromptResult, PromptUsage, Request, Response, RpcError,
-    SessionCapabilities, SessionUpdate, SetConfigOptionParams, SetConfigOptionResult, StopReason,
-    ToolCallUpdate, UpdateParams, UsageCost,
+    PermissionResult, PromptParams, PromptResult, PromptUsage, ReopenSessionParams,
+    ReopenSessionResult, Request, Response, RpcError, SessionCapabilities, SessionUpdate,
+    SetConfigOptionParams, SetConfigOptionResult, StopReason, ToolCallUpdate, UpdateParams,
+    UsageCost,
 };
 use crate::agents;
 use crate::child;
@@ -151,7 +152,33 @@ pub(crate) struct Opened {
     /// `session/new` with them, and took it without. `None` when it took them, or when none
     /// were named.
     pub(crate) servers_refused: Option<String>,
+    /// Whether the session is a new one or one reopened ([`Starting::reopen_session`]).
+    pub(crate) reopened: Reopened,
 }
+
+/// How [`Starting::open_session`] or [`Starting::reopen_session`] opened the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reopened {
+    /// A new session, as asked.
+    New,
+    /// The session asked for, reopened with `session/resume`.
+    Resumed,
+    /// The session asked for, reopened with `session/load`.
+    Loaded,
+    /// The session asked for could not be reopened, for the reason given: a new one was
+    /// opened in its place.
+    Refused(String),
+}
+
+/// How long an agent that reopened a session with `session/load` must have sent no session
+/// update before the session counts as replayed: Antigravity sends some of its replay after
+/// its reply (probed 2026-12-18), and an update that came once a prompt was sent would show
+/// as the new turn's. Arbitrary: replayed updates come back to back.
+const REPLAY_QUIET: Duration = Duration::from_millis(200);
+
+/// The longest a replay is waited out ([`REPLAY_QUIET`]), so an agent that never stops
+/// sending updates between turns still gets its prompt. Arbitrary.
+const REPLAY_LIMIT: Duration = Duration::from_secs(3);
 
 /// Kills an agent's process group from another thread, while its process is not reaped yet.
 /// A starting agent's [`Starting::open_session`] then fails with [`Error::AgentExited`]; the
@@ -256,30 +283,104 @@ impl Starting {
     /// `model` is given and the agent offers no model choice, and [`Error::ModelNotOffered`]
     /// when it does not offer `model`.
     pub(crate) fn open_session(self, model: Option<&str>) -> Result<Opened> {
-        let initialize = InitializeParams {
-            protocol_version: wire::PROTOCOL_VERSION,
-            client_capabilities: ClientCapabilities {
-                fs: FsCapabilities {
-                    read_text_file: false,
-                    write_text_file: false,
-                },
-                terminal: false,
-                elicitation: ElicitationCapabilities { form: Empty {} },
-            },
-        };
-        let process = self.process;
-        let reply: InitializeResult = process.call("initialize", &initialize, self.timeout)?;
-        // The agent answers with the version it will speak; another version is one this
-        // client cannot follow.
-        if reply.protocol_version != wire::PROTOCOL_VERSION {
-            return Err(Error::AgentProtocol(format!(
-                "the agent speaks ACP version {}, and Postil speaks version {}",
-                reply.protocol_version,
-                wire::PROTOCOL_VERSION
-            )));
-        }
-        let session_capabilities = reply.session_capabilities;
+        let session_capabilities = initialize(&self.process, self.timeout)?;
+        self.open_new(model, session_capabilities, Reopened::New)
+    }
 
+    /// Introduces the app (`initialize`) and reopens session `session`, one an agent of the
+    /// same command opened in the same working directory with the same MCP servers: with
+    /// `session/resume` when the agent offers it, which replays nothing, else with
+    /// `session/load`, whose replay of the conversation is not passed on (a session update
+    /// outside a turn never is, and the replay is waited out, [`REPLAY_QUIET`]). Then sets
+    /// `model` as [`Starting::open_session`] does, when the reply offers a model select; a
+    /// reply that offers none leaves the session on the model it was opened with, which was
+    /// `model`.
+    ///
+    /// When the agent offers neither method, or refuses the one asked (the session is gone
+    /// from its store, its id unknown), or its answer cannot be read, a new session is opened
+    /// in the same process as [`Starting::open_session`] opens one, and
+    /// [`Opened::reopened`] says why.
+    ///
+    /// # Errors
+    ///
+    /// As [`Starting::open_session`]: an agent that exits or falls silent while it reopens
+    /// the session fails here, as no new session can be asked of it.
+    pub(crate) fn reopen_session(self, session: &str, model: Option<&str>) -> Result<Opened> {
+        let capabilities = initialize(&self.process, self.timeout)?;
+        let method = if capabilities.resume {
+            "session/resume"
+        } else if capabilities.load {
+            "session/load"
+        } else {
+            let why = "the agent offers neither session/resume nor session/load".to_owned();
+            return self.open_new(model, capabilities, Reopened::Refused(why));
+        };
+        let cwd = cwd_text(&self.cwd)?;
+        let params = ReopenSessionParams {
+            session_id: session,
+            cwd,
+            mcp_servers: &self.mcp_servers,
+        };
+        let reopened = self
+            .process
+            .call::<_, Option<ReopenSessionResult>>(method, &params, self.timeout)
+            .and_then(|reply| {
+                let reply = reply.unwrap_or_default();
+                if method == "session/load" {
+                    self.process.wait_replay_out();
+                }
+                let reply = reply.into_session(session);
+                let model_config = reply.model_config();
+                let model = match (model, model_config.as_ref()) {
+                    (None, _) => reply.current_model(),
+                    (Some(wanted), Some(_)) => Some(set_model(
+                        &self.process,
+                        session,
+                        model_config.as_ref(),
+                        wanted,
+                        self.timeout,
+                    )?),
+                    (Some(wanted), None) => Some(wanted.to_owned()),
+                };
+                Ok((model, model_config))
+            });
+        let (model, model_config) = match reopened {
+            Ok(reopened) => reopened,
+            Err(error @ (Error::AgentExited { .. } | Error::AgentSilent { .. })) => {
+                return Err(error);
+            }
+            Err(error) => {
+                let why = format!("{method} failed: {error}");
+                return self.open_new(model, capabilities, Reopened::Refused(why));
+            }
+        };
+        let agent = Agent {
+            process: self.process,
+            session: session.to_owned(),
+            model,
+            offered: model_config.map_or_else(Box::default, |config| config.options.into()),
+            session_capabilities: capabilities,
+        };
+        Ok(Opened {
+            agent,
+            servers_refused: None,
+            reopened: if method == "session/resume" {
+                Reopened::Resumed
+            } else {
+                Reopened::Loaded
+            },
+        })
+    }
+
+    /// Opens a new session (`session/new`) on an agent `initialize` answered with
+    /// `session_capabilities`, and sets `model`; `reopened` says why it is a new one.
+    fn open_new(
+        self,
+        model: Option<&str>,
+        session_capabilities: SessionCapabilities,
+        reopened: Reopened,
+    ) -> Result<Opened> {
+        let process = self.process;
         let cwd = cwd_text(&self.cwd)?;
         let NewSession {
             reply,
@@ -306,8 +407,39 @@ impl Starting {
         Ok(Opened {
             agent,
             servers_refused,
+            reopened,
         })
     }
+}
+
+/// Introduces the app (`initialize`) and returns the session methods the agent offers.
+///
+/// # Errors
+///
+/// As [`Process::call`], and [`Error::AgentProtocol`] when the agent speaks another version.
+fn initialize(process: &Process, timeout: Duration) -> Result<SessionCapabilities> {
+    let initialize = InitializeParams {
+        protocol_version: wire::PROTOCOL_VERSION,
+        client_capabilities: ClientCapabilities {
+            fs: FsCapabilities {
+                read_text_file: false,
+                write_text_file: false,
+            },
+            terminal: false,
+            elicitation: ElicitationCapabilities { form: Empty {} },
+        },
+    };
+    let reply: InitializeResult = process.call("initialize", &initialize, timeout)?;
+    // The agent answers with the version it will speak; another version is one this
+    // client cannot follow.
+    if reply.protocol_version != wire::PROTOCOL_VERSION {
+        return Err(Error::AgentProtocol(format!(
+            "the agent speaks ACP version {}, and Postil speaks version {}",
+            reply.protocol_version,
+            wire::PROTOCOL_VERSION
+        )));
+    }
+    Ok(reply.session_capabilities)
 }
 
 /// A session [`new_session`] opened: the agent's reply, and why the session has none of the
@@ -402,14 +534,15 @@ impl Agent {
     }
 
     /// The session methods the agent said it answers besides `session/new` (`session/load`,
-    /// `session/resume`, `session/list`, `session/close`). Nothing calls them yet: this is what
-    /// going on with a conversation after its process ended will ask first.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the session resume work that follows")
-    )]
+    /// `session/resume`, `session/list`, `session/close`): a session of an agent that offers
+    /// neither of the first two is not kept for reopening.
     pub(crate) fn session_capabilities(&self) -> SessionCapabilities {
         self.session_capabilities
+    }
+
+    /// The id of the agent's session, which [`Starting::reopen_session`] reopens.
+    pub(crate) fn session_id(&self) -> &str {
+        &self.session
     }
 
     /// Waits up to `timeout` for the agent's initial `available_commands_update` notification,
@@ -867,6 +1000,9 @@ struct State {
     /// Latest snapshot of slash commands / skills advertised via `available_commands_update`.
     /// `None` until the agent sends a command list for this session.
     available_commands: Option<Vec<AvailableCommand>>,
+    /// Counts the session updates the agent sent, passed on or not: a reopened session's
+    /// replay is waited out by it ([`Process::wait_replay_out`]).
+    updates: u64,
 }
 
 impl State {
@@ -1081,6 +1217,22 @@ impl Process {
             }
             // The reader dropped every waiter: the agent exited.
             Err(RecvTimeoutError::Disconnected) => Err(self.exited()),
+        }
+    }
+
+    /// Waits until the agent has sent no session update for [`REPLAY_QUIET`], up to
+    /// [`REPLAY_LIMIT`], or until it is gone: what `session/load` replays after its reply then
+    /// arrives before the next prompt, and is dropped as an update between turns.
+    fn wait_replay_out(&self) {
+        let limit = Instant::now() + REPLAY_LIMIT;
+        let mut seen = self.state().updates;
+        while Instant::now() < limit {
+            thread::sleep(REPLAY_QUIET);
+            let state = self.state();
+            if state.gone || state.updates == seen {
+                return;
+            }
+            seen = state.updates;
         }
     }
 
@@ -1640,6 +1792,7 @@ impl<F: FnMut(Event)> Reader<F> {
         if method != "session/update" {
             return;
         }
+        lock(&self.shared.state).updates += 1;
         match read::<UpdateParams>(params) {
             Ok(UpdateParams {
                 update: SessionUpdate::Other,
@@ -1651,15 +1804,19 @@ impl<F: FnMut(Event)> Reader<F> {
                 self.shared.commands_ready.notify_all();
             }
             // A turn's updates come before its reply (ACP): one between turns belongs to no
-            // run, and the next run, started meanwhile, would show it as its own.
-            Ok(params) => {
-                if lock(&self.shared.state).turn.is_some() {
-                    self.emit(Event::Update(params.update));
+            // run, and the next run, started meanwhile, would show it as its own. So does one
+            // that cannot be read, as a reopened session's replay can hold.
+            update => {
+                if lock(&self.shared.state).turn.is_none() {
+                    return;
+                }
+                match update {
+                    Ok(params) => self.emit(Event::Update(params.update)),
+                    Err(error) => self.emit(Event::Unreadable(format!(
+                        "an unreadable session update: {error}"
+                    ))),
                 }
             }
-            Err(error) => self.emit(Event::Unreadable(format!(
-                "an unreadable session update: {error}"
-            ))),
         }
     }
 

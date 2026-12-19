@@ -483,6 +483,13 @@ test("a turn's part of the key is kept per view of the run, and a newer view has
   assert.notEqual(threadKey([before, grown]), drawn, "more entries");
   assert.notEqual(threadKey([before, { ...first, status: "waiting" }]), drawn, "another status");
   assert.notEqual(threadKey([before, { ...first, problem: "undone" }]), drawn, "a problem");
+  // Why a follow-up's earlier conversation was not reopened (src/run/resume.rs).
+  const notice = "Sent to a new Fake with the thread so far: the earlier conversation could not be";
+  assert.notEqual(
+    threadKey([before, { ...first, sessionNotice: notice }]),
+    drawn,
+    "a session notice",
+  );
   assert.equal(threadKey([before, { ...first }]), drawn, "a view that shows the same");
   assert.equal(threadKey([before, first]), drawn, "the first view still reads as it did");
 });

@@ -8,6 +8,7 @@
 // what the app sent without reading the agent's input itself.
 
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -19,6 +20,8 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const [scenario, ...extra] = process.argv.slice(2);
@@ -97,15 +100,26 @@ let capabilities = null;
 // What the agent says it can do. "session-capabilities" advertises every session method the
 // way the schema spells it, as each catalog agent did on 2026-12-18; "malformed-capabilities"
 // and "capabilities-not-an-object" word them in ways the schema does not allow, and
-// "no-capabilities" leaves the field out. The app reads none of the odd ones as support.
+// "no-capabilities" leaves the field out. The app reads none of the odd ones as support. The
+// scenarios that keep their sessions across processes (`REOPENS`) advertise the methods that
+// reopen one; every other scenario offers none, so its sessions are never kept.
 const agentCapabilities = () => {
   switch (scenario) {
     case "session-capabilities":
+    case "resumable":
+    case "resumable-exits":
+    case "resumable-refuses-servers":
+    case "resumable-null":
+    case "resume-refused":
+    case "resume-exits":
+    case "resume-refused-new-fails":
       return {
         loadSession: true,
         sessionCapabilities: { resume: {}, list: {}, close: {}, fork: {} },
         promptCapabilities: { image: true, embeddedContext: true },
       };
+    case "loadable":
+      return { loadSession: true };
     case "malformed-capabilities":
       return {
         loadSession: "yes",
@@ -116,7 +130,112 @@ const agentCapabilities = () => {
     case "no-capabilities":
       return undefined;
     default:
-      return { loadSession: true, _meta: { "x.ai/fs_notify": true } };
+      return { _meta: { "x.ai/fs_notify": true } };
+  }
+};
+
+// The scenarios whose sessions outlive the process, as a real agent's store keeps them: each
+// session is saved to a file (`extra[0]`, else one in the system's temporary folder named for
+// the working directory, which each test's worktree makes its own), so a new process reopens
+// it with `session/resume` or `session/load` and counts its prompts on. "resumable" offers
+// both, "loadable" only `session/load`, whose replay of the conversation comes partly after
+// its reply, as Antigravity's did on 2026-12-18; "resumable-exits" exits after each turn, so
+// the app holds no live agent for its next follow-up. "resume-refused" refuses every reopen,
+// as an agent whose store lost the session does, and exits after each turn too; "resume-exits"
+// exits as it is asked to reopen one. "resumable-refuses-servers" reopens as "resumable-exits"
+// does, but refuses a session, new or reopened, that names MCP servers, as "refuse-servers"
+// does. "resumable-null" reopens as "resumable" does, but answers with a `null` result.
+// "resume-refused-new-fails" refuses a reopen as "resume-refused" does, and then the new
+// session the app asks the same process for, an error that is not the session's.
+const REOPENS = [
+  "resumable",
+  "resumable-exits",
+  "resumable-refuses-servers",
+  "resumable-null",
+  "loadable",
+  "resume-refused",
+  "resume-exits",
+  "resume-refused-new-fails",
+];
+const sessionStore =
+  extra[0] ??
+  join(
+    tmpdir(),
+    `postil-fake-sessions-${createHash("sha1").update(process.cwd()).digest("hex")}.json`,
+  );
+const storedSessions = () => {
+  try {
+    return JSON.parse(readFileSync(sessionStore, "utf8"));
+  } catch {
+    return {};
+  }
+};
+// This process's session, once `session/new` opened or a reopen found it.
+let sessionId = null;
+// How the session was reopened, said once in the next turn, so a test sees it.
+let reopenedBy = null;
+// Whether this process refused to reopen a session ("resume-refused-new-fails").
+let refusedReopen = false;
+// Settles once the replay of a loaded session was all sent.
+let replayed = Promise.resolve();
+const saveSession = () => {
+  if (!REOPENS.includes(scenario) || sessionId === null) return;
+  const all = storedSessions();
+  all[sessionId] = { cwd: process.cwd(), prompts };
+  writeFileSync(sessionStore, JSON.stringify(all));
+};
+const reopen = (id, method, params) => {
+  if (scenario === "resume-exits") return process.exit(4);
+  if (scenario === "resumable-refuses-servers" && params.mcpServers.length > 0) {
+    return send({ id, error: { code: -32602, message: "MCP servers are disabled" } });
+  }
+  const stored = storedSessions()[params.sessionId];
+  if (scenario === "resume-refused-new-fails") refusedReopen = true;
+  if (scenario === "resume-refused" || refusedReopen || stored === undefined) {
+    return send({
+      id,
+      error: { code: -32002, message: `Resource not found: ${params.sessionId}` },
+    });
+  }
+  // Keyed by its working directory, as Grok's store is: reopened from another, it is not found.
+  if (stored.cwd !== params.cwd) {
+    return send({ id, error: { code: -32603, message: "Path not found" } });
+  }
+  sessionId = params.sessionId;
+  prompts = stored.prompts;
+  reopenedBy = method;
+  sessions.push(params);
+  const replay = (n) => {
+    update({
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: `replayed prompt ${n}` },
+    });
+    update({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: `replayed reply ${n}` },
+    });
+    // A part of the replay the app cannot read: dropped as the rest is, never shown.
+    update({ sessionUpdate: "agent_message_chunk", content: `replayed unreadable ${n}` });
+  };
+  if (method === "session/load") {
+    for (let n = 1; n < prompts; n += 1) replay(n);
+  }
+  if (scenario === "resumable-null") send({ id, result: null });
+  else send({ id, result: { configOptions: configOptions(model ?? "m") } });
+  // The rest of the replay, after the reply: the last turn, again four times 100 ms apart, so
+  // it outlasts one quiet spell the app waits for. A prompt that came sooner waits for it, so
+  // it lands in that turn when the app did not wait the replay out.
+  if (method === "session/load" && prompts > 0) {
+    replayed = new Promise((resolve) => {
+      let left = 4;
+      const next = () => {
+        replay(prompts);
+        left -= 1;
+        if (left === 0) resolve();
+        else setTimeout(next, 100);
+      };
+      setTimeout(next, 50);
+    });
   }
 };
 
@@ -310,6 +429,7 @@ function analysisReply(text) {
 }
 
 async function prompt(id, params) {
+  if (scenario === "loadable") await replayed;
   prompts += 1;
   resetCancel();
   // Refuses its first prompt before doing anything, as an agent at its rate limit does, and
@@ -320,9 +440,16 @@ async function prompt(id, params) {
   // The model declines the work before doing any.
   if (scenario === "refusal") return send({ id, result: { stopReason: "refusal" } });
   const blocks = params.prompt.map((block) => (block.type === "text" ? block.text : block.uri));
+  saveSession();
+  if (reopenedBy !== null) say(`reopened by ${reopenedBy}`);
+  reopenedBy = null;
   if (model !== null) say(`model ${model}`);
   say(`got ${blocks.join(" | ")}`);
   say(`prompt ${prompts}`);
+  // The sessions this process was asked for, new or reopened, so a test sees their servers.
+  if (scenario === "resumable-exits" || scenario === "resumable-refuses-servers") {
+    say(`sessions ${JSON.stringify(sessions)}`);
+  }
   switch (scenario) {
     case "pipeline":
     case "pipeline-describes":
@@ -1267,6 +1394,9 @@ async function prompt(id, params) {
       say("Done.");
       return send({ id, result: { stopReason: "end_turn" } });
     case "exit-after-turn":
+    case "resumable-exits":
+    case "resumable-refuses-servers":
+    case "resume-refused":
       send({ id, result: { stopReason: "end_turn" } });
       return process.exit(0);
     case "exit-leaving-stderr": {
@@ -1499,11 +1629,18 @@ const handle = (line) => {
       if (scenario === "no-session-id") return send({ id: message.id, result: {} });
       // An agent whose configuration forbids MCP servers from the client refuses a session
       // that names any, as the schema lets it; "refuse-sessions" refuses every session.
-      if (scenario === "refuse-servers" && message.params.mcpServers.length > 0) {
+      if (
+        (scenario === "refuse-servers" || scenario === "resumable-refuses-servers") &&
+        message.params.mcpServers.length > 0
+      ) {
         return send({
           id: message.id,
           error: { code: -32602, message: "MCP servers are disabled" },
         });
+      }
+      if (refusedReopen) {
+        const refused = "no new session after a refused reopen";
+        return send({ id: message.id, error: { code: -32603, message: refused } });
       }
       if (scenario === "refuse-sessions") {
         return send({ id: message.id, error: { code: -32602, message: "no sessions today" } });
@@ -1542,6 +1679,14 @@ const handle = (line) => {
           result: { sessionId: "S1", models: { currentModelId: "m" } },
         });
       }
+      if (REOPENS.includes(scenario)) {
+        sessionId = `S-${process.pid}-${sessions.length}`;
+        saveSession();
+        return send({
+          id: message.id,
+          result: { sessionId, configOptions: configOptions("m") },
+        });
+      }
       // No `models`, as Claude's adapter sends none: the model in effect is read from the
       // model select alone.
       return send({
@@ -1559,6 +1704,9 @@ const handle = (line) => {
       model = value;
       return send({ id: message.id, result: { configOptions: configOptions(value) } });
     }
+    case "session/resume":
+    case "session/load":
+      return reopen(message.id, message.method, message.params);
     case "session/prompt":
       return prompt(message.id, message.params);
     case "session/cancel":
