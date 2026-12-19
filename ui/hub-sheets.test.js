@@ -67,7 +67,7 @@ test("an outcome a newer server sends is said by its name, in words", () => {
 });
 
 test("a rule is named as its switch in Settings is", () => {
-  assert.equal(autopilotRule("reviewPr"), "Review ready pull requests");
+  assert.equal(autopilotRule("reviewPr"), "Review pull requests");
   assert.equal(autopilotRule("planIssue"), "Plan urgent issues");
   assert.equal(autopilotRule("fixFailingCi"), "Fix my failing checks");
   assert.equal(autopilotRule("implementEasyIssue"), "Build labelled issues");

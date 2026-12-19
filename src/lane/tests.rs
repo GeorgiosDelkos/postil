@@ -1295,3 +1295,219 @@ fn an_issue_s_implementer_writes_its_pull_request_before_the_report_that_ends_it
         None
     );
 }
+
+/// The agent that wrote a pull request, as the runner tells it.
+fn author(name: &str, model: Option<&str>) -> AgentChoice {
+    AgentChoice {
+        name: name.to_owned(),
+        command: String::new(),
+        model: model.map(ToOwned::to_owned),
+    }
+}
+
+fn agents_of(stages: &[ResolvedStage]) -> Vec<(&str, Option<&str>)> {
+    stages
+        .iter()
+        .map(|stage| (stage.agent.as_str(), stage.model.as_deref()))
+        .collect()
+}
+
+#[test]
+fn a_review_of_a_pull_request_an_agent_wrote_prefers_another_agent() {
+    let settings = settings_with_tiers();
+    let claude = author("Claude", Some("sonnet-4.5"));
+    let review = |lane| {
+        resolve_review_stages(
+            &settings,
+            lane,
+            WorkKind::PullRequest,
+            std::slice::from_ref(&claude),
+        )
+        .unwrap()
+    };
+    // Unknown author: the tier's first, Claude.
+    let plain = resolve_stages(&settings, Lane::Middle, WorkKind::PullRequest).unwrap();
+    assert_eq!(plain[0].agent, "Claude");
+
+    // The reviewer is Codex; the judge's tier holds only the reviewer's agent and the
+    // author's, so it looks past it, to Antigravity, enabled in no tier.
+    let middle = review(Lane::Middle);
+    assert_eq!(
+        agents_of(&middle),
+        [("Codex", Some("gpt-5-codex")), ("Antigravity", None)]
+    );
+    assert!(middle[0].diverse, "it differs from the author");
+    // A custom team with no agents of its own is the Middle lane's.
+    assert_eq!(agents_of(&review(Lane::Custom)), agents_of(&middle));
+    // The Easy lane's one reviewer leaves the Fast tier's only entry, the author's agent.
+    assert_eq!(
+        agents_of(&review(Lane::Easy)),
+        [("Codex", Some("gpt-5-codex"))]
+    );
+    let hard = review(Lane::Hard);
+    assert_eq!(hard[0].agent, "Codex", "the context audit too");
+    assert_eq!(hard[1].agent, "Codex");
+
+    // An issue's lane is not a review of what the author wrote.
+    assert_eq!(
+        agents_of(
+            &resolve_review_stages(
+                &settings,
+                Lane::Middle,
+                WorkKind::Issue,
+                std::slice::from_ref(&claude)
+            )
+            .unwrap()
+        ),
+        agents_of(&resolve_stages(&settings, Lane::Middle, WorkKind::Issue).unwrap())
+    );
+}
+
+#[test]
+fn a_second_opinion_is_looked_for_past_a_tier_of_the_author_s_agent_only() {
+    let raw: RawSettings = serde_json::from_value(serde_json::json!({
+        "enabledAgents": ["Claude", "Codex", "Antigravity"],
+        "agent": { "name": "Claude", "model": "opus-4.5" },
+        "modelTiers": {
+            "standard": [
+                { "name": "Claude", "model": "sonnet-4.5" },
+                { "name": "Claude", "model": "opus-4.5" }
+            ],
+            "frontier": [{ "name": "Codex", "model": "o3-pro" }]
+        }
+    }))
+    .unwrap();
+    let settings = Settings::try_from(raw).unwrap();
+    let claude = author("Claude", None);
+    let stages = resolve_review_stages(
+        &settings,
+        Lane::Easy,
+        WorkKind::PullRequest,
+        std::slice::from_ref(&claude),
+    )
+    .unwrap();
+    // Standard holds two of Claude's models and nothing else: Frontier's Codex reviews.
+    assert_eq!(agents_of(&stages), [("Codex", Some("o3-pro"))]);
+    assert_eq!(stages[0].tier, CapabilityTier::Frontier);
+
+    // With no tier holding another, an enabled agent with its own default model does.
+    let raw: RawSettings = serde_json::from_value(serde_json::json!({
+        "enabledAgents": ["Claude", "Codex"],
+        "agent": { "name": "Claude", "model": "opus-4.5" },
+        "modelTiers": { "standard": [{ "name": "Claude", "model": "sonnet-4.5" }] }
+    }))
+    .unwrap();
+    let settings = Settings::try_from(raw).unwrap();
+    let stages = resolve_review_stages(
+        &settings,
+        Lane::Middle,
+        WorkKind::PullRequest,
+        std::slice::from_ref(&claude),
+    )
+    .unwrap();
+    assert_eq!(stages[0].agent, "Codex");
+    assert_eq!(stages[0].model, None);
+    assert_eq!(stages[0].tier, CapabilityTier::Standard);
+}
+
+#[test]
+fn the_author_s_agent_reviews_its_own_work_only_when_no_other_is_enabled() {
+    let raw: RawSettings = serde_json::from_value(serde_json::json!({
+        "enabledAgents": ["Claude"],
+        "agent": { "name": "Claude", "model": "opus-4.5" },
+        "modelTiers": { "standard": [{ "name": "Claude", "model": "sonnet-4.5" }] }
+    }))
+    .unwrap();
+    let settings = Settings::try_from(raw).unwrap();
+    let claude = author("Claude", Some("sonnet-4.5"));
+    let stages = resolve_review_stages(
+        &settings,
+        Lane::Middle,
+        WorkKind::PullRequest,
+        std::slice::from_ref(&claude),
+    )
+    .unwrap();
+    assert!(stages.iter().all(|stage| stage.agent == "Claude"));
+    // Another of its models is still preferred to the author's own.
+    assert_eq!(stages[0].model.as_deref(), Some("opus-4.5"));
+}
+
+#[test]
+fn a_judge_looks_past_its_tier_for_an_agent_neither_the_reviewer_s_nor_the_author_s() {
+    // Standard holds Claude and Codex, there is no Frontier tier, and Grok is enabled in no
+    // tier: Codex reviews Claude's pull request, and the judge, whose tier holds only the
+    // reviewer's agent and the author's, is Grok.
+    let raw: RawSettings = serde_json::from_value(serde_json::json!({
+        "enabledAgents": ["Claude", "Codex", "Grok"],
+        "agent": { "name": "Claude", "model": "opus-4.5" },
+        "modelTiers": {
+            "standard": [
+                { "name": "Claude", "model": "sonnet-4.5" },
+                { "name": "Codex", "model": "gpt-5-codex" }
+            ]
+        }
+    }))
+    .unwrap();
+    let settings = Settings::try_from(raw).unwrap();
+    let claude = author("Claude", Some("sonnet-4.5"));
+    let stages = resolve_review_stages(
+        &settings,
+        Lane::Middle,
+        WorkKind::PullRequest,
+        std::slice::from_ref(&claude),
+    )
+    .unwrap();
+    assert_eq!(
+        agents_of(&stages),
+        [("Codex", Some("gpt-5-codex")), ("Grok", None)]
+    );
+    assert!(stages[1].diverse);
+
+    // With no third agent enabled, the judge differs from the reviewer, then from the
+    // author's model.
+    let raw: RawSettings = serde_json::from_value(serde_json::json!({
+        "enabledAgents": ["Claude", "Codex"],
+        "agent": { "name": "Claude", "model": "opus-4.5" },
+        "modelTiers": {
+            "standard": [
+                { "name": "Claude", "model": "sonnet-4.5" },
+                { "name": "Codex", "model": "gpt-5-codex" }
+            ]
+        }
+    }))
+    .unwrap();
+    let settings = Settings::try_from(raw).unwrap();
+    let stages = resolve_review_stages(
+        &settings,
+        Lane::Middle,
+        WorkKind::PullRequest,
+        std::slice::from_ref(&claude),
+    )
+    .unwrap();
+    assert_eq!(
+        agents_of(&stages),
+        [("Codex", Some("gpt-5-codex")), ("Claude", Some("opus-4.5"))]
+    );
+}
+
+#[test]
+fn a_review_avoids_every_agent_that_wrote_the_pull_request() {
+    // Claude implemented and Codex judged and applied the findings: both wrote it, so Grok,
+    // the one enabled agent neither is, reviews.
+    let raw: RawSettings = serde_json::from_value(serde_json::json!({
+        "enabledAgents": ["Claude", "Codex", "Grok"],
+        "agent": { "name": "Claude", "model": "opus-4.5" },
+        "modelTiers": {
+            "standard": [
+                { "name": "Claude", "model": "sonnet-4.5" },
+                { "name": "Codex", "model": "gpt-5-codex" }
+            ]
+        }
+    }))
+    .unwrap();
+    let settings = Settings::try_from(raw).unwrap();
+    let authors = [author("Claude", None), author("Codex", None)];
+    let stages =
+        resolve_review_stages(&settings, Lane::Easy, WorkKind::PullRequest, &authors).unwrap();
+    assert_eq!(agents_of(&stages), [("Grok", None)]);
+}

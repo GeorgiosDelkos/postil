@@ -556,13 +556,22 @@ impl Site {
         } else {
             kind
         };
+        // A review of a pull request Postil opened prefers agents other than those that wrote
+        // it, as its start does ([`crate::run::Runner::pr_authors`]).
+        let url = query_value(query, "url").unwrap_or_default();
+        let authors = query_value(query, "number")
+            .and_then(|number| number.parse::<u64>().ok())
+            .filter(|_| stage_kind == WorkKind::PullRequest)
+            .and_then(|number| Some(self.runner().ok()?.pr_authors(number, &url)))
+            .unwrap_or_default();
         let settings = self.current_settings();
-        let stages = lane::resolve_stages(&settings, lane, stage_kind)?;
+        let stages = lane::resolve_review_stages(&settings, lane, stage_kind, &authors)?;
         Ok(to_json(&serde_json::json!({
             "lane": lane,
             "kind": kind,
             "hardHumanGate": settings.lanes().hard_human_gate,
             "stages": stages,
+            "authors": authors.into_iter().map(|author| author.name).collect::<Vec<_>>(),
         })))
     }
 

@@ -666,6 +666,20 @@ export function buildRepoHubTree(
   return entries;
 }
 
+// What the team row says of who wrote pull request `item`, when Postil opened it and the
+// stage preview (`api/lanes/preview`) names its authors: its review prefers other agents, for
+// a second opinion. Null for an issue, a fix, a custom team whose agents the engineer chose
+// (`customStages`; one left as its base lane's avoids the authors too), and a pull request
+// Postil did not open.
+export function reviewAuthorNote(item, lane, prMode, preview, customStages = null) {
+  if (item?.kind !== "pullRequest" || prMode === "fix") return null;
+  if (lane === "custom" && customStages?.length) return null;
+  const authors = preview?.authors ?? [];
+  return authors.length
+    ? `Written by ${authors.join(" and ")}; reviewed by another agent when one is on`
+    : null;
+}
+
 // What an issue's evaluation says of the issue it repeats, for the line under the
 // evaluation's summary: null for anything but an issue whose evaluation, of the issue as it
 // is now (as the server's `eval::duplicate_of`), names another issue that is among `items`,
