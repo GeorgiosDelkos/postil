@@ -35,7 +35,7 @@ pub(crate) fn defuse(text: &str, keep: Option<u64>, markup: Markup) -> String {
     for line in text.split_inclusive('\n') {
         // A fence opens or closes only on a line indented by three columns at most: at four,
         // the line is indented code, or inside a fence its text.
-        if markup == Markup::Markdown && indent(line) < 4 {
+        if markup == Markup::Markdown && !indented_four(line) {
             let trimmed = line.trim_start();
             if let Some(open) = fence {
                 if is_closing_fence(trimmed, open) {
@@ -101,17 +101,11 @@ fn defuse_line(line: &str, keep: Option<u64>, markup: Markup, out: &mut String) 
     out.push_str(&line[copied..]);
 }
 
-/// The columns of blanks `line` starts with, a tab reaching the next multiple of four.
-fn indent(line: &str) -> usize {
-    let mut width = 0;
-    for b in line.bytes() {
-        match b {
-            b' ' => width += 1,
-            b'\t' => width += 4 - width % 4,
-            _ => break,
-        }
-    }
-    width
+/// Whether `line` starts with blanks four columns wide: four spaces, or a tab, which
+/// reaches the fourth column wherever it stands among fewer than four spaces.
+fn indented_four(line: &str) -> bool {
+    let blanks = line.bytes().take_while(|b| matches!(b, b' ' | b'\t'));
+    blanks.take(4).any(|b| b == b'\t') || line.starts_with("    ")
 }
 
 /// What a keyword points at.
