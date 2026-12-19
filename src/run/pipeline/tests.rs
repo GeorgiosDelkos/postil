@@ -3998,7 +3998,7 @@ fn the_authors_of_a_pull_request_are_the_writing_stages_of_the_thread_that_opene
     );
     log(
         "R4",
-        "Codex",
+        "Aider",
         ",\"followUp\":{\"of\":\"R2\",\"text\":\"go\"}",
     );
     log(
