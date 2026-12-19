@@ -2937,3 +2937,52 @@ fn a_forced_sync_waits_for_no_other_window_and_a_failed_sync_lets_the_lock_go() 
     assert!(failed.error.is_some());
     hold_fetch_once_free(&repo);
 }
+
+/// Autopilot considers a repository's items as they stand only once a sync of it landed in
+/// this process: another start's view of the same cache waits for its own sync. One not
+/// selected is not watched.
+#[test]
+fn a_repository_is_watched_once_a_sync_of_it_landed_here() {
+    let fake = Fake::new("hub-watched-here");
+    fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+    fake.answer("issues", &issues(&[1]), "", 0);
+    fake.answer("prs", "[]", "", 0);
+    fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
+    synced(&fake);
+    let key = canonical_or_raw(&fake.repo);
+    assert_eq!(fake.hub.watched_repos(), [(key.clone(), true)]);
+    let numbers: Vec<u64> = fake
+        .hub
+        .items_of(&key)
+        .iter()
+        .map(|item| item.number)
+        .collect();
+    assert_eq!(numbers, [1]);
+
+    // Another start, listing the repository: the cache the sync wrote is trusted there.
+    let file = fake.dir.path().join("hub.json");
+    save_json_relaxed(
+        &file,
+        &HubFile {
+            version: HUB_VERSION,
+            repos: vec![MonitoredRepo {
+                path: key.clone(),
+                selected: true,
+                added_at: 100,
+            }],
+        },
+    )
+    .unwrap();
+    let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
+    let started = HubManager::new(
+        Some(file),
+        scanner(),
+        crate::memory::Memory::new(scanner()),
+        Arc::new(|| {}),
+    );
+    assert!(started.has_snapshot(&key), "the cache is trusted");
+    assert_eq!(started.watched_repos(), [(key.clone(), false)]);
+
+    fake.hub.set_selected(&fake.repo, false);
+    assert_eq!(fake.hub.watched_repos(), []);
+}
