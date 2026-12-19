@@ -4150,3 +4150,45 @@ fn a_review_at_a_commit_counts_while_it_runs_or_once_it_completed_cleared_or_not
     assert_eq!(cleared.len(), 1);
     assert!(runner.reviewed_at_head(7, "jkl"));
 }
+
+/// With no text of the agent's and no plan, the summary Postil writes says which issue the
+/// work resolves, and that `#N` stays; the issue's title, cut to fit, closes no other issue.
+#[test]
+fn a_pull_request_postil_writes_resolves_its_issue_and_closes_no_other() {
+    let dir = TempDir::new("pipeline-pr-resolves");
+    let runner = runner(&dir);
+    let j = crate::github::closing::JOINER;
+    let mut pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    pipe.number = 42;
+    pipe.title = "Cap the fee, which fixes #1".to_owned();
+    pipe.plan = None;
+    insert(&runner, pipe);
+    let (title, body) = runner.pipeline_pr_text("R1").unwrap();
+    assert_eq!(title, format!("Cap the fee, which f{j}ixes #1 (#42)"));
+    assert!(body.starts_with("Closes #42\n"), "{body}");
+    assert!(
+        body.contains(&format!(
+            "### Summary\nResolves #42: Cap the fee, which f{j}ixes #1.\n"
+        )),
+        "{body}"
+    );
+
+    // A title cut to fit is defused once cut: the keyword it keeps is broken, and the
+    // joiner is the one character past Postil's length.
+    let mut long = sample("R2", WorkKind::Issue, PipelineStatus::Completed, &[]);
+    long.number = 42;
+    long.title = format!("{}fixes #3 and much more said after it", "Split ".repeat(8));
+    long.plan = None;
+    insert(&runner, long);
+    let (title, _) = runner.pipeline_pr_text("R2").unwrap();
+    assert_eq!(
+        title,
+        format!("{}f{j}ixes #3 and much… (#42)", "Split ".repeat(8))
+    );
+    assert!(title.replace(j, "").chars().count() <= super::super::pull::TITLE_LENGTH);
+}

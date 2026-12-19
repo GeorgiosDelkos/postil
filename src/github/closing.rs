@@ -33,7 +33,9 @@ pub(crate) fn defuse(text: &str, keep: Option<u64>, markup: Markup) -> String {
     let mut out = String::with_capacity(text.len());
     let mut fence: Option<(u8, usize)> = None;
     for line in text.split_inclusive('\n') {
-        if markup == Markup::Markdown {
+        // A fence opens or closes only on a line indented by three columns at most: at four,
+        // the line is indented code, or inside a fence its text.
+        if markup == Markup::Markdown && indent(line) < 4 {
             let trimmed = line.trim_start();
             if let Some(open) = fence {
                 if is_closing_fence(trimmed, open) {
@@ -47,6 +49,9 @@ pub(crate) fn defuse(text: &str, keep: Option<u64>, markup: Markup) -> String {
                 out.push_str(line);
                 continue;
             }
+        } else if fence.is_some() {
+            out.push_str(line);
+            continue;
         }
         defuse_line(line, keep, markup, &mut out);
     }
@@ -59,9 +64,16 @@ fn defuse_line(line: &str, keep: Option<u64>, markup: Markup, out: &mut String) 
     let mut copied = 0;
     let mut i = 0;
     while i < bytes.len() {
-        if markup == Markup::Markdown && bytes[i] == b'`' {
-            i = skip_inline_code_span(bytes, i);
-            continue;
+        if markup == Markup::Markdown {
+            // A backslash makes the punctuation after it literal: `\`` opens no code span.
+            if bytes[i] == b'\\' && bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'`' {
+                i = skip_inline_code_span(bytes, i);
+                continue;
+            }
         }
         let at_word_start =
             i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
@@ -87,6 +99,19 @@ fn defuse_line(line: &str, keep: Option<u64>, markup: Markup, out: &mut String) 
         i += len;
     }
     out.push_str(&line[copied..]);
+}
+
+/// The columns of blanks `line` starts with, a tab reaching the next multiple of four.
+fn indent(line: &str) -> usize {
+    let mut width = 0;
+    for b in line.bytes() {
+        match b {
+            b' ' => width += 1,
+            b'\t' => width += 4 - width % 4,
+            _ => break,
+        }
+    }
+    width
 }
 
 /// What a keyword points at.
@@ -307,6 +332,48 @@ mod tests {
         );
         // A word that runs on from an underscore is no keyword.
         assert_eq!(md("_fixes #1", None), "_fixes #1");
+    }
+
+    #[test]
+    fn an_escaped_backtick_opens_no_code_span() {
+        assert_eq!(
+            md("\\`fixes #1` and fixes #2", None),
+            format!("\\`f{J}ixes #1` and f{J}ixes #2")
+        );
+        // An escaped backslash escapes nothing after it: the backtick opens a span.
+        assert_eq!(
+            md("\\\\`fixes #1` and fixes #2", None),
+            format!("\\\\`fixes #1` and f{J}ixes #2")
+        );
+        // A backslash before a letter is a backslash.
+        assert_eq!(md("\\fixes #1", None), format!("\\f{J}ixes #1"));
+        // In a commit message a backslash is nothing special either.
+        assert_eq!(
+            defuse("\\`fixes #1`", None, Markup::Plain),
+            format!("\\`f{J}ixes #1`")
+        );
+    }
+
+    #[test]
+    fn a_fence_indented_four_columns_is_no_fence() {
+        // At the top level: indented code, after which the text is read as ever.
+        assert_eq!(
+            md("    ```\nfixes #1\n", None),
+            format!("    ```\nf{J}ixes #1\n")
+        );
+        assert_eq!(
+            md("\t```\nfixes #1\n", None),
+            format!("\t```\nf{J}ixes #1\n")
+        );
+        // Three columns still open one, and inside it a fence indented four closes nothing.
+        assert_eq!(
+            md("   ```\nfixes #1\n    ```\nfixes #2\n```\nfixes #3", None),
+            format!("   ```\nfixes #1\n    ```\nfixes #2\n```\nf{J}ixes #3")
+        );
+        assert_eq!(
+            md("  \t```\nfixes #1\n", None),
+            format!("  \t```\nf{J}ixes #1\n")
+        );
     }
 
     #[test]

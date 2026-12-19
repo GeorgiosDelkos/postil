@@ -1993,7 +1993,11 @@ engineer turns on one by one.
     message is no Markdown, so a keyword in backticks is broken there too.
 
   In a title or body a keyword in a code span or a fenced block is left as written: GitHub
-  does not read it there, and the code stays as it can be copied. A word joiner, rather than
+  does not read it there, and the code stays as it can be copied. A backslash before a
+  backtick makes it literal, opening no span, and a fence indented by four columns or more
+  is indented code, not a fence (these two rules are the defusing's own: the Hub's reading
+  is unchanged). A body that is cut to GitHub's length is defused after the cut, since a cut
+  inside a code span leaves a backtick that opens nothing. A word joiner, rather than
   rewording to "fix for #1", because it changes nothing a reader sees, wraps no line, keeps
   the reference a link, and works the same for every keyword and case; a zero-width joiner
   (U+200D) was not taken, as it joins emoji and some scripts' letters. Defusing twice is
