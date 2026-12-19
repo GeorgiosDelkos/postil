@@ -1,27 +1,42 @@
 //! What Autopilot takes up of items as they stand, with no event to raise it: the open issues
 //! and pull requests of the watched repositories once Autopilot, or one of its rules, is
 //! turned on, as what came while it was off raised events it did not act on; and an issue
-//! once its evaluation is applied, as the lane and priority it gave may match a rule its last
-//! event did not.
+//! whose evaluation an event of it waited for, once it is applied, as the lane and priority
+//! it gave may match a rule the event did not.
 //!
-//! Neither queues: a catch-up leaves what has no room, or waits, for the scheduler's next
-//! tick, and so never pushes out of the queue a plan an event made, nor records a deferral
-//! for each item of a backlog.
+//! Neither queues nor records a wait: what has no room, or waits, is left for the scheduler's
+//! next tick, so that a backlog never pushes out of the queue a plan an event made, nor fills
+//! the history with deferrals. What still waits [`GIVE_UP_SECS`] after it was first looked at
+//! is given up.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::{Batch, Considered, IssueWaits, LaunchRoom};
-use crate::autopilot::{AutopilotOutcome, AutopilotRule, ReviewWaits, RuleMatch};
+use crate::autopilot::{AutopilotOutcome, AutopilotRule, RuleMatch};
 use crate::hub::HubItem;
 use crate::lane::WorkKind;
 use crate::settings::{AutopilotSettings, Settings};
 use crate::site::Site;
 use crate::sync::lock;
+use crate::usage::now_secs;
 
 /// What the history says an item came to Autopilot as, when a catch-up took it up.
 const STANDING: &str = "Open when Autopilot was turned on";
 
-/// The catch-up under way, and the evaluated issues that wait for Autopilot's lock.
+/// How long a catch-up, or an evaluated issue, looks again at what waits (its checks, a fix,
+/// a gate, the signed-in user): past it, what still waits is given up. As long as the wait
+/// for a pull request's checks, which a catch-up's start begins, as the wait for an issue's
+/// evaluation does.
+const GIVE_UP_SECS: u64 = crate::autopilot::CHECKS_HOLD_SECS;
+
+/// How long after an event of an issue that had no evaluation the evaluation that lands is
+/// still taken up.
+const AWAITED_SECS: u64 = 30 * 60;
+
+/// The most issues an evaluation is awaited for at once: the oldest is let go.
+const MAX_AWAITED: usize = 256;
+
+/// The catch-up under way, and the issues whose evaluation is awaited.
 #[derive(Default)]
 pub(in crate::site) struct CatchUp {
     /// The rules turned on, in this window, whose catch-up is not done.
@@ -30,21 +45,34 @@ pub(in crate::site) struct CatchUp {
     done: HashSet<String>,
     /// Counts the catch-ups started, so that one that ends finds whether another began meanwhile.
     round: u64,
-    /// Issues whose evaluation was applied while a launch held Autopilot's lock, by repository
-    /// and number.
-    evaluated: Vec<(String, u64)>,
+    /// When the catch-up of `rules` started (Unix seconds).
+    started: u64,
+    /// The issues whose evaluation the catch-up asked for, by repository and number: asked
+    /// once.
+    asked: HashSet<(String, u64)>,
+    /// The issues an event of which came with no evaluation of them while an issue rule was
+    /// on, by repository and number, and since when: taken up once their evaluation lands.
+    awaited: HashMap<(String, u64), u64>,
+    /// The evaluated issues left for the next tick (no room, they wait, or a launch held
+    /// Autopilot's lock), by repository and number, and since when they were awaited.
+    evaluated: Vec<(String, u64, u64)>,
 }
 
 /// What a catch-up made of one item's match.
 pub(super) enum Taken {
-    /// Passed over, or launched; `true` when the page has anything new to show.
+    /// Passed over, given up, or launched; `true` when the page has anything new to show.
     Recorded(bool),
-    /// Waits for something to come of it (its checks, a fix, its evaluation, the gh user):
-    /// considered again at the next tick.
+    /// Waits for something to come of it (its checks, a fix, its evaluation, a gate, the gh
+    /// user): considered again at the next tick.
     Waits,
     /// No room for a launch, in the repository or at all, or the quota is spent: the rest of
     /// the repository is considered again at the next tick.
     NoRoom,
+}
+
+/// Whether what waits since `since` is given up: it waited [`GIVE_UP_SECS`].
+pub(super) fn gives_up(since: u64) -> bool {
+    now_secs().saturating_sub(since) >= GIVE_UP_SECS
 }
 
 /// The rules `ap` has on: none while Autopilot is off.
@@ -87,16 +115,19 @@ impl Site {
         let mut catch_up = lock(&self.autopilot_catch_up);
         catch_up.rules.extend(turned_on);
         catch_up.done.clear();
+        catch_up.asked.clear();
         catch_up.round += 1;
+        catch_up.started = now_secs();
     }
 
     /// Considers the open issues and pull requests of each watched repository as they stand,
-    /// for the rules turned on, as if each had just been opened; and the evaluated issues that
-    /// waited for Autopilot's lock. Run at each tick of the Hub's scheduler, and idle, with
-    /// nothing read, when neither is under way.
+    /// for the rules turned on, as if each had just been opened; and the evaluated issues left
+    /// for this tick. Run at each tick of the Hub's scheduler, and idle, with nothing read,
+    /// when neither is under way.
     ///
     /// A repository is taken once a sync of it landed in this window, so that what is
-    /// considered is GitHub's as of now, not a cache from before. What a rule already took up,
+    /// considered is GitHub's as of now, not a cache from before; one with a pipeline running,
+    /// or all of them while the limit is reached, is not read. What a rule already took up,
     /// or that was done already, here or in another window, is passed over unrecorded
     /// ([`Site::taken_up_already`]), and so is a skip: what the rules leave out is not news.
     /// A repository with no room left for a launch, or items that wait, is taken again at the
@@ -109,21 +140,27 @@ impl Site {
         }
         let settings = self.current_settings();
         let on = rules_on(settings.autopilot());
-        let (rules, round, done) = {
+        let (rules, round, since, done) = {
             let mut catch_up = lock(&self.autopilot_catch_up);
             catch_up.rules.retain(|rule| on.contains(rule));
             if catch_up.rules.is_empty() {
                 catch_up.done.clear();
+                catch_up.asked.clear();
                 return rechecks_left;
             }
             (
                 catch_up.rules.clone(),
                 catch_up.round,
+                catch_up.started,
                 catch_up.done.clone(),
             )
         };
         // Resumed, what was left is taken then.
         if self.autopilot.is_paused() {
+            return true;
+        }
+        let room = self.launch_room(settings.autopilot());
+        if room.running >= room.max {
             return true;
         }
         let mut left = false;
@@ -134,13 +171,18 @@ impl Site {
             if self.is_closing() {
                 return false;
             }
-            if !ready {
+            let root = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone().into());
+            if !ready || room.running_repos.contains(&root) {
                 left = true;
                 continue;
             }
             let items = self.hub.items_of(&path);
             let events = crate::hub::standing_events(&items, STANDING);
-            if self.consider_autopilot(&events, &items, Batch::CatchUp(&rules)) == Considered::All {
+            let batch = Batch::CatchUp {
+                rules: &rules,
+                since,
+            };
+            if self.consider_autopilot(&events, &items, batch) == Considered::All {
                 let mut catch_up = lock(&self.autopilot_catch_up);
                 if catch_up.round == round {
                     catch_up.done.insert(path);
@@ -154,27 +196,78 @@ impl Site {
             if catch_up.round == round {
                 catch_up.rules.clear();
                 catch_up.done.clear();
+                catch_up.asked.clear();
             }
         }
         left || rechecks_left
     }
 
-    /// Considers `item`, an issue whose evaluation was just applied, as it stands: the lane and
-    /// priority the evaluation gave it may match a rule that the issue's last event did not
-    /// (an issue labelled to be built, whose triage first gave it the middle lane, is built
-    /// once its evaluation finds it easy), with no event to say so. Run on the evaluation's
-    /// thread, which must not wait for a launch: while one holds Autopilot's lock, the issue is
-    /// left for the scheduler's next tick.
+    /// Moves the start of the catch-up under way `secs` back.
+    #[cfg(test)]
+    pub(in crate::site) fn backdate_autopilot_catch_up(&self, secs: u64) {
+        let mut catch_up = lock(&self.autopilot_catch_up);
+        catch_up.started = catch_up.started.saturating_sub(secs);
+    }
+
+    /// Notes that `item`, of an event, is an issue that has no evaluation of it as it is now
+    /// while a rule that takes up issues is on: the evaluation that lands may match the rule
+    /// where the issue's triage did not ([`Self::consider_evaluated_issue`]).
+    pub(super) fn await_evaluation(&self, item: &HubItem, ap: &AutopilotSettings) {
+        let on = rules_on(ap);
+        if item.kind != WorkKind::Issue
+            || !crate::hub::eval::lacks_evaluation(item)
+            || !(on.contains(&AutopilotRule::ImplementEasyIssue)
+                || on.contains(&AutopilotRule::PlanIssue))
+        {
+            return;
+        }
+        let now = now_secs();
+        let mut catch_up = lock(&self.autopilot_catch_up);
+        let awaited = &mut catch_up.awaited;
+        awaited.retain(|_, since| now.saturating_sub(*since) < AWAITED_SECS);
+        if awaited.len() >= MAX_AWAITED
+            && let Some(oldest) = awaited
+                .iter()
+                .min_by_key(|(_, since)| **since)
+                .map(|(key, _)| key.clone())
+        {
+            awaited.remove(&oldest);
+        }
+        awaited
+            .entry((item.repo_path.clone(), item.number))
+            .or_insert(now);
+    }
+
+    /// Considers `item`, an issue whose evaluation was just applied, as it stands, if an event
+    /// of it awaited the evaluation ([`Self::await_evaluation`]): the lane and priority the
+    /// evaluation gave it may match a rule that the issue's event did not (an issue labelled
+    /// to be built, whose triage first gave it the middle lane, is built once its evaluation
+    /// finds it easy). The evaluation of an issue no event awaited, which the background
+    /// evaluator makes of each issue in turn, takes up nothing: that would catch up on the
+    /// backlog unasked. What is taken up is launched, never queued: what has no room, or
+    /// waits, and an issue that came while a launch held Autopilot's lock (this runs on the
+    /// evaluation's thread, which must not wait for it), are left for the scheduler's next
+    /// tick.
     pub(in crate::site) fn consider_evaluated_issue(&self, item: &HubItem) {
-        if self.consider_evaluated(item) == Considered::Busy {
-            lock(&self.autopilot_catch_up)
-                .evaluated
-                .push((item.repo_path.clone(), item.number));
+        let now = now_secs();
+        let awaited = lock(&self.autopilot_catch_up)
+            .awaited
+            .remove(&(item.repo_path.clone(), item.number))
+            .filter(|since| now.saturating_sub(*since) < AWAITED_SECS);
+        let Some(since) = awaited else {
+            return;
+        };
+        if self.consider_evaluated(item, since) != Considered::All {
+            lock(&self.autopilot_catch_up).evaluated.push((
+                item.repo_path.clone(),
+                item.number,
+                since,
+            ));
             self.hub.wake_scheduler();
         }
     }
 
-    fn consider_evaluated(&self, item: &HubItem) -> Considered {
+    fn consider_evaluated(&self, item: &HubItem, since: u64) -> Considered {
         let event = crate::hub::standing_event(
             item,
             crate::hub::HubEventKind::IssueUpdated,
@@ -183,37 +276,62 @@ impl Site {
         self.consider_autopilot(
             std::slice::from_ref(&event),
             std::slice::from_ref(item),
-            Batch::Evaluated,
+            Batch::Evaluated { since },
         )
     }
 
-    /// Considers the evaluated issues that waited for Autopilot's lock, as they stand now;
-    /// returns whether any waits on.
+    /// Considers the evaluated issues left for this tick, as they stand now; returns whether
+    /// any is left for the next. One left for [`GIVE_UP_SECS`] is given up.
     fn recheck_evaluated_issues(&self) -> bool {
         let waiting = std::mem::take(&mut lock(&self.autopilot_catch_up).evaluated);
-        let mut busy = Vec::new();
-        for (repo_path, number) in waiting {
+        let mut left = Vec::new();
+        for (repo_path, number, since) in waiting {
+            if gives_up(since) {
+                continue;
+            }
             let Some(item) = self.hub.find_item(&repo_path, WorkKind::Issue, number) else {
                 continue;
             };
-            if self.consider_evaluated(&item) == Considered::Busy {
-                busy.push((repo_path, number));
+            if self.consider_evaluated(&item, since) != Considered::All {
+                left.push((repo_path, number, since));
             }
         }
-        let left = !busy.is_empty();
-        lock(&self.autopilot_catch_up).evaluated.extend(busy);
-        left
+        let any = !left.is_empty();
+        lock(&self.autopilot_catch_up).evaluated.extend(left);
+        any
     }
 
-    /// Does what `matched`, a rule's match on `item` that the catch-up has not taken up
-    /// before, calls for, under Autopilot's lock: a launch within `room`, if nothing keeps it
-    /// waiting. Nothing is queued, and no wait recorded: what waits is considered again.
+    /// Asks once for `item`'s evaluation, for a catch-up or an evaluated issue, pushing out
+    /// none another asked for; returns whether one is on its way: asked for now or before,
+    /// or to be asked for again once the urgent queue has room.
+    pub(super) fn ask_evaluation_once(&self, item: &HubItem) -> bool {
+        let key = (item.repo_path.clone(), item.number);
+        if lock(&self.autopilot_catch_up).asked.contains(&key) {
+            return true;
+        }
+        if self.ask_issue_evaluation(item, None, false) {
+            lock(&self.autopilot_catch_up).asked.insert(key);
+            return true;
+        }
+        self.issue_eval.urgent_is_full()
+    }
+
+    /// Does what `matched`, a rule's match on `item` that was not taken up before, calls for,
+    /// under Autopilot's lock, as it stands since `since`: a launch within `room`, if nothing
+    /// keeps it waiting. Nothing is queued, and no wait recorded: what waits is considered
+    /// again, until it is given up ([`gives_up`]).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the match and the batch's settings, room and start, of one caller \
+                  (`Site::consider_autopilot`)"
+    )]
     pub(super) fn catch_up_with(
         &self,
         item: &HubItem,
         matched: RuleMatch,
         settings: &Settings,
         room: &mut LaunchRoom,
+        since: u64,
     ) -> Taken {
         let plan = match matched {
             RuleMatch::Skip { .. } => return Taken::Recorded(false),
@@ -223,17 +341,7 @@ impl Site {
         if self.autopilot.is_paused() {
             return Taken::NoRoom;
         }
-        if plan.rule == AutopilotRule::ReviewPr
-            && let Some(ReviewWaits::ForTheFix | ReviewWaits::ForItsChecks) =
-                self.review_waits(item, settings.autopilot())
-        {
-            return Taken::Waits;
-        }
-        match self.issue_behind_evaluation(item, &plan) {
-            Some(IssueWaits::AsADuplicateOf(_)) => return Taken::Recorded(false),
-            Some(IssueWaits::ForItsEvaluation) => return Taken::Waits,
-            None => {}
-        }
+        // Room first: what has none asks for nothing (an evaluation, say) it would not use.
         let repo_root = std::fs::canonicalize(&item.repo_path)
             .unwrap_or_else(|_| std::path::PathBuf::from(&item.repo_path));
         if room.running_repos.contains(&repo_root) || room.running >= room.max {
@@ -242,12 +350,27 @@ impl Site {
         if plan.human_gate && room.gated_repos.contains(&repo_root) {
             return Taken::Waits;
         }
+        if plan.rule == AutopilotRule::ReviewPr
+            && self
+                .review_waits(item, settings.autopilot(), Some(since))
+                .is_some()
+        {
+            return Taken::Waits;
+        }
+        match self.issue_behind_evaluation(item, &plan, Some(since)) {
+            Some(IssueWaits::AsADuplicateOf(_)) => return Taken::Recorded(false),
+            Some(IssueWaits::ForItsEvaluation) => return Taken::Waits,
+            None => {}
+        }
         if self
             .autopilot_quota_block(item, &plan, settings)
             .is_some_and(|(outcome, _)| outcome == AutopilotOutcome::DeferredQuota)
         {
             return Taken::NoRoom;
         }
-        Taken::Recorded(self.try_launch_autopilot(item, &plan, settings, room))
+        match self.launch_autopilot(item, &plan, settings, room, false) {
+            Some(recorded) => Taken::Recorded(recorded),
+            None => Taken::Waits,
+        }
     }
 }

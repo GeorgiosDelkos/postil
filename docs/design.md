@@ -1884,10 +1884,16 @@ engineer turns on one by one.
   longer picks is dropped as any other. One the rule picks only now (an issue labelled to be
   built that its triage put in the middle lane, and its evaluation found easy) is taken up
   then: the Hub tells Autopilot of each issue an evaluation was applied to
-  (`HubManager::set_evaluated_listener`), which considers it as it stands, an entry of the
-  rule at the issue's revision, or a skip it recorded at any, being nothing new. The
-  evaluation's thread does not wait for a launch under way: the issue is left for the
-  scheduler's next tick. The evaluation tells a duplicate by the other issues' titles, not their bodies,
+  (`HubManager::set_evaluated_listener`). It takes up only an issue an event of which came
+  with no evaluation of it while a rule that takes up issues was on, within 30 minutes (at
+  most 256 such issues are awaited at once): the background evaluator evaluates every stale
+  issue in turn, whether Autopilot is on or not, and taking each up would catch up on the
+  backlog unasked. Such an issue is considered as it stands, an entry of the rule at its
+  revision, or a skip it recorded at any, being nothing new; it is launched, never queued,
+  and nothing is recorded of a wait: what has no room, or waits, and an issue whose
+  evaluation landed while a launch held Autopilot's lock (the evaluation's thread does not
+  wait for it), is looked at again at the scheduler's ticks, for 15 minutes at most. The
+  evaluation tells a duplicate by the other issues' titles, not their bodies,
   and only among the newest 50; what it misses is built.
 
   Writable pipeline stages only implement trivial, unambiguous fixes (and write/run tests for
@@ -2073,9 +2079,17 @@ engineer turns on one by one.
   pipeline running, the limit is reached, the quota is spent, Autopilot is paused) or waits
   (a review for its checks or a fix, an issue for its evaluation, a plan for a gate in its
   repository, the signed-in user) is left, and the repository taken again at the next tick
-  (30 seconds at most), until each was taken in full. A backlog longer than the queue so
-  never pushes out a plan an event queued, which launches first, nor fills the history with
-  deferrals. What is nothing new is passed over without an entry: a rule's skip (what the
+  (30 seconds at most), until each was taken in full; a repository with a pipeline running,
+  or all of them while the limit is reached, is not read meanwhile. The waits for a pull
+  request's checks (15 minutes) and for an issue's evaluation (10 minutes) run from the
+  catch-up's start, as nothing of them is recorded; an issue's evaluation is asked for once
+  per catch-up, and never pushes out of the urgent queue (8) one the engineer or an event
+  asked for: while it is full, the issue waits to ask again. What still waits 15 minutes
+  after the catch-up started (a fix of the checks, a gate, the signed-in user) is given up.
+  A plan that finds another window checking the repository's pipelines is left for the next
+  tick too. The failed job's log of a CI fix is fetched only for a fix the catch-up takes
+  up. A backlog longer than the queue so never pushes out a plan an event queued, which
+  launches first, nor fills the history with deferrals. What is nothing new is passed over without an entry: a rule's skip (what the
   rules leave out is not news), what a rule already took up at the item's revision (an entry
   of any outcome, a kept launch, a queued plan), what a pipeline holds in this window or
   another, an issue built or planned already, with an open pull request (one Postil opened

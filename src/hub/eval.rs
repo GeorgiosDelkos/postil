@@ -869,6 +869,12 @@ impl IssueEvaluator {
         state.errors.get(&key).cloned()
     }
 
+    /// Whether the urgent queue is full, so that one more evaluation asked for without
+    /// pushing out another is refused.
+    pub(crate) fn urgent_is_full(&self) -> bool {
+        lock(&self.state).urgent.len() >= MAX_URGENT_QUEUE
+    }
+
     /// True while any evaluation is running or queued.
     pub(crate) fn has_active(&self) -> bool {
         let state = lock(&self.state);
@@ -882,6 +888,23 @@ impl IssueEvaluator {
         item: HubItem,
         ctx: EvalContext,
         clear_backoff: bool,
+    ) -> bool {
+        self.enqueue_urgent_job(item, ctx, clear_backoff, true)
+    }
+
+    /// Enqueues an urgent evaluation, as [`Self::enqueue_urgent`] does with the backoff kept,
+    /// unless the urgent queue is full: what Autopilot asks for of a backlog never pushes out
+    /// the evaluations the engineer, or an event, asked for. Returns `false` then.
+    pub(crate) fn enqueue_urgent_if_room(&self, item: HubItem, ctx: EvalContext) -> bool {
+        self.enqueue_urgent_job(item, ctx, false, false)
+    }
+
+    fn enqueue_urgent_job(
+        &self,
+        item: HubItem,
+        ctx: EvalContext,
+        clear_backoff: bool,
+        evicts: bool,
     ) -> bool {
         if self.closed.load(Ordering::Acquire) {
             return false;
@@ -906,6 +929,9 @@ impl IssueEvaluator {
             })
         {
             return true;
+        }
+        if !evicts && state.urgent.len() >= MAX_URGENT_QUEUE {
+            return false;
         }
         if state.background.as_ref().is_some_and(|j| {
             j.item.repo_path == key.0 && j.item.kind == key.1 && j.item.number == key.2
@@ -1958,6 +1984,27 @@ mod tests {
         );
         eval.stamp_items(std::slice::from_mut(&mut issue));
         assert_eq!(issue.ai_eval_error, None);
+    }
+
+    #[test]
+    fn an_urgent_evaluation_that_must_not_evict_is_refused_while_the_queue_is_full() {
+        let eval = IssueEvaluator::new();
+        {
+            let mut state = lock(&eval.state);
+            for number in 1..=MAX_URGENT_QUEUE as u64 {
+                state.urgent.push_back(EvalJob {
+                    item: sample_issue(number, "Asked by the engineer", "t1"),
+                    ctx: dummy_ctx("postil-no-such-bin"),
+                    urgent: true,
+                });
+            }
+        }
+        assert!(eval.urgent_is_full());
+        let issue = sample_issue(99, "A backlog's", "t1");
+        assert!(!eval.enqueue_urgent_if_room(issue, dummy_ctx("postil-no-such-bin")));
+        let state = lock(&eval.state);
+        assert_eq!(state.urgent.len(), MAX_URGENT_QUEUE);
+        assert!(state.urgent.iter().all(|job| job.item.number != 99));
     }
 
     #[test]

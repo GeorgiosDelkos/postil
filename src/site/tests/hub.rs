@@ -4355,11 +4355,14 @@ fn a_labelled_issue_its_evaluation_finds_easy_is_built_then() {
         said_of(&site, 24).len() == 2
     });
 
-    // Built, a plan that would wait for the signed-in user is not queued either.
+    // Built, a plan that would wait for the signed-in user does not wait on a catch-up.
     site.autopilot.set_gh_user("github.com", None);
     let mut commented = item;
     commented.revision = format!("{}-commented", commented.revision);
-    site.consider_evaluated_issue(&commented);
+    site.hub.seed_snapshot(&path, vec![commented]);
+    turn_autopilot(&site, false);
+    turn_autopilot(&site, true);
+    assert!(!site.catch_up_autopilot(), "built already: nothing waits");
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(said_of(&site, 24).len(), 2, "{view}");
     assert_eq!(view["pendingCount"], 0, "{view}");
@@ -4381,6 +4384,10 @@ fn an_evaluation_landing_during_a_launch_is_taken_up_by_the_scheduler() {
     issue.labels = vec!["postil:auto".to_owned()];
     issue.recommended_lane = crate::lane::Lane::Middle;
     site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-24", &issue)],
+        std::slice::from_ref(&issue),
+    );
     site.start_background_services();
 
     let launching = lock(&site.autopilot_lock);
@@ -4479,8 +4486,12 @@ fn a_skip_is_recorded_once_whatever_the_revision() {
     let path = repo.root.to_string_lossy().into_owned();
     let mut theirs = sample_auto_issue(&path, 30, "Fix the typo in the header");
     theirs.author = "bob".to_owned();
-    site.consider_evaluated_issue(&theirs);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-30", &theirs)],
+        std::slice::from_ref(&theirs),
+    );
     assert_eq!(said_of(&site, 30)[0].0, "skippedNotMyIssue");
+    // Its evaluation lands once it was commented on.
     theirs.revision = format!("{}-commented", theirs.revision);
     site.consider_evaluated_issue(&theirs);
     assert_eq!(said_of(&site, 30).len(), 1);
@@ -4608,4 +4619,103 @@ fn a_catch_up_launches_one_at_a_time_in_a_repository() {
     assert_eq!(said_of(&site, 25), [], "{view}");
     assert_eq!(view["pendingCount"], 0, "{view}");
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 24);
+}
+
+/// The background evaluator evaluates each issue in turn: the evaluation of one no event
+/// awaited takes nothing up, though it now matches a rule, as that would catch up on the
+/// backlog unasked.
+#[test]
+fn an_evaluation_no_event_awaited_takes_nothing_up() {
+    let repo = TempRepo::new("autopilot-evaluated-unawaited");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    assert!(!site.catch_up_autopilot(), "nothing watched yet");
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut issue = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
+    issue.labels = vec!["postil:auto".to_owned()];
+    issue.recommended_lane = crate::lane::Lane::Middle;
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    let applied = site
+        .hub
+        .set_ai_evaluation(&path, WorkKind::Issue, 24, easy_evaluation(&issue));
+    assert_eq!(applied, crate::hub::eval::AiEvalApply::Applied);
+    let evaluated = site
+        .hub
+        .find_item(&path, WorkKind::Issue, 24)
+        .expect("still open");
+    assert_eq!(evaluated.recommended_lane, crate::lane::Lane::Easy);
+    site.consider_evaluated_issue(&evaluated);
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(entries_of(&site), 0, "{view}");
+    assert_eq!(view["pendingCount"], 0, "{view}");
+    assert!(!site.catch_up_autopilot(), "nothing left");
+}
+
+/// An evaluated issue an event awaited, with no room for its launch, is not queued: it is
+/// launched at a later tick, once there is room.
+#[test]
+fn an_awaited_evaluation_with_no_room_is_launched_later_unqueued() {
+    let repo = TempRepo::new("autopilot-evaluated-no-room");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    assert!(!site.catch_up_autopilot(), "nothing watched yet");
+    let path = repo.root.to_string_lossy().into_owned();
+    let running = sample_auto_issue(&path, 23, "Fix the typo in the header");
+    let mut issue = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
+    issue.labels = vec!["postil:auto".to_owned()];
+    issue.recommended_lane = crate::lane::Lane::Middle;
+    site.hub
+        .seed_snapshot(&path, vec![running.clone(), issue.clone()]);
+    site.process_autopilot_events(
+        &[
+            sample_opened_event("ev-23", &running),
+            sample_opened_event("ev-24", &issue),
+        ],
+        &[running, issue.clone()],
+    );
+    assert_eq!(launches_of(&site, 23), 1);
+    assert_eq!(said_of(&site, 24), [], "not easy: no rule takes it");
+
+    site.hub
+        .set_ai_evaluation(&path, WorkKind::Issue, 24, easy_evaluation(&issue));
+    let evaluated = site
+        .hub
+        .find_item(&path, WorkKind::Issue, 24)
+        .expect("still open");
+    site.consider_evaluated_issue(&evaluated);
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(said_of(&site, 24), [], "{view}");
+    assert_eq!(view["pendingCount"], 0, "{view}");
+    assert!(site.catch_up_autopilot(), "left for a later tick");
+
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+    wait_until_completed(&runner, 23);
+    assert!(!site.catch_up_autopilot());
+    assert_eq!(launches_of(&site, 24), 1, "{}", get_json(&site, AUTOPILOT));
+    wait_until_completed(&runner, 24);
+}
+
+/// What a catch-up finds waiting on is given up once the catch-up has looked at it for as
+/// long as a review waits for its checks: here a plan that waits for the signed-in user.
+#[test]
+fn a_catch_up_gives_up_on_what_still_waits() {
+    let repo = TempRepo::new("autopilot-catch-up-give-up");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    turn_autopilot(&site, false);
+    site.autopilot.set_gh_user("github.com", None);
+    let path = repo.root.to_string_lossy().into_owned();
+    site.hub
+        .seed_snapshot(&path, vec![sample_auto_issue(&path, 24, "Fix the typo")]);
+    turn_autopilot(&site, true);
+    assert!(site.catch_up_autopilot(), "it waits for the signed-in user");
+    assert!(site.catch_up_autopilot(), "and waits on");
+    site.backdate_autopilot_catch_up(crate::autopilot::CHECKS_HOLD_SECS);
+    assert!(!site.catch_up_autopilot(), "given up");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(entries_of(&site), 0, "{view}");
+    assert_eq!(view["pendingCount"], 0, "{view}");
 }

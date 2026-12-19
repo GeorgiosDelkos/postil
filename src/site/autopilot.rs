@@ -45,12 +45,16 @@ struct LaunchRoom {
 enum Batch<'a> {
     /// Changes a sync saw, or Postil made: each is news.
     Changes,
-    /// An issue as it stands once its evaluation was applied: the lane and priority it gave
-    /// may match a rule the issue's last event did not.
-    Evaluated,
-    /// Items as they stand, considered once Autopilot, or each of `rules`, was turned on
-    /// (`catch_up.rs`).
-    CatchUp(&'a HashSet<AutopilotRule>),
+    /// An issue as it stands once the evaluation it waited for since `since` was applied:
+    /// the lane and priority it gave may match a rule the issue's event did not
+    /// (`catch_up.rs`). Only launched, never queued.
+    Evaluated { since: u64 },
+    /// Items as they stand, considered for `rules` since `since`, when Autopilot, or each of
+    /// them, was turned on (`catch_up.rs`). Only launched, never queued.
+    CatchUp {
+        rules: &'a HashSet<AutopilotRule>,
+        since: u64,
+    },
 }
 
 /// What came of a batch of events.
@@ -78,11 +82,16 @@ impl Site {
     /// the window waits on that lock and must not wait for `gh`: the signed-in user per GitHub
     /// host (for authorship-gated rules), and the failed job's log of each CI fix the events
     /// launch, which the launch then reads from the Hub.
+    ///
+    /// A batch of items as they stand fetches the log only of a fix its rules take up that
+    /// is nothing taken up already, so that a catch-up that waits on does not fetch it again
+    /// at each look.
     fn ask_gh_before_launching(
         &self,
         events: &[crate::hub::HubEvent],
         items: &[HubItem],
         ap: &crate::settings::AutopilotSettings,
+        batch: Batch<'_>,
     ) -> std::collections::HashMap<String, String> {
         let needs_user = ap.auto_fix_my_failing_ci
             || ap
@@ -124,10 +133,21 @@ impl Site {
                 };
                 let user = crate::github::url_host(&item.url).and_then(|h| users.get(h));
                 // Only a CI fix is looked for, which a draft's opening does not decide.
-                if let Some(RuleMatch::Launch(plan)) =
+                let Some(matched @ RuleMatch::Launch(_)) =
                     autopilot::evaluate_event(event, item, ap, user.map(String::as_str), false)
-                    && plan.writable_pr
-                {
+                else {
+                    continue;
+                };
+                let fixes = matches!(&matched, RuleMatch::Launch(plan) if plan.writable_pr);
+                let wanted = match batch {
+                    Batch::Changes => true,
+                    Batch::Evaluated { .. } => false,
+                    Batch::CatchUp { rules, .. } => {
+                        rules.contains(&AutopilotRule::FixFailingCi)
+                            && !self.taken_up_already(item, &matched)
+                    }
+                };
+                if fixes && wanted {
                     autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, item);
                 }
             }
@@ -161,7 +181,7 @@ impl Site {
         if !ap.enabled || events.is_empty() {
             return Considered::All;
         }
-        let gh_users = self.ask_gh_before_launching(events, items, ap);
+        let gh_users = self.ask_gh_before_launching(events, items, ap, batch);
         let _guard = if matches!(batch, Batch::Changes) {
             lock(&self.autopilot_lock)
         } else {
@@ -205,6 +225,9 @@ impl Site {
             else {
                 continue;
             };
+            if matches!(batch, Batch::Changes) {
+                self.await_evaluation(item, ap);
+            }
             let gh_user = crate::github::url_host(&item.url).and_then(|h| gh_users.get(h));
             let Some(matched) = autopilot::evaluate_event(
                 event,
@@ -217,19 +240,26 @@ impl Site {
             };
             match batch {
                 Batch::Changes => changed |= self.take_up(item, matched, &settings, &mut room),
-                Batch::Evaluated => {
-                    if !self.taken_up_already(item, &matched) {
-                        changed |= self.take_up(item, matched, &settings, &mut room);
-                    }
-                }
-                Batch::CatchUp(rules) => {
-                    if !rules.contains(&matched_rule(&matched))
-                        || self.taken_up_already(item, &matched)
+                Batch::Evaluated { since } | Batch::CatchUp { since, .. } => {
+                    if let Batch::CatchUp { rules, .. } = batch
+                        && !rules.contains(&matched_rule(&matched))
                     {
                         continue;
                     }
-                    match self.catch_up_with(item, matched, &settings, &mut room) {
+                    if self.taken_up_already(item, &matched) {
+                        continue;
+                    }
+                    // What the issue's evaluation made the rule pass over is said once, as
+                    // its event would.
+                    if matches!(batch, Batch::Evaluated { .. })
+                        && matches!(matched, RuleMatch::Skip { .. })
+                    {
+                        changed |= self.take_up(item, matched, &settings, &mut room);
+                        continue;
+                    }
+                    match self.catch_up_with(item, matched, &settings, &mut room, since) {
                         catch_up::Taken::Recorded(recorded) => changed |= recorded,
+                        catch_up::Taken::Waits if catch_up::gives_up(since) => {}
                         catch_up::Taken::Waits => considered = Considered::Left,
                         catch_up::Taken::NoRoom => {
                             considered = Considered::Left;
@@ -680,10 +710,14 @@ impl Site {
     /// in its repository, or for the checks that just started at its commit. The signed-in
     /// user is as last read, asked of `gh` before Autopilot's lock. A pull request out of CI
     /// fixes gets none, so its review does not wait for its checks.
+    ///
+    /// The wait for the checks ends [`autopilot::CHECKS_HOLD_SECS`] after `since`, when
+    /// given, else after it was first recorded.
     fn review_waits(
         &self,
         item: &HubItem,
         ap: &crate::settings::AutopilotSettings,
+        since: Option<u64>,
     ) -> Option<ReviewWaits> {
         if !ap.auto_fix_my_failing_ci || item.kind != WorkKind::PullRequest {
             return None;
@@ -695,11 +729,13 @@ impl Site {
         let context = autopilot::ReviewContext {
             fix_coming,
             settling: self.hub.is_settling(&item.repo_path, item.number),
-            held_since: self.autopilot.first_recorded(
-                item,
-                AutopilotRule::ReviewPr,
-                AutopilotOutcome::DeferredChecks,
-            ),
+            held_since: since.or_else(|| {
+                self.autopilot.first_recorded(
+                    item,
+                    AutopilotRule::ReviewPr,
+                    AutopilotOutcome::DeferredChecks,
+                )
+            }),
             now: crate::usage::now_secs(),
         };
         let me =
@@ -723,7 +759,17 @@ impl Site {
     /// triage is off, no agent can evaluate, the quota is spent, or the last try failed. The
     /// wait ends [`autopilot::EVALUATION_HOLD_SECS`] after it was first recorded, so an
     /// evaluation that never lands does not keep the issue from being worked on.
-    fn issue_behind_evaluation(&self, item: &HubItem, plan: &AutopilotPlan) -> Option<IssueWaits> {
+    ///
+    /// Taken up as it stands since `since` (a catch-up's, an evaluated issue's), the wait ends
+    /// [`autopilot::EVALUATION_HOLD_SECS`] after `since`, and the evaluation is asked for once,
+    /// never pushing out of the urgent queue one the engineer or an event asked for: while the
+    /// queue is full the issue waits to ask again.
+    fn issue_behind_evaluation(
+        &self,
+        item: &HubItem,
+        plan: &AutopilotPlan,
+        since: Option<u64>,
+    ) -> Option<IssueWaits> {
         if item.kind != WorkKind::Issue
             || !matches!(
                 plan.rule,
@@ -740,11 +786,17 @@ impl Site {
         if !crate::hub::eval::lacks_evaluation(item) {
             return None;
         }
-        let held_since =
+        let held_since = since.or_else(|| {
             self.autopilot
-                .first_recorded(item, plan.rule, AutopilotOutcome::DeferredEvaluation);
+                .first_recorded(item, plan.rule, AutopilotOutcome::DeferredEvaluation)
+        });
         if autopilot::evaluation_hold_is_over(held_since, crate::usage::now_secs()) {
             return None;
+        }
+        if since.is_some() {
+            return self
+                .ask_evaluation_once(item)
+                .then_some(IssueWaits::ForItsEvaluation);
         }
         self.request_issue_evaluation(item, None)
             .then_some(IssueWaits::ForItsEvaluation)
@@ -773,7 +825,7 @@ impl Site {
             record_outcome(outcome, detail) || dropped
         };
         if plan.rule == AutopilotRule::ReviewPr
-            && let Some(waits) = self.review_waits(item, settings.autopilot())
+            && let Some(waits) = self.review_waits(item, settings.autopilot(), None)
         {
             return Some(match waits {
                 ReviewWaits::ForTheFix => wait(
@@ -794,7 +846,7 @@ impl Site {
                 ),
             });
         }
-        Some(match self.issue_behind_evaluation(item, plan)? {
+        Some(match self.issue_behind_evaluation(item, plan, None)? {
             IssueWaits::AsADuplicateOf(older) => record_outcome(
                 AutopilotOutcome::SkippedDuplicate,
                 format!(
@@ -829,10 +881,31 @@ impl Site {
         settings: &Settings,
         room: &mut LaunchRoom,
     ) -> bool {
+        self.launch_autopilot(item, plan, settings, room, true)
+            .unwrap_or(false)
+    }
+
+    /// [`Self::try_launch_autopilot`], which `queues` what waits. One that does not leaves
+    /// it, recording nothing, and returns `None` then; its caller has checked already what it
+    /// waits for ([`Self::gives_way`]).
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "one launch, its checks in the order they are recorded in; `queues` is how \
+                  the batch takes up what waits, which each of them asks"
+    )]
+    fn launch_autopilot(
+        &self,
+        item: &HubItem,
+        plan: &AutopilotPlan,
+        settings: &Settings,
+        room: &mut LaunchRoom,
+        queues: bool,
+    ) -> Option<bool> {
         if self.autopilot.has_launched_revision(item, plan.rule)
             || self.autopilot.already_launched_for_item(item, plan.rule)
         {
-            return false;
+            return Some(false);
         }
         let record_outcome = |outcome: AutopilotOutcome, detail: String, pipeline_id| {
             self.autopilot.record(
@@ -846,16 +919,23 @@ impl Site {
             )
         };
         if let Some(why) = self.autopilot_skip_reason(item, plan) {
-            return record_outcome(AutopilotOutcome::SkippedDuplicate, why, None);
+            return Some(record_outcome(
+                AutopilotOutcome::SkippedDuplicate,
+                why,
+                None,
+            ));
         }
-        if let Some(recorded) = self.gives_way(item, plan, settings) {
-            return recorded;
+        if queues && let Some(recorded) = self.gives_way(item, plan, settings) {
+            return Some(recorded);
         }
         let repo_root = std::fs::canonicalize(&item.repo_path)
             .unwrap_or_else(|_| PathBuf::from(&item.repo_path));
         let defer = |detail: String| {
+            if !queues {
+                return None;
+            }
             let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
-            record_outcome(AutopilotOutcome::DeferredConcurrency, detail, None) || dropped
+            Some(record_outcome(AutopilotOutcome::DeferredConcurrency, detail, None) || dropped)
         };
         if room.running_repos.contains(&repo_root) || room.running >= room.max {
             return defer(format!(
@@ -867,22 +947,27 @@ impl Site {
             return defer("Deferred: a plan in this repository waits for your approval".to_owned());
         }
         if let Some((outcome, detail)) = self.autopilot_quota_block(item, plan, settings) {
-            let dropped = outcome == AutopilotOutcome::DeferredQuota
-                && self.autopilot.enqueue_pending(item.clone(), plan.clone());
-            return record_outcome(outcome, detail, None) || dropped;
+            let waits = outcome == AutopilotOutcome::DeferredQuota;
+            if waits && !queues {
+                return None;
+            }
+            let dropped = waits && self.autopilot.enqueue_pending(item.clone(), plan.clone());
+            return Some(record_outcome(outcome, detail, None) || dropped);
         }
         let runner = match self.runner_for_repo(Path::new(&item.repo_path)) {
             Ok(runner) => runner,
             Err(Error::Closing(_)) => {
-                self.autopilot.enqueue_pending(item.clone(), plan.clone());
-                return false;
+                if queues {
+                    self.autopilot.enqueue_pending(item.clone(), plan.clone());
+                }
+                return queues.then_some(false);
             }
             Err(err) => {
-                return record_outcome(
+                return Some(record_outcome(
                     AutopilotOutcome::Failed,
                     format!("Could not open repo runner: {}", error_chain(&err)),
                     None,
-                );
+                ));
             }
         };
         // Fetched before the lock, when the event came (`process_autopilot_events`); a launch
@@ -898,7 +983,7 @@ impl Site {
             settings.team_memory().resolve(self.memory.is_ready()),
             ci_excerpt.as_deref(),
         );
-        match runner.start_pipeline(request, settings) {
+        Some(match runner.start_pipeline(request, settings) {
             Ok(pipeline) => {
                 room.running += 1;
                 room.running_repos.insert(repo_root);
@@ -917,20 +1002,24 @@ impl Site {
                 None,
             ),
             // Another window was checking the pipelines: a moment's wait, not a failure.
-            Err(Error::PipelineOwnerBusy) => defer(
-                "Deferred: another Postil window was checking this repository's pipelines"
-                    .to_owned(),
-            ),
+            Err(Error::PipelineOwnerBusy) => {
+                return defer(
+                    "Deferred: another Postil window was checking this repository's pipelines"
+                        .to_owned(),
+                );
+            }
             Err(Error::Closing(_)) => {
-                self.autopilot.enqueue_pending(item.clone(), plan.clone());
-                false
+                if queues {
+                    self.autopilot.enqueue_pending(item.clone(), plan.clone());
+                }
+                return queues.then_some(false);
             }
             Err(err) => record_outcome(
                 AutopilotOutcome::Failed,
                 format!("Pipeline start failed: {}", error_chain(&err)),
                 None,
             ),
-        }
+        })
     }
 }
 

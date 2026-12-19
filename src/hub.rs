@@ -1702,8 +1702,10 @@ impl HubManager {
         }
         drop(writing);
         (self.notify)();
+        // Cloned first, so the listener runs with no lock of the Hub held.
+        let listener = lock(&self.on_evaluated).clone();
         if kind == WorkKind::Issue
-            && let Some(listener) = lock(&self.on_evaluated).clone()
+            && let Some(listener) = listener
             && let Some(item) = self.find_item(&key_used, kind, number)
         {
             listener(&item);

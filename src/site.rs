@@ -776,6 +776,17 @@ impl Site {
         item: &crate::hub::HubItem,
         forced_agent: Option<crate::agents::AgentChoice>,
     ) -> bool {
+        self.ask_issue_evaluation(item, forced_agent, true)
+    }
+
+    /// Asks for `item`'s evaluation as [`Self::request_issue_evaluation`] does; one that
+    /// `evicts` nothing is refused while the urgent queue is full.
+    pub(super) fn ask_issue_evaluation(
+        &self,
+        item: &crate::hub::HubItem,
+        forced_agent: Option<crate::agents::AgentChoice>,
+        evicts: bool,
+    ) -> bool {
         if self.is_closing() {
             return false;
         }
@@ -805,16 +816,17 @@ impl Site {
             }
             agent
         };
-        self.issue_eval.enqueue_urgent(
-            item.clone(),
-            crate::hub::eval::EvalContext {
-                agent,
-                hub: self.hub.clone(),
-                agents: self.agents.clone(),
-                notify: Arc::clone(&self.signals.hub),
-            },
-            force,
-        )
+        let ctx = crate::hub::eval::EvalContext {
+            agent,
+            hub: self.hub.clone(),
+            agents: self.agents.clone(),
+            notify: Arc::clone(&self.signals.hub),
+        };
+        if evicts {
+            self.issue_eval.enqueue_urgent(item.clone(), ctx, force)
+        } else {
+            self.issue_eval.enqueue_urgent_if_room(item.clone(), ctx)
+        }
     }
 
     /// Returns a live [`Runner`] for `path` (reusing the open project or a background project, or
