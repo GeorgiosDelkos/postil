@@ -450,6 +450,17 @@ async function prompt(id, params) {
   if (scenario === "resumable-exits" || scenario === "resumable-refuses-servers") {
     say(`sessions ${JSON.stringify(sessions)}`);
   }
+  // Postil's ask for the report a turn ended without (src/report.rs, `ASK_MISSING`): the
+  // report now, or, in "pipeline-unreported", words that are not one again.
+  if ((blocks[0] ?? "").startsWith("Your turn ended without the report")) {
+    if (scenario === "pipeline-unreported") {
+      say("Only the simplification review is still running.");
+    } else {
+      const report = { steps: [], checks: [{ command: "cargo test", result: "passed" }] };
+      say(`All reviews are done.\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``);
+    }
+    return send({ id, result: { stopReason: "end_turn" } });
+  }
   switch (scenario) {
     case "pipeline":
     case "pipeline-describes":
@@ -463,7 +474,8 @@ async function prompt(id, params) {
     case "pipeline-pr-refused":
     case "pipeline-pr-strays":
     case "pipeline-asks-github":
-    case "pipeline-planner-edits": {
+    case "pipeline-planner-edits":
+    case "pipeline-unreported": {
       const promptText = blocks[0] ?? "";
       // The pull request an agent writes between marks when its prompt asks for one.
       const pullRequest = (title, body) =>
@@ -599,6 +611,11 @@ async function prompt(id, params) {
           if (scenario === "pipeline-pr-refused") {
             return send({ id, result: { stopReason: "refusal" } });
           }
+        } else if (implementing && scenario === "pipeline-unreported") {
+          // Its turn ends while review subagents it started still run (issue #229).
+          say(
+            "The altitude review found nothing. Only the simplification review is still running.",
+          );
         } else {
           say("Implemented changes.");
         }

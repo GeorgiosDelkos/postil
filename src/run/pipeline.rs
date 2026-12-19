@@ -1311,6 +1311,19 @@ impl Runner {
                 .unwrap_or(false)
     }
 
+    /// Whether `run_id` is the stage `thread_id`'s running pipeline is on: not an engineer's
+    /// own turn in the thread of a pipeline that is done or waits for them.
+    pub(super) fn is_running_stage(&self, thread_id: &str, run_id: &str) -> bool {
+        let map = lock(&self.pipelines);
+        map.get(thread_id).is_some_and(|pipeline| {
+            pipeline.status == PipelineStatus::Running
+                && pipeline
+                    .stages
+                    .get(pipeline.current_stage)
+                    .is_some_and(|stage| stage.run_id.as_deref() == Some(run_id))
+        })
+    }
+
     /// Whether `run_id` is an active `Implement` stage of `thread_id`, or a follow-up turn on a
     /// `NeedsDecision` pipeline, so speculative edits can be reverted if the reply escalates with
     /// `needsDecision: true`.

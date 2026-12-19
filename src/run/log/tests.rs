@@ -329,6 +329,103 @@ fn a_usage_record_that_cannot_be_written_becomes_the_run_s_problem() {
     assert!(problem.contains("usage was not recorded"), "{problem}");
 }
 
+/// A run whose author was asked again for its report (issue #229) is two turns: the ask is
+/// logged once, only while the run is live, and parts the next turn as a step does; its
+/// usage record holds both turns' tokens and costs.
+#[test]
+fn a_report_asked_for_again_parts_the_reply_and_its_turns_count_together() {
+    let temp = crate::testing::TempDir::new("run-report-asked");
+    let runs = temp.path().join("runs");
+    fs::create_dir_all(&runs).unwrap();
+    let file = temp.path().join("usage.jsonl");
+    let run = create_with_ledger(&runs, &file);
+    let usd = |amount| UsageCost {
+        amount,
+        currency: "USD".to_owned(),
+    };
+    let tokens = |input| PromptUsage {
+        input_tokens: Some(input),
+        ..PromptUsage::default()
+    };
+    let said = |text: &str| Entry::Message {
+        text: text.to_owned(),
+        message: None,
+    };
+
+    run.record(said("One review still runs."));
+    assert!(run.state().may_ask_for_report());
+    // A prompt that could not be sent asks nothing, and logs nothing.
+    assert!(!run.record_report_asked("unsent".to_owned(), Some(tokens(99)), None, || false));
+    assert!(run.state().may_ask_for_report());
+    assert!(run.record_report_asked(
+        "the reply has no ```json block".to_owned(),
+        Some(tokens(10)),
+        Some(usd(0.25)),
+        || true,
+    ));
+    assert!(!run.state().may_ask_for_report(), "once a run");
+    // No message id: without the ask between them, the two would read as one.
+    run.record(said("All done."));
+    assert_eq!(run.state().reply(), "One review still runs.\n\nAll done.");
+    run.record_event(
+        Event::TurnEnded(TurnEnd::Stopped {
+            reason: StopReason::EndTurn,
+            usage: Some(tokens(5)),
+            cost: Some(usd(0.5)),
+        }),
+        Vec::new(),
+        None,
+        &runs,
+    );
+    let records = ledger::read(&file).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].tokens.input_tokens, Some(15));
+    assert_eq!(records[0].cost.as_ref().map(|cost| cost.amount), Some(0.75));
+
+    // An ended run is asked nothing, and logs no ask.
+    assert!(!run.state().may_ask_for_report());
+    assert!(!run.record_report_asked("late".to_owned(), None, None, || {
+        panic!("an ended run sends no prompt")
+    }));
+    let asks = run
+        .state()
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry, Entry::ReportAsked { .. }))
+        .count();
+    assert_eq!(asks, 1);
+}
+
+/// The engineer's Stop, asked or logged, keeps the author from being asked for its report.
+#[test]
+fn a_run_the_engineer_stopped_is_not_asked_for_its_report() {
+    let runs = std::env::temp_dir()
+        .join(format!("postil-run-stop-asked-{}", std::process::id()))
+        .join("runs");
+    fs::create_dir_all(&runs).unwrap();
+    let logged = create(&runs, "p");
+    logged.record(Entry::CancelRequested);
+    assert!(!logged.state().may_ask_for_report());
+    let asked = create(&runs, "p");
+    asked.state().cancel_asked = Some(Instant::now());
+    assert!(!asked.state().may_ask_for_report());
+    // A Stop that comes after the reply was read, before the ask, sends no prompt.
+    let late = create(&runs, "p");
+    late.state().cancel_asked = Some(Instant::now());
+    assert!(
+        !late.record_report_asked("stopped".to_owned(), None, None, || {
+            panic!("a stopped run is asked nothing")
+        })
+    );
+    assert!(
+        !late
+            .state()
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::ReportAsked { .. }))
+    );
+}
+
 #[test]
 fn a_turn_s_cost_is_the_session_cost_less_what_earlier_turns_cost() {
     let usd = |amount| UsageCost {
@@ -360,9 +457,19 @@ fn a_turn_s_cost_is_the_session_cost_less_what_earlier_turns_cost() {
         cost_baseline: Some(usd(0.05)),
         ..RunUsage::default()
     };
-    usage.record_turn_cost(Some(usd(0.02)));
+    usage.record_turn(None, Some(usd(0.02)));
     assert_eq!(usage.turn_cost().map(|c| c.amount), Some(0.02));
     assert!((usage.session_cost().unwrap().amount - 0.07).abs() < 1e-12);
+    // A second turn of the same run, its author asked again for its report, adds to the first;
+    // one in another currency replaces it.
+    usage.record_turn(None, Some(usd(0.01)));
+    assert!((usage.turn_cost().unwrap().amount - 0.03).abs() < 1e-12);
+    let euros_now = UsageCost {
+        amount: 0.5,
+        currency: "EUR".to_owned(),
+    };
+    usage.record_turn(None, Some(euros_now.clone()));
+    assert_eq!(usage.turn_cost(), Some(euros_now));
     assert_eq!(
         RunUsage {
             direct_cost: Some(usd(0.03)),
@@ -401,7 +508,7 @@ fn a_turn_s_cost_is_the_session_cost_less_what_earlier_turns_cost() {
     ] {
         let mut u = RunUsage::default();
         u.record_update(None, None, Some(bad.clone()));
-        u.record_turn_cost(Some(bad));
+        u.record_turn(None, Some(bad));
         assert_eq!(u.turn_cost(), None);
     }
 }

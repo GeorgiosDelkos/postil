@@ -271,7 +271,9 @@ fn a_turn_that_ends_badly_logs_no_pull_request() {
 }
 
 /// An agent that wrote no pull request leaves Postil to put one together, from the message
-/// its implementer ended on alone: never from what it said before that.
+/// its implementer ended on alone: never from what it said before that. Its first turn ended
+/// with no report, so it was asked for one once, and what it ended on is that turn's last
+/// message, with its report left out.
 #[test]
 fn without_the_agent_s_text_a_pull_request_says_only_what_its_implementer_ended_on() {
     let (_repo, site, nudges, gh, _bare) = published("finish-no-text", "pipeline");
@@ -290,15 +292,57 @@ fn without_the_agent_s_text_a_pull_request_says_only_what_its_implementer_ended_
     assert!(
         body.starts_with(&format!(
             "Closes #61\n\nImplemented in Postil (Easy Lane, thread {id}).\n\n### \
-             Summary\nImplemented changes.\n\n### Changes\n"
+             Summary\nAll reviews are done.\n\n### Changes\n"
         )),
         "{body}"
     );
     // The fake agent says its prompt back first, and counts its prompts: neither is its end.
     assert!(
-        !body.contains("got ") && !body.contains("prompt 1"),
+        !body.contains("got ") && !body.contains("prompt 2") && !body.contains("```json"),
         "{body}"
     );
+}
+
+/// An implementer whose turn ends while subagents it started in the background still run
+/// says only that (issue #229): it is asked for its report once, in its own conversation, and
+/// a pull request Postil puts together never takes what it ended on, which is no account of
+/// the work, for its summary.
+#[test]
+fn an_implementer_that_never_reports_is_asked_once_and_its_last_words_are_no_summary() {
+    let (_repo, site, nudges, gh, _bare) = published("finish-unreported", "pipeline-unreported");
+    let id = start(&site, &issue("easy", 62, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let implement = done["implementRunId"].as_str().unwrap();
+    let run = get_json(&site, &format!("{RUN}?id={implement}"));
+    let kinds: Vec<&str> = run["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["kind"].as_str())
+        .filter(|kind| ["reportAsked", "noReport", "report", "ended"].contains(kind))
+        .collect();
+    assert_eq!(kinds, ["reportAsked", "noReport", "ended"], "{run}");
+    let messages: Vec<&str> = run["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "message")
+        .filter_map(|entry| entry["text"].as_str())
+        .collect();
+    assert!(messages.contains(&"prompt 2"), "{run}");
+    assert!(!messages.contains(&"prompt 3"), "asked once only: {run}");
+
+    assert_eq!(ask(&site, "pr", &id).0, StatusCode::OK);
+    settled(&site, &nudges, &id);
+    let body = fs::read_to_string(gh.join("body")).unwrap();
+    assert!(
+        body.starts_with(&format!(
+            "Closes #62\n\nImplemented in Postil (Easy Lane, thread {id}).\n\n### \
+             Summary\nResolves #62: Split the slot lock.\n\n### Changes\n"
+        )),
+        "{body}"
+    );
+    assert!(!body.contains("still running"), "{body}");
 }
 
 /// An issue Autopilot builds ends as a draft pull request, opened once with the agent's

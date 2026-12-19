@@ -153,9 +153,21 @@ impl RunUsage {
         }
     }
 
-    fn record_turn_cost(&mut self, cost: Option<UsageCost>) {
+    /// Adds what the prompt reply that ended a turn reported to what the run's turns before it
+    /// did: a run is one turn, or two when its author was asked again for its report
+    /// ([`Entry::ReportAsked`]). A cost in another currency than the one before replaces it.
+    fn record_turn(&mut self, tokens: Option<PromptUsage>, cost: Option<UsageCost>) {
+        if let Some(tokens) = tokens {
+            self.tokens = Some(self.tokens.map_or(tokens, |before| before.plus(tokens)));
+        }
         if let Some(cost) = cost.filter(valid_cost) {
-            self.direct_cost = Some(cost);
+            self.direct_cost = Some(match self.direct_cost.take() {
+                Some(before) if before.currency == cost.currency => UsageCost {
+                    amount: before.amount + cost.amount,
+                    currency: cost.currency,
+                },
+                _ => cost,
+            });
         }
     }
 
@@ -479,6 +491,10 @@ pub(crate) enum Entry {
     Report { report: Report },
     /// Where a [`Entry::Report`] would be: why no report could be read.
     NoReport { problem: String },
+    /// A pipeline's author ended its turn well with no report (`problem` says why none was
+    /// read), and Postil asked it once, in the same session, for the report
+    /// ([`crate::report::ASK_MISSING`]): the run goes on with that turn (issue #229).
+    ReportAsked { problem: String },
     /// The title and the text of the pull request, which the agent of a pipeline's writable
     /// run wrote between marks in its reply (`written::PULL_REQUEST`), logged with the run's
     /// end when its turn ended well. `block` is the marks and what is between them as the
@@ -1035,6 +1051,29 @@ impl Run {
         self.write_usage(finished);
     }
 
+    /// Asks this run's author, whose turn ended well with no report (`problem`), for it in a
+    /// turn of its own (`ask`, true once the prompt is sent), and logs that it was asked
+    /// ([`Entry::ReportAsked`]), keeping what the turn that ended used (`tokens`, `cost`) for
+    /// the run's total. Under one hold of the state, so a run that ended, or that the engineer
+    /// asked to stop, meanwhile is asked nothing. False, with nothing logged, then or when `ask`
+    /// failed.
+    pub(super) fn record_report_asked(
+        &self,
+        problem: String,
+        tokens: Option<PromptUsage>,
+        cost: Option<UsageCost>,
+        ask: impl FnOnce() -> bool,
+    ) -> bool {
+        let mut state = self.state();
+        // A Stop that came after the reply was read, before this hold, is seen here.
+        if !state.may_ask_for_report() || !ask() {
+            return false;
+        }
+        state.usage.record_turn(tokens, cost);
+        self.write(&mut state, Entry::ReportAsked { problem });
+        true
+    }
+
     /// Records the snapshot at `point` unless the run has one there, checked under the same
     /// hold of the state: a forced stop and the agent's last event may both end a run.
     pub(super) fn record_snapshot(&self, point: Point, tree: String) {
@@ -1135,10 +1174,7 @@ impl Run {
                     usage,
                     cost,
                 }) => {
-                    if usage.is_some() {
-                        state.usage.tokens = usage;
-                    }
-                    state.usage.record_turn_cost(cost);
+                    state.usage.record_turn(usage, cost);
                     Entry::Ended { reason }
                 }
                 Event::TurnEnded(TurnEnd::Failed(error)) => Entry::Failed { error },
@@ -1632,6 +1668,19 @@ impl RunState {
             })
     }
 
+    /// Whether the author of this live run may still be asked for the report its turn ended
+    /// without: it was not asked once already ([`Entry::ReportAsked`]), and the engineer did not
+    /// ask it to stop.
+    pub(super) fn may_ask_for_report(&self) -> bool {
+        self.live()
+            && !self.cancel_requested
+            && self.cancel_asked.is_none()
+            && !self
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, Entry::ReportAsked { .. }))
+    }
+
     /// The agent's reply: its message parts joined, a blank line between messages.
     ///
     /// Folded as the page folds it (`ui/run.js`, `foldRun`; `ui/status.js`, `replyText`), so
@@ -1640,11 +1689,11 @@ impl RunState {
     /// A part with the id of an earlier message joins that one across the steps between them,
     /// when it carries on mid-sentence ([`carries_on`]): the calls of agents that run in the
     /// background land in the middle of a sentence.
-    /// A step drawn is a thought, a request, an unreadable message, a failure, or a tool call
-    /// the run has not seen before; a repeated report of a known call changes its step in
-    /// place. Without this, an agent with no message ids would run a report's fence on from the
-    /// text before a tool call, and no block would start a line; and the block the report
-    /// keeps would not be found in the page's text.
+    /// A step drawn is a thought, a request, an unreadable message, a failure, Postil's ask
+    /// for a missing report, or a tool call the run has not seen before; a repeated report of
+    /// a known call changes its step in place. Without this, an agent with no message ids
+    /// would run a report's fence on from the text before a tool call, and no block would
+    /// start a line; and the block the report keeps would not be found in the page's text.
     pub(super) fn reply(&self) -> String {
         self.messages().join("\n\n")
     }
@@ -1688,6 +1737,7 @@ impl RunState {
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
                 | Entry::Unreadable { .. }
+                | Entry::ReportAsked { .. }
                 | Entry::Failed { .. } => last = None,
                 Entry::Started
                 | Entry::SessionNotice { .. }
@@ -1864,13 +1914,24 @@ impl RunState {
     /// agent's last message, which is what it concluded (with the logged report block and the
     /// pull request text block removed), never the messages before it, which say what it was
     /// doing in the middle of its turn; the structured author [`Report`] if present; and
-    /// distinct passing verification commands executed by tool calls.
+    /// distinct passing verification commands executed by tool calls. A run that ended with no
+    /// report ([`Entry::NoReport`]) gives no reply: what it ended on may say only that its work
+    /// goes on, as Claude's did while subagents it started still ran (issue #229).
     pub(super) fn pr_run_summary(&self) -> PrRunSummary {
-        let mut reply = self.messages().pop().unwrap_or_default();
         let report = self.entries.iter().rev().find_map(|entry| match entry {
             Entry::Report { report } => Some(report.clone()),
             _ => None,
         });
+        let unreported = report.is_none()
+            && self
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, Entry::NoReport { .. }));
+        let mut reply = if unreported {
+            String::new()
+        } else {
+            self.messages().pop().unwrap_or_default()
+        };
         let pull_block = self.entries.iter().rev().find_map(|entry| match entry {
             Entry::PullText { block, .. } => Some(block.as_str()),
             _ => None,
@@ -2094,6 +2155,7 @@ impl RunState {
             | Entry::Findings { .. }
             | Entry::Report { .. }
             | Entry::NoReport { .. }
+            | Entry::ReportAsked { .. }
             | Entry::PullText { .. }
             | Entry::Snapshot { .. } => {}
         }
