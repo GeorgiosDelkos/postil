@@ -262,15 +262,27 @@ impl Runner {
 
     /// Records that kept session `session` now runs `run` in `thread`, so a follow-up of
     /// `run` reopens it, when it is the session the thread keeps and `run` is one to keep it
-    /// for. What it was opened under stays as recorded, since the same process goes on.
+    /// for. What it was opened under stays as recorded, since the same process goes on. When
+    /// `run` is not one to keep it for (a memory draft on the author's agent), the session now
+    /// holds a turn that is not the author's, and the thread keeps it no more: no follow-up
+    /// reopens it.
     pub(super) fn session_runs(&self, thread: &Thread, run: &Run, session: &str) {
-        if !self.keeps_session(thread, run) {
-            return;
-        }
+        let keeps = self.keeps_session(thread, run);
         let id = run.state().header.id.clone();
         drop(thread::update(&self.repo, &thread.id, |stored| {
-            if let Some(kept) = stored.session.as_mut().filter(|kept| kept.id == session) {
-                kept.run = id;
+            if stored
+                .session
+                .as_ref()
+                .is_none_or(|kept| kept.id != session)
+            {
+                return;
+            }
+            if keeps {
+                if let Some(kept) = stored.session.as_mut() {
+                    kept.run = id;
+                }
+            } else {
+                stored.session = None;
             }
         }));
     }

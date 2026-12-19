@@ -329,10 +329,12 @@ fn an_ask_s_follow_up_reopens_its_session_after_a_restart() {
     );
 }
 
-/// A memory draft in a thread never takes the place of the session its author ran in: a
-/// follow-up of the author's run still reopens that one.
+/// A memory draft never leaves its turn in the session a follow-up of the author's run
+/// reopens. Run on the author's kept agent, the draft's turn is in that session, so the thread
+/// keeps it no more and the follow-up starts fresh, told the thread; run on an agent of its
+/// own, the author's session is reopened as the author left it, its count of prompts at 1.
 #[test]
-fn a_memory_draft_leaves_the_thread_s_session_to_its_author() {
+fn a_memory_draft_s_turn_is_never_in_a_reopened_session() {
     let repo = TempRepo::new("resume-draft");
     repo.write("a.txt", "a\n");
     let scenario = keeping(&repo, "resumable");
@@ -340,7 +342,6 @@ fn a_memory_draft_leaves_the_thread_s_session_to_its_author() {
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
-    let session = kept_session(&repo, "R1");
     let body = serde_json::json!({ "note": "N1" }).to_string();
     let (status, reply) = post(&site, "postil://localhost/api/memory/draft", &body);
     assert_eq!(status, StatusCode::OK, "{reply}");
@@ -350,7 +351,17 @@ fn a_memory_draft_leaves_the_thread_s_session_to_its_author() {
         serde_json::json!({ "of": "R1" }),
         "{draft}"
     );
-    assert_eq!(kept_session(&repo, "R1"), session);
+    drop(site);
+
+    let (site, nudges) = run_site(&repo, &scenario);
+    let third = follow_up(&site, &nudges, "R1", "and more", "R3");
+    let said = kinds(&third);
+    if said.contains(&"message:reopened by session/resume".to_owned()) {
+        assert!(said.contains(&"message:prompt 2".to_owned()), "{said:?}");
+    } else {
+        assert_told_the_thread(&third, "and more");
+        assert_eq!(third["sessionNotice"], serde_json::Value::Null, "{third}");
+    }
 }
 
 /// A session opened under another sandbox than a follow-up's agent would get is never

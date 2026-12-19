@@ -837,7 +837,8 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
      session of the agent that wrote its work, one that offers a way to reopen it: a run of
      notes, a follow-up, or a pipeline's implementer. A reviewer's, a judge's, a planner's, an
      analysis's and a memory draft's never are, so a follow-up never reopens a conversation
-     that was told to review or only read.
+     that was told to review or only read. A run of these that goes on in the author's kept
+     agent leaves its turn in the author's session, which the thread then keeps no more.
   3. Otherwise a fresh agent gets the thread's earlier prompts and replies first, then the
      words, with the edited files linked; the follow-up's dialog says so. A session that
      could not be reopened (the agent refused it, did not know it, offers no way to reopen
