@@ -4719,3 +4719,52 @@ fn a_catch_up_gives_up_on_what_still_waits() {
     assert_eq!(entries_of(&site), 0, "{view}");
     assert_eq!(view["pendingCount"], 0, "{view}");
 }
+
+/// An evaluation is awaited only for an event of an issue that had none of it as it is now,
+/// while a rule that takes up issues was on: the evaluation of one that had, or that came
+/// while no such rule was, takes nothing up.
+#[test]
+fn an_evaluation_is_awaited_only_for_an_unevaluated_issue_under_an_issue_rule() {
+    let repo = TempRepo::new("autopilot-evaluated-awaited-when");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    assert!(!site.catch_up_autopilot(), "nothing watched yet");
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut evaluated = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
+    evaluated.labels = vec!["postil:auto".to_owned()];
+    evaluated.recommended_lane = crate::lane::Lane::Middle;
+    let mut unruled = sample_auto_issue(&path, 25, "Add a docstring to the late fee");
+    unruled.labels = vec!["postil:auto".to_owned()];
+    unruled.recommended_lane = crate::lane::Lane::Middle;
+    site.hub
+        .seed_snapshot(&path, vec![evaluated.clone(), unruled.clone()]);
+    let mut middle = easy_evaluation(&evaluated);
+    middle.recommended_lane = crate::lane::Lane::Middle;
+    site.hub
+        .set_ai_evaluation(&path, WorkKind::Issue, 24, middle);
+    let evaluated = site.hub.find_item(&path, WorkKind::Issue, 24).unwrap();
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-24", &evaluated)],
+        std::slice::from_ref(&evaluated),
+    );
+    set_autopilot(&site, |ap| {
+        ap["autoImplementLabel"] = serde_json::Value::Null;
+    });
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-25", &unruled)],
+        std::slice::from_ref(&unruled),
+    );
+    set_autopilot(&site, |ap| {
+        ap["autoImplementLabel"] = serde_json::json!("postil:auto");
+    });
+
+    for (number, issue) in [(24, &evaluated), (25, &unruled)] {
+        site.hub
+            .set_ai_evaluation(&path, WorkKind::Issue, number, easy_evaluation(issue));
+        let easy = site.hub.find_item(&path, WorkKind::Issue, number).unwrap();
+        assert_eq!(easy.recommended_lane, crate::lane::Lane::Easy);
+        site.consider_evaluated_issue(&easy);
+    }
+    assert_eq!(entries_of(&site), 0, "{}", get_json(&site, AUTOPILOT));
+}

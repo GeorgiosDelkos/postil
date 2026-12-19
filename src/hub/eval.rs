@@ -2005,6 +2005,12 @@ mod tests {
         let state = lock(&eval.state);
         assert_eq!(state.urgent.len(), MAX_URGENT_QUEUE);
         assert!(state.urgent.iter().all(|job| job.item.number != 99));
+        drop(state);
+
+        let roomy = IssueEvaluator::new();
+        assert!(!roomy.urgent_is_full());
+        let issue = sample_issue(98, "A backlog's", "t1");
+        assert!(roomy.enqueue_urgent_if_room(issue, dummy_ctx("postil-no-such-bin")));
     }
 
     #[test]
