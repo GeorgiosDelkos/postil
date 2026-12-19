@@ -166,6 +166,17 @@ function isEmbeddablePipeline(pipe, localPipelineIds = null) {
   return true;
 }
 
+// The work that merges and pushes pull request item `item`, as a runs key, or null: a writable
+// pipeline of its own, else the issue's pipeline whose thread opened it (`openedBy`), else a
+// thread of its own that works on it. A read-only review's thread has nothing to merge with.
+function prMergeKey(item, localPipelineIds = null) {
+  const pipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
+  if (pipe?.writablePr) return `pipeline:${pipe.id}`;
+  if (isEmbeddablePipeline(item.openedBy, localPipelineIds)) return `pipeline:${item.openedBy.id}`;
+  if (item.thread?.id && item.thread.mode !== "read") return `thread:${item.thread.id}`;
+  return null;
+}
+
 // Resolves whether `(item, stage)` should host `runsView` or `planView` inline inside the Right
 // Action Workbench, returning `{ kind, key, prViewTab, canToggleNative, ... }` or null.
 export function resolveEmbeddedTarget(
@@ -314,11 +325,7 @@ export function resolveEmbeddedTarget(
       return null;
     }
     if (stage.id === "merge") {
-      const mergeKey = pipe?.writablePr
-        ? `pipeline:${pipe.id}`
-        : item.thread?.id
-          ? `thread:${item.thread.id}`
-          : null;
+      const mergeKey = prMergeKey(item, localPipelineIds);
       if (mergeKey && mergeSubMode === "embedded") {
         return {
           kind: "runs",
@@ -422,10 +429,7 @@ export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = n
       if (item.thread?.id) return `thread:${item.thread.id}`;
       return null;
     }
-    if (item.kind === "pr") {
-      if (pipe?.writablePr) return `pipeline:${pipe.id}`;
-      if (item.thread?.id) return `thread:${item.thread.id}`;
-    }
+    if (item.kind === "pr") return prMergeKey(item, localPipelineIds);
   }
   return null;
 }

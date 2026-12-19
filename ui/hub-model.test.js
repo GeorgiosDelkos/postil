@@ -473,6 +473,11 @@ test("buildUnifiedHubModel preserves submitted read-only PR review alongside wri
   });
   const issue = issueModel.byId.get("issue:/repo::10");
   assert.equal(issue.prThread.id, "R41");
+  // The pull request knows the issue's pipeline opened it; its own writable fix still works on
+  // it, so that is the thread it is pushed and merged from.
+  const pull = issueModel.byId.get("pr:/repo::18");
+  assert.equal(pull.openedBy.id, "R10");
+  assert.equal(pull.prThread, undefined);
   assert.equal(issue.timeline.defaultStageId, "review_ci");
   assert.equal(issue.timeline.stages.find((s) => s.id === "review_ci").state, "attention");
   assert.match(issue.timeline.stages.find((s) => s.id === "review_ci").headline, /Unpushed fixes/);

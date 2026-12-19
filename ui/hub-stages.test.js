@@ -234,6 +234,30 @@ test("resolveEmbeddedTarget routes PR fix, review_ci, and merge stages cleanly",
   );
 });
 
+test("a pull request an issue's pipeline opened is merged from that pipeline, never from a read-only review", () => {
+  const merge = { id: "merge" };
+  const embedded = { mergeSubMode: "embedded" };
+  // Autopilot built it from the issue and then reviewed it, read-only.
+  const pr = {
+    id: "pr:/repo::23",
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem: { kind: "pullRequest", number: 23, url: "https://github.com/o/r/pull/23" },
+    pipeline: { id: "R58", status: "completed", writablePr: false },
+    thread: { id: "R58", mode: "read" },
+    openedBy: { id: "R57", status: "completed" },
+  };
+  assert.equal(availableEmbeddedKeyForStage(pr, merge), "pipeline:R57");
+  assert.equal(resolveEmbeddedTarget(pr, merge, embedded)?.key, "pipeline:R57");
+  // With nothing that can merge it here, there is no work side to merge from.
+  const alone = { ...pr, openedBy: null };
+  assert.equal(availableEmbeddedKeyForStage(alone, merge), null);
+  assert.equal(resolveEmbeddedTarget(alone, merge, embedded), null);
+  // A writable pipeline of its own still comes first.
+  const fixing = { ...pr, pipeline: { id: "R60", status: "completed", writablePr: true } };
+  assert.equal(availableEmbeddedKeyForStage(fixing, merge), "pipeline:R60");
+});
+
 test("resolveEmbeddedTarget handles real active-repo PipelineRun (PR on thread) and refuses runsElsewhere/stale pipelines", () => {
   // Real active-repo PipelineRun omits `.pullRequest`; PR metadata lives on `item.thread`.
   const activeIssue = {

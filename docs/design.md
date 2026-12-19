@@ -159,6 +159,10 @@ Rules for this app:
   be posted, and asks first where the review is not done. Once the review is posted, posting
   it again is in the drawer, never the main action; the head says what it went to GitHub as
   (a comment, when GitHub took no approval on one's own pull request).
+- **A pull request is merged from the work that opened it.** Its Merge stage's work side is a
+  writable pipeline of its own, else the issue's pipeline whose thread opened it (`openedBy`,
+  `prMergeKey`), else a thread of its own that is not a read-only review's. With none, Merge…
+  is not offered and Merge on GitHub leads.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
   anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,

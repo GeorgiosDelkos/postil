@@ -516,6 +516,14 @@ export function buildUnifiedHubModel({
         const primaryPr =
           (parentPrNum != null ? children.find((c) => c.number === parentPrNum) : null) ??
           children[0];
+        // The pull request the issue's own thread opened is merged and pushed from that thread,
+        // unless a writable pipeline of the pull request's own works on it.
+        if (parentPrNum === primaryPr.number && parent.pipeline) {
+          primaryPr.openedBy = parent.pipeline;
+          if (parent.thread?.pullRequest && !primaryPr.pipeline?.writablePr) {
+            primaryPr.prThread = parent.thread;
+          }
+        }
         parent.linkedPrItem = primaryPr.hubItem;
         parent.prReviewPipeline = primaryPr.pipeline;
         parent.submittedPrReview = primaryPr.submittedPrReview ?? null;

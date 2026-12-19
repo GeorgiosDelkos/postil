@@ -7195,6 +7195,156 @@ test("an issue whose Review stage shows a finished review of its draft pull requ
   assert.equal(await dock.locator(".dock-main", { hasText: /Approve|Post/ }).count(), 0);
 });
 
+test("a pull request an issue's pipeline built and a review read is merged from that pipeline, not from the review", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const hubItem = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    isDraft: false,
+    checks: [],
+    additions: 0,
+    deletions: 0,
+    changedFiles: 0,
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  const issue = {
+    ...hubItem,
+    kind: "issue",
+    number: 92,
+    title: "Fees are rounded twice",
+    url: "https://github.com/o/r/issues/92",
+    linkedPr: { number: 93 },
+  };
+  // Ready, its checks green, its review posted.
+  const pull = {
+    ...hubItem,
+    kind: "pullRequest",
+    number: 93,
+    title: "Round the fees once",
+    url: "https://github.com/o/r/pull/93",
+    headRef: "postil/R95",
+    baseRef: "main",
+    linkedIssues: [92],
+    mergeable: "MERGEABLE",
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS", workflowName: "ci" }],
+  };
+  const build = {
+    id: "R95",
+    kind: "issue",
+    number: 92,
+    title: issue.title,
+    lane: "easy",
+    status: "completed",
+    implementRunId: "R95",
+    stages: [
+      {
+        index: 0,
+        kind: "implement",
+        label: "Implement",
+        agent: "Claude",
+        status: "completed",
+        runId: "R95",
+      },
+    ],
+    findings: [],
+  };
+  const review = {
+    id: "R96",
+    kind: "pullRequest",
+    number: 93,
+    lane: "easy",
+    writablePr: false,
+    title: pull.title,
+    status: "completed",
+    currentStage: 0,
+    stages: [],
+    findings: [],
+    prReviewSubmitted: { verdict: "comment", commentsCount: 0, submittedAt: 1 },
+    createdAt: 200,
+  };
+  const threads = {
+    R95: {
+      id: "R95",
+      state: "open",
+      mode: "work",
+      branch: "postil/R95",
+      fork: "aaa",
+      tip: "bbb",
+      pullRequest: { url: pull.url, state: "open", isDraft: false, lastPushed: "bbb" },
+    },
+    R96: { id: "R96", state: "open", mode: "read", branch: "postil/R95", fork: "bbb", tip: "bbb" },
+  };
+  const runsList = [{ id: "R95", agent: "Claude", title: issue.title, status: "ended" }];
+  const merged = [];
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: [issue, pull],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({ json: { runs: runsList.map((r) => r.id), index: runsList, live: [] } }),
+  );
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [build, review] }));
+  await page.route(/api\/thread\?id=R9[56]/, (route) =>
+    route.fulfill({ json: threads[new URL(route.request().url()).searchParams.get("id")] }),
+  );
+  await page.route("**/api/thread/pr/merge", (route) => {
+    merged.push(JSON.parse(route.request().postData()).thread);
+    return route.fulfill({ json: { ok: true } });
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await openLane(page, `pr:${repo.root}::93`);
+  await stageOf(page, "merge").click();
+  await hub.locator('.spine-stage[data-stage-id="merge"][aria-current="step"]').waitFor();
+
+  // One main action: Merge…, to the work that opened the pull request. GitHub is a link by it.
+  const dock = hub.locator(".hub-stage-workbench > .dock .dock-acts");
+  await dock.locator(".dock-main", { hasText: "Merge…" }).waitFor();
+  assert.equal(await dock.locator(".dock-main").count(), 1);
+  assert.equal(await dock.getByText("Merge on GitHub").count(), 0);
+
+  // It opens the build's own work, which merges it from its thread.
+  await dock.locator(".dock-main", { hasText: "Merge…" }).click();
+  const view = hub.locator(".hub-stage-wb-embedded");
+  const mergeBtn = view.locator('button.is-main[data-focus-key="merge:R95"]');
+  await mergeBtn.waitFor();
+  assert.equal(await view.getByText("Nothing left here").count(), 0);
+  await mergeBtn.click();
+  await page.waitForTimeout(450);
+  await mergeBtn.click();
+  const deadline = Date.now() + WAIT;
+  while (merged.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
+  assert.deepEqual(merged, ["R95"]);
+});
+
 test("opening a pull request takes an issue from its build to its review, where what leads follows the review: Mark ready only after one that is done and of the work as it is", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
