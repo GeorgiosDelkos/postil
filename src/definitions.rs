@@ -1048,11 +1048,15 @@ mod tests {
 
     #[test]
     fn large_files_and_files_not_utf8_are_skipped_and_one_at_the_limit_is_read() {
-        let line = "fn big() {}\n";
+        // A definition at each end of one long comment: cheap to parse, so the 15 s budget of
+        // a file's parse never ends it early on a loaded machine, as 166,000 definitions did.
         // Ends in a two-byte character, so a read that stops one byte short is not UTF-8.
-        let mut at = line.repeat(MAX_HIGHLIGHTED / line.len() - 1);
-        at.push_str(&"/".repeat(MAX_HIGHLIGHTED - at.len() - 2));
-        at.push('é');
+        let head = "fn big() {}\n";
+        let tail = "\nfn end() {}//é";
+        let at = format!(
+            "{head}{}{tail}",
+            "/".repeat(MAX_HIGHLIGHTED - head.len() - tail.len())
+        );
         assert_eq!(at.len(), MAX_HIGHLIGHTED);
         let over = format!("{at}/");
         let (dir, repo) = repo_with(
@@ -1067,17 +1071,14 @@ mod tests {
         let definitions = Definitions::new(repo);
         definitions.wait();
 
-        assert_eq!(places(&definitions, "big", "").0[0], "at.rs:1 Function");
+        // The whole file at the limit, and nothing of the one over it.
         assert_eq!(
-            places(&definitions, "big", "").1,
-            at.matches(line).count(),
-            "every definition of the file at the limit, none of the one over it"
+            places(&definitions, "big", ""),
+            (vec!["at.rs:1 Function".to_owned()], 1)
         );
-        assert!(
-            !places(&definitions, "big", "")
-                .0
-                .iter()
-                .any(|p| p.starts_with("over.rs"))
+        assert_eq!(
+            places(&definitions, "end", ""),
+            (vec!["at.rs:3 Function".to_owned()], 1)
         );
         assert_eq!(places(&definitions, "bad", "").1, 0);
         assert_eq!(places(&definitions, "fine", "").1, 1);
