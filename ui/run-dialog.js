@@ -543,7 +543,11 @@ export function runDialog({
           markdownView(turn.followUp.text, "work-prose-card hub-prose follow-up-text"),
         );
         // The prompt holds more than the words when a fresh agent was told the thread first.
-        if (freshAgent(turn)) {
+        // A follow-up whose earlier conversation could not be reopened went to a fresh agent
+        // too, though its log holds the words alone: the run says why (src/run/resume.rs).
+        if (turn.sessionNotice) {
+          asked.append(el("div", "note-dialog-said muted", turn.sessionNotice));
+        } else if (freshAgent(turn)) {
           asked.append(
             el(
               "div",

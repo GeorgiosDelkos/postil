@@ -1,16 +1,18 @@
 //! Background start thread for a run: worktree setup, agent spawn, memory recall, and commits.
 
 use std::collections::HashSet;
-use std::sync::{Arc, MutexGuard};
+use std::ffi::OsStr;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::events::{
     Readiness, begin, commit_message, first_memory_notice, mcp_servers, no_snapshot, on_event,
 };
+use super::resume::{self, OpenedUnder};
 use super::{
     AVAILABLE_COMMANDS_GRACE, Held, MAX_REVIEW_QUERY_PATHS, Pending, ReviewSnapshots, Runner,
     START_TIMEOUT, Slot, Slots, Worktree,
 };
-use crate::acp::{Agent, AvailableCommand, Launch, Opened, StopReason};
+use crate::acp::{Agent, AvailableCommand, Event, Launch, McpServer, Opened, StopReason};
 use crate::error::{Error, Result, error_chain};
 use crate::notes;
 use crate::repo::Repo;
@@ -20,7 +22,18 @@ use crate::run::prompts::notes_asked;
 use crate::settings::TeamMemory;
 use crate::skills::{self, SkillAccess, SkillTask};
 use crate::standards;
+use crate::sync::lock;
 use crate::thread::{self, Mode, State, Thread};
+
+/// Whether an agent's exit is held back, while it reopens a session ([`Runner::open_agent`]):
+/// one that exits as it reopens is replaced by a new process, and its exit, delivered on its
+/// reader thread before the reopen fails, would end the run the new one goes on with.
+enum ExitHeld {
+    /// The exit, if one came, held back until the reopen answers.
+    Holding(Option<Event>),
+    /// Every event is passed on.
+    Passing,
+}
 
 impl Runner {
     /// Starts the agent on its own thread, then sends the prompt, unless the agent was let go
@@ -47,59 +60,30 @@ impl Runner {
         );
         let start_agent = move || {
             let mut pending = pending;
-            let generation = pending.generation;
             let id = pending.thread.id.clone();
             let run_id = pending.run.state().header.id.clone();
             if !runner.readied(&mut pending, &run_id) {
                 return (runner.notify)();
             }
-            let failed = |error: &Error| {
-                let msg = error_chain(error);
-                pending.run.record(Entry::Failed { error: msg.clone() });
-                runner.fail_pipeline_run(&id, &run_id, msg);
+            let failed = {
+                let (run, id, run_id) = (Arc::clone(&pending.run), id.clone(), run_id.clone());
+                let runner = Arc::clone(&runner);
+                move |error: &Error| {
+                    let msg = error_chain(error);
+                    run.record(Entry::Failed { error: msg.clone() });
+                    runner.fail_pipeline_run(&id, &run_id, msg);
+                }
             };
             // Blocks until the login shell has said where programs are, a few seconds at most
             // and only once per app.
             let search_path = runner.agents.wait();
             let servers = mcp_servers(&pending.run, runner.memory.for_run(pending.memory));
-            if runner.slots().let_go(&id, generation) {
+            pending.check_reopen(!servers.is_empty());
+            let Some(opened) = runner.open_agent(&mut pending, &search_path, &servers) else {
                 return;
-            }
-            let launch = Launch {
-                command: &pending.agent.command,
-                cwd: &pending.thread.path,
-                search_path: &search_path,
-                mcp_servers: &servers,
-                timeout: START_TIMEOUT,
-                sandbox: crate::sandbox::SandboxMode::for_untrusted(pending.untrusted_checkout),
             };
-            // Weak: the runner owns the agent, whose reader thread owns this callback.
-            let events = Arc::downgrade(&runner);
-            let thread = id.clone();
-            let spawned = Agent::spawn(&launch, move |event| {
-                on_event(&events, &thread, generation, event);
-            });
-            let starting = match spawned {
-                Ok(starting) => starting,
-                Err(error) => {
-                    if !runner.slots().let_go(&id, generation) {
-                        failed(&error);
-                    }
-                    return (runner.notify)();
-                }
-            };
-
-            // Stoppable from here on; a cancel or close that came first wins, and dropping
-            // `starting` stops it.
-            {
-                let mut slots = runner.slots();
-                if slots.let_go(&id, generation) {
-                    return;
-                }
-                let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
-                slot.agent = Held::Starting(starting.stopper());
-            }
-            let opened = starting.open_session(pending.agent.model.as_deref());
+            let generation = pending.generation;
+            pending.settle_reopen(&opened);
             // Never reconcile live workspace ACP commands into `Agent skills:` directives for an
             // untrusted PR checkout: a fork PR could define a workspace `/pr-review` skill.
             let available_commands = match (&opened, pending.skill_task) {
@@ -125,6 +109,14 @@ impl Runner {
                     failed(&error);
                 }
                 Ok(opened) => {
+                    let session = resume::reopenable(&opened.agent);
+                    let mcp = !servers.is_empty() && opened.servers_refused.is_none();
+                    let (choice, thread, run) = (
+                        pending.agent.clone(),
+                        pending.thread.clone(),
+                        Arc::clone(&pending.run),
+                    );
+                    let sandboxed = pending.untrusted_checkout;
                     Self::finish_opened_session(
                         slot,
                         pending,
@@ -133,6 +125,13 @@ impl Runner {
                         available_commands.as_deref(),
                     );
                     drop(slots);
+                    let under = OpenedUnder {
+                        choice: &choice,
+                        cwd: &thread.path,
+                        mcp,
+                        sandboxed,
+                    };
+                    runner.keep_session(&thread, &run, session, &under);
                 }
             }
             (runner.notify)();
@@ -152,6 +151,95 @@ impl Runner {
             .map(drop)
     }
 
+    /// Starts `pending`'s agent, with `servers`, looked for on `search_path`, and opens its
+    /// session: the thread's session to reopen when `pending` names one, else a new one. An
+    /// agent that exits or falls silent as it reopens the session is let go, and a new process
+    /// opens a new session ([`Pending::fall_back`]); the one let go has a generation of its
+    /// own, so what it still reports is dropped. `None` when the agent was let go meanwhile
+    /// (the run stopped, the project closed).
+    fn open_agent(
+        self: &Arc<Self>,
+        pending: &mut Pending,
+        search_path: &OsStr,
+        servers: &[McpServer],
+    ) -> Option<Result<Opened>> {
+        let id = pending.thread.id.clone();
+        loop {
+            let generation = pending.generation;
+            if self.slots().let_go(&id, generation) {
+                return None;
+            }
+            let launch = Launch {
+                command: &pending.agent.command,
+                cwd: &pending.thread.path,
+                search_path,
+                mcp_servers: servers,
+                timeout: START_TIMEOUT,
+                sandbox: crate::sandbox::SandboxMode::for_untrusted(pending.untrusted_checkout),
+            };
+            // Weak: the runner owns the agent, whose reader thread owns this callback.
+            let events = Arc::downgrade(self);
+            let thread = id.clone();
+            // While a session is reopened, the agent's exit is held back: one that exits then is
+            // replaced, and its exit must not end the run ([`ExitHeld`]).
+            let held = Arc::new(Mutex::new(ExitHeld::Holding(None)));
+            let holds = pending.reopen.is_some().then(|| Arc::clone(&held));
+            let starting = match Agent::spawn(&launch, move |event| {
+                let event = match &holds {
+                    Some(holds) => match &mut *lock(holds) {
+                        ExitHeld::Holding(exit) if matches!(event, Event::Exited { .. }) => {
+                            *exit = Some(event);
+                            return;
+                        }
+                        _ => event,
+                    },
+                    None => event,
+                };
+                on_event(&events, &thread, generation, event);
+            }) {
+                Ok(starting) => starting,
+                Err(error) => return Some(Err(error)),
+            };
+            // Stoppable from here on; a cancel or close that came first wins, and dropping
+            // `starting` stops it.
+            {
+                let mut slots = self.slots();
+                if slots.let_go(&id, generation) {
+                    return None;
+                }
+                let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
+                slot.agent = Held::Starting(starting.stopper());
+            }
+            let model = pending.agent.model.as_deref();
+            let opened = match &pending.reopen {
+                Some(from) => starting.reopen_session(&from.session.id, model),
+                None => starting.open_session(model),
+            };
+            let exit = std::mem::replace(&mut *lock(&held), ExitHeld::Passing);
+            let Err(error) = &opened else {
+                // An exit held back while the session was reopened ends the run as any does.
+                if let ExitHeld::Holding(Some(exit)) = exit {
+                    on_event(&Arc::downgrade(self), &id, generation, exit);
+                }
+                return Some(opened);
+            };
+            let Some(from) = pending.reopen.take() else {
+                return Some(opened);
+            };
+            {
+                let mut slots = self.slots();
+                if slots.let_go(&id, generation) {
+                    return None;
+                }
+                let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
+                slot.agent = Held::None;
+                slot.generation += 1;
+                pending.generation = slot.generation;
+            }
+            pending.fall_back(*from, &error_chain(error));
+        }
+    }
+
     /// Starts a newly opened ACP session on `slot`, recording any team-memory refusal notice.
     fn finish_opened_session(
         slot: &mut Slot,
@@ -163,6 +251,7 @@ impl Runner {
         let Opened {
             agent,
             servers_refused,
+            reopened: _,
         } = opened;
         let given = if had_servers && servers_refused.is_none() {
             TeamMemory::On

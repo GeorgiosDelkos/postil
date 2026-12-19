@@ -264,6 +264,9 @@ pub(super) struct RunState {
     /// agent starts, it would hide every later one, and the page reads `problem` as the run's
     /// trouble. Not in the log, as `problem` is not.
     pub(super) memory_notice: Option<String>,
+    /// Why a follow-up's earlier conversation could not be reopened, its prompt going to a
+    /// new agent told the thread so far (`run/resume.rs`). Not in the log, as `problem` is not.
+    pub(super) session_notice: Option<String>,
 }
 
 /// The first line of a run log.
@@ -613,6 +616,9 @@ pub(crate) struct RunView {
     /// Why the agent started without team memory, when the run says so (`memory.rs`,
     /// "Agents"). Apart from `problem`, which the page reads as the run's trouble.
     memory_notice: Option<String>,
+    /// Why a follow-up's earlier conversation could not be reopened ([`RunState::session_notice`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_notice: Option<String>,
     /// Milliseconds until a second Stop ends the agent, 0 once it would, while this process
     /// is stopping the run; the page offers Force stop from then on, after a reload too.
     force_in: Option<u64>,
@@ -1193,6 +1199,7 @@ impl Run {
             total: state.entries.len(),
             problem: state.problem.clone(),
             memory_notice: state.memory_notice.clone(),
+            session_notice: state.session_notice.clone(),
             force_in: state.cancel_asked.filter(|_| state.live()).map(|at| {
                 u64::try_from(FORCE_AFTER.saturating_sub(at.elapsed()).as_millis())
                     .expect("at most FORCE_AFTER, 3 s")
@@ -1474,6 +1481,7 @@ impl RunState {
             outputs: HashMap::new(),
             problem: None,
             memory_notice: None,
+            session_notice: None,
         }
     }
 

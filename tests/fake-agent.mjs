@@ -8,6 +8,7 @@
 // what the app sent without reading the agent's input itself.
 
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   mkdirSync,
@@ -18,6 +19,8 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const [scenario, ...extra] = process.argv.slice(2);
@@ -96,15 +99,23 @@ let capabilities = null;
 // What the agent says it can do. "session-capabilities" advertises every session method the
 // way the schema spells it, as each catalog agent did on 2026-12-18; "malformed-capabilities"
 // and "capabilities-not-an-object" word them in ways the schema does not allow, and
-// "no-capabilities" leaves the field out. The app reads none of the odd ones as support.
+// "no-capabilities" leaves the field out. The app reads none of the odd ones as support. The
+// scenarios that keep their sessions across processes (`REOPENS`) advertise the methods that
+// reopen one; every other scenario offers none, so its sessions are never kept.
 const agentCapabilities = () => {
   switch (scenario) {
     case "session-capabilities":
+    case "resumable":
+    case "resumable-exits":
+    case "resume-refused":
+    case "resume-exits":
       return {
         loadSession: true,
         sessionCapabilities: { resume: {}, list: {}, close: {}, fork: {} },
         promptCapabilities: { image: true, embeddedContext: true },
       };
+    case "loadable":
+      return { loadSession: true };
     case "malformed-capabilities":
       return {
         loadSession: "yes",
@@ -115,8 +126,76 @@ const agentCapabilities = () => {
     case "no-capabilities":
       return undefined;
     default:
-      return { loadSession: true, _meta: { "x.ai/fs_notify": true } };
+      return { _meta: { "x.ai/fs_notify": true } };
   }
+};
+
+// The scenarios whose sessions outlive the process, as a real agent's store keeps them: each
+// session is saved to a file (`extra[0]`, else one in the system's temporary folder named for
+// the working directory, which each test's worktree makes its own), so a new process reopens
+// it with `session/resume` or `session/load` and counts its prompts on. "resumable" offers
+// both, "loadable" only `session/load`, whose replay of the conversation comes partly after
+// its reply, as Antigravity's did on 2026-12-18; "resumable-exits" exits after each turn, so
+// the app holds no live agent for its next follow-up. "resume-refused" refuses every reopen,
+// as an agent whose store lost the session does, and exits after each turn too; "resume-exits"
+// exits as it is asked to reopen one.
+const REOPENS = ["resumable", "resumable-exits", "loadable", "resume-refused", "resume-exits"];
+const sessionStore =
+  extra[0] ??
+  join(
+    tmpdir(),
+    `postil-fake-sessions-${createHash("sha1").update(process.cwd()).digest("hex")}.json`,
+  );
+const storedSessions = () => {
+  try {
+    return JSON.parse(readFileSync(sessionStore, "utf8"));
+  } catch {
+    return {};
+  }
+};
+// This process's session, once `session/new` opened or a reopen found it.
+let sessionId = null;
+// How the session was reopened, said once in the next turn, so a test sees it.
+let reopenedBy = null;
+const saveSession = () => {
+  if (!REOPENS.includes(scenario) || sessionId === null) return;
+  const all = storedSessions();
+  all[sessionId] = { cwd: process.cwd(), prompts };
+  writeFileSync(sessionStore, JSON.stringify(all));
+};
+const reopen = (id, method, params) => {
+  if (scenario === "resume-exits") return process.exit(4);
+  const stored = storedSessions()[params.sessionId];
+  if (scenario === "resume-refused" || stored === undefined) {
+    return send({
+      id,
+      error: { code: -32002, message: `Resource not found: ${params.sessionId}` },
+    });
+  }
+  // Keyed by its working directory, as Grok's store is: reopened from another, it is not found.
+  if (stored.cwd !== params.cwd) {
+    return send({ id, error: { code: -32603, message: "Path not found" } });
+  }
+  sessionId = params.sessionId;
+  prompts = stored.prompts;
+  reopenedBy = method;
+  sessions.push(params);
+  const replay = (n) => {
+    update({
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: `replayed prompt ${n}` },
+    });
+    update({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: `replayed reply ${n}` },
+    });
+  };
+  if (method === "session/load") {
+    for (let n = 1; n < prompts; n += 1) replay(n);
+  }
+  send({ id, result: { configOptions: configOptions(model ?? "m") } });
+  // The rest of the replay, after the reply.
+  if (method === "session/load" && prompts > 0) setTimeout(() => replay(prompts), 50);
 };
 
 const initialize = (id) =>
@@ -319,6 +398,9 @@ async function prompt(id, params) {
   // The model declines the work before doing any.
   if (scenario === "refusal") return send({ id, result: { stopReason: "refusal" } });
   const blocks = params.prompt.map((block) => (block.type === "text" ? block.text : block.uri));
+  saveSession();
+  if (reopenedBy !== null) say(`reopened by ${reopenedBy}`);
+  reopenedBy = null;
   if (model !== null) say(`model ${model}`);
   say(`got ${blocks.join(" | ")}`);
   say(`prompt ${prompts}`);
@@ -1228,6 +1310,8 @@ async function prompt(id, params) {
       // Never ends the turn, and ignores the cancel.
       return;
     case "exit-after-turn":
+    case "resumable-exits":
+    case "resume-refused":
       send({ id, result: { stopReason: "end_turn" } });
       return process.exit(0);
     case "exit-leaving-stderr": {
@@ -1503,6 +1587,14 @@ const handle = (line) => {
           result: { sessionId: "S1", models: { currentModelId: "m" } },
         });
       }
+      if (REOPENS.includes(scenario)) {
+        sessionId = `S-${process.pid}-${sessions.length}`;
+        saveSession();
+        return send({
+          id: message.id,
+          result: { sessionId, configOptions: configOptions("m") },
+        });
+      }
       // No `models`, as Claude's adapter sends none: the model in effect is read from the
       // model select alone.
       return send({
@@ -1520,6 +1612,9 @@ const handle = (line) => {
       model = value;
       return send({ id: message.id, result: { configOptions: configOptions(value) } });
     }
+    case "session/resume":
+    case "session/load":
+      return reopen(message.id, message.method, message.params);
     case "session/prompt":
       return prompt(message.id, message.params);
     case "session/cancel":

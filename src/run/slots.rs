@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::notes::Prompt;
 use crate::review::{Finding, Stage, Work};
 use crate::run::log::{InThread, MAX_LIVE, Origin, Run, run_number};
+use crate::run::resume::ReopenFrom;
 use crate::settings::TeamMemory;
 use crate::skills::{SkillAccess, SkillTask};
 use crate::thread::{Mode, Thread};
@@ -334,6 +335,8 @@ pub(super) struct Pending {
     pub(super) skill_task: Option<(SkillTask, SkillAccess)>,
     /// True when the worktree holds an untrusted checkout (e.g., a GitHub PR head).
     pub(super) untrusted_checkout: bool,
+    /// The thread's session to reopen in place of a new one ([`Conversation::Reopen`]).
+    pub(super) reopen: Option<Box<ReopenFrom>>,
 }
 
 /// The snapshots taken before and after a reviewed run, when it has them: the paths that
@@ -448,4 +451,7 @@ pub(super) enum Conversation {
     Kept,
     /// A fresh agent, which replaces the kept one.
     Fresh,
+    /// A fresh agent's process, which reopens the thread's kept session (`run/resume.rs`), or
+    /// opens a new one and gets the prompt for one when that fails.
+    Reopen(Box<ReopenFrom>),
 }

@@ -538,7 +538,8 @@ since 2026-07-20 and changes how a turn ends; the app does not negotiate it.
 
 | Direction | Method | Used for |
 |---|---|---|
-| app to agent | `initialize` | Version and capabilities. The app advertises `fs` and `terminal` as false, and form questions (`elicitation.form`). From the reply it keeps which session methods the agent offers (`agentCapabilities.loadSession`, and `sessionCapabilities.resume`, `list` and `close`), read as "not offered" when absent or in a shape the schema does not give; nothing calls them yet. |
+| app to agent | `initialize` | Version and capabilities. The app advertises `fs` and `terminal` as false, and form questions (`elicitation.form`). From the reply it keeps which session methods the agent offers (`agentCapabilities.loadSession`, and `sessionCapabilities.resume`, `list` and `close`), read as "not offered" when absent or in a shape the schema does not give. The pinned schema has no `session/fork`. |
+| app to agent | `session/resume`, `session/load` | Reopen a thread's kept session in a new process of its agent, for a follow-up (section "Follow-ups"): `session/resume` when offered, else `session/load`, with the session's `cwd` and the `mcpServers` a new session would get. `session/load` replays the conversation as `session/update`s, before its reply and, for Antigravity, after it: they are dropped as updates between turns, and the prompt waits until none came for 200 ms (3 s at most). A refusal, or a reply that cannot be read, opens a new session in the same process; an agent that exits or falls silent is replaced by a new process. |
 | app to agent | `session/new` | `cwd` is the run's worktree. `mcpServers` holds hippius-mem in the stdio form when team memory is on and Ready, else it is empty; an agent that refuses the server is asked once more with none (docs/review-assist.md, "Agents get it"). The reply's model id (the model select's current value, else `models.currentModelId`, else Grok's `_meta`) is kept for the usage ledger. |
 | app to agent | `session/set_config_option` | Sets the session's model, when Settings names one the agent offers, before any prompt. |
 | app to agent | `session/prompt` | The notes. The response's `stopReason` ends the turn; its token counts (`usage`, or Grok's `_meta.usage`) and per-turn cost (Grok's `_meta.usage.costUsdTicks`) go to the usage ledger. |
@@ -642,7 +643,8 @@ thread's first prompt does not hold the ask as it is worded now.
 
 ### Runs
 
-Built in `src/run.rs` (with `src/run/ending.rs` and `src/run/prompts.rs`) and
+Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
+`src/run/resume.rs`) and
 `src/run/log.rs`, with the API the page calls (`src/site.rs`):
 
 | Route | Does |
@@ -821,11 +823,35 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
 2026-11-23: a follow-up is a new run, threaded under the run it follows.
 
 - **The same conversation when it still exists.** The follow-up goes to the agent that ran the
-  thread's latest run. When the kept agent is that agent and ran that run, it gets the
-  engineer's words alone, as the next prompt of its session. Otherwise (the agent exited, a
-  review or another send replaced it, or Postil restarted) a fresh agent gets the thread's
-  earlier prompts and replies first, then the words, with the edited files linked; the
-  follow-up's dialog says so.
+  thread's latest run, in three ways tried in order (`run/resume.rs`):
+  1. When the kept agent is that agent and ran that run, it gets the engineer's words alone,
+     as the next prompt of its session.
+  2. Otherwise (the agent exited, a review or another send replaced it, the window let it go,
+     or Postil restarted), when the thread keeps the session that ran that run (`session` in
+     `threads.json`), a new process of the same agent reopens it (`session/resume`, else
+     `session/load`) and gets the words alone. Only when everything it was opened under is
+     the same: the agent, its command and its model in Settings, the worktree, whether team
+     memory is given, and the sandbox; and when that run ended (a failed turn may have broken
+     the session), and, in a pipeline's thread, no stage ran after it. A thread keeps the
+     session of the agent that wrote its work, one that offers a way to reopen it: a run of
+     notes, a follow-up, or a pipeline's implementer. A reviewer's, a judge's, a planner's, an
+     analysis's and a memory draft's never are, so a follow-up never reopens a conversation
+     that was told to review or only read.
+  3. Otherwise a fresh agent gets the thread's earlier prompts and replies first, then the
+     words, with the edited files linked; the follow-up's dialog says so. A session that
+     could not be reopened (the agent refused it, did not know it, offers no way to reopen
+     one, or exited as it tried) falls back to this, and the follow-up's dialog says why
+     (`sessionNotice`, not in the log); its log holds the words alone, as it was sent.
+
+  Which agents can reopen a session, as probed on 2026-12-18 (team memory has the details):
+  claude-agent-acp 0.118.1, agy 1.6.0 (Antigravity), Grok 1.0.112, OpenCode 1.19.6 and
+  codex-acp 0.16.0 all advertise `loadSession` and `sessionCapabilities.resume`. Resume and
+  load were seen to reopen a session in a new process for Claude, Antigravity and Grok (the
+  agent remembered the earlier turn); Grok's store is keyed by the working directory, which a
+  thread keeps. OpenCode answered both for a stored session, but no turn could be run to see
+  that it remembered; Codex was not installed, so only its advertisement is known. A
+  sandboxed (untrusted) checkout's agent may not be able to write its session store, which
+  only makes its follow-up start fresh.
 - **A pipeline's thread.** Its runs are stages, each a fresh agent, and a follow-up names one
   of them. A stage that only read (a reviewer, the last to run when the reviewers find
   nothing) was told to change nothing: a follow-up never goes on in its conversation, whatever
@@ -933,8 +959,8 @@ patterns.
   `resource_link`s, and the paths in the run log are all in the thread's worktree, never in
   the engineer's working tree. A follow-up or a review stage uses only its thread's agent.
   A window keeps at most 3 agents, running or idle: before a fresh one starts, the idle one
-  used least recently goes, and its thread's next follow-up tells a fresh agent the thread
-  (section "Follow-ups"). An idle agent is a process of a few hundred MB kept only for that
+  used least recently goes, and its thread's next follow-up reopens its session in a new
+  process, or tells a fresh agent the thread (section "Follow-ups"). An idle agent is a process of a few hundred MB kept only for that
   follow-up. A busy thread keeps its agent, so a review between two stages, busy with no
   run, can leave a window one agent over until a later launch.
 - **Locks.** Run logs, notes, and the run-number counter stay in the project's git dir.
@@ -961,7 +987,7 @@ patterns.
   worktree by deleting git's record of it, the lock with it, so it never unlocks one. Chosen
   2026-11-25 over locking only while a run is live, which the design said before: that takes
   two git calls per run and a sweep to unlock what a crash left locked, and guards less.
-- **The record** is `<git dir>/postil/threads.json` (version 7), one entry per thread: `id`,
+- **The record** is `<git dir>/postil/threads.json` (version 8), one entry per thread: `id`,
   its first run; `path`, the worktree's absolute path; `branch`; `fork`, the commit it starts
   from; `base`, the branch `HEAD` was on at send; `tip`, the last commit Postil made or found,
   before or after a run; `lastRun`, when its latest run started, in milliseconds since the
@@ -971,13 +997,17 @@ patterns.
   to it, or the head `gh` gave as a pipeline of the pull request started), `lastPushedAt`
   (when that was recorded, in seconds), and `targetRef`, the branch on the remote a push goes
   to when it is not the thread's own; and `mode`, `work` or `read` (an ask's thread, which
-  clones no build folders and cannot be applied, reviewed or opened as a pull request). Only
-  version 7 is read, and version 6, which lacks only `lastPushedAt` and is read as it is
-  (decided with the owner on 2026-12-10 that no older shape is read; version 6 is the shape of
-  7 with one optional field fewer, and an older Postil, whose record denies unknown fields,
-  would otherwise fail on the new field rather than refuse the version): a record of any
-  other version, older or newer, is refused with its version named and left as it is, never
-  read as no threads, since the sweep would then free the worktrees its threads use.
+  clones no build folders and cannot be applied, reviewed or opened as a pull request); and
+  `session`, the ACP session a follow-up reopens (section "Follow-ups"): its `id`, `run`, the
+  latest run sent to it, the `agent`, `command` and `model` it ran, its `cwd`, and whether it
+  got team memory (`mcp`) and ran in the sandbox (`sandboxed`). Only version 8 is read, and
+  versions 6 and 7, which lack only `lastPushedAt` (added in 7) and `session` (added in 8) and
+  are read as they are (decided with the owner on 2026-12-10 that no older shape is read; each
+  is the shape of 8 with optional fields fewer, an exception the owner approved on 2026-12-19,
+  as an older Postil, whose record denies unknown fields, would otherwise fail on the new field
+  rather than refuse the version): a record of any other version, older or newer, is refused
+  with its version named and left as it is, never read as no threads, since the sweep would
+  then free the worktrees its threads use.
   A change reads the file, changes one thread and writes it whole, under `threads.lock`; one
   that waits more than 2 s for the lock fails as a conflict (409) and changes nothing. A new
   thread is written

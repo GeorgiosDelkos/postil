@@ -2218,6 +2218,7 @@ fn seed_test_thread(
             pull_request: None,
             mode: crate::thread::Mode::Work,
             untrusted: false,
+            session: None,
         },
     )
     .unwrap();
@@ -2351,6 +2352,7 @@ fn seed_pr_thread(repo: &Repo, wt_base: &Path, id: &str, pr_num: u64, pushed: bo
             }),
             mode: crate::thread::Mode::Work,
             untrusted: false,
+            session: None,
         },
     )
     .unwrap();

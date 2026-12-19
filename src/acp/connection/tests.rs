@@ -49,6 +49,129 @@ fn start_command(command: &str, timeout: Duration) -> Result<(Agent, Receiver<Ev
     Ok((agent, events))
 }
 
+/// A fresh file for the fake agent's sessions, in `dir`.
+fn sessions_file(dir: &TempDir) -> PathBuf {
+    dir.path().join("sessions.json")
+}
+
+/// Starts the fake agent from `command` and opens a session, reopening `session` when given.
+fn open(command: &str, session: Option<&str>) -> Result<(Opened, Receiver<Event>)> {
+    let (sender, events) = mpsc::channel();
+    let search_path = std::env::var_os("PATH").expect("PATH is set");
+    let launch = Launch {
+        command,
+        cwd: Path::new(env!("CARGO_MANIFEST_DIR")),
+        search_path: &search_path,
+        mcp_servers: &[],
+        timeout: WAIT,
+        sandbox: crate::sandbox::SandboxMode::None,
+    };
+    let starting = Agent::spawn(&launch, move |event| drop(sender.send(event)))?;
+    let opened = match session {
+        Some(session) => starting.reopen_session(session, Some("pro"))?,
+        None => starting.open_session(Some("pro"))?,
+    };
+    Ok((opened, events))
+}
+
+/// Sends `words` and returns everything the agent said in the turn, in order.
+fn turn(agent: &Agent, events: &Receiver<Event>, words: &str) -> Vec<String> {
+    agent.prompt(&[text(words)]).unwrap();
+    let mut told = Vec::new();
+    loop {
+        match next(events) {
+            Event::Update(SessionUpdate::AgentMessageChunk {
+                content: ContentBlock::Text { text },
+                ..
+            }) => told.push(text),
+            Event::TurnEnded(_) => return told,
+            _ => {}
+        }
+    }
+}
+
+/// A session a process of the agent opened is reopened by a new one, with `session/resume`
+/// when the agent offers it, else with `session/load`, whose replay, before and after its reply,
+/// is never passed on as the next turn's. The model is set again when the reopened session is
+/// on another.
+#[test]
+fn a_session_is_reopened_by_a_new_process_with_resume_else_load() {
+    for (scenario, method) in [
+        ("resumable", Reopened::Resumed),
+        ("loadable", Reopened::Loaded),
+    ] {
+        let dir = TempDir::new(&format!("acp-reopen-{scenario}"));
+        let command = format!(
+            "node {} {scenario} {}",
+            fake_agent().display(),
+            sessions_file(&dir).display()
+        );
+        let (first, events) = open(&command, None).unwrap();
+        assert_eq!(first.reopened, Reopened::New);
+        let session = first.agent.session_id().to_owned();
+        turn(&first.agent, &events, "one");
+        drop(first);
+
+        let (again, events) = open(&command, Some(&session)).unwrap();
+        assert_eq!(again.reopened, method, "{scenario}");
+        assert_eq!(again.agent.session_id(), session);
+        assert_eq!(again.agent.model(), Some("pro"));
+        let name = if method == Reopened::Resumed {
+            "session/resume"
+        } else {
+            "session/load"
+        };
+        assert_eq!(
+            turn(&again.agent, &events, "two"),
+            [
+                format!("reopened by {name}"),
+                "model pro".to_owned(),
+                "got two".to_owned(),
+                "prompt 2".to_owned()
+            ],
+            "{scenario}: the session's count goes on, and nothing replayed shows"
+        );
+    }
+}
+
+/// A session that cannot be reopened (the agent offers no way to, or refuses the one asked
+/// for, or does not know the session) is replaced by a new one in the same process, which says
+/// why; an agent that exits as it reopens one fails the open.
+#[test]
+fn a_session_that_cannot_be_reopened_is_replaced_by_a_new_one_that_says_why() {
+    let dir = TempDir::new("acp-not-reopened");
+    let store = sessions_file(&dir);
+    let with = |scenario: &str| {
+        format!(
+            "node {} {scenario} {}",
+            fake_agent().display(),
+            store.display()
+        )
+    };
+    let refused = |opened: &Opened| match &opened.reopened {
+        Reopened::Refused(why) => why.clone(),
+        other => panic!("{other:?}"),
+    };
+    let (opened, events) = open(&with("ok"), Some("S-gone")).unwrap();
+    assert_eq!(
+        refused(&opened),
+        "the agent offers neither session/resume nor session/load"
+    );
+    assert_eq!(turn(&opened.agent, &events, "one")[2], "prompt 1");
+
+    let (opened, _events) = open(&with("resume-refused"), Some("S-gone")).unwrap();
+    let why = refused(&opened);
+    assert!(why.starts_with("session/resume failed: "), "{why}");
+    assert!(why.contains("Resource not found: S-gone"), "{why}");
+    assert_ne!(opened.agent.session_id(), "S-gone");
+
+    let (opened, _events) = open(&with("resumable"), Some("S-unknown")).unwrap();
+    assert!(refused(&opened).contains("Resource not found"));
+
+    let error = open(&with("resume-exits"), Some("S-gone")).unwrap_err();
+    assert!(matches!(error, Error::AgentExited { .. }), "{error:?}");
+}
+
 fn next(events: &Receiver<Event>) -> Event {
     events
         .recv_timeout(WAIT)
@@ -215,6 +338,7 @@ fn the_session_capabilities_an_agent_advertises_are_kept_and_odd_ones_read_as_ab
         agent.session_capabilities()
     };
     let none = SessionCapabilities::default();
+    let dir = TempDir::new("acp-advertised");
     assert_eq!(
         advertised("session-capabilities"),
         SessionCapabilities {
@@ -224,8 +348,12 @@ fn the_session_capabilities_an_agent_advertises_are_kept_and_odd_ones_read_as_ab
             close: true,
         }
     );
-    // The default scenario advertises `loadSession` alone.
-    assert_eq!(advertised("ok"), SessionCapabilities { load: true, ..none });
+    assert_eq!(
+        advertised(&format!("loadable {}", sessions_file(&dir).display())),
+        SessionCapabilities { load: true, ..none }
+    );
+    // The default scenario advertises none, so the run tests keep no session.
+    assert_eq!(advertised("ok"), none);
     assert_eq!(advertised("no-capabilities"), none);
     assert_eq!(advertised("malformed-capabilities"), none);
     assert_eq!(advertised("capabilities-not-an-object"), none);

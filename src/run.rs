@@ -14,7 +14,8 @@
 //! thread takes its lock, so no window's agent works in a worktree being freed.
 //!
 //! The run log, a run's record in memory and on disk, is in [`log`]; ending and forgetting
-//! threads in [`ending`]; and the words a fresh agent is told of a thread in [`prompts`].
+//! threads in [`ending`]; the words a fresh agent is told of a thread in [`prompts`]; and
+//! reopening a thread's session once its agent ended, for a follow-up, in [`resume`].
 //!
 //! # Stopping
 //!
@@ -65,6 +66,7 @@ mod log;
 pub(crate) mod pipeline;
 mod prompts;
 mod pull;
+mod resume;
 mod room;
 mod slots;
 mod start;
@@ -79,6 +81,7 @@ use events::{
 };
 pub(crate) use log::sanitize_denied_label;
 pub(crate) use pull::OpenedPullRequest;
+use resume::ReopenFrom;
 #[cfg(test)]
 pub(crate) use room::{FLOOR, TestDisk};
 pub(crate) use slots::StartedUpdate;
@@ -1205,6 +1208,9 @@ impl Runner {
                 .filter(|_| record.mode == Mode::Work)
                 .and_then(|pipeline| self.pipeline_so_far(pipeline, &record, &raw_first))
         };
+        let reopenable = self
+            .session_to_reopen(&record, followed, &agent, memory)
+            .filter(|_| !told_to_change_nothing && !resume::stage_ran_after(pipeline.as_ref(), of));
         let kept_before = keeps(&self.slots()).is_some();
         let mut told = (!kept_before).then(&so_far);
         let mut slots = self.slots();
@@ -1216,8 +1222,15 @@ impl Runner {
             slots = self.slots();
         }
         let pipeline = told.flatten();
-        let same_conversation = kept.is_some();
-        let agent = kept.unwrap_or(agent);
+        // No kept agent: the thread's session may still be reopened by a new process of the
+        // same agent (`run/resume.rs`).
+        let reopen = reopenable.filter(|_| kept.is_none());
+        let same_conversation = kept.is_some() || reopen.is_some();
+        let agent = kept.clone().unwrap_or(agent);
+        let fresh = |mode| Prompt {
+            text: fresh_follow_up(&thread, text, mode, pipeline.as_deref()),
+            files: thread_files(&thread, mode),
+        };
         let prompt = match (same_conversation, record.mode) {
             // After the words, so the page tells this prompt from a fresh agent's by its start
             // (`ui/status.js`, `freshAgent`).
@@ -1230,10 +1243,15 @@ impl Runner {
                 text: text.to_owned(),
                 files: Vec::new(),
             },
-            (false, mode) => Prompt {
-                text: fresh_follow_up(&thread, text, mode, pipeline.as_deref()),
-                files: thread_files(&thread, mode),
-            },
+            (false, mode) => fresh(mode),
+        };
+        let conversation = match (kept, reopen) {
+            (Some(_), _) => Conversation::Kept,
+            (None, Some(session)) => Conversation::Reopen(Box::new(ReopenFrom {
+                session,
+                fresh: fresh(record.mode),
+            })),
+            (None, None) => Conversation::Fresh,
         };
         let new = NewRun {
             agent,
@@ -1242,11 +1260,7 @@ impl Runner {
                 of: of.to_owned(),
                 text: text.to_owned(),
             }),
-            conversation: if same_conversation {
-                Conversation::Kept
-            } else {
-                Conversation::Fresh
-            },
+            conversation,
             review: None,
             review_recall: None,
             stage_read_only: false,
@@ -2096,16 +2110,33 @@ impl Runner {
         slot.run = Some(Arc::clone(&run));
         slot.thread = thread.clone();
         slot.used = used;
-        let (replaced, start_failed) = if reuse && let Held::Ready { agent: kept, .. } = &slot.agent
+        // The kept agent's session now runs this run: kept for a follow-up of it to reopen.
+        let mut kept_session = None;
+        let (replaced, start_failed) = if reuse
+            && let Held::Ready {
+                agent: kept,
+                memory: kept_memory,
+                ..
+            } = &slot.agent
         {
             run.set_cost_baseline(prev_session_cost);
             begin(kept, &run, &marks, &prompt, &thread.path);
+            kept_session = Some((
+                resume::reopenable(kept),
+                *kept_memory,
+                thread.clone(),
+                agent.clone(),
+            ));
             (Held::None, None)
         } else {
             // The thread's agent kept from its last run, if any, is stopped when this is
             // dropped.
             let replaced = slot.release();
             let untrusted_checkout = untrusted_checkout || thread.untrusted;
+            let reopen = match conversation {
+                Conversation::Reopen(from) => Some(from),
+                Conversation::Kept | Conversation::Fresh => None,
+            };
             let pending = Pending {
                 agent,
                 memory,
@@ -2118,6 +2149,7 @@ impl Runner {
                 review_recall,
                 skill_task,
                 untrusted_checkout,
+                reopen,
             };
             let mut start_failed = None;
             if let Err(error) = self.start(pending) {
@@ -2136,6 +2168,15 @@ impl Runner {
             (replaced, start_failed)
         };
         drop(slots);
+        if let Some((session, memory, thread, choice)) = kept_session {
+            let under = resume::OpenedUnder {
+                choice: &choice,
+                cwd: &thread.path,
+                mcp: memory == TeamMemory::On,
+                sandboxed: untrusted_checkout || thread.untrusted,
+            };
+            self.keep_session(&thread, &run, session, &under);
+        }
         // Dropping an agent waits for its process to be reaped.
         drop(replaced);
         drop(evicted);
