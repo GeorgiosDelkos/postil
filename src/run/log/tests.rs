@@ -877,3 +877,26 @@ fn a_tool_update_that_repeats_its_call_s_output_is_kept_without_it() {
     );
     assert!(calls[0].2);
 }
+
+#[test]
+fn a_context_fill_needs_both_counts_and_a_window_of_some_size() {
+    let fill = |used, size| {
+        RunUsage {
+            context_used: used,
+            context_size: size,
+            ..RunUsage::default()
+        }
+        .context()
+    };
+    assert_eq!(
+        fill(Some(62), Some(100)),
+        Some(ContextFill {
+            used: 62,
+            size: 100
+        })
+    );
+    assert_eq!(fill(Some(62), None), None);
+    assert_eq!(fill(None, Some(100)), None);
+    // A window of no size says nothing: no fill can be read from it.
+    assert_eq!(fill(Some(0), Some(0)), None);
+}

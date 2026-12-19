@@ -3878,3 +3878,60 @@ fn a_draft_and_the_author_beside_it_count_as_two_of_the_window_s_agents() {
     let kept = followed_up(&site, &nudges, "R2", "more");
     assert_eq!(said(&kept, "prompt "), "2", "R2's own agent: {kept}");
 }
+
+/// A thread that holds no agent any more is no room to make: the idle agent used least
+/// recently among those held goes instead.
+#[test]
+fn a_window_passes_over_a_thread_whose_agent_went_already() {
+    let repo = TempRepo::new("memory-draft-gone");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "memory-draft");
+    for (note, text) in [
+        ("N1", "one"),
+        ("N2", "two"),
+        ("N3", "three"),
+        ("N4", "four"),
+    ] {
+        post_note(&site, "a.txt", 1, 1, text);
+        assert_eq!(send(&site, &[note]).0, StatusCode::OK);
+        run_ended(&site, &nudges, &note.replace('N', "R"));
+    }
+
+    // R3 let R1's agent go; R4 lets R2's go, not R1's thread, which holds none.
+    let fresh = followed_up(&site, &nudges, "R2", "more");
+    assert_eq!(
+        said(&fresh, "prompt "),
+        "1",
+        "R2's agent was let go: {fresh}"
+    );
+}
+
+/// A thread's author is let go for a draft when the other threads' busy agents leave no room
+/// for both: the window never holds more than its share.
+#[test]
+fn a_draft_lets_its_author_go_when_busy_threads_leave_no_room_beside_it() {
+    let repo = TempRepo::new("memory-draft-full");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "memory-draft-hang");
+    post_note(&site, "a.txt", 1, 1, "one");
+    post_note(&site, "a.txt", 1, 1, "two");
+    assert_eq!(send(&site, &["N1"]).0, StatusCode::OK);
+    run_ended(&site, &nudges, "R1");
+    // R1's thread holds two busy agents: its parked author and its draft, which never ends.
+    assert_eq!(draft(&site, "N1")["run"], "R2");
+    assert_eq!(send(&site, &["N2"]).0, StatusCode::OK);
+    run_ended(&site, &nudges, "R3");
+
+    assert_eq!(draft(&site, "N2")["run"], "R4");
+    let cancel = serde_json::json!({ "run": "R4" }).to_string();
+    let (status, body) = post(&site, &format!("{RUN}/cancel"), &cancel);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    run_ended(&site, &nudges, "R4");
+
+    let fresh = followed_up(&site, &nudges, "R3", "more");
+    assert_eq!(
+        said(&fresh, "prompt "),
+        "1",
+        "R3's agent made way for R4's: {fresh}"
+    );
+}
