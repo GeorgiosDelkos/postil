@@ -140,6 +140,14 @@ impl RunUsage {
         }
     }
 
+    /// The context window as last reported, when both its fill and its size are known.
+    fn context(&self) -> Option<ContextFill> {
+        match (self.context_used, self.context_size) {
+            (Some(used), Some(size)) if size > 0 => Some(ContextFill { used, size }),
+            _ => None,
+        }
+    }
+
     fn record_turn_cost(&mut self, cost: Option<UsageCost>) {
         if let Some(cost) = cost.filter(valid_cost) {
             self.direct_cost = Some(cost);
@@ -634,6 +642,27 @@ pub(crate) struct RunView {
     /// Whether the run belongs to a Hub Planning Mode session (`Header::plan.is_some()`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     plan: bool,
+    /// How full the agent session's context window is, as the agent last reported it
+    /// (`usage_update`), while that session is open: the run is live, or its thread keeps its
+    /// agent for the next follow-up ([`RunView::without_context`]). Kept in memory only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<ContextFill>,
+}
+
+/// A session's context window: `used` tokens of `size`, as the agent reported them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct ContextFill {
+    pub(crate) used: u64,
+    pub(crate) size: u64,
+}
+
+impl RunView {
+    /// The view without its context fill: the run's session is gone, so a follow-up would not
+    /// continue it.
+    pub(crate) fn without_context(mut self) -> Self {
+        self.context = None;
+        self
+    }
 }
 
 /// Lightweight summary of one run for `GET /api/runs`'s `index` array, so the sidebar tree can
@@ -957,6 +986,23 @@ impl Run {
         self.state().usage.cost_baseline = baseline;
     }
 
+    /// How full its session's context window was at the end of the run before, for a run
+    /// that goes on in the same session: shown until the agent reports again.
+    pub(super) fn set_context_baseline(&self, fill: Option<ContextFill>) {
+        let mut state = self.state();
+        if let Some(fill) = fill
+            && state.usage.context().is_none()
+        {
+            state.usage.context_used = Some(fill.used);
+            state.usage.context_size = Some(fill.size);
+        }
+    }
+
+    /// How full its session's context window is, as last reported ([`RunView`]'s `context`).
+    pub(super) fn context(&self) -> Option<ContextFill> {
+        self.state().usage.context()
+    }
+
     /// The latest cumulative session cost reported on this run (or its baseline if none).
     pub(super) fn session_cost(&self) -> Option<UsageCost> {
         self.state().usage.session_cost()
@@ -1204,6 +1250,7 @@ impl Run {
             remember: state.header.remember.clone(),
             draft: draft_of(&state),
             plan: state.header.plan.is_some(),
+            context: state.usage.context(),
         }
     }
 

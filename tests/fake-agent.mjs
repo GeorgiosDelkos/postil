@@ -1227,6 +1227,18 @@ async function prompt(id, params) {
     case "hang":
       // Never ends the turn, and ignores the cancel.
       return;
+    case "context":
+      // Says how full its session's context window is: 45 of 100 tokens on its first prompt,
+      // nothing on its second, 90 from its third on. A memory draft's own agent says 70.
+      if (blocks[0].includes("as a team memory")) {
+        update({ sessionUpdate: "usage_update", used: 70, size: 100 });
+      } else if (prompts === 1) {
+        update({ sessionUpdate: "usage_update", used: 45, size: 100 });
+      } else if (prompts >= 3) {
+        update({ sessionUpdate: "usage_update", used: 90, size: 100 });
+      }
+      say("Done.");
+      return send({ id, result: { stopReason: "end_turn" } });
     case "exit-after-turn":
       send({ id, result: { stopReason: "end_turn" } });
       return process.exit(0);

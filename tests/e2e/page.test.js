@@ -646,6 +646,41 @@ test("Recent files finds a file by its path", async (t) => {
   await page.getByRole("option", { name: /a\.rs/ }).waitFor();
 });
 
+test("a thread says how full its agent's context window is, and warns from 80%", async (t) => {
+  // `context` (tests/fake-agent.mjs) says 45 of 100 tokens, then nothing, then 90.
+  const { page, api } = await openProject(t, "context");
+  const note = await addNote(api, "Rename two.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  const ended = (id) =>
+    until(
+      page,
+      async (run) => {
+        const response = await fetch(`api/run?id=${run}`);
+        return response.ok && (await response.json()).status === "ended";
+      },
+      id,
+    );
+  await ended("R1");
+  await openWorkView(page);
+  await openLane(page, "thread:");
+  const meter = page.locator("#hub .runs-detail-header .context-meter");
+  await meter.filter({ hasText: "Context 45%" }).waitFor();
+  assert.equal(await meter.getAttribute("class"), "context-meter");
+  assert.match(await meter.getAttribute("title"), /45 of 100 tokens/);
+
+  // The kept agent goes on: its fill stays until it says another, then warns.
+  for (const [of, next] of [
+    ["R1", "R2"],
+    ["R2", "R3"],
+  ]) {
+    await api("api/run/follow", { method: "POST", body: JSON.stringify({ of, text: "more" }) });
+    await ended(next);
+  }
+  await meter.filter({ hasText: "Context 90%" }).waitFor();
+  assert.equal(await meter.getAttribute("class"), "context-meter is-high");
+  assert.match(await meter.getAttribute("title"), /Nearly full/);
+});
+
 test("a follow-up sent from the Hub with the caret in its box leaves the box empty", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);

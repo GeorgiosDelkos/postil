@@ -675,6 +675,13 @@ Built in `src/run.rs` (with `src/run/ending.rs` and `src/run/prompts.rs`) and
   "Threads"): room is made for both, letting the idle agent used least recently go, and
   when even that leaves no room (the others are at work) the author goes instead, and the
   next follow-up starts a fresh agent told the thread so far, as before sidecars kept it.
+- **The context window.** While a thread's agent session is open (its run is live, or the
+  thread keeps its agent), a run's view carries the latest `usage_update` the agent sent,
+  `context: {used, size}`, kept in memory only; a kept follow-up starts from the fill of the
+  turn before until the agent says another. The thread's page shows it in its header as
+  "Context 62%" with a thin bar, quiet until 80%, from where it is drawn in the attention
+  colour and its hover text says a fresh agent may do better. Postil only shows it: handing
+  a nearly full session over to a fresh one, told the thread so far, is future work.
 - **One run at a time per thread**, threads side by side: a follow-up or a review while the
   thread's run goes on is refused (409), and a live run holds an exclusive lock on its
   thread's `threads/<id>.lock`, so another window is refused there too. At most 3 runs are

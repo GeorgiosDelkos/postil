@@ -2112,12 +2112,14 @@ impl Runner {
         };
         let parked = parks && slot.park(review_sidecar);
         let prev_session_cost = reuse.then(|| slot.run.as_deref()?.session_cost()).flatten();
+        let prev_context = reuse.then(|| slot.run.as_deref()?.context()).flatten();
         slot.run = Some(Arc::clone(&run));
         slot.thread = thread.clone();
         slot.used = used;
         let (replaced, start_failed) = if reuse && let Held::Ready { agent: kept, .. } = &slot.agent
         {
             run.set_cost_baseline(prev_session_cost);
+            run.set_context_baseline(prev_context);
             begin(kept, &run, &marks, &prompt, &thread.path);
             (unparked, None)
         } else {
@@ -2473,8 +2475,26 @@ impl Runner {
     pub(crate) fn view(&self, after: usize) -> Result<Option<RunView>> {
         let run = self.slots().latest.clone();
         match run {
-            Some(run) => Ok(Some(run.view(after))),
+            Some(run) => Ok(Some(self.view_with_session(&run, after))),
             None => Ok(self.latest_on_disk()?.map(|run| run.view(after))),
+        }
+    }
+
+    /// Run `run`'s view, with its context fill only while its agent's session is open: the run
+    /// is live, or a thread keeps its agent, alive, to go on in its conversation.
+    fn view_with_session(&self, run: &Arc<Run>, after: usize) -> RunView {
+        let view = run.view(after);
+        let live = run.state().live();
+        let kept = || {
+            self.slots().by_thread.values().any(|slot| {
+                slot.kept_run().is_some_and(|kept| Arc::ptr_eq(kept, run))
+                    && matches!(slot.kept(), Held::Ready { agent, .. } if agent.is_alive())
+            })
+        };
+        if live || kept() {
+            view
+        } else {
+            view.without_context()
         }
     }
 
@@ -2523,7 +2543,7 @@ impl Runner {
     /// [`Error::BadRequest`] when `id` is not of the form `R<number>`; [`Error::NoSuchRun`]
     /// when its log is missing or cannot be read.
     pub(crate) fn view_of(&self, id: &str, after: usize) -> Result<RunView> {
-        Ok(self.run_by_id(id)?.view(after))
+        Ok(self.view_with_session(&self.run_by_id(id)?, after))
     }
 
     /// What team memory is recalled for in the dialog of the thread that ends with run `id`

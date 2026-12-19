@@ -1171,6 +1171,75 @@ fn a_follow_up_after_a_review_goes_on_with_the_author_s_agent() {
     );
 }
 
+/// A run's view says how full its agent session's context window is, while that session is
+/// open: a kept follow-up starts from the fill before it, a memory draft beside it has its own,
+/// and a turn whose session went on in a later one says nothing.
+#[test]
+fn a_thread_s_view_says_how_full_its_kept_session_s_context_window_is() {
+    let repo = TempRepo::new("run-context-fill");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "context");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    let fill = |used: u64| serde_json::json!({ "used": used, "size": 100 });
+    let first = wait_for_run(&site, &nudges, "R1");
+    assert_eq!(first["status"], "ended", "{first}");
+    assert_eq!(first["context"], fill(45), "{first}");
+
+    let follow = |of: &str| {
+        let body = serde_json::json!({ "of": of, "text": "more" }).to_string();
+        let (status, reply) = post(&site, &format!("{RUN}/follow"), &body);
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    };
+    follow("R1");
+    let second = wait_for_run(&site, &nudges, "R2");
+    assert!(
+        kinds(&second).contains(&"message:prompt 2".to_owned()),
+        "{second}"
+    );
+    assert_eq!(
+        second["context"],
+        fill(45),
+        "the agent said nothing new: {second}"
+    );
+    let first = get_json(&site, &format!("{RUN}?id=R1"));
+    assert_eq!(
+        first["context"],
+        serde_json::Value::Null,
+        "its session went on: {first}"
+    );
+
+    let (status, reply) = post(
+        &site,
+        "postil://localhost/api/memory/draft",
+        r#"{"note":"N1"}"#,
+    );
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    // A draft is never the latest run: it is waited for by its id.
+    let deadline = Instant::now() + 3 * WAIT;
+    let drafted = loop {
+        let run = get_json(&site, &format!("{RUN}?id=R3"));
+        if run["status"] == "ended" {
+            break run;
+        }
+        nudged(&nudges, deadline, || format!("no end of the draft: {run}"));
+    };
+    assert_eq!(drafted["context"], serde_json::Value::Null, "{drafted}");
+    assert_eq!(
+        get_json(&site, &format!("{RUN}?id=R2"))["context"],
+        fill(45),
+        "the author's session, untouched beside the draft"
+    );
+
+    follow("R2");
+    let third = wait_for_run(&site, &nudges, "R4");
+    assert!(
+        kinds(&third).contains(&"message:prompt 3".to_owned()),
+        "{third}"
+    );
+    assert_eq!(third["context"], fill(90), "{third}");
+}
+
 #[test]
 fn a_single_reviewer_only_proposes_and_a_send_after_a_review_starts_a_fresh_agent() {
     let repo = TempRepo::new("run-review-single");
