@@ -1803,15 +1803,19 @@ impl<F: FnMut(Event)> Reader<F> {
                 self.shared.commands_ready.notify_all();
             }
             // A turn's updates come before its reply (ACP): one between turns belongs to no
-            // run, and the next run, started meanwhile, would show it as its own.
-            Ok(params) => {
-                if lock(&self.shared.state).turn.is_some() {
-                    self.emit(Event::Update(params.update));
+            // run, and the next run, started meanwhile, would show it as its own. So does one
+            // that cannot be read, as a reopened session's replay can hold.
+            update => {
+                if lock(&self.shared.state).turn.is_none() {
+                    return;
+                }
+                match update {
+                    Ok(params) => self.emit(Event::Update(params.update)),
+                    Err(error) => self.emit(Event::Unreadable(format!(
+                        "an unreadable session update: {error}"
+                    ))),
                 }
             }
-            Err(error) => self.emit(Event::Unreadable(format!(
-                "an unreadable session update: {error}"
-            ))),
         }
     }
 

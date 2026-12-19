@@ -191,6 +191,8 @@ const reopen = (id, method, params) => {
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: `replayed reply ${n}` },
     });
+    // A part of the replay the app cannot read: dropped as the rest is, never shown.
+    update({ sessionUpdate: "agent_message_chunk", content: `replayed unreadable ${n}` });
   };
   if (method === "session/load") {
     for (let n = 1; n < prompts; n += 1) replay(n);

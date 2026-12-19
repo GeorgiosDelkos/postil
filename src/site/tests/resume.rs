@@ -134,7 +134,9 @@ fn a_session_is_loaded_when_the_agent_cannot_resume_it_and_its_replay_is_not_sho
         "{second}"
     );
     assert!(
-        !said.iter().any(|kind| kind.contains("replayed")),
+        !said
+            .iter()
+            .any(|kind| kind.contains("replayed") || kind == "unreadable"),
         "{said:?}"
     );
 }

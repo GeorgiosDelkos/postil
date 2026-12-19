@@ -25,14 +25,42 @@ use crate::standards;
 use crate::sync::lock;
 use crate::thread::{self, Mode, State, Thread};
 
-/// Whether an agent's exit is held back, while it reopens a session ([`Runner::open_agent`]):
-/// one that exits as it reopens is replaced by a new process, and its exit, delivered on its
-/// reader thread before the reopen fails, would end the run the new one goes on with.
+/// Holds back an agent's exit while it reopens a session ([`Runner::open_agent`]): one that
+/// exits as it reopens is replaced by a new process, and its exit, delivered on its reader
+/// thread before or after the reopen fails, would end the run the new one goes on with. Only
+/// a reopen that succeeded opens the gate.
+struct ExitGate(Mutex<ExitHeld>);
+
 enum ExitHeld {
-    /// The exit, if one came, held back until the reopen answers.
+    /// The exit, if one came, held back until the reopen succeeds, and for good when it fails.
     Holding(Option<Event>),
     /// Every event is passed on.
     Passing,
+}
+
+impl ExitGate {
+    fn new() -> Self {
+        Self(Mutex::new(ExitHeld::Holding(None)))
+    }
+
+    /// `event`, unless it is an exit the gate holds back.
+    fn pass(&self, event: Event) -> Option<Event> {
+        match &mut *lock(&self.0) {
+            ExitHeld::Holding(exit) if matches!(event, Event::Exited { .. }) => {
+                *exit = Some(event);
+                None
+            }
+            _ => Some(event),
+        }
+    }
+
+    /// Lets every event pass from now on, and returns the exit held back, if one came.
+    fn open(&self) -> Option<Event> {
+        match std::mem::replace(&mut *lock(&self.0), ExitHeld::Passing) {
+            ExitHeld::Holding(exit) => exit,
+            ExitHeld::Passing => None,
+        }
+    }
 }
 
 impl Runner {
@@ -182,20 +210,16 @@ impl Runner {
             let thread = id.clone();
             // While a session is reopened, the agent's exit is held back: one that exits then is
             // replaced, and its exit must not end the run ([`ExitHeld`]).
-            let held = Arc::new(Mutex::new(ExitHeld::Holding(None)));
-            let holds = pending.reopen.is_some().then(|| Arc::clone(&held));
+            let gate = Arc::new(ExitGate::new());
+            let holds = pending.reopen.is_some().then(|| Arc::clone(&gate));
             let starting = match Agent::spawn(&launch, move |event| {
                 let event = match &holds {
-                    Some(holds) => match &mut *lock(holds) {
-                        ExitHeld::Holding(exit) if matches!(event, Event::Exited { .. }) => {
-                            *exit = Some(event);
-                            return;
-                        }
-                        _ => event,
-                    },
-                    None => event,
+                    Some(gate) => gate.pass(event),
+                    None => Some(event),
                 };
-                on_event(&events, &thread, generation, event);
+                if let Some(event) = event {
+                    on_event(&events, &thread, generation, event);
+                }
             }) {
                 Ok(starting) => starting,
                 Err(error) => return Some(Err(error)),
@@ -215,14 +239,16 @@ impl Runner {
                 Some(from) => starting.reopen_session(&from.session.id, model),
                 None => starting.open_session(model),
             };
-            let exit = std::mem::replace(&mut *lock(&held), ExitHeld::Passing);
             let Err(error) = &opened else {
-                // An exit held back while the session was reopened ends the run as any does.
-                if let ExitHeld::Holding(Some(exit)) = exit {
+                // An exit held back while the session was reopened ends the run as any does, and
+                // one from now on passes.
+                if let Some(exit) = gate.open() {
                     on_event(&Arc::downgrade(self), &id, generation, exit);
                 }
                 return Some(opened);
             };
+            // A process that failed to reopen the session goes on holding its exit, which the
+            // reader may report only after the error came back here: it is never let through.
             let Some(from) = pending.reopen.take() else {
                 return Some(opened);
             };
@@ -709,5 +735,34 @@ impl Runner {
                 error_chain(&error)
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exited() -> Event {
+        Event::Exited {
+            stderr: "gone".to_owned(),
+        }
+    }
+
+    /// An exit is held back until the reopen succeeds, and for good when it fails: the gate
+    /// is never opened then, so an exit the reader reports after the failure is held too.
+    #[test]
+    fn an_exit_passes_the_gate_only_once_a_reopen_succeeded() {
+        let failed = ExitGate::new();
+        assert!(failed.pass(exited()).is_none());
+        assert!(failed.pass(exited()).is_none(), "an exit after the failure");
+
+        let succeeded = ExitGate::new();
+        assert!(succeeded.pass(exited()).is_none());
+        assert!(matches!(succeeded.open(), Some(Event::Exited { .. })));
+        assert!(succeeded.open().is_none(), "given back once");
+        assert!(
+            succeeded.pass(exited()).is_some(),
+            "an exit after the success"
+        );
     }
 }
