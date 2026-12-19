@@ -2420,39 +2420,33 @@ impl HubManager {
             .any(|r| r.path == repo_path || r.path == canonical)
     }
 
-    /// Each selected repository, with its open issues and pull requests (stamped with the pull
-    /// requests that close each issue) once it is watched and a sync of it landed in this
-    /// process; `None` until then. What Autopilot considers as it stands when it starts to
-    /// watch a repository ([`crate::hub::standing_events`]).
-    pub(crate) fn watched_items(&self) -> Vec<(String, Option<Vec<HubItem>>)> {
-        let listed: Vec<(String, Option<Vec<HubItem>>)> = {
-            let inner = lock(&self.inner);
-            inner
-                .repos
-                .iter()
-                .filter(|repo| repo.selected)
-                .map(|repo| {
-                    let items = inner
-                        .by_path
-                        .get(&repo.path)
-                        .filter(|state| {
-                            state.has_synced_once && state.landed_here && !state.unwatched
-                        })
-                        .map(|state| state.items.clone());
-                    (repo.path.clone(), items)
-                })
-                .collect()
-        };
-        listed
-            .into_iter()
-            .map(|(path, items)| {
-                let items = items.map(|mut items| {
-                    stamp_linked_prs(&mut items);
-                    items
+    /// Each selected repository, and whether its snapshot is GitHub's as read in this process:
+    /// watched, and a sync of it landed here, not only a cache from before the start. What
+    /// Autopilot considers as it stands when it is turned on ([`Self::items_of`]).
+    pub(crate) fn watched_repos(&self) -> Vec<(String, bool)> {
+        let inner = lock(&self.inner);
+        inner
+            .repos
+            .iter()
+            .filter(|repo| repo.selected)
+            .map(|repo| {
+                let ready = inner.by_path.get(&repo.path).is_some_and(|state| {
+                    state.has_synced_once && state.landed_here && !state.unwatched
                 });
-                (path, items)
+                (repo.path.clone(), ready)
             })
             .collect()
+    }
+
+    /// The open issues and pull requests of the repository at `repo_path` as its snapshot
+    /// holds them, each issue stamped with the pull request that closes it; none when the Hub
+    /// holds no snapshot of it.
+    pub(crate) fn items_of(&self, repo_path: &str) -> Vec<HubItem> {
+        let mut items = self
+            .read_state(repo_path, |state| state.items.clone())
+            .unwrap_or_default();
+        stamp_linked_prs(&mut items);
+        items
     }
 
     /// Whether the Hub holds a snapshot of `repo_path`'s issues and pull requests, so an item
@@ -2476,6 +2470,18 @@ impl HubManager {
     /// only a monitored one is synced.
     #[cfg(test)]
     pub(crate) fn seed_snapshot(&self, repo_path: &str, items: Vec<HubItem>) {
+        self.seed(repo_path, items, true);
+    }
+
+    /// Stores `items` as `repo_path`'s snapshot as a start reads it from the repository's
+    /// cache: trusted, but not synced in this process.
+    #[cfg(test)]
+    pub(crate) fn seed_cached_snapshot(&self, repo_path: &str, items: Vec<HubItem>) {
+        self.seed(repo_path, items, false);
+    }
+
+    #[cfg(test)]
+    fn seed(&self, repo_path: &str, items: Vec<HubItem>, landed_here: bool) {
         let mut inner = lock(&self.inner);
         let path = canonical_or_raw(repo_path);
         if !inner.repos.iter().any(|repo| repo.path == path) {
@@ -2488,7 +2494,7 @@ impl HubManager {
         let state = inner.by_path.entry(path).or_default();
         state.items = items;
         state.has_synced_once = true;
-        state.landed_here = true;
+        state.landed_here = landed_here;
         state.unwatched = false;
         state.last_synced.get_or_insert_with(now_secs);
     }

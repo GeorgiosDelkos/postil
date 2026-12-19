@@ -642,6 +642,28 @@ impl AutopilotManager {
         })
     }
 
+    /// True if `rule` already recorded `outcome` for `item`, at any revision of it (of the
+    /// commit it is at, for a pull request), in this process or another: a skip said once is
+    /// not said again for a comment or a label.
+    pub(crate) fn said_before(
+        &self,
+        item: &HubItem,
+        rule: AutopilotRule,
+        outcome: AutopilotOutcome,
+    ) -> bool {
+        let head = item.head_oid.as_deref().unwrap_or_default();
+        let of_now = |revision: &str| {
+            item.kind == WorkKind::Issue
+                || revision.rsplit_once(':').is_some_and(|(_, h)| h == head)
+        };
+        let mut state = lock(&self.state);
+        self.merge_file(&mut state);
+        state
+            .entries
+            .iter()
+            .any(|e| e.outcome == outcome && e.is_of(item, rule) && of_now(&e.revision))
+    }
+
     /// True if `rule` already took `item` up at the revision it is at, in this process or
     /// another: the history holds an entry of it (launched, skipped, deferred, ...), a launch is
     /// kept, or a plan of it waits in the queue. Autopilot considering the item as it stands

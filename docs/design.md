@@ -1884,8 +1884,10 @@ engineer turns on one by one.
   longer picks is dropped as any other. One the rule picks only now (an issue labelled to be
   built that its triage put in the middle lane, and its evaluation found easy) is taken up
   then: the Hub tells Autopilot of each issue an evaluation was applied to
-  (`HubManager::set_evaluated_listener`), which considers it as it stands ("Catching up",
-  below). The evaluation tells a duplicate by the other issues' titles, not their bodies,
+  (`HubManager::set_evaluated_listener`), which considers it as it stands, an entry of the
+  rule at the issue's revision, or a skip it recorded at any, being nothing new. The
+  evaluation's thread does not wait for a launch under way: the issue is left for the
+  scheduler's next tick. The evaluation tells a duplicate by the other issues' titles, not their bodies,
   and only among the newest 50; what it misses is built.
 
   Writable pipeline stages only implement trivial, unambiguous fixes (and write/run tests for
@@ -2054,27 +2056,35 @@ engineer turns on one by one.
   state is per-window, while queued pending launches, bounded deduplication keys (up to 5,000),
   and per-item launch counts persist in `<config dir>/autopilot-state.json` so restarts and the
   200-entry UI history cap never drop queued work or re-trigger already-launched items.
-- **Catching up.** What came while Autopilot was off, or before the window started, raised
-  events nobody acted on. So when Autopilot starts to watch a repository it considers the
-  repository's open issues and pull requests once, as they stand, as if each had just been
-  opened (an issue's opening; a pull request's, and its failing checks when they settled
-  failing): when it is turned on, when a window starts with it on, and when a repository is
-  added or selected again (`Site::catch_up_autopilot`, on the Hub scheduler's tick, which the
-  save that turns it on wakes; that save starts it anew even if it was off and on again since
-  the last tick). Each repository is taken only once a sync of it landed in this window, so
-  what is considered is GitHub's as of then, not a cache from before the start. The rules,
-  gates, limits and queue are those of events, so what finds no room waits in the queue;
-  but what is nothing new is passed over without an entry in the history, which would
-  otherwise repeat it at each start: what a rule already took up at the item's revision (an
-  entry of any outcome, a kept launch, a queued plan), what a pipeline holds in this window
-  or another, an issue already built or planned or with an open pull request (one Postil
-  opened included), a pull request reviewed at its commit, a CI fix already launched at the
-  commit or one that may still push. Two windows never catch one repository up at once: each
-  takes `autopilot-catch-up.lock` in the repository's Postil folder, waiting 300 ms at most
-  (a child forked meanwhile holds a copy until it runs its program), and the other tries
-  again at its next tick (30 seconds at most), then finds what the first launched in the
-  shared history and pipelines. A catch-up never waits for Autopilot's lock either, as it
-  runs on the scheduler's thread.
+- **Catching up.** What came while Autopilot was off raised events nobody acted on. So when
+  a save in this window turns Autopilot on, it considers the open issues and pull requests
+  of each watched repository once, as they stand, as if each had just been opened (an
+  issue's opening; a pull request's, and its failing checks when they settled failing at the
+  commit it is at now); and when a rule is switched on while Autopilot is on, it does so for
+  that rule alone (`Site::catch_up_autopilot`, on the Hub scheduler's tick, which the save
+  wakes). A label to build issues by that is changed, not set, turns no rule on. A window
+  that starts with Autopilot on does not catch up, nor does a repository added or selected
+  again: what changed while the app was closed raises its events at the first sync, which
+  diffs against the cache the last one wrote (trusted when written after the repository was
+  added), and an item never seen before is diffed as opened. Each repository is taken only
+  once a sync of it landed in this window, so what is considered is GitHub's as of then,
+  not a cache from before the start. The rules and gates are those of events, but a
+  catch-up queues nothing and records no wait: what finds no room (the repository has a
+  pipeline running, the limit is reached, the quota is spent, Autopilot is paused) or waits
+  (a review for its checks or a fix, an issue for its evaluation, a plan for a gate in its
+  repository, the signed-in user) is left, and the repository taken again at the next tick
+  (30 seconds at most), until each was taken in full. A backlog longer than the queue so
+  never pushes out a plan an event queued, which launches first, nor fills the history with
+  deferrals. What is nothing new is passed over without an entry: a rule's skip (what the
+  rules leave out is not news), what a rule already took up at the item's revision (an entry
+  of any outcome, a kept launch, a queued plan), what a pipeline holds in this window or
+  another, an issue built or planned already, with an open pull request (one Postil opened
+  included), or with any pipeline that did not fail (the engineer's own, stopped, at a
+  decision, completed without a pull request), a pull request reviewed at its commit, a CI
+  fix already launched at the commit or one that may still push. Another window, which does
+  not catch up, finds what this one launched in the shared history and pipelines, for an
+  event of the same item. A catch-up never waits for Autopilot's lock, as it runs on the
+  scheduler's thread: a launch under way leaves the repository for the next tick.
 - **On the page.** The Hub's Autopilot button counts the pipelines running in this window (the
   engineer's own too, and none that waits at its Plan Gate, as the limit does) and the
   launches waiting. While any wait, Autopilot is

@@ -271,8 +271,8 @@ pub(crate) fn standing_event(item: &HubItem, event_kind: HubEventKind, summary: 
 }
 
 /// What `items` would raise had each just been opened, as a sync raises for one it sees for
-/// the first time ([`diff_items`]): its opening, and a pull request's failing checks. Autopilot
-/// considers these when it starts to watch a repository, said as `summary`.
+/// the first time ([`diff_items`]): its opening, and a pull request's checks failing at the
+/// commit it is at. Autopilot considers these when it is turned on, said as `summary`.
 pub(crate) fn standing_events(items: &[HubItem], summary: &str) -> Vec<HubEvent> {
     let mut out = Vec::new();
     for item in items {
@@ -281,8 +281,9 @@ pub(crate) fn standing_events(items: &[HubItem], summary: &str) -> Vec<HubEvent>
             WorkKind::PullRequest => HubEventKind::PrOpened,
         };
         out.push(standing_event(item, opened, summary));
-        // An issue has no checks.
-        if matches!(settled(item), Some(("failing", _))) {
+        // Failing at the commit it is at, not at an older one a push since left behind (an
+        // issue has no checks).
+        if settled(item) == Some(("failing", item.head_oid.as_deref())) {
             out.push(standing_event(item, HubEventKind::PrCiFailed, summary));
         }
     }

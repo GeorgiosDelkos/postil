@@ -298,10 +298,9 @@ pub(crate) struct Site {
     /// either ([`Site::shutdown`]), nor does the Hub's scheduler: its drain of the queue
     /// leaves a held lock for its next tick, as its thread also starts the syncs.
     autopilot_lock: Mutex<()>,
-    /// The repositories whose items Autopilot considered as they stood since it was last turned
-    /// on, or since this window started ([`Site::catch_up_autopilot`]). Emptied while
-    /// Autopilot is off, and by the save that turns it on.
-    autopilot_caught_up: Mutex<std::collections::HashSet<String>>,
+    /// The catch-up of the rules a save in this window turned on, and the evaluated issues
+    /// that wait for Autopilot's lock ([`Site::catch_up_autopilot`]).
+    autopilot_catch_up: Mutex<autopilot::CatchUp>,
     /// The new issues agents are writing, by the id the page follows each with
     /// (`site/issue_routes.rs`). Shared with each run's end, which has no `Site`.
     issue_drafts: Arc<Mutex<std::collections::HashMap<String, issue_routes::IssueDraft>>>,
@@ -421,7 +420,7 @@ impl Site {
             autopilot,
             issue_eval: crate::hub::eval::IssueEvaluator::new(),
             autopilot_lock: Mutex::new(()),
-            autopilot_caught_up: Mutex::new(std::collections::HashSet::new()),
+            autopilot_catch_up: Mutex::new(autopilot::CatchUp::default()),
             issue_drafts: Arc::new(Mutex::new(std::collections::HashMap::new())),
             issue_draft_seq: AtomicU64::new(0),
             closing: AtomicBool::new(false),
@@ -489,9 +488,9 @@ impl Site {
             }),
             Arc::new(move || {
                 weak_tick.upgrade().is_some_and(|site| {
-                    // Before the queue's retry: what it finds waiting is queued for that.
-                    let catching_up = site.catch_up_autopilot();
                     let pending_ap = site.drain_pending_autopilot();
+                    // After the queue: what events planned takes the room first.
+                    let catching_up = site.catch_up_autopilot();
                     let active_eval = site.tick_issue_evaluations();
                     catching_up || pending_ap || active_eval
                 })
@@ -2304,8 +2303,7 @@ impl Site {
         let file = self.settings_file.as_deref().ok_or(Error::NoHome)?;
         // Checked here, not by serde, for the same reason as `save_layout`.
         let settings = Settings::try_from(request.settings).map_err(Error::InvalidSettings)?;
-        let turns_autopilot_on =
-            settings.autopilot().enabled && !self.current_settings().autopilot().enabled;
+        let before = self.current_settings();
         // Only turning it on is refused, so a hippius-mem removed later does not block every
         // other change. The state is the latest check's, never waited for: a check can take
         // seconds, and the dialog offers the switch only once it is ready.
@@ -2322,11 +2320,9 @@ impl Site {
         let saved = settings::save(file, &settings, &request.revision);
         self.invalidate_settings_cache();
         saved?;
-        // Turned on: Autopilot considers every watched item as it stands, at the scheduler's
-        // tick this wakes, even if it was off and on again since the last one.
-        if turns_autopilot_on {
-            lock(&self.autopilot_caught_up).clear();
-        }
+        // What it turned on considers every watched item as it stands, at the scheduler's tick
+        // this wakes.
+        self.start_autopilot_catch_up(before.autopilot(), settings.autopilot());
         self.hub.wake_scheduler();
         Ok(self.settings())
     }

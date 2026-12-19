@@ -2950,13 +2950,10 @@ fn a_repository_is_watched_once_a_sync_of_it_landed_here() {
     fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
     synced(&fake);
     let key = canonical_or_raw(&fake.repo);
-    let watched = fake.hub.watched_items();
-    assert_eq!(watched.len(), 1);
-    assert_eq!(watched[0].0, key);
-    let numbers: Vec<u64> = watched[0]
-        .1
-        .as_ref()
-        .expect("synced here")
+    assert_eq!(fake.hub.watched_repos(), [(key.clone(), true)]);
+    let numbers: Vec<u64> = fake
+        .hub
+        .items_of(&key)
         .iter()
         .map(|item| item.number)
         .collect();
@@ -2984,8 +2981,8 @@ fn a_repository_is_watched_once_a_sync_of_it_landed_here() {
         Arc::new(|| {}),
     );
     assert!(started.has_snapshot(&key), "the cache is trusted");
-    assert_eq!(started.watched_items(), [(key.clone(), None)]);
+    assert_eq!(started.watched_repos(), [(key.clone(), false)]);
 
     fake.hub.set_selected(&fake.repo, false);
-    assert_eq!(fake.hub.watched_items(), []);
+    assert_eq!(fake.hub.watched_repos(), []);
 }
