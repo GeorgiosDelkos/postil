@@ -252,13 +252,32 @@ fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
 
     // A full fetch longer ago than `FULL_REFRESH_SECS`: the lists are read again, though
     // the feed is unchanged, so what it never lists (checks ending) is seen.
+    let then = now_secs() - FULL_REFRESH_SECS;
     lock(&fake.hub.inner)
         .by_path
         .get_mut(&fake.repo)
         .unwrap()
-        .last_full_fetch = Some(now_secs() - FULL_REFRESH_SECS);
+        .last_full_fetch = Some(then);
+    age_cached_fetch(&fake, then);
     fake.sync(false);
     assert_eq!(lists(), before + 3, "a full fetch once the last is old");
+}
+
+/// Writes `fake`'s cache again with its full fetch made at `then`, as this window's state
+/// is set to have it: else the cache, written as the fetch landed, would read as another
+/// window's later one.
+fn age_cached_fetch(fake: &Fake, then: u64) {
+    let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+    let cache = load_repo_cache(&repo).expect("a cache is written");
+    save_repo_cache(
+        &repo,
+        cache.synced_at,
+        &cache.items,
+        SyncMarks {
+            events_etag: cache.events_etag,
+            full_fetch: Some((then, then)),
+        },
+    );
 }
 
 #[test]
@@ -844,7 +863,7 @@ fn a_repository_another_window_just_listed_trusts_no_cache_from_before() {
         Vec::new(),
         &[],
     );
-    save_repo_cache(&repo, 50, &[old], None);
+    save_repo_cache(&repo, 50, &[old], SyncMarks::default());
     // As `reread` finds it, written by the other window.
     lock(&fake.hub.inner).repos.push(MonitoredRepo {
         path: key,
@@ -883,7 +902,7 @@ fn a_repository_another_window_listed_and_synced_trusts_that_cache() {
         Vec::new(),
         &[],
     );
-    save_repo_cache(&repo, now_secs(), &[old], None);
+    save_repo_cache(&repo, now_secs(), &[old], SyncMarks::default());
     lock(&fake.hub.inner).repos.push(MonitoredRepo {
         path: key,
         selected: true,
@@ -911,7 +930,7 @@ fn a_start_trusts_a_cache_only_from_after_its_repository_was_added() {
     let key = canonical_or_raw(&fake.repo);
     let file = fake.dir.path().join("hub.json");
     let start = |synced_at: u64| {
-        save_repo_cache(&repo, synced_at, &[], None);
+        save_repo_cache(&repo, synced_at, &[], SyncMarks::default());
         save_json_relaxed(
             &file,
             &HubFile {
@@ -1021,7 +1040,7 @@ fn a_newer_postil_s_repository_cache_is_left_alone() {
     fs::create_dir_all(cache_path(&repo).parent().unwrap()).unwrap();
     fs::write(cache_path(&repo), &newer).unwrap();
     assert!(load_repo_cache(&repo).is_none());
-    save_repo_cache(&repo, 1, &[], None);
+    save_repo_cache(&repo, 1, &[], SyncMarks::default());
     assert_eq!(fs::read_to_string(cache_path(&repo)).unwrap(), newer);
 }
 
@@ -1031,16 +1050,42 @@ fn a_newer_postil_s_repository_cache_is_left_alone() {
 fn an_older_postil_s_repository_cache_is_let_go() {
     let fake = Fake::new("hub-cache-older");
     let repo = Repo::open(Path::new(&fake.repo)).unwrap();
-    let older = format!(
-        r#"{{"version": {}, "syncedAt": 1, "items": []}}"#,
-        CACHE_VERSION - 1
-    );
+    let older = r#"{"version": 2, "syncedAt": 1, "items": []}"#;
     fs::create_dir_all(cache_path(&repo).parent().unwrap()).unwrap();
     fs::write(cache_path(&repo), older).unwrap();
     assert!(load_repo_cache(&repo).is_none());
-    save_repo_cache(&repo, 9, &[], None);
+    save_repo_cache(&repo, 9, &[], SyncMarks::default());
     let saved = load_repo_cache(&repo).unwrap();
     assert_eq!((saved.version, saved.synced_at), (CACHE_VERSION, 9));
+}
+
+/// A version 3 cache, version 4 with no full fetch recorded, is read as it is.
+#[test]
+fn a_version_3_repository_cache_is_read_with_no_full_fetch() {
+    let fake = Fake::new("hub-cache-v3");
+    let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+    fs::create_dir_all(cache_path(&repo).parent().unwrap()).unwrap();
+    fs::write(
+        cache_path(&repo),
+        r#"{"version": 3, "syncedAt": 5, "items": [], "eventsEtag": "W/\"3\""}"#,
+    )
+    .unwrap();
+    let read = load_repo_cache(&repo).unwrap();
+    assert_eq!(
+        (read.version, read.synced_at, read.events_etag.as_deref()),
+        (CACHE_VERSION, 5, Some("W/\"3\""))
+    );
+    assert_eq!(
+        (read.full_fetch_started_at, read.full_fetch_at),
+        (None, None)
+    );
+    // Nor is any other older version than 3.
+    fs::write(
+        cache_path(&repo),
+        r#"{"version": 1, "syncedAt": 5, "items": []}"#,
+    )
+    .unwrap();
+    assert!(load_repo_cache(&repo).is_none());
 }
 
 #[test]
@@ -2303,6 +2348,8 @@ fn age_sync(fake: &Fake, secs: u64) {
     let then = now_secs() - secs;
     state.last_synced = Some(then);
     state.last_full_fetch = Some(then);
+    drop(inner);
+    age_cached_fetch(fake, then);
 }
 
 #[test]
@@ -2361,7 +2408,7 @@ fn with_autopilot_on_each_sync_at_the_interval_reads_the_lists_though_the_feed_i
 }
 
 #[test]
-fn the_scheduler_s_pace_holds_from_its_next_sync_and_starts_none_for_a_repository_under_way() {
+fn sync_due_records_the_pace_for_the_next_sync_and_starts_none_for_one_under_way_or_unselected() {
     let fake = Fake::new("hub-sync-due-pace");
     let other = fake.dir.path().join("other");
     fs::create_dir(&other).unwrap();
@@ -2416,4 +2463,282 @@ fn the_scheduler_s_pace_holds_from_its_next_sync_and_starts_none_for_a_repositor
         FULL_REFRESH_SECS,
         "Autopilot turned off holds from the next wake"
     );
+}
+
+/// Moves `fake`'s last sync and full fetch to `secs` ago, sets the pace to Autopilot on at a
+/// 60-second interval, and has the events feed say nothing changed.
+fn autopilot_at_a_minute(fake: &Fake, secs: u64) {
+    age_sync(fake, secs);
+    lock(&fake.hub.inner).pace = Some(SyncPace {
+        interval_secs: 60,
+        autopilot: true,
+    });
+    fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
+}
+
+/// A fake synced twice, so it holds issue 1 and the feed's etag.
+fn synced_fake(name: &str) -> Fake {
+    let fake = Fake::new(name);
+    fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]", "", 0);
+    fake.answer("issues", &issues(&[1]), "", 0);
+    fake.answer("prs", "[]", "", 0);
+    fake.sync(false);
+    fake.sync(false);
+    fake
+}
+
+fn count_calls(fake: &Fake, prefix: &str) -> usize {
+    fake.calls()
+        .iter()
+        .filter(|call| call.starts_with(prefix))
+        .count()
+}
+
+/// Waits until no sync of `fake`'s repository is under way.
+fn wait_idle(fake: &Fake) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while lock(&fake.hub.inner).by_path[&fake.repo].syncing {
+        assert!(std::time::Instant::now() < deadline, "{:?}", fake.calls());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn with_autopilot_on_the_scheduler_syncs_in_full_exactly_when_a_full_fetch_is_owed() {
+    let fake = synced_fake("hub-scheduler-autopilot");
+    lock(&fake.hub.inner).repos.push(MonitoredRepo {
+        path: fake.repo.clone(),
+        selected: true,
+        added_at: 0,
+    });
+    let pace = SyncPace {
+        interval_secs: 60,
+        autopilot: true,
+    };
+    let lists = count_calls(&fake, "issue list");
+
+    // A second short of the interval: not due.
+    autopilot_at_a_minute(&fake, 59);
+    let generation = lock(&fake.hub.inner).by_path[&fake.repo].generation;
+    fake.hub.sync_due(pace, false);
+    assert_eq!(
+        lock(&fake.hub.inner).by_path[&fake.repo].generation,
+        generation,
+        "not due before the interval"
+    );
+
+    // At the interval, the scheduler's sync reads the lists, the feed unchanged though.
+    autopilot_at_a_minute(&fake, 60);
+    fake.hub.start_scheduler(
+        Arc::new(move || pace),
+        Arc::new(|| false),
+        Arc::new(|| false),
+    );
+    fake.hub.wake_scheduler();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while count_calls(&fake, "issue list") == lists {
+        assert!(std::time::Instant::now() < deadline, "{:?}", fake.calls());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fake.hub.stop_scheduler();
+    wait_idle(&fake);
+    let state = &lock(&fake.hub.inner).by_path[&fake.repo];
+    assert!(
+        state.last_full_fetch >= Some(now_secs() - 5),
+        "{:?}",
+        state.last_full_fetch
+    );
+}
+
+#[test]
+fn the_scheduler_reads_the_pace_again_each_time_it_wakes() {
+    let fake = Fake::new("hub-scheduler-pace");
+    let on = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (read_on, counted) = (Arc::clone(&on), Arc::clone(&asked));
+    fake.hub.start_scheduler(
+        Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            SyncPace {
+                interval_secs: 120,
+                autopilot: read_on.load(Ordering::SeqCst),
+            }
+        }),
+        Arc::new(|| false),
+        Arc::new(|| false),
+    );
+    let wait_for = |autopilot: bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while lock(&fake.hub.inner).pace.map(|pace| pace.autopilot) != Some(autopilot) {
+            assert!(std::time::Instant::now() < deadline, "never {autopilot}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    fake.hub.wake_scheduler();
+    wait_for(false);
+    assert_eq!(lock(&fake.hub.inner).full_refresh_secs(), FULL_REFRESH_SECS);
+    // Turned on, as a settings save would, and woken as the save wakes it: no restart.
+    on.store(true, Ordering::SeqCst);
+    fake.hub.wake_scheduler();
+    wait_for(true);
+    assert_eq!(lock(&fake.hub.inner).full_refresh_secs(), 120);
+    assert!(asked.load(Ordering::SeqCst) >= 2);
+    fake.hub.stop_scheduler();
+}
+
+/// Another window's full fetch, written to the cache: `items` landed `ago` seconds ago.
+fn other_window_fetched(fake: &Fake, items: &[HubItem], ago: u64) {
+    let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+    let landed = now_secs() - ago;
+    save_repo_cache(
+        &repo,
+        landed,
+        items,
+        SyncMarks {
+            events_etag: Some("W/\"other\"".to_owned()),
+            full_fetch: Some((landed - 2, landed)),
+        },
+    );
+}
+
+/// Issue `number` as a full fetch would hold it.
+fn listed_issue(fake: &Fake, number: u64) -> HubItem {
+    let mut issue = fake
+        .hub
+        .find_item(&fake.repo, WorkKind::Issue, 1)
+        .expect("issue 1 is listed");
+    issue.number = number;
+    issue.title = format!("Issue {number}");
+    issue.url = format!("https://github.com/o/r/issues/{number}");
+    issue
+}
+
+#[test]
+fn a_full_fetch_another_window_made_within_the_interval_is_taken_rather_than_made_again() {
+    let fake = synced_fake("hub-sync-adopt");
+    // Nothing raised so far is of the test.
+    while fake.events.try_recv().is_ok() {}
+    let items = vec![listed_issue(&fake, 1), listed_issue(&fake, 2)];
+    autopilot_at_a_minute(&fake, 120);
+    other_window_fetched(&fake, &items, 5);
+    let (lists, checks) = (count_calls(&fake, "issue list"), count_calls(&fake, "api"));
+    let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+    let written = fs::read_to_string(cache_path(&repo)).unwrap();
+
+    let taken = fake.sync(false);
+    assert_eq!(
+        (count_calls(&fake, "issue list"), count_calls(&fake, "api")),
+        (lists, checks),
+        "nothing asked of GitHub"
+    );
+    assert_eq!(taken.items.len(), 2);
+    assert_eq!(taken.events_etag.as_deref(), Some("W/\"other\""));
+    let landed = now_secs() - 5;
+    assert!(
+        taken
+            .last_full_fetch
+            .is_some_and(|at| at.abs_diff(landed) <= 1),
+        "{:?}",
+        taken.last_full_fetch
+    );
+    {
+        let inner = lock(&fake.hub.inner);
+        let state = &inner.by_path[&fake.repo];
+        assert_eq!(
+            state.heads_read_at,
+            state.last_full_fetch.map(|at| at - 2),
+            "the heads are as of when the other window's fetch started"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(cache_path(&repo)).unwrap(),
+        written,
+        "the cache is not written again"
+    );
+    // What changed raises its events here, once.
+    let events = fake.events.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| (event.number, event.event_kind))
+            .collect::<Vec<_>>(),
+        [(2, HubEventKind::IssueOpened)]
+    );
+    fake.sync(false);
+    assert_eq!(
+        count_calls(&fake, "issue list"),
+        lists,
+        "the shortcut holds"
+    );
+    assert!(
+        fake.events.try_recv().is_err(),
+        "and nothing is raised twice"
+    );
+
+    // Older than the interval, the cache is not taken: the lists are read.
+    autopilot_at_a_minute(&fake, 120);
+    other_window_fetched(&fake, &[listed_issue(&fake, 1)], 60);
+    fake.sync(false);
+    assert_eq!(
+        count_calls(&fake, "issue list"),
+        lists + 1,
+        "too old to take"
+    );
+}
+
+#[test]
+fn a_full_fetch_asked_for_reads_github_though_another_window_fetched_lately() {
+    let fake = synced_fake("hub-sync-adopt-asked");
+    let lists = count_calls(&fake, "issue list");
+    // Sync all forces its fetch; Mark ready, or a Sync all that found the repository syncing,
+    // asks the next one for it.
+    for (n, forced) in [true, false].into_iter().enumerate() {
+        autopilot_at_a_minute(&fake, 120);
+        other_window_fetched(&fake, &[listed_issue(&fake, 1)], 5);
+        if !forced {
+            lock(&fake.hub.inner)
+                .by_path
+                .get_mut(&fake.repo)
+                .unwrap()
+                .full_fetch_wanted = true;
+        }
+        fake.sync(forced);
+        assert_eq!(
+            count_calls(&fake, "issue list"),
+            lists + n + 1,
+            "forced: {forced}"
+        );
+    }
+}
+
+#[test]
+fn a_sync_waits_for_another_window_fetching_the_repository_and_takes_what_it_wrote() {
+    let fake = synced_fake("hub-sync-fetch-lock");
+    let repo = Repo::open(Path::new(&fake.repo)).unwrap();
+    let lists = count_calls(&fake, "issue list");
+    autopilot_at_a_minute(&fake, 120);
+    // The other window is fetching.
+    let other = cache::hold_fetch(&repo, Duration::ZERO).expect("the lock is free");
+    let generation = {
+        let mut inner = lock(&fake.hub.inner);
+        let state = inner.by_path.get_mut(&fake.repo).unwrap();
+        state.syncing = true;
+        state.generation += 1;
+        state.generation
+    };
+    let hub = fake.hub.clone();
+    let path = fake.repo.clone();
+    let syncing = std::thread::spawn(move || hub.run_sync(&path, generation, false, false));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        lock(&fake.hub.inner).by_path[&fake.repo].syncing,
+        "it waits"
+    );
+    assert_eq!(count_calls(&fake, "issue list"), lists);
+    // It lands, and lets go.
+    other_window_fetched(&fake, &[listed_issue(&fake, 1), listed_issue(&fake, 3)], 0);
+    drop(other);
+    syncing.join().unwrap();
+    assert_eq!(count_calls(&fake, "issue list"), lists, "no second fetch");
+    assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 3).is_some());
 }

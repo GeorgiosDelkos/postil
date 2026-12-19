@@ -461,13 +461,7 @@ impl Site {
                         interval_secs: 600,
                         autopilot: false,
                     },
-                    |site| {
-                        let settings = site.current_settings();
-                        crate::hub::SyncPace {
-                            interval_secs: settings.autopilot().sync_interval_secs,
-                            autopilot: settings.autopilot().enabled,
-                        }
-                    },
+                    |site| crate::hub::SyncPace::of(site.current_settings().autopilot()),
                 )
             }),
             Arc::new(move || {

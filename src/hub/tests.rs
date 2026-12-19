@@ -160,7 +160,12 @@ fn a_window_follows_the_other_s_changes_to_the_list() {
     let repo = Repo::init(&root).unwrap();
     let added = repo.root().to_string_lossy().into_owned();
     let cached = evaluate_issue(&added, "o/r", sample_issue(5, "t", &[]), vec![], &[]);
-    save_repo_cache(&repo, 7, std::slice::from_ref(&cached), None);
+    save_repo_cache(
+        &repo,
+        7,
+        std::slice::from_ref(&cached),
+        SyncMarks::default(),
+    );
     let (one, two) = (manager(Arc::default()), manager(Arc::clone(&told)));
     let mut seq = 0;
     let from_b = events::diff_items(
@@ -320,7 +325,12 @@ fn hydrate_trusts_only_a_cache_taken_since_the_repository_was_listed() {
         ..RepoSyncState::default()
     };
     let hydrated = |ts: u64, before: Option<RepoSyncState>| {
-        save_repo_cache(&repo, ts, std::slice::from_ref(&cached), None);
+        save_repo_cache(
+            &repo,
+            ts,
+            std::slice::from_ref(&cached),
+            SyncMarks::default(),
+        );
         let mut inner = lock(&hub.inner);
         inner.by_path.remove(&path);
         if let Some(before) = before {
@@ -1138,6 +1148,13 @@ fn a_full_fetch_is_owed_each_interval_with_autopilot_on_and_each_15_minutes_with
         autopilot,
     };
     assert_eq!(pace(60, true).full_refresh_secs(), 60);
+    assert_eq!(pace(90, true).full_refresh_secs(), 90);
+    assert_eq!(
+        pace(30, true).full_refresh_secs(),
+        MIN_FULL_REFRESH_SECS,
+        "a minute at the least"
+    );
+    assert_eq!(pace(30, false).full_refresh_secs(), FULL_REFRESH_SECS);
     assert_eq!(pace(60, false).full_refresh_secs(), FULL_REFRESH_SECS);
     assert_eq!(
         pace(3_600, true).full_refresh_secs(),
@@ -1153,4 +1170,25 @@ fn a_full_fetch_is_owed_each_interval_with_autopilot_on_and_each_15_minutes_with
     state.last_full_fetch = Some(now - 60);
     assert!(!state.etag_shortcut_allowed(now, 60));
     assert!(state.etag_shortcut_allowed(now, FULL_REFRESH_SECS));
+}
+
+#[test]
+fn the_pace_is_the_autopilot_settings_interval_and_switch() {
+    let mut autopilot = crate::settings::AutopilotSettings::default();
+    assert_eq!(
+        SyncPace::of(&autopilot),
+        SyncPace {
+            interval_secs: 600,
+            autopilot: false,
+        }
+    );
+    autopilot.enabled = true;
+    autopilot.sync_interval_secs = 45;
+    assert_eq!(
+        SyncPace::of(&autopilot),
+        SyncPace {
+            interval_secs: 45,
+            autopilot: true,
+        }
+    );
 }
