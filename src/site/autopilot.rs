@@ -36,6 +36,28 @@ struct LaunchRoom {
     gated_repos: HashSet<PathBuf>,
 }
 
+/// How the events of a batch came to Autopilot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Batch {
+    /// Changes a sync saw, or Postil made: each is news.
+    Changes,
+    /// Items as they stand, considered again: Autopilot came to watch them (turned on, this
+    /// window started), or an issue's evaluation changed what a rule makes of it. What a rule
+    /// already took up at the item's revision, or a pipeline holds, or that was done already
+    /// (reviewed at its commit, built, fixed at its commit) is passed over and not recorded.
+    /// `wait` says whether Autopilot's lock is waited for, or the batch is left to try again.
+    Standing { wait: bool },
+}
+
+/// What the events Autopilot makes of items as they stand say of them: the review's reason
+/// reads "… on PR #7".
+const STANDING: &str = "Open when Autopilot started watching";
+
+/// How long a catch-up waits for another's lock on its repository: long enough for a child
+/// forked meanwhile to execute its program, and let go of the copy it was given; short, as it
+/// runs on the Hub scheduler's thread.
+const CATCH_UP_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// What keeps an issue's plan or implementation from launching, for its evaluation.
 enum IssueWaits {
     /// The evaluation names this older open issue as asking the same: not launched.
@@ -106,30 +128,166 @@ impl Site {
         users
     }
 
+    /// Takes up the changes a sync saw (`events`, of `items`) under Autopilot's rules.
     pub(super) fn process_autopilot_events(
         &self,
         events: &[crate::hub::HubEvent],
         items: &[HubItem],
     ) {
+        self.consider_autopilot(events, items, Batch::Changes);
+    }
+
+    /// Considers, once, the open issues and pull requests of each repository Autopilot has
+    /// started to watch since it was last off, as if each had just been opened: those that came
+    /// while it was off, or before this window started, raised no event it acted on. Each
+    /// repository is taken once a sync of it landed in this window, so that what it considers
+    /// is GitHub's as of now, not a cache from before; a repository selected again, or added,
+    /// is taken after its next sync. What a rule already took up, or that was done already, is
+    /// passed over ([`Batch::Standing`]), and the limits and the queue hold as for events.
+    ///
+    /// Two windows do not take one repository at once: each takes its lock
+    /// (`autopilot-catch-up.lock`) first, waiting no more than a moment, and the second, once
+    /// the first is done, finds what it launched in the shared history and pipelines. Returns
+    /// whether a repository is left for the next tick: the lock, or Autopilot's own, was held.
+    pub(super) fn catch_up_autopilot(&self) -> bool {
         if self.is_closing() {
-            return;
+            return false;
+        }
+        let enabled = self.current_settings().autopilot().enabled;
+        let watched = {
+            let mut caught_up = lock(&self.autopilot_caught_up);
+            if !enabled {
+                caught_up.clear();
+                return false;
+            }
+            let watched = self.hub.watched_items();
+            // One no longer selected is caught up again once it is.
+            caught_up.retain(|path| watched.iter().any(|(watched, _)| watched == path));
+            watched
+                .into_iter()
+                .filter(|(path, _)| !caught_up.contains(path))
+                .filter_map(|(path, items)| Some((path, items?)))
+                .collect::<Vec<_>>()
+        };
+        let mut left = false;
+        for (path, items) in watched {
+            if self.is_closing() {
+                return false;
+            }
+            let Ok(_held) = self.hold_catch_up(&path) else {
+                left = true;
+                continue;
+            };
+            let mut events = crate::hub::standing_events(&items, STANDING);
+            // Not a failure to fix again, whose log `gh` would be asked for before the lock.
+            events.retain(|event| {
+                event.event_kind != crate::hub::HubEventKind::PrCiFailed
+                    || items
+                        .iter()
+                        .find(|i| i.kind == event.kind && i.number == event.number)
+                        .is_some_and(|item| {
+                            let rule = AutopilotRule::FixFailingCi;
+                            !self.autopilot.considered(item, rule)
+                                && !self.autopilot.launched_at_head(item, rule)
+                        })
+            });
+            if self.consider_autopilot(&events, &items, Batch::Standing { wait: false }) {
+                lock(&self.autopilot_caught_up).insert(path);
+            } else {
+                left = true;
+            }
+        }
+        left
+    }
+
+    /// The lock on catching up the repository at `path`, taken if no other window holds it
+    /// ([`CATCH_UP_LOCK_WAIT`]); `Err` when one does. `Ok(None)` when the repository cannot
+    /// be opened to hold it, which leaves the shared history and pipelines to keep the windows
+    /// from doing the same work twice.
+    fn hold_catch_up(&self, path: &str) -> std::result::Result<Option<std::fs::File>, ()> {
+        let Some(repo) = self.repo_at(path) else {
+            return Ok(None);
+        };
+        let file = repo.postil_dir().join("autopilot-catch-up.lock");
+        if std::fs::create_dir_all(repo.postil_dir()).is_err() {
+            return Ok(None);
+        }
+        let Ok(held) = std::fs::File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&file)
+        else {
+            return Ok(None);
+        };
+        // A moment's wait: a child this process, or the other, forked while holding it holds
+        // it too until it executes its program.
+        let deadline = std::time::Instant::now() + CATCH_UP_LOCK_WAIT;
+        loop {
+            match held.try_lock() {
+                Ok(()) => return Ok(Some(held)),
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => return Err(()),
+                Err(std::fs::TryLockError::Error(_)) => return Ok(None),
+            }
+        }
+    }
+
+    /// Considers `item`, an issue whose evaluation was just applied, as it stands: the lane and
+    /// priority the evaluation gave it may match a rule that the issue's last event did not
+    /// (an issue labelled to be built, whose triage first gave it the middle lane, is built
+    /// once its evaluation finds it easy), with no event to say so.
+    pub(super) fn consider_evaluated_issue(&self, item: &HubItem) {
+        let event = crate::hub::standing_event(
+            item,
+            crate::hub::HubEventKind::IssueUpdated,
+            "Issue evaluated",
+        );
+        self.consider_autopilot(
+            std::slice::from_ref(&event),
+            std::slice::from_ref(item),
+            Batch::Standing { wait: true },
+        );
+    }
+
+    /// Takes up `events`, of `items`, under Autopilot's rules, as `batch` says they came.
+    /// Returns `false` only for a batch that does not wait for Autopilot's lock and found it
+    /// held: nothing was considered.
+    fn consider_autopilot(
+        &self,
+        events: &[crate::hub::HubEvent],
+        items: &[HubItem],
+        batch: Batch,
+    ) -> bool {
+        if self.is_closing() {
+            return true;
         }
         let settings = self.current_settings();
         let ap = settings.autopilot();
         if !ap.enabled || events.is_empty() {
-            return;
+            return true;
         }
         let gh_users = self.ask_gh_before_launching(events, items, ap);
-        let _guard = lock(&self.autopilot_lock);
+        let _guard = if batch == (Batch::Standing { wait: false }) {
+            match self.autopilot_lock.try_lock() {
+                Ok(guard) => guard,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return false,
+            }
+        } else {
+            lock(&self.autopilot_lock)
+        };
         if self.is_closing() {
-            return;
+            return true;
         }
         // Read again: asking gh, and waiting for the lock, may have taken long enough for a
         // rule to be turned off.
         let settings = self.current_settings();
         let ap = settings.autopilot();
         if !ap.enabled {
-            return;
+            return true;
         }
         let mut room = self.launch_room(ap);
         // How many plans wait is on the page too: a plan can join the queue with nothing
@@ -164,62 +322,107 @@ impl Site {
             ) else {
                 continue;
             };
-            match matched {
-                RuleMatch::Skip {
-                    rule,
-                    outcome,
-                    detail,
-                } => {
-                    self.autopilot.record(
-                        item,
-                        AutopilotRecord {
-                            rule,
-                            outcome,
-                            detail,
-                            pipeline_id: None,
-                        },
-                    );
-                    changed = true;
-                }
-                RuleMatch::Defer {
-                    plan,
-                    outcome,
-                    detail,
-                } => {
-                    self.autopilot.record(
-                        item,
-                        AutopilotRecord {
-                            rule: plan.rule,
-                            outcome,
-                            detail,
-                            pipeline_id: None,
-                        },
-                    );
-                    self.autopilot.enqueue_pending(item.clone(), plan);
-                    changed = true;
-                }
-                // Paused, even while this batch launched, what a rule would launch is queued, to
-                // be checked again and launched once Autopilot is resumed
-                // (`drain_pending_autopilot`), not lost.
-                RuleMatch::Launch(plan) if self.autopilot.is_paused() => {
-                    if !self.autopilot.has_launched_revision(item, plan.rule)
-                        && !self.autopilot.already_launched_for_item(item, plan.rule)
-                    {
-                        self.autopilot.enqueue_pending(item.clone(), plan);
-                        changed = true;
-                    }
-                }
-                RuleMatch::Launch(plan) => {
-                    if self.try_launch_autopilot(item, &plan, &settings, &mut room) {
-                        changed = true;
-                    }
-                }
+            if batch != Batch::Changes && self.taken_up_already(item, &matched) {
+                continue;
             }
+            changed |= self.take_up(item, matched, &settings, &mut room);
         }
         self.wake_for_pending();
         if changed || self.autopilot.pending_len() != waited {
             (self.signals.hub)();
         }
+        true
+    }
+
+    /// Does what `matched`, a rule's match on `item`, calls for: records a skip, queues a
+    /// deferral, queues a launch while paused, or launches within `room`. Returns whether the
+    /// page has anything new to show.
+    fn take_up(
+        &self,
+        item: &HubItem,
+        matched: RuleMatch,
+        settings: &Settings,
+        room: &mut LaunchRoom,
+    ) -> bool {
+        match matched {
+            RuleMatch::Skip {
+                rule,
+                outcome,
+                detail,
+            } => {
+                self.autopilot.record(
+                    item,
+                    AutopilotRecord {
+                        rule,
+                        outcome,
+                        detail,
+                        pipeline_id: None,
+                    },
+                );
+                true
+            }
+            RuleMatch::Defer {
+                plan,
+                outcome,
+                detail,
+            } => {
+                self.autopilot.record(
+                    item,
+                    AutopilotRecord {
+                        rule: plan.rule,
+                        outcome,
+                        detail,
+                        pipeline_id: None,
+                    },
+                );
+                self.autopilot.enqueue_pending(item.clone(), plan);
+                true
+            }
+            // Paused, even while this batch launched, what a rule would launch is queued, to
+            // be checked again and launched once Autopilot is resumed
+            // (`drain_pending_autopilot`), not lost.
+            RuleMatch::Launch(plan) if self.autopilot.is_paused() => {
+                let queued = !self.autopilot.has_launched_revision(item, plan.rule)
+                    && !self.autopilot.already_launched_for_item(item, plan.rule);
+                if queued {
+                    self.autopilot.enqueue_pending(item.clone(), plan);
+                }
+                queued
+            }
+            RuleMatch::Launch(plan) => self.try_launch_autopilot(item, &plan, settings, room),
+        }
+    }
+
+    /// Whether `matched`, what a rule makes of `item` as it stands, is nothing new: the rule
+    /// took the item up at this revision already ([`autopilot::AutopilotManager::considered`]),
+    /// or what it would launch was done or is under way: a pipeline holds the item, in this
+    /// window or another; the issue was built or planned, or has an open pull request (one
+    /// Postil opened included); the pull request was reviewed at its commit; its checks were
+    /// fixed at its commit, or a fix of them may still push. Each is passed over unrecorded,
+    /// which an event would record: the history says it once, not at each catch-up.
+    fn taken_up_already(&self, item: &HubItem, matched: &RuleMatch) -> bool {
+        let rule = match matched {
+            RuleMatch::Launch(plan) | RuleMatch::Defer { plan, .. } => plan.rule,
+            RuleMatch::Skip { rule, .. } => *rule,
+        };
+        if self.autopilot.considered(item, rule) {
+            return true;
+        }
+        let RuleMatch::Launch(plan) = matched else {
+            return false;
+        };
+        let fixes_ci = rule == AutopilotRule::FixFailingCi;
+        self.autopilot.has_launched_revision(item, rule)
+            || self.autopilot.already_launched_for_item(item, rule)
+            || (fixes_ci && self.autopilot.launched_at_head(item, rule))
+            || self.autopilot_skip_reason(item, plan).is_some()
+            || self
+                .runner_for_repo(Path::new(&item.repo_path))
+                .is_ok_and(|runner| {
+                    runner.holds_item(item.kind, item.number)
+                        || (fixes_ci
+                            && runner.ci_fix_under_way(item.number, item.head_oid.as_deref()))
+                })
     }
 
     /// Wakes the Hub's scheduler when plans wait, so it retries them within

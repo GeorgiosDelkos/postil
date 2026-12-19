@@ -614,14 +614,19 @@ impl AutopilotManager {
 
     /// True if a review of pull request `item` already launched at the commit it is at, at any
     /// revision, in this process or another: marking a draft ready, or a comment, moves the
-    /// revision on and leaves the code as it was reviewed. A pull request's revision ends with
-    /// its head commit (`updated_at:head_oid`, as the Hub's triage makes it).
+    /// revision on and leaves the code as it was reviewed.
     pub(crate) fn has_reviewed_head(&self, item: &HubItem) -> bool {
+        self.launched_at_head(item, AutopilotRule::ReviewPr)
+    }
+
+    /// True if `rule` already launched for pull request `item` at the commit it is at, at any
+    /// revision, in this process or another. A pull request's revision ends with its head
+    /// commit (`updated_at:head_oid`, as the Hub's triage makes it).
+    pub(crate) fn launched_at_head(&self, item: &HubItem, rule: AutopilotRule) -> bool {
         let Some(head) = item.head_oid.as_deref().filter(|head| !head.is_empty()) else {
             return false;
         };
         let at_head = |revision: &str| revision.rsplit_once(':').is_some_and(|(_, h)| h == head);
-        let rule = AutopilotRule::ReviewPr;
         let mut state = lock(&self.state);
         self.merge_file(&mut state);
         self.merge_state_file(&mut state);
@@ -635,6 +640,29 @@ impl AutopilotManager {
         }) || state.entries.iter().any(|e| {
             e.outcome == AutopilotOutcome::Launched && e.is_of(item, rule) && at_head(&e.revision)
         })
+    }
+
+    /// True if `rule` already took `item` up at the revision it is at, in this process or
+    /// another: the history holds an entry of it (launched, skipped, deferred, ...), a launch is
+    /// kept, or a plan of it waits in the queue. Autopilot considering the item as it stands
+    /// again then has nothing new to say of it.
+    pub(crate) fn considered(&self, item: &HubItem, rule: AutopilotRule) -> bool {
+        let mut state = lock(&self.state);
+        self.merge_file(&mut state);
+        self.merge_state_file(&mut state);
+        state
+            .launched_keys
+            .contains(&LaunchedKey::of_item(item, rule))
+            || state
+                .entries
+                .iter()
+                .any(|e| e.is_of(item, rule) && e.revision == item.revision)
+            || state.pending.iter().any(|p| {
+                p.plan.rule == rule
+                    && p.item.repo_path == item.repo_path
+                    && p.item.kind == item.kind
+                    && p.item.number == item.number
+            })
     }
 
     /// When the history first recorded `outcome` for `rule` on `item` at the revision it is

@@ -3960,3 +3960,266 @@ fn the_hub_s_review_of_a_pull_request_postil_opened_prefers_another_agent() {
     let (_, agents) = start("custom", serde_json::json!([{ "agent": "Fake" }]));
     assert_eq!(agents, ["Fake"], "the engineer's choice wins");
 }
+
+/// Turns Autopilot on or off, its rules as they are, as the Autopilot sheet's switch does.
+fn turn_autopilot(site: &Site, on: bool) {
+    let mut settings = get_json(site, SETTINGS)["settings"].clone();
+    settings["autopilot"]["enabled"] = serde_json::json!(on);
+    let (status, reply) = save(site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+/// How many times Autopilot's history says it launched for item `number`.
+fn launches_of(site: &Site, number: u64) -> usize {
+    said_of(site, number)
+        .iter()
+        .filter(|(outcome, _)| outcome == "launched")
+        .count()
+}
+
+/// An issue that came while Autopilot was off raised an event it dropped. Turned on, it
+/// considers the issues as they stand: the first is built, the second waits for room, and
+/// neither is taken up twice however often it is turned off and on again.
+#[test]
+fn an_issue_that_came_while_autopilot_was_off_is_built_once_it_is_turned_on() {
+    let repo = TempRepo::new("autopilot-catch-up");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    turn_autopilot(&site, false);
+    let path = repo.root.to_string_lossy().into_owned();
+    let first = sample_auto_issue(&path, 24, "Fix the typo in the fee note");
+    let second = sample_auto_issue(&path, 25, "Fix the typo in the tooltip");
+    site.hub
+        .seed_snapshot(&path, vec![first.clone(), second.clone()]);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-24", &first)],
+        std::slice::from_ref(&first),
+    );
+    assert!(!site.catch_up_autopilot(), "nothing is left for later");
+    assert_eq!(get_json(&site, AUTOPILOT)["entries"], serde_json::json!([]));
+
+    turn_autopilot(&site, true);
+    assert!(!site.catch_up_autopilot(), "nothing is left for later");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(launches_of(&site, 24), 1, "{view}");
+    assert_eq!(said_of(&site, 25)[0].0, "deferredConcurrency", "{view}");
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    let entries = view["entries"].as_array().unwrap().len();
+
+    // Considered once: the next tick, and turning it off and on again, add nothing.
+    site.catch_up_autopilot();
+    turn_autopilot(&site, false);
+    site.catch_up_autopilot();
+    turn_autopilot(&site, true);
+    site.catch_up_autopilot();
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["entries"].as_array().unwrap().len(), entries, "{view}");
+    assert_eq!(view["pendingCount"], 1, "{view}");
+
+    // Off and on again between two ticks: an issue that came meanwhile is still considered.
+    turn_autopilot(&site, false);
+    let third = sample_auto_issue(&path, 26, "Fix the typo in the footer");
+    site.hub
+        .seed_snapshot(&path, vec![first.clone(), second.clone(), third]);
+    turn_autopilot(&site, true);
+    assert!(lock(&site.autopilot_caught_up).is_empty(), "turned on anew");
+    site.catch_up_autopilot();
+    assert_eq!(said_of(&site, 26)[0].0, "deferredConcurrency");
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 2);
+
+    // The first built, the queue launches the others; caught up again, nothing more.
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+    for number in [24, 25, 26] {
+        wait_until_completed(&runner, number);
+        site.drain_pending_autopilot();
+    }
+    turn_autopilot(&site, false);
+    site.catch_up_autopilot();
+    turn_autopilot(&site, true);
+    site.catch_up_autopilot();
+    let built = |number| {
+        runner
+            .pipelines()
+            .iter()
+            .filter(|pipeline| pipeline.number == number)
+            .count()
+    };
+    for number in [24, 25, 26] {
+        assert_eq!(launches_of(&site, number), 1, "#{number}");
+        assert_eq!(built(number), 1, "#{number}");
+    }
+}
+
+/// A second window, on the same configuration and repository, as another Postil process is.
+fn another_window(repo: &TempRepo) -> Site {
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    let site = Site::new(
+        Some(&repo.config()),
+        Some(&repo.home()),
+        None,
+        Scanner::new(move || path.clone()),
+        Signals::runs(Arc::new(|| {})),
+    );
+    site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
+        .unwrap();
+    site.autopilot.set_gh_user("github.com", Some("alice"));
+    site
+}
+
+/// Two windows catch up one repository one after the other, never at once: while one holds
+/// its lock, the other leaves it for its next tick; then it finds what the first launched.
+#[test]
+fn two_windows_catching_up_launch_each_item_once() {
+    let repo = TempRepo::new("autopilot-catch-up-windows");
+    repo.write("a.txt", "a\n");
+    let (first, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&first, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 24, "Fix the typo in the fee note");
+    first.hub.seed_snapshot(&path, vec![issue.clone()]);
+    let second = another_window(&repo);
+    second.hub.seed_snapshot(&path, vec![issue]);
+
+    // The second window catches the repository up meanwhile.
+    let postil_dir = Repo::open(&repo.root).unwrap().postil_dir();
+    fs::create_dir_all(&postil_dir).unwrap();
+    let lock_file = postil_dir.join("autopilot-catch-up.lock");
+    let held = fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_file)
+        .unwrap();
+    held.try_lock().unwrap();
+    assert!(first.catch_up_autopilot(), "left for the next tick");
+    assert_eq!(launches_of(&first, 24), 0);
+    drop(held);
+
+    assert!(!first.catch_up_autopilot());
+    assert_eq!(
+        launches_of(&first, 24),
+        1,
+        "{}",
+        get_json(&first, AUTOPILOT)
+    );
+    assert!(!second.catch_up_autopilot());
+    assert_eq!(
+        launches_of(&second, 24),
+        1,
+        "{}",
+        get_json(&second, AUTOPILOT)
+    );
+    wait_until_completed(&first.runner_for_repo(&repo.root).unwrap(), 24);
+    let file = Repo::open(&repo.root).unwrap().pipelines_file();
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let built = stored["pipelines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|pipeline| pipeline["number"] == 24)
+        .count();
+    assert_eq!(built, 1, "{stored}");
+}
+
+/// A pull request reviewed at its commit is not reviewed again when Autopilot considers it as
+/// it stands, at a newer revision of the same commit (a comment, say), nor is that recorded.
+#[test]
+fn a_pull_request_reviewed_at_its_commit_is_not_reviewed_again_on_catching_up() {
+    let (_repo, site, pr) = site_reviewing("autopilot-catch-up-review", false, false);
+    // A reviewer that finds nothing, so the review completes.
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    settings["customAgents"][0]["command"] = serde_json::json!(fake_agent("pipeline"));
+    let (status, reply) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    site.catch_up_autopilot();
+    assert_eq!(review_outcomes(&site), ["launched"]);
+    wait_until_completed(&site.runner().unwrap(), 7);
+
+    let mut commented = pr.clone();
+    commented.revision = format!("{}-commented", pr.revision);
+    site.hub.seed_snapshot(&pr.repo_path, vec![commented]);
+    turn_autopilot(&site, false);
+    site.catch_up_autopilot();
+    turn_autopilot(&site, true);
+    site.catch_up_autopilot();
+    assert_eq!(review_outcomes(&site), ["launched"], "nothing more said");
+    let reviews = site
+        .runner()
+        .unwrap()
+        .pipelines()
+        .iter()
+        .filter(|pipeline| pipeline.number == 7)
+        .count();
+    assert_eq!(reviews, 1);
+
+    // A new commit is news: reviewed.
+    let mut pushed = pr.clone();
+    pushed.head_oid = Some("def456".to_owned());
+    pushed.revision = format!("{}-pushed", pr.revision);
+    site.hub.seed_snapshot(&pr.repo_path, vec![pushed]);
+    turn_autopilot(&site, false);
+    site.catch_up_autopilot();
+    turn_autopilot(&site, true);
+    site.catch_up_autopilot();
+    assert_eq!(
+        review_outcomes(&site).len(),
+        2,
+        "{}",
+        get_json(&site, AUTOPILOT)
+    );
+}
+
+/// An issue labelled to be built that its triage first put in the middle lane is passed over
+/// by its event; once its evaluation finds it easy, the Hub tells Autopilot, which builds it.
+#[test]
+fn a_labelled_issue_its_evaluation_finds_easy_is_built_then() {
+    let repo = TempRepo::new("autopilot-evaluated-easy");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut issue = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
+    issue.labels = vec!["postil:auto".to_owned()];
+    issue.recommended_lane = crate::lane::Lane::Middle;
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-24", &issue)],
+        std::slice::from_ref(&issue),
+    );
+    assert_eq!(said_of(&site, 24), [], "not easy: no rule takes it");
+
+    let (sender, evaluated) = mpsc::channel();
+    site.hub
+        .set_evaluated_listener(Arc::new(move |item| sender.send(item.clone()).unwrap()));
+    let applied = site.hub.set_ai_evaluation(
+        &path,
+        WorkKind::Issue,
+        24,
+        crate::hub::IssueEvaluation {
+            evaluated_at: crate::usage::now_secs(),
+            repo_head: None,
+            issue_revision: issue.revision.clone(),
+            agent: "Fake".to_owned(),
+            relevance: crate::hub::IssueRelevance::Relevant,
+            summary: "A one-line comment.".to_owned(),
+            considerations: Vec::new(),
+            priority: crate::hub::Priority::P3,
+            priority_score: 10,
+            priority_reason: "Cosmetic".to_owned(),
+            recommended_lane: crate::lane::Lane::Easy,
+            lane_reason: "One line".to_owned(),
+            duplicate_of: None,
+        },
+    );
+    assert_eq!(applied, crate::hub::eval::AiEvalApply::Applied);
+    let item = evaluated.recv_timeout(WAIT).expect("the Hub tells of it");
+    assert_eq!(item.recommended_lane, crate::lane::Lane::Easy);
+    site.consider_evaluated_issue(&item);
+    assert_eq!(launches_of(&site, 24), 1, "{}", get_json(&site, AUTOPILOT));
+    // Told again (evaluated once more), it is not built twice, nor is that recorded.
+    site.consider_evaluated_issue(&item);
+    assert_eq!(said_of(&site, 24).len(), 1);
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 24);
+}
