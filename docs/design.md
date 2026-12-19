@@ -878,7 +878,7 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
   3. Otherwise a fresh agent gets the thread's earlier prompts and replies first, then the
      words, with the edited files linked; the follow-up's dialog says so. A session that
      could not be reopened (the agent refused it, did not know it, offers no way to reopen
-     one, or exited or fell silent as it tried) falls back to this, and the thread forgets it;
+     one, or exited or fell silent as it tried) falls back to this, and the new agent's session is kept in its place;
      an error that is not the session's (one a new session would meet too) fails the run as a
      start does. On a fallback the follow-up's dialog says why (`sessionNotice`); its log's header holds the words alone, as the run was sent, and a
      `sessionNotice` entry says why they went to a new agent, so the dialog says so after a

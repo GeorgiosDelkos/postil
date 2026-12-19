@@ -586,3 +586,32 @@ fn a_reopen_that_fails_for_another_reason_than_the_session_fails_the_follow_up()
     assert_eq!(second["sessionNotice"], serde_json::Value::Null, "{second}");
     assert_eq!(kept_session(&repo, "R1"), session);
 }
+
+/// A kept agent that offers no way to reopen its session, and goes after a follow-up chose
+/// it, before the launch reaches it, fails the follow-up: its prompt was written for that
+/// agent, and a fresh one given it would start from a bare line.
+#[test]
+fn a_kept_agent_that_goes_before_the_follow_up_reaches_it_and_cannot_be_reopened_fails_it() {
+    let repo = TempRepo::new("resume-kept-goes-plain");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "plain");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    let runner = site.runner().unwrap();
+    let (release, held) = runner.hold_kept_launch();
+    std::thread::scope(|scope| {
+        let posted = scope.spawn(|| {
+            let body = serde_json::json!({ "of": "R1", "text": "and more" }).to_string();
+            post(&site, &format!("{RUN}/follow"), &body)
+        });
+        held.recv_timeout(WAIT).expect("the launch got to the gate");
+        runner.let_thread_agents_go("R1");
+        drop(release);
+        let (status, body) = posted.join().unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("send it again"), "{body}");
+    });
+    let failed = get_json(&site, &format!("{RUN}?id=R2"));
+    assert_eq!(failed["status"], "failed", "{failed}");
+}

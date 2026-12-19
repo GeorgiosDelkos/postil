@@ -182,10 +182,10 @@ impl Runner {
 
     /// Starts `pending`'s agent, with `servers`, looked for on `search_path`, and opens its
     /// session: the thread's session to reopen when `pending` names one, else a new one. An
-    /// agent that exits or falls silent as it reopens the session is let go, the thread
-    /// forgets the session, and a new process opens a new session ([`Pending::fall_back`]);
-    /// the one let go has a generation of its own, so what it still reports is dropped.
-    /// `None` when the agent was let go meanwhile (the run stopped, the project closed).
+    /// agent that exits or falls silent as it reopens the session is let go, and a new process
+    /// opens a new session ([`Pending::fall_back`]), which the thread keeps in its place; the
+    /// one let go has a generation of its own, so what it still reports is dropped. `None`
+    /// when the agent was let go meanwhile (the run stopped, the project closed).
     fn open_agent(
         self: &Arc<Self>,
         pending: &mut Pending,
@@ -270,7 +270,6 @@ impl Runner {
                 released
             };
             drop(released);
-            self.forget_session(&pending.thread, &from.session.id);
             pending.fall_back(*from, &error_chain(error));
         }
     }

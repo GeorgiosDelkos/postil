@@ -309,21 +309,6 @@ impl Runner {
             }
         }));
     }
-
-    /// Forgets session `session` as `thread`'s once it could not be reopened: the new
-    /// agent's session, when it offers a way to reopen one, is kept in its place, and no
-    /// follow-up tries the old one again.
-    pub(super) fn forget_session(&self, thread: &Thread, session: &str) {
-        drop(thread::update(&self.repo, &thread.id, |stored| {
-            if stored
-                .session
-                .as_ref()
-                .is_some_and(|kept| kept.id == session)
-            {
-                stored.session = None;
-            }
-        }));
-    }
 }
 
 #[cfg(test)]
