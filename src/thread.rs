@@ -56,10 +56,14 @@ use crate::files::{Versioned, other_version, parse_versioned, save_json};
 use crate::repo::{Checkout, Repo};
 use crate::sync::lock;
 
-/// The format version of `threads.json`, and the only one read: a record of another version
-/// is refused and left as it is, never read as no threads, since the sweep would then free
-/// the worktrees its threads use.
-const THREADS_VERSION: u32 = 6;
+/// The format version of `threads.json`, the one written; read too is version 6, which lacks
+/// only `lastPushedAt` (added in 7). A record of another version is refused and left as it is,
+/// never read as no threads, since the sweep would then free the worktrees its threads use; an
+/// older Postil refuses a record of version 7 so, where its own fields would fail it.
+const THREADS_VERSION: u32 = 7;
+
+/// The older version read as it is: its shape is version 7's, with no `lastPushedAt`.
+const THREADS_VERSION_READ: u32 = 6;
 
 /// The longest slug a branch name takes from a note, in characters. Arbitrary: long enough to
 /// tell threads apart in `git branch`, short enough for a pull request's head.
@@ -1145,10 +1149,21 @@ fn read(file: &Path) -> Result<Threads> {
     };
     // A record of another version is refused, and so never written over: read as empty, the
     // worktree sweep would free the worktrees of live threads.
-    parse_versioned(&json, THREADS_VERSION).map_err(|error| match error {
-        Versioned::Other(version) => problem(other_version(version, THREADS_VERSION)),
-        Versioned::Parse(error) => problem(error.to_string()),
-    })
+    let read_older = || {
+        serde_json::from_slice::<Threads>(&json).map(|older| Threads {
+            version: THREADS_VERSION,
+            ..older
+        })
+    };
+    parse_versioned(&json, THREADS_VERSION)
+        .or_else(|error| match error {
+            Versioned::Other(THREADS_VERSION_READ) => read_older().map_err(Versioned::Parse),
+            other => Err(other),
+        })
+        .map_err(|error| match error {
+            Versioned::Other(version) => problem(other_version(version, THREADS_VERSION)),
+            Versioned::Parse(error) => problem(error.to_string()),
+        })
 }
 
 /// Reads the record, lets `update` change its threads, and writes it, under the lock. An
@@ -1361,11 +1376,41 @@ mod tests {
             )
         };
         let expected = format!(
-            "{{\n  \"version\": 6,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
+            "{{\n  \"version\": 7,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
             entry("r1", "work"),
             entry("r2", "read")
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    }
+
+    /// A record of version 6, from before `lastPushedAt`, is read as it is and written back as
+    /// version 7; one of version 5, or of a later version, is refused and left as it is.
+    #[test]
+    fn a_version_6_record_is_read_and_written_as_version_7() {
+        let dir = TempDir::new("thread-version-6");
+        let repo = Repo::init(dir.path()).unwrap();
+        let file = threads_file(&repo);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let record = |version: u32| {
+            format!(
+                r#"{{"version": {version}, "threads": [{{"id": "R1", "path": "/w/R1",
+                "branch": "postil/r1", "fork": "f0", "tip": "t1", "lastRun": 1,
+                "state": "open", "mode": "work", "pullRequest": {{"url": "u",
+                "state": "open", "lastPushed": "f0"}}}}]}}"#
+            )
+        };
+        fs::write(&file, record(6)).unwrap();
+        let read = all(&repo).unwrap();
+        assert_eq!(read[0].pull_request.as_ref().unwrap().last_pushed_at, None);
+        change(&repo, |_| Ok(())).unwrap();
+        let written = fs::read_to_string(&file).unwrap();
+        assert!(written.starts_with("{\n  \"version\": 7,"), "{written}");
+        for version in [5, 8] {
+            fs::write(&file, record(version)).unwrap();
+            let error = all(&repo).unwrap_err().to_string();
+            assert!(error.contains(&format!("version {version}")), "{error}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), record(version));
+        }
     }
 
     #[test]
@@ -1567,16 +1612,18 @@ mod tests {
             }
         };
         // A version this Postil reads: the parse error, not the version.
-        let known = problem(r#"{"version":6,"threads":"none"}"#);
+        let known = problem(r#"{"version":7,"threads":"none"}"#);
         assert!(known.contains("invalid type"), "{known}");
+        let older = problem(r#"{"version":6,"threads":"none"}"#);
+        assert!(older.contains("invalid type"), "{older}");
         // Another one, whether or not the rest parses: the version.
         let newer = problem(r#"{"version":99,"threads":"none"}"#);
         assert_eq!(
             newer,
-            "version 99, and this build of Postil reads version 6"
+            "version 99, and this build of Postil reads version 7"
         );
         let older = problem(r#"{"version":5,"threads":[]}"#);
-        assert_eq!(older, "version 5, and this build of Postil reads version 6");
+        assert_eq!(older, "version 5, and this build of Postil reads version 7");
         // No file: no threads.
         fs::remove_file(&file).unwrap();
         assert_eq!(read(&file).unwrap().threads.len(), 0);
