@@ -167,13 +167,17 @@ function isEmbeddablePipeline(pipe, localPipelineIds = null) {
 }
 
 // The work that merges and pushes pull request item `item`, as a runs key, or null: a writable
-// pipeline of its own, else the issue's pipeline whose thread opened it (`openedBy`), else a
-// thread of its own that works on it. A read-only review's thread has nothing to merge with.
+// pipeline of its own, else the issue's pipeline whose thread opened it (`openedBy`, set only
+// while that thread is open or evicted, hub-model.js `opensHere`), else a thread of its own
+// that still works on it. A read-only review's thread, or one applied or discarded, has
+// nothing to merge with.
 function prMergeKey(item, localPipelineIds = null) {
   const pipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
   if (pipe?.writablePr) return `pipeline:${pipe.id}`;
   if (isEmbeddablePipeline(item.openedBy, localPipelineIds)) return `pipeline:${item.openedBy.id}`;
-  if (item.thread?.id && item.thread.mode !== "read") return `thread:${item.thread.id}`;
+  const thread = item.thread;
+  const works = !thread?.state || ["open", "evicted"].includes(thread.state);
+  if (thread?.id && thread.mode !== "read" && works) return `thread:${thread.id}`;
   return null;
 }
 
@@ -1182,8 +1186,10 @@ export function buildMergeChecklistStage(
   const number = prHub?.number ?? fallbackPr?.number ?? null;
   const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
   const clear = !isDraft && !conflicts && !settling && failingChecks === 0 && pendingChecks === 0;
-  if (url && clear && !prThread) {
-    // No thread of Postil's opened it, so its controls cannot merge it.
+  // In the repository open here, with no work to merge from, GitHub is the way to merge.
+  const mergesHere = Boolean(canOpenEmbedded && onOpenEmbeddedControls);
+  if (url && clear && (!prThread || (item.isActiveRepo && !mergesHere))) {
+    // No thread of Postil's opened it, or none is at hand, so its controls cannot merge it.
     const merge = el("a", "pill is-main dock-main tone-cyan");
     merge.href = url;
     merge.rel = "noopener noreferrer";

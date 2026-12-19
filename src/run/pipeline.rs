@@ -115,7 +115,12 @@ pub(crate) struct PipelineStageRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PrSubmitted {
+    /// The verdict GitHub took: a review of one's own pull request can only be a comment.
     pub(crate) verdict: PrReviewVerdict,
+    /// The verdict asked for, so that the page can say why the one GitHub took differs from it.
+    /// Records written before it was kept have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) requested: Option<PrReviewVerdict>,
     pub(crate) comments_count: usize,
     pub(crate) submitted_at: u64,
 }
@@ -2428,6 +2433,7 @@ impl Runner {
             let was_present = if let Some(pipeline) = map.get_mut(pid) {
                 pipeline.pr_review_submitted = Some(PrSubmitted {
                     verdict: outcome.effective_verdict.unwrap_or(request.verdict),
+                    requested: Some(request.verdict),
                     comments_count: outcome.inline_posted + outcome.folded_into_body,
                     submitted_at: now_secs(),
                 });

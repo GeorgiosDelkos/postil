@@ -40,6 +40,9 @@ export function prReviewPanel({
   // Pipelines whose review was posted but not recorded by the server: posting again would post
   // it twice, so Post stays off for them until the page reloads.
   const prPostedUnrecorded = new Set();
+  // Pipelines whose review was just posted from here: once the page reads it back as posted,
+  // Post moves to the drawer, and the focus it had goes to what then leads.
+  const prFocusAfterPost = new Set();
   // Snapshots whose review posted cleanly but whose follow-up Fix PR launch failed: retrying
   // launches only the fix pipeline without posting a duplicate review to GitHub.
   const prPendingFix = new Map();
@@ -472,6 +475,7 @@ export function prReviewPanel({
     let postedSnapshot = null;
     try {
       postedSnapshot = await postPrReview(pr, draft);
+      prFocusAfterPost.add(pr.id);
     } catch (error) {
       prErrors.set(pr.id, String(error?.message ?? error));
       prSubmitting.delete(pr.id);
@@ -928,6 +932,13 @@ export function prReviewPanel({
     return sec;
   }
 
+  // Whether anything of review `pr` is kept or written to post: `[kept, written]`, the kept
+  // findings and diff comments, and the summary.
+  function draftedOf(pr, draft, diffState) {
+    const kept = (pr.findings ?? []).filter((f) => draft.included.has(f.id)).length;
+    return [kept + diffState.draftComments.length > 0, Boolean(draft.summary?.trim())];
+  }
+
   function signatureFor(pr, { activeTab = "review" } = {}) {
     const draft = prDraftFor(pr);
     const diffState = prDiffStateFor(pr.number);
@@ -944,6 +955,8 @@ export function prReviewPanel({
       pr.prReviewSubmitted,
       draft.editingFinding,
       draft.editingFinding === null ? [...draft.edits.entries()] : null,
+      // What the dock leads with turns on whether anything is kept or written to post.
+      draftedOf(pr, draft, diffState),
       diffView.open,
       diffView.loading,
       diffView.error,
@@ -1055,7 +1068,7 @@ export function prReviewPanel({
 
     const countEl = el("span", "num");
     const past = pr.prReviewSubmitted;
-    const posted = postedReviewLine(past, pr.status);
+    const posted = postedReviewLine(past);
     const head = hero({
       tone: "you",
       icon: "shieldCheck",
@@ -1068,7 +1081,14 @@ export function prReviewPanel({
     let postOnlyBtnEl = null;
     let postBtnEl = null;
     let postBtnLabelEl = null;
+    // What was kept or written when the dock was drawn: once that changes, what leads may too.
+    let drawnDrafted = null;
     const syncSubmitState = () => {
+      const drafted = JSON.stringify(draftedOf(pr, draft, diffState));
+      if (drawnDrafted !== null && drafted !== drawnDrafted) {
+        drawnDrafted = drafted;
+        queueMicrotask(onRedraw);
+      }
       const nFind = includedFindingsCount();
       includedFindingsPill.textContent = `${nFind} of ${findings.length} included`;
       const total = totalToPostCount();
@@ -1350,6 +1370,7 @@ export function prReviewPanel({
       });
     });
 
+    drawnDrafted = JSON.stringify(draftedOf(pr, draft, diffState));
     syncSubmitState();
     const say = {
       key: `pr-summary:${pr.id}`,
@@ -1371,7 +1392,10 @@ export function prReviewPanel({
       ...(readyLeads ? [readyBtnEl] : []),
     ];
     const more = dock.post === "more" ? [postBtnEl] : [];
-    return { head, tools, acts, more, say, sections };
+    const posted = Boolean(pr.prReviewSubmitted) || prPostedUnrecorded.has(pr.id);
+    const focusMain = posted && prFocusAfterPost.delete(pr.id);
+    // `next`: nothing here leads, so the dock's Next goes last.
+    return { head, tools, acts, more, say, sections, next: dock.next, focusMain };
   }
 
   return {

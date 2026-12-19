@@ -123,22 +123,26 @@ export function autoPrVerdict(prStatus, totalComments) {
 }
 
 // What a review posted from Postil was posted as, `past` being the pipeline's
-// `prReviewSubmitted` and `prStatus` the status of its review. A completed review asks to
-// approve, or to request changes when it has comments (`autoPrVerdict`): one that went as a
-// comment was turned into one by GitHub, which takes neither on one's own pull request.
-export function postedReviewLine(past, prStatus) {
+// `prReviewSubmitted`: `verdict` is what GitHub took, `requested` what was asked for (absent
+// from records kept before it was). GitHub takes neither an approval nor a request for
+// changes on one's own pull request: Postil then posts it as a comment, which is said with
+// the reason, by what was asked. A record without `requested` says no reason.
+export function postedReviewLine(past) {
   if (!past) return null;
   const count = Number(past.commentsCount) || 0;
   const comments =
     count === 0 ? "no line comments" : count === 1 ? "1 line comment" : `${count} line comments`;
   if (past.verdict === "approve") return `Posted as an approval · ${comments}`;
   if (past.verdict === "requestChanges") return `Posted as a request for changes · ${comments}`;
-  if (prStatus !== "completed") return `Posted as a comment · ${comments}`;
   const refused =
-    count > 0
-      ? "GitHub does not let you request changes on your own pull request"
-      : "GitHub does not let you approve your own pull request";
-  return `Posted as a comment (${refused}) · ${comments}`;
+    past.requested === "approve"
+      ? "GitHub does not let you approve your own pull request"
+      : past.requested === "requestChanges"
+        ? "GitHub does not let you request changes on your own pull request"
+        : null;
+  return refused
+    ? `Posted as a comment (${refused}) · ${comments}`
+    : `Posted as a comment · ${comments}`;
 }
 
 // What the findings of a review with none say, by the status of its review.
@@ -156,7 +160,10 @@ export function noFindingsText(prStatus) {
 // `drafted` whether anything is kept or written to post. `ready` is what the Review stage says
 // of the draft (`draftReviewStep`), null for a pull request that is no open draft. Once the
 // review is posted, posting it again is no step forward: it goes to the drawer. Mark ready
-// leads where the stage says it is next and nothing written waits to be posted.
+// leads where the stage says it is next and nothing written waits to be posted; while the
+// work has a run to answer, commits to push or work to see, it is not offered, as in the
+// Review stage's own dock (`reviewStageActs`). `next` is whether nothing here leads, so the
+// dock's Next, to what waits, goes last.
 export function prReviewDock({
   posted = false,
   unrecorded = false,
@@ -165,13 +172,16 @@ export function prReviewDock({
   drafted = false,
   ready = null,
 } = {}) {
+  const offered = ready && !["respond", "work", "push"].includes(ready.next) ? ready : null;
   const repost = posted && !unrecorded && !pendingFix && !canFix;
   const readyLeads =
-    Boolean(ready) && ready.next === "ready" && !pendingFix && (posted || unrecorded || !drafted);
-  return {
-    post: pendingFix ? "main" : repost ? "more" : readyLeads ? "aside" : "main",
-    ready: ready ? (readyLeads ? "main" : "aside") : null,
-  };
+    Boolean(offered) &&
+    offered.next === "ready" &&
+    !pendingFix &&
+    (posted || unrecorded || !drafted);
+  const post = pendingFix ? "main" : repost ? "more" : readyLeads ? "aside" : "main";
+  const readyAt = offered ? (readyLeads ? "main" : "aside") : null;
+  return { post, ready: readyAt, next: post !== "main" && readyAt !== "main" };
 }
 
 export function verdictMeta(verdict) {

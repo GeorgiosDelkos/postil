@@ -17,6 +17,7 @@ import { keepPick, permissionCard, reviewButton, reviewPicker, tabBar } from "./
 import {
   agentLogoIcon,
   el,
+  focusUnlessTyping,
   keepFocus,
   postilCheckbox,
   showToast,
@@ -357,8 +358,12 @@ export function runsView({
   // Draws what leads the detail and its dock. `head` is the card on top (cockpit-parts.js,
   // `hero`), `tools` the dock's icons, `acts` its actions with the main one last, `more` the
   // rarer actions, behind one icon, and `drawer` what a tool has open over the dock. `links` is
-  // whether the item's own (open in Code, on GitHub) come first.
-  function drawFrame(head, { tools = [], acts = [], more = [], drawer = [], links = true } = {}) {
+  // whether the item's own (open in Code, on GitHub) come first, and `next` whether the dock's
+  // Next follows `acts`, none of which leads.
+  function drawFrame(
+    head,
+    { tools = [], acts = [], more = [], drawer = [], links = true, next = false } = {},
+  ) {
     const { dom } = ui;
     const key = ui.selectedKey;
     head.classList.add("runs-detail-title-group");
@@ -382,9 +387,10 @@ export function runsView({
       all.push(button);
     }
     dom.tools.replaceChildren(...all);
-    // Nothing to do here: the next thing that waits.
-    ui.next = acts.length === 0 ? nextKey() : null;
-    dom.acts.replaceChildren(...(acts.length === 0 ? [nextButton()] : acts));
+    // Nothing to do here, or nothing that leads: the next thing that waits.
+    const withNext = acts.length === 0 || next;
+    ui.next = withNext ? nextKey() : null;
+    dom.acts.replaceChildren(...acts, ...(withNext ? [nextButton()] : []));
     const shown = open ? [...drawer, ...rare] : drawer;
     dom.drawer.replaceChildren(...shown);
     dom.drawer.hidden = shown.length === 0;
@@ -973,7 +979,12 @@ export function runsView({
     const liveRun = activeLiveRunForPipeline(pipeline);
     ui.activePermissionRunId = liveRun?.id ?? null;
     const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
-    const ready = draftReviewStepOf(pipeline.number);
+    const step = draftReviewStepOf(pipeline.number);
+    // The Hub draws the draft ready at once, but not this view while the Hub is hidden.
+    const ready = step && {
+      ...step,
+      markReady: (button) => Promise.resolve(step.markReady(button)).finally(redrawDetail),
+    };
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
       ready && [ready.standing, ready.next],
@@ -1019,11 +1030,18 @@ export function runsView({
       appendAttentionCards(attn, liveRun);
       if (attn.length) sections.unshift(...attn);
     }
+    const allActs = [...acts, ...built.acts];
     drawFrame(built.head, {
       tools: [...built.tools, ...tools],
-      acts: [...acts, ...built.acts],
+      acts: allActs,
       more: built.more,
+      next: built.next && !allActs.some((act) => act.classList.contains("dock-main")),
     });
+    // Posted, Post went to the drawer: the focus goes to what now leads.
+    if (built.focusMain) {
+      const lead = ui.dom.acts.querySelector('.dock-main, [data-focus-key="dock-main"]');
+      if (lead) focusUnlessTyping(lead);
+    }
     if (built.say) ui.dom.drawSay(built.say);
     else ui.dom.drawFind();
     detailBody.replaceChildren(...sections);

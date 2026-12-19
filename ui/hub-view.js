@@ -513,14 +513,16 @@ export function hubView({
   // way to mark it ready, for the dock of its read-only review (runs-view.js): `{ standing,
   // next, markReady(button) }`, or null when it is no open draft. The stage is read from the
   // item on screen when that is the pull request or links it, as its Checks side reads it;
-  // else from the pull request's own item.
+  // else from the pull request's own item. The model is built only for an open draft: the
+  // Runs view asks on each of its redraws.
   function draftReviewStep(repoPath, number) {
     const prHub = findPrItem(repoPath, number);
     if (!prHub?.isDraft) return null;
     const model = buildModel();
     const selected = activeUnifiedItem(model);
     const ownId = hubItemToUnifiedId(prHub);
-    const linked = selected?.kind === "issue" && selected.linkedPrItem?.number === number;
+    const linkedPr = selected?.kind === "issue" ? selected.linkedPrItem : null;
+    const linked = linkedPr?.number === number && linkedPr.repoPath === prHub.repoPath;
     const item = selected?.id === ownId || linked ? selected : model.byId.get(ownId);
     const stage = reviewStageOf(item);
     if (stage?.prState && stage.prState !== "open") return null;

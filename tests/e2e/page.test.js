@@ -7133,7 +7133,12 @@ test("an issue whose Review stage shows a finished review of its draft pull requ
   await page.route("**/api/pr/submit-review", (route) => {
     const sent = JSON.parse(route.request().postData());
     asked.push(`post ${sent.verdict}`);
-    review.prReviewSubmitted = { verdict: "comment", commentsCount: 0, submittedAt: 1 };
+    review.prReviewSubmitted = {
+      verdict: "comment",
+      requested: sent.verdict,
+      commentsCount: 0,
+      submittedAt: 1,
+    };
     return route.fulfill({
       json: { inlinePosted: 0, foldedIntoBody: 0, effectiveVerdict: "comment" },
     });
@@ -7185,6 +7190,8 @@ test("an issue whose Review stage shows a finished review of its draft pull requ
   await dock.locator(".mark-ready.dock-main").waitFor();
   assert.deepEqual(await dockSays(), ["Mark ready (starts CI)!"]);
   assert.equal(await dock.locator("button", { hasText: /^(Approve|Post again)$/ }).count(), 0);
+  // The focus Approve had is on what now leads.
+  await page.waitForFunction(() => document.activeElement?.classList.contains("mark-ready"));
   await view.locator(".runs-more-btn").click();
   await view.locator("button", { hasText: /^Post again$/ }).waitFor();
 
