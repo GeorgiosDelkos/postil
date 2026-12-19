@@ -730,6 +730,60 @@ test("a thread's context meter stays beside a review and goes with its agent", a
   await meter.waitFor({ state: "detached" });
 });
 
+// A pipeline's stage opens its run alone, not its thread's page: the meter shows there too while
+// a follow-up would go on from that run, and goes when the contexts no longer list it.
+test("a pipeline stage's run shows its agent's context window, and loses it with its agent", async (t) => {
+  const { page, api } = await openProject(t, "context");
+  const note = await addNote(api, "Rename two.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await until(
+    page,
+    async () => {
+      const response = await fetch("api/run?id=R1");
+      return response.ok && (await response.json()).status === "ended";
+    },
+    null,
+  );
+  const pipeline = {
+    id: "R1",
+    lane: "easy",
+    kind: "issue",
+    number: 22,
+    title: "Rename the slot",
+    humanGate: false,
+    useMemory: false,
+    status: "completed",
+    currentStage: 0,
+    stages: [
+      {
+        kind: "implement",
+        label: "Implementer",
+        agent: "Fake",
+        status: "completed",
+        runId: "R1",
+        index: 0,
+      },
+    ],
+    createdAt: 1,
+  };
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [pipeline] }));
+  await page.evaluate(() => window.postil.runChanged());
+  await openWorkView(page);
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Rename the slot" });
+  await view.locator(".runs-stage-pill", { hasText: "Implementer" }).click();
+  const meter = view.locator(".runs-detail-header .context-meter");
+  await meter.filter({ hasText: "Context 45%" }).waitFor();
+  // The stage's own page, its run alone, under the pipeline: not the thread's.
+  await view.locator(".work-crumb-btn", { hasText: "Rename the slot" }).waitFor();
+  assert.match(await view.locator(".runs-detail-header").textContent(), /R1/);
+
+  // The agent let go: the contexts no longer list the thread, and no run changes.
+  await page.route(/\/api\/run\/contexts$/, (route) => route.fulfill({ json: [] }));
+  await page.evaluate(() => window.postil.runChanged());
+  await meter.waitFor({ state: "detached" });
+});
+
 test("a follow-up sent from the Hub with the caret in its box leaves the box empty", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
