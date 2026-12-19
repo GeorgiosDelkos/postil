@@ -9,10 +9,11 @@ use serde::Serialize;
 
 use super::events;
 use super::{
-    CACHE_VERSION, HUB_VERSION, HubFile, HubItem, MonitoredRepo, RepoCacheFile, re_score_item,
+    CACHE_VERSION, HUB_VERSION, HubFile, HubItem, MonitoredRepo, RepoCacheFile, SyncMarks,
+    re_score_item,
 };
 use crate::analysis;
-use crate::files::{Stored, load_versioned, save_json_relaxed};
+use crate::files::{Stored, load_versioned, load_versioned_migrating, save_json_relaxed};
 use crate::lane::WorkKind;
 use crate::memory::HubMemoryHit;
 use crate::repo::Repo;
@@ -23,6 +24,9 @@ pub(super) enum SyncFetch {
     Updated {
         items: Vec<HubItem>,
         etag: Option<String>,
+        /// When the full fetch started and landed, when it is another window's taken from the
+        /// cache (`adopt_cache`) rather than made now.
+        adopted: Option<(u64, u64)>,
     },
 }
 
@@ -227,7 +231,16 @@ pub(super) fn cache_path(repo: &Repo) -> PathBuf {
 }
 
 pub(super) fn load_repo_cache(repo: &Repo) -> Option<RepoCacheFile> {
-    match load_versioned::<RepoCacheFile>(&cache_path(repo), CACHE_VERSION) {
+    // Version 3 is version 4 with no full fetch recorded.
+    let migrate = |stored: u32, mut raw: serde_json::Value| {
+        if stored != 3 {
+            return None;
+        }
+        raw.as_object_mut()?
+            .insert("version".to_owned(), CACHE_VERSION.into());
+        serde_json::from_value::<RepoCacheFile>(raw).ok()
+    };
+    match load_versioned_migrating::<RepoCacheFile, _>(&cache_path(repo), CACHE_VERSION, migrate) {
         Stored::Current(mut cache) => {
             let components = repo_components(repo);
             cache.items = cache
@@ -246,12 +259,7 @@ pub(super) fn load_repo_cache(repo: &Repo) -> Option<RepoCacheFile> {
 
 /// Writes the repository's Hub cache, unless a newer Postil wrote it: that one's snapshot,
 /// and the events its next sync would raise, are its own (as `hub.json`'s are).
-pub(super) fn save_repo_cache(
-    repo: &Repo,
-    synced_at: u64,
-    items: &[HubItem],
-    events_etag: Option<String>,
-) {
+pub(super) fn save_repo_cache(repo: &Repo, synced_at: u64, items: &[HubItem], marks: SyncMarks) {
     /// [`RepoCacheFile`] as it is written, borrowing the items rather than copying every one
     /// (their bodies and checks) for each write.
     #[derive(Serialize)]
@@ -262,6 +270,10 @@ pub(super) fn save_repo_cache(
         items: &'a [HubItem],
         #[serde(skip_serializing_if = "Option::is_none")]
         events_etag: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        full_fetch_started_at: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        full_fetch_at: Option<u64>,
     }
     let path = cache_path(repo);
     let Ok(_held) = crate::files::lock(&path.with_extension("lock")) else {
@@ -274,7 +286,39 @@ pub(super) fn save_repo_cache(
         version: CACHE_VERSION,
         synced_at,
         items,
-        events_etag,
+        events_etag: marks.events_etag,
+        full_fetch_started_at: marks.full_fetch.map(|(started, _)| started),
+        full_fetch_at: marks.full_fetch.map(|(_, landed)| landed),
     };
     drop(save_json_relaxed(&path, &file));
+}
+
+/// How long a sync waits for another window's sync of the same repository to end
+/// ([`hold_fetch`]): longer than one takes, lists and team memory included; past it, the
+/// other is taken as stuck, and the sync goes on without the lock.
+pub(super) const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Takes the lock beside `repo`'s cache that a window holds from asking GitHub to writing what
+/// it read, so two windows do not fetch the same repository at once: the second waits, up to
+/// `wait`, and then finds the first's fetch in the cache ([`super::adopt_cache`]).
+/// `None` when the lock cannot be made or `wait` passes, and the sync goes on without it.
+pub(super) fn hold_fetch(repo: &Repo, wait: std::time::Duration) -> Option<std::fs::File> {
+    let path = repo.postil_dir().join("hub-fetch.lock");
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let file = std::fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .ok()?;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => return None,
+        }
+    }
 }

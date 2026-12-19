@@ -7115,7 +7115,9 @@ test("opening a pull request takes an issue from its build to its review, where 
   let onGitHub = true;
   // What was asked of GitHub and of the reviewers, in order.
   const asked = [];
-  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+  // The sync that follows Mark ready answers as the Hub does here too: answered by the server
+  // alone, its own sync time could drop the mark and draw the draft again.
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
     const response = await route.fetch();
     const real = await response.json();
     await route.fulfill({
