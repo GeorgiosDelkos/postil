@@ -591,6 +591,52 @@ fn two_processes_writing_the_history_keep_each_other_s_entries() {
     assert_eq!(reread.view(true, 0).entries.len(), 3);
 }
 
+/// Two windows told of the same change defer the same review: the history says so once, in
+/// whichever order and from however many threads they record it.
+#[test]
+fn the_same_deferral_from_two_windows_or_threads_is_recorded_once() {
+    let dir = crate::testing::TempDir::new("autopilot-deferred-twice");
+    let file = dir.path().join("autopilot.json");
+    let (one, two) = (
+        AutopilotManager::new(Some(file.clone())),
+        AutopilotManager::new(Some(file.clone())),
+    );
+    let pr = sample_pr("bob", &[], false);
+    let deferred = || AutopilotRecord {
+        rule: AutopilotRule::ReviewPr,
+        outcome: AutopilotOutcome::DeferredChecks,
+        detail: "Deferred: PR #1's checks are still running".to_owned(),
+        pipeline_id: None,
+    };
+    // The second window has read the file already, before the first records.
+    assert_eq!(two.view(true, 0).entries.len(), 0);
+    assert!(one.record(&pr, deferred()));
+    assert!(
+        !two.record(&pr, deferred()),
+        "the first window's entry is read in"
+    );
+    let reread = AutopilotManager::new(Some(file.clone()));
+    assert_eq!(reread.view(true, 0).entries.len(), 1);
+
+    // One window's threads at once (the ready event and the queue's retry).
+    let mut other = pr.clone();
+    other.number += 1;
+    let shared = std::sync::Arc::new(AutopilotManager::new(Some(file.clone())));
+    let recorded: usize = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let shared = std::sync::Arc::clone(&shared);
+                let other = &other;
+                scope.spawn(move || usize::from(shared.record(other, deferred())))
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).sum()
+    });
+    assert_eq!(recorded, 1);
+    let reread = AutopilotManager::new(Some(file));
+    assert_eq!(reread.view(true, 0).entries.len(), 2);
+}
+
 #[test]
 fn the_gh_user_is_asked_once_and_a_failure_is_retried_later() {
     use std::os::unix::fs::PermissionsExt as _;
