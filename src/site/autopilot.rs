@@ -94,8 +94,9 @@ impl Site {
                     continue;
                 };
                 let user = crate::github::url_host(&item.url).and_then(|h| users.get(h));
+                // Only a CI fix is looked for, which a draft's opening does not decide.
                 if let Some(RuleMatch::Launch(plan)) =
-                    autopilot::evaluate_event(event, item, ap, user.map(String::as_str))
+                    autopilot::evaluate_event(event, item, ap, user.map(String::as_str), false)
                     && plan.writable_pr
                 {
                     autopilot::fetch_ci_failure_excerpt_sync(&self.agents, &self.hub, item);
@@ -154,9 +155,13 @@ impl Site {
                 continue;
             };
             let gh_user = crate::github::url_host(&item.url).and_then(|h| gh_users.get(h));
-            let Some(matched) =
-                autopilot::evaluate_event(event, item, ap, gh_user.map(String::as_str))
-            else {
+            let Some(matched) = autopilot::evaluate_event(
+                event,
+                item,
+                ap,
+                gh_user.map(String::as_str),
+                self.draft_opened_here(item),
+            ) else {
                 continue;
             };
             match matched {
@@ -386,10 +391,65 @@ impl Site {
         } else {
             queued.clone()
         };
-        if autopilot::pending_still_applies(entry, &now, ap) {
+        if autopilot::pending_still_applies(entry, &now, ap, self.draft_opened_here(&now)) {
             Ok(now)
         } else {
             Err("Dropped: the item is gone or no longer calls for this")
+        }
+    }
+
+    /// Whether `item` is a draft pull request Postil opened from a thread of its repository,
+    /// which the review rule reviews before it is marked ready
+    /// ([`autopilot::reviews_pull_request`]). Not asked of a ready one, nor of any other item.
+    fn draft_opened_here(&self, item: &HubItem) -> bool {
+        item.kind == WorkKind::PullRequest
+            && item.is_draft
+            && self
+                .repo_at(&item.repo_path)
+                .and_then(|repo| crate::thread::that_opened(&repo, item.number, &item.url))
+                .is_some()
+    }
+
+    /// The repository at `repo_path`: the open one, the Hub's, or opened now.
+    fn repo_at(&self, repo_path: &str) -> Option<std::sync::Arc<crate::repo::Repo>> {
+        self.repo()
+            .ok()
+            .filter(|open| open.root() == Path::new(repo_path))
+            .or_else(|| self.hub.cached_repo(repo_path))
+            .or_else(|| {
+                crate::repo::Repo::open(Path::new(repo_path))
+                    .ok()
+                    .map(std::sync::Arc::new)
+            })
+    }
+
+    /// The agents that wrote pull request `number` of the repository at `repo_path` (at
+    /// `url`), when Postil opened it there ([`crate::run::Runner::pr_authors`]): its review
+    /// prefers others ([`lane::resolve_review_stages`]).
+    pub(super) fn pr_authors(
+        &self,
+        repo_path: &str,
+        number: u64,
+        url: &str,
+    ) -> Vec<crate::agents::AgentChoice> {
+        self.runner_for_repo(Path::new(repo_path))
+            .map_or_else(|_| Vec::new(), |runner| runner.pr_authors(number, url))
+    }
+
+    /// Whether pull request `item` was reviewed at the commit it is at already, or is being
+    /// reviewed, so that marking a reviewed draft ready reviews it again only once a new commit
+    /// comes: as the repository's review pipelines at that commit, started here or in another
+    /// window, and those completed there since cleared, say
+    /// ([`crate::run::Runner::reviewed_at_head`]: one that failed or was stopped reviewed
+    /// nothing). Only when the repository cannot be opened, as Autopilot's history says
+    /// ([`autopilot::AutopilotManager::has_reviewed_head`]).
+    fn reviewed_at_head(&self, item: &HubItem) -> bool {
+        let Some(head) = item.head_oid.as_deref() else {
+            return false;
+        };
+        match self.runner_for_repo(Path::new(&item.repo_path)) {
+            Ok(runner) => runner.reviewed_at_head(item.number, head),
+            Err(_) => self.autopilot.has_reviewed_head(item),
         }
     }
 
@@ -404,7 +464,12 @@ impl Site {
         } else {
             item.kind
         };
-        let stages = match lane::resolve_stages(settings, plan.lane, stage_kind) {
+        let authors = if stage_kind == WorkKind::PullRequest {
+            self.pr_authors(&item.repo_path, item.number, &item.url)
+        } else {
+            Vec::new()
+        };
+        let stages = match lane::resolve_review_stages(settings, plan.lane, stage_kind, &authors) {
             Ok(stages) => stages,
             Err(err) => {
                 return Some((
@@ -464,10 +529,17 @@ impl Site {
     }
 
     /// Returns a duplicate-skip reason when `plan` should not launch because `item` already
-    /// exhausted its retries or is an issue that already has an open pull request.
+    /// exhausted its retries, is an issue that already has an open pull request, or is a pull
+    /// request reviewed at its commit already ([`Self::reviewed_at_head`]).
     fn autopilot_skip_reason(&self, item: &HubItem, plan: &AutopilotPlan) -> Option<String> {
         if let Some(why) = self.autopilot.out_of_tries(item, plan.rule) {
             return Some(why);
+        }
+        if plan.rule == AutopilotRule::ReviewPr && self.reviewed_at_head(item) {
+            return Some(format!(
+                "Skipped: PR #{} was reviewed at this commit already",
+                item.number
+            ));
         }
         if item.kind == WorkKind::Issue
             && let Some(pr) = self.open_pr_for_issue(&item.repo_path, item.number)

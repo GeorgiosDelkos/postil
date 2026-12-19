@@ -715,7 +715,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       "autopilot-review-prs",
       ap.autoReviewPrs,
       () => patch({ autoReviewPrs: !ap.autoReviewPrs }),
-      { label: "Review ready pull requests", disabled: locked() || !ap.enabled },
+      { label: "Review pull requests", disabled: locked() || !ap.enabled },
     );
     const planToggle = toggleSwitch(
       "autopilot-plan-issues",
@@ -768,8 +768,8 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
             { icon: "pilot" },
           ),
           settingRow(
-            "Review ready pull requests",
-            "Read-only: when one opens, and when it gets new commits",
+            "Review pull requests",
+            "Read-only: ready ones, and drafts Postil opened, before you mark them ready",
             reviewToggle,
             { icon: "eye" },
           ),

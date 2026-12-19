@@ -2207,11 +2207,9 @@ impl HubManager {
         drop(writing);
         if inserted {
             (self.notify)();
-            // Opened ready for review: in the snapshot already, so no sync will make the
-            // event of its opening. A draft raises none until it is marked ready.
-            if !opened.is_draft {
-                self.raise_here(&matched_key, opened.number, HubEventKind::PrOpened);
-            }
+            // In the snapshot already, so no sync will make the event of its opening. A draft
+            // raises it too: Autopilot reviews a draft Postil opened before it is marked ready.
+            self.raise_here(&matched_key, opened.number, HubEventKind::PrOpened);
         }
         Some(matched_key)
     }
