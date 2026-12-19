@@ -4,6 +4,7 @@
 
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { hero, iconButton, pill } from "./cockpit-parts.js";
+import { markReadyPill } from "./hub-stages.js";
 import { el, focusUnlessTyping, isComposing, postilCheckbox, showError, showToast } from "./dom.js";
 import { markdownView } from "./markdown-view.js";
 import { parsePatch } from "./patch.js";
@@ -13,6 +14,9 @@ import {
   draftsLeftOut,
   formatPrReviewFixInstructions,
   movedSinceReview,
+  noFindingsText,
+  postedReviewLine,
+  prReviewDock,
   pruneStale,
   shownCommit,
   verdictMeta,
@@ -36,6 +40,9 @@ export function prReviewPanel({
   // Pipelines whose review was posted but not recorded by the server: posting again would post
   // it twice, so Post stays off for them until the page reloads.
   const prPostedUnrecorded = new Set();
+  // Pipelines whose review was just posted from here: once the page reads it back as posted,
+  // Post moves to the drawer, and the focus it had goes to what then leads.
+  const prFocusAfterPost = new Set();
   // Snapshots whose review posted cleanly but whose follow-up Fix PR launch failed: retrying
   // launches only the fix pipeline without posting a duplicate review to GitHub.
   const prPendingFix = new Map();
@@ -468,6 +475,7 @@ export function prReviewPanel({
     let postedSnapshot = null;
     try {
       postedSnapshot = await postPrReview(pr, draft);
+      prFocusAfterPost.add(pr.id);
     } catch (error) {
       prErrors.set(pr.id, String(error?.message ?? error));
       prSubmitting.delete(pr.id);
@@ -924,6 +932,13 @@ export function prReviewPanel({
     return sec;
   }
 
+  // Whether anything of review `pr` is kept or written to post: `[kept, written]`, the kept
+  // findings and diff comments, and the summary.
+  function draftedOf(pr, draft, diffState) {
+    const kept = (pr.findings ?? []).filter((f) => draft.included.has(f.id)).length;
+    return [kept + diffState.draftComments.length > 0, Boolean(draft.summary?.trim())];
+  }
+
   function signatureFor(pr, { activeTab = "review" } = {}) {
     const draft = prDraftFor(pr);
     const diffState = prDiffStateFor(pr.number);
@@ -940,6 +955,8 @@ export function prReviewPanel({
       pr.prReviewSubmitted,
       draft.editingFinding,
       draft.editingFinding === null ? [...draft.edits.entries()] : null,
+      // What the dock leads with turns on whether anything is kept or written to post.
+      draftedOf(pr, draft, diffState),
       diffView.open,
       diffView.loading,
       diffView.error,
@@ -990,7 +1007,9 @@ export function prReviewPanel({
     openFileAtLine(path, line ?? null);
   }
 
-  function build(pr, { activeTab = "review", onTabChange, auditSections = [] } = {}) {
+  // `ready` is what the Review stage says of the pull request while it is an open draft, and
+  // the way to mark it ready (hub-view.js, `draftReviewStep`); null otherwise.
+  function build(pr, { activeTab = "review", onTabChange, auditSections = [], ready = null } = {}) {
     const draft = prDraftFor(pr);
     const diffState = prDiffStateFor(pr.number);
     const diffView = diffViewOf(diffState, pr.id);
@@ -1049,7 +1068,7 @@ export function prReviewPanel({
 
     const countEl = el("span", "num");
     const past = pr.prReviewSubmitted;
-    const posted = past ? `posted before: ${past.verdict}, ${past.commentsCount}` : null;
+    const posted = postedReviewLine(past);
     const head = hero({
       tone: "you",
       icon: "shieldCheck",
@@ -1062,7 +1081,14 @@ export function prReviewPanel({
     let postOnlyBtnEl = null;
     let postBtnEl = null;
     let postBtnLabelEl = null;
+    // What was kept or written when the dock was drawn: once that changes, what leads may too.
+    let drawnDrafted = null;
     const syncSubmitState = () => {
+      const drafted = JSON.stringify(draftedOf(pr, draft, diffState));
+      if (drawnDrafted !== null && drafted !== drawnDrafted) {
+        drawnDrafted = drafted;
+        queueMicrotask(onRedraw);
+      }
       const nFind = includedFindingsCount();
       includedFindingsPill.textContent = `${nFind} of ${findings.length} included`;
       const total = totalToPostCount();
@@ -1074,7 +1100,9 @@ export function prReviewPanel({
       const pendingFix = prPendingFix.has(pr.id);
       const vMeta = pendingFix
         ? { label: "Review posted · Fix pending", tone: "attention" }
-        : verdictMeta(draft.verdict);
+        : pr.prReviewSubmitted
+          ? { label: "Review posted", tone: "done" }
+          : verdictMeta(draft.verdict);
       const verdictEl = head.querySelector(".hub-pane-title");
       verdictEl.textContent = vMeta.label;
       verdictEl.title = vMeta.label;
@@ -1104,6 +1132,8 @@ export function prReviewPanel({
           postLabel = "Fix";
         } else if (showPostAndFix) {
           postLabel = "Post and fix";
+        } else if (alreadySubmitted) {
+          postLabel = "Post again";
         } else if (pr.status === "completed" && total === 0) {
           postLabel = "Approve";
         }
@@ -1151,9 +1181,7 @@ export function prReviewPanel({
     findSec.append(findHead);
 
     if (findings.length === 0) {
-      findSec.append(
-        el("p", "empty work-empty-inline", "No structured agent findings recorded yet."),
-      );
+      findSec.append(el("p", "empty work-empty-inline", noFindingsText(pr.status)));
     } else {
       const list = el("div", "runs-findings-list work-findings-list");
       for (const f of findings) {
@@ -1297,13 +1325,33 @@ export function prReviewPanel({
     postOnlyBtnEl = pill("Post only", () => void submitPrReview(pr, { fixAfter: false }), {
       key: `pr-post-only:${pr.id}`,
     });
+    const dock = prReviewDock({
+      posted: Boolean(pr.prReviewSubmitted),
+      unrecorded: prPostedUnrecorded.has(pr.id),
+      pendingFix: prPendingFix.has(pr.id),
+      canFix: canFixPr && totalToPostCount() > 0,
+      drafted: totalToPostCount() > 0 || Boolean(draft.summary.trim()),
+      ready,
+    });
+    const postLeads = dock.post === "main";
     postBtnEl = pill("Post", null, {
-      main: true,
-      tone: "cyan",
+      main: postLeads,
+      tone: postLeads ? "cyan" : null,
       icon: "arrowUp",
       key: `pr-post:${pr.id}`,
     });
-    postBtnEl.classList.add("dock-main");
+    if (postLeads) postBtnEl.classList.add("dock-main");
+    // Mark ready, as the pull request's Checks side offers it (hub-stages.js, `markReadyPill`).
+    let readyBtnEl = null;
+    if (dock.ready) {
+      readyBtnEl = markReadyPill({
+        standing: ready.standing,
+        main: dock.ready === "main",
+        key: `pr-ready:${pr.id}`,
+        disabled: submitting,
+        run: () => ready.markReady(readyBtnEl),
+      });
+    }
     postBtnLabelEl = postBtnEl.lastChild;
     postBtnEl.addEventListener("click", () => {
       if (prPendingFix.has(pr.id)) {
@@ -1322,6 +1370,7 @@ export function prReviewPanel({
       });
     });
 
+    drawnDrafted = JSON.stringify(draftedOf(pr, draft, diffState));
     syncSubmitState();
     const say = {
       key: `pr-summary:${pr.id}`,
@@ -1336,7 +1385,17 @@ export function prReviewPanel({
       },
       send: null,
     };
-    return { head, tools, acts: [postOnlyBtnEl, postBtnEl], more: [], say, sections };
+    const readyLeads = readyBtnEl?.classList.contains("dock-main") ?? false;
+    const acts = [
+      ...(readyBtnEl && !readyLeads ? [readyBtnEl] : []),
+      ...(dock.post === "more" ? [] : [postOnlyBtnEl, postBtnEl]),
+      ...(readyLeads ? [readyBtnEl] : []),
+    ];
+    const more = dock.post === "more" ? [postBtnEl] : [];
+    const postedNow = Boolean(pr.prReviewSubmitted) || prPostedUnrecorded.has(pr.id);
+    const focusMain = postedNow && prFocusAfterPost.delete(pr.id);
+    // `next`: nothing here leads, so the dock's Next goes last.
+    return { head, tools, acts, more, say, sections, next: dock.next, focusMain };
   }
 
   return {

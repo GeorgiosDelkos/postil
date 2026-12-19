@@ -473,6 +473,11 @@ test("buildUnifiedHubModel preserves submitted read-only PR review alongside wri
   });
   const issue = issueModel.byId.get("issue:/repo::10");
   assert.equal(issue.prThread.id, "R41");
+  // The pull request knows the issue's pipeline opened it; its own writable fix still works on
+  // it, so that is the thread it is pushed and merged from.
+  const pull = issueModel.byId.get("pr:/repo::18");
+  assert.equal(pull.openedBy.id, "R10");
+  assert.equal(pull.prThread, undefined);
   assert.equal(issue.timeline.defaultStageId, "review_ci");
   assert.equal(issue.timeline.stages.find((s) => s.id === "review_ci").state, "attention");
   assert.match(issue.timeline.stages.find((s) => s.id === "review_ci").headline, /Unpushed fixes/);
@@ -665,4 +670,54 @@ test("a fix a later review took the place of is still known not to be pushed", (
   assert.equal(modelOf(settling).byId.get("pr:/repo::18").unpushedFix.outdated, false);
   const now = movedOn.timeline.stages.find((each) => each.id === "review_ci");
   assert.deepEqual([now.next, now.headline], ["submit", "PR review clean · ready to submit"]);
+});
+
+test("a pull request knows the issue pipeline that opened it only while that thread still works", () => {
+  const modelWith = (state) =>
+    buildUnifiedHubModel({
+      hubView: {
+        repos: [{ path: "/repo", name: "repo", selected: true }],
+        items: [
+          {
+            repoPath: "/repo",
+            repoName: "repo",
+            kind: "issue",
+            number: 22,
+            title: "Fees are rounded twice",
+            linkedPr: { number: 23 },
+          },
+          {
+            repoPath: "/repo",
+            repoName: "repo",
+            kind: "pullRequest",
+            number: 23,
+            title: "Round the fees once",
+            isDraft: false,
+            linkedIssues: [22],
+            checks: [],
+          },
+        ],
+      },
+      pipelines: [
+        { id: "R57", kind: "issue", number: 22, lane: "easy", status: "completed", createdAt: 1 },
+      ],
+      threads: {
+        R57: {
+          id: "R57",
+          state,
+          mode: "work",
+          fork: "aaa",
+          tip: "bbb",
+          pullRequest: { url: "https://github.com/o/r/pull/23", state: "open", lastPushed: "bbb" },
+        },
+      },
+      activeRepoPath: "/repo",
+    }).byId.get("pr:/repo::23");
+  const open = modelWith("open");
+  assert.equal(open.openedBy.id, "R57");
+  assert.equal(open.prThread.id, "R57");
+  // Discarded with its pull request still open: nothing here can merge it.
+  const discarded = modelWith("discarded");
+  assert.equal(discarded.openedBy, undefined);
+  assert.equal(discarded.prThread, undefined);
 });

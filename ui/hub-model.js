@@ -305,6 +305,13 @@ function shouldSynthesizeMissingPipeline(pipe, thread, pinnedPipelineIds = null)
   return false;
 }
 
+// Whether `pipeline`, whose thread is `thread`, is at hand here to push and merge the pull
+// request its thread opened: a pipeline of this Postil, its thread open or evicted.
+export function opensHere(pipeline, thread) {
+  if (!pipeline?.id || pipeline.runsElsewhere || thread?.id !== pipeline.id) return false;
+  return Boolean(thread.pullRequest) && ["open", "evicted"].includes(thread.state);
+}
+
 // Builds the unified Hub model for the 3-column layout (Left Bar, Middle Timeline, Workbench).
 export function buildUnifiedHubModel({
   hubView = null,
@@ -516,6 +523,14 @@ export function buildUnifiedHubModel({
         const primaryPr =
           (parentPrNum != null ? children.find((c) => c.number === parentPrNum) : null) ??
           children[0];
+        // The pull request the issue's own thread opened is merged and pushed from that thread,
+        // unless a writable pipeline of the pull request's own works on it: only while the
+        // thread is here and still works (not applied or discarded, which it can be with its
+        // pull request open), as its page offers the merge only then.
+        if (parentPrNum === primaryPr.number && opensHere(parent.pipeline, parent.thread)) {
+          primaryPr.openedBy = parent.pipeline;
+          if (!primaryPr.pipeline?.writablePr) primaryPr.prThread = parent.thread;
+        }
         parent.linkedPrItem = primaryPr.hubItem;
         parent.prReviewPipeline = primaryPr.pipeline;
         parent.submittedPrReview = primaryPr.submittedPrReview ?? null;

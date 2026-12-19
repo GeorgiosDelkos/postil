@@ -724,6 +724,8 @@ fn a_pr_review_reviews_the_pr_s_head_and_submits_through_gh() {
     );
     let submitted = &pipeline(&site, &id)["prReviewSubmitted"];
     assert_eq!(submitted["verdict"], "requestChanges");
+    // What was asked is kept beside what GitHub took, for the page to say why they differ.
+    assert_eq!(submitted["requested"], "requestChanges");
     assert_eq!(submitted["commentsCount"], 1);
 
     // Posted again only from a page that showed it posted.
