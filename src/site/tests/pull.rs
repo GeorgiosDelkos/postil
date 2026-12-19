@@ -663,20 +663,25 @@ fn a_hub_read_of_a_thread_s_pull_request_puts_its_draft_state_in_the_thread() {
     let root = repo.root.to_string_lossy().into_owned();
     // Each read started later than the one before, as fetches do.
     let reads = std::cell::Cell::new(crate::usage::now_secs());
-    let read = |draft: bool| {
+    // Another clone of the repository, which the Hub may watch instead of the open project.
+    let other = crate::testing::TempDir::new("pull-hub-read-draft-clone");
+    crate::repo::Repo::init(other.path()).unwrap();
+    let clone = other.path().to_string_lossy().into_owned();
+    let read_at = |root: &str, draft: bool| {
         reads.set(reads.get() + 1);
-        let mut pr = sample_auto_issue(&root, 7, "one");
+        let mut pr = sample_auto_issue(root, 7, "one");
         pr.kind = WorkKind::PullRequest;
         pr.url.clone_from(&url);
         pr.is_draft = draft;
         // An issue of the same number is no pull request of the thread's.
-        let mut issue = sample_auto_issue(&root, 7, "one");
+        let mut issue = sample_auto_issue(root, 7, "one");
         issue.url.clone_from(&url);
         issue.is_draft = !draft;
-        site.follow_pull_drafts(&root, &[issue, pr], reads.get());
+        site.follow_pull_drafts(root, &[issue, pr], reads.get());
         let (_, raw) = get(&site, "postil://localhost/api/thread?id=R1");
         serde_json::from_str::<serde_json::Value>(&raw).unwrap()["pullRequest"].clone()
     };
+    let read = |draft: bool| read_at(&root, draft);
     assert_eq!(read(false)["isDraft"], false);
     assert_eq!(read(true)["isDraft"], true);
     let pull = read(false);
@@ -684,6 +689,8 @@ fn a_hub_read_of_a_thread_s_pull_request_puts_its_draft_state_in_the_thread() {
         (&pull["isDraft"], &pull["state"]),
         (&false.into(), &"open".into())
     );
+    // Read through the other clone: the open project's thread, which the page shows, follows.
+    assert_eq!(read_at(&clone, true)["isDraft"], true);
 }
 
 /// The Hub's own sync, as the scheduler runs it on the site, reads the thread's draft marked
