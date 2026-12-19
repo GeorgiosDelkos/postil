@@ -2823,12 +2823,20 @@ fn a_sync_waits_out_a_stuck_window_once_then_only_tries_its_lock_until_it_is_fre
     assert_eq!(count_calls(&fake, "issue list"), lists + 2);
     assert!(stuck(&fake), "still held");
 
-    // Let go, the lock is taken again, and the other window is no longer taken as stuck.
+    // Let go, the lock is taken again, and the other window is no longer taken as stuck. A
+    // sync only tries it, so one that a forked child's copy of the lock beat (see
+    // `hold_fetch_once_free`) leaves it to the next.
     drop(other);
-    drop(hold_fetch_once_free(&repo));
-    autopilot_at_a_minute(&fake, 120);
-    fake.sync(false);
-    assert!(!stuck(&fake));
+    let deadline = std::time::Instant::now() + FORKED_COPY_WAIT;
+    loop {
+        autopilot_at_a_minute(&fake, 120);
+        fake.sync(false);
+        if !stuck(&fake) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never taken again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
