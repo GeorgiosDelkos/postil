@@ -2170,15 +2170,21 @@ export function hubView({
       dom.notice.replaceChildren();
       return;
     }
-    const row = el("button", "sheet-row is-link tone-you");
+    const row = el("button", `sheet-row is-link ${fix.outdated ? "tone-rest" : "tone-you"}`);
     row.type = "button";
     row.dataset.focusKey = "fix-notice";
     row.dataset.shown = String(fix.shown);
-    row.append(uiIcon("cloud"), el("span", "sheet-row-text", fix.text));
+    row.dataset.outdated = String(fix.outdated);
+    row.append(
+      uiIcon(fix.outdated ? "alertCircle" : "cloud"),
+      el("span", "sheet-row-text", fix.text),
+    );
     row.append(el("span", "sheet-row-say", fix.shown ? "Back" : "Open"));
     row.title = fix.shown
       ? "Back to what this pull request's page showed"
-      : "Open the fix's thread, where its commits are pushed from";
+      : fix.outdated
+        ? "Open the fix's thread, to read it or drop it"
+        : "Open the fix's thread, where its commits are pushed from";
     row.addEventListener("click", () => {
       ui.fixShownByItem.set(selected.id, { pipelineId: fix.pipelineId, shown: !fix.shown });
       render();

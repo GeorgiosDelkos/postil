@@ -143,6 +143,15 @@ Rules for this app:
   the same pull request holds commits it has not pushed (the fix of those checks, usually),
   the lane asks for the push, and the opened item has one row under its stages that says so
   and shows that pipeline's thread, where Push is the main action; the row leads back too.
+  Commits made on a head the pull request has moved on from are out of date, not to push:
+  GitHub's head, as the Hub read it, is not the commit last pushed, which the push is leased
+  on. That head is believed only when its full fetch started after the last push was
+  recorded (`headAsOf`, `lastPushedAt`; a pipeline records the head `gh` gives as it starts,
+  which the Hub may not have read yet) and not while Postil's own change settles; commits
+  GitHub's head already is were pushed from elsewhere. The row says so in words, the lane and
+  its page lead with what the pull request itself waits for, and the thread leads nothing:
+  it offers no Push, Mark ready or Merge (which would refuse its commits), only to be read
+  or dropped. Another repository's pipeline is read the same way (`thread::unpushed`).
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
   anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
@@ -952,19 +961,23 @@ patterns.
   worktree by deleting git's record of it, the lock with it, so it never unlocks one. Chosen
   2026-11-25 over locking only while a run is live, which the design said before: that takes
   two git calls per run and a sweep to unlock what a crash left locked, and guards less.
-- **The record** is `<git dir>/postil/threads.json` (version 6), one entry per thread: `id`,
+- **The record** is `<git dir>/postil/threads.json` (version 7), one entry per thread: `id`,
   its first run; `path`, the worktree's absolute path; `branch`; `fork`, the commit it starts
   from; `base`, the branch `HEAD` was on at send; `tip`, the last commit Postil made or found,
   before or after a run; `lastRun`, when its latest run started, in milliseconds since the
   Unix epoch; `skipped`, what the worktree was not given; and `state`: `open`, `evicted`,
   `applied` or `discarded`; and `pullRequest`, once one is opened, with its `url` and `state`
   (`open`, `merged` or `closed`) as last read, `isDraft` and `lastPushed` (the tip last pushed
-  to it), and `targetRef`, the branch on the remote a push goes to when it is not the thread's
-  own; and `mode`, `work` or `read` (an ask's thread, which clones no build folders and cannot
-  be applied, reviewed or opened as a pull request). Only version 6 is read (decided with the
-  owner on 2026-12-10): a record of any other version, older or newer, is refused with its
-  version named and left as it is, never read as no threads, since the sweep would then free
-  the worktrees its threads use.
+  to it, or the head `gh` gave as a pipeline of the pull request started), `lastPushedAt`
+  (when that was recorded, in seconds), and `targetRef`, the branch on the remote a push goes
+  to when it is not the thread's own; and `mode`, `work` or `read` (an ask's thread, which
+  clones no build folders and cannot be applied, reviewed or opened as a pull request). Only
+  version 7 is read, and version 6, which lacks only `lastPushedAt` and is read as it is
+  (decided with the owner on 2026-12-10 that no older shape is read; version 6 is the shape of
+  7 with one optional field fewer, and an older Postil, whose record denies unknown fields,
+  would otherwise fail on the new field rather than refuse the version): a record of any
+  other version, older or newer, is refused with its version named and left as it is, never
+  read as no threads, since the sweep would then free the worktrees its threads use.
   A change reads the file, changes one thread and writes it whole, under `threads.lock`; one
   that waits more than 2 s for the lock fails as a conflict (409) and changes nothing. A new
   thread is written
@@ -1656,7 +1669,8 @@ engineer turns on one by one.
   **The fix comes before the review.** While the CI-fix rule is on, a review waits in the
   queue (`deferredCiFix`) as long as a fix of its pull request's failing checks is queued or
   under way: a pipeline that fixes them is running, in this window or another, or ended at
-  the review's commit with commits its thread has not pushed yet. A review beside the fix
+  the review's commit with commits its thread has not pushed yet (one that ended at an older
+  commit is out of date, and is not waited for). A review beside the fix
   would read the failing commit and ask for changes the fix makes. Once the fix's commit is
   pushed the queued review is let go (its commit is no longer the pull request's), and the
   new commit's event plans the review of the fixed code. When no fix is coming the review
@@ -1781,7 +1795,10 @@ engineer turns on one by one.
   unless the branch was pushed to meanwhile. Every push to a pull request, the button's
   too, goes onto the head last pushed or given by `gh` (`--force-with-lease` on that commit,
   still a fast-forward): a branch deleted since, its pull request merged, is not made again,
-  and one moved since is not pushed to. Autopilot does not take the step, and leaves the
+  and one moved since is not pushed to. Such a refusal (git's "stale info", or no
+  fast-forward) is said in words, that the branch changed or was deleted on GitHub since
+  Postil last pushed to it and nothing was pushed; git's command and output are kept beside
+  them (`pullRequestWork.detail`, the error's and Autopilot's note's hover text). Autopilot does not take the step, and leaves the
   work for the engineer as their own pipeline would, when:
   - the pipeline stopped for a decision, failed or was stopped: only one that ran through
     to its end is finished. One the engineer's answer to its decision then completes is

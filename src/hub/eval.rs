@@ -2288,6 +2288,7 @@ rl.on('line', (line) => {{
                 state: PullState::Open,
                 is_draft: Some(false),
                 has_unpushed_commits: false,
+                out_of_date: false,
             }),
         ));
         assert!(!is_evaluation_stale(
@@ -2320,6 +2321,7 @@ rl.on('line', (line) => {{
                 state: PullState::Closed,
                 is_draft: Some(false),
                 has_unpushed_commits: false,
+                out_of_date: false,
             }),
         ));
         assert!(is_evaluation_stale(&closed_pr, Some("h1"), 3600, 10_000));

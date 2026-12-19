@@ -13,6 +13,7 @@ import {
   openPrInfo,
   prQuickFixAction,
   summarizePrReadiness,
+  unpushedState,
 } from "./hub.js";
 import { isFailingCheck, isPipelineActive, prNumberOf } from "./runs-overview.js";
 import {
@@ -33,16 +34,23 @@ export function effectiveStagePr(item, pipe = null) {
   );
 }
 
-// Whether local worktree commits exist that have not yet been pushed to the open PR branch.
-export function hasUnpushedStageCommits(item, pr = null) {
+// Where the stage's own commits stand against the open PR branch (`unpushedState`): "none",
+// "push", or "outdated" when they were made on a head the pull request moved on from.
+export function stageCommitsState(item, pr = null) {
   const effective = pr ?? effectiveStagePr(item, item?.pipeline);
-  if (!effective) return false;
-  if (effective.hasUnpushedCommits) return true;
+  if (!effective) return "none";
+  if (effective.hasUnpushedCommits) return "push";
+  if (effective.outOfDate) return "outdated";
   const activeThread = item?.prThread?.pullRequest ? item.prThread : item?.thread;
-  if (activeThread?.state === "discarded") return false;
-  const tip = activeThread?.tip ?? null;
-  const lastPushed = effective.lastPushed ?? null;
-  return Boolean(tip && lastPushed && tip !== lastPushed);
+  if (activeThread?.state === "discarded") return "none";
+  const hub = item?.kind === "pr" ? item.hubItem : item?.linkedPrItem;
+  return unpushedState(effective, activeThread?.tip ?? null, hub);
+}
+
+// Whether local worktree commits exist that have not yet been pushed to the open PR branch, and
+// may be: not those made on a head the pull request moved on from.
+export function hasUnpushedStageCommits(item, pr = null) {
+  return stageCommitsState(item, pr) === "push";
 }
 
 // Summarizes the Code Review row of the Merge Readiness Checklist consistently with
@@ -342,18 +350,22 @@ export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) 
 // hub-model.js): `{ pipelineId, text, shown }`, or null when none waits. `shown` is whether the
 // page shows the fix's thread in place of its own pipeline: as the engineer `chose` of this
 // fix (`{ pipelineId, shown }`; a choice of an earlier fix says nothing of a later one), and
-// until then when pushing is what the Review stage, the one open, waits for.
+// until then when pushing is what the Review stage, the one open, waits for. A fix made on a
+// head the pull request moved on from (`outdated`) is said to be out of date, and never leads.
 export function fixNoticeOf(item, stage, chose = null) {
   const fix = item?.unpushedFix ?? null;
   if (!fix || !item.isActiveRepo) return null;
   const leads = stage?.id === "review_ci" && stage.next === "push" && Boolean(stage.unpushedFix);
   const shown = chose?.pipelineId === fix.pipelineId ? chose.shown : leads;
   const by = fix.agent || "an agent";
-  return {
-    pipelineId: fix.pipelineId,
-    text: shown ? `The fix by ${by}, not pushed yet` : `A fix by ${by} is not pushed yet`,
-    shown,
-  };
+  const text = fix.outdated
+    ? shown
+      ? `The earlier fix by ${by}, out of date: the pull request moved on after it`
+      : `An earlier fix by ${by} is out of date: the pull request moved on after it`
+    : shown
+      ? `The fix by ${by}, not pushed yet`
+      : `A fix by ${by} is not pushed yet`;
+  return { pipelineId: fix.pipelineId, text, shown, outdated: Boolean(fix.outdated) };
 }
 
 // Whether the embedded side of an issue's Review stage is the work that built it: so it is
@@ -1067,7 +1079,8 @@ export function buildMergeChecklistStage(
   const failingChecks = checks.filter(isFailingCheck).length;
   const pendingChecks = checks.filter((c) => checkBucket(c) === "running").length;
   const conflicts = Boolean(prHub && isConflictingPr(prHub));
-  const unpushed = hasUnpushedStageCommits(item, prThread);
+  const commits = stageCommitsState(item, prThread);
+  const unpushed = commits === "push";
   const codeReviewRow = summarizeMergeCodeReview(item, { prHub, prThread, unpushed });
 
   const some = (n, word) => `${n} ${word}`;
@@ -1108,6 +1121,14 @@ export function buildMergeChecklistStage(
       tone: "attention",
       title: "commits in the worktree are to be pushed before the merge",
     });
+  } else if (commits === "outdated") {
+    items.push({
+      label: "Commits",
+      icon: "cloud",
+      value: "Out of date",
+      tone: "neutral",
+      title: "the work's commits were made on a head the pull request moved on from: not to push",
+    });
   }
 
   const acts = [];
@@ -1131,9 +1152,19 @@ export function buildMergeChecklistStage(
       : null;
   if (canOpenEmbedded && onOpenEmbeddedControls) {
     // The work's own dock merges or pushes: this one says which is next there.
-    const next = unpushed ? "Push…" : conflicts ? "Merge or push" : "Merge…";
+    const next =
+      commits === "outdated"
+        ? "Open the work…"
+        : unpushed
+          ? "Push…"
+          : conflicts
+            ? "Merge or push"
+            : "Merge…";
     const open = mainPill(next, "gitMerge", () => onOpenEmbeddedControls(), "cyan");
-    if (ready || reviewFirst) open.classList.remove("is-main", "dock-main", "tone-cyan");
+    // Out of date, the work's dock has nothing to merge or push: it leads nothing.
+    if (ready || reviewFirst || commits === "outdated") {
+      open.classList.remove("is-main", "dock-main", "tone-cyan");
+    }
     acts.push(open);
   } else if (!item.isActiveRepo && item.pipeline && onSwitchRepo) {
     acts.push(pill(`Switch to ${item.repoName}`, () => onSwitchRepo(), { icon: "arrowRight" }));

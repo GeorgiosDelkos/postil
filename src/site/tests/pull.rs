@@ -521,6 +521,48 @@ fn push_sends_the_thread_s_new_commits_to_its_open_pull_request() {
     );
 }
 
+/// A push onto a branch that moved on the remote since it was last pushed is refused, and
+/// the thread says so in words, not with git's command line.
+#[test]
+fn a_push_onto_a_branch_that_moved_says_so_in_words() {
+    let (repo, site, nudges, _gh, bare) = published("pull-push-moved");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    let branch = opened["branch"].as_str().unwrap().to_owned();
+
+    // Someone else pushes to the pull request's branch: trunk's commit, not past the tip.
+    repo.git(&[
+        "push",
+        "--quiet",
+        "--force",
+        "origin",
+        &format!("trunk:{branch}"),
+    ]);
+    let moved = git_out(&bare, &["rev-parse", &format!("refs/heads/{branch}")]);
+    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+    fs::write(worktree.join("more.txt"), "more\n").unwrap();
+    git_out(&worktree, &["add", "more.txt"]);
+    git_out(&worktree, &["commit", "--quiet", "-m", "More"]);
+
+    assert_eq!(ask(&site, "pr/push", "R1").0, StatusCode::OK);
+    let record = settled(&site, &nudges, "R1");
+    assert_eq!(
+        record["pullRequestWork"]["error"],
+        "the pull request's branch changed or was deleted on GitHub since Postil last pushed to it; nothing was pushed",
+        "{record}"
+    );
+    let detail = record["pullRequestWork"]["detail"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(detail.contains("--force-with-lease"), "{record}");
+    assert_eq!(
+        git_out(&bare, &["rev-parse", &format!("refs/heads/{branch}")]),
+        moved,
+        "nothing was pushed"
+    );
+}
+
 #[test]
 fn a_pull_request_s_comments_are_listed_or_their_failure_said() {
     let (repo, site, _nudges, gh, _bare) = published("pull-pr-comments-route");

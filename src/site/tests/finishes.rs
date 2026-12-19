@@ -523,7 +523,10 @@ fn a_fix_the_remote_refuses_is_not_forced_and_says_why() {
     let id = done["id"].as_str().unwrap();
     assert_eq!(done["autopilotEnd"]["state"], "failed", "{done}");
     let why = done["autopilotEnd"]["why"].as_str().unwrap().to_owned();
-    assert!(why.contains("git push"), "{why}");
+    assert_eq!(
+        why,
+        "the pull request's branch changed or was deleted on GitHub since Postil last pushed to it; nothing was pushed"
+    );
     assert_eq!(
         git_out(&bare, &["rev-parse", "refs/heads/feature/fix"]),
         moved,
@@ -560,6 +563,11 @@ fn a_fix_of_a_pull_request_whose_branch_is_gone_is_not_pushed() {
     site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
     let done = stepped(&site, 12);
     assert_eq!(done["autopilotEnd"]["state"], "failed", "{done}");
+    assert_eq!(
+        done["autopilotEnd"]["why"],
+        "the pull request's branch changed or was deleted on GitHub since Postil last pushed to it; nothing was pushed",
+        "said in words, as for a branch that moved"
+    );
     let branches = git_out(&bare, &["branch", "--list", "feature/fix"]);
     assert!(branches.trim().is_empty(), "made again: {branches}");
 }

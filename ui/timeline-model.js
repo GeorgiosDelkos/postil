@@ -4,7 +4,14 @@
 // telemetry chips, previews, action hints, and deterministic auto-stage focus.
 // Kept completely free of DOM globals so `node --test` tests every state directly.
 
-import { filesLabel, formatAge, isConflictingPr, laneLabel, summarizePrReadiness } from "./hub.js";
+import {
+  filesLabel,
+  formatAge,
+  isConflictingPr,
+  laneLabel,
+  summarizePrReadiness,
+  unpushedState,
+} from "./hub.js";
 import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
 import { foldRun, isLive, openPermission, openQuestion } from "./run.js";
 import { isFailingCheck, prNumberOf } from "./runs-overview.js";
@@ -801,11 +808,15 @@ function buildReviewAndCiStage({
   const prDraft = prItem ? Boolean(prItem.isDraft) : pr ? pr.isDraft !== false : false;
   const threadMatchesPr =
     pr?.state === "open" && (!prNumber || Number(prNumberOf(pr.url)) === prNumber);
+  // Commits made on a head the pull request has moved on from are no push (`unpushedState`;
+  // `hasUnpushedCommits` of another repository's pipeline says so already).
   const ahead = Boolean(
     prOpen &&
-    ((threadMatchesPr && pr?.lastPushed && thread?.tip && pr.lastPushed !== thread.tip) ||
+    ((threadMatchesPr && unpushedState(pr, thread?.tip, prItem) === "push") ||
       pr?.hasUnpushedCommits),
   );
+  // Another pipeline's fix that may still be pushed; one out of date leads nothing.
+  const fixToPush = unpushedFix && !unpushedFix.outdated ? unpushedFix : null;
   const readiness = prItem ? summarizePrReadiness(prItem) : null;
   const hasConflicts = isConflictingPr(prItem);
   // Just pushed to or marked ready: the checks the Hub holds are of before.
@@ -873,7 +884,7 @@ function buildReviewAndCiStage({
   // Failing checks or conflicts come before what a review of the pull request left to do (a
   // failed or stopped one to run again, a finished one to post): the fix changes the code
   // that review read. Commits not pushed come first still, as they may be the fix.
-  const checksLead = prOpen && !ahead && !unpushedFix && (hasConflicts || hasFailingCi);
+  const checksLead = prOpen && !ahead && !fixToPush && (hasConflicts || hasFailingCi);
   const standing = reviewStanding({
     postFix,
     lane,
@@ -985,10 +996,10 @@ function buildReviewAndCiStage({
       next = "push";
       headline = "Unpushed fixes ready to push";
       actionHint = "Review & Push Updates →";
-    } else if (unpushedFix && !ahead) {
+    } else if (fixToPush && !ahead) {
       state = "attention";
       next = "push";
-      headline = `A fix by ${unpushedFix.agent || "an agent"} is not pushed yet`;
+      headline = `A fix by ${fixToPush.agent || "an agent"} is not pushed yet`;
       subline = "Its commits wait in the fix's own thread";
       actionHint = "Open the Fix →";
     } else if (prReviewFailed && !olderReadOnlyReview && !checksLead) {

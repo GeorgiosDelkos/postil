@@ -60,7 +60,7 @@ import {
   formatClearDoneToast,
   formatFreedBytes,
 } from "./runs-view-turns.js";
-import { prStanding } from "./hub.js";
+import { prStanding, unpushedState } from "./hub.js";
 import { markReadyPill } from "./hub-stages.js";
 import { toggleSwitch } from "./settings-controls.js";
 import { reviewCandidates } from "./settings.js";
@@ -122,15 +122,24 @@ const isAhead = ({ pullRequest: pr, tip }) =>
 
 // What the work of a finished run or pipeline waits for, from its thread `record`, or how it
 // ended: `{ title, tone, icon }`, null without a record. `standing` is what GitHub says of merging
-// its pull request (hub.js, `prStanding`).
-export function readyState(record, standing = null) {
+// its pull request (hub.js, `prStanding`); `commits`, where its commits stand against it (hub.js,
+// `unpushedState`): "outdated" when made on a head the pull request moved on from, which no push
+// can send.
+export function readyState(
+  record,
+  standing = null,
+  commits = isAhead(record ?? {}) ? "push" : "none",
+) {
   if (!record) return null;
   const pr = record.pullRequest;
   const at = (title, tone, icon) => ({ title, tone, icon });
   if (pr?.state === "merged") return at("Merged", "done", "gitMerge");
   if (pr?.state === "closed") return at("Pull request closed", "rest", "close");
   if (pr) {
-    if (isAhead(record)) return at("New commits to push", "you", "pr");
+    if (commits === "outdated") {
+      return at("Out of date: the pull request moved on after this fix", "rest", "alertCircle");
+    }
+    if (commits === "push") return at("New commits to push", "you", "pr");
     if (pr.isDraft !== false) return at("Draft pull request is open", "you", "prDraft");
     if (standing === "conflicts") return at("Conflicts with the base", "fail", "alertCircle");
     if (standing === "failing") return at("Checks are failing", "fail", "alertCircle");
@@ -1187,7 +1196,7 @@ export function runsView({
     } else {
       const state = going
         ? { title: "Starting the next stage", tone: "work", icon: "bolt" }
-        : (readyState(record, standingOf(record)) ?? {
+        : (readyState(record, standingOf(record), commitsOf(record)) ?? {
             title: "Finished",
             tone: "done",
             icon: "check",
@@ -2094,7 +2103,9 @@ export function runsView({
         who: turnsOnly ? `Run · ${root.agent}` : root.agent,
         said: [root.id, ...(parts?.info ?? [])],
         review,
-        settled: wasSettled(record) ? readyState(record, standingOf(record)) : null,
+        settled: wasSettled(record)
+          ? readyState(record, standingOf(record), commitsOf(record))
+          : null,
       }),
       { tools, acts, more, drawer },
     );
@@ -2223,6 +2234,21 @@ export function runsView({
     const pr = record?.pullRequest;
     return pr ? prStanding(hubPrOf(Number(prNumberOf(pr.url)))) : null;
   }
+
+  // Where the commits of thread `record` stand against its pull request as the Hub last read
+  // it (hub.js, `unpushedState`): "none", "push", or "outdated".
+  function commitsOf(record) {
+    const pr = record?.pullRequest;
+    if (!pr) return "none";
+    return unpushedState(pr, record.tip, hubPrOf(Number(prNumberOf(pr.url))));
+  }
+
+  // Whether thread `record` has commits not pushed that were made on a head its pull request
+  // has moved on from since: a push of them is refused.
+  const outdatedOf = (record) => commitsOf(record) === "outdated";
+
+  // Whether thread `record` has commits not pushed that a push can send.
+  const pushableOf = (record) => commitsOf(record) === "push";
 
   function extrasSig(threadId) {
     const extras = ui.prExtras.get(threadId);
@@ -2404,7 +2430,7 @@ export function runsView({
         thread: record,
         prItem,
         pr,
-        ahead: isAhead(record),
+        ahead: pushableOf(record),
       }),
       prItem,
       workAt: Math.max(0, ...(workIds ?? []).map(runAt)),
@@ -2546,50 +2572,59 @@ export function runsView({
       acts.push(main(isIssuePipeline ? openPr(true) : apply(true)));
       more.push(isIssuePipeline ? apply(false) : openPr(false), cleanup("Discard"));
     } else if (actionable && pr.state === "open") {
-      const ahead = isAhead(record);
+      const ahead = pushableOf(record);
+      // Made on a head the pull request moved on from: nothing to push, only to read or drop.
+      const outdated = outdatedOf(record);
       const isDraft = pr.isDraft !== false;
       // While a merge is under way its banner holds the ways on: nothing leads over it, and
       // Push and Mark ready, which the server refuses half merged, are not put forward.
       const merging = Array.isArray(record.mergeUnderWay);
-      const next = merging ? null : prNextStep({ ahead, isDraft, standing });
+      // Out of date, nothing leads either: no push can send the commits, and a merge, which
+      // would end the thread, is refused while they are not pushed.
+      const next = merging || outdated ? null : prNextStep({ ahead, isDraft, standing });
       const unreviewed = next === "review" || next === "fix";
       // Nothing is the main thing to do while the checks run or fail; Merge stays at hand.
       const held = !["clear", null].includes(standingOf(record));
       // New commits are reviewed before they are pushed; otherwise a review is the rarer wish.
       if (reviewControl && !unreviewed) (ahead ? acts : more).push(reviewControl);
       const buttons = {
-        push: onPr("Push", "api/thread/pr/push", {
-          key: `push:${root.id}`,
-          main: next === "push",
-          tone: next === "push" ? "cyan" : null,
-          icon: "cloud",
-        }),
-        ready: isDraft
-          ? markReadyPill({
-              standing,
-              main: next === "ready",
-              key: `ready:${root.id}`,
-              disabled,
-              run: () =>
-                void runThreadPrAction(root.id, "api/thread/pr/ready", { thread: root.id }),
-            })
-          : null,
-        merge: confirmPill(
-          "Merge",
-          () =>
-            void runThreadPrAction(root.id, "api/thread/pr/merge", {
-              thread: root.id,
-              method: "merge",
-              cleanup: true,
+        push: outdated
+          ? null
+          : onPr("Push", "api/thread/pr/push", {
+              key: `push:${root.id}`,
+              main: next === "push",
+              tone: next === "push" ? "cyan" : null,
+              icon: "cloud",
             }),
-          {
-            key: `merge:${root.id}`,
-            main: next === "merge" && !held,
-            tone: next === "merge" && !held ? "cyan" : null,
-            disabled,
-            icon: "gitMerge",
-          },
-        ),
+        ready:
+          isDraft && !outdated
+            ? markReadyPill({
+                standing,
+                main: next === "ready",
+                key: `ready:${root.id}`,
+                disabled,
+                run: () =>
+                  void runThreadPrAction(root.id, "api/thread/pr/ready", { thread: root.id }),
+              })
+            : null,
+        merge: outdated
+          ? null
+          : confirmPill(
+              "Merge",
+              () =>
+                void runThreadPrAction(root.id, "api/thread/pr/merge", {
+                  thread: root.id,
+                  method: "merge",
+                  cleanup: true,
+                }),
+              {
+                key: `merge:${root.id}`,
+                main: next === "merge" && !held,
+                tone: next === "merge" && !held ? "cyan" : null,
+                disabled,
+                icon: "gitMerge",
+              },
+            ),
       };
       for (const [id, button] of Object.entries(buttons)) {
         if (button && id !== next && !(id === "ready" && unreviewed)) more.push(button);
@@ -2622,8 +2657,9 @@ export function runsView({
       more.push(
         apply(false),
         onPr("Refresh", "api/thread/pr/state", { key: `refresh-pr:${root.id}`, icon: "refresh" }),
-        cleanup("Discard"),
       );
+      // Out of date, dropping the work is what is left to do with it, at hand.
+      (outdated ? acts : more).push(cleanup("Discard"));
     } else if (actionable) {
       // Merged or closed, with local commits or edits that are nowhere else.
       const ahead = isAhead(record);
@@ -2658,13 +2694,21 @@ export function runsView({
     }
 
     // What Autopilot did not do for its own pipeline, and why; its failure is said once.
-    const stepNote = autopilotStepNote(pipeline, { hasPr: Boolean(pr), ahead: isAhead(record) });
+    const stepNote = autopilotStepNote(pipeline, { hasPr: Boolean(pr), ahead: pushableOf(record) });
     const prError = record.pullRequestWork?.kind === "failed" ? record.pullRequestWork.error : null;
     if (prError !== null && prError !== stepNote?.why) {
-      sections.push(el("div", "hub-banner tone-error", `PR error: ${prError}`));
+      const banner = el("div", "hub-banner tone-error", `PR error: ${prError}`);
+      // What the failing command said, when the error says it in plain words.
+      if (record.pullRequestWork.detail) banner.title = record.pullRequestWork.detail;
+      sections.push(banner);
     }
     if (stepNote) {
-      sections.push(el("div", `hub-banner tone-${stepNote.tone} autopilot-step`, stepNote.text));
+      const note = el("div", `hub-banner tone-${stepNote.tone} autopilot-step`, stepNote.text);
+      // What the failing command said, when its error, the note's reason, says it in words.
+      if (stepNote.why === prError && record.pullRequestWork.detail) {
+        note.title = record.pullRequestWork.detail;
+      }
+      sections.push(note);
     }
     const doing = pullWorkText(record.pullRequestWork);
     if (doing) sections.push(el("div", "hub-banner tone-info", doing));

@@ -11,6 +11,7 @@ import {
   fixNoticeOf,
   hasDualPlanModes,
   hasUnpushedStageCommits,
+  stageCommitsState,
   itemHasPr,
   markReadyAsk,
   markReadyPill,
@@ -397,6 +398,29 @@ test("hasUnpushedStageCommits pairs tip with the thread that owns pullRequest an
     },
   };
   assert.equal(hasUnpushedStageCommits(activePrThread), true);
+  // Pushed onto "old-sha", which GitHub's head still is; moved on from it, read since the
+  // push, nothing can be pushed; at the tip, pushed from elsewhere.
+  const at = (headOid, headAsOf = 1) => ({
+    ...activePrThread,
+    kind: "pr",
+    hubItem: { headOid, headAsOf },
+  });
+  assert.equal(stageCommitsState(at("old-sha")), "push");
+  assert.equal(stageCommitsState(at("moved-sha")), "outdated");
+  assert.equal(hasUnpushedStageCommits(at("moved-sha")), false);
+  assert.equal(stageCommitsState(at("moved-sha", null)), "push", "not read since");
+  assert.equal(stageCommitsState(at("new-local-sha")), "none");
+  const issue = {
+    ...activePrThread,
+    kind: "issue",
+    linkedPrItem: { headOid: "moved-sha", headAsOf: 1 },
+  };
+  assert.equal(stageCommitsState(issue), "outdated");
+  // Another repository's pipeline: its summary says so.
+  const summary = (pullRequest) => ({ kind: "pr", pipeline: { pullRequest } });
+  assert.equal(stageCommitsState(summary({ state: "open", outOfDate: true })), "outdated");
+  assert.equal(stageCommitsState(summary({ state: "open", hasUnpushedCommits: true })), "push");
+  assert.equal(stageCommitsState(summary({ state: "open" })), "none");
 });
 
 test("summarizeMergeCodeReview requires clean or pushed-fix review before marking green", () => {
@@ -954,6 +978,7 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
     pipelineId: "R3",
     text: "The fix by Claude, not pushed yet",
     shown: true,
+    outdated: false,
   });
   // The engineer went back to the page's own pipeline, or opened the fix from another stage.
   const chose = (shown, pipelineId = "R3") => ({ pipelineId, shown });
@@ -961,6 +986,7 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
     pipelineId: "R3",
     text: "A fix by Claude is not pushed yet",
     shown: false,
+    outdated: false,
   });
   assert.equal(
     fixNoticeOf(item, { id: "merge", next: "push", unpushedFix }, chose(true)).shown,
@@ -985,6 +1011,18 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
     fixNoticeOf({ ...item, unpushedFix: { pipelineId: "R3", agent: "" } }, waits, chose(false))
       .text,
     "A fix by an agent is not pushed yet",
+  );
+  // A fix made on a head the pull request moved on from is out of date, whatever leads.
+  const stale = { ...item, unpushedFix: { ...unpushedFix, outdated: true } };
+  assert.deepEqual(fixNoticeOf(stale, { id: "review_ci", next: "merge", unpushedFix }), {
+    pipelineId: "R3",
+    text: "An earlier fix by Claude is out of date: the pull request moved on after it",
+    shown: false,
+    outdated: true,
+  });
+  assert.equal(
+    fixNoticeOf(stale, waits, chose(true)).text,
+    "The earlier fix by Claude, out of date: the pull request moved on after it",
   );
   // No fix waits, or its thread is another repository's, which this window cannot show.
   assert.equal(fixNoticeOf({ ...item, unpushedFix: null }, waits), null);

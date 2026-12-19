@@ -41,6 +41,9 @@ pub(crate) struct HubPipelinePrSummary {
     pub(crate) is_draft: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) has_unpushed_commits: bool,
+    /// Its thread's commits not pushed were made on a head the pull request moved on from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) out_of_date: bool,
 }
 
 /// Compact summary of the active or latest lane pipeline for a Hub issue/PR.
@@ -162,7 +165,28 @@ pub(crate) fn index_best_pipeline_briefs<'a>(
 #[derive(Clone)]
 struct ThreadBrief {
     state: crate::thread::State,
-    pull_request: Option<HubPipelinePrSummary>,
+    tip: String,
+    pull_request: Option<crate::thread::PullRequest>,
+}
+
+impl ThreadBrief {
+    /// Its pull request as the Hub shows it, `head` being GitHub's head of it and
+    /// `head_as_of` since when that is known (as [`summarize_pipeline`] takes them).
+    fn pr_summary(
+        &self,
+        head: Option<&str>,
+        head_as_of: Option<u64>,
+    ) -> Option<HubPipelinePrSummary> {
+        let pr = self.pull_request.as_ref()?;
+        let unpushed = crate::thread::unpushed(pr, &self.tip, head, head_as_of);
+        Some(HubPipelinePrSummary {
+            url: pr.url.clone(),
+            state: pr.state,
+            is_draft: pr.is_draft,
+            has_unpushed_commits: unpushed == crate::thread::Unpushed::ToPush,
+            out_of_date: unpushed == crate::thread::Unpushed::OutOfDate,
+        })
+    }
 }
 
 struct CachedDiskPipelines {
@@ -273,24 +297,12 @@ fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
     let by_id: HashMap<String, ThreadBrief> = list
         .into_iter()
         .map(|t| {
-            let tip = t.tip;
-            let pull_request = t.pull_request.map(|pr| {
-                let has_unpushed_commits = pr
-                    .last_pushed
-                    .as_deref()
-                    .is_some_and(|pushed| pushed != tip);
-                HubPipelinePrSummary {
-                    url: pr.url,
-                    state: pr.state,
-                    is_draft: pr.is_draft,
-                    has_unpushed_commits,
-                }
-            });
             (
                 t.id,
                 ThreadBrief {
                     state: t.state,
-                    pull_request,
+                    tip: t.tip,
+                    pull_request: t.pull_request,
                 },
             )
         })
@@ -332,17 +344,18 @@ pub(crate) fn local_open_pr_for_issue(
     }
     let mut best: Option<HubPipelinePrSummary> = None;
     for id in candidate_ids {
-        let Some(pr) = threads.get(&id).and_then(|t| t.pull_request.as_ref()) else {
+        // GitHub's head of the pull request is not known here: commits not pushed are to push.
+        let Some(pr) = threads.get(&id).and_then(|t| t.pr_summary(None, None)) else {
             continue;
         };
         if pr.state == crate::thread::PullState::Closed {
             continue;
         }
         if pr.state == crate::thread::PullState::Open {
-            return Some(pr.clone());
+            return Some(pr);
         }
         if best.is_none() {
-            best = Some(pr.clone());
+            best = Some(pr);
         }
     }
     best
@@ -467,7 +480,8 @@ pub(crate) fn attach_pipelines_with_repos(
             repo.as_deref()
                 .map_or_else(Arc::default, cached_disk_threads)
         });
-        item.pipeline = Some(summarize_pipeline(best, threads));
+        let head = (item.head_oid.as_deref(), item.head_as_of);
+        item.pipeline = Some(summarize_pipeline(best, threads, head));
     }
 }
 
@@ -479,11 +493,18 @@ fn brief_rank(p: &PipelineBrief) -> (bool, u64, &str) {
     (p.status.is_active(), p.created_at, p.id.as_str())
 }
 
+/// What the Hub shows of pipeline `best`, with its thread from `threads`. `head` is GitHub's
+/// head of the item and since when it is known ([`HubItem::head_as_of`]): commits made on a
+/// head the pull request moved on from are out of date, not to push ([`thread::unpushed`]).
+///
+/// [`thread::unpushed`]: crate::thread::unpushed
 fn summarize_pipeline(
     best: &PipelineBrief,
     threads: &HashMap<String, ThreadBrief>,
+    (head, head_as_of): (Option<&str>, Option<u64>),
 ) -> HubPipelineSummary {
     let thread = threads.get(&best.id);
+    let pull_request = thread.and_then(|t| t.pr_summary(head, head_as_of));
     HubPipelineSummary {
         id: best.id.clone(),
         lane: best.lane,
@@ -492,7 +513,7 @@ fn summarize_pipeline(
         stages: best.stages.clone(),
         active_run_id: best.active_run_id.clone(),
         created_at: best.created_at,
-        pull_request: thread.and_then(|t| t.pull_request.clone()),
+        pull_request,
         pr_review_submitted: best.pr_review_submitted,
         writable_pr: best.writable_pr,
         thread_state: thread.map(|t| t.state.clone()),
@@ -612,6 +633,47 @@ mod tests {
             Some(std::process::id())
         ));
         assert!(!elsewhere(PipelineStatus::Running, None));
+    }
+
+    /// The pull request of a pipeline's thread says its commits are to push, out of date
+    /// against a head read since the last push, or pushed when GitHub's head is the tip.
+    #[test]
+    fn a_pipeline_s_commits_made_on_a_head_its_pull_request_moved_on_from_are_out_of_date() {
+        let mut run = pipe("R45", PipelineStatus::Completed, 100, "R45");
+        run.kind = WorkKind::PullRequest;
+        run.number = 19;
+        let brief = PipelineBrief::from_run(&run);
+        let thread = ThreadBrief {
+            state: crate::thread::State::Open,
+            tip: "f0ae8ac".to_owned(),
+            pull_request: Some(crate::thread::PullRequest {
+                url: "https://github.com/o/r/pull/19".to_owned(),
+                state: crate::thread::PullState::Open,
+                is_draft: Some(false),
+                last_pushed: Some("87d217a".to_owned()),
+                last_pushed_at: Some(1_000),
+                target_ref: None,
+            }),
+        };
+        let threads = HashMap::from([("R45".to_owned(), thread)]);
+        let pr = |head, read| {
+            let summary = summarize_pipeline(&brief, &threads, (Some(head), read));
+            let pr = summary.pull_request.unwrap();
+            (pr.has_unpushed_commits, pr.out_of_date)
+        };
+        assert_eq!(pr("87d217a", Some(2_000)), (true, false));
+        assert_eq!(pr("93417da", Some(2_000)), (false, true));
+        assert_eq!(
+            pr("93417da", Some(500)),
+            (true, false),
+            "read before the push"
+        );
+        assert_eq!(pr("93417da", None), (true, false), "settling");
+        assert_eq!(
+            pr("f0ae8ac", Some(2_000)),
+            (false, false),
+            "pushed from elsewhere"
+        );
     }
 
     #[test]

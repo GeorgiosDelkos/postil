@@ -751,6 +751,15 @@ impl AutopilotManager {
             (file, held, load_history(file))
         });
         let mut state = lock(&self.state);
+        // What another process (another window, told of the same change) wrote since is read
+        // in first: the deferral it recorded may be this one.
+        let disk = disk.map(|(file, held, (on_disk, newer))| {
+            if !newer {
+                merge_entries(&mut state.entries, on_disk);
+                seed_dedup_from_entries(&mut state);
+            }
+            (file, held, newer)
+        });
         if repeats(&state, item, &rec) {
             return false;
         }
@@ -796,7 +805,7 @@ impl AutopilotManager {
             }
             return true;
         }
-        let Some((file, held, (on_disk, newer))) = disk else {
+        let Some((file, held, newer)) = disk else {
             drop(state);
             if was_launched {
                 self.persist_state_file();
@@ -811,8 +820,6 @@ impl AutopilotManager {
             }
             return true;
         }
-        merge_entries(&mut state.entries, on_disk);
-        seed_dedup_from_entries(&mut state);
         // Without the file's lock another process may be writing it, and a write from here
         // could put back what it had before: the entry is kept here, and written with the
         // next one that gets the lock.

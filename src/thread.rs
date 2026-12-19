@@ -56,10 +56,14 @@ use crate::files::{Versioned, other_version, parse_versioned, save_json};
 use crate::repo::{Checkout, Repo};
 use crate::sync::lock;
 
-/// The format version of `threads.json`, and the only one read: a record of another version
-/// is refused and left as it is, never read as no threads, since the sweep would then free
-/// the worktrees its threads use.
-const THREADS_VERSION: u32 = 6;
+/// The format version of `threads.json`, the one written; read too is version 6, which lacks
+/// only `lastPushedAt` (added in 7). A record of another version is refused and left as it is,
+/// never read as no threads, since the sweep would then free the worktrees its threads use; an
+/// older Postil refuses a record of version 7 so, where its own fields would fail it.
+const THREADS_VERSION: u32 = 7;
+
+/// The older version read as it is: its shape is version 7's, with no `lastPushedAt`.
+const THREADS_VERSION_READ: u32 = 6;
 
 /// The longest slug a branch name takes from a note, in characters. Arbitrary: long enough to
 /// tell threads apart in `git branch`, short enough for a pull request's head.
@@ -128,10 +132,54 @@ pub(crate) struct PullRequest {
     pub(crate) is_draft: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_pushed: Option<String>,
+    /// When `last_pushed` was recorded, in seconds since the epoch: what GitHub said of the
+    /// pull request's head before then says nothing of it (see [`unpushed`]). `None` in a
+    /// record from before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_pushed_at: Option<u64>,
     /// Remote head branch name when attached to an existing GitHub PR (e.g. `feat/my-pr`),
     /// so pushes target `refs/heads/<local>:refs/heads/<target_ref>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) target_ref: Option<String>,
+}
+
+/// Where the commits of a thread stand against its pull request on GitHub ([`unpushed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unpushed {
+    /// None that GitHub lacks: none were made since the last push, or they were pushed from
+    /// elsewhere, and the pull request's head is the thread's tip.
+    Nothing,
+    /// Commits to push onto the head last pushed.
+    ToPush,
+    /// Commits made on a head the pull request moved on from since: their push, leased on
+    /// the commit last pushed, is refused. Out of date, not to push.
+    OutOfDate,
+}
+
+/// Where a thread at `tip` stands against its pull request `pr`, of which `head` is GitHub's
+/// head as the Hub holds it, read no earlier than `head_as_of` (seconds since the epoch;
+/// `None` while that is not known, or Postil just changed the pull request). The head is
+/// believed to have moved on only when it was read after `last_pushed` was recorded: a
+/// pipeline records the head `gh` gives as it starts, which the Hub may not have seen yet.
+/// The page reads its threads the same way (`unpushedState`, ui/hub.js).
+pub(crate) fn unpushed(
+    pr: &PullRequest,
+    tip: &str,
+    head: Option<&str>,
+    head_as_of: Option<u64>,
+) -> Unpushed {
+    let Some(pushed) = pr.last_pushed.as_deref() else {
+        return Unpushed::Nothing;
+    };
+    if tip.is_empty() || tip == pushed || head == Some(tip) {
+        return Unpushed::Nothing;
+    }
+    let read_since = head_as_of.is_some_and(|read| read >= pr.last_pushed_at.unwrap_or(0));
+    if read_since && head.is_some_and(|head| head != pushed) {
+        Unpushed::OutOfDate
+    } else {
+        Unpushed::ToPush
+    }
 }
 
 /// Whether a pull request is open, or how it closed.
@@ -1101,10 +1149,21 @@ fn read(file: &Path) -> Result<Threads> {
     };
     // A record of another version is refused, and so never written over: read as empty, the
     // worktree sweep would free the worktrees of live threads.
-    parse_versioned(&json, THREADS_VERSION).map_err(|error| match error {
-        Versioned::Other(version) => problem(other_version(version, THREADS_VERSION)),
-        Versioned::Parse(error) => problem(error.to_string()),
-    })
+    let read_older = || {
+        serde_json::from_slice::<Threads>(&json).map(|older| Threads {
+            version: THREADS_VERSION,
+            ..older
+        })
+    };
+    parse_versioned(&json, THREADS_VERSION)
+        .or_else(|error| match error {
+            Versioned::Other(THREADS_VERSION_READ) => read_older().map_err(Versioned::Parse),
+            other => Err(other),
+        })
+        .map_err(|error| match error {
+            Versioned::Other(version) => problem(other_version(version, THREADS_VERSION)),
+            Versioned::Parse(error) => problem(error.to_string()),
+        })
 }
 
 /// Reads the record, lets `update` change its threads, and writes it, under the lock. An
@@ -1135,6 +1194,64 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
     use std::time::{Duration, Instant};
+
+    /// Commits are out of date only against a head read after the last push was recorded;
+    /// a tip GitHub has as its head was pushed, from wherever.
+    #[test]
+    fn commits_are_out_of_date_only_against_a_head_read_since_the_last_push() {
+        let pr = PullRequest {
+            url: "https://github.com/o/r/pull/19".to_owned(),
+            state: PullState::Open,
+            is_draft: None,
+            last_pushed: Some("87d217a".to_owned()),
+            last_pushed_at: Some(1_000),
+            target_ref: None,
+        };
+        let at = |tip, head, read| unpushed(&pr, tip, head, read);
+        assert_eq!(
+            at("87d217a", Some("93417da"), Some(2_000)),
+            Unpushed::Nothing
+        );
+        assert_eq!(at("", Some("93417da"), Some(2_000)), Unpushed::Nothing);
+        assert_eq!(
+            at("f0ae8ac", Some("87d217a"), Some(2_000)),
+            Unpushed::ToPush
+        );
+        assert_eq!(
+            at("f0ae8ac", Some("93417da"), Some(2_000)),
+            Unpushed::OutOfDate
+        );
+        assert_eq!(
+            at("f0ae8ac", Some("93417da"), Some(1_000)),
+            Unpushed::OutOfDate
+        );
+        // Read before the push was recorded, while Postil's own change settles, or not read.
+        assert_eq!(at("f0ae8ac", Some("93417da"), Some(999)), Unpushed::ToPush);
+        assert_eq!(at("f0ae8ac", Some("93417da"), None), Unpushed::ToPush);
+        assert_eq!(at("f0ae8ac", None, Some(2_000)), Unpushed::ToPush);
+        // Pushed from a terminal: GitHub's head is the tip.
+        assert_eq!(
+            at("f0ae8ac", Some("f0ae8ac"), Some(2_000)),
+            Unpushed::Nothing
+        );
+        // A record from before the time was kept: any head read counts.
+        let old = PullRequest {
+            last_pushed_at: None,
+            ..pr.clone()
+        };
+        assert_eq!(
+            unpushed(&old, "f0ae8ac", Some("93417da"), Some(5)),
+            Unpushed::OutOfDate
+        );
+        let never = PullRequest {
+            last_pushed: None,
+            ..pr.clone()
+        };
+        assert_eq!(
+            unpushed(&never, "f0ae8ac", Some("93417da"), Some(2_000)),
+            Unpushed::Nothing
+        );
+    }
 
     /// A nested build folder goes into the worktree only through folders of its own: not into
     /// a folder it lacks, nor through a symlink that leads out of it.
@@ -1259,11 +1376,41 @@ mod tests {
             )
         };
         let expected = format!(
-            "{{\n  \"version\": 6,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
+            "{{\n  \"version\": 7,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
             entry("r1", "work"),
             entry("r2", "read")
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    }
+
+    /// A record of version 6, from before `lastPushedAt`, is read as it is and written back as
+    /// version 7; one of version 5, or of a later version, is refused and left as it is.
+    #[test]
+    fn a_version_6_record_is_read_and_written_as_version_7() {
+        let dir = TempDir::new("thread-version-6");
+        let repo = Repo::init(dir.path()).unwrap();
+        let file = threads_file(&repo);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let record = |version: u32| {
+            format!(
+                r#"{{"version": {version}, "threads": [{{"id": "R1", "path": "/w/R1",
+                "branch": "postil/r1", "fork": "f0", "tip": "t1", "lastRun": 1,
+                "state": "open", "mode": "work", "pullRequest": {{"url": "u",
+                "state": "open", "lastPushed": "f0"}}}}]}}"#
+            )
+        };
+        fs::write(&file, record(6)).unwrap();
+        let read = all(&repo).unwrap();
+        assert_eq!(read[0].pull_request.as_ref().unwrap().last_pushed_at, None);
+        change(&repo, |_| Ok(())).unwrap();
+        let written = fs::read_to_string(&file).unwrap();
+        assert!(written.starts_with("{\n  \"version\": 7,"), "{written}");
+        for version in [5, 8] {
+            fs::write(&file, record(version)).unwrap();
+            let error = all(&repo).unwrap_err().to_string();
+            assert!(error.contains(&format!("version {version}")), "{error}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), record(version));
+        }
     }
 
     #[test]
@@ -1465,16 +1612,18 @@ mod tests {
             }
         };
         // A version this Postil reads: the parse error, not the version.
-        let known = problem(r#"{"version":6,"threads":"none"}"#);
+        let known = problem(r#"{"version":7,"threads":"none"}"#);
         assert!(known.contains("invalid type"), "{known}");
+        let older = problem(r#"{"version":6,"threads":"none"}"#);
+        assert!(older.contains("invalid type"), "{older}");
         // Another one, whether or not the rest parses: the version.
         let newer = problem(r#"{"version":99,"threads":"none"}"#);
         assert_eq!(
             newer,
-            "version 99, and this build of Postil reads version 6"
+            "version 99, and this build of Postil reads version 7"
         );
         let older = problem(r#"{"version":5,"threads":[]}"#);
-        assert_eq!(older, "version 5, and this build of Postil reads version 6");
+        assert_eq!(older, "version 5, and this build of Postil reads version 7");
         // No file: no threads.
         fs::remove_file(&file).unwrap();
         assert_eq!(read(&file).unwrap().threads.len(), 0);

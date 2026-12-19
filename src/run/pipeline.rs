@@ -2021,6 +2021,7 @@ impl Runner {
                 state: crate::thread::PullState::Open,
                 is_draft,
                 last_pushed: pipeline.head_oid.clone(),
+                last_pushed_at: Some(crate::usage::now_secs()),
                 target_ref: pipeline.head_branch.clone(),
             });
         }));

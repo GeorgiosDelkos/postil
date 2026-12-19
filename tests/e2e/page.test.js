@@ -8241,7 +8241,7 @@ test("the Fix mode's Start resolves a pull request's conflicts with the conflict
   assert.deepEqual(started, []);
 });
 
-test("a pull request whose checks fail reads as failing on the timeline, and a fix of it that is not pushed is said and led to", async (t) => {
+test("a pull request whose checks fail reads as failing on the timeline, and a fix of it that is not pushed is said and led to, unless it is out of date", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");
   const pull = (number, title, extra = {}) => ({
@@ -8432,6 +8432,42 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
   // A pull request with no fix waiting has no such row.
   await openLane(page, `pr:${repo.root}::6`);
   assert.equal(await hub.locator(".item-notice .sheet-row").count(), 0);
+
+  // Someone pushed to #7 since, and its checks pass: the fix was made on a head the pull
+  // request moved on from. It is out of date: it leads nothing, and nothing offers its push.
+  items[1] = pull(7, "Split the slot lock", { headOid: "ccc", headAsOf: 1 });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  await lane(7).waitFor();
+  await lane(6).locator(".line-ask", { hasText: "Fix" }).waitFor();
+  const moved = await says(7);
+  assert.notEqual(moved.ask, "Push");
+  assert.doesNotMatch(moved.why ?? "", /not pushed/);
+  await openLane(page, `pr:${repo.root}::7`);
+  const outdated = hub.locator('.item-notice .sheet-row[data-outdated="true"]');
+  await outdated.waitFor();
+  assert.equal(
+    await outdated.locator(".sheet-row-text").textContent(),
+    "An earlier fix by Claude is out of date: the pull request moved on after it",
+  );
+  assert.equal(await outdated.getAttribute("data-shown"), "false");
+  // Opened, the fix's thread says so, and has no Push to offer.
+  await outdated.click();
+  await hub.locator('.item-notice .sheet-row[data-shown="true"]').waitFor();
+  await hub
+    .locator(".hero .hub-pane-title", {
+      hasText: "Out of date: the pull request moved on after this fix",
+    })
+    .waitFor();
+  assert.equal(await hub.locator("button", { hasText: /^Push$/ }).count(), 0);
+  // Nor does a merge, which its commits not pushed would refuse, or Mark ready lead: what is
+  // at hand is to drop it.
+  const leads = hub.locator("button.dock-main, button.is-main", { hasText: /Merge|Mark ready/ });
+  assert.equal(await leads.count(), 0);
+  // The stage of that name aside.
+  assert.equal(await hub.locator("button:not(.spine-stage)", { hasText: /^Merge$/ }).count(), 0);
+  await hub.locator("button", { hasText: "Discard" }).first().waitFor();
 });
 
 test("an issue's evaluation says which open issue it repeats, quietly, where its summary is", async (t) => {

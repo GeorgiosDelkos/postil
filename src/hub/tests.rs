@@ -1042,6 +1042,29 @@ fn a_pull_request_postil_changed_is_settling_until_its_checks_are_told_and_follo
     let mut issue = state(pr("a", Some("pending")), told - 1, None);
     issue.items[0].kind = WorkKind::Issue;
     assert_eq!(says(&issue, told), (false, false));
+
+    // A pull request's head is said to be known since its last full fetch started, but not
+    // while it settles, nor an issue's, nor before a full fetch.
+    let head_as_of = |mut state: RepoSyncState, heads: Option<u64>, at: u64| {
+        state.heads_read_at = heads;
+        let shown = &state.shown_items(at)[0];
+        assert_eq!(shown.settling, state.is_settling(&state.items[0], at));
+        shown.head_as_of
+    };
+    let fetched = told - 5;
+    assert_eq!(
+        head_as_of(state(pr("c", None), told, None), Some(fetched), told),
+        Some(fetched)
+    );
+    assert_eq!(
+        head_as_of(state(pr("a", None), told, Some("a")), Some(fetched), told),
+        None
+    );
+    assert_eq!(head_as_of(issue, Some(fetched), told), None);
+    assert_eq!(
+        head_as_of(state(pr("c", None), told, None), None, told),
+        None
+    );
 }
 
 #[test]
