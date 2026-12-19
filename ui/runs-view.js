@@ -1754,11 +1754,15 @@ export function runsView({
     }
 
     ui.activePermissionRunId = isLive(view) ? view.id : null;
+    // A pipeline stage's run (the Hub's stage embed) has no thread page of its own: its
+    // session's fill shows here while a follow-up would go on from this run.
+    const fill = contextFill(runs.contextOfRun(view.id));
     const scopeKey = `single:${runId}`;
     const sig = JSON.stringify([
       scopeKey,
       threadKey([view]),
       view.status,
+      fill?.percent ?? null,
       changeMapState(),
       ui.stepPick.get(view.id) ?? null,
       ui.threadOverflowOpen.has(ui.selectedKey),
@@ -1779,7 +1783,8 @@ export function runsView({
       tools.push(changesTool(view.id, view.id, `diff:${view.id}`));
       if (changeMapState() === "ready") more.push(changeMapAction(view.id, view.id));
     }
-    drawFrame(runHero(view, { who: node.label || view.agent, said: [view.id] }), {
+    const said = [view.id, ...(fill ? [contextMeter(fill)] : [])];
+    drawFrame(runHero(view, { who: node.label || view.agent, said }), {
       tools,
       acts,
       more,

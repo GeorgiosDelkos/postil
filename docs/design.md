@@ -700,7 +700,8 @@ Built in `src/run.rs` (with `src/run/ending.rs` and `src/run/prompts.rs`) and
   another (a baseline kept apart from what the usage ledger records). No run's view carries
   it: a fill goes when its agent goes, which changes no run, so the page reads the list again
   on every change rather than keeping it with runs it read once. The thread's page shows it
-  in its header as
+  in its header, and so does the page of a pipeline stage's run (the Hub's stage view) while
+  that run is the one a follow-up would go on from (`run` of the entry, never a reviewer's), as
   "Context 62%" with a thin bar, quiet until 80%, from where it is drawn in the attention
   colour and its hover text says a fresh agent may do better. Postil only shows it: handing
   a nearly full session over to a fresh one, told the thread so far, is future work.

@@ -872,3 +872,30 @@ test("a thread's context fill is read again on every pass, and goes with its age
   await store.sync();
   assert.equal(store.contextOf("R1"), null);
 });
+
+test("a context fill is found by the run a follow-up would go on from", async (t) => {
+  const run = { id: "R3", notes: [], prompt: "p", status: "ended", total: 1, entries: [] };
+  let contexts = [{ thread: "R1", run: "R3", used: 55, size: 100 }];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "api/run/contexts") return new Response(JSON.stringify(contexts));
+    if (url.startsWith("api/runs")) {
+      return new Response(JSON.stringify({ runs: ["R1", "R2", "R3"] }));
+    }
+    return new Response(JSON.stringify(run));
+  });
+  const store = runStore({
+    render() {},
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => assert.fail(text),
+  });
+
+  await store.sync();
+  assert.deepEqual(store.contextOfRun("R3"), { run: "R3", used: 55, size: 100 });
+  // The thread's first run, or a reviewer's run beside it, is not the session's run.
+  assert.equal(store.contextOfRun("R1"), null);
+  assert.equal(store.contextOfRun("R2"), null);
+  contexts = [];
+  await store.sync();
+  assert.equal(store.contextOfRun("R3"), null);
+});

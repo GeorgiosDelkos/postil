@@ -126,6 +126,7 @@ export function runPanel({
     // How full the context window of the thread that starts at run `root` is, while its agent's
     // session is open (`GET api/run/contexts`).
     contextOf: store.contextOf,
+    contextOfRun: store.contextOfRun,
     // A memory draft or an analysis run started, which no read of the latest run finds: followed
     // from now on, its thread busy.
     started: store.started,
