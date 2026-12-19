@@ -8435,7 +8435,7 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
 
   // Someone pushed to #7 since, and its checks pass: the fix was made on a head the pull
   // request moved on from. It is out of date: it leads nothing, and nothing offers its push.
-  items[1] = pull(7, "Split the slot lock", { headOid: "ccc" });
+  items[1] = pull(7, "Split the slot lock", { headOid: "ccc", headAsOf: 1 });
   await page.reload();
   await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
   await openHubView(page);
@@ -8461,6 +8461,13 @@ test("a pull request whose checks fail reads as failing on the timeline, and a f
     })
     .waitFor();
   assert.equal(await hub.locator("button", { hasText: /^Push$/ }).count(), 0);
+  // Nor does a merge, which its commits not pushed would refuse, or Mark ready lead: what is
+  // at hand is to drop it.
+  const leads = hub.locator("button.dock-main, button.is-main", { hasText: /Merge|Mark ready/ });
+  assert.equal(await leads.count(), 0);
+  // The stage of that name aside.
+  assert.equal(await hub.locator("button:not(.spine-stage)", { hasText: /^Merge$/ }).count(), 0);
+  await hub.locator("button", { hasText: "Discard" }).first().waitFor();
 });
 
 test("an issue's evaluation says which open issue it repeats, quietly, where its summary is", async (t) => {

@@ -11,6 +11,7 @@ import {
   fixNoticeOf,
   hasDualPlanModes,
   hasUnpushedStageCommits,
+  stageCommitsState,
   itemHasPr,
   markReadyAsk,
   markReadyPill,
@@ -397,12 +398,29 @@ test("hasUnpushedStageCommits pairs tip with the thread that owns pullRequest an
     },
   };
   assert.equal(hasUnpushedStageCommits(activePrThread), true);
-  // Pushed onto "old-sha", which GitHub's head still is; moved on from it, nothing can be pushed.
-  const at = (headOid) => ({ ...activePrThread, kind: "pr", hubItem: { headOid } });
-  assert.equal(hasUnpushedStageCommits(at("old-sha")), true);
+  // Pushed onto "old-sha", which GitHub's head still is; moved on from it, read since the
+  // push, nothing can be pushed; at the tip, pushed from elsewhere.
+  const at = (headOid, headAsOf = 1) => ({
+    ...activePrThread,
+    kind: "pr",
+    hubItem: { headOid, headAsOf },
+  });
+  assert.equal(stageCommitsState(at("old-sha")), "push");
+  assert.equal(stageCommitsState(at("moved-sha")), "outdated");
   assert.equal(hasUnpushedStageCommits(at("moved-sha")), false);
-  const issue = { ...activePrThread, kind: "issue", linkedPrItem: { headOid: "moved-sha" } };
-  assert.equal(hasUnpushedStageCommits(issue), false);
+  assert.equal(stageCommitsState(at("moved-sha", null)), "push", "not read since");
+  assert.equal(stageCommitsState(at("new-local-sha")), "none");
+  const issue = {
+    ...activePrThread,
+    kind: "issue",
+    linkedPrItem: { headOid: "moved-sha", headAsOf: 1 },
+  };
+  assert.equal(stageCommitsState(issue), "outdated");
+  // Another repository's pipeline: its summary says so.
+  const summary = (pullRequest) => ({ kind: "pr", pipeline: { pullRequest } });
+  assert.equal(stageCommitsState(summary({ state: "open", outOfDate: true })), "outdated");
+  assert.equal(stageCommitsState(summary({ state: "open", hasUnpushedCommits: true })), "push");
+  assert.equal(stageCommitsState(summary({ state: "open" })), "none");
 });
 
 test("summarizeMergeCodeReview requires clean or pushed-fix review before marking green", () => {

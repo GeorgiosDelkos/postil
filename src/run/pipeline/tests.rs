@@ -2345,6 +2345,7 @@ fn seed_pr_thread(repo: &Repo, wt_base: &Path, id: &str, pr_num: u64, pushed: bo
                 url: format!("https://github.com/o/r/pull/{pr_num}"),
                 state: crate::thread::PullState::Open,
                 last_pushed: Some(if pushed { tip } else { fork }.to_owned()),
+                last_pushed_at: None,
                 is_draft: Some(false),
                 target_ref: None,
             }),

@@ -8,9 +8,9 @@ import {
   filesLabel,
   formatAge,
   isConflictingPr,
-  isPrMovedOn,
   laneLabel,
   summarizePrReadiness,
+  unpushedState,
 } from "./hub.js";
 import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
 import { foldRun, isLive, openPermission, openQuestion } from "./run.js";
@@ -808,14 +808,11 @@ function buildReviewAndCiStage({
   const prDraft = prItem ? Boolean(prItem.isDraft) : pr ? pr.isDraft !== false : false;
   const threadMatchesPr =
     pr?.state === "open" && (!prNumber || Number(prNumberOf(pr.url)) === prNumber);
-  // Commits made on a head the pull request has moved on from are no push (`isPrMovedOn`).
+  // Commits made on a head the pull request has moved on from are no push (`unpushedState`;
+  // `hasUnpushedCommits` of another repository's pipeline says so already).
   const ahead = Boolean(
     prOpen &&
-    ((threadMatchesPr &&
-      pr?.lastPushed &&
-      thread?.tip &&
-      pr.lastPushed !== thread.tip &&
-      !isPrMovedOn(pr, prItem?.headOid)) ||
+    ((threadMatchesPr && unpushedState(pr, thread?.tip, prItem) === "push") ||
       pr?.hasUnpushedCommits),
   );
   // Another pipeline's fix that may still be pushed; one out of date leads nothing.

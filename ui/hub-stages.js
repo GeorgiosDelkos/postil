@@ -9,11 +9,11 @@ import {
   checkBucket,
   formatAge,
   isConflictingPr,
-  isPrMovedOn,
   laneLabel,
   openPrInfo,
   prQuickFixAction,
   summarizePrReadiness,
+  unpushedState,
 } from "./hub.js";
 import { isFailingCheck, isPipelineActive, prNumberOf } from "./runs-overview.js";
 import {
@@ -34,18 +34,23 @@ export function effectiveStagePr(item, pipe = null) {
   );
 }
 
-// Whether local worktree commits exist that have not yet been pushed to the open PR branch, and
-// may be: not those made on a head the pull request moved on from (`isPrMovedOn`).
-export function hasUnpushedStageCommits(item, pr = null) {
+// Where the stage's own commits stand against the open PR branch (`unpushedState`): "none",
+// "push", or "outdated" when they were made on a head the pull request moved on from.
+export function stageCommitsState(item, pr = null) {
   const effective = pr ?? effectiveStagePr(item, item?.pipeline);
-  if (!effective) return false;
-  if (effective.hasUnpushedCommits) return true;
+  if (!effective) return "none";
+  if (effective.hasUnpushedCommits) return "push";
+  if (effective.outOfDate) return "outdated";
   const activeThread = item?.prThread?.pullRequest ? item.prThread : item?.thread;
-  if (activeThread?.state === "discarded") return false;
-  const tip = activeThread?.tip ?? null;
-  const lastPushed = effective.lastPushed ?? null;
-  const headOid = (item?.kind === "pr" ? item.hubItem : item?.linkedPrItem)?.headOid;
-  return Boolean(tip && lastPushed && tip !== lastPushed && !isPrMovedOn(effective, headOid));
+  if (activeThread?.state === "discarded") return "none";
+  const hub = item?.kind === "pr" ? item.hubItem : item?.linkedPrItem;
+  return unpushedState(effective, activeThread?.tip ?? null, hub);
+}
+
+// Whether local worktree commits exist that have not yet been pushed to the open PR branch, and
+// may be: not those made on a head the pull request moved on from.
+export function hasUnpushedStageCommits(item, pr = null) {
+  return stageCommitsState(item, pr) === "push";
 }
 
 // Summarizes the Code Review row of the Merge Readiness Checklist consistently with
@@ -1074,7 +1079,8 @@ export function buildMergeChecklistStage(
   const failingChecks = checks.filter(isFailingCheck).length;
   const pendingChecks = checks.filter((c) => checkBucket(c) === "running").length;
   const conflicts = Boolean(prHub && isConflictingPr(prHub));
-  const unpushed = hasUnpushedStageCommits(item, prThread);
+  const commits = stageCommitsState(item, prThread);
+  const unpushed = commits === "push";
   const codeReviewRow = summarizeMergeCodeReview(item, { prHub, prThread, unpushed });
 
   const some = (n, word) => `${n} ${word}`;
@@ -1115,6 +1121,14 @@ export function buildMergeChecklistStage(
       tone: "attention",
       title: "commits in the worktree are to be pushed before the merge",
     });
+  } else if (commits === "outdated") {
+    items.push({
+      label: "Commits",
+      icon: "cloud",
+      value: "Out of date",
+      tone: "neutral",
+      title: "the work's commits were made on a head the pull request moved on from: not to push",
+    });
   }
 
   const acts = [];
@@ -1138,9 +1152,19 @@ export function buildMergeChecklistStage(
       : null;
   if (canOpenEmbedded && onOpenEmbeddedControls) {
     // The work's own dock merges or pushes: this one says which is next there.
-    const next = unpushed ? "Push…" : conflicts ? "Merge or push" : "Merge…";
+    const next =
+      commits === "outdated"
+        ? "Open the work…"
+        : unpushed
+          ? "Push…"
+          : conflicts
+            ? "Merge or push"
+            : "Merge…";
     const open = mainPill(next, "gitMerge", () => onOpenEmbeddedControls(), "cyan");
-    if (ready || reviewFirst) open.classList.remove("is-main", "dock-main", "tone-cyan");
+    // Out of date, the work's dock has nothing to merge or push: it leads nothing.
+    if (ready || reviewFirst || commits === "outdated") {
+      open.classList.remove("is-main", "dock-main", "tone-cyan");
+    }
     acts.push(open);
   } else if (!item.isActiveRepo && item.pipeline && onSwitchRepo) {
     acts.push(pill(`Switch to ${item.repoName}`, () => onSwitchRepo(), { icon: "arrowRight" }));

@@ -59,6 +59,7 @@ pub(crate) fn evaluate_issue(
         ai_evaluating: false,
         ai_eval_error: None,
         settling: false,
+        head_as_of: None,
     };
     re_score_item(base, memories, components)
 }
@@ -119,6 +120,7 @@ pub(crate) fn evaluate_pr(
         ai_evaluating: false,
         ai_eval_error: None,
         settling: false,
+        head_as_of: None,
     };
     re_score_item(base, memories, components)
 }

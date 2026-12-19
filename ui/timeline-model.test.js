@@ -946,7 +946,7 @@ test("a fix of another pipeline that is not pushed is what the pull request wait
 });
 
 test("commits made on a head the pull request moved on from lead to no push", () => {
-  const at = (headOid) =>
+  const at = (headOid, headAsOf = 1) =>
     buildItemTimeline({
       id: "pr:/repo::7",
       kind: "pr",
@@ -960,6 +960,7 @@ test("commits made on a head the pull request moved on from lead to no push", ()
         checks: [],
         reviewDecision: null,
         headOid,
+        headAsOf,
       },
       pipeline: {
         id: "R20",
@@ -984,6 +985,10 @@ test("commits made on a head the pull request moved on from lead to no push", ()
     }).stages.find((s) => s.id === "review_ci");
   assert.equal(at("bbb").next, "push");
   assert.equal(at(undefined).next, "push", "GitHub's head not read yet");
-  assert.notEqual(at("ddd").next, "push");
-  assert.doesNotMatch(at("ddd").headline, /push/i);
+  assert.equal(at("ddd", null).next, "push", "nor since the last push");
+  // Out of date, the item waits for what the pull request does, as one with nothing to push:
+  // as one whose head is the tip, pushed from elsewhere.
+  const says = (stage) => [stage.next, stage.headline];
+  assert.deepEqual(says(at("ddd")), ["review", "Awaiting review or CI checks"]);
+  assert.deepEqual(says(at("ccc")), ["review", "Awaiting review or CI checks"]);
 });

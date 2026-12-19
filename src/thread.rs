@@ -128,10 +128,54 @@ pub(crate) struct PullRequest {
     pub(crate) is_draft: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_pushed: Option<String>,
+    /// When `last_pushed` was recorded, in seconds since the epoch: what GitHub said of the
+    /// pull request's head before then says nothing of it (see [`unpushed`]). `None` in a
+    /// record from before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_pushed_at: Option<u64>,
     /// Remote head branch name when attached to an existing GitHub PR (e.g. `feat/my-pr`),
     /// so pushes target `refs/heads/<local>:refs/heads/<target_ref>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) target_ref: Option<String>,
+}
+
+/// Where the commits of a thread stand against its pull request on GitHub ([`unpushed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unpushed {
+    /// None that GitHub lacks: none were made since the last push, or they were pushed from
+    /// elsewhere, and the pull request's head is the thread's tip.
+    Nothing,
+    /// Commits to push onto the head last pushed.
+    ToPush,
+    /// Commits made on a head the pull request moved on from since: their push, leased on
+    /// the commit last pushed, is refused. Out of date, not to push.
+    OutOfDate,
+}
+
+/// Where a thread at `tip` stands against its pull request `pr`, of which `head` is GitHub's
+/// head as the Hub holds it, read no earlier than `head_as_of` (seconds since the epoch;
+/// `None` while that is not known, or Postil just changed the pull request). The head is
+/// believed to have moved on only when it was read after `last_pushed` was recorded: a
+/// pipeline records the head `gh` gives as it starts, which the Hub may not have seen yet.
+/// The page reads its threads the same way (`unpushedState`, ui/hub.js).
+pub(crate) fn unpushed(
+    pr: &PullRequest,
+    tip: &str,
+    head: Option<&str>,
+    head_as_of: Option<u64>,
+) -> Unpushed {
+    let Some(pushed) = pr.last_pushed.as_deref() else {
+        return Unpushed::Nothing;
+    };
+    if tip.is_empty() || tip == pushed || head == Some(tip) {
+        return Unpushed::Nothing;
+    }
+    let read_since = head_as_of.is_some_and(|read| read >= pr.last_pushed_at.unwrap_or(0));
+    if read_since && head.is_some_and(|head| head != pushed) {
+        Unpushed::OutOfDate
+    } else {
+        Unpushed::ToPush
+    }
 }
 
 /// Whether a pull request is open, or how it closed.
@@ -1135,6 +1179,64 @@ mod tests {
     use super::*;
     use crate::testing::TempDir;
     use std::time::{Duration, Instant};
+
+    /// Commits are out of date only against a head read after the last push was recorded;
+    /// a tip GitHub has as its head was pushed, from wherever.
+    #[test]
+    fn commits_are_out_of_date_only_against_a_head_read_since_the_last_push() {
+        let pr = PullRequest {
+            url: "https://github.com/o/r/pull/19".to_owned(),
+            state: PullState::Open,
+            is_draft: None,
+            last_pushed: Some("87d217a".to_owned()),
+            last_pushed_at: Some(1_000),
+            target_ref: None,
+        };
+        let at = |tip, head, read| unpushed(&pr, tip, head, read);
+        assert_eq!(
+            at("87d217a", Some("93417da"), Some(2_000)),
+            Unpushed::Nothing
+        );
+        assert_eq!(at("", Some("93417da"), Some(2_000)), Unpushed::Nothing);
+        assert_eq!(
+            at("f0ae8ac", Some("87d217a"), Some(2_000)),
+            Unpushed::ToPush
+        );
+        assert_eq!(
+            at("f0ae8ac", Some("93417da"), Some(2_000)),
+            Unpushed::OutOfDate
+        );
+        assert_eq!(
+            at("f0ae8ac", Some("93417da"), Some(1_000)),
+            Unpushed::OutOfDate
+        );
+        // Read before the push was recorded, while Postil's own change settles, or not read.
+        assert_eq!(at("f0ae8ac", Some("93417da"), Some(999)), Unpushed::ToPush);
+        assert_eq!(at("f0ae8ac", Some("93417da"), None), Unpushed::ToPush);
+        assert_eq!(at("f0ae8ac", None, Some(2_000)), Unpushed::ToPush);
+        // Pushed from a terminal: GitHub's head is the tip.
+        assert_eq!(
+            at("f0ae8ac", Some("f0ae8ac"), Some(2_000)),
+            Unpushed::Nothing
+        );
+        // A record from before the time was kept: any head read counts.
+        let old = PullRequest {
+            last_pushed_at: None,
+            ..pr.clone()
+        };
+        assert_eq!(
+            unpushed(&old, "f0ae8ac", Some("93417da"), Some(5)),
+            Unpushed::OutOfDate
+        );
+        let never = PullRequest {
+            last_pushed: None,
+            ..pr.clone()
+        };
+        assert_eq!(
+            unpushed(&never, "f0ae8ac", Some("93417da"), Some(2_000)),
+            Unpushed::Nothing
+        );
+    }
 
     /// A nested build folder goes into the worktree only through folders of its own: not into
     /// a folder it lacks, nor through a symlink that leads out of it.

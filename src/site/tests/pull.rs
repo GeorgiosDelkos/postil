@@ -549,7 +549,7 @@ fn a_push_onto_a_branch_that_moved_says_so_in_words() {
     let record = settled(&site, &nudges, "R1");
     assert_eq!(
         record["pullRequestWork"]["error"],
-        "The pull request's branch moved on GitHub since this fix was made; nothing was pushed.",
+        "the pull request's branch changed or was deleted on GitHub since Postil last pushed to it; nothing was pushed",
         "{record}"
     );
     let detail = record["pullRequestWork"]["detail"]

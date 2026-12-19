@@ -715,12 +715,21 @@ export function isConflictingPr(item) {
   return !item?.settling && String(item?.mergeable ?? "").toUpperCase() === "CONFLICTING";
 }
 
-// Whether the commits of a thread whose pull request record is `pr` were made on a head that is
-// no longer the pull request's: `headOid`, GitHub's head as the Hub last read it, is not the
-// commit last pushed. The push is leased on that commit (`Runner::push_pull_request`), so git
-// refuses it: the fix is out of date, not one to push. False while either is unknown.
-export function isPrMovedOn(pr, headOid) {
-  return Boolean(headOid && pr?.lastPushed && headOid !== pr.lastPushed);
+// Where the commits of a thread at `tip` stand against its pull request record `pr`, of which
+// `item` is the Hub's copy: "none" when GitHub has them all (none made since the last push, or
+// pushed from elsewhere: GitHub's head is the tip), "push", or "outdated" when they were made on
+// a head the pull request moved on from, whose push, leased on the commit last pushed
+// (`Runner::push_pull_request`), git refuses. GitHub's head (`headOid`) is believed only when
+// it was read after the last push was recorded (`headAsOf`, `lastPushedAt`): a pipeline records
+// the head `gh` gives as it starts, which the Hub may not have read yet, and none is believed
+// while Postil's own change settles. As `thread::unpushed` in Rust.
+export function unpushedState(pr, tip, item) {
+  const pushed = pr?.lastPushed;
+  const head = item?.headOid ?? null;
+  if (!pushed || !tip || tip === pushed || tip === head) return "none";
+  const read = item?.settling ? null : (item?.headAsOf ?? null);
+  const readSince = read !== null && read >= (pr.lastPushedAt ?? 0);
+  return readSince && head && head !== pushed ? "outdated" : "push";
 }
 
 // What GitHub says of merging a pull request, from the Hub's `item` of it: "conflicts", "failing",

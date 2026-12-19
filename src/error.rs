@@ -806,8 +806,8 @@ impl fmt::Display for Error {
             Self::PullRequestRefused(why) => write!(f, "no pull request was opened: {why}"),
             Self::BranchMovedOn { .. } => write!(
                 f,
-                "The pull request's branch moved on GitHub since this fix was made; nothing \
-                 was pushed."
+                "the pull request's branch changed or was deleted on GitHub since Postil last \
+                 pushed to it; nothing was pushed"
             ),
             Self::NoGh => write!(
                 f,

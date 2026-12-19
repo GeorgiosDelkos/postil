@@ -17,7 +17,7 @@ import {
   memoryBackendSummary,
   parseIssueLabels,
   filesLabel,
-  isPrMovedOn,
+  unpushedState,
   prQuickFixAction,
   prStanding,
   reEvaluatedLaneState,
@@ -801,14 +801,28 @@ test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and fork
   assert.equal(both.resolveConflicts, true);
 });
 
-test("a pull request moved on when GitHub's head is not the commit last pushed to it", () => {
-  const pr = { state: "open", lastPushed: "87d217a" };
-  assert.equal(isPrMovedOn(pr, "87d217a"), false);
-  assert.equal(isPrMovedOn(pr, "93417da"), true);
-  // Either unknown: nothing is said to have moved.
-  assert.equal(isPrMovedOn(pr, null), false);
-  assert.equal(isPrMovedOn({ state: "open" }, "93417da"), false);
-  assert.equal(isPrMovedOn(null, "93417da"), false);
+test("a thread's commits are out of date only against a head read since its last push", () => {
+  const pr = { state: "open", lastPushed: "87d217a", lastPushedAt: 1_000 };
+  const at = (tip, headOid, headAsOf, more = {}) =>
+    unpushedState(pr, tip, { headOid, headAsOf, ...more });
+  assert.equal(at("87d217a", "93417da", 2_000), "none");
+  assert.equal(at("f0ae8ac", "87d217a", 2_000), "push");
+  assert.equal(at("f0ae8ac", "93417da", 2_000), "outdated");
+  assert.equal(at("f0ae8ac", "93417da", 1_000), "outdated");
+  // Read before the push was recorded, while Postil's own change settles, or not read.
+  assert.equal(at("f0ae8ac", "93417da", 999), "push");
+  assert.equal(at("f0ae8ac", "93417da", 2_000, { settling: true }), "push");
+  assert.equal(at("f0ae8ac", "93417da", undefined), "push");
+  assert.equal(at("f0ae8ac", undefined, 2_000), "push");
+  assert.equal(unpushedState(pr, "f0ae8ac", null), "push");
+  // Pushed from a terminal: GitHub's head is the tip.
+  assert.equal(at("f0ae8ac", "f0ae8ac", 2_000), "none");
+  // A record from before the time was kept: any head read counts.
+  const old = { state: "open", lastPushed: "87d217a" };
+  assert.equal(unpushedState(old, "f0ae8ac", { headOid: "93417da", headAsOf: 5 }), "outdated");
+  assert.equal(unpushedState({ state: "open" }, "f0ae8ac", { headOid: "x", headAsOf: 5 }), "none");
+  assert.equal(unpushedState(null, "f0ae8ac", null), "none");
+  assert.equal(unpushedState(pr, null, null), "none");
 });
 
 test("a pull request is clear to merge only once the checks of its last push passed", () => {

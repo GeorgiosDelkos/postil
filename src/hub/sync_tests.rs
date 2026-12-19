@@ -2155,6 +2155,13 @@ fn pull_requests_marked_ready_here_are_each_kept_once() {
     );
     fake.answer("prs", &both, "", 0);
     fake.sync(true);
+    {
+        // The heads are of when the full fetch started, no later than it landed.
+        let inner = lock(&fake.hub.inner);
+        let state = &inner.by_path[&fake.repo];
+        assert!(state.heads_read_at.is_some(), "a full fetch landed");
+        assert!(state.heads_read_at <= state.last_full_fetch);
+    }
 
     let kept = || {
         let mut numbers: Vec<u64> = lock(&fake.hub.inner).by_path[&fake.repo]

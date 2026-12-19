@@ -190,6 +190,11 @@ pub(crate) struct HubItem {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub(crate) settling: bool,
+    /// For a pull request, the time no later than which GitHub was read for `head_oid`, in
+    /// seconds since the epoch: when the last full fetch started. `None` while it is
+    /// `settling`, and before a full fetch in this process. Never persisted.
+    #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
+    pub(crate) head_as_of: Option<u64>,
 }
 
 impl HubItem {
@@ -570,6 +575,10 @@ struct RepoSyncState {
     /// When the last full `gh issue list` and `gh pr list` fetch landed; `None` until one has
     /// in this process (a cached snapshot from disk does not count).
     last_full_fetch: Option<u64>,
+    /// When that fetch started: GitHub's heads of the pull requests are of then or later
+    /// ([`HubItem::head_as_of`]). An unchanged events feed moves it on not: a push may reach
+    /// the feed late.
+    heads_read_at: Option<u64>,
     /// The next sync fetches in full, not trusting an unchanged events feed: a change Postil
     /// made itself (Mark ready) is not in the feed, and a Sync all that found this repository
     /// already syncing asked for one. Taken when a fetch starts, and set again by a sync that
@@ -2493,6 +2502,7 @@ impl HubManager {
         use_memory: bool,
         force: bool,
     ) -> Option<(Vec<HubEvent>, Vec<HubItem>)> {
+        let started = now_secs();
         let result = self.fetch_repo_items(path, generation, use_memory, force);
         if matches!(result, Ok(SyncFetch::Stale)) {
             return None;
@@ -2547,6 +2557,7 @@ impl HubManager {
                     state.has_synced_once = true;
                     state.landed(ts);
                     state.last_full_fetch = Some(ts);
+                    state.heads_read_at = Some(started);
                     if etag.is_some() {
                         state.events_etag.clone_from(&etag);
                     }

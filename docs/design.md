@@ -143,10 +143,15 @@ Rules for this app:
   the same pull request holds commits it has not pushed (the fix of those checks, usually),
   the lane asks for the push, and the opened item has one row under its stages that says so
   and shows that pipeline's thread, where Push is the main action; the row leads back too.
-  Commits made on a head the pull request has moved on from (GitHub's head, as the Hub last
-  read it, is not the commit last pushed, which the push is leased on) are out of date, not
-  to push: the row says so in words, the lane and its page lead with what the pull request
-  itself waits for, and the thread offers no Push, only to be read or dropped.
+  Commits made on a head the pull request has moved on from are out of date, not to push:
+  GitHub's head, as the Hub read it, is not the commit last pushed, which the push is leased
+  on. That head is believed only when its full fetch started after the last push was
+  recorded (`headAsOf`, `lastPushedAt`; a pipeline records the head `gh` gives as it starts,
+  which the Hub may not have read yet) and not while Postil's own change settles; commits
+  GitHub's head already is were pushed from elsewhere. The row says so in words, the lane and
+  its page lead with what the pull request itself waits for, and the thread leads nothing:
+  it offers no Push, Mark ready or Merge (which would refuse its commits), only to be read
+  or dropped. Another repository's pipeline is read the same way (`thread::unpushed`).
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
   anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
@@ -1787,9 +1792,9 @@ engineer turns on one by one.
   too, goes onto the head last pushed or given by `gh` (`--force-with-lease` on that commit,
   still a fast-forward): a branch deleted since, its pull request merged, is not made again,
   and one moved since is not pushed to. Such a refusal (git's "stale info", or no
-  fast-forward) is said in words, that the branch moved on GitHub and nothing was pushed;
-  git's command and output are kept beside them (`pullRequestWork.detail`, the error's hover
-  text). Autopilot does not take the step, and leaves the
+  fast-forward) is said in words, that the branch changed or was deleted on GitHub since
+  Postil last pushed to it and nothing was pushed; git's command and output are kept beside
+  them (`pullRequestWork.detail`, the error's and Autopilot's note's hover text). Autopilot does not take the step, and leaves the
   work for the engineer as their own pipeline would, when:
   - the pipeline stopped for a decision, failed or was stopped: only one that ran through
     to its end is finished. One the engineer's answer to its decision then completes is

@@ -525,7 +525,7 @@ fn a_fix_the_remote_refuses_is_not_forced_and_says_why() {
     let why = done["autopilotEnd"]["why"].as_str().unwrap().to_owned();
     assert_eq!(
         why,
-        "The pull request's branch moved on GitHub since this fix was made; nothing was pushed."
+        "the pull request's branch changed or was deleted on GitHub since Postil last pushed to it; nothing was pushed"
     );
     assert_eq!(
         git_out(&bare, &["rev-parse", "refs/heads/feature/fix"]),
@@ -565,7 +565,7 @@ fn a_fix_of_a_pull_request_whose_branch_is_gone_is_not_pushed() {
     assert_eq!(done["autopilotEnd"]["state"], "failed", "{done}");
     assert_eq!(
         done["autopilotEnd"]["why"],
-        "The pull request's branch moved on GitHub since this fix was made; nothing was pushed.",
+        "the pull request's branch changed or was deleted on GitHub since Postil last pushed to it; nothing was pushed",
         "said in words, as for a branch that moved"
     );
     let branches = git_out(&bare, &["branch", "--list", "feature/fix"]);

@@ -4,7 +4,7 @@
 // model powering the Left Bar, Middle Timeline, and Right Action Workbench.
 // Kept completely free of DOM globals so `node --test` tests every join and filter directly.
 
-import { buildRepoHubTree, isPrMovedOn } from "./hub.js";
+import { buildRepoHubTree, unpushedState } from "./hub.js";
 import { selectedUnpublishedSubIssues } from "./plan-helpers.js";
 import { isLive, waitsToSend } from "./run.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
@@ -107,27 +107,22 @@ function pickLatestReadOnlyPrReview(list) {
 // The work of another pipeline of the same pull request that GitHub does not have: of `list`,
 // the pull request's pipelines, the newest that may write, is not `shown` (the one the item
 // stands for, whose own thread the item already reads) and is not at work, whose thread holds
-// commits past the one last pushed. `{ pipelineId, threadId, agent }`, or null. A review
-// started after a fix takes the fix's place on the item, and the fix's commits would
-// otherwise wait where nothing says so. `outdated` when the pull request moved on since the
-// fix was made (`isPrMovedOn`, from `headOid`, GitHub's head of it): its push would be refused,
-// so a fix that may still be pushed is told of before a newer one that is out of date.
-export function unpushedFixOf(list, threads, shown = null, headOid = null) {
+// commits GitHub lacks (`unpushedState`, of `item`, the Hub's copy of the pull request).
+// `{ pipelineId, threadId, agent, outdated }`, or null. A review started after a fix takes the
+// fix's place on the item, and the fix's commits would otherwise wait where nothing says so.
+// `outdated` when they were made on a head the pull request moved on from: their push would be
+// refused, so a fix that may still be pushed is told of before a newer one that is out of date.
+export function unpushedFixOf(list, threads, shown = null, item = null) {
   const waiting = (list ?? [])
     .filter((pipe) => pipe.writablePr && pipe.id !== shown?.id && !isPipelineActive(pipe))
-    .filter((pipe) => {
+    .map((pipe) => {
       const thread = threads?.[pipe.id] ?? null;
       const pr = thread?.pullRequest ?? null;
-      return Boolean(
-        thread &&
-        thread.state !== "discarded" &&
-        pr?.state === "open" &&
-        pr.lastPushed &&
-        thread.tip &&
-        pr.lastPushed !== thread.tip,
-      );
+      const open = thread && thread.state !== "discarded" && pr?.state === "open";
+      return { pipe, state: open ? unpushedState(pr, thread.tip, item) : "none" };
     })
-    .map((pipe) => ({ pipe, outdated: isPrMovedOn(threads[pipe.id].pullRequest, headOid) }))
+    .filter(({ state }) => state !== "none")
+    .map(({ pipe, state }) => ({ pipe, outdated: state === "outdated" }))
     .toSorted(
       (a, b) =>
         Number(a.outdated) - Number(b.outdated) ||
@@ -490,7 +485,7 @@ export function buildUnifiedHubModel({
         thread,
         unpushedFix:
           kind === "pr" && isActiveRepo
-            ? unpushedFixOf(localList, threads, localPipeline, hubItem.headOid)
+            ? unpushedFixOf(localList, threads, localPipeline, hubItem)
             : null,
         plan: null,
         liveRun: runInfo.liveRun,

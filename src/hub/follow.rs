@@ -42,11 +42,17 @@ impl RepoSyncState {
         })
     }
 
-    /// The items as the page is shown them at `now`, each saying whether it is settling.
+    /// The items as the page is shown them at `now`, each saying whether it is settling, and
+    /// a pull request since when its head is known ([`HubItem::head_as_of`]).
     pub(super) fn shown_items(&self, now: u64) -> Vec<HubItem> {
-        let shown = |item: &HubItem| HubItem {
-            settling: self.is_settling(item, now),
-            ..item.clone()
+        let shown = |item: &HubItem| {
+            let settling = self.is_settling(item, now);
+            let pull = item.kind == WorkKind::PullRequest;
+            HubItem {
+                settling,
+                head_as_of: self.heads_read_at.filter(|_| pull && !settling),
+                ..item.clone()
+            }
         };
         self.items.iter().map(shown).collect()
     }

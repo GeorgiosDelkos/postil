@@ -291,6 +291,7 @@ impl Runner {
                     state: PullState::Open,
                     is_draft: Some(true),
                     last_pushed: Some(tip.clone()),
+                    last_pushed_at: Some(crate::usage::now_secs()),
                     target_ref: None,
                 });
             });
@@ -550,6 +551,7 @@ impl Runner {
                 stored.tip.clone_from(&push.tip);
                 if let Some(pr) = &mut stored.pull_request {
                     pr.last_pushed = Some(push.tip.clone());
+                    pr.last_pushed_at = Some(crate::usage::now_secs());
                 }
             })
         });
@@ -1350,12 +1352,17 @@ impl Runner {
     }
 }
 
-/// Whether git's `stderr` from a push says the remote branch is not where the push expected:
-/// the lease's "stale info" (also a branch deleted since), or a push that is no fast-forward.
+/// Whether git's `stderr` from a push says, as the reason on a `! [rejected]` line, that the
+/// remote branch is not where the push expected: the lease's "stale info" (also a branch
+/// deleted since), or a push that is no fast-forward.
 fn branch_moved(stderr: &str) -> bool {
-    ["stale info", "non-fast-forward", "fetch first"]
-        .iter()
-        .any(|reason| stderr.contains(reason))
+    stderr.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("! [rejected]")
+            && ["(stale info)", "(non-fast-forward)", "(fetch first)"]
+                .iter()
+                .any(|reason| line.ends_with(reason))
+    })
 }
 
 /// `error` of a push to a pull request's branch, as [`Error::BranchMovedOn`] when the branch
@@ -1566,8 +1573,8 @@ mod tests {
             let said = refusal_in_words(refused(stderr));
             assert_eq!(
                 said.to_string(),
-                "The pull request's branch moved on GitHub since this fix was made; nothing \
-                 was pushed.",
+                "the pull request's branch changed or was deleted on GitHub since Postil last \
+                 pushed to it; nothing was pushed",
                 "{stderr}"
             );
             let Error::BranchMovedOn { git } = said else {
@@ -1575,7 +1582,8 @@ mod tests {
             };
             assert!(git.contains("--force-with-lease") && git.contains(stderr.trim()));
         }
-        let hook = " ! [remote rejected] f0ae8ac -> b (pre-receive hook declined)\n";
+        let hook = " ! [remote rejected] f0ae8ac -> b (pre-receive hook declined)\n\
+                    remote: refused, as for a push that was (stale info)\n";
         let said = refusal_in_words(refused(hook)).to_string();
         assert!(said.contains("pre-receive hook declined"), "{said}");
         let other = refusal_in_words(Error::BadRequest("no remote".into()));
