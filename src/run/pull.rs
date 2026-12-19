@@ -30,6 +30,7 @@ use serde::Serialize;
 
 use crate::agents::find_program;
 use crate::error::{Error, Result, error_chain};
+use crate::github::closing::{Markup, defuse};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
 use crate::repo::PushTarget;
@@ -1139,7 +1140,9 @@ impl Runner {
             );
         // Standalone Note threads: the engineer's notes are already the description; enrich with
         // structured changed files and verification checks (without echoing raw prompt/code
-        // excerpts that could contain local instructions or secrets).
+        // excerpts that could contain local instructions or secrets). The notes are the
+        // engineer's words, kept as written, a closing keyword included; what the agent's
+        // report adds closes no issue (docs/design.md, "Closing keywords").
         let mut sections = notes::listed(&self.repo, &ids).unwrap_or_default();
         let run_summary = self.read_pr_run_summary(id);
         let report = run_summary.as_ref().and_then(|s| s.report.as_ref());
@@ -1148,7 +1151,7 @@ impl Runner {
                 sections.push('\n');
             }
             sections.push_str("### Changes\n");
-            sections.push_str(&changes_md);
+            sections.push_str(&defuse(&changes_md, None, Markup::Markdown));
             sections.push_str("\n\n");
         }
         let verified_cmds: &[String] = run_summary
@@ -1159,7 +1162,7 @@ impl Runner {
                 sections.push('\n');
             }
             sections.push_str("### Verification\n");
-            sections.push_str(&verify_md);
+            sections.push_str(&defuse(&verify_md, None, Markup::Markdown));
             sections.push_str("\n\n");
         }
         let cut: String = sections.chars().take(BODY_LENGTH).collect();

@@ -17,6 +17,7 @@ use crate::agents::{self, AgentChoice};
 use crate::autopilot::AutopilotRule;
 use crate::error::{Error, Result, error_chain};
 use crate::files::{self, Stored, load_versioned};
+use crate::github::closing::{Markup, defuse};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
 use crate::lane::{
     self, DecisionRequest, EvaluationNote, Lane, PlanDocument, PlanJudgeResult, PlanProposal,
@@ -3508,7 +3509,8 @@ impl Runner {
 
     /// Prefilled PR title and structured Markdown body when opening a draft PR from an Issue
     /// pipeline thread: includes `Closes #<n>`, summary (plan + implementer reply), changed
-    /// files, and verification results, bounded cleanly to GitHub's body limit.
+    /// files, and verification results, bounded cleanly to GitHub's body limit. Every other
+    /// issue a closing keyword names is defused ([`meant_to_close`]).
     pub(super) fn pipeline_pr_text_with_changes(
         &self,
         thread_id: &str,
@@ -3562,7 +3564,11 @@ impl Runner {
             if let Some(changes_md) = super::pull::format_pr_changes(changed, report) {
                 body.push_str(&format!("\n### Changes\n{changes_md}\n"));
             }
-            return Some((title, within_body(body, TEXT_GOES_ON)));
+            return Some(meant_to_close(
+                pipeline.number,
+                &title,
+                &within_body(body, TEXT_GOES_ON),
+            ));
         }
 
         // 1. Summary: plan summary/approach and/or agent implementation reply.
@@ -3622,8 +3628,20 @@ impl Runner {
             body.push_str(&format!("\n### Verification\n{verify_md}\n"));
         }
 
-        Some((title, within_body(body, PLAN_GOES_ON)))
+        Some(meant_to_close(
+            pipeline.number,
+            &title,
+            &within_body(body, PLAN_GOES_ON),
+        ))
     }
+}
+
+/// A pull request's `title` and `body` that close issue `number` and no other: the agent's
+/// words may name another issue with a closing keyword, which merging would close too
+/// (docs/design.md, "Closing keywords").
+fn meant_to_close(number: u64, title: &str, body: &str) -> (String, String) {
+    let only = |text: &str| defuse(text, Some(number), Markup::Markdown);
+    (only(title), only(body))
 }
 
 /// What a pull request's body put together from the plan ends on when it was cut.

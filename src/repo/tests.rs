@@ -1832,3 +1832,25 @@ fn output_within_ends_git_at_the_time_given() {
         "{ended:?}"
     );
 }
+
+/// A commit Postil writes names no issue to close, whatever the agent's or engineer's words
+/// it quotes, code spans included: a commit message is no Markdown, and once merged into the
+/// default branch GitHub would close what it names.
+#[test]
+fn a_commit_s_message_closes_no_issue() {
+    let dir = TempDir::new("repo-commit-defused");
+    init_repo(dir.path());
+    let repo = Repo::open(dir.path()).unwrap();
+    fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+    let message = "Postil R1: follow-up of R0\n\nWhoever fixes #1 should say so; `closes #2`.\n";
+    let commit = repo.commit_all(message).unwrap();
+    let written = git(dir.path(), &["log", "-1", "--format=%B", &commit]).unwrap();
+    let joiner = crate::github::closing::JOINER;
+    assert_eq!(
+        written.trim_end(),
+        format!(
+            "Postil R1: follow-up of R0\n\nWhoever f{joiner}ixes #1 should say so; \
+             `c{joiner}loses #2`."
+        )
+    );
+}

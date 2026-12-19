@@ -1281,6 +1281,7 @@ pub(crate) fn pr_detail(
     })
 }
 
+pub(crate) mod closing;
 mod reviews;
 use reviews::resolve_repo;
 #[cfg(test)]
