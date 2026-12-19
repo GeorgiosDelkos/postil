@@ -842,15 +842,32 @@ impl Site {
         if target.is_empty() {
             return Err(Error::BadRequest("target must not be empty".to_owned()));
         }
-        let repo_root = match request.repo.as_deref() {
-            Some(path) if !path.trim().is_empty() => {
-                Repo::open(Path::new(path))?.root().to_path_buf()
-            }
-            _ => self.repo()?.root().to_path_buf(),
+        let repo = match request.repo.as_deref() {
+            Some(path) if !path.trim().is_empty() => Arc::new(Repo::open(Path::new(path))?),
+            _ => self.repo()?,
         };
+        let repo_root = repo.root().to_string_lossy().into_owned();
         let (gh, search_path) = self.gh()?;
-        crate::github::pr_ready(&gh, &repo_root, &search_path, target)?;
-        self.hub.mark_ready(&repo_root.to_string_lossy(), target);
+        crate::github::pr_ready(&gh, repo.root(), &search_path, target)?;
+        self.hub.mark_ready(&repo_root, target);
+        // Its thread, Autopilot's or one that pushes to it, offers Merge from now on: its record
+        // said a draft. A number is the Hub's item's; with none held, the next fetch tells it.
+        let url = if target.contains("/pull/") {
+            Some(target.to_owned())
+        } else {
+            target
+                .parse()
+                .ok()
+                .and_then(|number| {
+                    self.hub
+                        .find_item(&repo_root, WorkKind::PullRequest, number)
+                })
+                .map(|item| item.url)
+        };
+        // A record that cannot be written now is put right by that fetch.
+        if let Some(url) = url {
+            drop(crate::thread::follow_drafts(&repo, &[(&url, false)], None));
+        }
         Ok(to_json(&serde_json::json!({ "ok": true })))
     }
 

@@ -56,17 +56,18 @@ use crate::files::{Versioned, other_version, parse_versioned, save_json};
 use crate::repo::{Checkout, Repo};
 use crate::sync::lock;
 
-/// The format version of `threads.json`, the one written; read too are versions 6 and 7, which
-/// lack only optional fields: `lastPushedAt` (added in 7) and `session` (added in 8). A record
-/// of another version is refused and left as it is, never read as no threads, since the sweep
-/// would then free the worktrees its threads use; an older Postil refuses a record of version 8
-/// so, where its own fields would fail it.
-const THREADS_VERSION: u32 = 8;
+/// The format version of `threads.json`, the one written; read too are versions 6, 7 and 8,
+/// which lack only optional fields: `lastPushedAt` (added in 7), `session` (added in 8) and a
+/// pull request's `isDraftAt` (added in 9). A record of another version is refused and left as
+/// it is, never read as no threads, since the sweep would then free the worktrees its threads
+/// use; an older Postil refuses a record of version 9 so, by its version, where its own fields
+/// would fail it.
+const THREADS_VERSION: u32 = 9;
 
-/// The older versions read as they are: their shape is version 8's, without the optional
+/// The older versions read as they are: their shape is version 9's, without the optional
 /// fields added since (the owner approved reading the previous version and writing the next
 /// on 2026-12-19).
-const THREADS_VERSIONS_READ: [u32; 2] = [6, 7];
+const THREADS_VERSIONS_READ: [u32; 3] = [6, 7, 8];
 
 /// The longest slug a branch name takes from a note, in characters. Arbitrary: long enough to
 /// tell threads apart in `git branch`, short enough for a pull request's head.
@@ -165,6 +166,11 @@ pub(crate) struct PullRequest {
     pub(crate) state: PullState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) is_draft: Option<bool>,
+    /// When `is_draft` was learned, in seconds since the epoch: a read of GitHub started
+    /// before then says nothing of it ([`follow_drafts`]). `None` in a record from before it
+    /// was kept, and for what the Hub held as a pipeline started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) is_draft_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_pushed: Option<String>,
     /// When `last_pushed` was recorded, in seconds since the epoch: what GitHub said of the
@@ -485,7 +491,6 @@ pub(crate) fn all(repo: &Repo) -> Result<Vec<Thread>> {
 /// not open it. `None` for a pull request Postil did not open here, and when the record cannot
 /// be read.
 pub(crate) fn that_opened(repo: &Repo, number: u64, url: &str) -> Option<Thread> {
-    let address = |url: &str| url.trim().trim_end_matches('/').to_ascii_lowercase();
     let asked = address(url);
     all(repo)
         .ok()?
@@ -499,6 +504,64 @@ pub(crate) fn that_opened(repo: &Repo, number: u64, url: &str) -> Option<Thread>
                 })
         })
         .max_by_key(|thread| thread.last_run)
+}
+
+/// A pull request's URL as two records of it compare: GitHub's addresses differ in case and in a
+/// trailing slash only.
+fn address(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// Records in the threads of `repo` whether each open pull request of `drafts`, by URL, is a
+/// draft: one marked ready, or back to draft, on GitHub, or from the Hub, is so in the thread
+/// too, whose actions follow it. `read_at` is when the read of GitHub that found them started
+/// (seconds since the epoch): a thread whose draft state was learned since then
+/// (`is_draft_at`, a Ready recorded while that read ran) keeps it. `None` for a change Postil
+/// just made on GitHub, which every thread takes, stamped now. A pull request merged or closed
+/// is left to its thread's own read (`api/thread/pr/state`). Writes nothing when every thread
+/// holds it already. Returns the ids of the threads changed.
+///
+/// # Errors
+///
+/// As [`update`].
+pub(crate) fn follow_drafts(
+    repo: &Repo,
+    drafts: &[(&str, bool)],
+    read_at: Option<u64>,
+) -> Result<Vec<String>> {
+    let drafts: Vec<(String, bool)> = drafts
+        .iter()
+        .map(|&(url, draft)| (address(url), draft))
+        .collect();
+    let behind = |thread: &Thread| {
+        let pull = thread.pull_request.as_ref()?;
+        if pull.state != PullState::Open {
+            return None;
+        }
+        let at = address(&pull.url);
+        let &(_, draft) = drafts.iter().find(|(url, _)| *url == at)?;
+        let newer =
+            read_at.is_none_or(|read| pull.is_draft_at.is_none_or(|learned| read > learned));
+        (newer && pull.is_draft != Some(draft)).then_some(draft)
+    };
+    if !all(repo)?.iter().any(|thread| behind(thread).is_some()) {
+        return Ok(Vec::new());
+    }
+    let stamp = read_at.unwrap_or_else(crate::usage::now_secs);
+    let mut changed = Vec::new();
+    change(repo, |threads| {
+        for thread in threads.iter_mut() {
+            if let Some(draft) = behind(thread)
+                && let Some(pull) = &mut thread.pull_request
+            {
+                pull.is_draft = Some(draft);
+                pull.is_draft_at = Some(stamp);
+                changed.push(thread.id.clone());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(changed)
 }
 
 /// The thread `id` of `repo`, or `None` when the record has none (a thread forgotten).
@@ -1264,6 +1327,7 @@ mod tests {
             url: "https://github.com/o/r/pull/19".to_owned(),
             state: PullState::Open,
             is_draft: None,
+            is_draft_at: None,
             last_pushed: Some("87d217a".to_owned()),
             last_pushed_at: Some(1_000),
             target_ref: None,
@@ -1438,18 +1502,18 @@ mod tests {
             )
         };
         let expected = format!(
-            "{{\n  \"version\": 8,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
+            "{{\n  \"version\": 9,\n  \"threads\": [\n{},\n{}\n  ]\n}}\n",
             entry("r1", "work"),
             entry("r2", "read")
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);
     }
 
-    /// A record of version 6, from before `lastPushedAt`, or of version 7, from before
-    /// `session`, is read as it is and written back as version 8; one of version 5, or of a
-    /// later version, is refused and left as it is.
+    /// A record of version 6, from before `lastPushedAt`, of version 7, from before `session`,
+    /// or of version 8, from before `isDraftAt`, is read as it is and written back as version
+    /// 9; one of version 5, or of a later version, is refused and left as it is.
     #[test]
-    fn a_version_6_or_7_record_is_read_and_written_as_version_8() {
+    fn a_version_6_7_or_8_record_is_read_and_written_as_version_9() {
         let dir = TempDir::new("thread-version-6");
         let repo = Repo::init(dir.path()).unwrap();
         let file = threads_file(&repo);
@@ -1462,21 +1526,146 @@ mod tests {
                 "state": "open", "lastPushed": "f0"}}}}]}}"#
             )
         };
-        for version in [6, 7] {
+        for version in [6, 7, 8] {
             fs::write(&file, record(version)).unwrap();
             let read = all(&repo).unwrap();
-            assert_eq!(read[0].pull_request.as_ref().unwrap().last_pushed_at, None);
+            let pull = read[0].pull_request.as_ref().unwrap();
+            assert_eq!((pull.last_pushed_at, pull.is_draft_at), (None, None));
             assert_eq!(read[0].session, None);
             change(&repo, |_| Ok(())).unwrap();
             let written = fs::read_to_string(&file).unwrap();
-            assert!(written.starts_with("{\n  \"version\": 8,"), "{written}");
+            assert!(written.starts_with("{\n  \"version\": 9,"), "{written}");
         }
-        for version in [5, 9] {
+        for version in [5, 10] {
             fs::write(&file, record(version)).unwrap();
             let error = all(&repo).unwrap_err().to_string();
             assert!(error.contains(&format!("version {version}")), "{error}");
             assert_eq!(fs::read_to_string(&file).unwrap(), record(version));
         }
+    }
+
+    /// Each open pull request of the threads takes the draft state GitHub was read with, its
+    /// URL compared in any case and with a trailing slash; a merged or closed one, and one not
+    /// read, keep theirs, and a record that holds them all already is not written.
+    #[test]
+    fn threads_follow_the_draft_state_read_of_their_open_pull_requests() {
+        let dir = TempDir::new("thread-follow-drafts");
+        let repo = Repo::init(dir.path()).unwrap();
+        let file = threads_file(&repo);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let thread = |id: &str, number: u32, state: &str, draft: &str| {
+            format!(
+                r#"{{"id": "{id}", "path": "/w/{id}", "branch": "postil/{id}", "fork": "f0",
+                "tip": "t1", "lastRun": 1, "state": "open", "mode": "work", "pullRequest":
+                {{"url": "https://github.com/o/r/pull/{number}", "state": "{state}"{draft}}}}}"#
+            )
+        };
+        let record = [
+            thread("R1", 23, "open", r#", "isDraft": true"#),
+            thread("R2", 24, "open", ""),
+            thread("R3", 25, "merged", r#", "isDraft": true"#),
+            thread("R4", 26, "open", r#", "isDraft": true"#),
+            thread("R5", 23, "open", r#", "isDraft": true"#),
+        ]
+        .join(",");
+        fs::write(&file, format!(r#"{{"version": 9, "threads": [{record}]}}"#)).unwrap();
+        let draft_of = |id: &str| {
+            find(&repo, id)
+                .unwrap()
+                .unwrap()
+                .pull_request
+                .unwrap()
+                .is_draft
+        };
+
+        let read = [
+            ("HTTPS://github.com/O/R/pull/23/", false),
+            ("https://github.com/o/r/pull/24", true),
+            ("https://github.com/o/r/pull/25", false),
+        ];
+        assert_eq!(
+            follow_drafts(&repo, &read, Some(100)).unwrap(),
+            ["R1", "R2", "R5"]
+        );
+        assert_eq!(draft_of("R1"), Some(false));
+        assert_eq!(draft_of("R2"), Some(true));
+        assert_eq!(draft_of("R3"), Some(true), "a merged one keeps its own");
+        assert_eq!(draft_of("R4"), Some(true), "one not read keeps its own");
+        assert_eq!(draft_of("R5"), Some(false));
+        let learned = |id: &str| {
+            find(&repo, id)
+                .unwrap()
+                .unwrap()
+                .pull_request
+                .unwrap()
+                .is_draft_at
+        };
+        assert_eq!(learned("R1"), Some(100));
+        assert_eq!(learned("R4"), None);
+
+        // Held already: nothing is written, a record left as it is included.
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        // Compact: a write would make it pretty again.
+        let before = serde_json::to_string(&written).unwrap();
+        fs::write(&file, &before).unwrap();
+        assert_eq!(
+            follow_drafts(&repo, &read, Some(200)).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+
+        // Back to draft on GitHub: so in the thread.
+        let back = [("https://github.com/o/r/pull/23", true)];
+        assert_eq!(
+            follow_drafts(&repo, &back, Some(300)).unwrap(),
+            ["R1", "R5"]
+        );
+        assert_eq!(draft_of("R1"), Some(true));
+        assert_eq!(learned("R1"), Some(300));
+    }
+
+    /// A read of GitHub that started before a thread learned its pull request's draft state (a
+    /// Ready recorded while the read ran) does not take it back; one that started after does,
+    /// and a change Postil just made always does.
+    #[test]
+    fn a_read_started_before_a_ready_leaves_the_thread_ready() {
+        let dir = TempDir::new("thread-follow-drafts-stale");
+        let repo = Repo::init(dir.path()).unwrap();
+        let file = threads_file(&repo);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            &file,
+            r#"{"version": 9, "threads": [{"id": "R1", "path": "/w/R1", "branch": "postil/r1",
+            "fork": "f0", "tip": "t1", "lastRun": 1, "state": "open", "mode": "work",
+            "pullRequest": {"url": "https://github.com/o/r/pull/23", "state": "open",
+            "isDraft": false, "isDraftAt": 500}}]}"#,
+        )
+        .unwrap();
+        let pull = || find(&repo, "R1").unwrap().unwrap().pull_request.unwrap();
+        let draft = [("https://github.com/o/r/pull/23", true)];
+
+        for stale in [499, 500] {
+            let changed = follow_drafts(&repo, &draft, Some(stale)).unwrap();
+            assert_eq!(changed, Vec::<String>::new(), "read at {stale}");
+        }
+        assert_eq!(
+            (pull().is_draft, pull().is_draft_at),
+            (Some(false), Some(500))
+        );
+
+        assert_eq!(follow_drafts(&repo, &draft, Some(501)).unwrap(), ["R1"]);
+        assert_eq!(
+            (pull().is_draft, pull().is_draft_at),
+            (Some(true), Some(501))
+        );
+
+        // Marked ready by Postil now: taken whatever was read, and stamped now.
+        let ready = [("https://github.com/o/r/pull/23", false)];
+        let before = crate::usage::now_secs();
+        assert_eq!(follow_drafts(&repo, &ready, None).unwrap(), ["R1"]);
+        assert_eq!(pull().is_draft, Some(false));
+        assert!(pull().is_draft_at.is_some_and(|at| at >= before));
     }
 
     /// A thread's session is written with every field it holds, and read back the same; one
@@ -1489,7 +1678,7 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         let session = |extra: &str| {
             format!(
-                r#"{{"version": 8, "threads": [{{"id": "R1", "path": "/w/R1",
+                r#"{{"version": 9, "threads": [{{"id": "R1", "path": "/w/R1",
                 "branch": "postil/r1", "fork": "f0", "tip": "t1", "lastRun": 1,
                 "state": "open", "mode": "work", "session": {{"id": "S9", "run": "R2",
                 "agent": "Claude", "command": "claude-agent-acp", "model": "opus",
@@ -1717,9 +1906,9 @@ mod tests {
             }
         };
         // A version this Postil reads: the parse error, not the version.
-        let known = problem(r#"{"version":8,"threads":"none"}"#);
+        let known = problem(r#"{"version":9,"threads":"none"}"#);
         assert!(known.contains("invalid type"), "{known}");
-        for older in [6, 7] {
+        for older in [6, 7, 8] {
             let older = problem(&format!(r#"{{"version":{older},"threads":"none"}}"#));
             assert!(older.contains("invalid type"), "{older}");
         }
@@ -1727,10 +1916,10 @@ mod tests {
         let newer = problem(r#"{"version":99,"threads":"none"}"#);
         assert_eq!(
             newer,
-            "version 99, and this build of Postil reads version 8"
+            "version 99, and this build of Postil reads version 9"
         );
         let older = problem(r#"{"version":5,"threads":[]}"#);
-        assert_eq!(older, "version 5, and this build of Postil reads version 8");
+        assert_eq!(older, "version 5, and this build of Postil reads version 9");
         // No file: no threads.
         fs::remove_file(&file).unwrap();
         assert_eq!(read(&file).unwrap().threads.len(), 0);

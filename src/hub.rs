@@ -456,6 +456,11 @@ fn fetch_events_and_lists(
 /// Callback invoked outside internal locks whenever a sync produces new [`HubEvent`]s.
 pub(crate) type EventCallback = Arc<dyn Fn(&[HubEvent], &[HubItem]) + Send + Sync>;
 
+/// Callback invoked outside internal locks with a repository's path, its items and when the
+/// read of GitHub they came from started (seconds since the epoch; an adopted cache's start),
+/// each time a full fetch of it lands, whether or not it raised events.
+pub(crate) type ItemsCallback = Arc<dyn Fn(&str, &[HubItem], u64) + Send + Sync>;
+
 #[derive(Debug, Default)]
 struct SchedulerControl {
     running: AtomicBool,
@@ -858,6 +863,7 @@ pub(crate) struct HubManager {
     notify: Notify,
     inner: Arc<Mutex<Inner>>,
     on_events: Arc<Mutex<Option<EventCallback>>>,
+    on_items: Arc<Mutex<Option<ItemsCallback>>>,
     scheduler: Arc<SchedulerControl>,
     /// How many repositories sync at once, across every call that starts syncs: the
     /// scheduler's, Sync all, and one repository's.
@@ -988,6 +994,7 @@ impl HubManager {
                 pace: None,
             })),
             on_events: Arc::new(Mutex::new(None)),
+            on_items: Arc::new(Mutex::new(None)),
             scheduler: Arc::new(SchedulerControl::default()),
             sync_slots: Arc::new(SyncSlots::default()),
             cache_writes: Arc::new(Mutex::new(())),
@@ -999,6 +1006,13 @@ impl HubManager {
     /// Registers a listener invoked outside internal locks whenever a sync emits new events.
     pub(crate) fn set_event_listener(&self, listener: EventCallback) {
         *lock(&self.on_events) = Some(listener);
+    }
+
+    /// Registers a listener invoked outside internal locks with what each full fetch read,
+    /// before the pages are told the sync ended: what it changes from those items is there
+    /// when they read the Hub again.
+    pub(crate) fn set_items_listener(&self, listener: ItemsCallback) {
+        *lock(&self.on_items) = Some(listener);
     }
 
     /// Starts the backend background sync scheduler (idempotent).
@@ -2594,10 +2608,16 @@ impl HubManager {
             self.sync_once(path, generation, use_memory, force)
         };
         drop(fetching);
-        let Some((emitted_events, items)) = synced else {
+        let Some((emitted_events, items, read_at)) = synced else {
             return;
         };
-        // Before the listener, which may take long: the page shows the sync's end at once.
+        // Items only from a full fetch: one that found nothing new kept those it held.
+        if !items.is_empty()
+            && let Some(listener) = lock(&self.on_items).clone()
+        {
+            listener(path, &items, read_at);
+        }
+        // Before the events listener, which may take long: the page shows the sync's end at once.
         (self.notify)();
         if !emitted_events.is_empty()
             && let Some(listener) = lock(&self.on_events).clone()
@@ -2615,7 +2635,7 @@ impl HubManager {
         generation: u64,
         use_memory: bool,
         force: bool,
-    ) -> Option<(Vec<HubEvent>, Vec<HubItem>)> {
+    ) -> Option<(Vec<HubEvent>, Vec<HubItem>, u64)> {
         let started = now_secs();
         let result = self.fetch_repo_items(path, generation, use_memory, force);
         if matches!(result, Ok(SyncFetch::Stale)) {
@@ -2626,7 +2646,7 @@ impl HubManager {
         self.follow_file();
         let writing = lock(&self.cache_writes);
         let writing_events = lock(&self.events_writes);
-        let (cache_to_write, emitted_events, items_snapshot, events_to_save) = {
+        let (cache_to_write, emitted_events, items_snapshot, events_to_save, read_at) = {
             let mut inner = lock(&self.inner);
             // One no longer listed has its events dropped below, as the other window removed it.
             let selected = inner
@@ -2652,7 +2672,7 @@ impl HubManager {
                     if selected {
                         state.unwatched = false;
                     }
-                    (None, Vec::new(), Vec::new(), None)
+                    (None, Vec::new(), Vec::new(), None, 0)
                 }
                 Ok(SyncFetch::Updated {
                     mut items,
@@ -2697,7 +2717,7 @@ impl HubManager {
                     } else {
                         (Vec::new(), None)
                     };
-                    (marks, emitted, items, events_snapshot)
+                    (marks, emitted, items, events_snapshot, heads_read_at)
                 }
                 Err(error) => {
                     state.failed(error);
@@ -2707,7 +2727,7 @@ impl HubManager {
                     // forced one (Sync all), which takes no flag. One not asked for is not
                     // owed: the retry may take the shortcut as this sync could.
                     state.full_fetch_wanted |= taken || force;
-                    (None, Vec::new(), Vec::new(), None)
+                    (None, Vec::new(), Vec::new(), None, 0)
                 }
             }
         };
@@ -2723,7 +2743,7 @@ impl HubManager {
             save_repo_cache(&repo, ts, &items_snapshot, marks);
         }
         drop(writing);
-        Some((emitted_events, items_snapshot))
+        Some((emitted_events, items_snapshot, read_at))
     }
 
     /// Takes the lock on `path`'s fetch ([`cache::hold_fetch`]), held until what the sync

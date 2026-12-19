@@ -290,6 +290,7 @@ impl Runner {
                     url: url.clone(),
                     state: PullState::Open,
                     is_draft: Some(true),
+                    is_draft_at: Some(crate::usage::now_secs()),
                     last_pushed: Some(tip.clone()),
                     last_pushed_at: Some(crate::usage::now_secs()),
                     target_ref: None,
@@ -452,6 +453,7 @@ impl Runner {
             !failed,
             move |search_path| {
                 let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+                let asked = crate::usage::now_secs();
                 let (state, is_draft) =
                     github::state(&program, runner.repo.root(), search_path, &pull.url)?;
                 *lock(&observed_writer) = Some(state);
@@ -466,6 +468,8 @@ impl Runner {
                         stored.state = state;
                         if let Some(draft) = is_draft {
                             stored.is_draft = Some(draft);
+                            let learned = stored.is_draft_at.map_or(asked, |at| at.max(asked));
+                            stored.is_draft_at = Some(learned);
                         }
                     }
                 })
@@ -656,6 +660,7 @@ impl Runner {
             thread::update(&runner.repo, &thread_id, |stored| {
                 if let Some(pr) = &mut stored.pull_request {
                     pr.is_draft = Some(false);
+                    pr.is_draft_at = Some(crate::usage::now_secs());
                 }
             })
         });
@@ -738,6 +743,7 @@ impl Runner {
                     if let Some(pr) = &mut stored.pull_request {
                         pr.state = PullState::Merged;
                         pr.is_draft = Some(false);
+                        pr.is_draft_at = Some(crate::usage::now_secs());
                     }
                 })
                 .map_err(|error| {
