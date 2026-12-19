@@ -206,7 +206,8 @@ pub(crate) struct PendingAutopilot {
 /// label or a reaction moves the revision on, and no new event would plan the work again.
 /// - A CI fix: the same commit, whose checks last settled failing (a rerun can pass with none;
 ///   one under way is not settled, and its failure on the same commit raises no new event).
-/// - A review: the same commit, not turned back into a draft. A new commit plans its own.
+/// - A review: the same commit, not turned back into a draft unless Postil opened it
+///   (`opened_here`, [`reviews_pull_request`]). A new commit plans its own.
 /// - An issue's plan or implementation: the rule still picks the issue (its label, priority).
 ///
 /// An item that gained a label from the ignore list is passed over, as a new event would be,
@@ -215,6 +216,7 @@ pub(crate) fn pending_still_applies(
     pending: &PendingAutopilot,
     now: &HubItem,
     settings: &AutopilotSettings,
+    opened_here: bool,
 ) -> bool {
     if ignored_label_match(now, &settings.ignore_labels).is_some() {
         return false;
@@ -232,7 +234,10 @@ pub(crate) fn pending_still_applies(
                 })
         }
         AutopilotRule::ReviewPr => {
-            settings.auto_review_prs && same_commit && !now.is_draft && !now.is_fork
+            settings.auto_review_prs
+                && same_commit
+                && reviews_pull_request(now, opened_here)
+                && !now.is_fork
         }
         AutopilotRule::ImplementEasyIssue => {
             hub::decision_label_match(&now.labels).is_none()
@@ -286,10 +291,11 @@ pub(crate) struct ReviewContext {
 /// ask for changes the fix makes (the fix pushes a new commit, which is reviewed instead); or,
 /// [`CHECKS_HOLD_SECS`] at most, for checks still starting or running at its commit, when the
 /// rule would fix them (the signed-in user's pull request, not from a fork, not conflicting,
-/// with no decision label nor one to ignore, or one whose author is not known yet). `None`
-/// when the review goes ahead: no fix is coming, even if the checks fail (one already ran, was
-/// refused, or the rule was turned on after the failure), and the checks have settled. The
-/// limit on fixes is the caller's to check ([`AutopilotManager::out_of_tries`]).
+/// with no decision label nor one to ignore, or one whose author is not known yet), and not a
+/// draft. `None` when the review goes ahead: no fix is coming, even if the checks fail (one
+/// already ran, was refused, or the rule was turned on after the failure), and the checks have
+/// settled or are a draft's. The limit on fixes is the caller's to check
+/// ([`AutopilotManager::out_of_tries`]).
 pub(crate) fn review_waits(
     item: &HubItem,
     settings: &AutopilotSettings,
@@ -301,6 +307,11 @@ pub(crate) fn review_waits(
     }
     if context.fix_coming {
         return Some(ReviewWaits::ForTheFix);
+    }
+    // A draft's checks may never run (a repository's CI often skips drafts), and its review is
+    // to be read before it is marked ready, which starts them: it does not wait for them.
+    if item.is_draft {
+        return None;
     }
     let starting = context.settling || item.checks_state.as_deref() == Some("pending");
     let held_over = context
@@ -599,6 +610,31 @@ impl AutopilotManager {
                     && e.is_of(item, rule)
                     && e.revision == item.revision
             })
+    }
+
+    /// True if a review of pull request `item` already launched at the commit it is at, at any
+    /// revision, in this process or another: marking a draft ready, or a comment, moves the
+    /// revision on and leaves the code as it was reviewed. A pull request's revision ends with
+    /// its head commit (`updated_at:head_oid`, as the Hub's triage makes it).
+    pub(crate) fn has_reviewed_head(&self, item: &HubItem) -> bool {
+        let Some(head) = item.head_oid.as_deref().filter(|head| !head.is_empty()) else {
+            return false;
+        };
+        let at_head = |revision: &str| revision.rsplit_once(':').is_some_and(|(_, h)| h == head);
+        let rule = AutopilotRule::ReviewPr;
+        let mut state = lock(&self.state);
+        self.merge_file(&mut state);
+        self.merge_state_file(&mut state);
+        let key = LaunchedKey::of_item(item, rule);
+        state.launched_keys.iter().any(|launched| {
+            launched.repo_path == key.repo_path
+                && launched.kind == key.kind
+                && launched.number == key.number
+                && launched.rule == rule
+                && at_head(&launched.revision)
+        }) || state.entries.iter().any(|e| {
+            e.outcome == AutopilotOutcome::Launched && e.is_of(item, rule) && at_head(&e.revision)
+        })
     }
 
     /// When the history first recorded `outcome` for `rule` on `item` at the revision it is
@@ -1174,12 +1210,21 @@ impl AutopilotManager {
     }
 }
 
-/// Evaluates whether `event` on `item` matches any enabled rule in `settings`.
+/// Whether the review rule takes up pull request `item`: one ready for review, or a draft
+/// Postil opened itself (`opened_here`), reviewed before the engineer marks it ready. A draft
+/// opened elsewhere is its author's work in progress, and waits until it is marked ready.
+pub(crate) fn reviews_pull_request(item: &HubItem, opened_here: bool) -> bool {
+    item.kind == WorkKind::PullRequest && (!item.is_draft || opened_here)
+}
+
+/// Evaluates whether `event` on `item` matches any enabled rule in `settings`. `opened_here`
+/// says whether Postil opened `item`, a pull request ([`reviews_pull_request`]).
 pub(crate) fn evaluate_event(
     event: &HubEvent,
     item: &HubItem,
     settings: &AutopilotSettings,
     current_user: Option<&str>,
+    opened_here: bool,
 ) -> Option<RuleMatch> {
     if !settings.enabled {
         return None;
@@ -1188,7 +1233,7 @@ pub(crate) fn evaluate_event(
 
     match event.event_kind {
         HubEventKind::PrOpened | HubEventKind::PrReadyForReview | HubEventKind::PrUpdated
-            if settings.auto_review_prs && item.kind == WorkKind::PullRequest && !item.is_draft =>
+            if settings.auto_review_prs && reviews_pull_request(item, opened_here) =>
         {
             if let Some(label) = ignored {
                 return Some(RuleMatch::Skip {

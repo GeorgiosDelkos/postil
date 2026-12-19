@@ -171,7 +171,8 @@ pub(crate) struct AutopilotSettings {
     /// Defer autopilot launches when any target provider's primary quota window reaches this
     /// percentage, 10 to 100.
     pub(crate) quota_pause_threshold_percent: u8,
-    /// Automatically launch read-only PR reviews on newly opened/updated non-draft PRs.
+    /// Automatically launch read-only PR reviews on newly opened/updated PRs: those ready for
+    /// review, and drafts Postil opened (`autopilot::reviews_pull_request`).
     pub(crate) auto_review_prs: bool,
     /// Automatically launch Hard-lane planning (paused at Human Plan Gate) on P0/P1 issues.
     pub(crate) auto_plan_high_priority_issues: bool,
@@ -302,6 +303,11 @@ impl Settings {
 
     pub(crate) fn custom_agents(&self) -> &[CustomAgent] {
         &self.0.custom_agents
+    }
+
+    /// The names of the agents turned on in the settings, in their order.
+    pub(crate) fn enabled_agent_names(&self) -> &[String] {
+        &self.0.enabled_agents
     }
 
     /// Whether the agent called `name` is turned on in the settings.
