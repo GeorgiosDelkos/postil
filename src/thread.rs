@@ -443,6 +443,28 @@ pub(crate) fn all(repo: &Repo) -> Result<Vec<Thread>> {
     Ok(read(&threads_file(repo))?.threads)
 }
 
+/// The thread of `repo` that opened pull request `number` (at `url`, when given: a fork's pull
+/// request and the repository's own can share a number), its latest when several did. A thread
+/// that pushes to a pull request opened elsewhere names its head branch (`target_ref`) and did
+/// not open it. `None` for a pull request Postil did not open here, and when the record cannot
+/// be read.
+pub(crate) fn that_opened(repo: &Repo, number: u64, url: &str) -> Option<Thread> {
+    let address = |url: &str| url.trim().trim_end_matches('/').to_ascii_lowercase();
+    let asked = address(url);
+    all(repo)
+        .ok()?
+        .into_iter()
+        .filter(|thread| {
+            thread.mode == Mode::Work
+                && thread.pull_request.as_ref().is_some_and(|pull| {
+                    pull.target_ref.is_none()
+                        && crate::github::pr_number_from_url(&pull.url) == Some(number)
+                        && (asked.is_empty() || address(&pull.url) == asked)
+                })
+        })
+        .max_by_key(|thread| thread.last_run)
+}
+
 /// The thread `id` of `repo`, or `None` when the record has none (a thread forgotten).
 ///
 /// # Errors

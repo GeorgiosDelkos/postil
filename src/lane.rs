@@ -111,7 +111,8 @@ pub(crate) struct ResolvedStage {
     pub(crate) model: Option<String>,
     pub(crate) read_only: bool,
     /// True when this stage resolved to a distinct provider or model compared to the stage it
-    /// checks/judges (cross-model diversity).
+    /// checks/judges (cross-model diversity); for the first stage of a review of a pull request
+    /// agents of Postil wrote, compared to the first author ([`resolve_review_stages`]).
     pub(crate) diverse: bool,
     #[serde(skip_serializing)]
     pub(crate) choice: AgentChoice,
@@ -198,20 +199,47 @@ fn default_priority() -> String {
 /// # Errors
 ///
 /// [`Error::BadRequest`] when no enabled agent is available in any tier or as the default agent.
-#[expect(
-    clippy::too_many_lines,
-    reason = "maps all six (lane, work_kind) matrices directly so each lane's stages read top-to-bottom"
-)]
 pub(crate) fn resolve_stages(
     settings: &Settings,
     lane: Lane,
     kind: WorkKind,
 ) -> Result<Vec<ResolvedStage>> {
+    resolve_review_stages(settings, lane, kind, &[])
+}
+
+/// As [`resolve_stages`], for a review of a pull request that `authors`, agents run here,
+/// wrote: each stage of a pull request's lane checks the authors' work too, and prefers an
+/// agent none of them is, looked for in every tier, then the default agent, the reviewers and
+/// any other enabled agent, before it falls back to an author's (a second opinion). The stages
+/// of an issue's lane, and of a run that pushes to the pull request, ignore `authors`.
+///
+/// # Errors
+///
+/// As [`resolve_stages`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "maps all six (lane, work_kind) matrices directly so each lane's stages read top-to-bottom"
+)]
+pub(crate) fn resolve_review_stages(
+    settings: &Settings,
+    lane: Lane,
+    kind: WorkKind,
+    authors: &[AgentChoice],
+) -> Result<Vec<ResolvedStage>> {
+    let authors = if kind == WorkKind::PullRequest {
+        authors
+    } else {
+        &[]
+    };
     let pick = |tier: CapabilityTier,
                 avoid: &[&AgentChoice]|
      -> Result<(AgentChoice, CapabilityTier, bool)> {
-        let pool = tier_pool(settings, tier)?;
-        let (index, diverse) = pick_from_pool(&pool, avoid);
+        let mut pool = tier_pool(settings, tier)?;
+        if !authors.is_empty() {
+            widen_past_authors(settings, &mut pool, authors, avoid.first().copied(), tier);
+        }
+        let avoid: Vec<&AgentChoice> = avoid.iter().copied().chain(authors).collect();
+        let (index, diverse) = pick_from_pool(&pool, &avoid);
         let (choice, from) = pool[index].clone();
         Ok((choice, from, diverse))
     };
@@ -344,7 +372,7 @@ pub(crate) fn resolve_stages(
             )?;
             Ok(vec![plan, plan_judge, implement, rev1, rev2, judge])
         }
-        (Lane::Custom, kind) => resolve_stages(settings, Lane::Middle, kind),
+        (Lane::Custom, kind) => resolve_review_stages(settings, Lane::Middle, kind, authors),
         (Lane::Hard, WorkKind::PullRequest) => {
             let ctx = make(StageKind::Plan, CapabilityTier::Frontier, true, 0, &[])?;
             let rev1 = make(
@@ -453,6 +481,54 @@ fn tier_pool(
         ));
     }
     Ok(pool)
+}
+
+/// Adds to `pool`, for a stage of `tier` that reviews `authors`' work and checks `checked`'s,
+/// the agents it may take instead when it holds none that is neither an author's nor
+/// `checked`'s: every tier's, in the order the stage falls back in, the default agent, the
+/// reviewers, and the other enabled agents with their own default model, each counted as
+/// `tier`. A pool with such an agent already is kept.
+fn widen_past_authors(
+    settings: &Settings,
+    pool: &mut Vec<(AgentChoice, CapabilityTier)>,
+    authors: &[AgentChoice],
+    checked: Option<&AgentChoice>,
+    tier: CapabilityTier,
+) {
+    let another = |choice: &AgentChoice| {
+        authors
+            .iter()
+            .chain(checked)
+            .all(|other| other.name != choice.name)
+    };
+    if pool.iter().any(|(choice, _)| another(choice)) {
+        return;
+    }
+    let mut add = |choice: AgentChoice, from: CapabilityTier| {
+        if !pool.iter().any(|(kept, _)| *kept == choice) {
+            pool.push((choice, from));
+        }
+    };
+    for from in fallback_order(tier) {
+        for choice in settings.tier_choices(from).unwrap_or_default() {
+            add(choice, from);
+        }
+    }
+    let others = settings.default_agent().into_iter().chain(
+        settings
+            .reviewer_choices()
+            .unwrap_or_default()
+            .into_iter()
+            .chain(
+                settings
+                    .enabled_agent_names()
+                    .iter()
+                    .filter_map(|name| settings.chosen_agent(name).ok()),
+            ),
+    );
+    for choice in others {
+        add(choice, tier);
+    }
 }
 
 /// Picks from `pool`, which is never empty, for a stage that checks `avoid[0]`'s work and

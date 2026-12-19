@@ -110,7 +110,7 @@ function plainWords(name) {
 
 // What each rule is for, in the words of its switch in Settings.
 const RULES = {
-  reviewPr: "Review ready pull requests",
+  reviewPr: "Review pull requests",
   planIssue: "Plan urgent issues",
   fixFailingCi: "Fix my failing checks",
   implementEasyIssue: "Build labelled issues",
