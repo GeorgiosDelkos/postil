@@ -1580,17 +1580,22 @@ engineer turns on one by one.
   empty at start, as every Postil file is; while a Postil runs, it keeps the list it holds and
   writes it whole at its next change.
 - **What is kept.** A repository's last snapshot of its items is kept in
-  `<git dir>/postil/hub-cache.json` (version 3), with the time it was taken and the events
-  check's `ETag`, so the Hub shows something at once after a restart. One an older Postil
-  wrote is let go, and the sync that replaces it, as a first sync, makes no events. Events are
+  `<git dir>/postil/hub-cache.json` (version 4), with the time it was taken, the events
+  check's `ETag`, and when the full fetch it is of started and landed, so the Hub shows
+  something at once after a restart and other windows can take that fetch (below). Version 3
+  is the same without the full fetch's times, and is read as it is. One an older Postil wrote
+  is let go, and the sync that replaces it, as a first sync, makes no events. An older Postil
+  running beside this one, as at any such change of version, reads a version 4 cache as newer:
+  it neither reads nor writes it, and after a restart it starts that repository cold. Events are
   kept in `<config dir>/hub-events.json`, the newest 200, with what was read: an issue opened,
   updated or closed; a pull request opened, pushed to, marked ready for review, conflicting,
   approved, with changes requested, whose checks failed or recovered, merged or closed. A start
   numbers new ones on from the highest kept, so no id repeats one stored. Each window makes
   its own events from its own syncs, and the last to save is what the next start reads.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
-  (`autopilot.syncIntervalSecs`, 30 to 3600 s, 600 by default), four repositories at a time,
-  counted across the scheduler's syncs, Sync all and the sync a newly added repository starts.
+  (`autopilot.syncIntervalSecs`, 30 to 3600 s, 600 by default), four repositories at a time in
+  a window, counted across the scheduler's syncs, Sync all and the sync a newly added
+  repository starts.
   A sync holds its place only while it fetches and stores: it gives the place back and tells
   the page before its events are handled (the CI log read, notifications, Autopilot).
   A repository with a pull request Postil just pushed to, opened or marked ready is synced every
@@ -1609,7 +1614,40 @@ engineer turns on one by one.
   issue and pull request lists. It is not taken:
   - by Sync all or the sync an add starts, which always fetch in full, nor by the next sync
     of a repository Sync all found already syncing;
-  - with no full fetch in the last 15 minutes, or none since the start;
+  - with no full fetch in the last 15 minutes, or none since the start; while Autopilot is
+    on, with none within its sync interval (`autopilot.syncIntervalSecs`, no less than a
+    minute and no more than 15 minutes), so the sync at each interval fetches in full. GitHub's
+    events feed can say nothing of a push for many minutes (a push made outside Postil was
+    once seen 11 minutes late), and Autopilot acts on new pushes, checks, issues and pull
+    requests, which it then sees within one interval. That holds with Autopilot on and every
+    one of its rules off too, as the owner decided: the switch, not the rules, sets the pace.
+    A sync sooner than the interval (one woken early, or at a 30-second interval the one
+    between two full fetches) may still take the shortcut. The scheduler reads the settings
+    at each wake, and saving them wakes it, so turning Autopilot on or off or changing the
+    interval holds from the next sync, without a restart.
+
+    The cost: a full fetch is the issue list and the pull request list (labels, assignees,
+    check contexts), about 6 of the 5,000 GraphQL points GitHub gives a user an hour. At the
+    one-minute floor that is some 360 points an hour for each selected repository, so a dozen
+    selected repositories with Autopilot on use most of the hour's points; the events check
+    in between is a REST call with its `ETag`, whose `304` costs none. Unselected repositories
+    are not synced. A failed sync's backoff (2, 4, 8, then 15 minutes, a rate limit included)
+    stands, so a rate limit stops the fetches rather than repeating them.
+
+    Windows share the cost rather than multiply it. A sync holds a lock beside the
+    repository's cache (`hub-fetch.lock`) from asking GitHub to writing what it read, so one
+    window syncs a repository at a time. Another window's scheduled sync of it waits for the
+    lock, holding none of its four places meanwhile, up to two minutes; past that the first is
+    taken as stuck and the sync goes on without the lock, and its later syncs only try the lock
+    until they find it free. A fetch asked for waits for none: Sync all, the one after Mark
+    ready or a Sync all that found the repository syncing, and those while a pull request is
+    followed take the lock if it is free and go on without it if not. A scheduled sync then
+    reads the cache: a full fetch another window landed within the interval, and started after
+    the last this window holds (by its start, as two fetches that overlapped may land in
+    either order), is taken as this window's own, its items diffed into events here as a
+    fetch's are (each window raises its own, as ever, once for each change), with the heads as
+    of when that fetch started; the cache is not written again. A fetch asked for is made
+    whatever the cache holds;
   - while a pull request Postil just changed is followed (above);
   - while a pull request's checks are pending or its mergeability is unknown, which change
     without an event. Checks that wait only on a deployment's approval (which can take days)
