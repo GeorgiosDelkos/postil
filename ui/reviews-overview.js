@@ -150,22 +150,24 @@ export function noFindingsText(prStatus) {
 
 // Where the dock of a read-only review of a pull request puts Post and Mark ready: "main"
 // leads, "aside" stands by it, "more" is in the drawer, null is not offered. `posted` is
-// whether its review was posted, `pendingFix` whether a fix after posting is still to start,
-// `canFix` whether Post would start a fix of what is kept, and `drafted` whether anything is
-// kept or written to post. `ready` is what the Review stage says of the draft
-// (`draftReviewStep`), null for a pull request that is no open draft. Once the review is
-// posted, posting it again is no step forward: it goes to the drawer. Mark ready leads where
-// the stage says it is next and nothing written waits to be posted.
+// whether its review was posted, `unrecorded` whether it was posted but the server could not
+// record it (Post then stays in view, disabled, saying so), `pendingFix` whether a fix after
+// posting is still to start, `canFix` whether Post would start a fix of what is kept, and
+// `drafted` whether anything is kept or written to post. `ready` is what the Review stage says
+// of the draft (`draftReviewStep`), null for a pull request that is no open draft. Once the
+// review is posted, posting it again is no step forward: it goes to the drawer. Mark ready
+// leads where the stage says it is next and nothing written waits to be posted.
 export function prReviewDock({
   posted = false,
+  unrecorded = false,
   pendingFix = false,
   canFix = false,
   drafted = false,
   ready = null,
 } = {}) {
-  const repost = posted && !pendingFix && !canFix;
+  const repost = posted && !unrecorded && !pendingFix && !canFix;
   const readyLeads =
-    Boolean(ready) && ready.next === "ready" && !pendingFix && (posted || !drafted);
+    Boolean(ready) && ready.next === "ready" && !pendingFix && (posted || unrecorded || !drafted);
   return {
     post: pendingFix ? "main" : repost ? "more" : readyLeads ? "aside" : "main",
     ready: ready ? (readyLeads ? "main" : "aside") : null,

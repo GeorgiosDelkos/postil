@@ -1306,7 +1306,8 @@ export function prReviewPanel({
       key: `pr-post-only:${pr.id}`,
     });
     const dock = prReviewDock({
-      posted: Boolean(pr.prReviewSubmitted) || prPostedUnrecorded.has(pr.id),
+      posted: Boolean(pr.prReviewSubmitted),
+      unrecorded: prPostedUnrecorded.has(pr.id),
       pendingFix: prPendingFix.has(pr.id),
       canFix: canFixPr && totalToPostCount() > 0,
       drafted: totalToPostCount() > 0 || Boolean(draft.summary.trim()),

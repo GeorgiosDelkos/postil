@@ -332,6 +332,15 @@ test("prReviewDock puts Mark ready first for a reviewed draft and never leads wi
   assert.deepEqual(prReviewDock({ posted: true }), { post: "more", ready: null });
   // Posted with findings kept: Post starts their fix, which still leads.
   assert.deepEqual(prReviewDock({ posted: true, canFix: true }), { post: "main", ready: null });
+  // Posted but not recorded: Post stays in view (it says Posted, disabled), Mark ready leads.
+  assert.deepEqual(prReviewDock({ unrecorded: true, drafted: true, ready: done }), {
+    post: "aside",
+    ready: "main",
+  });
+  assert.deepEqual(prReviewDock({ unrecorded: true, drafted: true }), {
+    post: "main",
+    ready: null,
+  });
   // A fix that failed to start after posting is retried first.
   assert.deepEqual(prReviewDock({ posted: true, pendingFix: true, ready: done }), {
     post: "main",
