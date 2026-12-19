@@ -471,6 +471,7 @@ fn a_saved_pipeline_reads_back_with_everything_it_holds() {
     pipeline.extra_instructions = Some("Keep it small.".to_owned());
     pipeline.ci_context = Some("```\n- ci / test: FAILURE\n```".to_owned());
     pipeline.pr_review_submitted = Some(PrSubmitted {
+        requested: None,
         verdict: PrReviewVerdict::RequestChanges,
         comments_count: 2,
         submitted_at: 9,
@@ -874,6 +875,7 @@ fn a_finished_pipeline_another_window_moved_on_is_not_put_back_by_a_stale_copy()
     let mut done = failed.clone();
     done.status = PipelineStatus::Completed;
     done.pr_review_submitted = Some(PrSubmitted {
+        requested: None,
         verdict: github::PrReviewVerdict::Approve,
         comments_count: 0,
         submitted_at: 9,
@@ -944,6 +946,7 @@ fn a_review_another_window_posted_since_the_page_showed_it_is_not_posted_again_u
         insert(&runner, pipeline);
     }
     review.pr_review_submitted = Some(PrSubmitted {
+        requested: None,
         verdict: github::PrReviewVerdict::Approve,
         comments_count: 0,
         submitted_at: 9,
@@ -1068,6 +1071,7 @@ fn a_save_keeps_every_active_pipeline_and_the_newest_finished_ones() {
         done.created_at = 100 + n as u64;
         done.pr_diff = Some(Arc::from("diff --git a/x b/x\n"));
         done.pr_review_submitted = Some(PrSubmitted {
+            requested: None,
             verdict: PrReviewVerdict::Comment,
             comments_count: 0,
             submitted_at: 1,
@@ -1111,6 +1115,7 @@ fn a_save_keeps_each_pull_request_s_newest_review_not_yet_posted() {
         done.number = number;
         done.created_at = created_at;
         done.pr_review_submitted = posted.then_some(PrSubmitted {
+            requested: None,
             verdict: PrReviewVerdict::Comment,
             comments_count: 0,
             submitted_at: 1,
@@ -2138,6 +2143,7 @@ fn delete_work_item_removes_finished_pipeline_logs_diff_and_refuses_active() {
     done_pipe.stages[0].run_id = Some("R2".to_owned());
     done_pipe.pr_diff = Some(Arc::from("diff --git a/a b/a\n"));
     done_pipe.pr_review_submitted = Some(PrSubmitted {
+        requested: None,
         verdict: crate::github::PrReviewVerdict::Approve,
         comments_count: 0,
         submitted_at: 100,
@@ -4092,6 +4098,7 @@ fn a_review_at_a_commit_counts_while_it_runs_or_once_it_completed_cleared_or_not
         p.head_oid = Some(head.to_owned());
         p.writable_pr = writable;
         p.pr_review_submitted = Some(PrSubmitted {
+            requested: None,
             verdict: PrReviewVerdict::Comment,
             comments_count: 0,
             submitted_at: 1,

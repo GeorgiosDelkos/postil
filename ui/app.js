@@ -1088,6 +1088,8 @@ const runsMain = runsView({
   nextKey: () => hub.nextKey(),
   hubPrOf: (prNumber) =>
     state.repo?.root && prNumber ? hub.findPrItem(state.repo.root, prNumber) : null,
+  draftReviewStepOf: (prNumber) =>
+    state.repo?.root && prNumber ? hub.draftReviewStep(state.repo.root, prNumber) : null,
   onError: showError,
   onListChange: () => inbox?.render(),
   onWorkDeleted: () => hub.changed(),

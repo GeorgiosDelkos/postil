@@ -234,6 +234,67 @@ test("resolveEmbeddedTarget routes PR fix, review_ci, and merge stages cleanly",
   );
 });
 
+test("a pull request an issue's pipeline opened is merged from that pipeline, never from a read-only review", () => {
+  const merge = { id: "merge" };
+  const embedded = { mergeSubMode: "embedded" };
+  // Autopilot built it from the issue and then reviewed it, read-only.
+  const pr = {
+    id: "pr:/repo::23",
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem: { kind: "pullRequest", number: 23, url: "https://github.com/o/r/pull/23" },
+    pipeline: { id: "R58", status: "completed", writablePr: false },
+    thread: { id: "R58", mode: "read" },
+    openedBy: { id: "R57", status: "completed" },
+  };
+  assert.equal(availableEmbeddedKeyForStage(pr, merge), "pipeline:R57");
+  assert.equal(resolveEmbeddedTarget(pr, merge, embedded)?.key, "pipeline:R57");
+  // With nothing that can merge it here, there is no work side to merge from.
+  const alone = { ...pr, openedBy: null };
+  assert.equal(availableEmbeddedKeyForStage(alone, merge), null);
+  assert.equal(resolveEmbeddedTarget(alone, merge, embedded), null);
+  // A writable pipeline of its own still comes first.
+  const fixing = { ...pr, pipeline: { id: "R60", status: "completed", writablePr: true } };
+  assert.equal(availableEmbeddedKeyForStage(fixing, merge), "pipeline:R60");
+  // A thread of its own that was discarded or applied merges nothing either.
+  const discarded = { ...alone, thread: { id: "R61", mode: "work", state: "discarded" } };
+  assert.equal(availableEmbeddedKeyForStage(discarded, merge), null);
+  const working = { ...alone, thread: { id: "R61", mode: "work", state: "evicted" } };
+  assert.equal(availableEmbeddedKeyForStage(working, merge), "thread:R61");
+});
+
+test("the Merge stage leads with one way to merge: the work's, or GitHub's when none is at hand", () => {
+  const hubItem = {
+    kind: "pullRequest",
+    number: 23,
+    url: "https://github.com/o/r/pull/23",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
+  };
+  const pr = {
+    id: "pr:/repo::23",
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem,
+    prThread: {
+      id: "R57",
+      state: "open",
+      pullRequest: { url: hubItem.url, state: "open", isDraft: false, lastPushed: "a" },
+    },
+  };
+  withPage(() => {
+    const merging = buildMergeChecklistStage(pr, {
+      canOpenEmbedded: true,
+      onOpenEmbeddedControls: () => {},
+    });
+    assert.deepEqual(dockOf(merging.acts), ["Merge…!"]);
+    // The work cannot be shown here: GitHub's merge leads, not a Merge… that goes nowhere.
+    const nowhere = buildMergeChecklistStage(pr, { canOpenEmbedded: false });
+    assert.deepEqual(dockOf(nowhere.acts), ["Merge on GitHub!"]);
+  });
+});
+
 test("resolveEmbeddedTarget handles real active-repo PipelineRun (PR on thread) and refuses runsElsewhere/stale pipelines", () => {
   // Real active-repo PipelineRun omits `.pullRequest`; PR metadata lives on `item.thread`.
   const activeIssue = {
