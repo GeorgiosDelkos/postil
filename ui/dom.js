@@ -411,6 +411,9 @@ export function icon(id) {
 // it may never see the blur that would disarm it.
 export const ARMED_FOR_MS = 5000;
 
+// Until when the button drawn with each focus key stays armed (`actOnSecondClick`), by key.
+const armedUntil = new Map();
+
 // How long a button that cannot be taken back is held down to act at once.
 export const HOLD_MS = 700;
 
@@ -419,8 +422,12 @@ export const HOLD_MS = 700;
 // VoiceOver. While it is held it has the class `is-holding`, which fills it. The first click
 // calls `arm()`, which shows that the next click acts; the second calls `act()`
 // and starts over. The button losing the focus, the pointer leaving `area` when one is given,
-// or [`ARMED_FOR_MS`] passing calls `disarm()` and starts over.
+// or [`ARMED_FOR_MS`] passing calls `disarm()` and starts over. A button with a focus key
+// (`data-focus-key`) drawn in place of one armed, as a view drawn again draws it, is armed as
+// it is drawn, until the first one would have disarmed: a redraw between the two clicks, such
+// as a thread read again, must not make the second click arm once more.
 export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
+  const key = button.dataset?.focusKey ?? null;
   let armed = false;
   let timer = null;
   let holding = null;
@@ -430,6 +437,7 @@ export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
     armed = false;
     clearTimeout(timer);
     timer = null;
+    if (key !== null && button.isConnected !== false) armedUntil.delete(key);
   };
   const letGo = () => {
     clearTimeout(holding);
@@ -472,10 +480,19 @@ export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
     }
     armed = true;
     timer = setTimeout(reset, ARMED_FOR_MS);
+    if (key !== null) armedUntil.set(key, Date.now() + ARMED_FOR_MS);
     arm();
   });
   button.addEventListener("blur", reset);
   area?.addEventListener("mouseleave", reset);
+  const left = key === null ? 0 : (armedUntil.get(key) ?? 0) - Date.now();
+  if (left > 0) {
+    armed = true;
+    timer = setTimeout(reset, left);
+    arm();
+  } else if (key !== null) {
+    armedUntil.delete(key);
+  }
 }
 
 // The glyph inside each kind of status icon that has one.

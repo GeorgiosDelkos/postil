@@ -114,6 +114,56 @@ test("an armed button disarms on its own after a while, and acting starts over",
   assert.deepEqual(calls.slice(3), ["act", "arm", "disarm"]);
 });
 
+test("a button drawn again in place of one armed is armed, until the first would disarm", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const calls = [];
+  // A button with its focus key, as a view draws it, logged under `name`.
+  const draw = (name, key = "take-back:R1") => {
+    const button = Object.assign(new EventTarget(), {
+      dataset: { focusKey: key },
+      isConnected: true,
+    });
+    actOnSecondClick(button, {
+      arm: () => calls.push(`${name} arm`),
+      disarm: () => calls.push(`${name} disarm`),
+      act: () => calls.push(`${name} act`),
+    });
+    return button;
+  };
+  const click = (button) => button.dispatchEvent(new Event("click"));
+  const first = draw("first");
+  click(first);
+  t.mock.timers.tick(1000);
+  // Drawn again: the old one is taken out, and the blur its removal may send disarms nothing.
+  const second = draw("second");
+  first.isConnected = false;
+  first.dispatchEvent(new Event("blur"));
+  // One of another key is not.
+  draw("other", "take-back:R2");
+  assert.deepEqual(calls, ["first arm", "second arm"]);
+  click(second);
+  assert.deepEqual(calls.slice(2), ["second act"]);
+  // Acted on, the next one drawn is not armed.
+  const third = draw("third");
+  click(third);
+  assert.deepEqual(calls.slice(3), ["third arm"]);
+
+  // Drawn again late, it disarms when the first would have, and one drawn after is not armed.
+  calls.length = 0;
+  t.mock.timers.tick(ARMED_FOR_MS - 1);
+  const fourth = draw("fourth");
+  third.isConnected = false;
+  t.mock.timers.tick(1);
+  draw("fifth");
+  assert.deepEqual(calls, ["fourth arm", "fourth disarm"]);
+
+  // Losing the focus while drawn disarms it, and the one drawn after it is not armed.
+  click(fourth);
+  fourth.dispatchEvent(new Event("blur"));
+  draw("sixth");
+  assert.deepEqual(calls.slice(2), ["fourth arm", "fourth disarm"]);
+});
+
 test("latestOnly sends one body at a time and skips those a newer one replaced", async () => {
   const sent = [];
   const waiting = [];
