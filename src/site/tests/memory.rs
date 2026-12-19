@@ -642,11 +642,15 @@ done"#
     )
 }
 
-/// A site whose hippius-mem is looked for in `bin` only, with `repo` open as its project.
+/// A site whose hippius-mem is looked for in `bin` only, with `repo` open as its project, once
+/// the check the opening started has ended. A check that ends forgets what the server found
+/// unusable, so one still running would clear a recall's finding at a moment of the machine's
+/// choosing, and a test that swaps the program would see the new one before it asks again.
 fn server_site(repo: &TempRepo, bin: &TempDir, memory: impl FnOnce(Memory) -> Memory) -> Site {
     let site = memory_site(repo, bin, memory);
     site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
         .unwrap();
+    site.memory.wait();
     site
 }
 
