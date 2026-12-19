@@ -2530,17 +2530,26 @@ fn with_autopilot_on_the_scheduler_syncs_in_full_exactly_when_a_full_fetch_is_ow
         interval_secs: 60,
         autopilot: true,
     };
-    let lists = count_calls(&fake, "issue list");
 
-    // A second short of the interval: not due.
-    autopilot_at_a_minute(&fake, 59);
-    let generation = lock(&fake.hub.inner).by_path[&fake.repo].generation;
-    fake.hub.sync_due(pace, false);
-    assert_eq!(
-        lock(&fake.hub.inner).by_path[&fake.repo].generation,
-        generation,
-        "not due before the interval"
-    );
+    // A second short of the interval: not due. The sync is aged and judged on the clock's
+    // whole seconds, so a step that a second passed during (a loaded machine) proves nothing,
+    // and is taken again once any sync it started has ended.
+    loop {
+        let begun = now_secs();
+        autopilot_at_a_minute(&fake, 59);
+        let generation = lock(&fake.hub.inner).by_path[&fake.repo].generation;
+        fake.hub.sync_due(pace, false);
+        if now_secs() == begun {
+            assert_eq!(
+                lock(&fake.hub.inner).by_path[&fake.repo].generation,
+                generation,
+                "not due before the interval"
+            );
+            break;
+        }
+        wait_idle(&fake);
+    }
+    let lists = count_calls(&fake, "issue list");
 
     // At the interval, the scheduler's sync reads the lists, the feed unchanged though.
     autopilot_at_a_minute(&fake, 60);
