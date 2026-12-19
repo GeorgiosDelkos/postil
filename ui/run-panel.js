@@ -123,6 +123,9 @@ export function runPanel({
     // Whether a run of the thread that starts at run `root` is under way, a memory draft
     // included, which the Run tab does not list.
     threadLive: store.threadLive,
+    // How full the context window of the thread that starts at run `root` is, while its agent's
+    // session is open (`GET api/run/contexts`).
+    contextOf: store.contextOf,
     // A memory draft or an analysis run started, which no read of the latest run finds: followed
     // from now on, its thread busy.
     started: store.started,

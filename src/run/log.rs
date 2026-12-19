@@ -123,6 +123,10 @@ struct RunUsage {
     context_size: Option<u64>,
     /// The session's cumulative cost before this turn began (a kept agent on a follow-up).
     cost_baseline: Option<UsageCost>,
+    /// How full the session's context window was when the turn before ended (a kept agent on a
+    /// follow-up): shown until the agent reports again. Never written to the ledger, which
+    /// records only what this turn reported.
+    context_baseline: Option<ContextFill>,
     /// The session's latest cumulative cost reported during this turn.
     cost: Option<UsageCost>,
 }
@@ -137,6 +141,15 @@ impl RunUsage {
         }
         if let Some(cost) = cost.filter(valid_cost) {
             self.cost = Some(cost);
+        }
+    }
+
+    /// The context window as last reported, when both its fill and its size are known, else
+    /// as the turn before left it.
+    fn context(&self) -> Option<ContextFill> {
+        match (self.context_used, self.context_size) {
+            (Some(used), Some(size)) if size > 0 => Some(ContextFill { used, size }),
+            _ => self.context_baseline,
         }
     }
 
@@ -636,6 +649,23 @@ pub(crate) struct RunView {
     plan: bool,
 }
 
+/// How full a thread's agent session's context window is (`GET /api/run/contexts`): the
+/// thread's first run, the run whose session it is, and its fill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ThreadContext {
+    pub(crate) thread: String,
+    pub(crate) run: String,
+    pub(crate) used: u64,
+    pub(crate) size: u64,
+}
+
+/// A session's context window: `used` tokens of `size`, as the agent reported them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct ContextFill {
+    pub(crate) used: u64,
+    pub(crate) size: u64,
+}
+
 /// Lightweight summary of one run for `GET /api/runs`'s `index` array, so the sidebar tree can
 /// show every thread's follow-ups and peer-review status without fetching full run logs.
 #[expect(
@@ -955,6 +985,17 @@ impl Run {
     /// agent, so this run logs only its incremental cost.
     pub(super) fn set_cost_baseline(&self, baseline: Option<UsageCost>) {
         self.state().usage.cost_baseline = baseline;
+    }
+
+    /// How full its session's context window was at the end of the run before, for a run
+    /// that goes on in the same session: shown until the agent reports again.
+    pub(super) fn set_context_baseline(&self, fill: Option<ContextFill>) {
+        self.state().usage.context_baseline = fill;
+    }
+
+    /// How full its session's context window is, as last reported (`GET /api/run/contexts`).
+    pub(super) fn context(&self) -> Option<ContextFill> {
+        self.state().usage.context()
     }
 
     /// The latest cumulative session cost reported on this run (or its baseline if none).

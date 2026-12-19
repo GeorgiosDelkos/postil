@@ -1602,6 +1602,37 @@ button.sheet-row:hover {
   text-overflow: ellipsis;
 }
 
+/* The thread's context fill: a thin bar and its words, in the quiet line's colour until it
+   nears full (80%, ui/run.js `CONTEXT_HIGH`). */
+.context-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-bar {
+  width: 28px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border-strong);
+}
+
+.context-level {
+  display: block;
+  height: 100%;
+  background: var(--text-muted);
+}
+
+.context-meter.is-high {
+  color: var(--attention);
+}
+
+.context-meter.is-high .context-level {
+  background: var(--attention);
+}
+
 .hero-end {
   display: flex;
   align-items: center;

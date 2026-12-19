@@ -32,6 +32,7 @@ import { prReviewPanel } from "./pr-review-panel.js";
 import { keptQuestion } from "./question-form.js";
 import { collectPrPipelines } from "./reviews-overview.js";
 import {
+  contextFill,
   elapsed,
   foldRun,
   hasBeforeSnapshot,
@@ -2011,6 +2012,9 @@ export function runsView({
     const review = root.review ? null : reviewOf(root.id, knownViews);
     const record = root.review ? null : runs.thread(root.id);
     const busy = runs.busyThread(root.id);
+    // The thread's agent session, while it is open (a draft or a review beside it runs on an
+    // agent of its own, which shows none).
+    const fill = contextFill(runs.contextOf(root.id));
 
     const noteSig = (root.notes ?? []).map((id) => {
       const note = noteOf(id);
@@ -2035,6 +2039,7 @@ export function runsView({
       ui.applyConflict.get(root.id) ?? null,
       ui.threadOverflowOpen.has(ui.selectedKey),
       ui.stepPick.get((live ?? latest).id) ?? null,
+      fill?.percent ?? null,
       reviewers(),
       reviewerChoices(),
       ui.detailTab.scope === scopeKey ? ui.detailTab.key : null,
@@ -2101,7 +2106,7 @@ export function runsView({
     drawFrame(
       runHero(activeRun, {
         who: turnsOnly ? `Run · ${root.agent}` : root.agent,
-        said: [root.id, ...(parts?.info ?? [])],
+        said: [root.id, ...(parts?.info ?? []), ...(fill ? [contextMeter(fill)] : [])],
         review,
         settled: wasSettled(record)
           ? readyState(record, standingOf(record), commitsOf(record))
@@ -2116,6 +2121,26 @@ export function runsView({
     if (steps) sections.push(steps);
     sections.push(...tabPanel(runTabs(root, thread, latest), scopeKey));
     detailBody.replaceChildren(...sections);
+  }
+
+  // How full the thread's agent session's context window is, quiet until it nears full.
+  function contextMeter(fill) {
+    const meter = el("span", `context-meter${fill.high ? " is-high" : ""}`);
+    meter.dataset.percent = String(fill.percent);
+    meter.setAttribute("role", "meter");
+    meter.setAttribute("aria-label", "Context window");
+    meter.setAttribute("aria-valuemin", "0");
+    meter.setAttribute("aria-valuemax", "100");
+    meter.setAttribute("aria-valuenow", String(fill.percent));
+    meter.title = `The agent's context window: ${fill.used.toLocaleString()} of ${fill.size.toLocaleString()} tokens${
+      fill.high ? ". Nearly full: a fresh agent may do better from here" : ""
+    }`;
+    const bar = el("span", "context-bar");
+    const level = el("span", "context-level");
+    level.style.width = `${fill.percent}%`;
+    bar.append(level);
+    meter.append(bar, `Context ${fill.percent}%`);
+    return meter;
   }
 
   // ---- Draft Protection & Thread PR Extras ---------------------------------------------------

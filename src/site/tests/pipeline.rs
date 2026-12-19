@@ -1429,6 +1429,47 @@ fn a_follow_up_after_a_clean_review_never_goes_on_in_the_reviewer_s_conversation
     );
 }
 
+/// A final review of a pipeline whose last stage is a reviewer's keeps no author beside it:
+/// that agent was told to change nothing, and no follow-up goes on with it, so parking it would
+/// hold a place in the window for nothing, and take another thread's.
+#[test]
+fn a_final_review_parks_no_reviewer_told_to_change_nothing() {
+    let repo = TempRepo::new("lane-review-parks-none");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    post_note(&site, "a.txt", 1, 1, "one");
+    assert_eq!(send(&site, &["N1"]).0, StatusCode::OK);
+    assert_eq!(wait_for_run(&site, &nudges, "R1")["status"], "ended");
+    let id = start(&site, &issue("middle", 51, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let last = done["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|stage| !stage["runId"].is_null())
+        .unwrap();
+    assert_eq!(last["readOnly"], true, "{done}");
+
+    super::runs::set_reviewers(&site, "pipeline", &[("First", "reviewer")]);
+    let body = serde_json::json!({ "of": id }).to_string();
+    let (status, reply) = post(&site, &format!("{RUN}/review"), &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let review = get_json(&site, RUN)["id"].as_str().unwrap().to_owned();
+    assert_eq!(wait_for_run(&site, &nudges, &review)["status"], "ended");
+
+    // With the reviewer parked, the review's agent would have let R1's go.
+    let body = serde_json::json!({ "of": "R1", "text": "more" }).to_string();
+    let (status, reply) = post(&site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let next = get_json(&site, RUN)["id"].as_str().unwrap().to_owned();
+    let more = wait_for_run(&site, &nudges, &next);
+    assert!(
+        kinds(&more).contains(&"message:prompt 2".to_owned()),
+        "R1's own agent: {more}"
+    );
+}
+
 /// The page follows a pipeline's implementation run, not its last stage's (`ui/work-tree.js`,
 /// `pipelineTailId`): with a later stage's agent in the thread's slot, that follow-up starts
 /// a fresh agent. It was told the implementer's prompt and reply alone; it is told the

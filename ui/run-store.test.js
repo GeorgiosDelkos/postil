@@ -839,3 +839,36 @@ test("deleted live background run missing from api/runs is pruned without an err
   assert.equal(store.liveRuns().length, 0);
   assert.deepEqual(errors, []);
 });
+
+test("a thread's context fill is read again on every pass, and goes with its agent", async (t) => {
+  const run = { id: "R1", notes: ["N1"], prompt: "p", status: "ended", total: 1, entries: [] };
+  let contexts = [{ thread: "R1", run: "R1", used: 62, size: 100 }];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "api/run/contexts") {
+      if (contexts === null) return new Response("gone", { status: 500 });
+      return new Response(JSON.stringify(contexts));
+    }
+    if (url.startsWith("api/runs")) return new Response(JSON.stringify({ runs: ["R1"] }));
+    return new Response(JSON.stringify(run));
+  });
+  const store = runStore({
+    render() {},
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => assert.fail(text),
+  });
+
+  await store.sync();
+  assert.deepEqual(store.contextOf("R1"), { run: "R1", used: 62, size: 100 });
+  // The run is the same, ended: only the contexts say its agent went.
+  contexts = [];
+  await store.sync();
+  assert.equal(store.contextOf("R1"), null);
+  contexts = [{ thread: "R1", run: "R1", used: 90, size: 100 }];
+  await store.sync();
+  assert.equal(store.contextOf("R1").used, 90);
+  // A failed read shows none, and fails nothing else.
+  contexts = null;
+  await store.sync();
+  assert.equal(store.contextOf("R1"), null);
+});

@@ -664,6 +664,31 @@ Built in `src/run.rs` (with `src/run/ending.rs` and `src/run/prompts.rs`) and
   needs its place (section "Worktrees", "Threads"), and stopped when the project closes, the
   agent exits, a turn fails (its session may be broken), or its thread ends. A send starts a
   new thread in a new worktree, with a fresh agent.
+- **Sidecar runs keep the author.** A memory draft and each stage of a review run on a fresh
+  agent of their own beside the thread's kept agent, the author, which waits parked, alive
+  and untouched (`Slot::park`): the next follow-up of the author's latest run still goes on
+  in its conversation, told once that a review ran, whose judge may have changed files. A
+  sidecar's agent is let go when its turn ends, and a review's next stage starts fresh, so
+  a reviewer never sees the author's conversation, nor the author the reviewer's. A sidecar
+  still holds the thread's lock while it runs, so nothing else works in the worktree
+  meanwhile. Its agent and the parked author count as two of the window's agents (see
+  "Threads"): room is made for both, letting the idle agent used least recently go, and
+  when even that leaves no room (the others are at work) the author goes instead, and the
+  next follow-up starts a fresh agent told the thread so far, as before sidecars kept it.
+  Only an agent a follow-up would go on with is parked: never a pipeline's reviewer told to
+  change nothing in a thread that works (a follow-up after one starts fresh). A parked author
+  that exits is let go when its exit is told, and counts against the window no more.
+- **The context window.** While a thread's agent session is open (the thread keeps its agent,
+  parked or not, for a follow-up that would go on in it), `GET /api/run/contexts` lists the
+  latest `usage_update` that agent sent, `{thread, run, used, size}` per thread, kept in
+  memory only; a kept follow-up starts from the fill of the turn before until the agent says
+  another (a baseline kept apart from what the usage ledger records). No run's view carries
+  it: a fill goes when its agent goes, which changes no run, so the page reads the list again
+  on every change rather than keeping it with runs it read once. The thread's page shows it
+  in its header as
+  "Context 62%" with a thin bar, quiet until 80%, from where it is drawn in the attention
+  colour and its hover text says a fresh agent may do better. Postil only shows it: handing
+  a nearly full session over to a fresh one, told the thread so far, is future work.
 - **One run at a time per thread**, threads side by side: a follow-up or a review while the
   thread's run goes on is refused (409), and a live run holds an exclusive lock on its
   thread's `threads/<id>.lock`, so another window is refused there too. At most 3 runs are
@@ -719,7 +744,9 @@ Built in `src/run.rs` (with `src/run/ending.rs` and `src/run/prompts.rs`) and
   diagrams name it. The header holds `remember: {of}`
   for a memory draft (docs/review-assist.md, "Postil writes memory"): a read-only
   run in the thread whose latest turn is `of`, whatever the thread's mode, never the latest run
-  of the Run tab, whose reply ends with the draft. A finding of the `findings` entry holds
+  of the Run tab, whose reply ends with the draft. It always goes to a fresh agent with no team
+  memory, told the thread so far, beside the thread's kept agent (see "Sidecar runs keep the
+  author" above). A finding of the `findings` entry holds
   `memory`, the id of the team memory the finding
   names, one the review's memory block held (docs/review-assist.md, "Review checks against
   memory"), and absent otherwise.
@@ -802,8 +829,10 @@ has no text to show, or is past the 64 shown, is named. Decided with the owner o
   single reviewer only proposes.
 - **Each stage is a run,** marked in its header with the run it reviews and its place in the
   chain, started with a fresh agent when the one before ends well: a reviewer never inherits
-  the reviewed agent's conversation. That replaces the agent kept for follow-ups, and a send
-  after a review starts a fresh agent too, never a reviewer's. A stage that fails or is
+  the reviewed agent's conversation. The thread's kept agent waits beside the review, and a
+  follow-up after it goes on with that agent ("Runs", "Sidecar runs keep the author"); each
+  reviewer's agent goes when its turn ends, and a send after a review starts a fresh agent,
+  never a reviewer's. A stage that fails or is
   stopped ends the review, and a send ends one between stages. A review marks no note sent.
 - **Findings live in the work, not as notes or runs of their own.** The Run tab lists only runs
   of notes; a run's dialog has a Review section with a card per reviewer (it opens that
@@ -822,8 +851,9 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
 
 - **The same conversation when it still exists.** The follow-up goes to the agent that ran the
   thread's latest run. When the kept agent is that agent and ran that run, it gets the
-  engineer's words alone, as the next prompt of its session. Otherwise (the agent exited, a
-  review or another send replaced it, or Postil restarted) a fresh agent gets the thread's
+  engineer's words alone, as the next prompt of its session; a memory draft or a review
+  since then ran beside it and left it so. Otherwise (the agent exited, another agent took
+  the thread, the window let it go for room, or Postil restarted) a fresh agent gets the thread's
   earlier prompts and replies first, then the words, with the edited files linked; the
   follow-up's dialog says so.
 - **A pipeline's thread.** Its runs are stages, each a fresh agent, and a follow-up names one
@@ -932,8 +962,8 @@ patterns.
   as section "Runs" describes for one. The session's `cwd` (`session/new`), the prompt's
   `resource_link`s, and the paths in the run log are all in the thread's worktree, never in
   the engineer's working tree. A follow-up or a review stage uses only its thread's agent.
-  A window keeps at most 3 agents, running or idle: before a fresh one starts, the idle one
-  used least recently goes, and its thread's next follow-up tells a fresh agent the thread
+  A window keeps at most 3 agents, running or idle, an author parked beside a sidecar
+  counted (section "Runs"): before a fresh one starts, the idle one used least recently goes, and its thread's next follow-up tells a fresh agent the thread
   (section "Follow-ups"). An idle agent is a process of a few hundred MB kept only for that
   follow-up. A busy thread keeps its agent, so a review between two stages, busy with no
   run, can leave a window one agent over until a later launch.
