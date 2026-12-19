@@ -1392,8 +1392,8 @@ export function prReviewPanel({
       ...(readyLeads ? [readyBtnEl] : []),
     ];
     const more = dock.post === "more" ? [postBtnEl] : [];
-    const posted = Boolean(pr.prReviewSubmitted) || prPostedUnrecorded.has(pr.id);
-    const focusMain = posted && prFocusAfterPost.delete(pr.id);
+    const postedNow = Boolean(pr.prReviewSubmitted) || prPostedUnrecorded.has(pr.id);
+    const focusMain = postedNow && prFocusAfterPost.delete(pr.id);
     // `next`: nothing here leads, so the dock's Next goes last.
     return { head, tools, acts, more, say, sections, next: dock.next, focusMain };
   }
