@@ -148,6 +148,11 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       evicted.add(oldest);
     }
   }
+  // How full each thread's agent session's context window is, by the thread's first run's id
+  // (`GET api/run/contexts`, src/run.rs `Runner::contexts`): `{ run, used, size }`. Read again
+  // on every pass, never kept with a run's view: a fill goes when its agent goes, which no run's
+  // view says (an idle author let go or exited).
+  let contexts = new Map();
   // Threads by their first run's id (`api/thread`): the worktree, branch and state, or null
   // for a run whose thread was forgotten. Read once each, like older runs, and read
   // again after a thread ends here or the page refreshes.
@@ -207,6 +212,23 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       if (prevIds.has(id) && !valid.has(id)) threadAsk.delete(id);
     }
     liveThreads = new Map((reply.live ?? []).map((live) => [live.id, live.thread]));
+  }
+
+  // The contexts, read again. Only shown, so a failed read shows none rather than failing the
+  // pass: a stale fill is what this read is for not showing.
+  async function fetchContexts() {
+    try {
+      const response = await fetch("api/run/contexts");
+      const reply = response.ok ? await response.json() : [];
+      contexts = new Map(
+        (Array.isArray(reply) ? reply : []).map(({ thread, run, used, size }) => [
+          thread,
+          { run, used, size },
+        ]),
+      );
+    } catch {
+      contexts = new Map();
+    }
   }
 
   // Live run `id` again, with only the entries after those of `known`, its view so far.
@@ -336,6 +358,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
           await fetchIds();
         }
         const liveEnded = await followLive(previous);
+        await fetchContexts();
         // A run that started or ended changed its thread: the worktree was made (`skipped`),
         // its tip moved, or a run elsewhere ended it.
         if (previous?.id !== run?.id || previous?.status !== run?.status) forgetThreads();
@@ -604,6 +627,9 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     // From the live runs followed, as the run dialog's `liveOf` does: `liveThreads` keeps an ended
     // run until the list is read again, which a run that is never the latest does not cause.
     threadLive: (root) => liveRuns().some((view) => liveThreads.get(view.id) === root),
+    // How full the context window of the agent session of the thread that starts at run `root`
+    // is, as last read: `{ run, used, size }`, or null while it has none open.
+    contextOf: (root) => contexts.get(root) ?? null,
     started,
     startReview,
     thread,

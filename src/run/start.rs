@@ -253,16 +253,19 @@ impl Runner {
             let Some(from) = pending.reopen.take() else {
                 return Some(opened);
             };
-            {
+            // The process that failed goes, under a generation of its own, so nothing it still
+            // reports reaches the run; dropped after the lock, as dropping waits for it.
+            let released = {
                 let mut slots = self.slots();
                 if slots.let_go(&id, generation) {
                     return None;
                 }
                 let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
-                slot.agent = Held::None;
-                slot.generation += 1;
+                let released = slot.release_agent();
                 pending.generation = slot.generation;
-            }
+                released
+            };
+            drop(released);
             pending.fall_back(*from, &error_chain(error));
         }
     }
@@ -309,7 +312,6 @@ impl Runner {
         slot.agent = Held::Ready {
             choice: pending.agent,
             agent,
-            memory: given,
         };
     }
 

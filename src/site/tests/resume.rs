@@ -256,8 +256,9 @@ fn another_model_in_the_settings_starts_a_fresh_agent() {
 }
 
 /// A reviewer's session is never kept, even one of the author's very agent: after a review of
-/// R1, whose reviewer took the author's place in the window, a follow-up of R1 reopens the
-/// author's session, not the reviewer's.
+/// R1, which ran beside the parked author, and a restart, a follow-up of R1 reopens the
+/// author's session, not the reviewer's, and is told the review ran since the author's last
+/// turn; a later reopen, past that turn, is not.
 #[test]
 fn a_reviewer_s_session_is_never_kept_and_a_follow_up_reopens_the_author_s() {
     let repo = TempRepo::new("resume-review");
@@ -287,16 +288,31 @@ fn a_reviewer_s_session_is_never_kept_and_a_follow_up_reopens_the_author_s() {
         "the reviewer's is not kept"
     );
 
+    // Past a restart the parked author is gone: the follow-up reopens its session, told the
+    // review ran since.
+    drop(site);
+    let (site, nudges) = run_site(&repo, &scenario);
     let next = follow_up(&site, &nudges, "R1", "and more", "R3");
     assert_eq!(
         kinds(&next)[1..4],
         [
             "message:reopened by session/resume".to_owned(),
-            reminded("and more"),
+            format!(
+                "message:got and more\n\n{}\n\n{}",
+                crate::run::REVIEWED_SINCE,
+                crate::report::ASK_AGAIN
+            ),
             "message:prompt 2".to_owned()
         ],
         "{next}"
     );
+    assert_eq!(kept_session(&repo, "R1")["run"], "R3");
+
+    // The review is older than the session's last turn now: the next reopen is not told it.
+    drop(site);
+    let (site, nudges) = run_site(&repo, &scenario);
+    let last = follow_up(&site, &nudges, "R3", "once more", "R4");
+    assert_eq!(kinds(&last)[2], reminded("once more"), "{last}");
 }
 
 /// A thread that only reads keeps its ask's session: after a restart, the follow-up of the ask
@@ -334,12 +350,13 @@ fn an_ask_s_follow_up_reopens_its_session_after_a_restart() {
     );
 }
 
-/// A memory draft never leaves its turn in the session a follow-up of the author's run
-/// reopens. Run on the author's kept agent, the draft's turn is in that session, so the thread
-/// keeps it no more and the follow-up starts fresh, told the thread; run on an agent of its
-/// own, the author's session is reopened as the author left it, its count of prompts at 1.
+/// A memory draft runs on an agent of its own while the author is parked beside it, and never
+/// in the author's session: with the author still there, a follow-up of the author's run goes
+/// on in it, and the thread's session runs the follow-up; once the author is gone (here with
+/// the window), a follow-up reopens the author's session as the author left it, the draft's
+/// turn not in it.
 #[test]
-fn a_memory_draft_s_turn_is_never_in_a_reopened_session() {
+fn a_memory_draft_leaves_the_author_s_session_as_the_author_left_it() {
     let repo = TempRepo::new("resume-draft");
     repo.write("a.txt", "a\n");
     let scenario = keeping(&repo, "resumable");
@@ -347,26 +364,49 @@ fn a_memory_draft_s_turn_is_never_in_a_reopened_session() {
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
-    let body = serde_json::json!({ "note": "N1" }).to_string();
-    let (status, reply) = post(&site, "postil://localhost/api/memory/draft", &body);
-    assert_eq!(status, StatusCode::OK, "{reply}");
-    let draft = super::memory::run_ended(&site, &nudges, "R2");
+    let session = kept_session(&repo, "R1");
+    let draft = |note: &str, id: &str, of: &str| {
+        let body = serde_json::json!({ "note": note }).to_string();
+        let (status, reply) = post(&site, "postil://localhost/api/memory/draft", &body);
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let draft = super::memory::run_ended(&site, &nudges, id);
+        assert_eq!(
+            draft["remember"],
+            serde_json::json!({ "of": of }),
+            "{draft}"
+        );
+    };
+    draft("N1", "R2", "R1");
     assert_eq!(
-        draft["remember"],
-        serde_json::json!({ "of": "R1" }),
-        "{draft}"
+        kept_session(&repo, "R1"),
+        session,
+        "the draft kept no session"
     );
-    drop(site);
 
+    // The parked author goes on with a follow-up of its run.
+    let hot = follow_up(&site, &nudges, "R1", "and more", "R3");
+    assert_eq!(
+        kinds(&hot)[1..3],
+        [reminded("and more"), "message:prompt 2".to_owned()],
+        "{hot}"
+    );
+    assert_eq!(kept_session(&repo, "R1")["id"], session["id"]);
+    assert_eq!(kept_session(&repo, "R1")["run"], "R3");
+
+    // Another draft parks the author again; then the window goes, and with it the author.
+    draft("N1", "R4", "R3");
+    drop(site);
     let (site, nudges) = run_site(&repo, &scenario);
-    let third = follow_up(&site, &nudges, "R1", "and more", "R3");
-    let said = kinds(&third);
-    if said.contains(&"message:reopened by session/resume".to_owned()) {
-        assert!(said.contains(&"message:prompt 2".to_owned()), "{said:?}");
-    } else {
-        assert_told_the_thread(&third, "and more");
-        assert_eq!(third["sessionNotice"], serde_json::Value::Null, "{third}");
-    }
+    let reopened = follow_up(&site, &nudges, "R3", "once more", "R5");
+    assert_eq!(
+        kinds(&reopened)[1..4],
+        [
+            "message:reopened by session/resume".to_owned(),
+            reminded("once more"),
+            "message:prompt 3".to_owned()
+        ],
+        "the author's two turns, and no draft's: {reopened}"
+    );
 }
 
 /// A session opened under another sandbox than a follow-up's agent would get is never
@@ -394,4 +434,38 @@ fn a_session_opened_under_another_sandbox_is_not_reopened() {
     assert_told_the_thread(&second, "and more");
     assert_eq!(second["sessionNotice"], serde_json::Value::Null, "{second}");
     assert_eq!(kept_session(&repo, "R1")["sandboxed"], false);
+}
+
+/// An author that exits while a memory draft runs beside it, parked or let go first, leaves
+/// the thread's session as it was: the draft's agent keeps none, and a follow-up of the
+/// author's run reopens the author's session in a new process.
+#[test]
+fn an_author_that_exits_beside_a_memory_draft_leaves_its_session_to_reopen() {
+    let repo = TempRepo::new("resume-draft-exits");
+    repo.write("a.txt", "a\n");
+    let scenario = keeping(&repo, "resumable-exits");
+    let (site, nudges) = run_site(&repo, &scenario);
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    let session = kept_session(&repo, "R1");
+    assert_eq!(session["run"], "R1");
+    let body = serde_json::json!({ "note": "N1" }).to_string();
+    let (status, reply) = post(&site, "postil://localhost/api/memory/draft", &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    super::memory::run_ended(&site, &nudges, "R2");
+    assert_eq!(kept_session(&repo, "R1"), session, "{session}");
+
+    let next = follow_up(&site, &nudges, "R1", "and more", "R3");
+    assert_eq!(
+        kinds(&next)[1..4],
+        [
+            "message:reopened by session/resume".to_owned(),
+            reminded("and more"),
+            "message:prompt 2".to_owned()
+        ],
+        "{next}"
+    );
+    assert_eq!(kept_session(&repo, "R1")["id"], session["id"]);
+    assert_eq!(kept_session(&repo, "R1")["run"], "R3");
 }

@@ -698,13 +698,13 @@ out of 9.4.
 
 - The draft is a read-only run in the note's thread, after its latest turn, whatever the
   thread's mode: it commits what was left in the worktree first, takes no snapshot, its asks
-  to edit are refused, and edits it makes anyway are undone, which fails the draft. It goes
-  to the thread's kept agent when that agent ran the latest turn, else to a fresh agent told
-  the thread so far, which gets no team memory: a draft run never writes memory. A kept agent
-  whose session got hippius-mem's server is never used for a draft (decided 2026-11-27): a
-  memory it wrote would be an external write the engineer did not save. A fresh agent with no
-  server drafts instead, and the kept agent, with its conversation, is let go. It is never the
-  Run tab's latest run, and the thread's next follow-up goes to a fresh agent.
+  to edit are refused, and edits it makes anyway are undone, which fails the draft. It always
+  goes to a fresh agent told the thread so far, which gets no team memory: a draft run never
+  writes memory, and a kept agent whose session got hippius-mem's server could (decided
+  2026-11-27). The draft is a sidecar (docs/design.md, "Sidecar runs keep the author"): the
+  thread's kept agent waits beside it, untouched, its agent goes when its turn ends, and the
+  thread's next follow-up goes on in the kept agent's conversation. It is never the Run tab's
+  latest run.
 - A note never sent, or whose thread was applied or discarded, gets no draft run: the dialog
   opens with the note's text. A draft that fails, or whose reply ends without a
   `{"summary", "body"}` block, falls back the same way and says why.

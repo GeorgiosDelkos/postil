@@ -11,6 +11,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   readSync,
@@ -1347,6 +1348,44 @@ async function prompt(id, params) {
     case "hang":
       // Never ends the turn, and ignores the cancel.
       return;
+    case "author-dies": {
+      // A thread's agent that reports a context fill, answers its notes, and then exits once
+      // a memory draft beside it says so: the first draft writes the file named by the first
+      // argument, never ending its turn, and the author that takes the file away exits. Only
+      // the first author dies: no later draft writes the file again.
+      const die = extra[0];
+      if (blocks[0].includes("as a team memory")) {
+        if (!existsSync(`${die}.taken`)) writeFileSync(die, "die");
+        say("drafting");
+        return;
+      }
+      update({ sessionUpdate: "usage_update", used: 40, size: 100 });
+      say("N1: done");
+      send({ id, result: { stopReason: "end_turn" } });
+      if (prompts === 1) {
+        setInterval(() => {
+          try {
+            renameSync(die, `${die}.taken`);
+          } catch {
+            return;
+          }
+          process.exit(0);
+        }, 20);
+      }
+      return;
+    }
+    case "context":
+      // Says how full its session's context window is: 45 of 100 tokens on its first prompt,
+      // nothing on its second, 90 from its third on. A memory draft's own agent says 70.
+      if (blocks[0].includes("as a team memory")) {
+        update({ sessionUpdate: "usage_update", used: 70, size: 100 });
+      } else if (prompts === 1) {
+        update({ sessionUpdate: "usage_update", used: 45, size: 100 });
+      } else if (prompts >= 3) {
+        update({ sessionUpdate: "usage_update", used: 90, size: 100 });
+      }
+      say("Done.");
+      return send({ id, result: { stopReason: "end_turn" } });
     case "exit-after-turn":
     case "resumable-exits":
     case "resumable-refuses-servers":

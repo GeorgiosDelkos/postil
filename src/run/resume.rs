@@ -20,13 +20,15 @@
 //! memory draft each start fresh, and are never reopened: a reviewer's conversation is not the
 //! author's, and a follow-up asks for work.
 
+use std::sync::Arc;
+
 use crate::acp::{Agent, Opened, Reopened};
 use crate::agents::AgentChoice;
 use crate::error::Result;
 use crate::lane::StageKind;
 use crate::notes::Prompt;
 use crate::run::Runner;
-use crate::run::log::{Entry, Run, Status};
+use crate::run::log::{Entry, Run, Status, read_header, run_number, run_numbers};
 use crate::run::pipeline::PipelineRun;
 use crate::run::slots::Pending;
 use crate::settings::TeamMemory;
@@ -173,6 +175,34 @@ impl Pending {
 }
 
 impl Runner {
+    /// Whether a review of a run of `thread` started after run `since`, the last run of the
+    /// session a follow-up reopens: its judge may have changed files the session remembers
+    /// otherwise, as [`super::REVIEWED_SINCE`] says. A parked author knows this from its slot;
+    /// a reopened session, whose author may have been let go or Postil restarted, from the
+    /// run logs. A log that cannot be read is passed over.
+    pub(super) fn reviewed_since(&self, thread: &[Arc<Run>], since: &str) -> bool {
+        let Some(number) = run_number(since) else {
+            return false;
+        };
+        let ids: Vec<String> = thread
+            .iter()
+            .map(|run| run.state().header.id.clone())
+            .collect();
+        let dir = self.repo.runs_dir();
+        let Ok(numbers) = run_numbers(&dir) else {
+            return false;
+        };
+        numbers
+            .into_iter()
+            .filter(|newer| *newer > number)
+            .any(|newer| {
+                read_header(&dir.join(format!("R{newer}.jsonl")))
+                    .ok()
+                    .and_then(|header| header.review)
+                    .is_some_and(|stage| ids.contains(&stage.of))
+            })
+    }
+
     /// The session of `record`, a thread whose kept agent is gone, that a follow-up of
     /// `followed` by `choice` with team memory `memory` reopens (tier 2, module docs), if any:
     /// the session ran `followed`, which ended (a run that failed may have broken it), and was
