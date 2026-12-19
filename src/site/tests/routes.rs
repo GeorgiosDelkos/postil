@@ -277,6 +277,7 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
     ),
     ("/api/run/preview", &[Method::GET], "GET ?notes=N1,N2"),
     ("/api/run/changes", &[Method::GET], "GET"),
+    ("/api/run/contexts", &[Method::GET], "GET"),
     ("/api/run/cancel", &[Method::POST], "POST"),
     ("/api/run/permission", &[Method::POST], "POST"),
     ("/api/run/question", &[Method::POST], "POST"),

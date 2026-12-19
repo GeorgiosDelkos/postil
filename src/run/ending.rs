@@ -17,7 +17,7 @@ use crate::repo::Clashes;
 use crate::run::log::{
     Run, held_threads, hold_thread_lock, read_header, remove_thread_lock, run_number, run_numbers,
 };
-use crate::run::{Held, Runner, Slot};
+use crate::run::{Released, Runner, Slot};
 use crate::sync::lock;
 use crate::thread::{self, Mode, State, Thread};
 
@@ -125,7 +125,7 @@ impl Runner {
             .slots()
             .by_thread
             .remove(id)
-            .map_or(Held::None, |mut slot| slot.release());
+            .map_or_else(Released::default, |mut slot| slot.release());
         // Dropping the agent waits for its process, so after the lock.
         drop(released);
         let ended = thread::update(&self.repo, id, |stored| {
@@ -273,7 +273,7 @@ impl Runner {
                 .slots()
                 .by_thread
                 .get_mut(&thread.id)
-                .map_or(Held::None, Slot::release);
+                .map_or_else(Released::default, Slot::release);
             // Dropping the agent waits for its process, so after the slots' lock.
             drop(released);
             // Read again under the lock, as ending a thread does.
@@ -506,7 +506,7 @@ impl Runner {
         if held.is_empty() {
             return Ok(());
         }
-        let released: Vec<Held> = {
+        let released: Vec<Released> = {
             let mut slots = self.slots();
             held.iter()
                 .filter_map(|(thread, _)| slots.by_thread.remove(&thread.id))
@@ -674,7 +674,7 @@ impl Runner {
     }
 
     /// Removes and releases thread `id`'s slot when idle, or returns [`Error::TurnRunning`].
-    fn release_idle_slot(&self, id: &str) -> Result<Held> {
+    fn release_idle_slot(&self, id: &str) -> Result<Released> {
         let mut slots = self.slots();
         if slots.by_thread.get(id).is_some_and(Slot::busy) {
             return Err(Error::TurnRunning);
@@ -682,7 +682,7 @@ impl Runner {
         Ok(slots
             .by_thread
             .remove(id)
-            .map_or(Held::None, |mut slot| slot.release()))
+            .map_or_else(Released::default, |mut slot| slot.release()))
     }
 
     /// Retires every idle, clean pipeline or thread in this repository associated with
@@ -933,7 +933,7 @@ impl Runner {
             slots
                 .by_thread
                 .remove(id)
-                .map_or(Held::None, |mut slot| slot.release())
+                .map_or_else(Released::default, |mut slot| slot.release())
         };
         drop(released);
         Some((lock_guard, fresh))

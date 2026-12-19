@@ -26,7 +26,7 @@ use std::path::Path;
 
 use crate::error::{Error, Result, error_chain};
 use crate::run::log::hold_thread_lock;
-use crate::run::{Held, Runner};
+use crate::run::{Released, Runner};
 #[cfg(test)]
 use crate::sync::lock;
 use crate::thread::{self, State, Thread, Trashed};
@@ -283,7 +283,7 @@ impl Runner {
             slots
                 .by_thread
                 .remove(&thread.id)
-                .map_or(Held::None, |mut slot| slot.release())
+                .map_or_else(Released::default, |mut slot| slot.release())
         };
         // Dropping the agent waits for its process, so after the slots' lock.
         drop(released);

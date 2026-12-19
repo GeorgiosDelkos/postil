@@ -1104,6 +1104,140 @@ fn the_judge_s_edits_are_kept() {
     );
 }
 
+/// A review runs beside the thread's author agent, each stage on a fresh agent of its own: the
+/// follow-up after it goes on in the author's conversation, told that the judge may have
+/// changed files.
+#[test]
+fn a_follow_up_after_a_review_goes_on_with_the_author_s_agent() {
+    let repo = TempRepo::new("run-review-keeps-author");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "plain");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    set_reviewers(
+        &site,
+        "plain",
+        &[("First", "reviewer"), ("Judge", "writes")],
+    );
+    let body = serde_json::json!({ "of": "R1" }).to_string();
+    assert_eq!(
+        post(&site, &format!("{RUN}/review"), &body).0,
+        StatusCode::OK
+    );
+    let judge = wait_for_run(&site, &nudges, "R3");
+    assert_eq!(judge["status"], "ended", "{judge}");
+    assert!(
+        kinds(&judge).contains(&"message:prompt 1".to_owned()),
+        "a fresh judge, never the author: {judge}"
+    );
+
+    let body = serde_json::json!({ "of": "R1", "text": "and b" }).to_string();
+    let (status, reply) = post(&site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let more = wait_for_run(&site, &nudges, "R4");
+    assert_eq!(more["status"], "ended", "{more}");
+    let said = kinds(&more);
+    assert!(
+        said.contains(&"message:prompt 2".to_owned()),
+        "the author's second prompt: {more}"
+    );
+    assert!(
+        said.contains(&format!(
+            "message:got and b\n\n{}\n\n{}",
+            crate::run::REVIEWED_SINCE,
+            crate::report::ASK_AGAIN
+        )),
+        "{more}"
+    );
+
+    // Told once: the follow-up after that is the author's turn as any other.
+    let body = serde_json::json!({ "of": "R4", "text": "and c" }).to_string();
+    assert_eq!(
+        post(&site, &format!("{RUN}/follow"), &body).0,
+        StatusCode::OK
+    );
+    let last = wait_for_run(&site, &nudges, "R5");
+    assert!(
+        kinds(&last).contains(&format!(
+            "message:got and c\n\n{}",
+            crate::report::ASK_AGAIN
+        )),
+        "{last}"
+    );
+    assert!(
+        kinds(&last).contains(&"message:prompt 3".to_owned()),
+        "{last}"
+    );
+}
+
+/// How full each thread's agent session's context window is (`GET api/run/contexts`), while
+/// that session is open: a kept follow-up starts from the fill before it, a memory draft beside
+/// it shows none of its own, and the fill goes with the agent.
+#[test]
+fn the_contexts_say_how_full_each_kept_session_s_context_window_is() {
+    let repo = TempRepo::new("run-context-fill");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "context");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    let contexts = || get_json(&site, CONTEXTS);
+    let fill = |run: &str, used: u64| serde_json::json!([{ "thread": "R1", "run": run, "used": used, "size": 100 }]);
+    let first = wait_for_run(&site, &nudges, "R1");
+    assert_eq!(first["status"], "ended", "{first}");
+    assert_eq!(contexts(), fill("R1", 45));
+    // In the contexts only: a run's view says nothing of it.
+    assert_eq!(first["context"], serde_json::Value::Null, "{first}");
+
+    let follow = |of: &str| {
+        let body = serde_json::json!({ "of": of, "text": "more" }).to_string();
+        let (status, reply) = post(&site, &format!("{RUN}/follow"), &body);
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    };
+    follow("R1");
+    let second = wait_for_run(&site, &nudges, "R2");
+    assert!(
+        kinds(&second).contains(&"message:prompt 2".to_owned()),
+        "{second}"
+    );
+    assert_eq!(contexts(), fill("R2", 45), "the agent said nothing new");
+
+    let (status, reply) = post(
+        &site,
+        "postil://localhost/api/memory/draft",
+        r#"{"note":"N1"}"#,
+    );
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    // A draft is never the latest run: it is waited for by its id.
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let run = get_json(&site, &format!("{RUN}?id=R3"));
+        if run["status"] == "ended" {
+            break;
+        }
+        nudged(&nudges, deadline, || format!("no end of the draft: {run}"));
+    }
+    assert_eq!(
+        contexts(),
+        fill("R2", 45),
+        "the author's session, untouched beside the draft"
+    );
+
+    follow("R2");
+    let third = wait_for_run(&site, &nudges, "R4");
+    assert!(
+        kinds(&third).contains(&"message:prompt 3".to_owned()),
+        "{third}"
+    );
+    assert_eq!(contexts(), fill("R4", 90));
+
+    // Ending the thread lets its agent go, and the fill with it.
+    let body = serde_json::json!({ "thread": "R1" }).to_string();
+    let (status, reply) = post(&site, "postil://localhost/api/thread/discard", &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(contexts(), serde_json::json!([]));
+}
+
 #[test]
 fn a_single_reviewer_only_proposes_and_a_send_after_a_review_starts_a_fresh_agent() {
     let repo = TempRepo::new("run-review-single");
@@ -3114,14 +3248,14 @@ fn a_reviewer_ended_by_force_has_its_edits_undone() {
 }
 
 #[test]
-fn a_kept_reviewer_that_exits_later_leaves_the_engineer_s_work_alone() {
+fn a_reviewer_s_agent_goes_with_its_turn_and_leaves_the_engineer_s_work_alone() {
     let repo = TempRepo::new("run-review-exits-later");
     repo.write("a.txt", "a\n");
     let (site, nudges) = run_site(&repo, "plain");
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
-    // A proposer that finds nothing: the review ends with its agent kept, idle.
+    // A proposer that finds nothing: the review ends, and its agent with it.
     let pid_file = repo.root.join(".git/reviewer.pid");
     let reviewer = format!("reviewer-silent {}", pid_file.display());
     set_reviewers(&site, "plain", &[("First", &reviewer)]);
@@ -3139,24 +3273,25 @@ fn a_kept_reviewer_that_exits_later_leaves_the_engineer_s_work_alone() {
     git_out(&worktree, &["commit", "--quiet", "--message", "mine"]);
     fs::write(worktree.join("left.txt"), "left\n").unwrap();
 
-    // The idle reviewer's agent exits on its own.
-    while nudges.try_recv().is_ok() {}
+    // The reviewer's agent is gone with its turn, a sidecar's: none is kept idle to exit later.
     let pid = fs::read_to_string(&pid_file).unwrap();
-    assert!(
-        Command::new("/bin/kill")
-            .arg(&pid)
-            .status()
-            .unwrap()
-            .success()
-    );
     wait_for_exit(&pid);
-    // Its exit is reported, then the page is told.
-    nudges.recv_timeout(WAIT).unwrap();
 
     assert_eq!(git_out(&worktree, &["log", "-1", "--format=%s"]), "mine");
     assert_eq!(
         fs::read_to_string(worktree.join("left.txt")).unwrap(),
         "left\n"
+    );
+    // The thread's author is still there for the next follow-up.
+    let body = serde_json::json!({ "of": "R1", "text": "and b" }).to_string();
+    assert_eq!(
+        post(&site, &format!("{RUN}/follow"), &body).0,
+        StatusCode::OK
+    );
+    let more = wait_for_run(&site, &nudges, "R3");
+    assert!(
+        kinds(&more).contains(&"message:prompt 2".to_owned()),
+        "{more}"
     );
 }
 

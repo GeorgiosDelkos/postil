@@ -278,6 +278,7 @@ fn save(site: &Site, settings: &str) -> (StatusCode, String) {
 }
 
 const RUN: &str = "postil://localhost/api/run";
+const CONTEXTS: &str = "postil://localhost/api/run/contexts";
 const RUNS: &str = "postil://localhost/api/runs";
 
 /// Long enough for Node to start on a loaded machine; a test that waits this long has

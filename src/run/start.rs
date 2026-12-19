@@ -193,7 +193,6 @@ impl Runner {
         slot.agent = Held::Ready {
             choice: pending.agent,
             agent,
-            memory: given,
         };
     }
 

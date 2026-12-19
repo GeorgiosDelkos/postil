@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  CONTEXT_HIGH,
   MAX_EDITS,
+  contextFill,
   diffLines,
   diffStats,
   elapsed,
@@ -776,4 +778,29 @@ test("foldRun tracks completedEdits incrementally across tool starts, updates, a
   // A call re-reported as failed decrements the counter.
   const failed = [...deleted, { kind: "toolUpdate", id: "e1", status: "failed" }];
   assert.equal(foldRun(failed).completedEdits, 1);
+});
+
+test("a session's context fill is a whole percent, high from 80 on, and none unknown", () => {
+  assert.deepEqual(contextFill({ used: 62_000, size: 100_000 }), {
+    percent: 62,
+    high: false,
+    used: 62_000,
+    size: 100_000,
+  });
+  assert.equal(CONTEXT_HIGH, 80);
+  assert.equal(contextFill({ used: 79_400, size: 100_000 }).high, false);
+  assert.equal(contextFill({ used: 79_600, size: 100_000 }).percent, 80);
+  assert.equal(contextFill({ used: 79_600, size: 100_000 }).high, true);
+  // An agent past its window still reads as full, never past it.
+  assert.equal(contextFill({ used: 250, size: 200 }).percent, 100);
+  for (const unknown of [
+    undefined,
+    null,
+    {},
+    { used: 5 },
+    { used: 5, size: 0 },
+    { used: -1, size: 9 },
+  ]) {
+    assert.equal(contextFill(unknown), null, JSON.stringify(unknown));
+  }
 });

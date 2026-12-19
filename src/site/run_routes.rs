@@ -110,6 +110,9 @@ impl Site {
                 _ => not_allowed("GET ?notes=N1,N2"),
             },
             "/api/run/changes" => on(method, &Method::GET, "GET", || self.changes(query)),
+            "/api/run/contexts" => on(method, &Method::GET, "GET", || {
+                Ok(to_json(&self.runner()?.contexts()))
+            }),
             "/api/run/cancel" => on(method, &Method::POST, "POST", || self.cancel_run(body)),
             "/api/run/permission" => on(method, &Method::POST, "POST", || {
                 self.answer_permission(body)
