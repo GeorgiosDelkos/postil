@@ -3931,3 +3931,36 @@ fn pipelines_merged_from_the_file_say_a_step_postil_closed_on_failed() {
         map["R1"].autopilot_end
     );
 }
+
+/// A follow-up of a pipeline's stage goes on in that stage's reopened session only when no
+/// stage ran after it, and never when the stage was told to change nothing.
+#[test]
+fn a_follow_up_reopens_a_stage_s_session_only_when_no_stage_ran_after_it() {
+    use crate::run::resume::may_reopen;
+    let stages = [StageKind::Implement, StageKind::ReviewPropose];
+    let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &stages);
+    pipeline.stages[0].run_id = Some("R1".to_owned());
+    assert!(
+        may_reopen(false, Some(&pipeline), "R1"),
+        "the last stage that ran"
+    );
+    assert!(
+        !may_reopen(true, Some(&pipeline), "R1"),
+        "told to change nothing"
+    );
+    pipeline.stages[1].run_id = Some("R2".to_owned());
+    assert!(
+        !may_reopen(false, Some(&pipeline), "R1"),
+        "a reviewer ran after it"
+    );
+    assert!(
+        may_reopen(false, Some(&pipeline), "R2"),
+        "the reviewer itself ran last"
+    );
+    assert!(
+        may_reopen(false, Some(&pipeline), "R3"),
+        "a follow-up of the pipeline"
+    );
+    assert!(may_reopen(false, None, "R1"), "no pipeline");
+    assert!(!may_reopen(true, None, "R1"));
+}

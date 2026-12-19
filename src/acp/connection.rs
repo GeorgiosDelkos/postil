@@ -332,9 +332,6 @@ impl Starting {
                 let model_config = reply.model_config();
                 let model = match (model, model_config.as_ref()) {
                     (None, _) => reply.current_model(),
-                    (Some(wanted), Some(config)) if config.current.as_deref() == Some(wanted) => {
-                        Some(wanted.to_owned())
-                    }
                     (Some(wanted), Some(_)) => Some(set_model(
                         &self.process,
                         session,

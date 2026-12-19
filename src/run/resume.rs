@@ -77,11 +77,21 @@ pub(super) fn reopenable(agent: &Agent) -> Option<String> {
     (capabilities.resume || capabilities.load).then(|| agent.session_id().to_owned())
 }
 
-/// Whether a stage of `pipeline`, when the thread is one's, ran after `followed`, one of its
-/// stages: a follow-up of
-/// `followed` then goes to a fresh agent told the whole pipeline, never to `followed`'s
-/// reopened session, which knows nothing of what those stages did.
-pub(super) fn stage_ran_after(pipeline: Option<&PipelineRun>, followed: &str) -> bool {
+/// Whether a follow-up of `followed` may go on in a reopened session at all: not when
+/// `followed` was told to change nothing (a stage that only read, in a thread that works), and
+/// not when a stage of `pipeline`, the thread's when it is a pipeline's, ran after `followed`,
+/// one of its stages: the follow-up then goes to a fresh agent told the whole pipeline, never to
+/// `followed`'s session, which knows nothing of what those stages did.
+pub(super) fn may_reopen(
+    told_to_change_nothing: bool,
+    pipeline: Option<&PipelineRun>,
+    followed: &str,
+) -> bool {
+    !told_to_change_nothing && !stage_ran_after(pipeline, followed)
+}
+
+/// Whether a stage of `pipeline` ran after `followed`, one of its stages ([`may_reopen`]).
+fn stage_ran_after(pipeline: Option<&PipelineRun>, followed: &str) -> bool {
     let Some(pipeline) = pipeline else {
         return false;
     };
@@ -148,8 +158,7 @@ impl Runner {
     /// `followed` by `choice` with team memory `memory` reopens (tier 2, module docs), if any:
     /// the session ran `followed`, which ended (a run that failed may have broken it), and was
     /// opened as a new one would be now ([`mismatch`]; whether team memory is given is read as
-    /// the start will, which checks it again). In a pipeline's thread, see also
-    /// [`stage_ran_after`].
+    /// the start will, which checks it again). The caller asks [`may_reopen`] too.
     pub(super) fn session_to_reopen(
         &self,
         record: &Thread,
@@ -242,6 +251,21 @@ impl Runner {
         };
         drop(thread::update(&self.repo, &thread.id, |stored| {
             stored.session = Some(session);
+        }));
+    }
+
+    /// Records that kept session `session` now runs `run` in `thread`, so a follow-up of
+    /// `run` reopens it, when it is the session the thread keeps and `run` is one to keep it
+    /// for. What it was opened under stays as recorded, since the same process goes on.
+    pub(super) fn session_runs(&self, thread: &Thread, run: &Run, session: &str) {
+        if !self.keeps_session(thread, run) {
+            return;
+        }
+        let id = run.state().header.id.clone();
+        drop(thread::update(&self.repo, &thread.id, |stored| {
+            if let Some(kept) = stored.session.as_mut().filter(|kept| kept.id == session) {
+                kept.run = id;
+            }
         }));
     }
 }

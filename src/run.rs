@@ -1210,7 +1210,7 @@ impl Runner {
         };
         let reopenable = self
             .session_to_reopen(&record, followed, &agent, memory)
-            .filter(|_| !told_to_change_nothing && !resume::stage_ran_after(pipeline.as_ref(), of));
+            .filter(|_| resume::may_reopen(told_to_change_nothing, pipeline.as_ref(), of));
         let kept_before = keeps(&self.slots()).is_some();
         let mut told = (!kept_before).then(&so_far);
         let mut slots = self.slots();
@@ -2112,21 +2112,11 @@ impl Runner {
         slot.used = used;
         // The kept agent's session now runs this run: kept for a follow-up of it to reopen.
         let mut kept_session = None;
-        let (replaced, start_failed) = if reuse
-            && let Held::Ready {
-                agent: kept,
-                memory: kept_memory,
-                ..
-            } = &slot.agent
+        let (replaced, start_failed) = if reuse && let Held::Ready { agent: kept, .. } = &slot.agent
         {
             run.set_cost_baseline(prev_session_cost);
             begin(kept, &run, &marks, &prompt, &thread.path);
-            kept_session = Some((
-                resume::reopenable(kept),
-                *kept_memory,
-                thread.clone(),
-                agent.clone(),
-            ));
+            kept_session = Some((kept.session_id().to_owned(), thread.clone()));
             (Held::None, None)
         } else {
             // The thread's agent kept from its last run, if any, is stopped when this is
@@ -2168,14 +2158,8 @@ impl Runner {
             (replaced, start_failed)
         };
         drop(slots);
-        if let Some((session, memory, thread, choice)) = kept_session {
-            let under = resume::OpenedUnder {
-                choice: &choice,
-                cwd: &thread.path,
-                mcp: memory == TeamMemory::On,
-                sandboxed: untrusted_checkout || thread.untrusted,
-            };
-            self.keep_session(&thread, &run, session, &under);
+        if let Some((session, thread)) = kept_session {
+            self.session_runs(&thread, &run, &session);
         }
         // Dropping an agent waits for its process to be reaped.
         drop(replaced);

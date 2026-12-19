@@ -157,6 +157,8 @@ const storedSessions = () => {
 let sessionId = null;
 // How the session was reopened, said once in the next turn, so a test sees it.
 let reopenedBy = null;
+// Settles once the replay of a loaded session was all sent.
+let replayed = Promise.resolve();
 const saveSession = () => {
   if (!REOPENS.includes(scenario) || sessionId === null) return;
   const all = storedSessions();
@@ -194,8 +196,21 @@ const reopen = (id, method, params) => {
     for (let n = 1; n < prompts; n += 1) replay(n);
   }
   send({ id, result: { configOptions: configOptions(model ?? "m") } });
-  // The rest of the replay, after the reply.
-  if (method === "session/load" && prompts > 0) setTimeout(() => replay(prompts), 50);
+  // The rest of the replay, after the reply: the last turn, again four times 100 ms apart, so
+  // it outlasts one quiet spell the app waits for. A prompt that came sooner waits for it, so
+  // it lands in that turn when the app did not wait the replay out.
+  if (method === "session/load" && prompts > 0) {
+    replayed = new Promise((resolve) => {
+      let left = 4;
+      const next = () => {
+        replay(prompts);
+        left -= 1;
+        if (left === 0) resolve();
+        else setTimeout(next, 100);
+      };
+      setTimeout(next, 50);
+    });
+  }
 };
 
 const initialize = (id) =>
@@ -388,6 +403,7 @@ function analysisReply(text) {
 }
 
 async function prompt(id, params) {
+  if (scenario === "loadable") await replayed;
   prompts += 1;
   resetCancel();
   // Refuses its first prompt before doing anything, as an agent at its rate limit does, and
