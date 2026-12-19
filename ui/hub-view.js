@@ -28,7 +28,15 @@ import {
   reviewSubModeFor,
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
-import { actOnSecondClick, agentLogoIcon, el, keepFocus, uiIcon, webUrl } from "./dom.js";
+import {
+  actOnSecondClick,
+  agentLogoIcon,
+  el,
+  forgetArmed,
+  keepFocus,
+  uiIcon,
+  webUrl,
+} from "./dom.js";
 import {
   filesLabel,
   LANES,
@@ -1414,6 +1422,14 @@ export function hubView({
         ui.selectedId = selected.id;
         ui.manualStageByItem.delete(selected.id);
       }
+    }
+    // Another item, or none: what was armed in the one left is not armed here.
+    const shownItem = selected?.id ?? null;
+    if (shownItem !== ui.armedFor) {
+      ui.armedFor = shownItem;
+      forgetArmed();
+    }
+    if (selected) {
       ui.selectedSynthesizedPipeId =
         selected.hubItem?.synthetic && selected.pipeline?.id ? selected.pipeline.id : null;
       requestThreadsForItem(selected, localPipelineIds);
@@ -2914,7 +2930,7 @@ export function hubView({
         };
         end.push(
           holdButton("trash", "Discard the plan", discard, {
-            key: "discard-gate",
+            key: `discard-gate:${pipe.id}`,
             disabled: ui.discarding.has(discardKey),
           }),
         );

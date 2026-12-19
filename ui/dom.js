@@ -411,8 +411,14 @@ export function icon(id) {
 // it may never see the blur that would disarm it.
 export const ARMED_FOR_MS = 5000;
 
-// Until when the button drawn with each focus key stays armed (`actOnSecondClick`), by key.
+// Until when the button drawn with each `armKey` stays armed (`actOnSecondClick`), by key.
 const armedUntil = new Map();
+
+// Forgets every button armed (`actOnSecondClick`'s `armKey`): the engineer went to another
+// thread, item or plan, and coming back draws its buttons as they are at rest.
+export function forgetArmed() {
+  armedUntil.clear();
+}
 
 // How long a button that cannot be taken back is held down to act at once.
 export const HOLD_MS = 700;
@@ -422,12 +428,14 @@ export const HOLD_MS = 700;
 // VoiceOver. While it is held it has the class `is-holding`, which fills it. The first click
 // calls `arm()`, which shows that the next click acts; the second calls `act()`
 // and starts over. The button losing the focus, the pointer leaving `area` when one is given,
-// or [`ARMED_FOR_MS`] passing calls `disarm()` and starts over. A button with a focus key
-// (`data-focus-key`) drawn in place of one armed, as a view drawn again draws it, is armed as
+// or [`ARMED_FOR_MS`] passing calls `disarm()` and starts over. A button given an `armKey`
+// drawn in place of one armed with the same key, as a view drawn again draws it, is armed as
 // it is drawn, until the first one would have disarmed: a redraw between the two clicks, such
-// as a thread read again, must not make the second click arm once more.
-export function actOnSecondClick(button, { area = null, arm, disarm, act }) {
-  const key = button.dataset?.focusKey ?? null;
+// as a thread read again, must not make the second click arm once more. The key names what
+// the button acts on (`take-back:R1`), never only the kind of action: a key two things share
+// would let the second act on one click. Leaving the view forgets it (`forgetArmed`).
+export function actOnSecondClick(button, { area = null, armKey = null, arm, disarm, act }) {
+  const key = armKey;
   let armed = false;
   let timer = null;
   let holding = null;
