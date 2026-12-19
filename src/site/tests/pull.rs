@@ -33,6 +33,9 @@ case "$1 $2" in
 "run view") cat "$dir/log" 2>/dev/null ;;
 "repo view") echo "https://github.com/owner/repo" ;;
 "api --paginate") echo '[{"id":1,"body":"inline","path":"a.txt","line":1}]' ;;
+"api -i") printf 'HTTP/2.0 200 OK\n\n[]\n' ;;
+"issue list") echo '[]' ;;
+"pr list") cat "$dir/prs" 2>/dev/null || echo '[]' ;;
 esac
 "#;
 
@@ -658,7 +661,10 @@ fn a_hub_read_of_a_thread_s_pull_request_puts_its_draft_state_in_the_thread() {
     let opened = settled(&site, &nudges, "R1");
     let url = opened["pullRequest"]["url"].as_str().unwrap().to_owned();
     let root = repo.root.to_string_lossy().into_owned();
+    // Each read started later than the one before, as fetches do.
+    let reads = std::cell::Cell::new(crate::usage::now_secs());
     let read = |draft: bool| {
+        reads.set(reads.get() + 1);
         let mut pr = sample_auto_issue(&root, 7, "one");
         pr.kind = WorkKind::PullRequest;
         pr.url.clone_from(&url);
@@ -667,7 +673,7 @@ fn a_hub_read_of_a_thread_s_pull_request_puts_its_draft_state_in_the_thread() {
         let mut issue = sample_auto_issue(&root, 7, "one");
         issue.url.clone_from(&url);
         issue.is_draft = !draft;
-        site.follow_pull_drafts(&root, &[issue, pr]);
+        site.follow_pull_drafts(&root, &[issue, pr], reads.get());
         let (_, raw) = get(&site, "postil://localhost/api/thread?id=R1");
         serde_json::from_str::<serde_json::Value>(&raw).unwrap()["pullRequest"].clone()
     };
@@ -678,6 +684,45 @@ fn a_hub_read_of_a_thread_s_pull_request_puts_its_draft_state_in_the_thread() {
         (&pull["isDraft"], &pull["state"]),
         (&false.into(), &"open".into())
     );
+}
+
+/// The Hub's own sync, as the scheduler runs it on the site, reads the thread's draft marked
+/// ready on GitHub and puts that in the thread's record.
+#[test]
+fn a_hub_sync_on_the_site_puts_a_thread_s_pull_request_draft_state_in_the_thread() {
+    let (repo, site, nudges, gh, _bare) = published("pull-hub-sync-draft");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    assert_eq!(opened["pullRequest"]["isDraft"], true, "{opened}");
+    let url = opened["pullRequest"]["url"].as_str().unwrap().to_owned();
+    // Marked ready on GitHub after the thread opened it: a read that starts after.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    let listed = serde_json::json!([{
+        "number": 7, "title": "one", "url": url, "isDraft": false,
+        "headRefOid": "abc", "updatedAt": "2026-12-01T00:00:00Z",
+    }]);
+    fs::write(gh.join("prs"), listed.to_string()).unwrap();
+    let site = std::sync::Arc::new(site);
+    site.start_background_services();
+    site.hub.add_repo(&repo.root, false).unwrap();
+    site.hub.sync_repo(&repo.root.to_string_lossy(), false);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let (_, raw) = get(&site, "postil://localhost/api/thread?id=R1");
+        let record: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        if record["pullRequest"]["isDraft"] == false {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the sync never marked it ready: {record} {}",
+            fs::read_to_string(gh.join("calls")).unwrap_or_default()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    site.shutdown();
 }
 
 #[test]

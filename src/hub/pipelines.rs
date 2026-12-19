@@ -650,6 +650,7 @@ mod tests {
                 url: "https://github.com/o/r/pull/19".to_owned(),
                 state: crate::thread::PullState::Open,
                 is_draft: Some(false),
+                is_draft_at: None,
                 last_pushed: Some("87d217a".to_owned()),
                 last_pushed_at: Some(1_000),
                 target_ref: None,

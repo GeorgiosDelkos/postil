@@ -36,6 +36,8 @@ struct Fake {
     repo: String,
     hub: HubManager,
     events: mpsc::Receiver<Vec<HubEvent>>,
+    /// How many times the pages were told the Hub changed.
+    told: Arc<std::sync::atomic::AtomicUsize>,
     /// The search path `gh` is found on, the fake's directory first.
     path: std::ffi::OsString,
 }
@@ -75,11 +77,15 @@ impl Fake {
                 move || path.clone()
             })
         };
+        let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let telling = Arc::clone(&told);
         let hub = HubManager::new(
             None,
             scanner(),
             crate::memory::Memory::new(scanner()).with_home(&home, None),
-            Arc::new(|| {}),
+            Arc::new(move || {
+                telling.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
         );
         let (sender, events) = mpsc::channel();
         hub.set_event_listener(Arc::new(move |events: &[HubEvent], _: &[HubItem]| {
@@ -91,6 +97,7 @@ impl Fake {
             repo,
             hub,
             events,
+            told,
             path,
         }
     }
@@ -2076,29 +2083,57 @@ fn marking_ready_here_raises_the_event_once_already_read_and_no_fetch_raises_it_
     assert!(!lock(&fake.hub.inner).events.all()[0].read);
 }
 
-/// Each full fetch hands what it read to the items listener before the pages are told, a pull
-/// request marked ready here still drawn ready included; a sync that found nothing new, and
-/// one that failed, hand nothing.
+/// Each full fetch hands what it read, and when that read started, to the items listener
+/// before the pages are told, a pull request marked ready here still drawn ready included; a
+/// sync that found nothing new, and one that failed, hand nothing.
 #[test]
 fn a_full_fetch_hands_its_items_to_the_items_listener() {
+    use std::sync::atomic::Ordering;
     let fake = watching_a_draft("hub-items-listener");
     let (sender, read) = mpsc::channel();
-    fake.hub
-        .set_items_listener(Arc::new(move |path: &str, items: &[HubItem]| {
+    let told = Arc::clone(&fake.told);
+    fake.hub.set_items_listener(Arc::new(
+        move |path: &str, items: &[HubItem], read_at: u64| {
             let drafts: Vec<(u64, bool)> = items
                 .iter()
                 .filter(|item| item.kind == WorkKind::PullRequest)
                 .map(|item| (item.number, item.is_draft))
                 .collect();
-            drop(sender.send((path.to_owned(), drafts)));
-        }));
+            let told = told.load(Ordering::SeqCst);
+            drop(sender.send((path.to_owned(), drafts, read_at, told)));
+        },
+    ));
+    fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"1\"\n\n[]", "", 0);
     fake.answer("prs", &one_pr(false), "", 0);
+    let started = now_secs();
+    let told_before = fake.told.load(Ordering::SeqCst);
     fake.sync(true);
+    let (path, drafts, read_at, told_then) = read.try_recv().unwrap();
+    assert_eq!((path, drafts), (fake.repo.clone(), vec![(5, false)]));
+    assert!(read_at >= started && read_at <= now_secs(), "{read_at}");
     assert_eq!(
-        read.try_recv().unwrap(),
-        (fake.repo.clone(), vec![(5, false)])
+        told_then, told_before,
+        "the listener runs before the pages are told"
+    );
+    assert!(fake.told.load(Ordering::SeqCst) > told_before);
+
+    // Nothing new on GitHub: the lists are not read, and nothing is handed on.
+    fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
+    let lists = || {
+        fake.calls()
+            .iter()
+            .filter(|c| c.starts_with("pr list"))
+            .count()
+    };
+    let listed = lists();
+    fake.sync(false);
+    assert_eq!(lists(), listed, "the 304 shortcut was taken");
+    assert!(
+        read.try_recv().is_err(),
+        "a sync that found nothing new read nothing"
     );
 
+    fake.answer("api", "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
     fake.answer("prs", &one_pr(true), "", 0);
     fake.sync(true);
     assert_eq!(read.try_recv().unwrap().1, [(5, true)]);

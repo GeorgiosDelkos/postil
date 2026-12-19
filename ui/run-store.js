@@ -542,16 +542,23 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     }
   }
 
-  // Forgets each thread read whose open pull request the Hub's `items` say is a draft, or
-  // ready, where the record read says otherwise: the server records in the thread what a Hub
-  // read of GitHub found (a pull request marked ready from the Hub or on GitHub), which a
-  // record read before then does not hold. Read again, it offers what GitHub allows.
-  function followPullRequests(items) {
+  // The Hub sync each thread was last read again for, by id (`followPullRequests`).
+  const followed = new Map();
+  // Forgets each thread read whose open pull request `hub`, the Hub as the page draws it, says
+  // is a draft, or ready, where the record read says otherwise: the server records in the
+  // thread what a Hub read of GitHub found (a pull request marked ready from the Hub or on
+  // GitHub), which a record read before then does not hold. Read again, it offers what GitHub
+  // allows. At most once for each sync of the pull request's repository (`lastSynced`): a
+  // record the server did not change (another project's pull request, a read of GitHub older
+  // than the thread's, no full fetch yet) is not read over and over.
+  function followPullRequests(hub) {
     const address = (url) => String(url).trim().replace(/\/+$/, "").toLowerCase();
+    const syncedAt = new Map((hub?.repos ?? []).map((repo) => [repo.path, repo.lastSynced ?? 0]));
     const drafts = new Map();
-    for (const item of items ?? []) {
+    for (const item of hub?.items ?? []) {
       if (item?.kind === "pullRequest" && item.url) {
-        drafts.set(address(item.url), Boolean(item.isDraft));
+        const sync = `${item.repoPath}@${syncedAt.get(item.repoPath) ?? 0}`;
+        drafts.set(address(item.url), { draft: Boolean(item.isDraft), sync });
       }
     }
     if (drafts.size === 0) return;
@@ -559,8 +566,10 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     for (const [id, record] of threads) {
       const pr = record?.pullRequest;
       if (!pr?.url || pr.state !== "open") continue;
-      const draft = drafts.get(address(pr.url));
-      if (draft === undefined || draft === (pr.isDraft !== false)) continue;
+      const read = drafts.get(address(pr.url));
+      if (!read || read.draft === (pr.isDraft !== false)) continue;
+      if (followed.get(id) === read.sync) continue;
+      followed.set(id, read.sync);
       forgetThread(id);
       forgot = true;
     }

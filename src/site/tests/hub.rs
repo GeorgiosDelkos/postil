@@ -3730,6 +3730,7 @@ fn opened_here_by(repo: &TempRepo, pr: &crate::hub::HubItem, agent: &str) {
                 url: pr.url.clone(),
                 state: crate::thread::PullState::Open,
                 is_draft: Some(true),
+                is_draft_at: None,
                 last_pushed: Some(head),
                 last_pushed_at: None,
                 target_ref: None,

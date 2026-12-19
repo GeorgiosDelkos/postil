@@ -57,7 +57,9 @@ use crate::repo::{Checkout, Repo};
 use crate::sync::lock;
 
 /// The format version of `threads.json`, the one written; read too are versions 6 and 7, which
-/// lack only optional fields: `lastPushedAt` (added in 7) and `session` (added in 8). A record
+/// lack only optional fields: `lastPushedAt` (added in 7) and `session` (added in 8);
+/// `isDraftAt` came within 8, so a Postil of 8 from before it refuses a record holding it, as
+/// an unknown field, and never writes over it. A record
 /// of another version is refused and left as it is, never read as no threads, since the sweep
 /// would then free the worktrees its threads use; an older Postil refuses a record of version 8
 /// so, where its own fields would fail it.
@@ -165,6 +167,11 @@ pub(crate) struct PullRequest {
     pub(crate) state: PullState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) is_draft: Option<bool>,
+    /// When `is_draft` was learned, in seconds since the epoch: a read of GitHub started
+    /// before then says nothing of it ([`follow_drafts`]). `None` in a record from before it
+    /// was kept, and for what the Hub held as a pipeline started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) is_draft_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_pushed: Option<String>,
     /// When `last_pushed` was recorded, in seconds since the epoch: what GitHub said of the
@@ -507,16 +514,22 @@ fn address(url: &str) -> String {
 }
 
 /// Records in the threads of `repo` whether each open pull request of `drafts`, by URL, is a
-/// draft, as GitHub said in a read of the pull requests no older than any change Postil made
-/// to them: one marked ready, or back to draft, on GitHub, or from the Hub, is so in the thread
-/// too, whose actions follow it. A pull request merged or closed is left to its thread's own
-/// read (`api/thread/pr/state`). Writes nothing when every thread holds it already. Returns
-/// the ids of the threads changed.
+/// draft: one marked ready, or back to draft, on GitHub, or from the Hub, is so in the thread
+/// too, whose actions follow it. `read_at` is when the read of GitHub that found them started
+/// (seconds since the epoch): a thread whose draft state was learned since then
+/// (`is_draft_at`, a Ready recorded while that read ran) keeps it. `None` for a change Postil
+/// just made on GitHub, which every thread takes, stamped now. A pull request merged or closed
+/// is left to its thread's own read (`api/thread/pr/state`). Writes nothing when every thread
+/// holds it already. Returns the ids of the threads changed.
 ///
 /// # Errors
 ///
 /// As [`update`].
-pub(crate) fn follow_drafts(repo: &Repo, drafts: &[(&str, bool)]) -> Result<Vec<String>> {
+pub(crate) fn follow_drafts(
+    repo: &Repo,
+    drafts: &[(&str, bool)],
+    read_at: Option<u64>,
+) -> Result<Vec<String>> {
     let drafts: Vec<(String, bool)> = drafts
         .iter()
         .map(|&(url, draft)| (address(url), draft))
@@ -528,11 +541,14 @@ pub(crate) fn follow_drafts(repo: &Repo, drafts: &[(&str, bool)]) -> Result<Vec<
         }
         let at = address(&pull.url);
         let &(_, draft) = drafts.iter().find(|(url, _)| *url == at)?;
-        (pull.is_draft != Some(draft)).then_some(draft)
+        let newer =
+            read_at.is_none_or(|read| pull.is_draft_at.is_none_or(|learned| read > learned));
+        (newer && pull.is_draft != Some(draft)).then_some(draft)
     };
     if !all(repo)?.iter().any(|thread| behind(thread).is_some()) {
         return Ok(Vec::new());
     }
+    let stamp = read_at.unwrap_or_else(crate::usage::now_secs);
     let mut changed = Vec::new();
     change(repo, |threads| {
         for thread in threads.iter_mut() {
@@ -540,6 +556,7 @@ pub(crate) fn follow_drafts(repo: &Repo, drafts: &[(&str, bool)]) -> Result<Vec<
                 && let Some(pull) = &mut thread.pull_request
             {
                 pull.is_draft = Some(draft);
+                pull.is_draft_at = Some(stamp);
                 changed.push(thread.id.clone());
             }
         }
@@ -1311,6 +1328,7 @@ mod tests {
             url: "https://github.com/o/r/pull/19".to_owned(),
             state: PullState::Open,
             is_draft: None,
+            is_draft_at: None,
             last_pushed: Some("87d217a".to_owned()),
             last_pushed_at: Some(1_000),
             target_ref: None,
@@ -1565,12 +1583,25 @@ mod tests {
             ("https://github.com/o/r/pull/24", true),
             ("https://github.com/o/r/pull/25", false),
         ];
-        assert_eq!(follow_drafts(&repo, &read).unwrap(), ["R1", "R2", "R5"]);
+        assert_eq!(
+            follow_drafts(&repo, &read, Some(100)).unwrap(),
+            ["R1", "R2", "R5"]
+        );
         assert_eq!(draft_of("R1"), Some(false));
         assert_eq!(draft_of("R2"), Some(true));
         assert_eq!(draft_of("R3"), Some(true), "a merged one keeps its own");
         assert_eq!(draft_of("R4"), Some(true), "one not read keeps its own");
         assert_eq!(draft_of("R5"), Some(false));
+        let learned = |id: &str| {
+            find(&repo, id)
+                .unwrap()
+                .unwrap()
+                .pull_request
+                .unwrap()
+                .is_draft_at
+        };
+        assert_eq!(learned("R1"), Some(100));
+        assert_eq!(learned("R4"), None);
 
         // Held already: nothing is written, a record left as it is included.
         let written: serde_json::Value =
@@ -1578,13 +1609,63 @@ mod tests {
         // Compact: a write would make it pretty again.
         let before = serde_json::to_string(&written).unwrap();
         fs::write(&file, &before).unwrap();
-        assert_eq!(follow_drafts(&repo, &read).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            follow_drafts(&repo, &read, Some(200)).unwrap(),
+            Vec::<String>::new()
+        );
         assert_eq!(fs::read_to_string(&file).unwrap(), before);
 
         // Back to draft on GitHub: so in the thread.
         let back = [("https://github.com/o/r/pull/23", true)];
-        assert_eq!(follow_drafts(&repo, &back).unwrap(), ["R1", "R5"]);
+        assert_eq!(
+            follow_drafts(&repo, &back, Some(300)).unwrap(),
+            ["R1", "R5"]
+        );
         assert_eq!(draft_of("R1"), Some(true));
+        assert_eq!(learned("R1"), Some(300));
+    }
+
+    /// A read of GitHub that started before a thread learned its pull request's draft state (a
+    /// Ready recorded while the read ran) does not take it back; one that started after does,
+    /// and a change Postil just made always does.
+    #[test]
+    fn a_read_started_before_a_ready_leaves_the_thread_ready() {
+        let dir = TempDir::new("thread-follow-drafts-stale");
+        let repo = Repo::init(dir.path()).unwrap();
+        let file = threads_file(&repo);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            &file,
+            r#"{"version": 8, "threads": [{"id": "R1", "path": "/w/R1", "branch": "postil/r1",
+            "fork": "f0", "tip": "t1", "lastRun": 1, "state": "open", "mode": "work",
+            "pullRequest": {"url": "https://github.com/o/r/pull/23", "state": "open",
+            "isDraft": false, "isDraftAt": 500}}]}"#,
+        )
+        .unwrap();
+        let pull = || find(&repo, "R1").unwrap().unwrap().pull_request.unwrap();
+        let draft = [("https://github.com/o/r/pull/23", true)];
+
+        for stale in [499, 500] {
+            let changed = follow_drafts(&repo, &draft, Some(stale)).unwrap();
+            assert_eq!(changed, Vec::<String>::new(), "read at {stale}");
+        }
+        assert_eq!(
+            (pull().is_draft, pull().is_draft_at),
+            (Some(false), Some(500))
+        );
+
+        assert_eq!(follow_drafts(&repo, &draft, Some(501)).unwrap(), ["R1"]);
+        assert_eq!(
+            (pull().is_draft, pull().is_draft_at),
+            (Some(true), Some(501))
+        );
+
+        // Marked ready by Postil now: taken whatever was read, and stamped now.
+        let ready = [("https://github.com/o/r/pull/23", false)];
+        let before = crate::usage::now_secs();
+        assert_eq!(follow_drafts(&repo, &ready, None).unwrap(), ["R1"]);
+        assert_eq!(pull().is_draft, Some(false));
+        assert!(pull().is_draft_at.is_some_and(|at| at >= before));
     }
 
     /// A thread's session is written with every field it holds, and read back the same; one

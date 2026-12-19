@@ -171,7 +171,7 @@ export function hubView({
   onOpenPlanSession = null,
   onCreatePlan = null,
   onBadgeChange,
-  // The Hub's items as each read of them, or a change made here, draws them.
+  // The Hub (`{ repos, items }`) as each read of it, or a change made here, draws it.
   onItems = null,
   // What waits may have changed while the Hub is hidden: `nextKey` and `nextButton` say it.
   onHiddenChange = null,
@@ -434,7 +434,7 @@ export function hubView({
   function setHub(hub, text = null) {
     ui.lastHubText = text;
     ui.data = keepMarkedReady(hub, ui.markedReady);
-    onItems?.(ui.data?.items ?? []);
+    onItems?.(ui.data);
     onBadgeChange?.(ui.data?.items?.length ?? 0);
     drawBell((ui.data?.events ?? []).filter((event) => !event.read).length);
   }
@@ -1055,7 +1055,7 @@ export function hubView({
       ui.markedReady.set(itemKey(item), Math.floor(Date.now() / 1000));
       if (ui.data) {
         ui.data = keepMarkedReady(ui.data, ui.markedReady);
-        onItems?.(ui.data.items ?? []);
+        onItems?.(ui.data);
         render();
       }
       void load({ sync: true });

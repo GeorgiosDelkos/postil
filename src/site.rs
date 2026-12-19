@@ -453,9 +453,9 @@ impl Site {
         }));
         let weak_items = Arc::downgrade(self);
         self.hub
-            .set_items_listener(Arc::new(move |repo_path, items| {
+            .set_items_listener(Arc::new(move |repo_path, items, read_at| {
                 if let Some(site) = weak_items.upgrade() {
-                    site.follow_pull_drafts(repo_path, items);
+                    site.follow_pull_drafts(repo_path, items, read_at);
                 }
             }));
         let weak_pace = Arc::downgrade(self);
@@ -511,11 +511,18 @@ impl Site {
         }
     }
 
-    /// Records in the threads of `repo_path` whether each of its pull requests in `items`, as
-    /// the Hub just read them, is a draft ([`crate::thread::follow_drafts`]): marked ready, or
-    /// back to draft, elsewhere than in the thread, its Work view offers what GitHub allows.
-    /// A record that cannot be read or written keeps what it held, until the next fetch.
-    pub(super) fn follow_pull_drafts(&self, repo_path: &str, items: &[crate::hub::HubItem]) {
+    /// Records in the threads of `repo_path`, and of the open project when that is another
+    /// clone (whose threads the page shows), whether each of the pull requests in `items`, as
+    /// the Hub read them in a read of GitHub started at `read_at`, is a draft
+    /// ([`crate::thread::follow_drafts`]): marked ready, or back to draft, elsewhere than in the
+    /// thread, its Work view offers what GitHub allows. A record that cannot be read or written
+    /// keeps what it held, until the next fetch.
+    pub(super) fn follow_pull_drafts(
+        &self,
+        repo_path: &str,
+        items: &[crate::hub::HubItem],
+        read_at: u64,
+    ) {
         let drafts: Vec<(&str, bool)> = items
             .iter()
             .filter(|item| item.kind == crate::lane::WorkKind::PullRequest)
@@ -524,10 +531,17 @@ impl Site {
         if drafts.is_empty() {
             return;
         }
-        let Some(repo) = self.hub.cached_repo(repo_path) else {
-            return;
-        };
-        drop(crate::thread::follow_drafts(&repo, &drafts));
+        let read = self.hub.cached_repo(repo_path);
+        if let Some(repo) = &read {
+            drop(crate::thread::follow_drafts(repo, &drafts, Some(read_at)));
+        }
+        if let Ok(open) = self.repo()
+            && read
+                .as_ref()
+                .is_none_or(|repo| repo.postil_dir() != open.postil_dir())
+        {
+            drop(crate::thread::follow_drafts(&open, &drafts, Some(read_at)));
+        }
     }
 
     /// Retires idle work items and linked planning sessions for PRs merged/closed or issues

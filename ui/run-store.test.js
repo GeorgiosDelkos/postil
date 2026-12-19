@@ -753,24 +753,34 @@ test("a thread read is read again when the Hub reads its pull request's draft st
   await settle();
   const before = renders();
 
+  const repos = (lastSynced) => [{ path: "/r", lastSynced }];
+  const pr = (n, isDraft) => ({ kind: "pullRequest", repoPath: "/r", url: url(n), isDraft });
+
   // Nothing read otherwise: nothing forgotten, nothing drawn.
-  store.followPullRequests([
-    { kind: "pullRequest", url: url(23), isDraft: true },
-    { kind: "pullRequest", url: url(26), isDraft: true },
-  ]);
+  store.followPullRequests({ repos: repos(1), items: [pr(23, true), pr(26, true)] });
   assert.equal(renders(), before);
   assert.ok(ids.every((id) => store.thread(id) !== undefined));
 
-  store.followPullRequests([
-    { kind: "pullRequest", url: `${url(23).toUpperCase()}/`, isDraft: false },
-    { kind: "pullRequest", url: url(24), isDraft: true },
-    { kind: "pullRequest", url: url(25), isDraft: false },
-    { kind: "pullRequest", url: url(26), isDraft: false },
-    { kind: "issue", url: url(27), isDraft: false },
-  ]);
+  const otherwise = [
+    { ...pr(23, false), url: `${url(23).toUpperCase()}/` },
+    pr(24, true),
+    pr(25, false),
+    pr(26, false),
+    { kind: "issue", repoPath: "/r", url: url(27), isDraft: false },
+  ];
+  store.followPullRequests({ repos: repos(1), items: otherwise });
   assert.ok(renders() > before, "drawn once forgotten");
-  const forgotten = ids.filter((id) => store.knownThreads()[id] === undefined);
-  assert.deepEqual(forgotten, ["R1", "R2", "R4"], "a merged one keeps its own");
+  const forgotten = () => ids.filter((id) => store.knownThreads()[id] === undefined);
+  assert.deepEqual(forgotten(), ["R1", "R2", "R4"], "a merged one keeps its own");
+
+  // Read again as they were (the server did not change them): not forgotten again until the
+  // Hub syncs the repository again, a sync before the first full fetch included.
+  for (const id of ids) store.thread(id);
+  await settle();
+  store.followPullRequests({ repos: repos(1), items: otherwise });
+  assert.deepEqual(forgotten(), []);
+  store.followPullRequests({ repos: repos(2), items: otherwise });
+  assert.deepEqual(forgotten(), ["R1", "R2", "R4"]);
 });
 
 test("answers and stops are posted for their run, and a refusal is reported", async (t) => {

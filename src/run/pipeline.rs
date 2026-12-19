@@ -2122,6 +2122,8 @@ impl Runner {
                 url: pipeline.url.clone(),
                 state: crate::thread::PullState::Open,
                 is_draft,
+                // What the Hub held as the pipeline started, which any later read may correct.
+                is_draft_at: None,
                 last_pushed: pipeline.head_oid.clone(),
                 last_pushed_at: Some(crate::usage::now_secs()),
                 target_ref: pipeline.head_branch.clone(),

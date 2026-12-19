@@ -866,7 +866,7 @@ impl Site {
         };
         // A record that cannot be written now is put right by that fetch.
         if let Some(url) = url {
-            drop(crate::thread::follow_drafts(&repo, &[(&url, false)]));
+            drop(crate::thread::follow_drafts(&repo, &[(&url, false)], None));
         }
         Ok(to_json(&serde_json::json!({ "ok": true })))
     }

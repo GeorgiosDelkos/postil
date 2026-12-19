@@ -1276,9 +1276,16 @@ Three things end a thread, each one of the engineer's clicks:
     request's own item (`/api/pr/ready`) records it in the thread at once, and each full
     fetch of the Hub records in every thread with that open pull request (same URL) what
     it read (`thread::follow_drafts`), so one marked ready, or back to draft, on GitHub
-    shows by the next full fetch. A page that read the thread before reads it again when
-    the Hub's items say otherwise (`followPullRequests`, ui/run-store.js). Merged and
-    closed are left to the thread's own read above: the Hub lists only open pull requests.
+    shows by the next full fetch. The thread keeps when it learned whether its pull request is
+    a draft (`isDraftAt`, set by Open, Ready, Merge, the state read and a Hub read): a fetch
+    that started before then, and lands after a Ready, does not make it a draft again. The
+    threads of the open project are followed too when it is another clone of the Hub's
+    repository. A page that read the thread before reads it again when the Hub's items say
+    otherwise (`followPullRequests`, ui/run-store.js), at most once for each sync of the
+    repository. Merged and closed are left to the thread's own read above: the Hub lists only
+    open pull requests. A pull request is matched by its URL alone, so one of a repository
+    renamed or transferred since the thread recorded it, and a fork's pull request the Hub
+    does not list as the thread's URL, are not followed.
   - **Merge** runs `gh pr merge` with the method chosen and `--match-head-commit` of the
     commit Postil last pushed, so commits someone else pushed since are never merged unseen.
     With cleanup, it is refused while the thread has commits the pull request lacks; once

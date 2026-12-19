@@ -2354,6 +2354,7 @@ fn seed_pr_thread(repo: &Repo, wt_base: &Path, id: &str, pr_num: u64, pushed: bo
                 last_pushed: Some(if pushed { tip } else { fork }.to_owned()),
                 last_pushed_at: None,
                 is_draft: Some(false),
+                is_draft_at: None,
                 target_ref: None,
             }),
             mode: crate::thread::Mode::Work,
