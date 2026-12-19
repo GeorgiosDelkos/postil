@@ -1188,8 +1188,12 @@ fn autopilot_skips_an_item_another_window_has_a_pipeline_for() {
     let runner_b = site.runner_for_repo(&repo_b.root).unwrap();
     wait_until_completed(&runner_b, 101);
 
-    // Another window's pipeline for #103, waiting at its gate, in the file only.
+    // Another window's pipeline for #103, waiting at its gate, in the file only. Written
+    // under the pipelines lock, as another window writes it: #101 still saves after it shows
+    // completed (its Autopilot step ends after), and a save that read the file before this
+    // write would write it back without #103's.
     let file = Repo::open(&repo_b.root).unwrap().pipelines_file();
+    let held = crate::files::lock(&file.with_extension("lock")).unwrap();
     let mut stored: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     let mut theirs = stored["pipelines"][0].clone();
@@ -1198,6 +1202,7 @@ fn autopilot_skips_an_item_another_window_has_a_pipeline_for() {
     theirs["status"] = serde_json::json!("awaitingGate");
     stored["pipelines"].as_array_mut().unwrap().push(theirs);
     fs::write(&file, stored.to_string()).unwrap();
+    drop(held);
 
     let item = sample_auto_issue(&bg_path, 103, "Fix typo in footer");
     site.process_autopilot_events(

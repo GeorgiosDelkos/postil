@@ -2478,6 +2478,19 @@ fn autopilot_at_a_minute(fake: &Fake, secs: u64) {
     fake.answer("api", "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
 }
 
+/// Takes `repo`'s fetch lock, as another window would, once it is free. A child that another
+/// test of this process forks holds a copy of every open file until it execs (`Command` forks
+/// rather than spawns when it sets `PATH` for a program named bare, as Postil's git does), a
+/// sync's lock that was just let go included, so the lock may stay held a moment after it was
+/// dropped. Waited for up to [`FORKED_COPY_WAIT`]: a lock never let go still fails the test.
+fn hold_fetch_once_free(repo: &Repo) -> std::fs::File {
+    cache::hold_fetch(repo, FORKED_COPY_WAIT).expect("the lock is free")
+}
+
+/// How long [`hold_fetch_once_free`] waits out a forked child's copy of the lock: an exec takes
+/// milliseconds, but a loaded machine running the whole suite may hold a child back far longer.
+const FORKED_COPY_WAIT: Duration = Duration::from_secs(10);
+
 /// A fake synced twice, so it holds issue 1 and the feed's etag.
 fn synced_fake(name: &str) -> Fake {
     let fake = Fake::new(name);
@@ -2517,17 +2530,26 @@ fn with_autopilot_on_the_scheduler_syncs_in_full_exactly_when_a_full_fetch_is_ow
         interval_secs: 60,
         autopilot: true,
     };
-    let lists = count_calls(&fake, "issue list");
 
-    // A second short of the interval: not due.
-    autopilot_at_a_minute(&fake, 59);
-    let generation = lock(&fake.hub.inner).by_path[&fake.repo].generation;
-    fake.hub.sync_due(pace, false);
-    assert_eq!(
-        lock(&fake.hub.inner).by_path[&fake.repo].generation,
-        generation,
-        "not due before the interval"
-    );
+    // A second short of the interval: not due. The sync is aged and judged on the clock's
+    // whole seconds, so a step that a second passed during (a loaded machine) proves nothing,
+    // and is taken again once any sync it started has ended.
+    loop {
+        let begun = now_secs();
+        autopilot_at_a_minute(&fake, 59);
+        let generation = lock(&fake.hub.inner).by_path[&fake.repo].generation;
+        fake.hub.sync_due(pace, false);
+        if now_secs() == begun {
+            assert_eq!(
+                lock(&fake.hub.inner).by_path[&fake.repo].generation,
+                generation,
+                "not due before the interval"
+            );
+            break;
+        }
+        wait_idle(&fake);
+    }
+    let lists = count_calls(&fake, "issue list");
 
     // At the interval, the scheduler's sync reads the lists, the feed unchanged though.
     autopilot_at_a_minute(&fake, 60);
@@ -2720,7 +2742,7 @@ fn a_sync_waits_for_another_window_fetching_the_repository_and_takes_what_it_wro
     let lists = count_calls(&fake, "issue list");
     autopilot_at_a_minute(&fake, 120);
     // The other window is fetching.
-    let other = cache::hold_fetch(&repo, Duration::ZERO).expect("the lock is free");
+    let other = hold_fetch_once_free(&repo);
     let generation = {
         let mut inner = lock(&fake.hub.inner);
         let state = inner.by_path.get_mut(&fake.repo).unwrap();
@@ -2783,7 +2805,7 @@ fn a_sync_waits_out_a_stuck_window_once_then_only_tries_its_lock_until_it_is_fre
     let stuck = |fake: &Fake| lock(&fake.hub.inner).by_path[&fake.repo].fetch_lock_stuck;
     let lists = count_calls(&fake, "issue list");
     autopilot_at_a_minute(&fake, 120);
-    let other = cache::hold_fetch(&repo, Duration::ZERO).expect("the lock is free");
+    let other = hold_fetch_once_free(&repo);
 
     // The first sync waits the whole wait, then fetches without the lock.
     let begun = std::time::Instant::now();
@@ -2801,11 +2823,20 @@ fn a_sync_waits_out_a_stuck_window_once_then_only_tries_its_lock_until_it_is_fre
     assert_eq!(count_calls(&fake, "issue list"), lists + 2);
     assert!(stuck(&fake), "still held");
 
-    // Let go, the lock is taken again, and the other window is no longer taken as stuck.
+    // Let go, the lock is taken again, and the other window is no longer taken as stuck. A
+    // sync only tries it, so one that a forked child's copy of the lock beat (see
+    // `hold_fetch_once_free`) leaves it to the next.
     drop(other);
-    autopilot_at_a_minute(&fake, 120);
-    fake.sync(false);
-    assert!(!stuck(&fake));
+    let deadline = std::time::Instant::now() + FORKED_COPY_WAIT;
+    loop {
+        autopilot_at_a_minute(&fake, 120);
+        fake.sync(false);
+        if !stuck(&fake) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never taken again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
@@ -2814,7 +2845,7 @@ fn a_forced_sync_waits_for_no_other_window_and_a_failed_sync_lets_the_lock_go() 
     fake.hub.fetch_wait = Duration::from_secs(60);
     let repo = Repo::open(Path::new(&fake.repo)).unwrap();
     let lists = count_calls(&fake, "issue list");
-    let other = cache::hold_fetch(&repo, Duration::ZERO).expect("the lock is free");
+    let other = hold_fetch_once_free(&repo);
     let begun = std::time::Instant::now();
     fake.sync(true);
     assert!(
@@ -2827,13 +2858,11 @@ fn a_forced_sync_waits_for_no_other_window_and_a_failed_sync_lets_the_lock_go() 
         "nor takes the other window as stuck"
     );
     drop(other);
+    drop(hold_fetch_once_free(&repo));
 
     // A sync that fails after taking the lock gives it back.
     fake.answer("issues", "", "gh: HTTP 502\n", 1);
     let failed = fake.sync(true);
     assert!(failed.error.is_some());
-    assert!(
-        cache::hold_fetch(&repo, Duration::ZERO).is_some(),
-        "the lock is free again"
-    );
+    hold_fetch_once_free(&repo);
 }
