@@ -635,8 +635,9 @@ fn the_hub_marking_a_thread_s_pull_request_ready_marks_it_in_the_thread() {
     assert_eq!(opened["pullRequest"]["isDraft"], true, "{opened}");
     let url = opened["pullRequest"]["url"].as_str().unwrap().to_owned();
 
-    // As the Hub sends it: its item's URL, here with a slash the record's lacks.
-    let body = serde_json::json!({ "target": format!("{url}/") });
+    // As the Hub sends it: its item's URL, here with a slash the record's lacks, and a blank
+    // repository, which is the open project's.
+    let body = serde_json::json!({ "target": format!("{url}/"), "repo": " " });
     let (status, body) = post(&site, "postil://localhost/api/pr/ready", &body.to_string());
     assert_eq!(status, StatusCode::OK, "{body}");
     let calls = fs::read_to_string(gh.join("calls")).unwrap();
