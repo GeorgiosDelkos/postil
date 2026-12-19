@@ -23,6 +23,7 @@ import {
   prArrivals,
   resolveEmbeddedTarget,
   reviewEmbedsBuild,
+  reviewStageOf,
   reviewStandingOf,
   reviewSubModeFor,
 } from "./hub-stages.js";
@@ -506,6 +507,28 @@ export function hubView({
         (it) => it.kind === "pullRequest" && norm(it.repoPath) === target && it.number === number,
       ) ?? null
     );
+  }
+
+  // What the Review stage says of the open draft pull request `number` of `repoPath`, and the
+  // way to mark it ready, for the dock of its read-only review (runs-view.js): `{ standing,
+  // next, markReady(button) }`, or null when it is no open draft. The stage is read from the
+  // item on screen when that is the pull request or links it, as its Checks side reads it;
+  // else from the pull request's own item.
+  function draftReviewStep(repoPath, number) {
+    const prHub = findPrItem(repoPath, number);
+    if (!prHub?.isDraft) return null;
+    const model = buildModel();
+    const selected = activeUnifiedItem(model);
+    const ownId = hubItemToUnifiedId(prHub);
+    const linked = selected?.kind === "issue" && selected.linkedPrItem?.number === number;
+    const item = selected?.id === ownId || linked ? selected : model.byId.get(ownId);
+    const stage = reviewStageOf(item);
+    if (stage?.prState && stage.prState !== "open") return null;
+    return {
+      standing: stage?.review ?? reviewStandingOf(null),
+      next: stage?.next ?? null,
+      markReady: (button) => markHubPrReady(prHub, button),
+    };
   }
 
   /** Discards a pipeline's Plan Gate. Resolves to whether it was discarded. */
@@ -3572,6 +3595,7 @@ export function hubView({
     // The Hub changed on the server: it is read again, shown or not.
     changed: refreshInBackground,
     findPrItem,
+    draftReviewStep,
     async addMonitoredRepo(path) {
       await mutateRepo({ action: "add", path });
     },

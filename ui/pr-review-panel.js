@@ -4,6 +4,7 @@
 
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { hero, iconButton, pill } from "./cockpit-parts.js";
+import { markReadyPill } from "./hub-stages.js";
 import { el, focusUnlessTyping, isComposing, postilCheckbox, showError, showToast } from "./dom.js";
 import { markdownView } from "./markdown-view.js";
 import { parsePatch } from "./patch.js";
@@ -13,6 +14,9 @@ import {
   draftsLeftOut,
   formatPrReviewFixInstructions,
   movedSinceReview,
+  noFindingsText,
+  postedReviewLine,
+  prReviewDock,
   pruneStale,
   shownCommit,
   verdictMeta,
@@ -990,7 +994,9 @@ export function prReviewPanel({
     openFileAtLine(path, line ?? null);
   }
 
-  function build(pr, { activeTab = "review", onTabChange, auditSections = [] } = {}) {
+  // `ready` is what the Review stage says of the pull request while it is an open draft, and
+  // the way to mark it ready (hub-view.js, `draftReviewStep`); null otherwise.
+  function build(pr, { activeTab = "review", onTabChange, auditSections = [], ready = null } = {}) {
     const draft = prDraftFor(pr);
     const diffState = prDiffStateFor(pr.number);
     const diffView = diffViewOf(diffState, pr.id);
@@ -1049,7 +1055,7 @@ export function prReviewPanel({
 
     const countEl = el("span", "num");
     const past = pr.prReviewSubmitted;
-    const posted = past ? `posted before: ${past.verdict}, ${past.commentsCount}` : null;
+    const posted = postedReviewLine(past, pr.status);
     const head = hero({
       tone: "you",
       icon: "shieldCheck",
@@ -1074,7 +1080,9 @@ export function prReviewPanel({
       const pendingFix = prPendingFix.has(pr.id);
       const vMeta = pendingFix
         ? { label: "Review posted · Fix pending", tone: "attention" }
-        : verdictMeta(draft.verdict);
+        : pr.prReviewSubmitted
+          ? { label: "Review posted", tone: "done" }
+          : verdictMeta(draft.verdict);
       const verdictEl = head.querySelector(".hub-pane-title");
       verdictEl.textContent = vMeta.label;
       verdictEl.title = vMeta.label;
@@ -1104,6 +1112,8 @@ export function prReviewPanel({
           postLabel = "Fix";
         } else if (showPostAndFix) {
           postLabel = "Post and fix";
+        } else if (alreadySubmitted) {
+          postLabel = "Post again";
         } else if (pr.status === "completed" && total === 0) {
           postLabel = "Approve";
         }
@@ -1151,9 +1161,7 @@ export function prReviewPanel({
     findSec.append(findHead);
 
     if (findings.length === 0) {
-      findSec.append(
-        el("p", "empty work-empty-inline", "No structured agent findings recorded yet."),
-      );
+      findSec.append(el("p", "empty work-empty-inline", noFindingsText(pr.status)));
     } else {
       const list = el("div", "runs-findings-list work-findings-list");
       for (const f of findings) {
@@ -1297,13 +1305,32 @@ export function prReviewPanel({
     postOnlyBtnEl = pill("Post only", () => void submitPrReview(pr, { fixAfter: false }), {
       key: `pr-post-only:${pr.id}`,
     });
+    const dock = prReviewDock({
+      posted: Boolean(pr.prReviewSubmitted) || prPostedUnrecorded.has(pr.id),
+      pendingFix: prPendingFix.has(pr.id),
+      canFix: canFixPr && totalToPostCount() > 0,
+      drafted: totalToPostCount() > 0 || Boolean(draft.summary.trim()),
+      ready,
+    });
+    const postLeads = dock.post === "main";
     postBtnEl = pill("Post", null, {
-      main: true,
-      tone: "cyan",
+      main: postLeads,
+      tone: postLeads ? "cyan" : null,
       icon: "arrowUp",
       key: `pr-post:${pr.id}`,
     });
-    postBtnEl.classList.add("dock-main");
+    if (postLeads) postBtnEl.classList.add("dock-main");
+    // Mark ready, as the pull request's Checks side offers it (hub-stages.js, `markReadyPill`).
+    let readyBtnEl = null;
+    if (dock.ready) {
+      readyBtnEl = markReadyPill({
+        standing: ready.standing,
+        main: dock.ready === "main",
+        key: `pr-ready:${pr.id}`,
+        disabled: submitting,
+        run: () => ready.markReady(readyBtnEl),
+      });
+    }
     postBtnLabelEl = postBtnEl.lastChild;
     postBtnEl.addEventListener("click", () => {
       if (prPendingFix.has(pr.id)) {
@@ -1336,7 +1363,14 @@ export function prReviewPanel({
       },
       send: null,
     };
-    return { head, tools, acts: [postOnlyBtnEl, postBtnEl], more: [], say, sections };
+    const readyLeads = readyBtnEl?.classList.contains("dock-main") ?? false;
+    const acts = [
+      ...(readyBtnEl && !readyLeads ? [readyBtnEl] : []),
+      ...(dock.post === "more" ? [] : [postOnlyBtnEl, postBtnEl]),
+      ...(readyLeads ? [readyBtnEl] : []),
+    ];
+    const more = dock.post === "more" ? [postBtnEl] : [];
+    return { head, tools, acts, more, say, sections };
   }
 
   return {

@@ -20,6 +20,9 @@ import {
   noteDetailDigest,
   shownCommit,
   verdictMeta,
+  noFindingsText,
+  postedReviewLine,
+  prReviewDock,
 } from "./reviews-overview.js";
 
 const makeNote = (id, overrides = {}) => ({
@@ -277,4 +280,61 @@ test("autoPrVerdict, verdictMeta, and formatPrReviewFixInstructions handle findi
     /2\. \[Manual comment\] src\/b\.rs:4 \(Old line\) — Restore old guard\./,
   );
   assert.match(instructions, /Reviewer notes: Please cover with a unit test\./);
+});
+
+test("postedReviewLine says what a posted review went to GitHub as, in plain words", () => {
+  assert.equal(postedReviewLine(null, "completed"), null);
+  assert.equal(
+    postedReviewLine({ verdict: "comment", commentsCount: 0 }, "completed"),
+    "Posted as a comment (GitHub does not let you approve your own pull request) · no line comments",
+  );
+  assert.equal(
+    postedReviewLine({ verdict: "comment", commentsCount: 2 }, "completed"),
+    "Posted as a comment (GitHub does not let you request changes on your own pull request) · 2 line comments",
+  );
+  assert.equal(
+    postedReviewLine({ verdict: "comment", commentsCount: 1 }, "stopped"),
+    "Posted as a comment · 1 line comment",
+  );
+  assert.equal(
+    postedReviewLine({ verdict: "approve", commentsCount: 0 }, "completed"),
+    "Posted as an approval · no line comments",
+  );
+  assert.equal(
+    postedReviewLine({ verdict: "requestChanges", commentsCount: 3 }, "completed"),
+    "Posted as a request for changes · 3 line comments",
+  );
+});
+
+test("noFindingsText waits only while the review still runs", () => {
+  assert.equal(noFindingsText("running"), "No findings yet.");
+  assert.equal(noFindingsText("completed"), "The reviewers found nothing to raise.");
+  assert.doesNotMatch(noFindingsText("failed"), /yet/);
+});
+
+test("prReviewDock puts Mark ready first for a reviewed draft and never leads with posting again", () => {
+  const done = { next: "ready" };
+  // The stage says Mark ready, and nothing waits to be posted: it leads, Approve stands by.
+  assert.deepEqual(prReviewDock({ ready: done }), { post: "aside", ready: "main" });
+  // Posted: posting again is in the drawer, Mark ready leads.
+  assert.deepEqual(prReviewDock({ posted: true, ready: done }), { post: "more", ready: "main" });
+  // A review not posted yet, which the stage waits for: Post leads, Mark ready stands by.
+  assert.deepEqual(prReviewDock({ ready: { next: "submit" } }), { post: "main", ready: "aside" });
+  // Something written waits to be posted: Post leads, Mark ready stands by.
+  assert.deepEqual(prReviewDock({ drafted: true, ready: done }), { post: "main", ready: "aside" });
+  // Findings open: the stage says fix, so Post and fix leads.
+  assert.deepEqual(prReviewDock({ drafted: true, canFix: true, ready: { next: "fix" } }), {
+    post: "main",
+    ready: "aside",
+  });
+  // A ready pull request offers no Mark ready; once posted, nothing here leads.
+  assert.deepEqual(prReviewDock({}), { post: "main", ready: null });
+  assert.deepEqual(prReviewDock({ posted: true }), { post: "more", ready: null });
+  // Posted with findings kept: Post starts their fix, which still leads.
+  assert.deepEqual(prReviewDock({ posted: true, canFix: true }), { post: "main", ready: null });
+  // A fix that failed to start after posting is retried first.
+  assert.deepEqual(prReviewDock({ posted: true, pendingFix: true, ready: done }), {
+    post: "main",
+    ready: "aside",
+  });
 });

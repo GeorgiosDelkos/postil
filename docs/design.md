@@ -152,6 +152,13 @@ Rules for this app:
   its page lead with what the pull request itself waits for, and the thread leads nothing:
   it offers no Push, Mark ready or Merge (which would refuse its commits), only to be read
   or dropped. Another repository's pipeline is read the same way (`thread::unpushed`).
+- **A review of a draft leads on to Mark ready.** The dock of a read-only review of a pull
+  request (an issue's Review stage, or the pull request's own) offers Mark ready while the
+  pull request is an open draft, as its Checks side does, reading the Review stage
+  (`draftReviewStep`): it leads where the stage says it is next and nothing written waits to
+  be posted, and asks first where the review is not done. Once the review is posted, posting
+  it again is in the drawer, never the main action; the head says what it went to GitHub as
+  (a comment, when GitHub took no approval on one's own pull request).
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
   anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,

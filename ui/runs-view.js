@@ -194,6 +194,9 @@ export function runsView({
   nextButton,
   nextKey,
   hubPrOf,
+  // Where the review of an open draft pull request stands and the way to mark it ready
+  // (hub-view.js, `draftReviewStep`), or null.
+  draftReviewStepOf = () => null,
   onError,
   onListChange = () => {},
   onWorkDeleted = null,
@@ -970,8 +973,10 @@ export function runsView({
     const liveRun = activeLiveRunForPipeline(pipeline);
     ui.activePermissionRunId = liveRun?.id ?? null;
     const busy = Boolean(runs.busyThread(pipeline.id) || pipeline.status === "running");
+    const ready = draftReviewStepOf(pipeline.number);
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
+      ready && [ready.standing, ready.next],
       prLiveRunKey(liveRun),
       busy,
       ui.threadOverflowOpen.has(ui.selectedKey),
@@ -1000,6 +1005,7 @@ export function runsView({
 
     const built = prReview.build(pipeline, {
       activeTab,
+      ready,
       onTabChange: (tab) => {
         ui.prViewTab.set(pipeline.id, tab);
         ui.detailDigest = null;
