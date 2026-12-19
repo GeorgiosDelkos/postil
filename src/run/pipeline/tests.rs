@@ -3964,3 +3964,19 @@ fn a_follow_up_reopens_a_stage_s_session_only_when_no_stage_ran_after_it() {
     assert!(may_reopen(false, None, "R1"), "no pipeline");
     assert!(!may_reopen(true, None, "R1"));
 }
+
+#[test]
+fn a_pipeline_s_thread_keeps_the_session_of_its_implementer_and_its_follow_ups_only() {
+    use crate::run::resume::authors_in;
+    let stages = [StageKind::Implement, StageKind::ReviewPropose];
+    let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &stages);
+    pipeline.stages[0].run_id = Some("R1".to_owned());
+    pipeline.stages[1].run_id = Some("R2".to_owned());
+    assert!(authors_in(None, "R1"), "a thread without a pipeline");
+    assert!(authors_in(Some(&pipeline), "R1"), "the implementer");
+    assert!(!authors_in(Some(&pipeline), "R2"), "a reviewer");
+    assert!(
+        authors_in(Some(&pipeline), "R3"),
+        "a follow-up of the pipeline"
+    );
+}

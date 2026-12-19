@@ -103,6 +103,23 @@ fn stage_ran_after(pipeline: Option<&PipelineRun>, followed: &str) -> bool {
     pipeline.run_ids().any(|id| id == followed) && last_stage != Some(followed)
 }
 
+/// Whether run `id`, in a thread with `pipeline`, is one that wrote the thread's work as far as
+/// the pipeline goes: a thread without one, a follow-up of it, or its implementer, never another
+/// stage.
+pub(super) fn authors_in(pipeline: Option<&PipelineRun>, id: &str) -> bool {
+    let Some(pipeline) = pipeline else {
+        return true;
+    };
+    if !pipeline.run_ids().any(|stage| stage == id) {
+        // A follow-up in the pipeline's thread.
+        return true;
+    }
+    pipeline
+        .stages
+        .iter()
+        .any(|stage| stage.run_id.as_deref() == Some(id) && stage.kind == StageKind::Implement)
+}
+
 /// The notice a run whose session could not be reopened shows, quietly: its prompt went to a
 /// new agent, with the thread so far.
 pub(super) fn not_reopened(agent: &str, why: &str) -> String {
@@ -205,19 +222,7 @@ impl Runner {
                 && (thread.mode == Mode::Read || !header.read_only);
             (header.id.clone(), author)
         };
-        if !author {
-            return false;
-        }
-        let Some(pipeline) = self.pipeline_or_on_disk(&thread.id) else {
-            return true;
-        };
-        if !pipeline.run_ids().any(|stage| stage == id) {
-            // A follow-up in the pipeline's thread.
-            return true;
-        }
-        pipeline.stages.iter().any(|stage| {
-            stage.run_id.as_deref() == Some(id.as_str()) && stage.kind == StageKind::Implement
-        })
+        author && authors_in(self.pipeline_or_on_disk(&thread.id).as_ref(), &id)
     }
 
     /// Keeps session `session`, which runs `run` in `thread`, for a later follow-up of `run` to

@@ -291,3 +291,38 @@ fn a_reviewer_s_session_is_never_kept_and_a_follow_up_reopens_the_author_s() {
         "{next}"
     );
 }
+
+/// A thread that only reads keeps its ask's session: after a restart, the follow-up of the ask
+/// goes on in it, read-only as the ask was.
+#[test]
+fn an_ask_s_follow_up_reopens_its_session_after_a_restart() {
+    let repo = TempRepo::new("resume-ask");
+    repo.write("a.txt", "a\n");
+    let scenario = keeping(&repo, "resumable");
+    let (site, nudges) = run_site(&repo, &scenario);
+    let ask = serde_json::json!({
+        "note": {
+            "path": "a.txt",
+            "lines": { "start": 1, "end": 1 },
+            "snippet": "a",
+            "body": "Why?",
+        },
+    });
+    let (status, reply) = post(&site, &format!("{RUN}/ask"), &ask.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    wait_for_run(&site, &nudges, "R1");
+    assert_eq!(kept_session(&repo, "R1")["run"], "R1");
+    drop(site);
+
+    let (site, nudges) = run_site(&repo, &scenario);
+    let second = follow_up(&site, &nudges, "R1", "And then?", "R2");
+    assert_eq!(second["readOnly"], true, "{second}");
+    assert_eq!(
+        kinds(&second)[1..3],
+        [
+            "message:reopened by session/resume".to_owned(),
+            "message:got And then?".to_owned(),
+        ],
+        "{second}"
+    );
+}
