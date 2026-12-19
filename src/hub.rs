@@ -2471,8 +2471,9 @@ impl HubManager {
         inner.by_path.get(key).map(read)
     }
 
-    /// Stores `items` as the synced snapshot of `repo_path`, as a sync that fetched them would,
-    /// and monitors the repository (selected) if it was not, as only a monitored one is synced.
+    /// Stores `items` as the synced snapshot of `repo_path`, as a sync that fetched them would
+    /// (in this window, and watched), and monitors the repository (selected) if it was not, as
+    /// only a monitored one is synced.
     #[cfg(test)]
     pub(crate) fn seed_snapshot(&self, repo_path: &str, items: Vec<HubItem>) {
         let mut inner = lock(&self.inner);
@@ -2488,6 +2489,7 @@ impl HubManager {
         state.items = items;
         state.has_synced_once = true;
         state.landed_here = true;
+        state.unwatched = false;
         state.last_synced.get_or_insert_with(now_secs);
     }
 

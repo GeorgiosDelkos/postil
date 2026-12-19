@@ -1145,19 +1145,11 @@ impl Runner {
         read(&list)
     }
 
-    /// Whether a pipeline for issue or pull request `number` (of `kind`) is active or starting,
-    /// in this window or another: a start of one for it would be refused
+    /// Whether a pipeline for issue or pull request `number` (of `kind`) is active, in this
+    /// window or another, as `pipelines.json` holds it: a start of one for it would be refused
     /// ([`Error::PipelineActive`]).
     pub(crate) fn holds_item(&self, kind: WorkKind, number: u64) -> bool {
-        let key = (kind, number);
-        if lock(&self.starting_pipelines).contains(&key)
-            || lock(&self.pipelines)
-                .values()
-                .any(|p| (p.kind, p.number) == key && p.status.is_active())
-        {
-            return true;
-        }
-        self.refuse_if_active_in_file(key, None).is_err()
+        self.refuse_if_active_in_file((kind, number), None).is_err()
     }
 
     /// Whether a fix of pull request `number`'s failing checks may still push a new commit: a

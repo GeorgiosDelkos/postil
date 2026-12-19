@@ -178,19 +178,7 @@ impl Site {
                 left = true;
                 continue;
             };
-            let mut events = crate::hub::standing_events(&items, STANDING);
-            // Not a failure to fix again, whose log `gh` would be asked for before the lock.
-            events.retain(|event| {
-                event.event_kind != crate::hub::HubEventKind::PrCiFailed
-                    || items
-                        .iter()
-                        .find(|i| i.kind == event.kind && i.number == event.number)
-                        .is_some_and(|item| {
-                            let rule = AutopilotRule::FixFailingCi;
-                            !self.autopilot.considered(item, rule)
-                                && !self.autopilot.launched_at_head(item, rule)
-                        })
-            });
+            let events = crate::hub::standing_events(&items, STANDING);
             if self.consider_autopilot(&events, &items, Batch::Standing { wait: false }) {
                 lock(&self.autopilot_caught_up).insert(path);
             } else {

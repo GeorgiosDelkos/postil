@@ -4006,8 +4006,17 @@ fn an_issue_that_came_while_autopilot_was_off_is_built_once_it_is_turned_on() {
     assert_eq!(said_of(&site, 25)[0].0, "deferredConcurrency", "{view}");
     assert_eq!(view["pendingCount"], 1, "{view}");
     let entries = view["entries"].as_array().unwrap().len();
+    assert_eq!(lock(&site.autopilot_caught_up).len(), 1, "caught up");
+    // Another change saved while it is on starts nothing anew.
+    turn_autopilot(&site, true);
+    assert_eq!(lock(&site.autopilot_caught_up).len(), 1, "still caught up");
 
-    // Considered once: the next tick, and turning it off and on again, add nothing.
+    // Considered once: the next tick, and turning it off and on again, add nothing, though
+    // the queued issue was commented on meanwhile.
+    let mut second = second;
+    second.revision = format!("{}-commented", second.revision);
+    site.hub
+        .seed_snapshot(&path, vec![first.clone(), second.clone()]);
     site.catch_up_autopilot();
     turn_autopilot(&site, false);
     site.catch_up_autopilot();
@@ -4222,4 +4231,98 @@ fn a_labelled_issue_its_evaluation_finds_easy_is_built_then() {
     site.consider_evaluated_issue(&item);
     assert_eq!(said_of(&site, 24).len(), 1);
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 24);
+}
+
+/// What a rule passes over is recorded once, not at each catch-up; nor is an item a pipeline
+/// holds, in this window or another, recorded as held.
+#[test]
+fn what_a_catch_up_passed_over_is_recorded_once() {
+    let repo = TempRepo::new("autopilot-catch-up-once");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut theirs = sample_auto_issue(&path, 30, "Fix the typo in the header");
+    theirs.author = "bob".to_owned();
+    let mine = sample_auto_issue(&path, 31, "Fix the typo in the fee note");
+    site.hub
+        .seed_snapshot(&path, vec![theirs.clone(), mine.clone()]);
+    site.catch_up_autopilot();
+    assert_eq!(said_of(&site, 30)[0].0, "skippedNotMyIssue");
+    assert_eq!(launches_of(&site, 31), 1);
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+    wait_until_completed(&runner, 31);
+
+    // Another window's pipeline for #32, waiting at its gate, in the file only (written under
+    // its lock, as `autopilot_skips_an_item_another_window_has_a_pipeline_for` does).
+    let file = Repo::open(&repo.root).unwrap().pipelines_file();
+    let held = crate::files::lock(&file.with_extension("lock")).unwrap();
+    let mut stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut other = stored["pipelines"][0].clone();
+    other["id"] = serde_json::json!("R900");
+    other["number"] = serde_json::json!(32);
+    other["status"] = serde_json::json!("awaitingGate");
+    stored["pipelines"].as_array_mut().unwrap().push(other);
+    fs::write(&file, stored.to_string()).unwrap();
+    drop(held);
+    let held_elsewhere = sample_auto_issue(&path, 32, "Fix the typo in the footer");
+    site.hub
+        .seed_snapshot(&path, vec![theirs, mine, held_elsewhere]);
+
+    let entries = get_json(&site, AUTOPILOT)["entries"]
+        .as_array()
+        .unwrap()
+        .len();
+    turn_autopilot(&site, false);
+    site.catch_up_autopilot();
+    turn_autopilot(&site, true);
+    site.catch_up_autopilot();
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(said_of(&site, 32), [], "{view}");
+    assert_eq!(view["entries"].as_array().unwrap().len(), entries, "{view}");
+}
+
+/// A repository selected again is caught up again once synced: what came while it was not
+/// is considered.
+#[test]
+fn a_repository_selected_again_is_caught_up_again() {
+    let repo = TempRepo::new("autopilot-catch-up-reselected");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    site.hub.seed_snapshot(&path, Vec::new());
+    site.catch_up_autopilot();
+    assert_eq!(lock(&site.autopilot_caught_up).len(), 1);
+
+    site.hub.set_selected(&path, false);
+    site.catch_up_autopilot();
+    assert!(
+        lock(&site.autopilot_caught_up).is_empty(),
+        "no longer watched"
+    );
+    site.hub.set_selected(&path, true);
+    let issue = sample_auto_issue(&path, 40, "Fix the typo in the fee note");
+    site.hub.seed_snapshot(&path, vec![issue]);
+    site.catch_up_autopilot();
+    assert_eq!(launches_of(&site, 40), 1, "{}", get_json(&site, AUTOPILOT));
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 40);
+}
+
+/// A pull request of mine whose checks settled failing before Autopilot came on is taken up by
+/// the CI-fix rule, as its failure's event would have been.
+#[test]
+fn a_failure_that_came_while_autopilot_was_off_is_taken_up_on_catching_up() {
+    let (_repo, site, _pr) = site_reviewing("autopilot-catch-up-ci", true, true);
+    site.catch_up_autopilot();
+    let view = get_json(&site, AUTOPILOT);
+    assert!(
+        view["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["rule"] == "fixFailingCi"),
+        "{view}"
+    );
 }
