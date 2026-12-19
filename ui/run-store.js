@@ -542,6 +542,31 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     }
   }
 
+  // Forgets each thread read whose open pull request the Hub's `items` say is a draft, or
+  // ready, where the record read says otherwise: the server records in the thread what a Hub
+  // read of GitHub found (a pull request marked ready from the Hub or on GitHub), which a
+  // record read before then does not hold. Read again, it offers what GitHub allows.
+  function followPullRequests(items) {
+    const address = (url) => String(url).trim().replace(/\/+$/, "").toLowerCase();
+    const drafts = new Map();
+    for (const item of items ?? []) {
+      if (item?.kind === "pullRequest" && item.url) {
+        drafts.set(address(item.url), Boolean(item.isDraft));
+      }
+    }
+    if (drafts.size === 0) return;
+    let forgot = false;
+    for (const [id, record] of threads) {
+      const pr = record?.pullRequest;
+      if (!pr?.url || pr.state !== "open") continue;
+      const draft = drafts.get(address(pr.url));
+      if (draft === undefined || draft === (pr.isDraft !== false)) continue;
+      forgetThread(id);
+      forgot = true;
+    }
+    if (forgot) render();
+  }
+
   async function post(route, body) {
     const response = await fetch(route, { method: "POST", body: JSON.stringify(body ?? {}) });
     // Refused too: the files may be written, and only the thread's record not.
@@ -649,6 +674,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       render();
     },
     checkPullRequests,
+    followPullRequests,
     knownViews,
     // Read-only snapshot of every thread record already fetched (`{ [id]: record }`).
     knownThreads: () => Object.fromEntries(threads),

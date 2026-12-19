@@ -7432,6 +7432,133 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   assert.deepEqual(merged, ["R95"]);
 });
 
+test("a draft its thread opened, marked ready elsewhere than in the thread, is merged from the thread's work once the Hub reads it ready", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const hubItem = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    isDraft: false,
+    checks: [],
+    additions: 0,
+    deletions: 0,
+    changedFiles: 0,
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  const issue = {
+    ...hubItem,
+    kind: "issue",
+    number: 97,
+    title: "Fees are rounded twice",
+    url: "https://github.com/o/r/issues/97",
+    linkedPr: { number: 98 },
+  };
+  // A draft still, as the Hub and the thread first read it.
+  const pull = {
+    ...hubItem,
+    kind: "pullRequest",
+    number: 98,
+    title: "Round the fees once",
+    url: "https://github.com/o/r/pull/98",
+    isDraft: true,
+    headRef: "postil/R97",
+    baseRef: "main",
+    linkedIssues: [97],
+    mergeable: "MERGEABLE",
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS", workflowName: "ci" }],
+  };
+  const build = {
+    id: "R97",
+    kind: "issue",
+    number: 97,
+    title: issue.title,
+    lane: "easy",
+    status: "completed",
+    implementRunId: "R97",
+    stages: [
+      {
+        index: 0,
+        kind: "implement",
+        label: "Implement",
+        agent: "Claude",
+        status: "completed",
+        runId: "R97",
+      },
+    ],
+    findings: [],
+  };
+  const thread = {
+    id: "R97",
+    state: "open",
+    mode: "work",
+    branch: "postil/R97",
+    fork: "aaa",
+    tip: "bbb",
+    pullRequest: { url: pull.url, state: "open", isDraft: true, lastPushed: "bbb" },
+  };
+  const runsList = [{ id: "R97", agent: "Claude", title: issue.title, status: "ended" }];
+  let threadReads = 0;
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: [issue, { ...pull }],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({ json: { runs: runsList.map((r) => r.id), index: runsList, live: [] } }),
+  );
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [build] }));
+  await page.route(/api\/thread\?id=R97/, (route) => {
+    threadReads += 1;
+    return route.fulfill({ json: structuredClone(thread) });
+  });
+
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await openLane(page, `issue:${repo.root}::97`);
+  await stageOf(page, "implement").click();
+  const view = hub.locator(".hub-stage-wb-embedded");
+  // The thread's work, read while its pull request is a draft, offers Mark ready.
+  await view.locator('[data-focus-key="ready:R97"]').waitFor();
+  const reads = threadReads;
+  assert.ok(reads > 0);
+
+  // Marked ready on GitHub, or from the pull request's own Hub item: the Hub's next read
+  // says so, and the server put it in the thread's record as it read it.
+  pull.isDraft = false;
+  thread.pullRequest.isDraft = false;
+  await page.evaluate(() => window.postil.hubChanged());
+
+  // The record is read again, and the work offers Merge, not Mark ready.
+  await view.locator('button.is-main[data-focus-key="merge:R97"]').waitFor();
+  assert.ok(threadReads > reads, "the thread was read again");
+  assert.equal(await view.locator('[data-focus-key="ready:R97"]').count(), 0);
+});
+
 test("opening a pull request takes an issue from its build to its review, where what leads follows the review: Mark ready only after one that is done and of the work as it is", async (t) => {
   const { page, api } = await openProject(t, "plain");
   const repo = await api("api/repo");

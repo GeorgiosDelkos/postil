@@ -2076,6 +2076,42 @@ fn marking_ready_here_raises_the_event_once_already_read_and_no_fetch_raises_it_
     assert!(!lock(&fake.hub.inner).events.all()[0].read);
 }
 
+/// Each full fetch hands what it read to the items listener before the pages are told, a pull
+/// request marked ready here still drawn ready included; a sync that found nothing new, and
+/// one that failed, hand nothing.
+#[test]
+fn a_full_fetch_hands_its_items_to_the_items_listener() {
+    let fake = watching_a_draft("hub-items-listener");
+    let (sender, read) = mpsc::channel();
+    fake.hub
+        .set_items_listener(Arc::new(move |path: &str, items: &[HubItem]| {
+            let drafts: Vec<(u64, bool)> = items
+                .iter()
+                .filter(|item| item.kind == WorkKind::PullRequest)
+                .map(|item| (item.number, item.is_draft))
+                .collect();
+            drop(sender.send((path.to_owned(), drafts)));
+        }));
+    fake.answer("prs", &one_pr(false), "", 0);
+    fake.sync(true);
+    assert_eq!(
+        read.try_recv().unwrap(),
+        (fake.repo.clone(), vec![(5, false)])
+    );
+
+    fake.answer("prs", &one_pr(true), "", 0);
+    fake.sync(true);
+    assert_eq!(read.try_recv().unwrap().1, [(5, true)]);
+    // Marked ready here, then fetched as GitHub was before the change: drawn ready.
+    fake.hub.mark_ready(&fake.repo, "5");
+    fake.sync(true);
+    assert_eq!(read.try_recv().unwrap().1, [(5, false)]);
+
+    fake.answer("prs", "", "gh: HTTP 502\n", 1);
+    fake.sync(true);
+    assert!(read.try_recv().is_err(), "a failed sync read nothing");
+}
+
 #[test]
 fn a_pull_request_marked_ready_here_is_kept_ready_only_within_the_grace() {
     let draft = || {

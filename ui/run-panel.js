@@ -111,6 +111,7 @@ export function runPanel({
     holdDraft: dialog.holdDraft,
     forget: store.forget,
     checkPullRequests: store.checkPullRequests,
+    followPullRequests: store.followPullRequests,
     reload: store.reload,
     markListStale: store.markListStale,
     run: store.run,

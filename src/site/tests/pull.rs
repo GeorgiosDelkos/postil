@@ -624,6 +624,61 @@ fn the_hub_marks_a_pull_request_ready_and_refuses_an_empty_target() {
     assert_eq!(calls.matches("pr ready").count(), 1, "{calls}");
 }
 
+/// A draft a thread opened, marked ready from the Hub's item (`/api/pr/ready`, not the
+/// thread's route): the thread's record says it is ready, so its Work view offers Merge.
+#[test]
+fn the_hub_marking_a_thread_s_pull_request_ready_marks_it_in_the_thread() {
+    let (_repo, site, nudges, gh, _bare) = published("pull-ready-hub-thread");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    assert_eq!(opened["pullRequest"]["isDraft"], true, "{opened}");
+    let url = opened["pullRequest"]["url"].as_str().unwrap().to_owned();
+
+    // As the Hub sends it: its item's URL, here with a slash the record's lacks.
+    let body = serde_json::json!({ "target": format!("{url}/") });
+    let (status, body) = post(&site, "postil://localhost/api/pr/ready", &body.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(calls.contains("pr ready"), "{calls}");
+    let (_, raw) = get(&site, "postil://localhost/api/thread?id=R1");
+    let record: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(record["pullRequest"]["isDraft"], false, "{record}");
+    assert_eq!(record["pullRequest"]["state"], "open", "{record}");
+}
+
+/// A thread's draft marked ready on GitHub, then back to draft: each Hub read of the pull
+/// request says so in the thread's record, which the Work view offers its actions by.
+#[test]
+fn a_hub_read_of_a_thread_s_pull_request_puts_its_draft_state_in_the_thread() {
+    let (repo, site, nudges, _gh, _bare) = published("pull-hub-read-draft");
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    let url = opened["pullRequest"]["url"].as_str().unwrap().to_owned();
+    let root = repo.root.to_string_lossy().into_owned();
+    let read = |draft: bool| {
+        let mut pr = sample_auto_issue(&root, 7, "one");
+        pr.kind = WorkKind::PullRequest;
+        pr.url.clone_from(&url);
+        pr.is_draft = draft;
+        // An issue of the same number is no pull request of the thread's.
+        let mut issue = sample_auto_issue(&root, 7, "one");
+        issue.url.clone_from(&url);
+        issue.is_draft = !draft;
+        site.follow_pull_drafts(&root, &[issue, pr]);
+        let (_, raw) = get(&site, "postil://localhost/api/thread?id=R1");
+        serde_json::from_str::<serde_json::Value>(&raw).unwrap()["pullRequest"].clone()
+    };
+    assert_eq!(read(false)["isDraft"], false);
+    assert_eq!(read(true)["isDraft"], true);
+    let pull = read(false);
+    assert_eq!(
+        (&pull["isDraft"], &pull["state"]),
+        (&false.into(), &"open".into())
+    );
+}
+
 #[test]
 fn merge_records_the_merge_and_with_cleanup_retires_the_thread_and_its_branch() {
     let (repo, site, nudges, gh, _bare) = published("pull-merge");

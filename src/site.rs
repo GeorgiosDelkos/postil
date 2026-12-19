@@ -451,6 +451,13 @@ impl Site {
             };
             site.handle_hub_events(events, items);
         }));
+        let weak_items = Arc::downgrade(self);
+        self.hub
+            .set_items_listener(Arc::new(move |repo_path, items| {
+                if let Some(site) = weak_items.upgrade() {
+                    site.follow_pull_drafts(repo_path, items);
+                }
+            }));
         let weak_pace = Arc::downgrade(self);
         let weak_mem = Arc::downgrade(self);
         let weak_tick = Arc::downgrade(self);
@@ -502,6 +509,25 @@ impl Site {
         if self.tick_issue_evaluations() {
             self.hub.wake_scheduler();
         }
+    }
+
+    /// Records in the threads of `repo_path` whether each of its pull requests in `items`, as
+    /// the Hub just read them, is a draft ([`crate::thread::follow_drafts`]): marked ready, or
+    /// back to draft, elsewhere than in the thread, its Work view offers what GitHub allows.
+    /// A record that cannot be read or written keeps what it held, until the next fetch.
+    pub(super) fn follow_pull_drafts(&self, repo_path: &str, items: &[crate::hub::HubItem]) {
+        let drafts: Vec<(&str, bool)> = items
+            .iter()
+            .filter(|item| item.kind == crate::lane::WorkKind::PullRequest)
+            .map(|item| (item.url.as_str(), item.is_draft))
+            .collect();
+        if drafts.is_empty() {
+            return;
+        }
+        let Some(repo) = self.hub.cached_repo(repo_path) else {
+            return;
+        };
+        drop(crate::thread::follow_drafts(&repo, &drafts));
     }
 
     /// Retires idle work items and linked planning sessions for PRs merged/closed or issues

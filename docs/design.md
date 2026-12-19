@@ -1271,7 +1271,14 @@ Three things end a thread, each one of the engineer's clicks:
     thread of a pull request's pipeline the base is the one GitHub named to the pipeline
     (`baseBranch`), and a pipeline that holds none refuses the push, since nothing then
     tells the head from the branch it merges into.
-  - **Ready** marks a draft ready for review (`gh pr ready`).
+  - **Ready** marks a draft ready for review (`gh pr ready`). Whether the pull request is a
+    draft also follows GitHub from outside the thread: the Hub's Mark ready on the pull
+    request's own item (`/api/pr/ready`) records it in the thread at once, and each full
+    fetch of the Hub records in every thread with that open pull request (same URL) what
+    it read (`thread::follow_drafts`), so one marked ready, or back to draft, on GitHub
+    shows by the next full fetch. A page that read the thread before reads it again when
+    the Hub's items say otherwise (`followPullRequests`, ui/run-store.js). Merged and
+    closed are left to the thread's own read above: the Hub lists only open pull requests.
   - **Merge** runs `gh pr merge` with the method chosen and `--match-head-commit` of the
     commit Postil last pushed, so commits someone else pushed since are never merged unseen.
     With cleanup, it is refused while the thread has commits the pull request lacks; once

@@ -456,6 +456,10 @@ fn fetch_events_and_lists(
 /// Callback invoked outside internal locks whenever a sync produces new [`HubEvent`]s.
 pub(crate) type EventCallback = Arc<dyn Fn(&[HubEvent], &[HubItem]) + Send + Sync>;
 
+/// Callback invoked outside internal locks with a repository's path and its items, each time a
+/// full fetch of it lands, whether or not it raised events.
+pub(crate) type ItemsCallback = Arc<dyn Fn(&str, &[HubItem]) + Send + Sync>;
+
 #[derive(Debug, Default)]
 struct SchedulerControl {
     running: AtomicBool,
@@ -858,6 +862,7 @@ pub(crate) struct HubManager {
     notify: Notify,
     inner: Arc<Mutex<Inner>>,
     on_events: Arc<Mutex<Option<EventCallback>>>,
+    on_items: Arc<Mutex<Option<ItemsCallback>>>,
     scheduler: Arc<SchedulerControl>,
     /// How many repositories sync at once, across every call that starts syncs: the
     /// scheduler's, Sync all, and one repository's.
@@ -988,6 +993,7 @@ impl HubManager {
                 pace: None,
             })),
             on_events: Arc::new(Mutex::new(None)),
+            on_items: Arc::new(Mutex::new(None)),
             scheduler: Arc::new(SchedulerControl::default()),
             sync_slots: Arc::new(SyncSlots::default()),
             cache_writes: Arc::new(Mutex::new(())),
@@ -999,6 +1005,13 @@ impl HubManager {
     /// Registers a listener invoked outside internal locks whenever a sync emits new events.
     pub(crate) fn set_event_listener(&self, listener: EventCallback) {
         *lock(&self.on_events) = Some(listener);
+    }
+
+    /// Registers a listener invoked outside internal locks with what each full fetch read,
+    /// before the pages are told the sync ended: what it changes from those items is there
+    /// when they read the Hub again.
+    pub(crate) fn set_items_listener(&self, listener: ItemsCallback) {
+        *lock(&self.on_items) = Some(listener);
     }
 
     /// Starts the backend background sync scheduler (idempotent).
@@ -2597,7 +2610,13 @@ impl HubManager {
         let Some((emitted_events, items)) = synced else {
             return;
         };
-        // Before the listener, which may take long: the page shows the sync's end at once.
+        // Items only from a full fetch: one that found nothing new kept those it held.
+        if !items.is_empty()
+            && let Some(listener) = lock(&self.on_items).clone()
+        {
+            listener(path, &items);
+        }
+        // Before the events listener, which may take long: the page shows the sync's end at once.
         (self.notify)();
         if !emitted_events.is_empty()
             && let Some(listener) = lock(&self.on_events).clone()

@@ -485,7 +485,6 @@ pub(crate) fn all(repo: &Repo) -> Result<Vec<Thread>> {
 /// not open it. `None` for a pull request Postil did not open here, and when the record cannot
 /// be read.
 pub(crate) fn that_opened(repo: &Repo, number: u64, url: &str) -> Option<Thread> {
-    let address = |url: &str| url.trim().trim_end_matches('/').to_ascii_lowercase();
     let asked = address(url);
     all(repo)
         .ok()?
@@ -499,6 +498,54 @@ pub(crate) fn that_opened(repo: &Repo, number: u64, url: &str) -> Option<Thread>
                 })
         })
         .max_by_key(|thread| thread.last_run)
+}
+
+/// A pull request's URL as two records of it compare: GitHub's addresses differ in case and in a
+/// trailing slash only.
+fn address(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// Records in the threads of `repo` whether each open pull request of `drafts`, by URL, is a
+/// draft, as GitHub said in a read of the pull requests no older than any change Postil made
+/// to them: one marked ready, or back to draft, on GitHub, or from the Hub, is so in the thread
+/// too, whose actions follow it. A pull request merged or closed is left to its thread's own
+/// read (`api/thread/pr/state`). Writes nothing when every thread holds it already. Returns
+/// the ids of the threads changed.
+///
+/// # Errors
+///
+/// As [`update`].
+pub(crate) fn follow_drafts(repo: &Repo, drafts: &[(&str, bool)]) -> Result<Vec<String>> {
+    let drafts: Vec<(String, bool)> = drafts
+        .iter()
+        .map(|&(url, draft)| (address(url), draft))
+        .collect();
+    let behind = |thread: &Thread| {
+        let pull = thread.pull_request.as_ref()?;
+        if pull.state != PullState::Open {
+            return None;
+        }
+        let at = address(&pull.url);
+        let &(_, draft) = drafts.iter().find(|(url, _)| *url == at)?;
+        (pull.is_draft != Some(draft)).then_some(draft)
+    };
+    if !all(repo)?.iter().any(|thread| behind(thread).is_some()) {
+        return Ok(Vec::new());
+    }
+    let mut changed = Vec::new();
+    change(repo, |threads| {
+        for thread in threads.iter_mut() {
+            if let Some(draft) = behind(thread)
+                && let Some(pull) = &mut thread.pull_request
+            {
+                pull.is_draft = Some(draft);
+                changed.push(thread.id.clone());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(changed)
 }
 
 /// The thread `id` of `repo`, or `None` when the record has none (a thread forgotten).
@@ -1477,6 +1524,67 @@ mod tests {
             assert!(error.contains(&format!("version {version}")), "{error}");
             assert_eq!(fs::read_to_string(&file).unwrap(), record(version));
         }
+    }
+
+    /// Each open pull request of the threads takes the draft state GitHub was read with, its
+    /// URL compared in any case and with a trailing slash; a merged or closed one, and one not
+    /// read, keep theirs, and a record that holds them all already is not written.
+    #[test]
+    fn threads_follow_the_draft_state_read_of_their_open_pull_requests() {
+        let dir = TempDir::new("thread-follow-drafts");
+        let repo = Repo::init(dir.path()).unwrap();
+        let file = threads_file(&repo);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let thread = |id: &str, number: u32, state: &str, draft: &str| {
+            format!(
+                r#"{{"id": "{id}", "path": "/w/{id}", "branch": "postil/{id}", "fork": "f0",
+                "tip": "t1", "lastRun": 1, "state": "open", "mode": "work", "pullRequest":
+                {{"url": "https://github.com/o/r/pull/{number}", "state": "{state}"{draft}}}}}"#
+            )
+        };
+        let record = [
+            thread("R1", 23, "open", r#", "isDraft": true"#),
+            thread("R2", 24, "open", ""),
+            thread("R3", 25, "merged", r#", "isDraft": true"#),
+            thread("R4", 26, "open", r#", "isDraft": true"#),
+            thread("R5", 23, "open", r#", "isDraft": true"#),
+        ]
+        .join(",");
+        fs::write(&file, format!(r#"{{"version": 8, "threads": [{record}]}}"#)).unwrap();
+        let draft_of = |id: &str| {
+            find(&repo, id)
+                .unwrap()
+                .unwrap()
+                .pull_request
+                .unwrap()
+                .is_draft
+        };
+
+        let read = [
+            ("HTTPS://github.com/O/R/pull/23/", false),
+            ("https://github.com/o/r/pull/24", true),
+            ("https://github.com/o/r/pull/25", false),
+        ];
+        assert_eq!(follow_drafts(&repo, &read).unwrap(), ["R1", "R2", "R5"]);
+        assert_eq!(draft_of("R1"), Some(false));
+        assert_eq!(draft_of("R2"), Some(true));
+        assert_eq!(draft_of("R3"), Some(true), "a merged one keeps its own");
+        assert_eq!(draft_of("R4"), Some(true), "one not read keeps its own");
+        assert_eq!(draft_of("R5"), Some(false));
+
+        // Held already: nothing is written, a record left as it is included.
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        // Compact: a write would make it pretty again.
+        let before = serde_json::to_string(&written).unwrap();
+        fs::write(&file, &before).unwrap();
+        assert_eq!(follow_drafts(&repo, &read).unwrap(), Vec::<String>::new());
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+
+        // Back to draft on GitHub: so in the thread.
+        let back = [("https://github.com/o/r/pull/23", true)];
+        assert_eq!(follow_drafts(&repo, &back).unwrap(), ["R1", "R5"]);
+        assert_eq!(draft_of("R1"), Some(true));
     }
 
     /// A thread's session is written with every field it holds, and read back the same; one

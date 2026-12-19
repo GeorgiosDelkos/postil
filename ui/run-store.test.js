@@ -736,6 +736,43 @@ test("regaining focus asks again only for pull requests that are not merged", as
   assert.ok(renders() > beforeRenders, "re-renders after forgetting refreshed threads");
 });
 
+test("a thread read is read again when the Hub reads its pull request's draft state otherwise", async (t) => {
+  const url = (n) => `https://github.com/o/r/pull/${n}`;
+  fakeServer(t, {
+    threads: {
+      R1: { pullRequest: { url: url(23), state: "open", isDraft: true } },
+      R2: { pullRequest: { url: url(24), state: "open", isDraft: false } },
+      R3: { pullRequest: { url: url(25), state: "merged", isDraft: true } },
+      R4: { pullRequest: { url: url(26), state: "open" } },
+      R5: { pullRequest: null },
+    },
+  });
+  const { store, renders } = quietStore();
+  const ids = ["R1", "R2", "R3", "R4", "R5"];
+  for (const id of ids) store.thread(id);
+  await settle();
+  const before = renders();
+
+  // Nothing read otherwise: nothing forgotten, nothing drawn.
+  store.followPullRequests([
+    { kind: "pullRequest", url: url(23), isDraft: true },
+    { kind: "pullRequest", url: url(26), isDraft: true },
+  ]);
+  assert.equal(renders(), before);
+  assert.ok(ids.every((id) => store.thread(id) !== undefined));
+
+  store.followPullRequests([
+    { kind: "pullRequest", url: `${url(23).toUpperCase()}/`, isDraft: false },
+    { kind: "pullRequest", url: url(24), isDraft: true },
+    { kind: "pullRequest", url: url(25), isDraft: false },
+    { kind: "pullRequest", url: url(26), isDraft: false },
+    { kind: "issue", url: url(27), isDraft: false },
+  ]);
+  assert.ok(renders() > before, "drawn once forgotten");
+  const forgotten = ids.filter((id) => store.knownThreads()[id] === undefined);
+  assert.deepEqual(forgotten, ["R1", "R2", "R4"], "a merged one keeps its own");
+});
+
 test("answers and stops are posted for their run, and a refusal is reported", async (t) => {
   const { posts } = fakeServer(t, { failing: new Set(["api/run/question"]) });
   const { store, errors } = quietStore();
