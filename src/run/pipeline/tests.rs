@@ -3591,6 +3591,59 @@ fn a_pull_request_takes_the_agent_s_title_and_text_and_else_only_its_last_messag
     assert!(long.chars().count() < super::super::pull::BODY_LENGTH + 50);
 }
 
+/// What a pull request Postil puts together says of a run with no report: nothing of a run
+/// that ended without one (issue #229), and the last message of one that was asked for none.
+#[test]
+fn a_pull_request_takes_no_summary_from_a_run_that_ended_with_no_report() {
+    let dir = TempDir::new("pipeline-pr-unreported");
+    let runner = runner(&dir);
+    let mut pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    pipe.lane = Lane::Easy;
+    pipe.number = 14;
+    pipe.title = "Cap the fee".to_owned();
+    pipe.implement_run_id = Some("R1".to_owned());
+    insert(&runner, pipe);
+    let changed = vec![crate::repo::ChangedPath {
+        change: crate::repo::Change::Modified,
+        path: "src/fee.rs".to_owned(),
+    }];
+
+    // A run logged with neither a report nor its absence (one that was asked for none)
+    // gives its last message.
+    write_log(&runner, "R1", &["Before.", "The fee is capped now."], &[]);
+    let (_, body) = runner
+        .pipeline_pr_text_with_changes("R1", &changed)
+        .unwrap();
+    assert!(
+        body.contains("### Summary\nThe fee is capped now.\n"),
+        "{body}"
+    );
+
+    // A run that ended with no report (issue #229) gives no summary: its last words may say
+    // only that its work goes on.
+    write_log(
+        &runner,
+        "R1",
+        &["Only the simplification review is still running."],
+        &[serde_json::json!({
+            "kind": "noReport", "problem": "the reply has no ```json block",
+        })],
+    );
+    let (_, body) = runner
+        .pipeline_pr_text_with_changes("R1", &changed)
+        .unwrap();
+    assert_eq!(
+        body,
+        "Closes #14\n\nImplemented in Postil (Easy Lane, thread R1).\n\n### Summary\nResolves \
+         #14: Cap the fee.\n\n### Changes\n- `M` `src/fee.rs`\n"
+    );
+}
+
 #[test]
 fn the_pull_request_an_agent_wrote_is_the_one_in_the_last_message_that_holds_one() {
     let dir = TempDir::new("pipeline-pr-written");

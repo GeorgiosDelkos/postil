@@ -592,6 +592,24 @@ pub(crate) struct PromptUsage {
     pub(crate) total_tokens: Option<u64>,
 }
 
+impl PromptUsage {
+    /// The counts of two turns together: each count that either reports, summed where both do.
+    pub(crate) fn plus(self, other: Self) -> Self {
+        let sum = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.saturating_add(b)),
+            (a, b) => a.or(b),
+        };
+        Self {
+            input_tokens: sum(self.input_tokens, other.input_tokens),
+            output_tokens: sum(self.output_tokens, other.output_tokens),
+            thought_tokens: sum(self.thought_tokens, other.thought_tokens),
+            cached_read_tokens: sum(self.cached_read_tokens, other.cached_read_tokens),
+            cached_write_tokens: sum(self.cached_write_tokens, other.cached_write_tokens),
+            total_tokens: sum(self.total_tokens, other.total_tokens),
+        }
+    }
+}
+
 /// Cost reported by an agent: cumulative on `usage_update`, or per turn on `session/prompt`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -1188,6 +1206,38 @@ mod tests {
                         name: "plan".to_owned(),
                     },
                 ],
+            }
+        );
+    }
+
+    /// Two turns' counts add up field by field; a count only one turn reports is kept as it is.
+    #[test]
+    fn the_counts_of_two_turns_add_up_field_by_field() {
+        let first = PromptUsage {
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            thought_tokens: None,
+            cached_read_tokens: Some(5),
+            cached_write_tokens: None,
+            total_tokens: Some(u64::MAX),
+        };
+        let second = PromptUsage {
+            input_tokens: Some(1),
+            output_tokens: None,
+            thought_tokens: Some(3),
+            cached_read_tokens: Some(4),
+            cached_write_tokens: None,
+            total_tokens: Some(1),
+        };
+        assert_eq!(
+            first.plus(second),
+            PromptUsage {
+                input_tokens: Some(11),
+                output_tokens: Some(2),
+                thought_tokens: Some(3),
+                cached_read_tokens: Some(9),
+                cached_write_tokens: None,
+                total_tokens: Some(u64::MAX),
             }
         );
     }

@@ -300,6 +300,14 @@ function foldMore(base, entries) {
           text: `The agent sent something Postil could not read: ${entry.problem}`,
         });
         break;
+      case "reportAsked":
+        // Its turn ended well with no report, and Postil asked once more (src/run/events.rs,
+        // `ask_for_report`): the run goes on with that turn.
+        items.push({
+          type: "notice",
+          text: `The agent ended its turn with no report (${entry.problem}), so Postil asked it for one.`,
+        });
+        break;
       case "failed":
         items.push({ type: "error", text: entry.error });
         break;

@@ -652,7 +652,13 @@ The paragraph that asks for the author's report (`report::ASK`, shortened above)
 its shape in words, never as an example block, which a reply quoting the prompt would hand
 back. As a run of notes or a follow-up ends well, Postil reads the report from the reply and
 logs it with the end as a `report` entry, or a `noReport` entry saying why there is none
-(`docs/review-assist.md`, "The author's report"). A follow-up's prompt,
+(`docs/review-assist.md`, "The author's report"). The ask also says not to end the turn
+while a subagent or a command the agent started in the background still runs. A pipeline's
+author whose turn ends well with no report is asked for it once more in the same session
+(`report::ASK_MISSING`, logged as a `reportAsked` entry), and its run goes on with that
+turn: Claude's adapter was seen ending a turn while review subagents still ran, its last
+words saying only that (issue #229). A pull request Postil puts together never takes the
+last words of a run that ended with no report for its summary. A follow-up's prompt,
 the engineer's words alone, ends with a one-line reminder, or with the whole ask when its
 thread's first prompt does not hold the ask as it is worded now.
 

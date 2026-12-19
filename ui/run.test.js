@@ -213,6 +213,20 @@ test("the latest plan wins, and errors and unreadable messages are rows", () => 
   assert.match(items[0].text, /not JSON/);
 });
 
+test("Postil's ask for a missing report is a row, and the next turn's words a message of their own", () => {
+  const { items } = foldRun([
+    { kind: "message", text: "Only one review still runs." },
+    { kind: "reportAsked", problem: "the reply has no ```json block" },
+    { kind: "message", text: "Done." },
+  ]);
+  assert.deepEqual(
+    items.map((item) => item.type),
+    ["message", "notice", "message"],
+  );
+  assert.match(items[1].text, /no report \(the reply has no ```json block\)/);
+  assert.equal(items[2].text, "Done.");
+});
+
 const options = [
   { id: "once", name: "Allow", kind: "allow_once" },
   { id: "always", name: "Always", kind: "allow_always" },

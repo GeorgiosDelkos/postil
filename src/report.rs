@@ -22,6 +22,8 @@ use crate::review::last_json_block_and_span;
 /// (docs/review-assist.md, "Open questions", 11). The sentence on running each check as a call
 /// of its own came on 2026-12-17: Claude chained its checks (`test 2>&1 | tail; git diff`), so
 /// the page's `evidence` (ui/run.js), which takes only the same command, found none of them.
+/// The sentence on background work came on 2026-12-19 (issue #229): Claude ended its turn
+/// while review subagents it had started still ran, and its last words said only that.
 /// Reviewers are shown a run's prompt without
 /// it (`review.rs`, `context`), found by this exact text: a run logged before a change to it
 /// keeps the old ask in what its reviewers read.
@@ -36,14 +38,26 @@ pub(crate) const ASK: &str = "Then end your reply with a report for the engineer
      with command (exactly as you ran it) and result (passed or failed). Run each such command \
      as a call of its own, with nothing piped or chained to it: the engineer sees a check as \
      proven only when the log holds that exact command with its exit status. Use an empty \
-     array when there is nothing to list.\n";
+     array when there is nothing to list. Write the report only when all your work is done: \
+     do not end your turn while a subagent or a command you started in the background still \
+     runs; wait for it first.\n";
 
 /// The line a kept agent's follow-up prompt ends with (`run.rs`, `follow_up`), whose prompt
 /// is otherwise the engineer's words alone; and a fresh agent's, when the thread's first prompt
 /// holds [`ASK`] (`run.rs`, `report_ask`), which it then reads only as history.
 pub(crate) const ASK_AGAIN: &str = "When you finish, end your reply with the report the first \
      request asked for, one JSON object in a code block fenced as json with steps and checks, \
-     for what you changed in this turn.\n";
+     for what you changed in this turn. Do not end your turn while a subagent or a command you \
+     started in the background still runs; wait for it first.\n";
+
+/// The prompt of the turn Postil asks a pipeline's author for, once, when its turn ended well
+/// with no report (`run/events.rs`, `ask_for_report`): seen live with Claude's adapter, which
+/// ended a turn while review subagents the agent had started in the background still ran
+/// (issue #229). Its words are the whole prompt of that turn.
+pub(crate) const ASK_MISSING: &str = "Your turn ended without the report the request asked \
+     for. If a subagent or a command you started in the background still runs, wait for it to \
+     finish first. Then end your reply with the report: one JSON object in a code block fenced \
+     as json with steps and checks, for what you changed, the last thing in your reply.\n";
 
 /// The most steps a report keeps. Arbitrary: it guards the dialog, not the agent.
 const MAX_STEPS: usize = 200;

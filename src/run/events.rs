@@ -184,6 +184,9 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     // Why a merge Postil started for this turn is still not finished, when it is not: the turn
     // then ends as failed, saying so, with nothing committed.
     let mut unfinished = None;
+    // Whether the turn ended asking the engineer for a decision, which it gives in place of a
+    // report.
+    let mut escalates = false;
     if ends_turn
         && ended_well
         && !read_only
@@ -193,7 +196,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             let state = run.state();
             (state.header.id.clone(), state.reply())
         };
-        let escalates = runner.may_escalate_decision(id, &run_id)
+        escalates = runner.may_escalate_decision(id, &run_id)
             && crate::lane::parse_decision_request(&reply).is_some();
         if escalates {
             // A merge Postil started stays under way while the engineer decides, with what
@@ -210,6 +213,23 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         }
     }
     let ended_well = ended_well && unfinished.is_none();
+    // A pipeline's author that ended its turn well with no report is asked for it once, in a
+    // turn of its own, and its run goes on (issue #229): Claude's adapter can end a turn while
+    // subagents the agent started in the background still run, its last words then saying
+    // only that they do.
+    if ended_well
+        && !escalates
+        && !read_only
+        && !analyzing
+        && !sidecar
+        && !planning
+        && let Some(run) = &run
+        && runner.is_pipeline(id)
+        && ask_for_report(&runner, id, generation, run, &event, &root_path)
+    {
+        (runner.notify)();
+        return;
+    }
     let event = match unfinished {
         Some(error) => Event::TurnEnded(TurnEnd::Failed(error)),
         None => event,
@@ -1902,6 +1922,67 @@ fn report_entry(run: &Run, root: &Path) -> Option<Entry> {
         Ok(report) => Entry::Report { report },
         Err(problem) => Entry::NoReport { problem },
     })
+}
+
+/// Why the reply of `run`, whose turn just ended well, holds no report its author could be
+/// asked again for (`report::read`); `None` when it holds one, when it was asked once already
+/// ([`Entry::ReportAsked`]), or when the run ended or the engineer asked it to stop. Asks the
+/// file system whether each step's path exists, so it is never called under the `Slots` lock.
+fn missing_report(run: &Run, root: &Path) -> Option<String> {
+    let reply = {
+        let state = run.state();
+        if !state.may_ask_for_report() {
+            return None;
+        }
+        state.reply()
+    };
+    report::read(&reply, root).err()
+}
+
+/// Asks the agent of thread `id`, number `generation`, for the report its turn of `run`, which
+/// `event` ended well, holds none of ([`missing_report`], with `root` the worktree), in a turn
+/// of its own ([`report::ASK_MISSING`]), and logs that it was asked, with what the turn that
+/// ended used. Checked and asked under one hold of the slots, so no Stop, replacement or close
+/// comes between. False when it was not asked: the reply holds a report, the agent was let
+/// go, is not ready, or no longer runs `run`, or the prompt could not be sent; the turn's end
+/// is then logged as any other is.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper split out of `on_event`, taking what it already holds"
+)]
+fn ask_for_report(
+    runner: &Runner,
+    id: &str,
+    generation: u64,
+    run: &Arc<Run>,
+    event: &Event,
+    root: &Path,
+) -> bool {
+    let Event::TurnEnded(TurnEnd::Stopped { usage, cost, .. }) = event else {
+        return false;
+    };
+    let Some(problem) = missing_report(run, root) else {
+        return false;
+    };
+    let slots = runner.slots();
+    if slots.let_go(id, generation) {
+        return false;
+    }
+    let Some(slot) = slots.by_thread.get(id) else {
+        return false;
+    };
+    let Held::Ready { agent, .. } = &slot.agent else {
+        return false;
+    };
+    if !slot.run.as_ref().is_some_and(|own| Arc::ptr_eq(own, run)) {
+        return false;
+    }
+    let ask = [crate::acp::ContentBlock::Text {
+        text: report::ASK_MISSING.to_owned(),
+    }];
+    // Sent before it is logged: this runs on the agent's reader, so nothing of the new turn
+    // is read before the entry is written.
+    run.record_report_asked(problem, *usage, cost.clone(), || agent.prompt(&ask).is_ok())
 }
 
 /// Merges the reply of `run`, an analysis whose turn ended well in `thread`'s worktree, into
