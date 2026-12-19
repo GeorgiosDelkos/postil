@@ -3691,3 +3691,203 @@ fn a_plan_of_an_issue_that_repeats_an_open_one_is_not_made() {
             .is_empty()
     );
 }
+
+/// As [`site_reviewing`], with a second agent, `Other`, enabled beside `Fake` (the default),
+/// and pull request 7 a draft.
+fn site_reviewing_a_draft(name: &str, fixes_ci: bool) -> (TempRepo, Site, crate::hub::HubItem) {
+    let (repo, site, mut pr) = site_reviewing(name, fixes_ci, false);
+    let mut settings = get_json(&site, SETTINGS)["settings"].clone();
+    let fake = settings["customAgents"][0].clone();
+    let mut other = fake.clone();
+    other["name"] = serde_json::json!("Other");
+    settings["customAgents"] = serde_json::json!([fake, other]);
+    settings["enabledAgents"] = serde_json::json!(["Fake", "Other"]);
+    let (status, reply) = save(&site, &settings.to_string());
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    pr.is_draft = true;
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+    (repo, site, pr)
+}
+
+/// Records, as Postil's Open PR does, that thread R1 of `repo`, whose one run was `agent`'s,
+/// opened pull request `pr`.
+fn opened_here_by(repo: &TempRepo, pr: &crate::hub::HubItem, agent: &str) {
+    let opened = Repo::open(&repo.root).unwrap();
+    let head = pr.head_oid.clone().unwrap();
+    crate::thread::add(
+        &opened,
+        &crate::thread::Thread {
+            id: "R1".to_owned(),
+            path: repo.home().join("R1"),
+            branch: "postil/r1-speed-up-the-sync".to_owned(),
+            fork: head.clone(),
+            base: Some("trunk".to_owned()),
+            tip: head.clone(),
+            last_run: 1,
+            state: crate::thread::State::Open,
+            skipped: Vec::new(),
+            pull_request: Some(crate::thread::PullRequest {
+                url: pr.url.clone(),
+                state: crate::thread::PullState::Open,
+                is_draft: Some(true),
+                last_pushed: Some(head),
+                last_pushed_at: None,
+                target_ref: None,
+            }),
+            mode: crate::thread::Mode::Work,
+            untrusted: false,
+        },
+    )
+    .unwrap();
+    fs::create_dir_all(opened.runs_dir()).unwrap();
+    let header = serde_json::json!({
+        "version": 10,
+        "id": "R1",
+        "agent": agent,
+        "notes": [],
+        "prompt": "Speed up the sync",
+        "startedAt": 1,
+    });
+    fs::write(opened.runs_dir().join("R1.jsonl"), format!("{header}\n")).unwrap();
+}
+
+/// The agents of the stages of the newest pipeline for pull request 7.
+fn review_agents(site: &Site) -> Vec<String> {
+    let runner = site.runner().unwrap();
+    let pipeline = runner
+        .pipelines()
+        .into_iter()
+        .filter(|p| p.kind == WorkKind::PullRequest && p.number == 7)
+        .max_by_key(|p| p.created_at)
+        .expect("a review of #7");
+    pipeline.stages.iter().map(|s| s.agent.clone()).collect()
+}
+
+/// A draft opened elsewhere waits until it is marked ready; one Postil opened is reviewed at
+/// once, by an agent other than the one that wrote it, and marking it ready reviews it again
+/// only once a new commit came.
+#[test]
+fn a_draft_postil_opened_is_reviewed_by_another_agent_once_per_commit() {
+    use crate::hub::HubEventKind::{PrOpened, PrReadyForReview, PrUpdated};
+    let (repo, site, pr) = site_reviewing_a_draft("autopilot-review-draft", false);
+    site.process_autopilot_events(&[pr_event(&pr, PrOpened)], std::slice::from_ref(&pr));
+    assert!(review_outcomes(&site).is_empty(), "not Postil's draft");
+
+    opened_here_by(&repo, &pr, "Fake");
+    site.process_autopilot_events(&[pr_event(&pr, PrOpened)], std::slice::from_ref(&pr));
+    assert_eq!(
+        review_outcomes(&site),
+        ["launched"],
+        "{}",
+        get_json(&site, AUTOPILOT)
+    );
+    assert_eq!(review_agents(&site)[0], "Other", "a second opinion");
+
+    // Marked ready: a new revision of the commit reviewed.
+    let mut ready = pr.clone();
+    ready.is_draft = false;
+    ready.revision = format!("{}-ready", pr.revision);
+    site.hub.seed_snapshot(&pr.repo_path, vec![ready.clone()]);
+    site.process_autopilot_events(
+        &[pr_event(&ready, PrReadyForReview)],
+        std::slice::from_ref(&ready),
+    );
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(
+        review_outcomes(&site),
+        ["skippedDuplicate", "launched"],
+        "{view}"
+    );
+    assert_eq!(
+        view["entries"][0]["detail"],
+        "Skipped: PR #7 was reviewed at this commit already"
+    );
+
+    // A new commit is reviewed (or waits for room to be).
+    let mut pushed = ready;
+    pushed.head_oid = Some("def456".to_owned());
+    pushed.revision = format!("{}-pushed", pr.revision);
+    site.hub.seed_snapshot(&pr.repo_path, vec![pushed.clone()]);
+    site.process_autopilot_events(
+        &[pr_event(&pushed, PrUpdated)],
+        std::slice::from_ref(&pushed),
+    );
+    assert_ne!(review_outcomes(&site)[0], "skippedDuplicate");
+}
+
+/// A draft's checks may never run: its review waits for none, with the CI-fix rule on.
+#[test]
+fn a_draft_s_review_does_not_wait_for_its_checks() {
+    let (repo, site, mut pr) = site_reviewing_a_draft("autopilot-review-draft-checks", true);
+    pr.checks_state = Some("pending".to_owned());
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+    opened_here_by(&repo, &pr, "Fake");
+    site.process_autopilot_events(
+        &[pr_event(&pr, crate::hub::HubEventKind::PrOpened)],
+        std::slice::from_ref(&pr),
+    );
+    assert_eq!(review_outcomes(&site), ["launched"]);
+}
+
+/// A review the engineer starts from the Hub prefers another agent than the author's too, and
+/// the team preview says so; a team the engineer picks is run as picked.
+#[test]
+fn the_hub_s_review_of_a_pull_request_postil_opened_prefers_another_agent() {
+    let (repo, site, pr) = site_reviewing_a_draft("hub-review-second-opinion", false);
+    let preview = |query: &str| get_json(&site, &format!("{LANES_PREVIEW}?{query}"));
+    let middle = "lane=middle&kind=pullRequest";
+    let plain = preview(&format!("{middle}&number=7"));
+    assert_eq!(plain["author"], serde_json::Value::Null, "not Postil's yet");
+    assert_eq!(plain["stages"][0]["agent"], "Fake");
+
+    opened_here_by(&repo, &pr, "Fake");
+    let second = preview(&format!("{middle}&number=7"));
+    assert_eq!(second["author"], "Fake");
+    assert_eq!(second["stages"][0]["agent"], "Other");
+    // A fix writes to the pull request: no review of the author's work.
+    let fix = preview(&format!("{middle}&number=7&writablePr=true"));
+    assert_eq!(fix["author"], serde_json::Value::Null);
+    assert_eq!(preview(middle)["stages"][0]["agent"], "Fake");
+
+    let start = |lane: &str, overrides: serde_json::Value| {
+        let mut body = serde_json::json!({
+            "lane": lane,
+            "kind": "pullRequest",
+            "number": 7,
+            "title": pr.title,
+            "url": pr.url,
+            "headOid": pr.head_oid,
+            "baseLane": "easy",
+            "humanGate": false,
+        });
+        if !overrides.is_null() {
+            body["stageOverrides"] = overrides;
+        }
+        let (status, reply) = post(&site, LANE_START, &body.to_string());
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let started: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let id = started["id"].as_str().unwrap().to_owned();
+        let agents: Vec<String> = started["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stage| stage["agent"].as_str().unwrap().to_owned())
+            .collect();
+        (id, agents)
+    };
+    let (first, agents) = start("easy", serde_json::Value::Null);
+    assert_eq!(agents, ["Other"]);
+    // Ended, so #7 may be started again.
+    let deadline = Instant::now() + 3 * WAIT;
+    while site
+        .runner()
+        .unwrap()
+        .pipeline(&first)
+        .is_some_and(|p| p.status.is_active())
+    {
+        assert!(Instant::now() < deadline, "the review never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (_, agents) = start("custom", serde_json::json!([{ "agent": "Fake" }]));
+    assert_eq!(agents, ["Fake"], "the engineer's choice wins");
+}

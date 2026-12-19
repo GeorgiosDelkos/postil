@@ -1351,6 +1351,23 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await openLane(page, "pr:/r::7");
   await hub.locator('[data-focus-key="lane:easy"][aria-pressed="true"]').waitFor();
   await hub.locator('[data-focus-key="pr-mode:fix"][aria-pressed="true"]').waitFor();
+  assert.equal(await hub.locator(".team-author").count(), 0, "a fix is no review");
+
+  // A review's team is asked for by the pull request's number: one Postil opened names the
+  // agent that wrote it, whose review prefers another.
+  const asked = [];
+  await page.route("**/api/lanes/preview?*", async (route) => {
+    asked.push(new URL(route.request().url()).searchParams.get("number"));
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), author: "Claude" } });
+  });
+  await hub.locator('[data-focus-key="pr-mode:review"]').click();
+  await hub
+    .locator(".team-author", {
+      hasText: "Written by Claude; reviewed by another agent when one is on",
+    })
+    .waitFor();
+  assert.deepEqual(asked, ["7"]);
 });
 
 test("a run's dialog leads with its summary, the box for a follow-up and its actions, then tabs", async (t) => {

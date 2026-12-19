@@ -1624,7 +1624,7 @@ engineer turns on one by one.
   approval fails nothing. A pull request first seen with its checks failing is opened and
   failing.
 - **A change made here** is in the snapshot before any sync, so no comparison finds it: a
-  pull request marked ready in Postil, and one Postil opens that is not a draft, raise their
+  pull request marked ready in Postil, and one Postil opens, draft or not, raise their
   event (marked ready, opened) themselves, once, as the snapshot is changed
   (`HubManager::raise_here`). It goes where a sync's events go, so the rules see it, and it
   joins the events feed already read: the engineer made the change, so it neither counts as
@@ -1633,7 +1633,8 @@ engineer turns on one by one.
   GitHub before the click (above). A second click on a pull request already drawn ready
   raises nothing, nor does a repository that is not selected or was never synced, nor a
   pull request `gh pr create` found already open and the Hub already holds. A draft Postil
-  opens raises nothing until it is marked ready.
+  opens raises its opening as well, for Autopilot to review it before it is marked ready
+  (below).
 - **CI logs.** When a pull request's checks fail, the log of its first failing check that
   links to a GitHub Actions run is fetched in the background, its last 40 non-blank lines (at
   most 2400 bytes) kept with the item. Third-party statuses have no log. While another job of
@@ -1655,8 +1656,11 @@ engineer turns on one by one.
   drops it.
 - **The rules** (Settings, "Proactive Hub & Autopilot") sit behind a master switch, Autopilot
   on, which is off by default, as is each rule. Rules act only on events:
-  - review a pull request when it is opened, pushed to or marked ready, and is not a draft,
-    read-only, in the Easy or Middle lane as the Hub recommends;
+  - review a pull request when it is opened, pushed to or marked ready, read-only, in the Easy
+    or Middle lane as the Hub recommends: one ready for review, or a draft Postil opened (an
+    issue Autopilot built, or the engineer's Open PR), whose review is then read before the
+    engineer marks it ready (Settings: "Review pull requests"). A draft opened elsewhere is
+    its author's work in progress, and waits until it is marked ready;
   - plan a P0 or P1 issue when it is opened or upgraded to P0/P1, in the Hard lane, stopping at
     its Plan Gate for the engineer (capped at one automatic plan per issue so later comments never
     re-plan it);
@@ -1665,6 +1669,32 @@ engineer turns on one by one.
     underspecified bodies); this rule wins over planning;
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
+
+  **A draft Postil opened is reviewed once per commit.** Postil opened it when a thread of
+  its repository holds it and did not attach to it (a thread that pushes to a pull request
+  opened elsewhere records its head branch, `targetRef`). Marking it ready starts its CI and
+  raises its event, which reviews it again only if a commit came since: a review that ran or
+  runs at the commit it is at, Autopilot's or one the engineer started, in this window or
+  another, makes the review a duplicate (`skippedDuplicate`, "PR #7 was reviewed at this
+  commit already"). One that failed or was stopped reviewed nothing; with no review pipeline
+  left at that commit, Autopilot's history says whether it launched one (a pull request's
+  revision ends with its head commit). A draft's review waits for no checks (below): a
+  repository's CI often skips drafts, and a review that waited for checks that never run
+  would wait 15 minutes for nothing; its CI runs once it is marked ready. It still waits for
+  a fix of failing checks that is coming.
+
+  **A second opinion.** A review of a pull request an agent of Postil wrote (as above, Postil
+  opened it) prefers another agent: the author is the agent of the implementing stage of the
+  thread's pipeline, or of the thread's first run when no pipeline names it. Each stage of a
+  pull request's lane checks the author's work as well as the stage before it
+  (`lane::resolve_review_stages`): the primary reviewer is not the author's agent when its
+  tier, any other tier, the default agent, the reviewers or any other enabled agent offers
+  another, and the judge prefers one that is neither the reviewer's nor the author's. Only
+  when no other agent is enabled does the author's review its own work. This holds for
+  Autopilot's reviews and for a review the engineer starts from the Hub, whose team shows
+  "Written by Claude" beside the agents it picked (`/api/lanes/preview?number=`); a custom
+  team the engineer picks is run as picked. A pull request Postil did not open is reviewed as
+  before. The review's thread and its stages name the agent of each.
 
   **The fix comes before the review.** While the CI-fix rule is on, a review waits in the
   queue (`deferredCiFix`) as long as a fix of its pull request's failing checks is queued or
@@ -1681,8 +1711,8 @@ engineer turns on one by one.
   one sync, and fixes before reviews when the queue is retried, so a review sees the fix that
   comes with it.
 
-  **The review waits for checks that just started.** Marking a pull request ready starts its
-  checks, and a review launched at once would hold the slot a failure's fix needs. While the
+  **The review waits for checks that just started.** Not a draft's (above). Marking a pull
+  request ready starts its checks, and a review launched at once would hold the slot a failure's fix needs. While the
   rule is on and would fix a failure of this pull request, its review waits in the queue
   (`deferredChecks`) as long as its checks run (`pending`) or the Hub has not yet been told
   what a change made here started (the page's `settling`), 15 minutes at most from the first
@@ -1854,7 +1884,7 @@ engineer turns on one by one.
     label from the ignore list;
   - its rule was turned off;
   - its item no longer calls for it: a review once the PR has a new commit (which plans its
-    own) or is a draft again, a CI fix once the commit changed or the checks pass, an issue's
+    own) or is a draft again that Postil did not open, a CI fix once the commit changed or the checks pass, an issue's
     plan once the rule no longer picks the issue (its label or priority changed).
 
   A queued review whose commit's checks have failed since, with a fix coming, is not dropped

@@ -86,7 +86,33 @@ fn auto_review_pr_skips_drafts_and_ignored_labels() {
             &sample_event(&draft, HubEventKind::PrOpened),
             &draft,
             &settings,
-            None
+            None,
+            false
+        )
+        .is_none()
+    );
+    // A draft Postil opened is reviewed before it is marked ready, when opened and pushed to.
+    for event in [HubEventKind::PrOpened, HubEventKind::PrUpdated] {
+        assert!(matches!(
+            evaluate_event(&sample_event(&draft, event), &draft, &settings, None, true),
+            Some(RuleMatch::Launch(AutopilotPlan {
+                rule: AutopilotRule::ReviewPr,
+                writable_pr: false,
+                ..
+            }))
+        ));
+    }
+    let off = AutopilotSettings {
+        auto_review_prs: false,
+        ..settings.clone()
+    };
+    assert!(
+        evaluate_event(
+            &sample_event(&draft, HubEventKind::PrOpened),
+            &draft,
+            &off,
+            None,
+            true
         )
         .is_none()
     );
@@ -97,7 +123,8 @@ fn auto_review_pr_skips_drafts_and_ignored_labels() {
             &sample_event(&wip, HubEventKind::PrOpened),
             &wip,
             &settings,
-            None
+            None,
+            false
         ),
         Some(RuleMatch::Skip {
             outcome: AutopilotOutcome::SkippedIgnoredLabel,
@@ -111,7 +138,8 @@ fn auto_review_pr_skips_drafts_and_ignored_labels() {
             &sample_event(&ready, HubEventKind::PrReadyForReview),
             &ready,
             &settings,
-            None
+            None,
+            false
         ),
         Some(RuleMatch::Launch(AutopilotPlan {
             rule: AutopilotRule::ReviewPr,
@@ -133,7 +161,7 @@ fn auto_fix_ci_only_triggers_for_current_user() {
     let ev = sample_event(&pr, HubEventKind::PrCiFailed);
 
     assert!(matches!(
-        evaluate_event(&ev, &pr, &settings, Some("other")),
+        evaluate_event(&ev, &pr, &settings, Some("other"), false),
         Some(RuleMatch::Skip {
             outcome: AutopilotOutcome::SkippedNotMyPr,
             ..
@@ -141,7 +169,7 @@ fn auto_fix_ci_only_triggers_for_current_user() {
     ));
     // Not known (offline, not signed in yet): neither launched nor passed over for good.
     assert!(matches!(
-        evaluate_event(&ev, &pr, &settings, None),
+        evaluate_event(&ev, &pr, &settings, None, false),
         Some(RuleMatch::Defer {
             plan: AutopilotPlan {
                 rule: AutopilotRule::FixFailingCi,
@@ -154,7 +182,7 @@ fn auto_fix_ci_only_triggers_for_current_user() {
     assert!(AutopilotOutcome::DeferredUnknownUser.is_deferral());
     assert_eq!(authorship(&pr, Some("")), Authorship::Theirs);
     assert!(matches!(
-        evaluate_event(&ev, &pr, &settings, Some("Sam")),
+        evaluate_event(&ev, &pr, &settings, Some("Sam"), false),
         Some(RuleMatch::Launch(AutopilotPlan {
             rule: AutopilotRule::FixFailingCi,
             writable_pr: true,
@@ -178,7 +206,8 @@ fn auto_plan_p0_issue_and_auto_implement_easy_labeled_issue() {
             &sample_event(&critical, HubEventKind::IssueOpened),
             &critical,
             &settings,
-            None
+            None,
+            false
         ),
         Some(RuleMatch::Launch(AutopilotPlan {
             rule: AutopilotRule::PlanIssue,
@@ -196,7 +225,8 @@ fn auto_plan_p0_issue_and_auto_implement_easy_labeled_issue() {
             &sample_event(&easy, HubEventKind::IssueOpened),
             &easy,
             &settings,
-            None
+            None,
+            false
         ),
         Some(RuleMatch::Defer {
             outcome: AutopilotOutcome::DeferredUnknownUser,
@@ -208,7 +238,8 @@ fn auto_plan_p0_issue_and_auto_implement_easy_labeled_issue() {
             &sample_event(&easy, HubEventKind::IssueOpened),
             &easy,
             &settings,
-            Some("someone-else")
+            Some("someone-else"),
+            false
         ),
         Some(RuleMatch::Skip {
             outcome: AutopilotOutcome::SkippedNotMyIssue,
@@ -220,7 +251,8 @@ fn auto_plan_p0_issue_and_auto_implement_easy_labeled_issue() {
             &sample_event(&easy, HubEventKind::IssueUpdated),
             &easy,
             &settings,
-            Some("alice")
+            Some("alice"),
+            false
         ),
         Some(RuleMatch::Launch(AutopilotPlan {
             rule: AutopilotRule::ImplementEasyIssue,
@@ -241,7 +273,8 @@ fn auto_plan_p0_issue_and_auto_implement_easy_labeled_issue() {
             &sample_event(&fork_pr, HubEventKind::PrOpened),
             &fork_pr,
             &review_settings,
-            None
+            None,
+            false
         ),
         Some(RuleMatch::Skip {
             outcome: AutopilotOutcome::SkippedForkPr,
@@ -779,8 +812,9 @@ fn a_deferred_plan_applies_while_what_planned_it_stands() {
         ignore_labels: vec!["wontfix".to_owned()],
         ..Default::default()
     };
-    let applies =
-        |pending: &PendingAutopilot, now: &HubItem| pending_still_applies(pending, now, &settings);
+    let applies = |pending: &PendingAutopilot, now: &HubItem| {
+        pending_still_applies(pending, now, &settings, false)
+    };
     let mut pr = sample_pr("alice", &[], false);
     pr.checks_state = Some("failing".to_owned());
     pr.head_oid = Some("abc".to_owned());
@@ -856,9 +890,9 @@ fn a_deferred_plan_applies_while_what_planned_it_stands() {
         (&implement, &easy),
         (&plan_it, &critical),
     ] {
-        assert!(pending_still_applies(pending, now, &settings));
+        assert!(pending_still_applies(pending, now, &settings, false));
         assert!(
-            !pending_still_applies(pending, now, &off),
+            !pending_still_applies(pending, now, &off, false),
             "{:?}",
             pending.plan.rule
         );
@@ -987,6 +1021,7 @@ fn conflicting_prs_and_decision_labels_are_skipped_by_writable_rules() {
             &conflicting,
             &settings,
             Some("alice"),
+            false,
         ),
         Some(RuleMatch::Skip {
             rule: AutopilotRule::FixFailingCi,
@@ -1002,6 +1037,7 @@ fn conflicting_prs_and_decision_labels_are_skipped_by_writable_rules() {
             &decision_pr,
             &settings,
             Some("alice"),
+            false,
         ),
         Some(RuleMatch::Skip {
             rule: AutopilotRule::FixFailingCi,
@@ -1020,6 +1056,7 @@ fn conflicting_prs_and_decision_labels_are_skipped_by_writable_rules() {
             &decision_issue,
             &settings,
             Some("alice"),
+            false,
         ),
         Some(RuleMatch::Skip {
             rule: AutopilotRule::ImplementEasyIssue,
@@ -1039,12 +1076,16 @@ fn conflicting_prs_and_decision_labels_are_skipped_by_writable_rules() {
         plan: plan(AutopilotRule::FixFailingCi),
         queued_at: 0,
     };
-    assert!(pending_still_applies(&queued_ci, &pr_now, &settings));
+    assert!(pending_still_applies(&queued_ci, &pr_now, &settings, false));
     pr_now.mergeable = Some("CONFLICTING".to_owned());
-    assert!(!pending_still_applies(&queued_ci, &pr_now, &settings));
+    assert!(!pending_still_applies(
+        &queued_ci, &pr_now, &settings, false
+    ));
     pr_now.mergeable = Some("MERGEABLE".to_owned());
     pr_now.labels.push("rfc".to_owned());
-    assert!(!pending_still_applies(&queued_ci, &pr_now, &settings));
+    assert!(!pending_still_applies(
+        &queued_ci, &pr_now, &settings, false
+    ));
 }
 
 #[test]
@@ -1062,6 +1103,7 @@ fn plan_issue_triggers_on_upgrade_update_and_is_capped_at_once_per_issue() {
             &upgraded,
             &settings,
             None,
+            false,
         ),
         Some(RuleMatch::Launch(AutopilotPlan {
             rule: AutopilotRule::PlanIssue,
@@ -1417,4 +1459,108 @@ fn the_first_record_of_an_outcome_is_of_the_item_s_rule_and_revision() {
         mgr.first_recorded(&issue, implement, waits),
         Some(first - 100)
     );
+}
+
+#[test]
+fn a_queued_review_of_a_draft_applies_only_to_one_postil_opened() {
+    let settings = AutopilotSettings {
+        enabled: true,
+        auto_review_prs: true,
+        ..Default::default()
+    };
+    let ready = sample_pr("alice", &[], false);
+    let mut draft = ready.clone();
+    draft.is_draft = true;
+    let review = PendingAutopilot {
+        item: ready,
+        plan: plan(AutopilotRule::ReviewPr),
+        queued_at: 0,
+    };
+    assert!(!pending_still_applies(&review, &draft, &settings, false));
+    assert!(pending_still_applies(&review, &draft, &settings, true));
+}
+
+#[test]
+fn a_draft_s_review_waits_for_a_coming_fix_and_not_for_its_checks() {
+    let on = AutopilotSettings {
+        enabled: true,
+        auto_review_prs: true,
+        auto_fix_my_failing_ci: true,
+        ..Default::default()
+    };
+    let mut draft = sample_pr("alice", &[], true);
+    draft.checks_state = Some("pending".to_owned());
+    let fresh = ReviewContext {
+        now: 10_000,
+        settling: true,
+        ..ReviewContext::default()
+    };
+    assert_eq!(review_waits(&draft, &on, Some("alice"), fresh), None);
+    let fix = ReviewContext {
+        fix_coming: true,
+        ..fresh
+    };
+    assert_eq!(
+        review_waits(&draft, &on, Some("alice"), fix),
+        Some(ReviewWaits::ForTheFix)
+    );
+    // Marked ready, the same pull request waits for the checks that starts.
+    draft.is_draft = false;
+    assert_eq!(
+        review_waits(&draft, &on, Some("alice"), fresh),
+        Some(ReviewWaits::ForItsChecks)
+    );
+}
+
+#[test]
+fn a_review_launched_at_a_commit_counts_at_any_revision_of_it_and_across_processes() {
+    let dir = crate::testing::TempDir::new("autopilot-reviewed-head");
+    let file = dir.path().join("autopilot.json");
+    let (one, two) = (
+        AutopilotManager::new(Some(file.clone())),
+        AutopilotManager::new(Some(file)),
+    );
+    let draft = sample_pr("alice", &[], true);
+    assert!(!two.has_reviewed_head(&draft));
+    launched(&one, &draft, AutopilotOutcome::DeferredConcurrency);
+    assert!(
+        !two.has_reviewed_head(&draft),
+        "a deferral reviewed nothing"
+    );
+    launched(&one, &draft, AutopilotOutcome::Launched);
+
+    // Marked ready: a new revision of the same commit.
+    let mut ready = sample_pr("alice", &[], false);
+    ready.updated_at = "t2".to_owned();
+    ready.revision = format!("t2:{}", ready.head_oid.as_deref().unwrap());
+    assert_ne!(ready.revision, draft.revision);
+    assert!(two.has_reviewed_head(&ready));
+    assert!(!two.has_launched_revision(&ready, AutopilotRule::ReviewPr));
+
+    // A new commit is reviewed again; so is another pull request, and a CI fix's launch is no
+    // review.
+    let mut pushed = ready.clone();
+    pushed.head_oid = Some("sha2".to_owned());
+    pushed.revision = "t3:sha2".to_owned();
+    assert!(!two.has_reviewed_head(&pushed));
+    let mut other = ready.clone();
+    other.number += 1;
+    assert!(!two.has_reviewed_head(&other));
+    one.record(
+        &pushed,
+        AutopilotRecord {
+            rule: AutopilotRule::FixFailingCi,
+            outcome: AutopilotOutcome::Launched,
+            detail: String::new(),
+            pipeline_id: None,
+        },
+    );
+    assert!(!two.has_reviewed_head(&pushed));
+    // A head the revision only ends in part with is another commit.
+    let mut prefix = ready.clone();
+    prefix.head_oid = Some("ha1".to_owned());
+    assert!(!two.has_reviewed_head(&prefix));
+    let mut no_head = ready;
+    no_head.head_oid = None;
+    assert!(!two.has_reviewed_head(&no_head));
 }

@@ -872,3 +872,20 @@ test("an issue's evaluation of it as it is says which open issue it repeats, and
   unknown.aiEvaluation.issueRevision = "";
   assert.equal(duplicateNote(unknown, open), null);
 });
+
+test("the team row says who wrote a pull request Postil opened, for its review only", async () => {
+  const { reviewAuthorNote } = await import("./hub.js");
+  const pr = { kind: "pullRequest", number: 7 };
+  const preview = { stages: [], author: "Claude" };
+  assert.equal(
+    reviewAuthorNote(pr, "middle", "review", preview),
+    "Written by Claude; reviewed by another agent when one is on",
+  );
+  // A fix writes to it, and a custom team is the engineer's own choice.
+  assert.equal(reviewAuthorNote(pr, "middle", "fix", preview), null);
+  assert.equal(reviewAuthorNote(pr, "custom", "review", preview), null);
+  // Not opened by Postil, an issue, or no preview yet.
+  assert.equal(reviewAuthorNote(pr, "easy", "review", { stages: [], author: null }), null);
+  assert.equal(reviewAuthorNote({ kind: "issue" }, "easy", "review", preview), null);
+  assert.equal(reviewAuthorNote(pr, "easy", "review", null), null);
+});

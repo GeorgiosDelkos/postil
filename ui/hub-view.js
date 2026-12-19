@@ -49,6 +49,7 @@ import {
   prQuickFixAction,
   reEvaluatedLaneState,
   resetCustomLane,
+  reviewAuthorNote,
   selectLaneOption,
   switchPrMode,
   syncRecommendedLane,
@@ -759,8 +760,8 @@ export function hubView({
 
   // Makes `item` the one inspected, with its recommended lane and the settings' gate, or with
   // what was chosen for it when it is the one shown last: a look at the timeline undoes no
-  // choice. The stage preview is kept: it is read by lane and kind (`fetchStagePreview`), not
-  // by item.
+  // choice. The stage preview is kept: it is read by lane and kind (`fetchStagePreview`), and by
+  // item only for a pull request's review, whose agents depend on who wrote it.
   function choose(item, settingsView) {
     const key = itemKey(item);
     ui.selectedKey = key;
@@ -845,10 +846,13 @@ export function hubView({
     }
   }
 
-  async function fetchStagePreview(lane, kind, writablePr = false) {
+  async function fetchStagePreview(lane, kind, writablePr = false, number = null) {
     const previewLane = lane === "custom" ? (ui.baseLane ?? "middle") : lane;
     const modeTag = kind === "pullRequest" && writablePr ? "fix" : "review";
-    const key = `${previewLane}:${kind}:${modeTag}`;
+    // A review of a pull request Postil opened prefers agents other than the one that wrote it:
+    // the server says which, by the pull request's number.
+    const reviewOf = kind === "pullRequest" && !writablePr && number != null ? number : null;
+    const key = `${previewLane}:${kind}:${modeTag}:${reviewOf ?? ""}`;
     // Asked already, answered or not: a draw while the answer is on its way asks nothing more.
     // Another lane, kind or mode is another key, which asks again; an item of the same three
     // keeps the answer, and one that failed is asked for again once its key is cleared
@@ -859,7 +863,12 @@ export function hubView({
     ui.stagePreview = null;
     ui.stagePreviewError = null;
     try {
-      const extra = kind === "pullRequest" && writablePr ? "&writablePr=true" : "";
+      const extra =
+        kind === "pullRequest" && writablePr
+          ? "&writablePr=true"
+          : reviewOf != null
+            ? `&number=${encodeURIComponent(reviewOf)}`
+            : "";
       const reply = await fetchJson(
         `api/lanes/preview?lane=${encodeURIComponent(previewLane)}&kind=${encodeURIComponent(kind)}${extra}`,
       );
@@ -1394,6 +1403,7 @@ export function hubView({
             lane,
             selected.hubItem.kind,
             selected.hubItem.kind === "pullRequest" && ui.prMode === "fix",
+            selected.hubItem.number,
           );
         }
       } else {
@@ -3024,6 +3034,8 @@ export function hubView({
           chain.append(bead);
         }
         inlineBar.append(chain);
+        const author = reviewAuthorNote(item, lane, ui.prMode, ui.stagePreview);
+        if (author) inlineBar.append(el("span", "team-author", author));
 
         const inlineRight = el("div", "row-end");
         if (

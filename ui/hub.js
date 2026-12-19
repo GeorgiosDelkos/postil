@@ -666,6 +666,16 @@ export function buildRepoHubTree(
   return entries;
 }
 
+// What the team row says of who wrote pull request `item`, when Postil opened it and the
+// stage preview (`api/lanes/preview`) names its author: its review prefers other agents, for a
+// second opinion. Null for an issue, a fix, a custom team (the engineer's own choice), and a
+// pull request Postil did not open.
+export function reviewAuthorNote(item, lane, prMode, preview) {
+  if (item?.kind !== "pullRequest" || prMode === "fix" || lane === "custom") return null;
+  const author = preview?.author;
+  return author ? `Written by ${author}; reviewed by another agent when one is on` : null;
+}
+
 // What an issue's evaluation says of the issue it repeats, for the line under the
 // evaluation's summary: null for anything but an issue whose evaluation, of the issue as it
 // is now (as the server's `eval::duplicate_of`), names another issue that is among `items`,

@@ -991,7 +991,8 @@ fn stopped_before_launch(id: &str) -> Error {
 
 /// The stages a start of `request` runs: those of its lane, or of the lane a custom one is
 /// based on, for an issue's work when `writable_pr`; each with the agent and model the request
-/// names in its place, when it names any.
+/// names in its place, when it names any. A review of a pull request `author` wrote prefers
+/// other agents ([`lane::resolve_review_stages`]); the agents a request names are run as named.
 ///
 /// # Errors
 ///
@@ -1001,6 +1002,7 @@ fn stages_to_start(
     settings: &Settings,
     request: &StartPipelineRequest,
     writable_pr: bool,
+    author: Option<&AgentChoice>,
 ) -> Result<Vec<ResolvedStage>> {
     let template_lane = match request.lane {
         Lane::Custom => match request.base_lane {
@@ -1014,7 +1016,7 @@ fn stages_to_start(
     } else {
         request.kind
     };
-    let mut resolved = lane::resolve_stages(settings, template_lane, stage_kind)?;
+    let mut resolved = lane::resolve_review_stages(settings, template_lane, stage_kind, author)?;
     if request.conflicts_only {
         // The lane says which agent implements; its other stages are not run.
         resolved.retain(|stage| stage.kind == StageKind::Implement);
@@ -1170,6 +1172,55 @@ impl Runner {
                         && Self::has_unapplied_or_unpushed(thread)
                 })
             })
+    }
+
+    /// The agent that wrote pull request `number` (at `url`), when Postil opened it from a
+    /// thread of this repository ([`crate::thread::that_opened`]): the agent of the implementing
+    /// stage of the thread's pipeline, or, for a thread no pipeline names any more or that none
+    /// made, of the thread's first run. `None` for a pull request Postil did not open, or whose
+    /// thread's first run cannot be read.
+    pub(crate) fn pr_author(&self, number: u64, url: &str) -> Option<AgentChoice> {
+        let thread = crate::thread::that_opened(&self.repo, number, url)?;
+        self.refresh_pipelines();
+        let implementer = self.pipeline_or_on_disk(&thread.id).and_then(|pipeline| {
+            pipeline
+                .stages
+                .iter()
+                .find(|stage| stage.kind == StageKind::Implement)
+                .map(|stage| AgentChoice {
+                    name: stage.agent.clone(),
+                    command: stage.command.clone(),
+                    model: stage.model.clone(),
+                })
+        });
+        implementer.or_else(|| {
+            self.header_by_id(&thread.id)
+                .ok()
+                .map(|header| AgentChoice {
+                    name: header.agent,
+                    command: String::new(),
+                    model: None,
+                })
+        })
+    }
+
+    /// Whether a read-only review of pull request `number` ran or runs at commit `head`, in
+    /// this window or another: `Some(true)` for one under way or completed, `Some(false)` when
+    /// those there are failed or were stopped, having reviewed nothing, and `None` when no
+    /// pipeline (any more) holds a review at that commit.
+    pub(crate) fn reviewed_at_head(&self, number: u64, head: &str) -> Option<bool> {
+        self.refresh_pipelines();
+        self.with_pipelines(|list| {
+            list.iter()
+                .filter(|p| {
+                    p.kind == WorkKind::PullRequest
+                        && p.number == number
+                        && !p.writable_pr
+                        && p.head_oid.as_deref() == Some(head)
+                })
+                .map(|p| p.status.is_active() || p.status == PipelineStatus::Completed)
+                .reduce(|any, this| any || this)
+        })
     }
 
     /// Returns one pipeline by its root thread id.
@@ -1646,7 +1697,13 @@ impl Runner {
     ) -> Result<(PipelineRun, String)> {
         let writable_pr = request.kind == WorkKind::PullRequest && request.writable_pr;
         let resolve_conflicts = writable_pr && request.resolve_conflicts;
-        let resolved = stages_to_start(settings, &request, writable_pr)?;
+        // Who wrote the pull request matters only to the agents Postil picks for its review.
+        let author = (request.kind == WorkKind::PullRequest
+            && !writable_pr
+            && request.stage_overrides.is_empty())
+        .then(|| self.pr_author(request.number, &request.url))
+        .flatten();
+        let resolved = stages_to_start(settings, &request, writable_pr, author.as_ref())?;
         // Checked before `gh` is asked for the PR's diff: a request that cannot start is
         // refused as such, whether or not `gh` is there.
         if writable_pr

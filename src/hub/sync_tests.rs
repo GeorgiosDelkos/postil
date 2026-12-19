@@ -2100,7 +2100,7 @@ fn nothing_is_raised_here_for_a_repository_not_watched_or_a_pull_request_not_hel
 }
 
 #[test]
-fn a_pull_request_opened_here_ready_raises_its_opening_once_and_a_draft_raises_none() {
+fn a_pull_request_opened_here_raises_its_opening_once_draft_or_ready() {
     let fake = watching_a_draft("hub-opened-event");
     let opened = |number: u64, is_draft| crate::run::OpenedPullRequest {
         number,
@@ -2115,7 +2115,8 @@ fn a_pull_request_opened_here_ready_raises_its_opening_once_and_a_draft_raises_n
     };
     fake.hub
         .record_opened_pr(Path::new(&fake.repo), &opened(7, true));
-    assert_eq!(raised(&fake), [], "a draft waits to be marked ready");
+    // A draft too: Autopilot reviews a draft Postil opened before it is marked ready.
+    assert_eq!(raised(&fake), [HubEventKind::PrOpened]);
     fake.hub
         .record_opened_pr(Path::new(&fake.repo), &opened(8, false));
     assert_eq!(raised(&fake), [HubEventKind::PrOpened]);
