@@ -756,6 +756,8 @@ mod tests {
         let failed = ExitGate::new();
         assert!(failed.pass(exited()).is_none());
         assert!(failed.pass(exited()).is_none(), "an exit after the failure");
+        let unreadable = Event::Unreadable("odd".to_owned());
+        assert!(failed.pass(unreadable).is_some(), "only an exit is held");
 
         let succeeded = ExitGate::new();
         assert!(succeeded.pass(exited()).is_none());
