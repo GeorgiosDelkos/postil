@@ -30,6 +30,7 @@ use serde::Serialize;
 
 use crate::agents::find_program;
 use crate::error::{Error, Result, error_chain};
+use crate::github::closing::{Markup, defuse};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
 use crate::repo::PushTarget;
@@ -1139,8 +1140,11 @@ impl Runner {
             );
         // Standalone Note threads: the engineer's notes are already the description; enrich with
         // structured changed files and verification checks (without echoing raw prompt/code
-        // excerpts that could contain local instructions or secrets).
+        // excerpts that could contain local instructions or secrets). The notes are the
+        // engineer's words, kept as written, a closing keyword included; what the agent's
+        // report adds closes no issue (docs/design.md, "Closing keywords").
         let mut sections = notes::listed(&self.repo, &ids).unwrap_or_default();
+        let written = sections.len();
         let run_summary = self.read_pr_run_summary(id);
         let report = run_summary.as_ref().and_then(|s| s.report.as_ref());
         if let Some(changes_md) = format_pr_changes(changed, report) {
@@ -1162,13 +1166,7 @@ impl Runner {
             sections.push_str(&verify_md);
             sections.push_str("\n\n");
         }
-        let cut: String = sections.chars().take(BODY_LENGTH).collect();
-        // A cut inside a note's code block would put what follows in it.
-        let mut body = notes::closed_fences(&cut).into_owned();
-        if cut.len() < sections.len() {
-            body.push_str("\n\n(The notes go on; the rest is in Postil.)\n\n");
-        }
-        body.push_str(&format!("Opened from Postil thread {id}."));
+        let body = note_thread_body(&sections, written, id, BODY_LENGTH);
         (title, body)
     }
 
@@ -1453,6 +1451,24 @@ pub(super) fn clean_pr_reply(raw: &str) -> String {
     }
 }
 
+/// The body of a pull request opened from a note thread: `sections`, whose first `written`
+/// bytes are the engineer's notes and the rest what Postil adds from the agent's report, cut
+/// to `limit` characters, then the thread it came from. Only the report's part is defused, and
+/// only once cut: a cut inside one of its code spans leaves a backtick that opens nothing, and
+/// a keyword the span held would count again.
+fn note_thread_body(sections: &str, written: usize, id: &str, limit: usize) -> String {
+    let cut: String = sections.chars().take(limit).collect();
+    let (kept, added) = cut.split_at(written.min(cut.len()));
+    let joined = format!("{kept}{}", defuse(added, None, Markup::Markdown));
+    // A cut inside a note's code block would put what follows in it.
+    let mut body = notes::closed_fences(&joined).into_owned();
+    if cut.len() < sections.len() {
+        body.push_str("\n\n(The notes go on; the rest is in Postil.)\n\n");
+    }
+    body.push_str(&format!("Opened from Postil thread {id}."));
+    body
+}
+
 /// Formats changed files (annotated with matching author-report `why` lines when present) for
 /// the `### Changes` section of a prefilled PR description.
 pub(super) fn format_pr_changes(
@@ -1594,6 +1610,48 @@ mod tests {
         assert!(said.contains("pre-receive hook declined"), "{said}");
         let other = refusal_in_words(Error::BadRequest("no remote".into()));
         assert_eq!(other.to_string(), "no remote");
+    }
+
+    /// A note thread's pull request keeps the engineer's notes as written, closing keywords
+    /// included, and what the agent's report adds, its changes and checks, closes nothing.
+    #[test]
+    fn a_note_thread_s_body_keeps_the_notes_and_defuses_the_report() {
+        let j = crate::github::closing::JOINER;
+        let notes = "**N1**, `a.txt:1`\nFixes #3: the parser drops paths.\n\n";
+        let sections = format!(
+            "{notes}### Changes\n- `M` `a.txt`: fixes #4\n\n### Verification\n- Passed: \
+             `cargo test`, which closes #5\n\n"
+        );
+        assert_eq!(
+            note_thread_body(&sections, notes.len(), "R1", BODY_LENGTH),
+            format!(
+                "{notes}### Changes\n- `M` `a.txt`: f{j}ixes #4\n\n### Verification\n- \
+                 Passed: `cargo test`, which c{j}loses #5\n\nOpened from Postil thread R1."
+            )
+        );
+    }
+
+    /// The report's part is defused once cut: a cut inside one of its code spans leaves a
+    /// backtick that opens nothing, so the keyword the span held counts again, and is broken.
+    #[test]
+    fn a_note_thread_s_body_is_defused_after_its_cut() {
+        let j = crate::github::closing::JOINER;
+        let notes = "Fix the parser\n\n";
+        let sections = format!("{notes}### Changes\n- `a.txt`: `fixes #4 by hand`\n\n");
+        let limit = sections.find(" by hand").unwrap();
+        let body = note_thread_body(&sections, notes.len(), "R1", limit);
+        assert!(
+            body.starts_with(&format!(
+                "{notes}### Changes\n- `a.txt`: `f{j}ixes #4\n\n(The notes go on"
+            )),
+            "{body}"
+        );
+        // A cut inside the notes keeps what is left of them as written, and adds nothing.
+        let body = note_thread_body(&sections, notes.len(), "R1", 3);
+        assert_eq!(
+            body,
+            "Fix\n\n(The notes go on; the rest is in Postil.)\n\nOpened from Postil thread R1."
+        );
     }
 
     #[test]

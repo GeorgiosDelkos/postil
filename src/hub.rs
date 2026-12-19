@@ -25,6 +25,9 @@ pub(crate) use triage::{decision_label_match, evaluate_issue, evaluate_pr};
 use crate::agents::{self, Scanner};
 use crate::error::{Error, Result, error_chain};
 use crate::files::{Stored, load_versioned, save_json_relaxed};
+use crate::github::closing::{
+    KEYWORDS, is_closing_fence, parse_opening_fence, skip_inline_code_span,
+};
 use crate::github::{self, GhCheck};
 use crate::lane::{Lane, WorkKind};
 use crate::memory::{HubMemoryHit, HubRecallRequest, Memory};
@@ -3298,32 +3301,11 @@ fn pr_repo_identity(url: &str) -> Option<(&str, &str)> {
     (parts.next().is_none() && !owner.is_empty() && !repo.is_empty()).then_some((host, slug))
 }
 
-fn parse_opening_fence(trimmed: &str) -> Option<(u8, usize)> {
-    let first = *trimmed.as_bytes().first()?;
-    if first != b'`' && first != b'~' {
-        return None;
-    }
-    let len = trimmed.bytes().take_while(|&b| b == first).count();
-    if len < 3 {
-        return None;
-    }
-    // CommonMark forbids backticks in a backtick fence's info string, so inline code like
-    // ```` ```Closes #42``` ```` does not open a fenced block.
-    if first == b'`' && trimmed[len..].contains('`') {
-        return None;
-    }
-    Some((first, len))
-}
-
-fn is_closing_fence(trimmed: &str, (fence_char, min_len): (u8, usize)) -> bool {
-    let len = trimmed.bytes().take_while(|&b| b == fence_char).count();
-    len >= min_len && trimmed[len..].trim().is_empty()
-}
-
 /// Extracts unique issue numbers closed by GitHub closing keywords (`close`, `closes`, `closed`,
 /// `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) in `text`, ignoring fenced code
 /// blocks, inline code spans, and cross-repository references that do not match `repo`
-/// (`(host, owner/repo)`).
+/// (`(host, owner/repo)`). A keyword Postil defused ([`github::closing::defuse`]) is no
+/// keyword here either, as it is none to GitHub.
 pub(crate) fn closing_issue_numbers(text: &str, repo: Option<(&str, &str)>) -> Vec<u64> {
     let mut out = Vec::new();
     let mut active_fence: Option<(u8, usize)> = None;
@@ -3344,28 +3326,7 @@ pub(crate) fn closing_issue_numbers(text: &str, repo: Option<(&str, &str)>) -> V
     out
 }
 
-fn skip_inline_code_span(bytes: &[u8], start: usize) -> usize {
-    let ticks = bytes[start..].iter().take_while(|&&b| b == b'`').count();
-    let mut j = start + ticks;
-    while j < bytes.len() {
-        if bytes[j] == b'`' {
-            let run = bytes[j..].iter().take_while(|&&b| b == b'`').count();
-            if run == ticks {
-                return j + run;
-            }
-            j += run;
-        } else {
-            j += 1;
-        }
-    }
-    start + ticks
-}
-
 fn collect_line_closing_issues(line: &str, repo: Option<(&str, &str)>, out: &mut Vec<u64>) {
-    // Longest-first so e.g. `closes` matches before `close`.
-    const KEYWORDS: &[&str] = &[
-        "resolves", "resolved", "resolve", "closes", "closed", "close", "fixes", "fixed", "fix",
-    ];
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {

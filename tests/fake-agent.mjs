@@ -461,15 +461,19 @@ async function prompt(id, params) {
     case "pipeline-pr":
     case "pipeline-pr-finds":
     case "pipeline-pr-refused":
+    case "pipeline-pr-strays":
     case "pipeline-asks-github":
     case "pipeline-planner-edits": {
       const promptText = blocks[0] ?? "";
       // The pull request an agent writes between marks when its prompt asks for one.
       const pullRequest = (title, body) =>
         `<pull-request>\n<title>${title}</title>\n<body>\n${body}\n</body>\n</pull-request>`;
-      const writesPr = ["pipeline-pr", "pipeline-pr-finds", "pipeline-pr-refused"].includes(
-        scenario,
-      );
+      const writesPr = [
+        "pipeline-pr",
+        "pipeline-pr-finds",
+        "pipeline-pr-refused",
+        "pipeline-pr-strays",
+      ].includes(scenario);
       const finds = scenario === "pipeline-finds" || scenario === "pipeline-pr-finds";
       // A planner, which may only read, that changes a file all the same.
       if (scenario === "pipeline-planner-edits" && promptText.includes("Lead Architect")) {
@@ -575,10 +579,18 @@ async function prompt(id, params) {
           // What it says in the middle of its turn, then the message it ends on: the pull
           // request between its marks, and the author's report last.
           say("Waiting on the other three reviewers.");
-          const written = pullRequest(
-            "Split the slot lock",
-            'Runs no longer wait on each other.\n\n```json\n{"example": true}\n```',
-          );
+          // One whose text names other issues with closing keywords, as an account of the
+          // work may: none of them is the issue it was asked to build.
+          const written =
+            scenario === "pipeline-pr-strays"
+              ? pullRequest(
+                  "Split the slot lock, which fixes #3",
+                  "Whoever fixes #1 should shorten the comment. Closes: owner/repo#2.\n\n`fixes #4` is code.",
+                )
+              : pullRequest(
+                  "Split the slot lock",
+                  'Runs no longer wait on each other.\n\n```json\n{"example": true}\n```',
+                );
           const report = { steps: [], checks: [{ command: "cargo test", result: "passed" }] };
           say(
             `Implemented changes.\n\n${written}\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``,

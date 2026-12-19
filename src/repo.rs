@@ -16,6 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crate::error::{Error, Result};
+use crate::github::closing::{Markup, defuse};
 use crate::sync::lock;
 
 /// The largest file [`Repo::read`] reads, in bytes: 20 MB, the owner's choice (2026-11-23).
@@ -2287,7 +2288,10 @@ impl Repo {
     ///
     /// The commit runs no hook (`core.hooksPath` emptied: `--no-verify` alone still runs
     /// `prepare-commit-msg` and `post-commit`) and keeps the message as it is
-    /// (`--cleanup=verbatim`, so a note's line starting with `#` stays). It is not signed: it
+    /// (`--cleanup=verbatim`, so a note's line starting with `#` stays), but for its closing
+    /// keywords, every one defused: such a commit, once merged into the default branch, would
+    /// close the issue it names, and the pull request's body alone says which issue the work
+    /// closes (docs/design.md, "Closing keywords"). It is not signed: it
     /// runs on the page's request thread or an agent's reader thread, where a signer asking for
     /// a passphrase would stall every request or the run, and it is Postil's snapshot, not the
     /// engineer's commit. The author follows the git config.
@@ -2344,7 +2348,7 @@ impl Repo {
                     "--no-verify",
                     "--cleanup=verbatim",
                     "--message",
-                    message,
+                    &defuse(message, None, Markup::Plain),
                 ],
             )?;
         }

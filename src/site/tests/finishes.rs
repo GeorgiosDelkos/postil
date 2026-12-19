@@ -186,6 +186,39 @@ fn a_pull_request_is_opened_with_the_title_and_text_its_agent_wrote() {
     );
 }
 
+/// An agent's text that names other issues with closing keywords ("whoever fixes #1") opens a
+/// pull request that closes the issue it built and no other: every other keyword has a word
+/// joiner after its first letter, code spans are left as written, and the Hub reads the body
+/// as GitHub would, as closing the one issue.
+#[test]
+fn a_pull_request_closes_the_issue_it_built_and_no_other() {
+    let (_repo, site, nudges, gh, _bare) = published("finish-strays", "pipeline-pr-strays");
+    let id = start(&site, &issue("easy", 61, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(ask(&site, "pr", &id).0, StatusCode::OK);
+    settled(&site, &nudges, &id);
+
+    let j = crate::github::closing::JOINER;
+    assert!(
+        calls(&gh).contains(&format!(
+            "--title Split the slot lock, which f{j}ixes #3 (#61) --body-file -"
+        )),
+        "{}",
+        calls(&gh)
+    );
+    let body = fs::read_to_string(gh.join("body")).unwrap();
+    assert_eq!(
+        body,
+        format!(
+            "Closes #61\n\nImplemented in Postil (Easy Lane, thread {id}).\n\nWhoever f{j}ixes #1 \
+             should shorten the comment. C{j}loses: owner/repo#2.\n\n`fixes #4` is code.\n\n\
+             ### Changes\n- `A` `implemented.txt`\n"
+        )
+    );
+    let repo = Some(("github.com", "owner/repo"));
+    assert_eq!(crate::hub::closing_issue_numbers(&body, repo), vec![61]);
+}
+
 /// The judge that fixes writes last: the text it writes of the work replaces the
 /// implementer's, and its verdicts are read as they were.
 #[test]

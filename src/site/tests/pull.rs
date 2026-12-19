@@ -120,6 +120,30 @@ pub(super) fn settled(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> ser
     }
 }
 
+/// A note thread's pull request is the engineer's: their title and notes keep a closing
+/// keyword as they wrote it, as a pull request they wrote on GitHub would.
+#[test]
+fn a_note_thread_s_pull_request_keeps_the_engineer_s_closing_keywords() {
+    let (_repo, site, nudges, gh, _bare) = published("pull-keeps-keywords");
+    sent(&site, &nudges, "Fixes #3 in the parser\nIt also closes #4.");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    settled(&site, &nudges, "R1");
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(
+        calls.contains("--title Fixes #3 in the parser --body-file -"),
+        "{calls}"
+    );
+    let pr_body = fs::read_to_string(gh.join("body")).unwrap();
+    assert!(
+        pr_body.contains("Fixes #3 in the parser\nIt also closes #4."),
+        "{pr_body}"
+    );
+    assert!(
+        !pr_body.contains(crate::github::closing::JOINER),
+        "{pr_body}"
+    );
+}
+
 #[test]
 fn open_pull_request_pushes_the_branch_and_opens_a_draft_into_the_base_branch() {
     let (repo, site, nudges, gh, bare) = published("pull-open");

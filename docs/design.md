@@ -1971,6 +1971,44 @@ engineer turns on one by one.
     implementer's reply, the changed files and the checks. Of a reply only the last message
     is taken, never what the agent said in the middle of its turn, and without its report
     and marks; when that leaves nothing, the summary says only which issue it resolves.
+- **Closing keywords.** GitHub closes every issue a merged pull request's title, body or
+  commits name after a closing keyword (`close`, `fix`, `resolve` and their `-s`/`-d` forms,
+  any case, a `:` allowed) with `#N`, `owner/repo#N` or an issue's URL. An agent's account of
+  its work may name another issue that way ("whoever fixes #1 should shorten the comment"),
+  which merging would close, and which the Hub, reading the same words, would take as that
+  issue's pull request (Autopilot then skips it as a duplicate). So every text Postil writes
+  to GitHub goes through one helper (`src/github/closing.rs`, `defuse`), which puts U+2060
+  WORD JOINER after the first letter of each keyword that points at an issue:
+  - a pipeline's pull request keeps the one `#N` of the issue it builds (`Closes #N`, and
+    `Resolves #N` in a summary Postil writes); every other keyword in its title and body,
+    the agent's words included, is broken. A reference to the same issue in another form
+    (`owner/repo#N`, a URL) is broken too: the `Closes #N` line is enough;
+  - a pull request opened from a note thread keeps the engineer's notes and title as they
+    wrote them, a keyword included, as a pull request a person writes on GitHub would; the
+    files and checks the agent's report adds close nothing;
+  - every commit Postil makes in a thread's worktree (`Repo::commit_all`: the snapshots of
+    runs, whose messages quote a follow-up's or the engineer's words, and the merges of the
+    base branch) closes nothing: a commit merged into the default branch closes what it
+    names, and the pull request's body alone says which issue the work closes. A commit
+    message is no Markdown, so a keyword in backticks is broken there too.
+
+  In a title or body a keyword in a code span or a fenced block is left as written: GitHub
+  does not read it there, and the code stays as it can be copied. A backslash before a
+  backtick makes it literal, opening no span, and a fence indented by four columns or more
+  is indented code, not a fence (these two rules are the defusing's own: the Hub's reading
+  is unchanged). A body that is cut to GitHub's length is defused after the cut, since a cut
+  inside a code span leaves a backtick that opens nothing. A word joiner, rather than
+  rewording to "fix for #1", because it changes nothing a reader sees, wraps no line, keeps
+  the reference a link, and works the same for every keyword and case; a zero-width joiner
+  (U+200D) was not taken, as it joins emoji and some scripts' letters. Defusing twice is
+  defusing once. Merges Postil asks for (`gh pr merge`) pass no message of their own, so a
+  squash commit takes the defused title and body. Reviews and comments close nothing on
+  GitHub and are left alone.
+
+  The Hub says an issue has a pull request by reading open pull requests' titles and bodies
+  itself (`hub.rs`, `closing_issue_numbers`), as GitHub does, not GitHub's
+  `closingIssuesReferences`; a defused keyword is none to it either. A pull request a person
+  wrote with a stray keyword still links the issue it names, as GitHub would close it.
 - **What Autopilot does when its pipeline completes.** A pipeline records the rule that
   launched it. One an engineer started stops where it always did, at Open PR or Push. One
   Autopilot launched takes one more step by itself, once, as its rule promises:
