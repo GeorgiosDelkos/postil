@@ -136,7 +136,8 @@ pub(crate) struct AgentSession {
     pub(crate) model: Option<String>,
     /// The session's working directory, the thread's worktree.
     pub(crate) cwd: PathBuf,
-    /// Whether the session got hippius-mem's MCP server.
+    /// Whether the session was asked with hippius-mem's MCP server: an agent may have
+    /// refused it.
     pub(crate) mcp: bool,
     /// Whether the agent ran in the sandbox of an untrusted checkout.
     pub(crate) sandboxed: bool,

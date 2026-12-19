@@ -831,7 +831,8 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
      `threads.json`), a new process of the same agent reopens it (`session/resume`, else
      `session/load`) and gets the words alone. Only when everything it was opened under is
      the same: the agent, its command and its model in Settings, the worktree, whether team
-     memory is given, and the sandbox; and when that run ended (a failed turn may have broken
+     memory is asked for (an agent that refused it is asked again, and its refusal falls back
+     as below), and the sandbox; and when that run ended (a failed turn may have broken
      the session), and, in a pipeline's thread, no stage ran after it. A thread keeps the
      session of the agent that wrote its work, one that offers a way to reopen it: a run of
      notes, a follow-up, or a pipeline's implementer. A reviewer's, a judge's, a planner's, an
@@ -1000,7 +1001,7 @@ patterns.
   clones no build folders and cannot be applied, reviewed or opened as a pull request); and
   `session`, the ACP session a follow-up reopens (section "Follow-ups"): its `id`, `run`, the
   latest run sent to it, the `agent`, `command` and `model` it ran, its `cwd`, and whether it
-  got team memory (`mcp`) and ran in the sandbox (`sandboxed`). Only version 8 is read, and
+  was asked with team memory (`mcp`) and ran in the sandbox (`sandboxed`). Only version 8 is read, and
   versions 6 and 7, which lack only `lastPushedAt` (added in 7) and `session` (added in 8) and
   are read as they are (decided with the owner on 2026-12-10 that no older shape is read; each
   is the shape of 8 with optional fields fewer, an exception the owner approved on 2026-12-19,

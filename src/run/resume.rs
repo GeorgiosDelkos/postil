@@ -45,6 +45,7 @@ pub(super) struct ReopenFrom {
 pub(super) struct OpenedUnder<'a> {
     pub(super) choice: &'a AgentChoice,
     pub(super) cwd: &'a std::path::Path,
+    /// Whether the agent is asked with team memory's MCP server, whether or not it takes it.
     pub(super) mcp: bool,
     pub(super) sandboxed: bool,
 }

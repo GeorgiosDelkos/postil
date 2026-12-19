@@ -138,7 +138,10 @@ impl Runner {
                 }
                 Ok(opened) => {
                     let session = resume::reopenable(&opened.agent);
-                    let mcp = !servers.is_empty() && opened.servers_refused.is_none();
+                    // Whether the agent was asked with team memory, which a follow-up asks
+                    // the same way: one that refused it is reopened with it asked again, and
+                    // refuses it as it did, saying so.
+                    let mcp = !servers.is_empty();
                     let (choice, thread, run) = (
                         pending.agent.clone(),
                         pending.thread.clone(),

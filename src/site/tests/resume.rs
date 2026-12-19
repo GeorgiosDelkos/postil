@@ -6,13 +6,13 @@ use super::runs::kinds;
 use super::*;
 
 /// The fake agent in `scenario`, keeping its sessions in a file of `repo`'s git dir.
-fn keeping(repo: &TempRepo, scenario: &str) -> String {
+pub(super) fn keeping(repo: &TempRepo, scenario: &str) -> String {
     let store = repo.root.join(".git/fake-sessions.json");
     format!("{scenario} {}", store.display())
 }
 
 /// Asks run `of` to follow up with `text`, and returns the follow-up once it ended, its id `id`.
-fn follow_up(
+pub(super) fn follow_up(
     site: &Site,
     nudges: &mpsc::Receiver<()>,
     of: &str,
@@ -31,7 +31,7 @@ fn reminded(words: &str) -> String {
 }
 
 /// The session the thread that starts with `first` keeps, as `threads.json` holds it.
-fn kept_session(repo: &TempRepo, first: &str) -> serde_json::Value {
+pub(super) fn kept_session(repo: &TempRepo, first: &str) -> serde_json::Value {
     let file = repo.root.join(".git/postil/threads.json");
     let record: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     record["threads"]
@@ -44,7 +44,7 @@ fn kept_session(repo: &TempRepo, first: &str) -> serde_json::Value {
 }
 
 /// A fresh agent's prompt of a follow-up: the thread so far, then the words.
-fn assert_told_the_thread(run: &serde_json::Value, words: &str) {
+pub(super) fn assert_told_the_thread(run: &serde_json::Value, words: &str) {
     let got = kinds(run)
         .into_iter()
         .find(|kind| kind.starts_with("message:got "))
@@ -351,4 +351,31 @@ fn a_memory_draft_leaves_the_thread_s_session_to_its_author() {
         "{draft}"
     );
     assert_eq!(kept_session(&repo, "R1"), session);
+}
+
+/// A session opened under another sandbox than a follow-up's agent would get is never
+/// reopened: the follow-up starts a fresh agent, told the thread, with no notice.
+#[test]
+fn a_session_opened_under_another_sandbox_is_not_reopened() {
+    let repo = TempRepo::new("resume-sandbox");
+    repo.write("a.txt", "a\n");
+    let scenario = keeping(&repo, "resumable");
+    let (site, nudges) = run_site(&repo, &scenario);
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    drop(site);
+    // As a session of an untrusted checkout's agent would say.
+    let file = repo.root.join(".git/postil/threads.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let sandboxed = &mut record["threads"][0]["session"]["sandboxed"];
+    assert_eq!(*sandboxed, false);
+    *sandboxed = true.into();
+    fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    let (site, nudges) = run_site(&repo, &scenario);
+    let second = follow_up(&site, &nudges, "R1", "and more", "R2");
+    assert_told_the_thread(&second, "and more");
+    assert_eq!(second["sessionNotice"], serde_json::Value::Null, "{second}");
+    assert_eq!(kept_session(&repo, "R1")["sandboxed"], false);
 }

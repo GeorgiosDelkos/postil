@@ -3824,3 +3824,65 @@ fn a_server_whose_warmup_hangs_twice_in_a_row_is_not_started_again_until_rescan(
         wait_gone(sleeper.trim());
     }
 }
+
+// ---- Reopening a session with team memory (run/resume.rs) ------------------------------------
+
+/// A session asked with team memory is reopened asked with it again while team memory stays
+/// on; once it is off, a follow-up starts a fresh agent, told the thread, with no notice:
+/// nothing failed.
+#[test]
+fn a_session_with_team_memory_is_reopened_only_while_team_memory_is_on() {
+    use super::resume::{assert_told_the_thread, follow_up, keeping, kept_session};
+    let repo = TempRepo::new("memory-reopen");
+    repo.write("a.txt", "a\n");
+    let scenario = keeping(&repo, "resumable-exits");
+    let (site, nudges, agents) = memory_runs(&repo, &scenario, TeamMemory::On);
+    post_note(&site, "a.txt", 1, 1, "one");
+    let first = sent(&site, &nudges, "N1");
+    assert_eq!(servers_of(&first), serde_json::json!([agents.server()]));
+    assert_eq!(kept_session(&repo, "R1")["mcp"], true);
+
+    let second = follow_up(&site, &nudges, "R1", "and more", "R2");
+    assert!(
+        super::runs::kinds(&second).contains(&"message:reopened by session/resume".to_owned()),
+        "{second}"
+    );
+    let reopened = sessions(&second);
+    assert_eq!(
+        reopened.last().unwrap()["mcpServers"],
+        serde_json::json!([agents.server()]),
+        "asked with team memory again: {second}"
+    );
+
+    set_memory_agent(&site, &scenario, TeamMemory::Off);
+    let third = follow_up(&site, &nudges, "R2", "once more", "R3");
+    assert_told_the_thread(&third, "once more");
+    assert_eq!(third["sessionNotice"], serde_json::Value::Null, "{third}");
+    assert_eq!(kept_session(&repo, "R1")["mcp"], false);
+}
+
+/// An agent that refused team memory is reopened asked with it all the same, as a new agent
+/// would be asked: it refuses again, and the follow-up says both that its conversation could
+/// not be reopened and that it has no team memory.
+#[test]
+fn an_agent_that_refused_team_memory_is_asked_again_and_says_why_it_starts_fresh() {
+    use super::resume::{assert_told_the_thread, follow_up, keeping, kept_session};
+    let repo = TempRepo::new("memory-reopen-refused");
+    repo.write("a.txt", "a\n");
+    let scenario = keeping(&repo, "resumable-refuses-servers");
+    let (site, nudges, _agents) = memory_runs(&repo, &scenario, TeamMemory::On);
+    post_note(&site, "a.txt", 1, 1, "one");
+    let first = sent(&site, &nudges, "N1");
+    assert_ne!(first["memoryNotice"], serde_json::Value::Null, "{first}");
+    assert_eq!(kept_session(&repo, "R1")["mcp"], true, "asked with it");
+
+    let second = follow_up(&site, &nudges, "R1", "and more", "R2");
+    assert_eq!(second["status"], "ended", "{second}");
+    assert_told_the_thread(&second, "and more");
+    let notice = second["sessionNotice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("session/resume failed: the agent refused session/resume: MCP servers"),
+        "{notice}"
+    );
+    assert_ne!(second["memoryNotice"], serde_json::Value::Null, "{second}");
+}

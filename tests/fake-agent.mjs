@@ -107,6 +107,7 @@ const agentCapabilities = () => {
     case "session-capabilities":
     case "resumable":
     case "resumable-exits":
+    case "resumable-refuses-servers":
     case "resume-refused":
     case "resume-exits":
       return {
@@ -138,8 +139,17 @@ const agentCapabilities = () => {
 // its reply, as Antigravity's did on 2026-12-18; "resumable-exits" exits after each turn, so
 // the app holds no live agent for its next follow-up. "resume-refused" refuses every reopen,
 // as an agent whose store lost the session does, and exits after each turn too; "resume-exits"
-// exits as it is asked to reopen one.
-const REOPENS = ["resumable", "resumable-exits", "loadable", "resume-refused", "resume-exits"];
+// exits as it is asked to reopen one. "resumable-refuses-servers" reopens as "resumable-exits"
+// does, but refuses a session, new or reopened, that names MCP servers, as "refuse-servers"
+// does.
+const REOPENS = [
+  "resumable",
+  "resumable-exits",
+  "resumable-refuses-servers",
+  "loadable",
+  "resume-refused",
+  "resume-exits",
+];
 const sessionStore =
   extra[0] ??
   join(
@@ -167,6 +177,9 @@ const saveSession = () => {
 };
 const reopen = (id, method, params) => {
   if (scenario === "resume-exits") return process.exit(4);
+  if (scenario === "resumable-refuses-servers" && params.mcpServers.length > 0) {
+    return send({ id, error: { code: -32602, message: "MCP servers are disabled" } });
+  }
   const stored = storedSessions()[params.sessionId];
   if (scenario === "resume-refused" || stored === undefined) {
     return send({
@@ -422,6 +435,10 @@ async function prompt(id, params) {
   if (model !== null) say(`model ${model}`);
   say(`got ${blocks.join(" | ")}`);
   say(`prompt ${prompts}`);
+  // The sessions this process was asked for, new or reopened, so a test sees their servers.
+  if (scenario === "resumable-exits" || scenario === "resumable-refuses-servers") {
+    say(`sessions ${JSON.stringify(sessions)}`);
+  }
   switch (scenario) {
     case "pipeline":
     case "pipeline-describes":
@@ -1329,6 +1346,7 @@ async function prompt(id, params) {
       return;
     case "exit-after-turn":
     case "resumable-exits":
+    case "resumable-refuses-servers":
     case "resume-refused":
       send({ id, result: { stopReason: "end_turn" } });
       return process.exit(0);
@@ -1562,7 +1580,10 @@ const handle = (line) => {
       if (scenario === "no-session-id") return send({ id: message.id, result: {} });
       // An agent whose configuration forbids MCP servers from the client refuses a session
       // that names any, as the schema lets it; "refuse-sessions" refuses every session.
-      if (scenario === "refuse-servers" && message.params.mcpServers.length > 0) {
+      if (
+        (scenario === "refuse-servers" || scenario === "resumable-refuses-servers") &&
+        message.params.mcpServers.length > 0
+      ) {
         return send({
           id: message.id,
           error: { code: -32602, message: "MCP servers are disabled" },
