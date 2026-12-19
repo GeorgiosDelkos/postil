@@ -134,6 +134,32 @@ fn a_session_is_reopened_by_a_new_process_with_resume_else_load() {
     }
 }
 
+/// A reopen answered with a `null` result, which the schema allows, reopens the session: it
+/// reports no settings, so the model asked for is the one taken to be on.
+#[test]
+fn a_reopen_answered_with_no_result_reopens_the_session() {
+    let dir = TempDir::new("acp-reopen-null");
+    let command = format!(
+        "node {} resumable-null {}",
+        fake_agent().display(),
+        sessions_file(&dir).display()
+    );
+    let (first, events) = open(&command, None).unwrap();
+    let session = first.agent.session_id().to_owned();
+    turn(&first.agent, &events, "one");
+    drop(first);
+
+    let (again, events) = open(&command, Some(&session)).unwrap();
+    assert_eq!(again.reopened, Reopened::Resumed);
+    assert_eq!(again.agent.model(), Some("pro"));
+    let told = turn(&again.agent, &events, "two");
+    assert_eq!(
+        told.last().map(String::as_str),
+        Some("prompt 2"),
+        "{told:?}"
+    );
+}
+
 /// A session that cannot be reopened (the agent offers no way to, or refuses the one asked
 /// for, or does not know the session) is replaced by a new one in the same process, which says
 /// why; an agent that exits as it reopens one fails the open.

@@ -108,6 +108,7 @@ const agentCapabilities = () => {
     case "resumable":
     case "resumable-exits":
     case "resumable-refuses-servers":
+    case "resumable-null":
     case "resume-refused":
     case "resume-exits":
       return {
@@ -141,11 +142,12 @@ const agentCapabilities = () => {
 // as an agent whose store lost the session does, and exits after each turn too; "resume-exits"
 // exits as it is asked to reopen one. "resumable-refuses-servers" reopens as "resumable-exits"
 // does, but refuses a session, new or reopened, that names MCP servers, as "refuse-servers"
-// does.
+// does. "resumable-null" reopens as "resumable" does, but answers with a `null` result.
 const REOPENS = [
   "resumable",
   "resumable-exits",
   "resumable-refuses-servers",
+  "resumable-null",
   "loadable",
   "resume-refused",
   "resume-exits",
@@ -210,7 +212,8 @@ const reopen = (id, method, params) => {
   if (method === "session/load") {
     for (let n = 1; n < prompts; n += 1) replay(n);
   }
-  send({ id, result: { configOptions: configOptions(model ?? "m") } });
+  if (scenario === "resumable-null") send({ id, result: null });
+  else send({ id, result: { configOptions: configOptions(model ?? "m") } });
   // The rest of the replay, after the reply: the last turn, again four times 100 ms apart, so
   // it outlasts one quiet spell the app waits for. A prompt that came sooner waits for it, so
   // it lands in that turn when the app did not wait the replay out.

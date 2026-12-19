@@ -843,7 +843,11 @@ work (`POST /api/run/follow {of, text}`, `Runner::follow_up`). Decided with the 
      words, with the edited files linked; the follow-up's dialog says so. A session that
      could not be reopened (the agent refused it, did not know it, offers no way to reopen
      one, or exited as it tried) falls back to this, and the follow-up's dialog says why
-     (`sessionNotice`, not in the log); its log holds the words alone, as it was sent.
+     (`sessionNotice`); its log's header holds the words alone, as the run was sent, and a
+     `sessionNotice` entry says why they went to a new agent, so the dialog says so after a
+     restart too. Two windows can briefly hold one session, a window's kept agent and another
+     window's reopening process; the thread's lock lets one run at a time, and a kept agent
+     goes on only for a follow-up of the run it ran, so neither goes on from a turn it missed.
 
   Which agents can reopen a session, as probed on 2026-12-18 (team memory has the details):
   claude-agent-acp 0.118.1, agy 1.6.0 (Antigravity), Grok 1.0.112, OpenCode 1.19.6 and

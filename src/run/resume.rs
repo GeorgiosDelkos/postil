@@ -26,7 +26,7 @@ use crate::error::Result;
 use crate::lane::StageKind;
 use crate::notes::Prompt;
 use crate::run::Runner;
-use crate::run::log::{Run, Status};
+use crate::run::log::{Entry, Run, Status};
 use crate::run::pipeline::PipelineRun;
 use crate::run::slots::Pending;
 use crate::settings::TeamMemory;
@@ -167,7 +167,8 @@ impl Pending {
     /// becomes the one a fresh agent is told the thread with, and its dialog says why.
     pub(super) fn fall_back(&mut self, from: ReopenFrom, why: &str) {
         self.prompt = from.fresh;
-        self.run.state().session_notice = Some(not_reopened(&self.agent.name, why));
+        let notice = not_reopened(&self.agent.name, why);
+        self.run.record(Entry::SessionNotice { notice });
     }
 }
 

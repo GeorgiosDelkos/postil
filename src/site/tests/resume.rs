@@ -221,6 +221,11 @@ fn a_session_that_cannot_be_reopened_falls_back_to_a_fresh_agent_and_says_why() 
         assert!(notice.contains(why), "{scenario}: {notice}");
         // The new session is the one kept now.
         assert_eq!(kept_session(&repo, "R1")["run"], "R2", "{scenario}");
+        // The log says so: read back after a restart, the follow-up still says why.
+        drop(site);
+        let (site, _nudges) = run_site(&repo, &scenario);
+        let read = get_json(&site, &format!("{RUN}?id=R2"));
+        assert_eq!(read["sessionNotice"], notice, "{scenario}: {read}");
     }
 }
 

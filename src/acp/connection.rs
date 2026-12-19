@@ -323,8 +323,9 @@ impl Starting {
         };
         let reopened = self
             .process
-            .call::<_, ReopenSessionResult>(method, &params, self.timeout)
+            .call::<_, Option<ReopenSessionResult>>(method, &params, self.timeout)
             .and_then(|reply| {
+                let reply = reply.unwrap_or_default();
                 if method == "session/load" {
                     self.process.wait_replay_out();
                 }

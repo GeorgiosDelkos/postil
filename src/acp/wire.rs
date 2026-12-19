@@ -267,8 +267,9 @@ pub(crate) struct ReopenSessionParams<'a> {
 
 /// The answer to `session/resume` or `session/load`: the session's settings, as `session/new`
 /// gives them, and no session id, which Grok's and OpenCode's adapters leave out (probed
-/// 2026-12-18): the session is the one asked for.
-#[derive(Debug, Deserialize)]
+/// 2026-12-18): the session is the one asked for. A `null` result, which the schema allows
+/// for a reply with nothing to say, reads as one with no settings ([`Default`]).
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReopenSessionResult {
     #[serde(default)]
