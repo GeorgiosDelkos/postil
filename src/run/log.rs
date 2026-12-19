@@ -1054,8 +1054,9 @@ impl Run {
     /// Asks this run's author, whose turn ended well with no report (`problem`), for it in a
     /// turn of its own (`ask`, true once the prompt is sent), and logs that it was asked
     /// ([`Entry::ReportAsked`]), keeping what the turn that ended used (`tokens`, `cost`) for
-    /// the run's total. Under one hold of the state, so a run that ended meanwhile is asked
-    /// nothing. False, with nothing logged, when the run ended or `ask` failed.
+    /// the run's total. Under one hold of the state, so a run that ended, or that the engineer
+    /// asked to stop, meanwhile is asked nothing. False, with nothing logged, then or when `ask`
+    /// failed.
     pub(super) fn record_report_asked(
         &self,
         problem: String,
@@ -1064,7 +1065,8 @@ impl Run {
         ask: impl FnOnce() -> bool,
     ) -> bool {
         let mut state = self.state();
-        if !state.live() || !ask() {
+        // A Stop that came after the reply was read, before this hold, is seen here.
+        if !state.may_ask_for_report() || !ask() {
             return false;
         }
         state.usage.record_turn(tokens, cost);

@@ -409,6 +409,21 @@ fn a_run_the_engineer_stopped_is_not_asked_for_its_report() {
     let asked = create(&runs, "p");
     asked.state().cancel_asked = Some(Instant::now());
     assert!(!asked.state().may_ask_for_report());
+    // A Stop that comes after the reply was read, before the ask, sends no prompt.
+    let late = create(&runs, "p");
+    late.state().cancel_asked = Some(Instant::now());
+    assert!(
+        !late.record_report_asked("stopped".to_owned(), None, None, || {
+            panic!("a stopped run is asked nothing")
+        })
+    );
+    assert!(
+        !late
+            .state()
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::ReportAsked { .. }))
+    );
 }
 
 #[test]

@@ -224,7 +224,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         && !sidecar
         && !planning
         && let Some(run) = &run
-        && runner.is_pipeline(id)
+        && runner.is_running_stage(id, &run.state().header.id)
         && ask_for_report(&runner, id, generation, run, &event, &root_path)
     {
         (runner.notify)();
@@ -1942,10 +1942,11 @@ fn missing_report(run: &Run, root: &Path) -> Option<String> {
 /// Asks the agent of thread `id`, number `generation`, for the report its turn of `run`, which
 /// `event` ended well, holds none of ([`missing_report`], with `root` the worktree), in a turn
 /// of its own ([`report::ASK_MISSING`]), and logs that it was asked, with what the turn that
-/// ended used. Checked and asked under one hold of the slots, so no Stop, replacement or close
-/// comes between. False when it was not asked: the reply holds a report, the agent was let
-/// go, is not ready, or no longer runs `run`, or the prompt could not be sent; the turn's end
-/// is then logged as any other is.
+/// ended used. Asked under one hold of the slots, the Stop checked again under the run's
+/// state ([`Run::record_report_asked`]), so no Stop, replacement or close comes between.
+/// False when it was not asked: the reply holds a report, the agent was let go, is not ready,
+/// or no longer runs `run`, the engineer asked it to stop, or the prompt could not be sent;
+/// the turn's end is then logged as any other is.
 #[expect(
     clippy::too_many_arguments,
     reason = "internal helper split out of `on_event`, taking what it already holds"
