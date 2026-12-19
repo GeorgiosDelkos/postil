@@ -876,16 +876,25 @@ test("an issue's evaluation of it as it is says which open issue it repeats, and
 test("the team row says who wrote a pull request Postil opened, for its review only", async () => {
   const { reviewAuthorNote } = await import("./hub.js");
   const pr = { kind: "pullRequest", number: 7 };
-  const preview = { stages: [], author: "Claude" };
+  const preview = { stages: [], authors: ["Claude"] };
   assert.equal(
     reviewAuthorNote(pr, "middle", "review", preview),
     "Written by Claude; reviewed by another agent when one is on",
   );
-  // A fix writes to it, and a custom team is the engineer's own choice.
+  assert.equal(
+    reviewAuthorNote(pr, "hard", "review", { stages: [], authors: ["Claude", "Codex"] }),
+    "Written by Claude and Codex; reviewed by another agent when one is on",
+  );
+  // A fix writes to it, and agents the engineer chose are their own choice; a custom team
+  // left as its base lane's avoids the authors as that lane does.
   assert.equal(reviewAuthorNote(pr, "middle", "fix", preview), null);
-  assert.equal(reviewAuthorNote(pr, "custom", "review", preview), null);
+  assert.equal(reviewAuthorNote(pr, "custom", "review", preview, [{ agent: "Codex" }]), null);
+  assert.equal(
+    reviewAuthorNote(pr, "custom", "review", preview, null),
+    "Written by Claude; reviewed by another agent when one is on",
+  );
   // Not opened by Postil, an issue, or no preview yet.
-  assert.equal(reviewAuthorNote(pr, "easy", "review", { stages: [], author: null }), null);
+  assert.equal(reviewAuthorNote(pr, "easy", "review", { stages: [], authors: [] }), null);
   assert.equal(reviewAuthorNote({ kind: "issue" }, "easy", "review", preview), null);
   assert.equal(reviewAuthorNote(pr, "easy", "review", null), null);
 });

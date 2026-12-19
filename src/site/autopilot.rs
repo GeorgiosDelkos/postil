@@ -423,34 +423,34 @@ impl Site {
             })
     }
 
-    /// The agent that wrote pull request `number` of the repository at `repo_path` (at `url`),
-    /// when Postil opened it there ([`crate::run::Runner::pr_author`]): its review prefers
-    /// another ([`lane::resolve_review_stages`]).
-    pub(super) fn pr_author(
+    /// The agents that wrote pull request `number` of the repository at `repo_path` (at
+    /// `url`), when Postil opened it there ([`crate::run::Runner::pr_authors`]): its review
+    /// prefers others ([`lane::resolve_review_stages`]).
+    pub(super) fn pr_authors(
         &self,
         repo_path: &str,
         number: u64,
         url: &str,
-    ) -> Option<crate::agents::AgentChoice> {
+    ) -> Vec<crate::agents::AgentChoice> {
         self.runner_for_repo(Path::new(repo_path))
-            .ok()?
-            .pr_author(number, url)
+            .map_or_else(|_| Vec::new(), |runner| runner.pr_authors(number, url))
     }
 
     /// Whether pull request `item` was reviewed at the commit it is at already, or is being
     /// reviewed, so that marking a reviewed draft ready reviews it again only once a new commit
-    /// comes: as the review pipelines at that commit, started here or in another window, say
+    /// comes: as the repository's review pipelines at that commit, started here or in another
+    /// window, and those completed there since cleared, say
     /// ([`crate::run::Runner::reviewed_at_head`]: one that failed or was stopped reviewed
-    /// nothing); with none left, as Autopilot's history says
+    /// nothing). Only when the repository cannot be opened, as Autopilot's history says
     /// ([`autopilot::AutopilotManager::has_reviewed_head`]).
     fn reviewed_at_head(&self, item: &HubItem) -> bool {
         let Some(head) = item.head_oid.as_deref() else {
             return false;
         };
-        self.runner_for_repo(Path::new(&item.repo_path))
-            .ok()
-            .and_then(|runner| runner.reviewed_at_head(item.number, head))
-            .unwrap_or_else(|| self.autopilot.has_reviewed_head(item))
+        match self.runner_for_repo(Path::new(&item.repo_path)) {
+            Ok(runner) => runner.reviewed_at_head(item.number, head),
+            Err(_) => self.autopilot.has_reviewed_head(item),
+        }
     }
 
     fn autopilot_quota_block(
@@ -464,19 +464,20 @@ impl Site {
         } else {
             item.kind
         };
-        let author = (stage_kind == WorkKind::PullRequest)
-            .then(|| self.pr_author(&item.repo_path, item.number, &item.url))
-            .flatten();
-        let stages =
-            match lane::resolve_review_stages(settings, plan.lane, stage_kind, author.as_ref()) {
-                Ok(stages) => stages,
-                Err(err) => {
-                    return Some((
-                        AutopilotOutcome::Failed,
-                        format!("Stage resolution failed: {}", error_chain(&err)),
-                    ));
-                }
-            };
+        let authors = if stage_kind == WorkKind::PullRequest {
+            self.pr_authors(&item.repo_path, item.number, &item.url)
+        } else {
+            Vec::new()
+        };
+        let stages = match lane::resolve_review_stages(settings, plan.lane, stage_kind, &authors) {
+            Ok(stages) => stages,
+            Err(err) => {
+                return Some((
+                    AutopilotOutcome::Failed,
+                    format!("Stage resolution failed: {}", error_chain(&err)),
+                ));
+            }
+        };
         let agents: Vec<&str> = stages.iter().map(|s| s.agent.as_str()).collect();
         let threshold = f64::from(
             settings

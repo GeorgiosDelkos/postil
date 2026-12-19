@@ -221,6 +221,82 @@ pub(super) fn other_owner_alive(file: &Path, pid: u32) -> bool {
 }
 
 /// Advisory lock path alongside `<git dir>/postil/pipelines.json`.
+/// The version of [`ReviewedHeadsFile`].
+const REVIEWED_HEADS_VERSION: u32 = 1;
+
+/// How many reviewed commits [`ReviewedHeadsFile`] keeps, the oldest dropped first.
+const MAX_REVIEWED_HEADS: usize = 500;
+
+/// `reviewed-heads.json`, beside `pipelines.json`: the commits of pull requests a read-only
+/// review completed at, once its pipeline left the list (cleared or pruned), so that
+/// Autopilot does not review the same commit again ([`super::Runner::reviewed_at_head`]). A
+/// review that failed or was stopped reviewed nothing, and is not kept.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewedHeadsFile {
+    version: u32,
+    heads: Vec<ReviewedHead>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewedHead {
+    number: u64,
+    head: String,
+}
+
+fn reviewed_heads_file(file: &Path) -> PathBuf {
+    file.with_file_name("reviewed-heads.json")
+}
+
+/// The commit pipeline `p` completed a read-only review of a pull request at, if it did.
+fn reviewed_head(p: &PipelineRun) -> Option<ReviewedHead> {
+    let review =
+        p.kind == WorkKind::PullRequest && !p.writable_pr && p.status == PipelineStatus::Completed;
+    let head = p.head_oid.as_ref().filter(|_| review)?;
+    Some(ReviewedHead {
+        number: p.number,
+        head: head.clone(),
+    })
+}
+
+/// Keeps the commits that `gone`, pipelines leaving `file`, completed reviews at. Called under
+/// the pipelines lock, which keeps two saves from losing each other's.
+pub(super) fn remember_reviewed_heads(file: &Path, gone: &[&PipelineRun]) {
+    let reviewed: Vec<ReviewedHead> = gone.iter().filter_map(|p| reviewed_head(p)).collect();
+    if reviewed.is_empty() {
+        return;
+    }
+    let heads_file = reviewed_heads_file(file);
+    let mut stored = match load_versioned::<ReviewedHeadsFile>(&heads_file, REVIEWED_HEADS_VERSION)
+    {
+        Stored::Current(stored) => stored,
+        Stored::Nothing => ReviewedHeadsFile::default(),
+        Stored::Newer => return,
+    };
+    for head in reviewed {
+        if !stored.heads.contains(&head) {
+            stored.heads.push(head);
+        }
+    }
+    let over = stored.heads.len().saturating_sub(MAX_REVIEWED_HEADS);
+    stored.heads.drain(..over);
+    stored.version = REVIEWED_HEADS_VERSION;
+    drop(save_json(&heads_file, &stored));
+}
+
+/// Whether a review that left `file` completed at commit `head` of pull request `number`
+/// ([`remember_reviewed_heads`]).
+pub(super) fn reviewed_head_in(file: &Path, number: u64, head: &str) -> bool {
+    match load_versioned::<ReviewedHeadsFile>(&reviewed_heads_file(file), REVIEWED_HEADS_VERSION) {
+        Stored::Current(stored) => stored
+            .heads
+            .iter()
+            .any(|kept| kept.number == number && kept.head == head),
+        Stored::Nothing | Stored::Newer => false,
+    }
+}
+
 pub(super) fn pipelines_lock_file(file: &Path) -> PathBuf {
     file.with_extension("lock")
 }
@@ -613,6 +689,7 @@ fn save_pipelines_dropping_with_stamp(
     // superseded by it, and Autopilot reviews each push, so it counts as any other.
     let mut finished = 0usize;
     let mut pruned: Vec<String> = Vec::new();
+    let mut pruned_runs: Vec<&PipelineRun> = Vec::new();
     let mut unposted_reviews: HashSet<u64> = HashSet::new();
     let mut pending_decisions: HashSet<(WorkKind, u64)> = HashSet::new();
     pipelines.retain(|p| {
@@ -634,6 +711,7 @@ fn save_pipelines_dropping_with_stamp(
         let kept = finished <= MAX_FINISHED_PIPELINES;
         if !kept {
             pruned.push(p.id.clone());
+            pruned_runs.push(*p);
         }
         kept
     });
@@ -646,6 +724,7 @@ fn save_pipelines_dropping_with_stamp(
     };
     let saved = save_json(file, &stored).is_ok();
     if saved {
+        remember_reviewed_heads(file, &pruned_runs);
         if let Some(stamp_slot) = last_stamp {
             // Only cache a stamp when we held `pipelines.lock` and every written pipeline lives
             // in `map`: if disk holds another window's or sibling runner's pipelines outside

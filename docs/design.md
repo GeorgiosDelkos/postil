@@ -1676,25 +1676,31 @@ engineer turns on one by one.
   raises its event, which reviews it again only if a commit came since: a review that ran or
   runs at the commit it is at, Autopilot's or one the engineer started, in this window or
   another, makes the review a duplicate (`skippedDuplicate`, "PR #7 was reviewed at this
-  commit already"). One that failed or was stopped reviewed nothing; with no review pipeline
-  left at that commit, Autopilot's history says whether it launched one (a pull request's
-  revision ends with its head commit). A draft's review waits for no checks (below): a
-  repository's CI often skips drafts, and a review that waited for checks that never run
-  would wait 15 minutes for nothing; its CI runs once it is marked ready. It still waits for
-  a fix of failing checks that is coming.
+  commit already"). One that failed or was stopped reviewed nothing. A completed review
+  counts after its pipeline is cleared (Clear Done) or pruned too: the commit it reviewed is
+  kept in `reviewed-heads.json`, beside `pipelines.json` (version 1, its newest 500). Only
+  when the repository cannot be opened does Autopilot's history say instead whether it
+  launched one (a pull request's revision ends with its head commit). A draft's review waits
+  for no checks (below): a repository's CI often skips drafts, and a review that waited for
+  checks that never run would wait 15 minutes for nothing; its CI runs once it is marked
+  ready. It still waits for a fix of failing checks that is coming.
 
-  **A second opinion.** A review of a pull request an agent of Postil wrote (as above, Postil
-  opened it) prefers another agent: the author is the agent of the implementing stage of the
-  thread's pipeline, or of the thread's first run when no pipeline names it. Each stage of a
-  pull request's lane checks the author's work as well as the stage before it
-  (`lane::resolve_review_stages`): the primary reviewer is not the author's agent when its
-  tier, any other tier, the default agent, the reviewers or any other enabled agent offers
-  another, and the judge prefers one that is neither the reviewer's nor the author's. Only
-  when no other agent is enabled does the author's review its own work. This holds for
-  Autopilot's reviews and for a review the engineer starts from the Hub, whose team shows
-  "Written by Claude" beside the agents it picked (`/api/lanes/preview?number=`); a custom
-  team the engineer picks is run as picked. A pull request Postil did not open is reviewed as
-  before. The review's thread and its stages name the agent of each.
+  **A second opinion.** A review of a pull request agents of Postil wrote (as above, Postil
+  opened it) prefers another agent. The authors are the agents of every stage of the
+  thread's pipeline that writes: the implementer's, and in an issue's Middle or Hard lane
+  the judge's, which applies the findings. When no pipeline names the thread any more they
+  are the agents of its runs that could write, its first run and the follow-ups chained to
+  it, not a planner's, which only reads. Each stage of a pull request's lane checks the
+  authors' work as well as the stage before it (`lane::resolve_review_stages`): a stage
+  looks past its tier, to every other tier, the default agent, the reviewers and any other
+  enabled agent, whenever its tier holds no agent that is neither an author's nor the
+  stage's it checks, so the judge is neither the reviewer's agent nor an author's when any
+  such agent is enabled. Only when no other agent is enabled does an author's review its own
+  work. This holds for Autopilot's reviews and for a review the engineer starts from the
+  Hub, whose team shows "Written by Claude" beside the agents it picked
+  (`/api/lanes/preview?number=&url=`), also for a custom team left as its base lane's;
+  agents the engineer picks for a custom team are run as picked. A pull request Postil did
+  not open is reviewed as before. The review's thread and its stages name the agent of each.
 
   **The fix comes before the review.** While the CI-fix rule is on, a review waits in the
   queue (`deferredCiFix`) as long as a fix of its pull request's failing checks is queued or
@@ -1712,15 +1718,15 @@ engineer turns on one by one.
   comes with it.
 
   **The review waits for checks that just started.** Not a draft's (above). Marking a pull
-  request ready starts its checks, and a review launched at once would hold the slot a failure's fix needs. While the
-  rule is on and would fix a failure of this pull request, its review waits in the queue
-  (`deferredChecks`) as long as its checks run (`pending`) or the Hub has not yet been told
-  what a change made here started (the page's `settling`), 15 minutes at most from the first
-  wait at that revision; then it launches as it would with the rule off. Checks that settle
-  passing let the review launch; a failure plans the fix, and the review then waits for it.
-  This is checked as a review is about to launch, from an event or from the queue, so a
-  review queued for a slot waits as well. A review already running when the checks fail is
-  not stopped.
+  request ready starts its checks, and a review launched at once would hold the slot a
+  failure's fix needs. While the rule is on and would fix a failure of this pull request,
+  its review waits in the queue (`deferredChecks`) as long as its checks run (`pending`) or
+  the Hub has not yet been told what a change made here started (the page's `settling`), 15
+  minutes at most from the first wait at that revision; then it launches as it would with
+  the rule off. Checks that settle passing let the review launch; a failure plans the fix,
+  and the review then waits for it. This is checked as a review is about to launch, from an
+  event or from the queue, so a review queued for a slot waits as well. A review already
+  running when the checks fail is not stopped.
 
   **An issue that repeats another is not built.** The plan or implementation of an issue
   whose evaluation names an older open issue is not launched (`skippedDuplicate`, "Issue #14
@@ -1884,8 +1890,9 @@ engineer turns on one by one.
     label from the ignore list;
   - its rule was turned off;
   - its item no longer calls for it: a review once the PR has a new commit (which plans its
-    own) or is a draft again that Postil did not open, a CI fix once the commit changed or the checks pass, an issue's
-    plan once the rule no longer picks the issue (its label or priority changed).
+    own) or is a draft again that Postil did not open, a CI fix once the commit changed or
+    the checks pass, an issue's plan once the rule no longer picks the issue (its label or
+    priority changed).
 
   A queued review whose commit's checks have failed since, with a fix coming, is not dropped
   but recorded as giving way to the fix (above).

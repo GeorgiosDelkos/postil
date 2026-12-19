@@ -1353,13 +1353,15 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await hub.locator('[data-focus-key="pr-mode:fix"][aria-pressed="true"]').waitFor();
   assert.equal(await hub.locator(".team-author").count(), 0, "a fix is no review");
 
-  // A review's team is asked for by the pull request's number: one Postil opened names the
-  // agent that wrote it, whose review prefers another.
+  // A review's team is asked for by the pull request's number and address: one Postil opened
+  // names the agents that wrote it, whose review prefers another.
   const asked = [];
   await page.route("**/api/lanes/preview?*", async (route) => {
-    asked.push(new URL(route.request().url()).searchParams.get("number"));
+    const params = new URL(route.request().url()).searchParams;
+    asked.push(params.get("number"));
+    assert.ok(params.has("url"), "the address picks the thread that opened it");
     const response = await route.fetch();
-    await route.fulfill({ response, json: { ...(await response.json()), author: "Claude" } });
+    await route.fulfill({ response, json: { ...(await response.json()), authors: ["Claude"] } });
   });
   await hub.locator('[data-focus-key="pr-mode:review"]').click();
   await hub

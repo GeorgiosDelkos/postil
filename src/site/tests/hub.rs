@@ -3815,6 +3815,61 @@ fn a_draft_postil_opened_is_reviewed_by_another_agent_once_per_commit() {
     assert_ne!(review_outcomes(&site)[0], "skippedDuplicate");
 }
 
+/// Autopilot's review of a draft that failed reviewed nothing: deleted from the list, it is not
+/// taken for one at its commit, and marking the draft ready reviews it. (One that completed
+/// still counts once deleted: `Runner::reviewed_at_head`.)
+#[test]
+fn a_failed_review_deleted_from_the_list_does_not_count_at_its_commit() {
+    use crate::hub::HubEventKind::{PrOpened, PrReadyForReview};
+    let (repo, site, mut pr) = site_reviewing_a_draft("autopilot-review-deleted", false);
+    // A pull request's revision, as the Hub makes it: when it changed, and its head commit.
+    let head = pr.head_oid.clone().unwrap();
+    pr.revision = format!("100:{head}");
+    site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+    opened_here_by(&repo, &pr, "Fake");
+    site.process_autopilot_events(&[pr_event(&pr, PrOpened)], std::slice::from_ref(&pr));
+    assert_eq!(review_outcomes(&site), ["launched"]);
+    let runner = site.runner().unwrap();
+    let review = runner
+        .pipelines()
+        .into_iter()
+        .find(|p| p.kind == WorkKind::PullRequest && p.number == 7)
+        .expect("the review of #7");
+    let deadline = Instant::now() + 3 * WAIT;
+    let ended = loop {
+        let now = runner.pipeline(&review.id).expect("still listed");
+        if !now.status.is_active() {
+            break now;
+        }
+        assert!(Instant::now() < deadline, "the review never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // The fake agent's reply holds no review.
+    assert_eq!(
+        ended.status,
+        crate::run::pipeline::PipelineStatus::Failed,
+        "{:?}",
+        ended.stages
+    );
+    let (status, reply) = post(
+        &site,
+        "postil://localhost/api/work/delete",
+        &serde_json::json!({ "id": review.id }).to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(runner.pipeline(&review.id).is_none());
+
+    let mut ready = pr.clone();
+    ready.is_draft = false;
+    ready.revision = format!("200:{head}");
+    site.hub.seed_snapshot(&pr.repo_path, vec![ready.clone()]);
+    site.process_autopilot_events(
+        &[pr_event(&ready, PrReadyForReview)],
+        std::slice::from_ref(&ready),
+    );
+    assert_eq!(review_outcomes(&site), ["launched", "launched"]);
+}
+
 /// A draft's checks may never run: its review waits for none, with the CI-fix rule on.
 #[test]
 fn a_draft_s_review_does_not_wait_for_its_checks() {
@@ -3837,16 +3892,23 @@ fn the_hub_s_review_of_a_pull_request_postil_opened_prefers_another_agent() {
     let preview = |query: &str| get_json(&site, &format!("{LANES_PREVIEW}?{query}"));
     let middle = "lane=middle&kind=pullRequest";
     let plain = preview(&format!("{middle}&number=7"));
-    assert_eq!(plain["author"], serde_json::Value::Null, "not Postil's yet");
+    assert_eq!(plain["authors"], serde_json::json!([]), "not Postil's yet");
     assert_eq!(plain["stages"][0]["agent"], "Fake");
 
     opened_here_by(&repo, &pr, "Fake");
-    let second = preview(&format!("{middle}&number=7"));
-    assert_eq!(second["author"], "Fake");
+    let second = preview(&format!("{middle}&number=7&url={}", pr.url));
+    assert_eq!(second["authors"], serde_json::json!(["Fake"]));
+    assert_eq!(
+        preview(&format!(
+            "{middle}&number=7&url=https://github.com/fork/r/pull/7"
+        ))["authors"],
+        serde_json::json!([]),
+        "another repository's #7"
+    );
     assert_eq!(second["stages"][0]["agent"], "Other");
     // A fix writes to the pull request: no review of the author's work.
     let fix = preview(&format!("{middle}&number=7&writablePr=true"));
-    assert_eq!(fix["author"], serde_json::Value::Null);
+    assert_eq!(fix["authors"], serde_json::json!([]));
     assert_eq!(preview(middle)["stages"][0]["agent"], "Fake");
 
     let start = |lane: &str, overrides: serde_json::Value| {

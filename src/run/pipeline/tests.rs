@@ -3931,11 +3931,14 @@ fn pipelines_merged_from_the_file_say_a_step_postil_closed_on_failed() {
 }
 
 #[test]
-fn the_author_of_a_pull_request_is_the_implementer_of_the_thread_that_opened_it() {
+fn the_authors_of_a_pull_request_are_the_writing_stages_of_the_thread_that_opened_it() {
     let dir = TempDir::new("pipeline-pr-author");
     let runner = runner(&dir);
     let url = "https://github.com/o/r/pull/9";
-    assert_eq!(runner.pr_author(9, url), None, "no thread opened it");
+    let names = |authors: Vec<AgentChoice>| -> Vec<(String, Option<String>)> {
+        authors.into_iter().map(|a| (a.name, a.model)).collect()
+    };
+    assert_eq!(names(runner.pr_authors(9, url)), [], "no thread opened it");
     seed_pr_thread(&runner.repo, dir.path(), "R1", 9, true);
     let mut built = sample(
         "R1",
@@ -3944,51 +3947,90 @@ fn the_author_of_a_pull_request_is_the_implementer_of_the_thread_that_opened_it(
         &[
             StageKind::Plan,
             StageKind::Implement,
+            StageKind::ReviewPropose,
             StageKind::ReviewJudge,
         ],
     );
     built.stages[0].agent = "Claude".to_owned();
     built.stages[1].agent = "Codex".to_owned();
     built.stages[1].model = Some("o3-pro".to_owned());
+    built.stages[2].agent = "Grok".to_owned();
+    // The judge of an issue's lane applies the findings: it writes too.
+    built.stages[3].agent = "Gemini".to_owned();
+    built.stages[3].read_only = false;
     insert(&runner, built);
-    let author = runner.pr_author(9, url).unwrap();
     assert_eq!(
-        (author.name.as_str(), author.model.as_deref()),
-        ("Codex", Some("o3-pro"))
+        names(runner.pr_authors(9, url)),
+        [
+            ("Codex".to_owned(), Some("o3-pro".to_owned())),
+            ("Gemini".to_owned(), None)
+        ]
     );
-    assert!(runner.pr_author(9, "").is_some(), "any address of #9");
+    assert!(!runner.pr_authors(9, "").is_empty(), "any address of #9");
     assert_eq!(
-        runner.pr_author(9, "https://github.com/fork/r/pull/9"),
-        None
+        names(runner.pr_authors(9, "https://github.com/fork/r/pull/9")),
+        []
     );
-    assert_eq!(runner.pr_author(8, url), None);
+    assert_eq!(names(runner.pr_authors(8, url)), []);
 
-    // A thread no pipeline names: its first run's agent.
+    // A thread no pipeline names: the agents of its runs that could write, the first run and
+    // the follow-ups chained to it; a planner's only read, and a run of another thread is not
+    // one of them.
     lock(&runner.pipelines).remove("R1");
-    assert_eq!(runner.pr_author(9, url), None, "no run log to read");
+    assert_eq!(names(runner.pr_authors(9, url)), [], "no run log to read");
     fs::create_dir_all(runner.repo.runs_dir()).unwrap();
-    fs::write(
-        runner.repo.runs_dir().join("R1.jsonl"),
-        "{\"version\":10,\"id\":\"R1\",\"agent\":\"Gemini\",\"notes\":[],\"prompt\":\"p\",\
-         \"startedAt\":1}\n",
-    )
-    .unwrap();
-    assert_eq!(runner.pr_author(9, url).unwrap().name, "Gemini");
+    let log = |id: &str, agent: &str, extra: &str| {
+        fs::write(
+            runner.repo.runs_dir().join(format!("{id}.jsonl")),
+            format!(
+                "{{\"version\":10,\"id\":\"{id}\",\"agent\":\"{agent}\",\"notes\":[],\
+                 \"prompt\":\"p\",\"startedAt\":1{extra}}}\n"
+            ),
+        )
+        .unwrap();
+    };
+    log("R1", "Claude", ",\"readOnly\":true");
+    log("R2", "Grok", "");
+    log(
+        "R3",
+        "Codex",
+        ",\"followUp\":{\"of\":\"R1\",\"text\":\"go\"}",
+    );
+    log(
+        "R4",
+        "Codex",
+        ",\"followUp\":{\"of\":\"R2\",\"text\":\"go\"}",
+    );
+    log(
+        "R5",
+        "Gemini",
+        ",\"followUp\":{\"of\":\"R3\",\"text\":\"go\"}",
+    );
+    assert_eq!(
+        names(runner.pr_authors(9, url)),
+        [("Codex".to_owned(), None), ("Gemini".to_owned(), None)]
+    );
+    log("R1", "Claude", "");
+    assert_eq!(
+        names(runner.pr_authors(9, url))[0],
+        ("Claude".to_owned(), None),
+        "a first run that could write wrote"
+    );
 
     // A thread that pushes to a pull request opened elsewhere did not write it.
     crate::thread::update(&runner.repo, "R1", |thread| {
         thread.pull_request.as_mut().unwrap().target_ref = Some("feat/x".to_owned());
     })
     .unwrap();
-    assert_eq!(runner.pr_author(9, url), None);
+    assert_eq!(names(runner.pr_authors(9, url)), []);
     assert!(crate::thread::that_opened(&runner.repo, 9, url).is_none());
 }
 
 #[test]
-fn a_review_at_a_commit_counts_while_it_runs_or_once_it_completed() {
+fn a_review_at_a_commit_counts_while_it_runs_or_once_it_completed_cleared_or_not() {
     let dir = TempDir::new("pipeline-reviewed-at-head");
     let runner = runner(&dir);
-    assert_eq!(runner.reviewed_at_head(7, "abc"), None);
+    assert!(!runner.reviewed_at_head(7, "abc"));
     let review = |id: &str, status, head: &str, writable: bool| {
         let mut p = sample(
             id,
@@ -3998,23 +4040,54 @@ fn a_review_at_a_commit_counts_while_it_runs_or_once_it_completed() {
         );
         p.head_oid = Some(head.to_owned());
         p.writable_pr = writable;
+        p.pr_review_submitted = Some(PrSubmitted {
+            verdict: PrReviewVerdict::Comment,
+            comments_count: 0,
+            submitted_at: 1,
+        });
         insert(&runner, p);
     };
     review("R1", PipelineStatus::Failed, "abc", false);
     review("R2", PipelineStatus::Completed, "abc", true);
     review("R3", PipelineStatus::Completed, "old", false);
-    assert_eq!(
-        runner.reviewed_at_head(7, "abc"),
-        Some(false),
+    assert!(
+        !runner.reviewed_at_head(7, "abc"),
         "a failed review reviewed nothing, and a fix is no review"
     );
     review("R4", PipelineStatus::Stopped, "abc", false);
-    assert_eq!(runner.reviewed_at_head(7, "abc"), Some(false));
+    assert!(!runner.reviewed_at_head(7, "abc"));
     review("R5", PipelineStatus::Running, "abc", false);
-    assert_eq!(runner.reviewed_at_head(7, "abc"), Some(true));
+    assert!(runner.reviewed_at_head(7, "abc"));
     lock(&runner.pipelines).remove("R5");
     review("R6", PipelineStatus::Completed, "abc", false);
-    assert_eq!(runner.reviewed_at_head(7, "abc"), Some(true));
-    assert_eq!(runner.reviewed_at_head(8, "abc"), None);
-    assert_eq!(runner.reviewed_at_head(7, "old"), Some(true));
+    assert!(runner.reviewed_at_head(7, "abc"));
+    assert!(!runner.reviewed_at_head(8, "abc"));
+    assert!(runner.reviewed_at_head(7, "old"));
+
+    // Cleared, one by one: a completed review still counts, a failed or stopped one, or a
+    // fix, does not.
+    for id in ["R1", "R2", "R4", "R6", "R3"] {
+        runner.remove_finished_pipeline(id).unwrap().unwrap();
+    }
+    assert!(runner.reviewed_at_head(7, "abc"));
+    assert!(runner.reviewed_at_head(7, "old"));
+    assert!(!runner.reviewed_at_head(8, "abc"));
+    assert!(!runner.reviewed_at_head(7, "def"));
+    let fresh = self::runner(&dir);
+    assert!(
+        fresh.reviewed_at_head(7, "abc"),
+        "another window reads it too"
+    );
+
+    // A failed review cleared with Clear Done counts as nothing.
+    review("R7", PipelineStatus::Failed, "def", false);
+    review("R8", PipelineStatus::Completed, "ghi", true);
+    let (cleared, _) = runner.drop_pipelines(&["R7".to_owned(), "R8".to_owned()]);
+    assert_eq!(cleared.len(), 2);
+    assert!(!runner.reviewed_at_head(7, "def"));
+    assert!(!runner.reviewed_at_head(7, "ghi"));
+    review("R9", PipelineStatus::Completed, "jkl", false);
+    let (cleared, _) = runner.drop_pipelines(&["R9".to_owned()]);
+    assert_eq!(cleared.len(), 1);
+    assert!(runner.reviewed_at_head(7, "jkl"));
 }
