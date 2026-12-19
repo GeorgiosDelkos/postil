@@ -131,6 +131,23 @@ use crate::usage::ledger::LedgerSink;
 pub(crate) const REVIEWED_SINCE: &str = "A review of this thread ran since your last turn, and \
     its judge may have changed files: read again what you rely on before you change it.";
 
+/// A follow-up's prompt to the conversation that ran the followed run, kept or reopened: the
+/// engineer's words `text`, then, in a thread that works, [`REVIEWED_SINCE`] when a review
+/// ran since (`reviewed`) and the ask for a report. After the words, so the page tells this
+/// prompt from a fresh agent's by its start (`ui/status.js`, `freshAgent`). A thread that
+/// only reads asks for no report, and its agent was told the rules.
+fn same_conversation_prompt(text: &str, mode: Mode, reviewed: bool) -> Prompt {
+    let text = match (mode, reviewed) {
+        (Mode::Work, true) => format!("{text}\n\n{REVIEWED_SINCE}\n\n{}", report::ASK_AGAIN),
+        (Mode::Work, false) => format!("{text}\n\n{}", report::ASK_AGAIN),
+        (Mode::Read, _) => text.to_owned(),
+    };
+    Prompt {
+        text,
+        files: Vec::new(),
+    }
+}
+
 /// How long an agent may take to start, and then to open a session. Claude's adapter took
 /// 4.3 s to open a session with npx's cache warm (2026-11-23); a first `npx` run downloads
 /// the adapter, which takes tens of seconds on a slow link. Past this, the run fails with
@@ -1242,23 +1259,10 @@ impl Runner {
             text: fresh_follow_up(&thread, text, mode, pipeline.as_deref()),
             files: thread_files(&thread, mode),
         };
-        let prompt = match (same_conversation, record.mode) {
-            // After the words, so the page tells this prompt from a fresh agent's by its start
-            // (`ui/status.js`, `freshAgent`).
-            (true, Mode::Work) => Prompt {
-                text: if reviewed {
-                    format!("{text}\n\n{REVIEWED_SINCE}\n\n{}", report::ASK_AGAIN)
-                } else {
-                    format!("{text}\n\n{}", report::ASK_AGAIN)
-                },
-                files: Vec::new(),
-            },
-            // A thread that only reads asks for no report, and its agent was told the rules.
-            (true, Mode::Read) => Prompt {
-                text: text.to_owned(),
-                files: Vec::new(),
-            },
-            (false, mode) => fresh(mode),
+        let prompt = if same_conversation {
+            same_conversation_prompt(text, record.mode, reviewed)
+        } else {
+            fresh(record.mode)
         };
         let conversation = match (&kept, reopen) {
             (Some(_), _) => Conversation::Kept,
