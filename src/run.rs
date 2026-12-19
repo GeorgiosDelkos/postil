@@ -110,8 +110,9 @@ use crate::report;
 use crate::review::Work;
 use crate::review::{self, Stage};
 use crate::run::log::{
-    Changes, Entry, FollowUp, Opening, Origin, Point, Remember, Run, RunIndexEntry, RunView,
-    read_header, read_summary, remove_thread_lock, run_number, run_numbers, unreadable_summary,
+    Changes, ContextFill, Entry, FollowUp, Opening, Origin, Point, Remember, Run, RunIndexEntry,
+    RunView, ThreadContext, read_header, read_summary, remove_thread_lock, run_number, run_numbers,
+    unreadable_summary,
 };
 use crate::run::prompts::{edited_once, fresh_draft, fresh_follow_up, notes_asked, thread_files};
 use crate::settings::TeamMemory;
@@ -2475,27 +2476,32 @@ impl Runner {
     pub(crate) fn view(&self, after: usize) -> Result<Option<RunView>> {
         let run = self.slots().latest.clone();
         match run {
-            Some(run) => Ok(Some(self.view_with_session(&run, after))),
+            Some(run) => Ok(Some(run.view(after))),
             None => Ok(self.latest_on_disk()?.map(|run| run.view(after))),
         }
     }
 
-    /// Run `run`'s view, with its context fill only while its agent's session is open: the run
-    /// is live, or a thread keeps its agent, alive, to go on in its conversation.
-    fn view_with_session(&self, run: &Arc<Run>, after: usize) -> RunView {
-        let view = run.view(after);
-        let live = run.state().live();
-        let kept = || {
-            self.slots().by_thread.values().any(|slot| {
-                slot.kept_run().is_some_and(|kept| Arc::ptr_eq(kept, run))
-                    && matches!(slot.kept(), Held::Ready { agent, .. } if agent.is_alive())
+    /// How full each thread's agent session's context window is, for the threads whose agent
+    /// runs with a session a follow-up would go on in ([`Slot::session_run`]) and has reported
+    /// its window: the page reads this again on every change, so a fill goes with its agent.
+    pub(crate) fn contexts(&self) -> Vec<ThreadContext> {
+        let mut contexts: Vec<ThreadContext> = self
+            .slots()
+            .by_thread
+            .iter()
+            .filter_map(|(thread, slot)| {
+                let run = slot.session_run()?;
+                let ContextFill { used, size } = run.context()?;
+                Some(ThreadContext {
+                    thread: thread.clone(),
+                    run: run.state().header.id.clone(),
+                    used,
+                    size,
+                })
             })
-        };
-        if live || kept() {
-            view
-        } else {
-            view.without_context()
-        }
+            .collect();
+        contexts.sort_by_key(|context| run_number(&context.thread));
+        contexts
     }
 
     /// [`Run::latest`], read again only when a log from the newest down to the one it found
@@ -2543,7 +2549,7 @@ impl Runner {
     /// [`Error::BadRequest`] when `id` is not of the form `R<number>`; [`Error::NoSuchRun`]
     /// when its log is missing or cannot be read.
     pub(crate) fn view_of(&self, id: &str, after: usize) -> Result<RunView> {
-        Ok(self.view_with_session(&self.run_by_id(id)?, after))
+        Ok(self.run_by_id(id)?.view(after))
     }
 
     /// What team memory is recalled for in the dialog of the thread that ends with run `id`

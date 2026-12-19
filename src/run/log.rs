@@ -123,6 +123,10 @@ struct RunUsage {
     context_size: Option<u64>,
     /// The session's cumulative cost before this turn began (a kept agent on a follow-up).
     cost_baseline: Option<UsageCost>,
+    /// How full the session's context window was when the turn before ended (a kept agent on a
+    /// follow-up): shown until the agent reports again. Never written to the ledger, which
+    /// records only what this turn reported.
+    context_baseline: Option<ContextFill>,
     /// The session's latest cumulative cost reported during this turn.
     cost: Option<UsageCost>,
 }
@@ -140,11 +144,12 @@ impl RunUsage {
         }
     }
 
-    /// The context window as last reported, when both its fill and its size are known.
+    /// The context window as last reported, when both its fill and its size are known, else
+    /// as the turn before left it.
     fn context(&self) -> Option<ContextFill> {
         match (self.context_used, self.context_size) {
             (Some(used), Some(size)) if size > 0 => Some(ContextFill { used, size }),
-            _ => None,
+            _ => self.context_baseline,
         }
     }
 
@@ -642,11 +647,16 @@ pub(crate) struct RunView {
     /// Whether the run belongs to a Hub Planning Mode session (`Header::plan.is_some()`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     plan: bool,
-    /// How full the agent session's context window is, as the agent last reported it
-    /// (`usage_update`), while that session is open: the run is live, or its thread keeps its
-    /// agent for the next follow-up ([`RunView::without_context`]). Kept in memory only.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    context: Option<ContextFill>,
+}
+
+/// How full a thread's agent session's context window is (`GET /api/run/contexts`): the
+/// thread's first run, the run whose session it is, and its fill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ThreadContext {
+    pub(crate) thread: String,
+    pub(crate) run: String,
+    pub(crate) used: u64,
+    pub(crate) size: u64,
 }
 
 /// A session's context window: `used` tokens of `size`, as the agent reported them.
@@ -654,15 +664,6 @@ pub(crate) struct RunView {
 pub(crate) struct ContextFill {
     pub(crate) used: u64,
     pub(crate) size: u64,
-}
-
-impl RunView {
-    /// The view without its context fill: the run's session is gone, so a follow-up would not
-    /// continue it.
-    pub(crate) fn without_context(mut self) -> Self {
-        self.context = None;
-        self
-    }
 }
 
 /// Lightweight summary of one run for `GET /api/runs`'s `index` array, so the sidebar tree can
@@ -989,16 +990,10 @@ impl Run {
     /// How full its session's context window was at the end of the run before, for a run
     /// that goes on in the same session: shown until the agent reports again.
     pub(super) fn set_context_baseline(&self, fill: Option<ContextFill>) {
-        let mut state = self.state();
-        if let Some(fill) = fill
-            && state.usage.context().is_none()
-        {
-            state.usage.context_used = Some(fill.used);
-            state.usage.context_size = Some(fill.size);
-        }
+        self.state().usage.context_baseline = fill;
     }
 
-    /// How full its session's context window is, as last reported ([`RunView`]'s `context`).
+    /// How full its session's context window is, as last reported (`GET /api/run/contexts`).
     pub(super) fn context(&self) -> Option<ContextFill> {
         self.state().usage.context()
     }
@@ -1250,7 +1245,6 @@ impl Run {
             remember: state.header.remember.clone(),
             draft: draft_of(&state),
             plan: state.header.plan.is_some(),
-            context: state.usage.context(),
         }
     }
 

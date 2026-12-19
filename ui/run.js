@@ -669,10 +669,11 @@ export function statusWord(run) {
   return run.status === "unfinished" ? "Unfinished" : statusLine(run).text;
 }
 
-// How full the context window of the agent session behind `context` is (`RunView`'s
-// `context`, src/run/log.rs): `{ percent, high }`, `high` from `CONTEXT_HIGH` percent on, or null
-// when the agent never said or the session is gone. Postil only shows it: a full window is not
-// handed over to a fresh session yet (docs/design.md, "Context window").
+// How full the context window of the agent session behind `context` is (an entry of
+// `GET api/run/contexts`, src/run.rs `Runner::contexts`): `{ percent, high, used, size }`,
+// `high` from `CONTEXT_HIGH` percent on, or null when the agent never said or the session is
+// gone. Postil only shows it: a full window is not handed over to a fresh session yet
+// (docs/design.md, "Context window").
 export const CONTEXT_HIGH = 80;
 export function contextFill(context) {
   const used = Number(context?.used);

@@ -675,10 +675,17 @@ Built in `src/run.rs` (with `src/run/ending.rs` and `src/run/prompts.rs`) and
   "Threads"): room is made for both, letting the idle agent used least recently go, and
   when even that leaves no room (the others are at work) the author goes instead, and the
   next follow-up starts a fresh agent told the thread so far, as before sidecars kept it.
-- **The context window.** While a thread's agent session is open (its run is live, or the
-  thread keeps its agent), a run's view carries the latest `usage_update` the agent sent,
-  `context: {used, size}`, kept in memory only; a kept follow-up starts from the fill of the
-  turn before until the agent says another. The thread's page shows it in its header as
+  Only an agent a follow-up would go on with is parked: never a pipeline's reviewer told to
+  change nothing in a thread that works (a follow-up after one starts fresh). A parked author
+  that exits is let go when its exit is told, and counts against the window no more.
+- **The context window.** While a thread's agent session is open (the thread keeps its agent,
+  parked or not, for a follow-up that would go on in it), `GET /api/run/contexts` lists the
+  latest `usage_update` that agent sent, `{thread, run, used, size}` per thread, kept in
+  memory only; a kept follow-up starts from the fill of the turn before until the agent says
+  another (a baseline kept apart from what the usage ledger records). No run's view carries
+  it: a fill goes when its agent goes, which changes no run, so the page reads the list again
+  on every change rather than keeping it with runs it read once. The thread's page shows it
+  in its header as
   "Context 62%" with a thin bar, quiet until 80%, from where it is drawn in the attention
   colour and its hover text says a fresh agent may do better. Postil only shows it: handing
   a nearly full session over to a fresh one, told the thread so far, is future work.

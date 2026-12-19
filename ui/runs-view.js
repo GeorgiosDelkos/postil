@@ -2012,10 +2012,9 @@ export function runsView({
     const review = root.review ? null : reviewOf(root.id, knownViews);
     const record = root.review ? null : runs.thread(root.id);
     const busy = runs.busyThread(root.id);
-    // The thread's agent session: its live turn's, else its latest turn's, kept for the next
-    // follow-up (a draft or a review beside it runs on an agent of its own).
-    const session = live && thread.some((turn) => turn.id === live.id) ? live : latest;
-    const fill = contextFill(session?.context);
+    // The thread's agent session, while it is open (a draft or a review beside it runs on an
+    // agent of its own, which shows none).
+    const fill = contextFill(runs.contextOf(root.id));
 
     const noteSig = (root.notes ?? []).map((id) => {
       const note = noteOf(id);
@@ -2128,6 +2127,11 @@ export function runsView({
   function contextMeter(fill) {
     const meter = el("span", `context-meter${fill.high ? " is-high" : ""}`);
     meter.dataset.percent = String(fill.percent);
+    meter.setAttribute("role", "meter");
+    meter.setAttribute("aria-label", "Context window");
+    meter.setAttribute("aria-valuemin", "0");
+    meter.setAttribute("aria-valuemax", "100");
+    meter.setAttribute("aria-valuenow", String(fill.percent));
     meter.title = `The agent's context window: ${fill.used.toLocaleString()} of ${fill.size.toLocaleString()} tokens${
       fill.high ? ". Nearly full: a fresh agent may do better from here" : ""
     }`;

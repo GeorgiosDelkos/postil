@@ -79,6 +79,16 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     ) = {
         let mut slots = runner.slots();
         if slots.let_go(id, generation) {
+            // A parked author's events carry its own generation, not the slot's: its exit is
+            // told here, and it goes, so the page no longer shows its session.
+            let exited = matches!(event, Event::Exited { .. })
+                .then(|| slots.drop_exited_author(id, generation))
+                .flatten();
+            drop(slots);
+            if exited.is_some() {
+                drop(exited);
+                (runner.notify)();
+            }
             return;
         }
         let slot = slots.by_thread.get_mut(id).expect("let_go found the slot");

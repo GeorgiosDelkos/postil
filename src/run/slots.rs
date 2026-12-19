@@ -247,6 +247,20 @@ impl Slots {
         })
     }
 
+    /// After the agent started in `thread` as number `generation` exited: lets that thread's
+    /// parked author go when it is that agent, so it counts against [`MAX_LIVE`] no more.
+    /// Returns it, to be dropped after the slots' lock, or `None` when the agent was another.
+    pub(super) fn drop_exited_author(&mut self, thread: &str, generation: u64) -> Option<Released> {
+        let slot = self.by_thread.get_mut(thread)?;
+        if slot.author.as_ref()?.generation != generation {
+            return None;
+        }
+        Some(Released {
+            agent: Held::None,
+            author: slot.author.take(),
+        })
+    }
+
     /// Whether a sidecar's agent and the author parked beside it in `thread` fit within
     /// [`MAX_LIVE`] with the agents the other threads hold.
     pub(super) fn room_beside_author(&self, thread: &str) -> bool {
@@ -337,18 +351,32 @@ impl Slot {
             .map_or(self.run.as_ref(), |author| Some(&author.run))
     }
 
-    /// How many agent processes it holds, a parked author included.
+    /// How many agent processes it holds, a parked author included while it runs: one that
+    /// exited holds no process, and goes when its exit is told ([`Slots::drop_exited_author`]).
     pub(super) fn held(&self) -> usize {
-        usize::from(!matches!(self.agent, Held::None)) + usize::from(self.author.is_some())
+        let author = self
+            .author
+            .as_ref()
+            .is_some_and(|author| is_alive(&author.agent));
+        usize::from(!matches!(self.agent, Held::None)) + usize::from(author)
+    }
+
+    /// The run a follow-up of this thread would go on from in its agent's session, while that
+    /// agent runs: [`Slot::kept_run`], unless it is one no follow-up goes on from
+    /// ([`is_side_run`]) or a pipeline stage told to change nothing in a thread that works
+    /// (`Runner::follow_up` starts a fresh agent after one).
+    pub(super) fn session_run(&self) -> Option<&Arc<Run>> {
+        let run = self.kept_run()?;
+        let told_to_change_nothing =
+            || self.thread.mode == Mode::Work && run.state().header.read_only;
+        (is_alive(self.kept()) && !is_side_run(run) && !told_to_change_nothing()).then_some(run)
     }
 
     /// Whether a sidecar starting now would leave an author parked: one is parked already, or
-    /// the slot holds a live ready agent that ran its last run, a run of the thread's own, not
-    /// a sidecar, an analysis or a plan.
+    /// the slot holds the agent of a session a follow-up would go on in
+    /// ([`Slot::session_run`]).
     pub(super) fn can_park(&self) -> bool {
-        self.author.is_some()
-            || (matches!(&self.agent, Held::Ready { agent, .. } if agent.is_alive())
-                && self.run.as_deref().is_some_and(|run| !is_side_run(run)))
+        self.author.is_some() || self.session_run().is_some()
     }
 
     /// Before a sidecar run (a memory draft, a review stage) takes the slot: sets the author's
@@ -410,6 +438,11 @@ impl Slot {
                 .as_ref()
                 .is_some_and(|chain| state.header.review.as_ref() != Some(&chain.stage))
     }
+}
+
+/// Whether `held` is a ready agent whose process runs.
+fn is_alive(held: &Held) -> bool {
+    matches!(held, Held::Ready { agent, .. } if agent.is_alive())
 }
 
 /// Whether `run` is one no follow-up goes on from: a sidecar (a memory draft, a review stage),

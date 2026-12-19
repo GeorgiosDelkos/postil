@@ -3883,6 +3883,40 @@ fn a_draft_and_the_author_beside_it_count_as_two_of_the_window_s_agents() {
     assert_eq!(said(&kept, "prompt "), "2", "R2's own agent: {kept}");
 }
 
+/// A parked author that exits counts against the window's agents no more: its exit, which
+/// carries a generation other than its slot's, lets it go, and its session's fill with it.
+#[test]
+fn a_parked_author_that_exits_leaves_room_for_another_thread_s() {
+    let repo = TempRepo::new("memory-draft-dies");
+    repo.write("a.txt", "a\n");
+    let die = repo.root.join(".git/author.die");
+    let (site, nudges) = run_site(&repo, "plain");
+    let command = format!("{} {}", fake_agent("author-dies"), die.display());
+    set_agents(&site, &[("Fake", &command)], "Fake");
+    post_note(&site, "a.txt", 1, 1, "one");
+    post_note(&site, "a.txt", 1, 1, "two");
+    assert_eq!(send(&site, &["N1"]).0, StatusCode::OK);
+    run_ended(&site, &nudges, "R1");
+
+    // R2, a draft that never ends, beside R1's parked author, which exits.
+    assert_eq!(draft(&site, "N1")["run"], "R2");
+    let deadline = Instant::now() + 3 * WAIT;
+    while get_json(&site, CONTEXTS) != serde_json::json!([]) {
+        nudged(&nudges, deadline, || "R1's author never went".to_owned());
+    }
+
+    // R1's thread holds R2's agent alone: R3's author stays parked beside R4.
+    assert_eq!(send(&site, &["N2"]).0, StatusCode::OK);
+    run_ended(&site, &nudges, "R3");
+    assert_eq!(draft(&site, "N2")["run"], "R4");
+    let cancel = serde_json::json!({ "run": "R4" }).to_string();
+    let (status, body) = post(&site, &format!("{RUN}/cancel"), &cancel);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    run_ended(&site, &nudges, "R4");
+    let kept = followed_up(&site, &nudges, "R3", "more");
+    assert_eq!(said(&kept, "prompt "), "2", "R3's own agent: {kept}");
+}
+
 /// A thread that holds no agent any more is no room to make: the idle agent used least
 /// recently among those held goes instead.
 #[test]

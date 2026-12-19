@@ -1171,20 +1171,23 @@ fn a_follow_up_after_a_review_goes_on_with_the_author_s_agent() {
     );
 }
 
-/// A run's view says how full its agent session's context window is, while that session is
-/// open: a kept follow-up starts from the fill before it, a memory draft beside it has its own,
-/// and a turn whose session went on in a later one says nothing.
+/// How full each thread's agent session's context window is (`GET api/run/contexts`), while
+/// that session is open: a kept follow-up starts from the fill before it, a memory draft beside
+/// it shows none of its own, and the fill goes with the agent.
 #[test]
-fn a_thread_s_view_says_how_full_its_kept_session_s_context_window_is() {
+fn the_contexts_say_how_full_each_kept_session_s_context_window_is() {
     let repo = TempRepo::new("run-context-fill");
     repo.write("a.txt", "a\n");
     let (site, nudges) = run_site(&repo, "context");
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
-    let fill = |used: u64| serde_json::json!({ "used": used, "size": 100 });
+    let contexts = || get_json(&site, CONTEXTS);
+    let fill = |run: &str, used: u64| serde_json::json!([{ "thread": "R1", "run": run, "used": used, "size": 100 }]);
     let first = wait_for_run(&site, &nudges, "R1");
     assert_eq!(first["status"], "ended", "{first}");
-    assert_eq!(first["context"], fill(45), "{first}");
+    assert_eq!(contexts(), fill("R1", 45));
+    // In the contexts only: a run's view says nothing of it.
+    assert_eq!(first["context"], serde_json::Value::Null, "{first}");
 
     let follow = |of: &str| {
         let body = serde_json::json!({ "of": of, "text": "more" }).to_string();
@@ -1197,17 +1200,7 @@ fn a_thread_s_view_says_how_full_its_kept_session_s_context_window_is() {
         kinds(&second).contains(&"message:prompt 2".to_owned()),
         "{second}"
     );
-    assert_eq!(
-        second["context"],
-        fill(45),
-        "the agent said nothing new: {second}"
-    );
-    let first = get_json(&site, &format!("{RUN}?id=R1"));
-    assert_eq!(
-        first["context"],
-        serde_json::Value::Null,
-        "its session went on: {first}"
-    );
+    assert_eq!(contexts(), fill("R2", 45), "the agent said nothing new");
 
     let (status, reply) = post(
         &site,
@@ -1217,17 +1210,16 @@ fn a_thread_s_view_says_how_full_its_kept_session_s_context_window_is() {
     assert_eq!(status, StatusCode::OK, "{reply}");
     // A draft is never the latest run: it is waited for by its id.
     let deadline = Instant::now() + 3 * WAIT;
-    let drafted = loop {
+    loop {
         let run = get_json(&site, &format!("{RUN}?id=R3"));
         if run["status"] == "ended" {
-            break run;
+            break;
         }
         nudged(&nudges, deadline, || format!("no end of the draft: {run}"));
-    };
-    assert_eq!(drafted["context"], serde_json::Value::Null, "{drafted}");
+    }
     assert_eq!(
-        get_json(&site, &format!("{RUN}?id=R2"))["context"],
-        fill(45),
+        contexts(),
+        fill("R2", 45),
         "the author's session, untouched beside the draft"
     );
 
@@ -1237,7 +1229,13 @@ fn a_thread_s_view_says_how_full_its_kept_session_s_context_window_is() {
         kinds(&third).contains(&"message:prompt 3".to_owned()),
         "{third}"
     );
-    assert_eq!(third["context"], fill(90), "{third}");
+    assert_eq!(contexts(), fill("R4", 90));
+
+    // Ending the thread lets its agent go, and the fill with it.
+    let body = serde_json::json!({ "thread": "R1" }).to_string();
+    let (status, reply) = post(&site, "postil://localhost/api/thread/discard", &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(contexts(), serde_json::json!([]));
 }
 
 #[test]
