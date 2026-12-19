@@ -1145,6 +1145,23 @@ impl Runner {
         read(&list)
     }
 
+    /// Whether a pipeline for issue or pull request `number` (of `kind`) is active, in this
+    /// window or another, as `pipelines.json` holds it: a start of one for it would be refused
+    /// ([`Error::PipelineActive`]).
+    pub(crate) fn holds_item(&self, kind: WorkKind, number: u64) -> bool {
+        self.refuse_if_active_in_file((kind, number), None).is_err()
+    }
+
+    /// Whether any pipeline for issue or pull request `number` (of `kind`), in this window or
+    /// another, did not fail, as `pipelines.json` holds it: under way, waiting at its gate or
+    /// for a decision, completed (its pull request opened or not), or stopped by the engineer.
+    /// One that failed did nothing to keep.
+    pub(crate) fn worked_on(&self, kind: WorkKind, number: u64) -> bool {
+        read_pipelines_summary(&self.repo.pipelines_file())
+            .iter()
+            .any(|p| (p.kind, p.number) == (kind, number) && p.status != PipelineStatus::Failed)
+    }
+
     /// Whether a fix of pull request `number`'s failing checks may still push a new commit: a
     /// pipeline that fixes them is under way, in this window or another, or ended at `head`
     /// with commits its thread has not pushed yet. One that ended with nothing to push, failed

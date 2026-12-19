@@ -298,6 +298,9 @@ pub(crate) struct Site {
     /// either ([`Site::shutdown`]), nor does the Hub's scheduler: its drain of the queue
     /// leaves a held lock for its next tick, as its thread also starts the syncs.
     autopilot_lock: Mutex<()>,
+    /// The catch-up of the rules a save in this window turned on, and the evaluated issues
+    /// that wait for Autopilot's lock ([`Site::catch_up_autopilot`]).
+    autopilot_catch_up: Mutex<autopilot::CatchUp>,
     /// The new issues agents are writing, by the id the page follows each with
     /// (`site/issue_routes.rs`). Shared with each run's end, which has no `Site`.
     issue_drafts: Arc<Mutex<std::collections::HashMap<String, issue_routes::IssueDraft>>>,
@@ -417,6 +420,7 @@ impl Site {
             autopilot,
             issue_eval: crate::hub::eval::IssueEvaluator::new(),
             autopilot_lock: Mutex::new(()),
+            autopilot_catch_up: Mutex::new(autopilot::CatchUp::default()),
             issue_drafts: Arc::new(Mutex::new(std::collections::HashMap::new())),
             issue_draft_seq: AtomicU64::new(0),
             closing: AtomicBool::new(false),
@@ -458,6 +462,12 @@ impl Site {
                     site.follow_pull_drafts(repo_path, items, read_at);
                 }
             }));
+        let weak_evaluated = Arc::downgrade(self);
+        self.hub.set_evaluated_listener(Arc::new(move |item| {
+            if let Some(site) = weak_evaluated.upgrade() {
+                site.consider_evaluated_issue(item);
+            }
+        }));
         let weak_pace = Arc::downgrade(self);
         let weak_mem = Arc::downgrade(self);
         let weak_tick = Arc::downgrade(self);
@@ -479,8 +489,10 @@ impl Site {
             Arc::new(move || {
                 weak_tick.upgrade().is_some_and(|site| {
                     let pending_ap = site.drain_pending_autopilot();
+                    // After the queue: what events planned takes the room first.
+                    let catching_up = site.catch_up_autopilot();
                     let active_eval = site.tick_issue_evaluations();
-                    pending_ap || active_eval
+                    catching_up || pending_ap || active_eval
                 })
             }),
         );
@@ -764,6 +776,17 @@ impl Site {
         item: &crate::hub::HubItem,
         forced_agent: Option<crate::agents::AgentChoice>,
     ) -> bool {
+        self.ask_issue_evaluation(item, forced_agent, true)
+    }
+
+    /// Asks for `item`'s evaluation as [`Self::request_issue_evaluation`] does; one that
+    /// `evicts` nothing is refused while the urgent queue is full.
+    pub(super) fn ask_issue_evaluation(
+        &self,
+        item: &crate::hub::HubItem,
+        forced_agent: Option<crate::agents::AgentChoice>,
+        evicts: bool,
+    ) -> bool {
         if self.is_closing() {
             return false;
         }
@@ -793,16 +816,17 @@ impl Site {
             }
             agent
         };
-        self.issue_eval.enqueue_urgent(
-            item.clone(),
-            crate::hub::eval::EvalContext {
-                agent,
-                hub: self.hub.clone(),
-                agents: self.agents.clone(),
-                notify: Arc::clone(&self.signals.hub),
-            },
-            force,
-        )
+        let ctx = crate::hub::eval::EvalContext {
+            agent,
+            hub: self.hub.clone(),
+            agents: self.agents.clone(),
+            notify: Arc::clone(&self.signals.hub),
+        };
+        if evicts {
+            self.issue_eval.enqueue_urgent(item.clone(), ctx, force)
+        } else {
+            self.issue_eval.enqueue_urgent_if_room(item.clone(), ctx)
+        }
     }
 
     /// Returns a live [`Runner`] for `path` (reusing the open project or a background project, or
@@ -2291,6 +2315,7 @@ impl Site {
         let file = self.settings_file.as_deref().ok_or(Error::NoHome)?;
         // Checked here, not by serde, for the same reason as `save_layout`.
         let settings = Settings::try_from(request.settings).map_err(Error::InvalidSettings)?;
+        let before = self.current_settings();
         // Only turning it on is refused, so a hippius-mem removed later does not block every
         // other change. The state is the latest check's, never waited for: a check can take
         // seconds, and the dialog offers the switch only once it is ready.
@@ -2307,6 +2332,9 @@ impl Site {
         let saved = settings::save(file, &settings, &request.revision);
         self.invalidate_settings_cache();
         saved?;
+        // What it turned on considers every watched item as it stands, at the scheduler's tick
+        // this wakes.
+        self.start_autopilot_catch_up(before.autopilot(), settings.autopilot());
         self.hub.wake_scheduler();
         Ok(self.settings())
     }

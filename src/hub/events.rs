@@ -258,6 +258,38 @@ pub(super) fn make_event(
     }
 }
 
+/// The event `event_kind` of `item` as it stands, not a change a sync saw: said as `summary`,
+/// already read (the engineer is told of nothing new), and kept in no feed.
+pub(crate) fn standing_event(item: &HubItem, event_kind: HubEventKind, summary: &str) -> HubEvent {
+    let now = crate::usage::now_secs();
+    let mut seq = 0;
+    let mut event = make_event(item, event_kind, now, &mut seq);
+    event.id = format!("standing-{now}-{}-{}", std::process::id(), item.number);
+    summary.clone_into(&mut event.summary);
+    event.read = true;
+    event
+}
+
+/// What `items` would raise had each just been opened, as a sync raises for one it sees for
+/// the first time ([`diff_items`]): its opening, and a pull request's checks failing at the
+/// commit it is at. Autopilot considers these when it is turned on, said as `summary`.
+pub(crate) fn standing_events(items: &[HubItem], summary: &str) -> Vec<HubEvent> {
+    let mut out = Vec::new();
+    for item in items {
+        let opened = match item.kind {
+            WorkKind::Issue => HubEventKind::IssueOpened,
+            WorkKind::PullRequest => HubEventKind::PrOpened,
+        };
+        out.push(standing_event(item, opened, summary));
+        // Failing at the commit it is at, not at an older one a push since left behind (an
+        // issue has no checks).
+        if settled(item) == Some(("failing", item.head_oid.as_deref())) {
+            out.push(standing_event(item, HubEventKind::PrCiFailed, summary));
+        }
+    }
+    out
+}
+
 /// How `item`'s checks last settled, and at which head ([`HubItem::settled_checks`]).
 fn settled(item: &HubItem) -> Option<(&str, Option<&str>)> {
     item.settled_checks

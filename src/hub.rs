@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) use events::{EventStore, HubEvent, HubEventKind};
+pub(crate) use events::{EventStore, HubEvent, HubEventKind, standing_event, standing_events};
 pub(crate) use pipelines::{
     HubPipelineSummary, PipelineBrief, attach_pipelines_with_repos, index_best_pipeline_briefs,
     local_open_pr_for_issue,
@@ -461,6 +461,10 @@ pub(crate) type EventCallback = Arc<dyn Fn(&[HubEvent], &[HubItem]) + Send + Syn
 /// each time a full fetch of it lands, whether or not it raised events.
 pub(crate) type ItemsCallback = Arc<dyn Fn(&str, &[HubItem], u64) + Send + Sync>;
 
+/// Callback invoked outside internal locks with an issue as it is once an AI evaluation of it
+/// was applied: its lane and priority may have changed with no event to say so.
+pub(crate) type EvaluatedCallback = Arc<dyn Fn(&HubItem) + Send + Sync>;
+
 #[derive(Debug, Default)]
 struct SchedulerControl {
     running: AtomicBool,
@@ -668,6 +672,9 @@ struct RepoSyncState {
     /// on this repository's fetch: that window is taken as stuck, and later syncs only try the
     /// lock, rather than wait as long again, until they find it free.
     fetch_lock_stuck: bool,
+    /// A sync of the repository landed in this process: its snapshot is GitHub's as of then,
+    /// not a cache from before this window started.
+    landed_here: bool,
 }
 
 /// What [`save_repo_cache`] writes: when the repository was synced, its items, and its
@@ -734,6 +741,7 @@ impl RepoSyncState {
 
     /// A sync landed at `ts`: synced then, with no error and no backoff.
     fn landed(&mut self, ts: u64) {
+        self.landed_here = true;
         self.last_synced = Some(ts);
         self.error = None;
         self.consecutive_errors = 0;
@@ -864,6 +872,7 @@ pub(crate) struct HubManager {
     inner: Arc<Mutex<Inner>>,
     on_events: Arc<Mutex<Option<EventCallback>>>,
     on_items: Arc<Mutex<Option<ItemsCallback>>>,
+    on_evaluated: Arc<Mutex<Option<EvaluatedCallback>>>,
     scheduler: Arc<SchedulerControl>,
     /// How many repositories sync at once, across every call that starts syncs: the
     /// scheduler's, Sync all, and one repository's.
@@ -995,6 +1004,7 @@ impl HubManager {
             })),
             on_events: Arc::new(Mutex::new(None)),
             on_items: Arc::new(Mutex::new(None)),
+            on_evaluated: Arc::new(Mutex::new(None)),
             scheduler: Arc::new(SchedulerControl::default()),
             sync_slots: Arc::new(SyncSlots::default()),
             cache_writes: Arc::new(Mutex::new(())),
@@ -1006,6 +1016,12 @@ impl HubManager {
     /// Registers a listener invoked outside internal locks whenever a sync emits new events.
     pub(crate) fn set_event_listener(&self, listener: EventCallback) {
         *lock(&self.on_events) = Some(listener);
+    }
+
+    /// Registers a listener invoked outside internal locks with each issue an AI evaluation was
+    /// applied to, as the snapshot then holds it.
+    pub(crate) fn set_evaluated_listener(&self, listener: EvaluatedCallback) {
+        *lock(&self.on_evaluated) = Some(listener);
     }
 
     /// Registers a listener invoked outside internal locks with what each full fetch read,
@@ -1686,6 +1702,14 @@ impl HubManager {
         }
         drop(writing);
         (self.notify)();
+        // Cloned first, so the listener runs with no lock of the Hub held.
+        let listener = lock(&self.on_evaluated).clone();
+        if kind == WorkKind::Issue
+            && let Some(listener) = listener
+            && let Some(item) = self.find_item(&key_used, kind, number)
+        {
+            listener(&item);
+        }
         eval::AiEvalApply::Applied
     }
 
@@ -2398,6 +2422,35 @@ impl HubManager {
             .any(|r| r.path == repo_path || r.path == canonical)
     }
 
+    /// Each selected repository, and whether its snapshot is GitHub's as read in this process:
+    /// watched, and a sync of it landed here, not only a cache from before the start. What
+    /// Autopilot considers as it stands when it is turned on ([`Self::items_of`]).
+    pub(crate) fn watched_repos(&self) -> Vec<(String, bool)> {
+        let inner = lock(&self.inner);
+        inner
+            .repos
+            .iter()
+            .filter(|repo| repo.selected)
+            .map(|repo| {
+                let ready = inner.by_path.get(&repo.path).is_some_and(|state| {
+                    state.has_synced_once && state.landed_here && !state.unwatched
+                });
+                (repo.path.clone(), ready)
+            })
+            .collect()
+    }
+
+    /// The open issues and pull requests of the repository at `repo_path` as its snapshot
+    /// holds them, each issue stamped with the pull request that closes it; none when the Hub
+    /// holds no snapshot of it.
+    pub(crate) fn items_of(&self, repo_path: &str) -> Vec<HubItem> {
+        let mut items = self
+            .read_state(repo_path, |state| state.items.clone())
+            .unwrap_or_default();
+        stamp_linked_prs(&mut items);
+        items
+    }
+
     /// Whether the Hub holds a snapshot of `repo_path`'s issues and pull requests, so an item
     /// [`Self::find_item`] does not find is one that is gone (closed, merged), not one the Hub
     /// never saw.
@@ -2414,10 +2467,23 @@ impl HubManager {
         inner.by_path.get(key).map(read)
     }
 
-    /// Stores `items` as the synced snapshot of `repo_path`, as a sync that fetched them would,
-    /// and monitors the repository (selected) if it was not, as only a monitored one is synced.
+    /// Stores `items` as the synced snapshot of `repo_path`, as a sync that fetched them would
+    /// (in this window, and watched), and monitors the repository (selected) if it was not, as
+    /// only a monitored one is synced.
     #[cfg(test)]
     pub(crate) fn seed_snapshot(&self, repo_path: &str, items: Vec<HubItem>) {
+        self.seed(repo_path, items, true);
+    }
+
+    /// Stores `items` as `repo_path`'s snapshot as a start reads it from the repository's
+    /// cache: trusted, but not synced in this process.
+    #[cfg(test)]
+    pub(crate) fn seed_cached_snapshot(&self, repo_path: &str, items: Vec<HubItem>) {
+        self.seed(repo_path, items, false);
+    }
+
+    #[cfg(test)]
+    fn seed(&self, repo_path: &str, items: Vec<HubItem>, landed_here: bool) {
         let mut inner = lock(&self.inner);
         let path = canonical_or_raw(repo_path);
         if !inner.repos.iter().any(|repo| repo.path == path) {
@@ -2430,6 +2496,8 @@ impl HubManager {
         let state = inner.by_path.entry(path).or_default();
         state.items = items;
         state.has_synced_once = true;
+        state.landed_here = landed_here;
+        state.unwatched = false;
         state.last_synced.get_or_insert_with(now_secs);
     }
 
