@@ -54,9 +54,8 @@ const DRAFT_ASK: &str = "The engineer wants to record what this work taught as a
      {\"summary\": \"one line, with the words a teammate would search for\", \"body\": \"the \
      fact in full\"}.\n";
 
-/// The prompt of a memory draft about `note`, quoted as a prompt quotes a note, to the agent
-/// that ran the thread.
-pub(super) fn draft_ask(note: &str) -> String {
+/// The ask of a memory draft about `note`, quoted as a prompt quotes a note.
+fn draft_ask(note: &str) -> String {
     format!("{DRAFT_ASK}\n{note}")
 }
 

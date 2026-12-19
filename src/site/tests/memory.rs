@@ -2567,16 +2567,17 @@ fn a_draft_run_cannot_edit() {
         "{run}"
     );
 
-    // Never the Run tab's latest; and the thread's next turn goes to a fresh agent, which
-    // may edit, with no word of the draft.
+    // Never the Run tab's latest; and the thread's next turn goes on with the thread's own
+    // agent, which may edit, with no word of the draft.
     assert_eq!(get_json(&site, RUN)["id"], "R1");
     let follow = serde_json::json!({ "of": "R1", "text": "and b" }).to_string();
     let (status, body) = post(&site, &format!("{RUN}/follow"), &follow);
     assert_eq!(status, StatusCode::OK, "{body}");
     let run = wait_for_run(&site, &nudges, "R3");
     let prompt = run["prompt"].as_str().unwrap();
-    assert!(prompt.starts_with("You are continuing work"), "{prompt}");
+    assert!(prompt.starts_with("and b"), "{prompt}");
     assert!(!prompt.contains("as a team memory"), "{prompt}");
+    assert_eq!(said(&run, "prompt "), "2", "{run}");
     assert_eq!(run["readOnly"], false, "{run}");
 }
 
@@ -2633,8 +2634,22 @@ fn a_never_sent_note_drafts_from_its_text() {
         "{problem}"
     );
 }
+/// Follows run `of` up with `text`, and returns the follow-up once it ended.
+fn followed_up(
+    site: &Site,
+    nudges: &mpsc::Receiver<()>,
+    of: &str,
+    text: &str,
+) -> serde_json::Value {
+    let body = serde_json::json!({ "of": of, "text": text }).to_string();
+    let (status, reply) = post(site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let id = get_json(site, RUN)["id"].as_str().unwrap().to_owned();
+    run_ended(site, nudges, &id)
+}
+
 #[test]
-fn a_draft_never_goes_to_an_agent_that_has_team_memory() {
+fn a_draft_runs_beside_the_thread_s_agent_which_the_next_follow_up_goes_on_with() {
     let repo = TempRepo::new("memory-draft-server");
     repo.write("a.txt", "a\nb\n");
     let (site, nudges, agents) = memory_runs(&repo, "echo-session", TeamMemory::On);
@@ -2642,8 +2657,8 @@ fn a_draft_never_goes_to_an_agent_that_has_team_memory() {
     let run = sent(&site, &nudges, "N1");
     assert_eq!(servers_of(&run), serde_json::json!([agents.server()]));
 
-    // The thread's agent was given hippius-mem: a fresh agent drafts, with none, and the kept
-    // one never sees the draft's prompt (its second would be "prompt 2").
+    // A fresh agent drafts, with no team memory, and the kept one never sees the draft's
+    // prompt: the follow-up after it is the kept agent's second, in the session it had.
     let reply = draft(&site, "N1");
     let drafted = run_ended(&site, &nudges, reply["run"].as_str().unwrap());
     assert_eq!(servers_of(&drafted), serde_json::json!([]), "{drafted}");
@@ -2652,18 +2667,32 @@ fn a_draft_never_goes_to_an_agent_that_has_team_memory() {
         said(&drafted, "got ").starts_with("You are continuing"),
         "{drafted}"
     );
+    let more = followed_up(&site, &nudges, "R1", "and b");
+    assert_eq!(
+        said(&more, "prompt "),
+        "2",
+        "the thread's own agent: {more}"
+    );
+    assert_eq!(servers_of(&more), serde_json::json!([agents.server()]));
 
-    // An agent given none is kept for the draft, as for a follow-up.
+    // An agent given none is no different: the draft is a sidecar all the same.
     set_memory_agent(&site, "echo-session", TeamMemory::Off);
     post_note(&site, "a.txt", 2, 2, "and this");
     let run = sent(&site, &nudges, "N2");
     assert_eq!(servers_of(&run), serde_json::json!([]));
+    let of = run["id"].as_str().unwrap().to_owned();
     let reply = draft(&site, "N2");
     let drafted = run_ended(&site, &nudges, reply["run"].as_str().unwrap());
+    assert_eq!(said(&drafted, "prompt "), "1", "a fresh agent: {drafted}");
+    let more = followed_up(&site, &nudges, &of, "and more");
     assert_eq!(
-        said(&drafted, "prompt "),
+        said(&more, "prompt "),
         "2",
-        "the thread's own agent: {drafted}"
+        "the thread's own agent: {more}"
+    );
+    assert!(
+        said(&more, "got ").starts_with("and more"),
+        "no thread so far for a kept agent: {more}"
     );
 }
 #[test]
@@ -3819,4 +3848,33 @@ fn a_server_whose_warmup_hangs_twice_in_a_row_is_not_started_again_until_rescan(
     {
         wait_gone(sleeper.trim());
     }
+}
+
+/// A draft's agent and the author parked beside it are two of the window's agents: the idle
+/// agent used least recently goes to make room for both, as for any fresh agent.
+#[test]
+fn a_draft_and_the_author_beside_it_count_as_two_of_the_window_s_agents() {
+    let repo = TempRepo::new("memory-draft-room");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "memory-draft");
+    post_note(&site, "a.txt", 1, 1, "one");
+    post_note(&site, "a.txt", 1, 1, "two");
+    assert_eq!(send(&site, &["N1"]).0, StatusCode::OK);
+    run_ended(&site, &nudges, "R1");
+    assert_eq!(send(&site, &["N2"]).0, StatusCode::OK);
+    run_ended(&site, &nudges, "R2");
+
+    let reply = draft(&site, "N2");
+    assert_eq!(reply["run"], "R3");
+    run_ended(&site, &nudges, "R3");
+
+    // R1's idle agent went for the draft; R2's, parked, goes on.
+    let fresh = followed_up(&site, &nudges, "R1", "more");
+    assert_eq!(
+        said(&fresh, "prompt "),
+        "1",
+        "R1's agent was let go: {fresh}"
+    );
+    let kept = followed_up(&site, &nudges, "R2", "more");
+    assert_eq!(said(&kept, "prompt "), "2", "R2's own agent: {kept}");
 }

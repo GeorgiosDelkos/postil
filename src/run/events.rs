@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 
 use serde_json::Value;
 
-use super::{Chain, Held, Runner, Slot, Slots};
+use super::{Chain, Held, Released, Runner, Slot, Slots};
 use crate::acp::{
     Agent, Event, McpServer, PermissionKind, PermissionOption, StopReason, ToolKind, TurnEnd,
 };
@@ -18,7 +18,6 @@ use crate::report;
 use crate::review::{self, Diff, Finding, Stage};
 use crate::run::log::{Entry, Header, Point, Run, run_number};
 use crate::run::prompts::prompt_blocks;
-use crate::settings::TeamMemory;
 use crate::thread::{self, Thread};
 
 /// The number of the run id `id` (`R7`), for a request that names a run.
@@ -74,7 +73,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         read_only,
         stage,
         analyzing,
-        drafting,
+        sidecar,
         planning,
         should_undo,
     ) = {
@@ -87,7 +86,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         // clone it when the turn ends and snapshots/undo/cleanup need the full record.
         let root_path = slot.thread.path.clone();
         let thread = ends_turn.then(|| slot.thread.clone());
-        let (review, read_only_thread, analyzing, drafting, planning) =
+        let (review, read_only_thread, analyzing, sidecar, planning) =
             slot.run
                 .as_ref()
                 .map_or((None, false, false, false, false), |run| {
@@ -96,7 +95,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
                         state.header.review.clone(),
                         state.header.read_only,
                         state.header.analysis.is_some(),
-                        state.header.remember.is_some(),
+                        state.header.remember.is_some() || state.header.review.is_some(),
                         state.header.plan.is_some(),
                     )
                 });
@@ -132,7 +131,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             read_only,
             stage,
             analyzing,
-            drafting,
+            sidecar,
             planning,
             should_undo,
         )
@@ -215,7 +214,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             ends_agent,
             ended_well,
             analyzing,
-            drafting || planning,
+            sidecar || planning,
             stage.as_ref(),
             run.as_ref(),
             undone,
@@ -224,7 +223,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         };
         finished
     } else {
-        (Held::None, None)
+        (Released::default(), None)
     };
     if let Some(run) = &run {
         // The agent names files in the worktree it works in.
@@ -314,22 +313,23 @@ fn finish_turn_slot(
     ends_agent: bool,
     ended_well: bool,
     analyzing: bool,
-    drafting: bool,
+    sidecar: bool,
     stage: Option<&Stage>,
     run: Option<&Arc<Run>>,
     undone: Option<String>,
-) -> Option<(Held, Option<Arc<Run>>)> {
+) -> Option<(Released, Option<Arc<Run>>)> {
     let mut slots = runner.slots();
     if slots.let_go(id, generation) {
         return None;
     }
     let slot = slots.by_thread.get_mut(id).expect("let_go found the slot");
-    // An analysis's agent goes with its turn: its thread ends with the run. So does a memory
-    // draft's: the draft is the slot's run now, so no turn could reuse its agent.
-    let released = if ends_agent || analyzing || drafting {
-        slot.release()
+    // An analysis's agent goes with its turn: its thread ends with the run. So does a
+    // sidecar's, a memory draft's or a review stage's: no turn goes on in its conversation (a
+    // review's next stage starts fresh), and the thread's author, parked beside it, stays.
+    let released = if ends_agent || analyzing || sidecar {
+        slot.release_agent()
     } else {
-        Held::None
+        Released::default()
     };
     // Re-verify `slot.chain` under the lock: a non-forced `Runner::cancel()` during unlocked
     // `undo_read_only` may have cleared `slot.chain` without releasing the slot.
@@ -1846,36 +1846,31 @@ pub(super) fn kept_agent(
     evicted: bool,
     followed: &Arc<Run>,
 ) -> Option<Kept> {
-    slots
-        .by_thread
-        .get(first)
-        .filter(|_| !evicted)
-        .filter(|slot| {
-            slot.run
-                .as_ref()
-                .is_some_and(|run| Arc::ptr_eq(run, followed))
-        })
-        .and_then(|slot| match &slot.agent {
-            // The slot's run is `followed`, and the caller names the agent from that run, so
-            // the kept agent is always the run's own agent: only whether it still runs is
-            // checked.
-            Held::Ready {
-                choice,
-                agent,
-                memory,
-            } if agent.is_alive() => Some(Kept {
-                choice: choice.clone(),
-                memory: *memory,
-            }),
-            Held::Ready { .. } | Held::Starting(_) | Held::None => None,
-        })
+    let slot = slots.by_thread.get(first).filter(|_| !evicted)?;
+    // The author parked beside a sidecar, or after one, when there is one: a memory draft or a
+    // review never takes the author's conversation (`Slot::park`).
+    if !slot
+        .kept_run()
+        .is_some_and(|run| Arc::ptr_eq(run, followed))
+    {
+        return None;
+    }
+    match slot.kept() {
+        // The kept run is `followed`, and the caller names the agent from that run, so the
+        // kept agent is always the run's own agent: only whether it still runs is checked.
+        Held::Ready { choice, agent, .. } if agent.is_alive() => Some(Kept {
+            choice: choice.clone(),
+            reviewed: slot.author.as_ref().is_some_and(|author| author.reviewed),
+        }),
+        Held::Ready { .. } | Held::Starting(_) | Held::None => None,
+    }
 }
 
-/// A thread's kept agent, as [`kept_agent`] finds it: its choice, and whether its session got
-/// hippius-mem's server.
+/// A thread's kept agent, as [`kept_agent`] finds it: its choice, and whether a review ran
+/// beside it since its last turn.
 pub(super) struct Kept {
     pub(super) choice: AgentChoice,
-    pub(super) memory: TeamMemory,
+    pub(super) reviewed: bool,
 }
 
 /// The entry that logs the author's report of `run`, a turn that ended well, read from its

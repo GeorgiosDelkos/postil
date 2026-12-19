@@ -1104,6 +1104,73 @@ fn the_judge_s_edits_are_kept() {
     );
 }
 
+/// A review runs beside the thread's author agent, each stage on a fresh agent of its own: the
+/// follow-up after it goes on in the author's conversation, told that the judge may have
+/// changed files.
+#[test]
+fn a_follow_up_after_a_review_goes_on_with_the_author_s_agent() {
+    let repo = TempRepo::new("run-review-keeps-author");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "plain");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    set_reviewers(
+        &site,
+        "plain",
+        &[("First", "reviewer"), ("Judge", "writes")],
+    );
+    let body = serde_json::json!({ "of": "R1" }).to_string();
+    assert_eq!(
+        post(&site, &format!("{RUN}/review"), &body).0,
+        StatusCode::OK
+    );
+    let judge = wait_for_run(&site, &nudges, "R3");
+    assert_eq!(judge["status"], "ended", "{judge}");
+    assert!(
+        kinds(&judge).contains(&"message:prompt 1".to_owned()),
+        "a fresh judge, never the author: {judge}"
+    );
+
+    let body = serde_json::json!({ "of": "R1", "text": "and b" }).to_string();
+    let (status, reply) = post(&site, &format!("{RUN}/follow"), &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let more = wait_for_run(&site, &nudges, "R4");
+    assert_eq!(more["status"], "ended", "{more}");
+    let said = kinds(&more);
+    assert!(
+        said.contains(&"message:prompt 2".to_owned()),
+        "the author's second prompt: {more}"
+    );
+    assert!(
+        said.contains(&format!(
+            "message:got and b\n\n{}\n\n{}",
+            crate::run::REVIEWED_SINCE,
+            crate::report::ASK_AGAIN
+        )),
+        "{more}"
+    );
+
+    // Told once: the follow-up after that is the author's turn as any other.
+    let body = serde_json::json!({ "of": "R4", "text": "and c" }).to_string();
+    assert_eq!(
+        post(&site, &format!("{RUN}/follow"), &body).0,
+        StatusCode::OK
+    );
+    let last = wait_for_run(&site, &nudges, "R5");
+    assert!(
+        kinds(&last).contains(&format!(
+            "message:got and c\n\n{}",
+            crate::report::ASK_AGAIN
+        )),
+        "{last}"
+    );
+    assert!(
+        kinds(&last).contains(&"message:prompt 3".to_owned()),
+        "{last}"
+    );
+}
+
 #[test]
 fn a_single_reviewer_only_proposes_and_a_send_after_a_review_starts_a_fresh_agent() {
     let repo = TempRepo::new("run-review-single");
@@ -3114,14 +3181,14 @@ fn a_reviewer_ended_by_force_has_its_edits_undone() {
 }
 
 #[test]
-fn a_kept_reviewer_that_exits_later_leaves_the_engineer_s_work_alone() {
+fn a_reviewer_s_agent_goes_with_its_turn_and_leaves_the_engineer_s_work_alone() {
     let repo = TempRepo::new("run-review-exits-later");
     repo.write("a.txt", "a\n");
     let (site, nudges) = run_site(&repo, "plain");
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
-    // A proposer that finds nothing: the review ends with its agent kept, idle.
+    // A proposer that finds nothing: the review ends, and its agent with it.
     let pid_file = repo.root.join(".git/reviewer.pid");
     let reviewer = format!("reviewer-silent {}", pid_file.display());
     set_reviewers(&site, "plain", &[("First", &reviewer)]);
@@ -3139,24 +3206,25 @@ fn a_kept_reviewer_that_exits_later_leaves_the_engineer_s_work_alone() {
     git_out(&worktree, &["commit", "--quiet", "--message", "mine"]);
     fs::write(worktree.join("left.txt"), "left\n").unwrap();
 
-    // The idle reviewer's agent exits on its own.
-    while nudges.try_recv().is_ok() {}
+    // The reviewer's agent is gone with its turn, a sidecar's: none is kept idle to exit later.
     let pid = fs::read_to_string(&pid_file).unwrap();
-    assert!(
-        Command::new("/bin/kill")
-            .arg(&pid)
-            .status()
-            .unwrap()
-            .success()
-    );
     wait_for_exit(&pid);
-    // Its exit is reported, then the page is told.
-    nudges.recv_timeout(WAIT).unwrap();
 
     assert_eq!(git_out(&worktree, &["log", "-1", "--format=%s"]), "mine");
     assert_eq!(
         fs::read_to_string(worktree.join("left.txt")).unwrap(),
         "left\n"
+    );
+    // The thread's author is still there for the next follow-up.
+    let body = serde_json::json!({ "of": "R1", "text": "and b" }).to_string();
+    assert_eq!(
+        post(&site, &format!("{RUN}/follow"), &body).0,
+        StatusCode::OK
+    );
+    let more = wait_for_run(&site, &nudges, "R3");
+    assert!(
+        kinds(&more).contains(&"message:prompt 2".to_owned()),
+        "{more}"
     );
 }
 

@@ -83,8 +83,8 @@ pub(crate) use pull::OpenedPullRequest;
 pub(crate) use room::{FLOOR, TestDisk};
 pub(crate) use slots::StartedUpdate;
 use slots::{
-    Chain, Content, Conversation, Created, Held, NewRun, Pending, Place, ReviewSnapshots, Slot,
-    Slots, Worktree, analysis_under_way,
+    Chain, Content, Conversation, Created, Held, NewRun, Pending, Place, Released, ReviewSnapshots,
+    Slot, Slots, Worktree, analysis_under_way,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -113,15 +113,18 @@ use crate::run::log::{
     Changes, Entry, FollowUp, Opening, Origin, Point, Remember, Run, RunIndexEntry, RunView,
     read_header, read_summary, remove_thread_lock, run_number, run_numbers, unreadable_summary,
 };
-use crate::run::prompts::{
-    draft_ask, edited_once, fresh_draft, fresh_follow_up, notes_asked, thread_files,
-};
+use crate::run::prompts::{edited_once, fresh_draft, fresh_follow_up, notes_asked, thread_files};
 use crate::settings::TeamMemory;
 use crate::skills::{self, SkillAccess, SkillTask};
 use crate::standards;
 use crate::sync::lock;
 use crate::thread::{self, Mode, State, Thread};
 use crate::usage::ledger::LedgerSink;
+
+/// Told to a kept author whose follow-up comes after a review ran beside it (`Slot::park`):
+/// the review's judge may have changed files since the author's last turn.
+pub(crate) const REVIEWED_SINCE: &str = "A review of this thread ran since your last turn, and \
+    its judge may have changed files: read again what you rely on before you change it.";
 
 /// How long an agent may take to start, and then to open a session. Claude's adapter took
 /// 4.3 s to open a session with npx's cache warm (2026-11-23); a first `npx` run downloads
@@ -1193,7 +1196,7 @@ impl Runner {
         let keeps = |slots: &Slots| {
             kept_agent(slots, &first, evicted, followed)
                 .filter(|_| !told_to_change_nothing)
-                .map(|kept| kept.choice)
+                .map(|kept| (kept.choice, kept.reviewed))
         };
         // What a fresh agent is told of the pipeline reads run logs and asks git, so it is
         // never made under the slots' lock, and not at all for a follow-up that goes on in a
@@ -1217,12 +1220,19 @@ impl Runner {
         }
         let pipeline = told.flatten();
         let same_conversation = kept.is_some();
-        let agent = kept.unwrap_or(agent);
+        // A review ran beside the kept author since its last turn: its judge may have changed
+        // files the author remembers otherwise.
+        let reviewed = kept.as_ref().is_some_and(|(_, reviewed)| *reviewed);
+        let agent = kept.map_or(agent, |(choice, _)| choice);
         let prompt = match (same_conversation, record.mode) {
             // After the words, so the page tells this prompt from a fresh agent's by its start
             // (`ui/status.js`, `freshAgent`).
             (true, Mode::Work) => Prompt {
-                text: format!("{text}\n\n{}", report::ASK_AGAIN),
+                text: if reviewed {
+                    format!("{text}\n\n{REVIEWED_SINCE}\n\n{}", report::ASK_AGAIN)
+                } else {
+                    format!("{text}\n\n{}", report::ASK_AGAIN)
+                },
                 files: Vec::new(),
             },
             // A thread that only reads asks for no report, and its agent was told the rules.
@@ -1321,14 +1331,14 @@ impl Runner {
     /// Asks the thread whose latest turn is run `of` to draft a team memory about `note`, as a
     /// note's prompt quotes it, and returns the draft run's id (docs/review-assist.md, "Postil
     /// writes memory"). The run is read-only whatever its thread's mode, marked `remember: {of}`
-    /// in its header, and its reply ends with the draft ([`RunView`]'s `draft`). It goes to the
-    /// thread's kept agent when that agent ran `of`, as a follow-up does, and otherwise to a
-    /// fresh `agent` told the thread so far. It carries `of`'s notes, so it goes with them, and
-    /// is never the Run tab's latest run. Waits for locks as [`Runner::follow_up`] does.
+    /// in its header, and its reply ends with the draft ([`RunView`]'s `draft`). It goes to a
+    /// fresh `agent` told the thread so far, a sidecar: the thread's kept agent is parked beside
+    /// it, untouched, and a follow-up of `of` afterwards still goes on in its conversation. It
+    /// carries `of`'s notes, so it goes with them, and is never the Run tab's latest run. Waits
+    /// for locks as [`Runner::follow_up`] does.
     ///
-    /// A fresh agent gets no team memory: a draft run must not write memory itself, and the
-    /// recall it would offer is the engineer's next step, in the dialog. A kept agent whose
-    /// session got hippius-mem's server is never used: a fresh agent takes its place.
+    /// The agent gets no team memory: a draft run must not write memory itself, and the recall
+    /// it would offer is the engineer's next step, in the dialog.
     ///
     /// # Errors
     ///
@@ -1370,32 +1380,17 @@ impl Runner {
         let raw_first = thread[0].state().header.id.clone();
         let first = self.thread_of_pipeline_run(&raw_first).unwrap_or(raw_first);
         let record = self.open_thread(&first)?;
-        let evicted = record.state == State::Evicted;
-        let slots = self.slots();
-        // Never an agent whose session has hippius-mem's server (decided 2026-11-27): a memory
-        // it wrote would be an external write the engineer did not save, and its session cannot
-        // be taken back. A fresh agent then starts, told the thread so far, with none; the kept
-        // agent is let go, and its conversation with it.
-        let kept = kept_agent(&slots, &first, evicted, followed)
-            .filter(|kept| kept.memory == TeamMemory::Off)
-            .map(|kept| kept.choice);
-        let prompt = match &kept {
-            Some(_) => Prompt {
-                text: draft_ask(note),
-                files: Vec::new(),
-            },
-            None => Prompt {
-                text: fresh_draft(&thread, note, record.mode),
-                files: thread_files(&thread, record.mode),
-            },
+        // Always a fresh agent with no team memory, a sidecar beside the thread's author
+        // (`Runner::launch`): a memory it wrote would be an external write the engineer did not
+        // save (decided 2026-11-27), and the author's conversation stays as it was, for the
+        // engineer's next follow-up.
+        let prompt = Prompt {
+            text: fresh_draft(&thread, note, record.mode),
+            files: thread_files(&thread, record.mode),
         };
         let new = NewRun {
-            conversation: if kept.is_some() {
-                Conversation::Kept
-            } else {
-                Conversation::Fresh
-            },
-            agent: kept.unwrap_or(agent),
+            conversation: Conversation::Fresh,
+            agent,
             memory: TeamMemory::Off,
             origin: Origin::Remember(Remember { of: of.to_owned() }),
             review: None,
@@ -1406,6 +1401,7 @@ impl Runner {
             reserve_notes: Vec::new(),
             place: Place::Open(Box::new(record)),
         };
+        let slots = self.slots();
         let mut id = None;
         self.launch(slots, new, |run| {
             id = Some(run.to_owned());
@@ -1699,14 +1695,20 @@ impl Runner {
         read_header(&file).map_err(no_such)
     }
 
-    /// Run `of` when it is one of this window's threads' latest, or its latest run. Takes the
-    /// slots for the look only.
+    /// Run `of` when it is one of this window's threads' latest, a parked author's, or its
+    /// latest run. Takes the slots for the look only.
     fn own_run(&self, of: &str) -> Option<Arc<Run>> {
         let slots = self.slots();
         slots
             .by_thread
             .values()
-            .filter_map(|slot| slot.run.as_ref())
+            .flat_map(|slot| {
+                [
+                    slot.run.as_ref(),
+                    slot.author.as_ref().map(|author| &author.run),
+                ]
+            })
+            .flatten()
             .chain(slots.latest.as_ref())
             .find(|run| run.state().header.id == of)
             .cloned()
@@ -1991,6 +1993,11 @@ impl Runner {
             place,
         } = new;
         let is_analysis = matches!(origin, Origin::Analysis(_));
+        // A memory draft and a review's stages are sidecars: they run on an agent of their
+        // own, and the thread's author agent stays, parked, for the engineer's next follow-up
+        // (docs/design.md, "Sidecar runs keep the author").
+        let sidecar = matches!(origin, Origin::Remember(_) | Origin::Review(_));
+        let review_sidecar = matches!(origin, Origin::Review(_));
         if is_analysis && slots.analyzing() {
             return Err(analysis_under_way());
         }
@@ -2074,12 +2081,16 @@ impl Runner {
         if matches!(conversation, Conversation::Kept) && !reuse {
             return Err(self.kept_agent_lost(&run, slots));
         }
+        // A sidecar keeps the thread's author beside it, a process too: room is made for both,
+        // and when there is none the author goes, as before sidecars kept it.
+        let keeping = sidecar && slots.by_thread.get(&id).is_some_and(Slot::can_park);
         // A fresh agent may take the place of another thread's idle one.
         let evicted = if reuse {
-            Held::None
+            Released::default()
         } else {
-            slots.make_room(&id)
+            slots.make_room(&id, usize::from(keeping))
         };
+        let parks = keeping && slots.room_beside_author(&id);
         slots.launches += 1;
         let used = slots.launches;
         // The Run tab follows the latest run, and lists runs of notes only.
@@ -2092,6 +2103,14 @@ impl Runner {
             .or_insert_with(|| Slot::new(thread.clone()));
         slot.chain = review;
         slot.making = !matches!(worktree, Worktree::Made);
+        // A run that goes on in the author's conversation takes the author back from where a
+        // sidecar parked it, and the sidecar's agent, if still held, goes.
+        let unparked = if reuse {
+            slot.unpark()
+        } else {
+            Released::default()
+        };
+        let parked = parks && slot.park(review_sidecar);
         let prev_session_cost = reuse.then(|| slot.run.as_deref()?.session_cost()).flatten();
         slot.run = Some(Arc::clone(&run));
         slot.thread = thread.clone();
@@ -2100,11 +2119,15 @@ impl Runner {
         {
             run.set_cost_baseline(prev_session_cost);
             begin(kept, &run, &marks, &prompt, &thread.path);
-            (Held::None, None)
+            (unparked, None)
         } else {
             // The thread's agent kept from its last run, if any, is stopped when this is
-            // dropped.
-            let replaced = slot.release();
+            // dropped; a parked author stays only beside a sidecar.
+            let replaced = if parked {
+                slot.release_agent()
+            } else {
+                slot.release()
+            };
             let untrusted_checkout = untrusted_checkout || thread.untrusted;
             let pending = Pending {
                 agent,
@@ -2304,7 +2327,7 @@ impl Runner {
             (state.started, state.cancel_asked)
         };
         let thread = slot.thread.clone();
-        let mut released = Held::None;
+        let mut released = Released::default();
         let mut forced = false;
         let mut result = Ok(());
         // A stopped reviewer ends its review: the next stage does not start.
@@ -2314,12 +2337,12 @@ impl Runner {
                 // Git is still making the worktree, which cannot be cut short. The run, and
                 // with it the thread's lock that keeps other windows out of the worktree,
                 // stays until git is done: the start thread ends it then.
-                released = slot.release();
+                released = slot.release_agent();
                 run.record(Entry::CancelRequested);
             }
             (false, _) => {
                 // The agent is still starting: it is stopped, and the run ends now.
-                released = slot.release();
+                released = slot.release_agent();
                 run.record(Entry::CancelRequested);
                 run.record(Entry::Ended {
                     reason: StopReason::Cancelled,
@@ -2331,7 +2354,7 @@ impl Runner {
             (true, Some(_)) => {
                 // The agent did not stop when asked, so it is ended, and its exit is not
                 // reported over this. The run ends once the agent is gone (below).
-                released = slot.release();
+                released = slot.release_agent();
                 forced = true;
             }
             (true, None) => {
