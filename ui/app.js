@@ -297,7 +297,10 @@ function showChangesAt(from, to, match) {
   // A window too narrow for both panes gives this one to the code, where the changes show.
   showCode();
   changes.show(from, to, walkOf(from, to), { match });
-  changesThread = threadTip(from, to, runs.knownViews());
+  // A note being written in the view keeps it, and what it follows, as they were.
+  const range = changes.range();
+  if (range?.from === from && range.to === to)
+    changesThread = threadTip(from, to, runs.knownViews());
 }
 
 // The thread the changes view shows up to its latest turn (status.js, `threadTip`), or null:
@@ -305,8 +308,8 @@ function showChangesAt(from, to, match) {
 // again (docs/design.md, "The changes view").
 let changesThread = null;
 
-// Follows `changesThread` as the runs change. A note being written in the view holds it where
-// it is: the next change of the runs after the note is saved or discarded moves it on.
+// Follows `changesThread` as the runs change. A note being written in the view, even one with
+// no text yet, holds it where it is until the note is saved or discarded.
 function followChangesThread() {
   if (!changesThread) return;
   const range = changes.range();
@@ -315,7 +318,7 @@ function followChangesThread() {
     return;
   }
   const next = followTip(changesThread, runs.knownViews());
-  if (!next || changes.hasDraft()) return;
+  if (!next || changes.composing()) return;
   changesThread = next;
   void changes.show(next.from, next.to, walkOf(next.from, next.to), { focus: false });
 }
@@ -432,6 +435,7 @@ const changes = changesView({
     return null;
   },
   onError: showError,
+  onDraftLetGo: followChangesThread,
   onClose: () => {
     restoreHeader();
     tray.render();

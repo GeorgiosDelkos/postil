@@ -55,7 +55,7 @@ function readDiff({ patch, tooLarge, cutShort, newFilesLeftOut }) {
 // `saveInlineNote({ path, line, snippet, body })` saves a note written in the diff and resolves to
 // null, or why it was refused; `onError(text)` shows a failure; `onClose()` runs when the view
 // closes, to give the pane back to the file; `openMemory(id)` opens the team memory a finding
-// names.
+// names; `onDraftLetGo()` runs once a note written in the view is saved or discarded.
 export function changesView({
   viewEl,
   setHeader,
@@ -66,6 +66,7 @@ export function changesView({
   onError,
   onClose,
   openMemory,
+  onDraftLetGo = () => {},
 }) {
   // What is shown: `{ from, to, run, rawTitle }`, or null while the view is closed.
   let shown = null;
@@ -117,7 +118,10 @@ export function changesView({
   // it holds (`focusOn`): a click on a touched node of the change map. The same changes shown
   // already, between two snapshots, are not read again, and keep their order and the hunks
   // opened; compared with the files as they are now, they may have changed since, and are.
-  // `focus` false leaves the focus where it is: the view following its thread to a later turn.
+  // `focus` false is the view following its thread (app.js, `followChangesThread`): the focus
+  // stays where it is, in the view when it was there, and the same runs read again as their
+  // turn ended keep the order, the place scrolled to and the files ticked Viewed that read the
+  // same: one that changed since it was ticked is to be read again.
   async function show(from, to, run = null, { match = null, focus: take = true } = {}) {
     if (shown && read && !read.sinceNow && shown.from === from && shown.to === to) {
       // A review that ended since brings its findings.
@@ -133,6 +137,11 @@ export function changesView({
       return;
     }
     if (holdDraft("showing other changes")) return;
+    const kept =
+      !take && shown?.from === from && shown.to === to
+        ? { viewed: viewedFiles, order, scroll: viewEl.scrollTop, files: fileTexts(read) }
+        : null;
+    const within = viewEl.contains(document.activeElement);
     closeInlineComposer();
     shown = { from, to, run };
     read = null;
@@ -142,12 +151,12 @@ export function changesView({
     viewedFiles = new Set();
     current = 0;
     eyesFirst = false;
-    order = hasSteps() ? "walkthrough" : "files";
+    order = hasSteps() ? (kept?.order ?? "walkthrough") : "files";
     const asked = ++request;
     viewEl.hidden = false;
     setHeader(title(from, to), "", []);
     viewEl.replaceChildren(el("div", "empty", "Reading the changes…"));
-    if (take) viewEl.focus();
+    if (take || within) viewEl.focus();
     let reply;
     try {
       const query = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
@@ -164,7 +173,19 @@ export function changesView({
       return;
     }
     read = { ...readDiff(reply), sinceNow: reply.after === null };
+    if (kept) {
+      const now = fileTexts(read);
+      for (const path of kept.viewed) {
+        if (now.has(path) && now.get(path) === kept.files.get(path)) viewedFiles.add(path);
+      }
+    }
     focusOn(match);
+    if (kept) viewEl.scrollTop = kept.scroll;
+  }
+
+  // Each file of diff `diff` (`read`), by its path, as text to tell whether it changed.
+  function fileTexts(diff) {
+    return new Map((diff?.files ?? []).map((file) => [file.path, JSON.stringify(file)]));
   }
 
   // Draws the view and scrolls it to the first hunk `match(file, hunk)` holds, or to the first
@@ -353,6 +374,7 @@ export function changesView({
   function discardInlineComposer() {
     closeInlineComposer();
     notesChanged();
+    onDraftLetGo();
   }
 
   // A note being written stays under its line through a redraw (a file ticked Viewed, the
@@ -1170,6 +1192,7 @@ export function changesView({
       if (!shown || !read) return;
       cachedMarks = null;
       draw();
+      onDraftLetGo();
     }
     saveBtn.addEventListener("click", () => void save());
     area.addEventListener("keydown", (e) => {
@@ -1292,6 +1315,8 @@ export function changesView({
     notesChanged,
     close,
     hasDraft,
+    // Whether a note is being written in the view, with text in it or not yet.
+    composing: () => inlineComposer !== null,
     holdDraft,
     step,
     currentTarget,

@@ -752,14 +752,15 @@ export function isStep(item, live) {
 // request's page on GitHub leads with its checks and its merge box (owner, 2026-12-09): how the
 // run stands, how far it got, and what came of it, so nobody scrolls past every step to learn
 // it. `run` is the turn shown (the thread's latest), `review` its thread's review
-// (`reviewOf`) or null, and `thread` the thread's turns, `run` last: its steps are counted over
-// them all, as the Steps tab counts them, and say how many turns they are in when more than one
-// (issue #263). Returns `{ tone, text, progress, facts }`: `tone` and `text` as
-// `statusLine` gives them; `progress` the bar's fill from 0 to 1, or null while a live run
-// has no plan to measure by; `facts` each a `{ label, tone }`, for its plan, its steps, its
-// checks and its review, each only when it has one; and `failure`, why a failed run failed
-// (`runFailure`), null for any other.
-export function runSummary(run, review = null, thread = [run]) {
+// (`reviewOf`) or null. `thread`, the thread's turns with `run` last, is the dialog's: its steps
+// are counted over them all, as its Steps tab counts them (`isStep`), and say how many turns
+// they are in when more than one (issue #263). Without it, the Runs view's, they are `run`'s
+// tools, as its steps card counts them (cockpit-parts.js, `stepsCard`). Returns
+// `{ tone, text, progress, facts }`: `tone` and `text` as `statusLine` gives them; `progress`
+// the bar's fill from 0 to 1, or null while a live run has no plan to measure by; `facts`
+// each a `{ label, tone }`, for its plan, its steps, its checks and its review, each only when
+// it has one; and `failure`, why a failed run failed (`runFailure`), null for any other.
+export function runSummary(run, review = null, thread = null) {
   const { plan, items } = foldRun(run.entries);
   const live = isLive(run);
   const { tone, text } = statusLine(run);
@@ -776,10 +777,10 @@ export function runSummary(run, review = null, thread = [run]) {
   }
   let count = 0;
   let failed = 0;
-  for (const turn of thread) {
+  for (const turn of thread ?? [run]) {
     const going = isLive(turn);
     const steps = (turn === run ? items : foldRun(turn.entries).items).filter((item) =>
-      isStep(item, going),
+      thread ? isStep(item, going) : item.type === "tool",
     );
     count += steps.length;
     failed += steps.filter(
@@ -788,7 +789,7 @@ export function runSummary(run, review = null, thread = [run]) {
   }
   if (count) {
     let steps = `${count} ${count === 1 ? "step" : "steps"}`;
-    if (thread.length > 1) steps += ` in ${thread.length} turns`;
+    if (thread && thread.length > 1) steps += ` in ${thread.length} turns`;
     // A step that failed is how an agent works (a test run before its fix): only the run's
     // own status says whether it failed, so the count is plain.
     facts.push({ label: failed ? `${steps} · ${failed} failed` : steps, tone: "idle" });

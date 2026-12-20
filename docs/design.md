@@ -1018,9 +1018,10 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
   follows it (`threadTip` and `followTip` in `ui/status.js`): a follow-up of the thread brings
   the view to the new turn, "Changes in R7" becoming "Changes in R7 to R8", compared with the
   files as they are now while the turn goes on, and the turn's end reads it again from its
-  snapshot. It leaves the focus where it is. A range that ends before the thread's latest
-  turn, asked for on purpose, stands, and a view with a note being written in it is left as
-  it is until the runs change again once the note is saved or discarded.
+  snapshot, keeping the order, the place scrolled to and the files ticked Viewed that read the
+  same. It leaves the focus where it is. A range that ends before the thread's latest turn,
+  asked for on purpose, stands, and a view with a note being written in it, even one with no
+  text yet, is left as it is until the note is saved or discarded.
 
 ### Worktrees
 
@@ -1520,7 +1521,8 @@ act on it.
    their way, and only the run's status says whether the run failed. Its steps are the whole
    thread's, counted as the Steps tab counts them (`isStep`), and in a thread of several turns
    the chip says so, "5 steps in 2 turns", so it never reads "1 step" beside "Steps 5" (issue
-   #263); its plan, checks and status are the latest turn's.
+   #263); its plan, checks and status are the latest turn's. A run's card in the Runs view
+   counts its own tools, as its steps card beside it does.
 2. The box for a follow-up, the most used action after reading.
 3. One bar of actions: Changes and Change map at its start, which only show; Review, the pull
    request, Discard and Apply at its end, Apply last. Review is split: its ▾ opens a picker of

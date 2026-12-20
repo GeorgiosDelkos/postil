@@ -915,8 +915,12 @@ export function runDialog({
     const lines = el("div", "run-turn-notes");
     for (const id of notes) {
       const note = noteOf(id);
-      const said = note ? `${shortPlace(note)} · ${note.body.split("\n")[0]}` : "deleted";
-      lines.append(el("div", "muted", `${id} · ${said}`));
+      const first = note?.body?.trim().split("\n")[0] ?? "";
+      const said = note ? [shortPlace(note), first].filter(Boolean).join(" · ") : "deleted";
+      const line = el("div", "muted", `${id} · ${said}`);
+      // A long line is cut to one at the dialog's width; all of it shows on hover.
+      line.title = line.textContent;
+      lines.append(line);
     }
     return section(label, lines);
   }

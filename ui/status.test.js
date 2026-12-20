@@ -823,15 +823,24 @@ test("a thread's summary counts the steps of every turn, as Steps does, and says
     ...run("R2", "ended", [tool("t3", "read", "b.rs"), ended("end_turn")]),
     followUp: { of: "R1", text: "More." },
   };
-  assert.deepEqual(runSummary(second).facts, [{ label: "1 step", tone: "idle" }], "one turn");
+  assert.deepEqual(runSummary(second, null, [second]).facts, [{ label: "1 step", tone: "idle" }]);
   assert.deepEqual(runSummary(second, null, [first, second]).facts, [
     { label: "3 steps in 2 turns", tone: "idle" },
   ]);
   // A request still open shows above the tabs, not as a step; one answered is a step.
   const asked = { kind: "permission", request: 1, title: "Edit a.rs", options: [] };
-  assert.deepEqual(runSummary(run("R3", "waiting", [asked])).facts, []);
+  const waiting = run("R3", "waiting", [asked]);
+  assert.deepEqual(runSummary(waiting, null, [waiting]).facts, []);
   const answered = run("R3", "running", [asked, { kind: "answer", request: 1, option: "once" }]);
-  assert.deepEqual(runSummary(answered).facts, [{ label: "1 step", tone: "idle" }]);
+  assert.deepEqual(runSummary(answered, null, [answered]).facts, [
+    { label: "1 step", tone: "idle" },
+  ]);
+  // The Runs view counts a run's tools, as its steps card does: not a request, nor a failure.
+  assert.deepEqual(runSummary(answered).facts, []);
+  const broke = run("R4", "failed", [{ kind: "failed", error: "It broke." }]);
+  assert.deepEqual(runSummary(broke, null, [broke]).facts, [{ label: "1 step", tone: "idle" }]);
+  assert.deepEqual(runSummary(broke).facts, []);
+  assert.deepEqual(runSummary(second).facts, [{ label: "1 step", tone: "idle" }], "tools alone");
 });
 
 test("each turn of a thread of several says who asked it, and in which run", () => {
