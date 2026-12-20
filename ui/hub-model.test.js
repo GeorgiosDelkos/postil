@@ -524,6 +524,39 @@ test("a plan leaves with the issue it was published as, once that is read as clo
   assert.equal(plansShown({}, 2000, many.slice(1)), 0);
 });
 
+// #297: merging an issue's pull request takes the issue off the Hub at once, and the server
+// retires the plan made for it; the page reads its plans after, and the plan stood alone for a
+// moment, asking to be published.
+test("a plan made for an issue leaves with it once the issue is read as closed", () => {
+  const plan = {
+    id: "P2",
+    repoPath: "/r",
+    title: "Page 2 skips a book",
+    status: "ready",
+    sourceIssue: { number: 2, title: "Page 2 skips a book", role: "source" },
+    document: { goal: "Fix it", steps: [{ change: "Start at (N - 1) * per_page" }] },
+    updatedAt: 5000,
+  };
+  const issue = (number) => ({ kind: "issue", repoPath: "/r", number, title: "t" });
+  const shown = (items, lastSynced = 2000, over = {}) => {
+    const repos = [{ path: "/r", name: "r", selected: true, lastSynced }];
+    const model = buildUnifiedHubModel({
+      hubView: { repos, items, events: [] },
+      plans: [{ ...plan, ...over }],
+      activeRepoPath: "/r",
+    });
+    return [model.draftPlans.length, model.byId.get("issue:/r::2")?.plan?.id ?? null];
+  };
+  // Open: the plan is a stage of the issue.
+  assert.deepEqual(shown([issue(2)]), [0, "P2"]);
+  // Closed, even read before the plan last changed: it went with its issue.
+  assert.deepEqual(shown([]), [0, null]);
+  assert.deepEqual(shown([], null), [1, null], "never read");
+  assert.deepEqual(shown([], 2000, { activeRunId: "R1" }), [1, null], "a planner is at it");
+  const many = Array.from({ length: 100 }, (_, index) => issue(index + 100));
+  assert.deepEqual(shown(many), [1, null], "the list may be cut");
+});
+
 test("an item knows the last run that could change its work, which a review is told old by", () => {
   const issue = { repoPath: "/repo", repoName: "postil", kind: "issue", number: 7, title: "Fees" };
   const build = (runs, stages) =>

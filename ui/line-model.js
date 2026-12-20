@@ -3,6 +3,7 @@
 // group a lane is in, what it did when, and where a time sits on the axis; line-view.js draws
 // it. Kept free of DOM globals so `node --test` tests it directly.
 
+import { planTag } from "./plan-helpers.js";
 import { prNumberOf } from "./runs-overview.js";
 
 // A title without the marks of its inline code, for where Markdown is not drawn. A note's first
@@ -58,6 +59,10 @@ const ASK = {
   merge: "Merge",
   notes: "Send",
 };
+
+// What the button of a lane at its Review stage says for the step the stage names next; any
+// other step is a review.
+const REVIEW_ASK = { push: "Push", ready: "Mark ready", fix: "Fix", submit: "Submit" };
 
 export function rangeOf(id) {
   return LINE_RANGES.find((range) => range.id === id) ?? LINE_RANGES[1];
@@ -170,8 +175,12 @@ function groupOf(stage, timeline) {
 
 function askOf(item, stage, run) {
   if (run?.status === "waiting") return "Answer";
+  // The Review stage names what is next (timeline-model.js, `next`), and its headline says it:
+  // the button says the same, so a reviewed draft asks to be marked ready, not reviewed again.
   // Commits GitHub does not have are pushed before anything is reviewed or fixed again.
-  if (stage.id === "review_ci" && stage.next === "push") return "Push";
+  if (stage.id === "review_ci" && Object.hasOwn(REVIEW_ASK, stage.next ?? "")) {
+    return REVIEW_ASK[stage.next];
+  }
   if (stage.state === "failed") return stage.id === "review_ci" ? "Fix" : "Look";
   if (stage.id === "plan" && item.pipeline?.status !== "awaitingGate") {
     return item.kind === "plan" ? "Draft" : "Look";
@@ -374,7 +383,7 @@ function planBehind(lane) {
   return sourceLaneOf(lane, {
     id: plan.id,
     kind: "plan",
-    tag: plan.id,
+    tag: planTag(plan.id),
     title: plan.title || `Plan ${plan.id}`,
     born,
     ended: lane.born ?? secondsOf(plan.updatedAt) ?? born,
@@ -474,7 +483,7 @@ export function moodOf(lanes) {
 export function laneTag(lane) {
   if (lane.tag) return lane.tag;
   if (lane.number !== null) return `#${lane.number}`;
-  if (lane.kind === "plan") return lane.item?.plan?.id ?? "Plan";
+  if (lane.kind === "plan") return planTag(lane.item?.plan?.id);
   if (lane.kind === "open-notes") return "Notes";
   if (lane.node) return lane.node.key.split(":")[1] ?? "";
   return lane.item?.threadId ?? prNumberOf(lane.item?.hubItem?.url ?? "") ?? "";

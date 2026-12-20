@@ -304,7 +304,7 @@ test("the plan an issue was published from stands over it, and its pull request 
   assert.deepEqual(
     lanes.map((lane) => [laneTag(lane), lane.kind, lane.shelf, lane.depth]),
     [
-      ["P3", "plan", "you", 0],
+      ["Plan P3", "plan", "you", 0],
       ["#1", "issue", "you", 1],
       ["#7", "pr", "you", 2],
     ],
@@ -363,6 +363,11 @@ test("a lane whose pull request waits for a push asks for it", () => {
   const waits = (extra) => laneOf(item(7, [stage("review_ci", "attention", extra)]), { nowMs }).ask;
   assert.equal(waits({ next: "push" }), "Push");
   assert.equal(waits({ next: "review" }), "Review");
+  // #297: a reviewed draft's stage says to mark it ready, and so does its button; what a
+  // review found is fixed, and one not posted yet is submitted.
+  assert.equal(waits({ next: "ready" }), "Mark ready");
+  assert.equal(waits({ next: "fix" }), "Fix");
+  assert.equal(waits({ next: "submit" }), "Submit");
   // Another stage that says push is not the pull request's.
   assert.equal(
     laneOf(item(7, [stage("merge", "attention", { next: "push" })]), { nowMs }).ask,

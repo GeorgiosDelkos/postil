@@ -1040,12 +1040,14 @@ function planElsewhereCard(item, onSwitchRepo, waits = true) {
 export function buildWaitsElsewhereCard(item, onSwitchRepo) {
   const waiting = item.pipeline?.waiting;
   const asks = waiting?.kind === "question" ? "Question" : "Permission needed";
+  // The run that asks, then its pipeline, named by its first run: once when that is it (#297).
+  const names = new Set([waiting?.runId, item.pipeline?.id]);
   const head = hero({
     tone: "you",
     icon: "alertCircle",
     agent: waiting?.agent || null,
     title: `Waits for your answer in ${item.repoName}`,
-    sub: [`${asks}: ${waiting?.title || "see the run"}`, waiting?.runId, item.pipeline?.id],
+    sub: [`${asks}: ${waiting?.title || "see the run"}`, ...names],
   });
   head.title = `Run ${waiting?.runId ?? ""} of pipeline ${item.pipeline?.id ?? ""} waits for you. Switch to ${item.repoName} to answer it there.`;
   const acts = onSwitchRepo

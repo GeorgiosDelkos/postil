@@ -136,3 +136,10 @@ export function primaryPublishedIssue(plan) {
   const list = plan.publishedIssues ?? [];
   return list.find((i) => i.role === "parent" || i.role === "issue") ?? list[0] ?? null;
 }
+
+// A plan's name where it stands beside issues and their priorities: its id is `P<n>`
+// (src/plans.rs), the shape of a priority tier, so "P2" alone over issue #2 reads as its
+// priority (#297).
+export function planTag(id) {
+  return id ? `Plan ${id}` : "Plan";
+}
