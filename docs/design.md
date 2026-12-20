@@ -1855,9 +1855,12 @@ engineer turns on one by one.
   its Plan Gate (or drafts its plan) in a repository not open in this window has a Plan stage
   that says so ("The plan waits in …"), before any Planning Mode plan attached to the issue,
   which the Gate / Plan toggle still shows (`planGateOf`). At the gate, "Read the plan" opens
-  the plan over the Hub (`ui/hub-answer.js`): its summary, steps and the judge's verdict, a
+  the plan over the Hub (`ui/hub-answer.js`): its summary, steps, what must stay true, risks
+  and tests (`planLists`, as the open project's gate names them), the judge's verdict, a
   checkbox per proposal and the instructions' box, approved or sent back with
-  `/api/lane/gate/approve` or `/gate/revise` and `?repo=` (issue #302). One still drafting its
+  `/api/lane/gate/approve` or `/gate/revise` and `?repo=` (issue #302), or discarded, held or
+  clicked twice, with `/api/lane/gate/discard` and the repository in its body (issue #308):
+  deciding in place is never deciding on less than at the open project's gate. One still drafting its
   plan has nothing to approve yet, and offers Switch to it alone.
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. Only a selected repository has its items listed and is synced on the interval; an

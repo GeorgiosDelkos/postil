@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { approveBody, waitMark, waitingIn } from "./hub-answer.js";
+import { approveBody, planLists, waitMark, waitingIn } from "./hub-answer.js";
 
 const permission = {
   kind: "permission",
@@ -68,4 +68,21 @@ test("an open sheet knows from the Hub's next read when what it shows was answer
   assert.equal(waitMark(gate, [item({ id: "R8", status: "awaitingGate" })]).waits, true);
   assert.equal(waitMark(gate, [item({ id: "R8", status: "running" })]).waits, false);
   assert.equal(waitMark(gate, []), null);
+});
+
+// #308: the sheet shows a plan's invariants, risks and tests, as the open project's gate does,
+// under the same names, and leaves out the empty ones.
+test("a plan over the Hub lists what must stay true, its risks and its tests", () => {
+  const plan = {
+    summary: "Round once",
+    invariants: ["Totals stay exact"],
+    risks: [],
+    tests: ["fees_round_once", "totals_match"],
+  };
+  assert.deepEqual(planLists(plan), [
+    ["What must stay true", ["Totals stay exact"]],
+    ["Tests", ["fees_round_once", "totals_match"]],
+  ]);
+  assert.deepEqual(planLists(null), []);
+  assert.deepEqual(planLists({ risks: ["Rounding drifts"] }), [["Risks", ["Rounding drifts"]]]);
 });

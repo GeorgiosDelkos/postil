@@ -6,9 +6,11 @@
 // pipeline's id (`repoRoute`); the server refuses any repository neither open nor followed.
 // What Postil answers itself, or refuses (auto_answer, a read-only stage's edits, a pipeline's
 // merge and push), never reaches the page, so never this sheet either. Switching to the
-// repository stays at its foot, never needed.
+// repository stays at its foot, never needed. A plan shows here what the open project's gate
+// shows, and is discarded here as there (issue #308): deciding in place is never deciding on
+// less.
 
-import { pill } from "./cockpit-parts.js";
+import { holdButton, pill } from "./cockpit-parts.js";
 import { permissionCard } from "./dialog-parts.js";
 import { el, isComposing } from "./dom.js";
 import { repoRoute } from "./hub.js";
@@ -57,6 +59,17 @@ export function approveBody(pipelineId, checked, say) {
     acceptedProposals: [...checked],
     extraInstructions: text || null,
   };
+}
+
+// The lists of plan `plan` the gate shows under its steps, each with its heading, as the open
+// project's gate names them: what must stay true, the risks and the tests. Empty ones are left
+// out.
+export function planLists(plan) {
+  return [
+    ["What must stay true", plan?.invariants],
+    ["Risks", plan?.risks],
+    ["Tests", plan?.tests],
+  ].filter(([, items]) => Array.isArray(items) && items.length > 0);
 }
 
 // `dialogEl` becomes the sheet. `onSwitch(repoPath, pipelineId, runId)` opens the repository,
@@ -123,8 +136,10 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     panel.body.replaceChildren(note);
   }
 
-  async function post(route, body) {
-    const response = await fetch(repoRoute(route, target.repoPath), {
+  // Posts `body` to `route`, addressed to the repository (`?repo=`) unless the body names it,
+  // as a gate's discard does (`addressed`).
+  async function post(route, body, { addressed = true } = {}) {
+    const response = await fetch(addressed ? repoRoute(route, target.repoPath) : route, {
       method: "POST",
       body: JSON.stringify(body),
     });
@@ -134,12 +149,12 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
 
   // Sends an answer once; on success the sheet closes and the Hub is told, on failure the
   // reason is said and what waits is read again. Resolves to whether it was taken.
-  async function send(route, body, done) {
+  async function send(route, body, done, options = {}) {
     if (sending || !target) return false;
     sending = true;
     const shown = target;
     try {
-      await post(route, body);
+      await post(route, body, options);
       if (target === shown) panel.close();
       onAnswered(done);
       return true;
@@ -224,6 +239,13 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       }
       parts.push(list);
     }
+    // What the open project's gate shows behind an icon each (runs-view.js, `renderPlanGate`).
+    for (const [heading, items] of planLists(plan)) {
+      parts.push(el("h4", "hub-answer-head", heading));
+      const list = el("ul", "plan-steps");
+      for (const item of items) list.append(fillInlineMarkdown(el("li"), String(item)));
+      parts.push(list);
+    }
     if (judge?.verdict || judge?.critique) {
       parts.push(el("h4", "hub-answer-head", `Judge${judge.verdict ? `: ${judge.verdict}` : ""}`));
       if (judge.critique) parts.push(markdownView(judge.critique, "hub-prose md-soft"));
@@ -290,7 +312,20 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       { main: true, icon: "check" },
     );
     approve.title = "Start the work. What you wrote goes with the plan.";
-    foot([revise, approve]);
+    // As the open project's gate: held, or clicked twice, as nothing brings it back.
+    const discard = holdButton(
+      "trash",
+      "Discard the plan",
+      () =>
+        void send(
+          "api/lane/gate/discard",
+          { repo: target.repoPath, pipeline: pipelineId },
+          `Discarded the plan of ${pipelineId} in ${repoName}`,
+          { addressed: false },
+        ),
+      { key: `hub-answer-discard:${pipelineId}` },
+    );
+    foot([discard, revise, approve]);
     focusOn(approve, focus);
   }
 
