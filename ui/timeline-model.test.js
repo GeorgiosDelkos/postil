@@ -276,7 +276,7 @@ test("handles non-active HubPipelineSummary, writable Fix PR permissions, and CI
   assert.equal(nonActivePr.stages[1].state, "attention");
   assert.equal(nonActivePr.stages[1].actionHint, "Submit PR Review →");
 
-  // Non-active Hard-lane planning via label fallback + `pullRequest.hasUnpushedCommits`.
+  // Non-active Hard-lane planning, read from the Hub summary's stage kinds.
   const nonActiveHardPlan = buildItemTimeline(
     issueItem({
       pipeline: {
@@ -285,8 +285,8 @@ test("handles non-active HubPipelineSummary, writable Fix PR permissions, and CI
         status: "running",
         currentStage: 0,
         stages: [
-          { label: "Architect", agent: "Claude", status: "running", runId: "R7" },
-          { label: "Plan Judge", agent: "Grok", status: "pending", runId: null },
+          { kind: "plan", label: "Architect / Planner", agent: "Claude", status: "running" },
+          { kind: "planJudge", label: "Plan Judge & Proposals", agent: "Grok", status: "pending" },
         ],
       },
     }),
@@ -1033,4 +1033,51 @@ test("commits made on a head the pull request moved on from lead to no push", ()
   const says = (stage) => [stage.next, stage.headline];
   assert.deepEqual(says(at("ddd")), ["review", "Awaiting review or CI checks"]);
   assert.deepEqual(says(at("ccc")), ["review", "Awaiting review or CI checks"]);
+});
+
+// #244: the Hub's summary of another repository's pipeline at its Plan Gate (stage kinds, the
+// lanes' current labels, nothing implemented) keeps Build waiting and Open PR to come.
+test("a Hub pipeline at its Plan Gate leaves Build waiting for the approved plan", () => {
+  const timeline = buildItemTimeline(
+    issueItem({
+      isActiveRepo: false,
+      pipeline: {
+        id: "R9",
+        lane: "hard",
+        status: "awaitingGate",
+        currentStage: 1,
+        stages: [
+          { kind: "plan", label: "Architect / Planner", status: "completed", runId: "R10" },
+          { kind: "planJudge", label: "Plan Judge & Proposals", status: "completed" },
+          { kind: "implement", label: "Implementer", status: "pending", runId: null },
+          { kind: "reviewPropose", label: "Peer Reviewer", status: "pending", runId: null },
+        ],
+      },
+    }),
+  );
+  const stage = (id) => timeline.stages.find((s) => s.id === id);
+  assert.equal(timeline.defaultStageId, "plan");
+  assert.equal(stage("implement").state, "upcoming");
+  assert.equal(stage("implement").headline, "Waiting for approved plan");
+  assert.equal(stage("open_pr").state, "upcoming");
+  assert.doesNotMatch(stage("open_pr").headline, /Ready to open/);
+});
+
+// Stage kinds, not labels, mark the plan stages: a summary without them reads no plan phase.
+test("plan stages are told by kind, never by a lane's label", () => {
+  const timeline = buildItemTimeline(
+    issueItem({
+      pipeline: {
+        id: "R9",
+        lane: "hard",
+        status: "awaitingGate",
+        currentStage: 0,
+        stages: [{ label: "Architect", status: "completed" }],
+      },
+    }),
+  );
+  assert.notEqual(
+    timeline.stages.find((s) => s.id === "implement").headline,
+    "Waiting for approved plan",
+  );
 });
