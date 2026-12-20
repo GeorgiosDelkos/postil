@@ -1759,19 +1759,32 @@ fn shortened(text: &str, max: usize) -> String {
 }
 
 /// Sends the notification of `summary`, of run `run_id` of the repository named `repo_name`,
-/// which waits for the engineer: at any `level` but Off, as nothing goes on until they answer.
+/// which waits for the engineer ([`request_notification`]).
 pub(crate) fn notify_request(
     repo_name: &str,
     run_id: &str,
     summary: &str,
     level: NotificationLevel,
 ) {
-    if level != NotificationLevel::Off {
-        send_native_notification(
-            &format!("Postil · {repo_name}"),
-            &format!("{summary} ({run_id})"),
-        );
+    if let Some((title, body)) = request_notification(repo_name, run_id, summary, level) {
+        send_native_notification(&title, &body);
     }
+}
+
+/// The title and body of the notification of a run that waits for the engineer, at any
+/// `level` but Off, as nothing goes on until they answer.
+fn request_notification(
+    repo_name: &str,
+    run_id: &str,
+    summary: &str,
+    level: NotificationLevel,
+) -> Option<(String, String)> {
+    (level != NotificationLevel::Off).then(|| {
+        (
+            format!("Postil · {repo_name}"),
+            format!("{summary} ({run_id})"),
+        )
+    })
 }
 
 /// The title and body of the one notification `events` make at `level`, if any: the first

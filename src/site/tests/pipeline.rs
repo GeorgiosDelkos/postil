@@ -1947,3 +1947,39 @@ fn a_run_of_the_engineer_s_own_is_told_of_and_never_stopped_for_its_question() {
     assert_eq!(status, StatusCode::OK, "{body}");
     wait_for(&site, &nudges, "ended");
 }
+
+/// A request of an item's pipeline is an unread Activity entry of that item, in the words of
+/// the request; one of no item the Hub shows adds nothing to the feed (issue #271).
+#[test]
+fn a_request_of_a_pipeline_s_item_is_an_unread_activity_entry() {
+    let repo = TempRepo::new("lane-request-activity");
+    let (site, _nudges) = run_site(&repo, "plain");
+    let root = site_root(&repo.root);
+    site.hub.seed_snapshot(
+        &root,
+        vec![super::hub::sample_auto_issue(&root, 33, "Split")],
+    );
+    let request = |item| crate::run::RunRequest {
+        run_id: "R2".to_owned(),
+        request: crate::run::OpenRequest {
+            number: 0,
+            kind: crate::run::RequestKind::Question,
+            title: "Which one?".to_owned(),
+        },
+        item,
+        stopped_after: None,
+    };
+    site.on_run_request(Path::new(&root), &request(None));
+    site.on_run_request(Path::new(&root), &request(Some((WorkKind::Issue, 34))));
+    assert_eq!(site.hub.view().events, []);
+    site.on_run_request(Path::new(&root), &request(Some((WorkKind::Issue, 33))));
+    let events = site.hub.view().events;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].event_kind, crate::hub::HubEventKind::AgentWaits);
+    assert_eq!(events[0].number, 33);
+    assert!(!events[0].read);
+    assert_eq!(
+        events[0].summary,
+        "An agent asks you: \u{201c}Which one?\u{201d}"
+    );
+}

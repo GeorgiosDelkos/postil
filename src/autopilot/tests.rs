@@ -1666,6 +1666,24 @@ fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request(
         )
     );
 
+    // A run of no Hub item is told by a notification of its own, at any level but Off.
+    assert_eq!(
+        request_notification(
+            "postil",
+            "R2",
+            "An agent asks you",
+            NotificationLevel::HighSignal
+        ),
+        Some((
+            "Postil · postil".to_owned(),
+            "An agent asks you (R2)".to_owned()
+        ))
+    );
+    assert_eq!(
+        request_notification("postil", "R2", "An agent asks you", NotificationLevel::Off),
+        None
+    );
+
     // Urgent: told at high signal, and at no level when notifications are off.
     let pr = sample_pr("bob", &[], false);
     for kind in [HubEventKind::AgentWaits, HubEventKind::AgentStopped] {
