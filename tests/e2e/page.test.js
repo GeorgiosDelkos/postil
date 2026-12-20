@@ -552,11 +552,28 @@ test("the palette finds work, files and commands, and Escape leaves it and stays
   // A file opens in Code, from the dock's field too.
   await page.locator("#hub .hub-home .dock-find").click();
   await find.fill("a.rs");
-  await page.getByRole("option", { name: "src/a.rs" }).waitFor();
+  const row = page.getByRole("option", { name: "src/a.rs" });
+  await row.waitFor();
+  // A file's row shows a file, not a note.
+  assert.equal(await row.locator("svg").innerHTML(), await uiIconMarkup(page, "file"));
   await find.press("Enter");
   await page.locator("#code-pane").waitFor({ state: "visible" });
   await page.locator("#crumbs", { hasText: "a.rs" }).waitFor();
+
+  // `path:line`, as the sidebar's finder takes it, opens the file at that line.
+  await page.keyboard.press("Meta+k");
+  await find.fill("a.rs:3");
+  await page.getByRole("option", { name: "src/a.rs:3" }).waitFor();
+  await find.press("Enter");
+  await page.locator('#code-rows .ln.mapped[data-line="2"]').waitFor();
 });
+
+// The markup of the page's icon `name` (ui/dom.js, `uiIcon`), to tell one icon from another.
+const uiIconMarkup = (page, name) =>
+  page.evaluate(async (named) => {
+    const { uiIcon } = await import("./dom.js");
+    return uiIcon(named).innerHTML;
+  }, name);
 
 test("the dock in Code reads the Hub by itself, and offers what waits as it comes", async (t) => {
   const { page, api } = await openProject(t, "ask-number");
@@ -2190,6 +2207,44 @@ test("the Changed list drawn again keeps its focus, and Show in files leaves Sea
   await page.waitForFunction(() => document.activeElement?.matches('#files .dir[data-path="src"]'));
 });
 
+test("every row of the file list has its whole path as hover text, for a name cut short", async (t) => {
+  const { page, api } = await openProject(t);
+  const titles = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("#files .file, #files .dir")].map((row) => [
+        row.dataset.path,
+        row.title,
+      ]),
+    );
+  // The tree: the folder and the files in it.
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.locator('#files .file[data-path="src/a.rs"]').waitFor();
+  // Away from the rows: a row under the pointer lends its title to the page's hint (hints.js).
+  await page.mouse.move(0, 0);
+  for (const [path, title] of await titles()) assert.equal(title, path);
+  assert.ok(
+    (await titles()).some(([path]) => path === "src"),
+    "the folder's row too",
+  );
+
+  // The filter's matches, whose marked label is not plain text.
+  await page.locator("#filter").fill("rs");
+  await page.locator("#files .file").nth(2).waitFor();
+  assert.deepEqual(await titles(), [
+    ["src/a.rs", "src/a.rs"],
+    ["src/b.rs", "src/b.rs"],
+    ["src/c.rs", "src/c.rs"],
+  ]);
+
+  // The Changed list.
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "src/b.rs"), "changed\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator('#mode-changed[aria-label="Changed (1)"]').click();
+  await page.locator('#files .file[data-path="src/b.rs"]').waitFor();
+  assert.deepEqual(await titles(), [["src/b.rs", "src/b.rs"]]);
+});
+
 test("a long tree scrolled away from its Tab stop gives it to a row in view", async (t) => {
   const files = { "src/a.rs": "fn a() {}\n" };
   for (let n = 100; n < 400; n += 1) files[`f${n}.txt`] = `${n}\n`;
@@ -2501,6 +2556,16 @@ test("Usage button opens the usage report, switches filters, and Refresh settles
   await dialog.getByRole("radio", { name: "7d", checked: true }).waitFor();
   await page.keyboard.press("End");
   await dialog.getByRole("radio", { name: "All", exact: true, checked: true }).waitFor();
+  // The group is one tab stop, as a native one is: Tab leaves it rather than stepping on to
+  // another radio of it.
+  const range = dialog.locator('[role="radiogroup"][aria-label="Time range"]');
+  assert.equal(await range.locator('[role="radio"][tabindex="0"]').count(), 1);
+  await page.keyboard.press("Tab");
+  assert.equal(
+    await range.evaluate((group) => group.contains(document.activeElement)),
+    false,
+    "Tab left the group",
+  );
   const refresh = dialog.getByRole("button", { name: "Refresh" });
   await refresh.click();
   // Even when the reply matches the previous view, Refresh must settle back to enabled.

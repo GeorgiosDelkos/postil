@@ -2,13 +2,36 @@
 // runs the one picked.
 
 import { el, isComposing, uiIcon } from "./dom.js";
-import { rank } from "./fuzzy.js";
+import { rank, splitLine } from "./fuzzy.js";
 
 const SHOWN = 9;
 
 // The entries matching `query`, best first: those that name it in order of `entries` when it
-// is empty. An entry is `{ id, icon, label, tag?, key?, words?, run }`.
+// is empty. An entry is `{ id, icon, label, tag?, key?, words?, run, atLine? }`; one with
+// `atLine` is a file, which a query ending in `:N` ("fees.py:22", as the sidebar's finder takes)
+// finds by the rest and opens at line N, `atLine(N)`. The files found so come first, and after
+// them what matches the query whole: fuzzy, the rest finds a file in nearly any project, and a
+// work item or command whose name ends in `:N` would be hidden.
 export function matchEntries(query, entries, limit = SHOWN) {
+  const { text, line } = splitLine(query);
+  if (line === null) return matchQuery(query, entries, limit);
+  const files = matchQuery(
+    text,
+    entries.filter((entry) => entry.atLine),
+    limit,
+  );
+  const atLine = files.map((entry) => ({
+    ...entry,
+    id: `${entry.id}:${line}`,
+    label: `${entry.label}:${line}`,
+    run: () => entry.atLine(line),
+  }));
+  const shown = new Set(files);
+  const whole = matchQuery(query, entries, limit).filter((entry) => !shown.has(entry));
+  return [...atLine, ...whole].slice(0, limit);
+}
+
+function matchQuery(query, entries, limit) {
   if (!query.trim()) return entries.filter((entry) => !entry.quiet).slice(0, limit);
   const byText = new Map();
   for (const entry of entries) {

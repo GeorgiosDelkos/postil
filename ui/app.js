@@ -909,7 +909,7 @@ const finder = palette({
       ...go,
       ...files.map((path) => ({
         id: `file:${path}`,
-        icon: "note",
+        icon: "file",
         label: path,
         quiet: true,
         async run() {
@@ -917,6 +917,11 @@ const finder = palette({
           welcome.hide();
           showCode();
           await code.openFile(path);
+        },
+        async atLine(line) {
+          hideViews();
+          welcome.hide();
+          await openAtLine(path, line);
         },
       })),
     ];

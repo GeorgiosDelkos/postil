@@ -38,6 +38,15 @@ export function lowerAligned(path) {
   return aligned;
 }
 
+// A query of the form `path:line` ("fees.py:22") split into the text to find and the 1-based
+// line; any other query is the text whole, with no line.
+export function splitLine(query) {
+  const trimmed = query.trim();
+  const match = trimmed.match(/^(.*):(\d+)$/);
+  if (match && match[1]) return { text: match[1], line: Number(match[2]) };
+  return { text: trimmed, line: null };
+}
+
 function beats(a, b) {
   return a.score !== b.score ? a.score > b.score : a.path < b.path;
 }

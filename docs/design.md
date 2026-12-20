@@ -118,6 +118,10 @@ Rules for this app:
 - **Few words; the rest on request.** A setting is an icon, a name and its control, a tile a
   logo and a name. What a thing does, its path, its shortcut and its details are its hover text,
   drawn by the page 350 ms after the pointer rests on it (`ui/hints.js`).
+- **A choice of a few is a radio group.** Tiles and segmented rows (Settings, the wizard, Usage,
+  Changes, Code) follow the ARIA radio group pattern (`radioArrowKeys`, `ui/dom.js`): the group
+  is one tab stop, on the checked radio (or the first, when none is), and the arrow keys, Home
+  and End move within it and choose.
 - **A signal, not a message box.** What has no better place to show is a pill over the dock, in
   the colour of what it means, with an icon and a close button (`showToast`, `ui/dom.js`). Work
   goes by itself after 5 s, what went wrong after 9.
@@ -176,7 +180,8 @@ Rules for this app:
   counts as posted; one that asked for changes still asks for them. Review PR #N, offered by an
   issue's Review stage, opens the pull request on its own Review stage, where its review starts.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
-  anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
+  anything field (`Cmd-K`, `ui/palette.js`; a file row shows a file icon, and `path:line`, as
+  in the sidebar's finder, opens the file at that line), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
   activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`).
 - **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by
@@ -2581,6 +2586,8 @@ retired; the measured numbers above are the baseline to not regress.
    value; folders start closed, opening a file opens the folders around it, and a closed
    folder shows the count of notes inside it. Keys follow the ARIA tree pattern: up and down
    move, right opens or enters a folder, left closes it or goes to the parent, Enter opens.
+   Every row of the file list (tree, matches, Changed) has its path as hover text, so a name
+   the rail cuts short with an ellipsis can still be read whole.
    Which folders are open is kept per working tree in `<git dir>/postil/folders.json`
    (`GET`/`PUT /api/folders`, a `PUT` naming its project's root), so the tree opens as it was
    left; like `layout.json`, a file that cannot be read counts as none open. Rows carry

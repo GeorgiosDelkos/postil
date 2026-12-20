@@ -298,6 +298,7 @@ test("the arrow keys move between a group's radios and choose the one they reach
   const radio = (name, disabled = false) => {
     const node = new EventTarget();
     node.disabled = disabled;
+    node.getAttribute = () => null;
     node.focus = () => log.push(`focus ${name}`);
     node.click = () => log.push(`click ${name}`);
     return node;
@@ -329,6 +330,39 @@ test("the arrow keys move between a group's radios and choose the one they reach
   assert.equal(press(a, "Enter"), false);
   assert.equal(press(a, "ArrowRight", { shiftKey: true }), false);
   assert.deepEqual(log, []);
+});
+
+// A radio of a group: a plain event target that reads its own aria-checked, and whose click
+// does what a browser's does, firing the click listeners.
+function fakeRadio(checked = false, disabled = false) {
+  const node = new EventTarget();
+  node.disabled = disabled;
+  node.tabIndex = 0;
+  node.getAttribute = (name) => (name === "aria-checked" ? String(checked) : null);
+  node.focus = () => {};
+  node.click = () => node.dispatchEvent(new Event("click"));
+  return node;
+}
+
+test("a radio group is one tab stop, on its checked radio, and the stop follows the choice", () => {
+  const stops = (radios) => radios.map((each) => each.tabIndex);
+  const group = [fakeRadio(), fakeRadio(false, true), fakeRadio(true), fakeRadio()];
+  radioArrowKeys(group);
+  assert.deepEqual(stops(group), [-1, -1, 0, -1], "the checked one");
+
+  const press = (target, key) => {
+    const event = new Event("keydown", { cancelable: true });
+    Object.assign(event, { key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false });
+    target.dispatchEvent(event);
+  };
+  press(group[2], "ArrowRight");
+  assert.deepEqual(stops(group), [-1, -1, -1, 0], "moved by an arrow");
+  group[0].click();
+  assert.deepEqual(stops(group), [0, -1, -1, -1], "moved by a click");
+
+  const none = [fakeRadio(false, true), fakeRadio(), fakeRadio()];
+  radioArrowKeys(none);
+  assert.deepEqual(stops(none), [-1, 0, -1], "none checked: the first that can be chosen");
 });
 
 // A page of boxes: each has a key and a caret; `document.activeElement` follows focus().
