@@ -55,4 +55,10 @@ test("a file is found by `path:line` and opens at that line", () => {
   assert.deepEqual(ids(matchEntries("settings:3", entries)), []);
   const odd = [entry("odd", "Deploy 1:2")];
   assert.deepEqual(ids(matchEntries("deploy 1:2", odd)), ["odd"]);
+  // Even when the rest finds a file: fuzzy, it finds one in nearly any project.
+  const both = [entry("standup", "Standup 10:30"), file("notes/standup-10.md")];
+  assert.deepEqual(ids(matchEntries("standup 10:30", both)), [
+    "file:notes/standup-10.md:30",
+    "standup",
+  ]);
 });
