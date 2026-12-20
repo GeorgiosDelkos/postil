@@ -7887,6 +7887,12 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await page.evaluate(() => window.postil.runChanged());
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
   await laneOf(page, "pr:").waitFor({ state: "detached" });
+  // The item left under the focus: it goes to the home, not to the page's body.
+  assert.ok(
+    await page.evaluate(() =>
+      document.querySelector("#hub .hub-home").contains(document.activeElement),
+    ),
+  );
   assert.equal(mergePayloads.length, 1);
   assert.deepEqual(mergePayloads[0], { thread: "R81", method: "merge", cleanup: true });
 });

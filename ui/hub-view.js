@@ -1496,6 +1496,13 @@ export function hubView({
     const minuteBucket = Math.floor(nowMs / 60_000);
     ui.lanes = currentLanes(model, nowMs);
     renderTopBar(dom);
+    // The item on screen went away under the focus, as one merged from its Merge stage leaves
+    // the Hub: the focus is not left on the page's body.
+    const focused = document.activeElement;
+    const orphaned =
+      !selected &&
+      !dom.itemView.hidden &&
+      (!focused || focused === document.body || dom.itemView.contains(focused));
     dom.home.hidden = Boolean(selected);
     dom.itemView.hidden = !selected;
     if (selected) {
@@ -1504,7 +1511,17 @@ export function hubView({
     } else {
       clearEmbeddedWork();
       renderHome(dom);
+      if (orphaned) focusHome(dom);
     }
+  }
+
+  // Gives the focus to the home's Next, else its first lane, else its New.
+  function focusHome(dom) {
+    const target =
+      dom.homeDock.querySelector(".dock-main:not(:disabled)") ??
+      dom.home.querySelector("[data-unified-id]") ??
+      dom.homeDock.querySelector('[data-focus-key="dock-new"]');
+    target?.focus({ preventScroll: true });
   }
 
   async function mutateAutopilot({ enabled = null, paused = null } = {}) {
@@ -2208,6 +2225,7 @@ export function hubView({
       // The Merge stage says in place why its merge was refused, or is under way or failed.
       ui.mergeRefusedByItem.get(selected.id) ?? null,
       activeStage?.id === "merge" ? threadOfKey(availEmbedKey)?.pullRequestWork : null,
+      activeStage?.id === "merge" ? mergeStandOf(threadOfKey(availEmbedKey)) : null,
       // Hangs on another item: the issue it repeats, which may close.
       item ? duplicateNote(item, ui.data?.items) : null,
     ]).concat(
@@ -2644,23 +2662,47 @@ export function hubView({
   // The merge of item `selected`'s pull request from its Merge stage, by the work of runs key
   // `key` (`availableEmbeddedKeyForStage`): the thread's own merge (runs-view.js,
   // `mergeThread`), its refusal kept to be shown in place. Null with no such work.
+  // A refusal is told only while the thread stands as it did when it was refused: pushed,
+  // marked ready or moved on since, its reason may be gone.
   function stageMerge(selected, key) {
     const id = threadIdOfKey(key);
     const runsMain = getRunsMain?.() ?? null;
     if (!id || !runsMain?.mergeThread) return null;
+    const record = threadOfKey(key);
     const refused = (message) => {
-      ui.mergeRefusedByItem.set(selected.id, message);
+      ui.mergeRefusedByItem.set(selected.id, { message, at: mergeStandOf(threadOfKey(key)) });
       render();
     };
+    const kept = ui.mergeRefusedByItem.get(selected.id);
+    if (kept && kept.at !== mergeStandOf(record)) ui.mergeRefusedByItem.delete(selected.id);
     return {
       id,
-      record: threadOfKey(key),
-      failure: ui.mergeRefusedByItem.get(selected.id) ?? "",
+      record,
+      failure: ui.mergeRefusedByItem.get(selected.id)?.message ?? "",
       run: () => {
         if (ui.mergeRefusedByItem.delete(selected.id)) render();
+        // A run id is its repository's own: another project opened since this was drawn
+        // could hold a thread of the same id, and its pull request is not this one.
+        const open = getActiveRepoPath?.() ?? null;
+        if (selected.repoPath && open && selected.repoPath !== open) {
+          refused(`${selected.repoName ?? "Its repository"} is no longer the open project`);
+          return Promise.resolve();
+        }
         return runsMain.mergeThread(id, refused);
       },
     };
+  }
+
+  // What a merge refused for thread record `record` hangs on: its tip, what its pull request
+  // was last pushed at, and whether that is a draft or open.
+  function mergeStandOf(record) {
+    const pr = record?.pullRequest;
+    return JSON.stringify([
+      record?.tip ?? null,
+      pr?.lastPushed ?? null,
+      pr?.isDraft ?? null,
+      pr?.state ?? null,
+    ]);
   }
 
   // The thread of runs key `key` (`pipeline:R1` or `thread:R1`, a pipeline's thread being its

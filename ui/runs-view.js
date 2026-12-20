@@ -16,6 +16,7 @@ import {
 import { decisionChoices } from "./decision-options.js";
 import { keepPick, permissionCard, reviewButton, reviewPicker, tabBar } from "./dialog-parts.js";
 import {
+  CONFIRM_AFTER_MS,
   agentLogoIcon,
   el,
   focusUnlessTyping,
@@ -2741,6 +2742,8 @@ export function runsView({
           ? null
           : confirmPill("Merge", () => void mergeThreadPr(root.id), {
               key: `merge:${root.id}`,
+              armKey: `merge:${root.id}`,
+              confirmAfter: CONFIRM_AFTER_MS,
               main: next === "merge" && !held,
               tone: next === "merge" && !held ? "cyan" : null,
               disabled,

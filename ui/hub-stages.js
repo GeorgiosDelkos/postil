@@ -4,7 +4,7 @@
 // stage bridges, and deterministic embedded `runsView` routing.
 
 import { confirmPill, hero, lamps, pill } from "./cockpit-parts.js";
-import { ARMED_FOR_MS, el, uiIcon, webUrl } from "./dom.js";
+import { ARMED_FOR_MS, CONFIRM_AFTER_MS, el, uiIcon, webUrl } from "./dom.js";
 import {
   checkBucket,
   checksRanOn,
@@ -615,9 +615,8 @@ export const MARK_READY_RAN_LABEL = "Mark ready";
 
 const markReadyLabel = (checksRan) => (checksRan ? MARK_READY_RAN_LABEL : MARK_READY_LABEL);
 
-// How long after the first click a second one does not yet confirm: a double click is one
-// gesture, made before the question could be read.
-export const CONFIRM_AFTER_MS = 400;
+// Mark ready waits as long as every Merge does before a second click confirms (dom.js).
+export { CONFIRM_AFTER_MS };
 
 const STANDING_SAYS = {
   none: {
@@ -743,6 +742,10 @@ export function markReadyPill({
     run();
   });
   button.addEventListener("blur", disarm);
+  // Enter held down clicks once: its repeats would answer the question as well.
+  button.addEventListener("keydown", (event) => {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  });
   return button;
 }
 
@@ -1297,6 +1300,7 @@ export function buildMergeChecklistStage(
     const button = confirmPill("Merge", () => merge.run(), {
       key: lead ? "dock-main" : `merge-stage:${merge.id}`,
       armKey: `merge-stage:${merge.id}`,
+      confirmAfter: CONFIRM_AFTER_MS,
       main: lead,
       tone: lead ? "cyan" : null,
       disabled: isDraft || busy || launching,

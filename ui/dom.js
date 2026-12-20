@@ -416,7 +416,12 @@ export function icon(id) {
 // it may never see the blur that would disarm it.
 export const ARMED_FOR_MS = 5000;
 
-// Until when the button drawn with each `armKey` stays armed (`actOnSecondClick`), by key.
+// How long after the first click a second one does not yet confirm: a double click is one
+// gesture, made before the question could be read.
+export const CONFIRM_AFTER_MS = 400;
+
+// When the button drawn with each `armKey` was armed and until when it stays so
+// (`actOnSecondClick`), `{ at, until }` by key.
 const armedUntil = new Map();
 
 // Forgets every button armed (`actOnSecondClick`'s `armKey`): the engineer went to another
@@ -439,9 +444,17 @@ export const HOLD_MS = 700;
 // as a thread read again, must not make the second click arm once more. The key names what
 // the button acts on (`take-back:R1`), never only the kind of action: a key two things share
 // would let the second act on one click. Leaving the view forgets it (`forgetArmed`).
-export function actOnSecondClick(button, { area = null, armKey = null, arm, disarm, act }) {
+// `confirmAfter` ms after the first click, a second one does nothing yet: a double click must
+// not answer the question it asks ([`CONFIRM_AFTER_MS`] for a merge). Enter held down clicks
+// once: the clicks its repeats send would answer too.
+export function actOnSecondClick(
+  button,
+  { area = null, armKey = null, confirmAfter = 0, arm, disarm, act },
+) {
   const key = armKey;
   let armed = false;
+  // When it was armed, by `Date.now()`.
+  let armedAt = 0;
   let timer = null;
   let holding = null;
   // Set by a hold that acted: the click its release sends is not one of the two.
@@ -481,26 +494,33 @@ export function actOnSecondClick(button, { area = null, armKey = null, arm, disa
   for (const end of ["pointerup", "pointerleave", "pointercancel", "contextmenu"]) {
     button.addEventListener(end, letGo);
   }
+  button.addEventListener("keydown", (event) => {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  });
   button.addEventListener("click", () => {
     if (held) {
       held = false;
       return;
     }
     if (armed) {
+      if (Date.now() - armedAt < confirmAfter) return;
       stop();
       act();
       return;
     }
     armed = true;
+    armedAt = Date.now();
     timer = setTimeout(reset, ARMED_FOR_MS);
-    if (key !== null) armedUntil.set(key, Date.now() + ARMED_FOR_MS);
+    if (key !== null) armedUntil.set(key, { at: armedAt, until: armedAt + ARMED_FOR_MS });
     arm();
   });
   button.addEventListener("blur", reset);
   area?.addEventListener("mouseleave", reset);
-  const left = key === null ? 0 : (armedUntil.get(key) ?? 0) - Date.now();
+  const before = key === null ? null : armedUntil.get(key);
+  const left = before ? before.until - Date.now() : 0;
   if (left > 0) {
     armed = true;
+    armedAt = before.at;
     timer = setTimeout(reset, left);
     arm();
   } else if (key !== null) {

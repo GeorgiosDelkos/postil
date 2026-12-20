@@ -61,13 +61,15 @@ export function pill(
 }
 
 // A pill that asks once more before it acts: its second click, or a hold, runs `act`.
-// `options` are `pill`'s, and `armKey`, as `holdButton` takes it.
-export function confirmPill(label, act, { armKey = null, ...options } = {}) {
+// `options` are `pill`'s, and `armKey`, as `holdButton` takes it, and `confirmAfter`, how long
+// a second click does not yet confirm (dom.js, `actOnSecondClick`).
+export function confirmPill(label, act, { armKey = null, confirmAfter = 0, ...options } = {}) {
   const button = pill(label, null, options);
   const text = button.lastChild;
   button.title = `${label} (hold, or click twice)`;
   actOnSecondClick(button, {
     armKey,
+    confirmAfter,
     arm: () => {
       button.classList.add("is-armed");
       text.textContent = `Confirm ${label.toLowerCase()}`;

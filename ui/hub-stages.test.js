@@ -352,6 +352,9 @@ test("the Merge stage's Merge merges at its second click, holds back as the thre
   click(button);
   assert.deepEqual(merges, []);
   assert.equal(button.lastChild.textContent, "Confirm merge");
+  // A double click's second click is too soon: it merges nothing.
+  click(button);
+  assert.deepEqual(merges, []);
   await new Promise((done) => setTimeout(done, 450));
   click(button);
   assert.deepEqual(merges, ["R57"]);
