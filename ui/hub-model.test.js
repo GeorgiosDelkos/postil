@@ -929,4 +929,17 @@ test("the Hub shows plans and items of the open project and its watched reposito
   assert.equal(shownOnHub("/muted", repos, "/open"), false);
   assert.equal(shownOnHub("/stray", repos, "/open"), false);
   assert.equal(shownOnHub(undefined, repos, "/open"), true);
+
+  // A plan still planning, or whose page is open, stays: taking its repository off the Hub
+  // strands no agent waiting there.
+  const running = buildUnifiedHubModel({
+    hubView: { repos: watched, items: [] },
+    plans: [{ ...plan("P6", "/stray"), activeRunId: "r1" }, plan("P7", "/muted")],
+    activeRepoPath: "/open",
+    pinnedWorkKeys: ["plan:P7"],
+  });
+  assert.deepEqual(
+    running.draftPlans.map((each) => each.plan.id),
+    ["P6", "P7"],
+  );
 });

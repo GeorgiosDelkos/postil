@@ -618,7 +618,11 @@ export function buildUnifiedHubModel({
   // become top-level Draft Plans.
   const draftPlans = [];
   for (const plan of plans ?? []) {
-    if (!plan?.id || !shownOnHub(plan.repoPath, repoMap, activeRepoPath)) continue;
+    if (!plan?.id) continue;
+    // A plan still planning, or the one whose page is open, stays until its run ends or the
+    // page is left, so that a repository taken off the Hub meanwhile strands no agent.
+    const kept = plan.activeRunId || pinnedPlanIds.has(plan.id);
+    if (!kept && !shownOnHub(plan.repoPath, repoMap, activeRepoPath)) continue;
     const attachedIssue = planMatchesOpenIssue(plan, openIssuesByRepoNum);
     if (attachedIssue) {
       if (!attachedIssue.plan || (plan.updatedAt ?? 0) > (attachedIssue.plan.updatedAt ?? 0)) {
@@ -626,7 +630,6 @@ export function buildUnifiedHubModel({
       }
       continue;
     }
-    const kept = plan.activeRunId || pinnedPlanIds.has(plan.id);
     if (!kept && planIsOver(plan, repoMap.get(plan.repoPath))) continue;
     const unified = {
       id: unifiedItemId("plan", plan.id),

@@ -1937,8 +1937,9 @@ engineer turns on one by one.
   watch, or in one taken off it or unselected, was drawn under that clone's head. The page's
   model leaves out every plan of a repository that is neither the open project nor a selected
   one of `hub.json`, and every item a reply still carries for a repository it no longer lists
-  (`shownOnHub` in `ui/hub-model.js`). Nothing is deleted: once the clone is added to the Hub,
-  or selected again, its plans are back.
+  (`shownOnHub` in `ui/hub-model.js`). A plan still planning, or the one whose page is open,
+  stays until its run ends or the page is left, so no agent is stranded out of sight. Nothing
+  is deleted: once the clone is added to the Hub, or selected again, its plans are back.
 - **Opening a project lists it** (owner decision, issue #277): a project opened from the page
   (`api/open`, `api/init`) or named on the command line that the Hub does not list is added
   to `hub.json`, selected, under the file's lock as every list change is, so the page,
