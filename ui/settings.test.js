@@ -654,3 +654,45 @@ test("a check of hippius-mem is followed to its end after the dialog closes", (t
     await settled();
     assert.equal(asked.length, 2);
   }));
+
+test("Autopilot's rules are chosen while it is off, and turning it on keeps them", () =>
+  withSettingsPage(async (view) => {
+    view.settings.autopilot = {
+      enabled: false,
+      autoReviewPrs: true,
+      autoPlanHighPriorityIssues: true,
+      autoFixMyFailingCi: true,
+      autoImplementLabel: "postil:auto",
+    };
+    const dialogEl = new FakeNode();
+    const dialog = settingsDialog(dialogEl, { apply: () => {} });
+    await dialog.open("autopilot");
+    const control = (key) => dialogEl.querySelector(`[data-key="${key}"]`);
+    for (const key of [
+      "autopilot-review-prs",
+      "autopilot-plan-issues",
+      "autopilot-fix-ci",
+      "autopilot-impl-label",
+    ]) {
+      assert.equal(control(key).disabled, false, key);
+    }
+    for (const key of ["autopilot-review-prs", "autopilot-plan-issues", "autopilot-fix-ci"]) {
+      control(key).click();
+      await settled();
+    }
+    assert.equal(view.settings.autopilot.enabled, false, "a rule turns nothing on");
+    assert.equal(view.settings.autopilot.autoReviewPrs, false);
+
+    // The Hub's Turn on saves the rules as they were left.
+    assert.equal(await dialog.setAutopilotEnabled(true), true);
+    assert.deepEqual(
+      [
+        view.settings.autopilot.enabled,
+        view.settings.autopilot.autoReviewPrs,
+        view.settings.autopilot.autoPlanHighPriorityIssues,
+        view.settings.autopilot.autoFixMyFailingCi,
+        view.settings.autopilot.autoImplementLabel,
+      ],
+      [true, false, false, false, "postil:auto"],
+    );
+  }));

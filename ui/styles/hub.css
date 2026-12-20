@@ -1657,6 +1657,14 @@ body.hub-mode > .divider {
   color: var(--text-muted);
 }
 
+/* What the sheet says of the rules or the queue over the history: muted, as a caption. */
+.hub-ap-note {
+  margin: 0 0 6px;
+  padding: 0 8px;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
 .hub-repo-remove.armed {
   width: auto;
   padding: 0 6px;
