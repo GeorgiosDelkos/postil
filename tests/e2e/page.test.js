@@ -2624,7 +2624,12 @@ async function openWalkthrough(t) {
   await api("api/run", { method: "POST", body: JSON.stringify({ notes }) });
   await page.locator("#tab-run").click();
   const detail = await openRunDetail(page);
-  // The report's check is listed once the page holds the run's report.
+  // A run that ends while its dialog is open draws it again twice: ended, with the report's
+  // Checks tab, then once its thread is read again, with its branch line. The dialog stands
+  // centred, so each move its tabs and buttons, and a click before the second lands where
+  // they were: Checks is clicked once the dialog shows the run done and its branch.
+  await detail.locator(".note-dialog-where", { hasText: /^Done · / }).waitFor();
+  await detail.locator(".run-detail-body .run-thread-line").waitFor();
   await showTab(detail, "Checks");
   await detail.locator(".run-check").filter({ hasText: "cargo test" }).waitFor();
   await detail.getByRole("button", { name: "Changes" }).click();
