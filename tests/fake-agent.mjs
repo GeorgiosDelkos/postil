@@ -233,6 +233,9 @@ const CLAUDE = [
   "claude-mute-reassert",
   "claude-slow-reassert",
 ];
+// The first prompt of the turn Postil refused a call in ("agy-ends-on-refusal"), which its
+// go-on turn answers.
+let firstPrompt = "";
 // How many mode changes this process was asked for ("claude-drifts-refused").
 let modeSets = 0;
 const claudeModes = new Map();
@@ -701,6 +704,9 @@ async function prompt(id, params) {
   reopenedBy = null;
   if (model !== null) say(`model ${model}`);
   say(`got ${blocks.join(" | ")}`);
+  // Grok 1.0.116 writes its skills reload into the stream in every run, mid-reply (issues
+  // #293, #347): Postil reads past it and says nothing of it.
+  if (scenario.startsWith("grok")) send({ id: "skills-reload", result: {} });
   say(`prompt ${prompts}`);
   // The sessions this process was asked for, new or reopened, so a test sees their servers.
   if (scenario === "resumable-exits" || scenario === "resumable-refuses-servers") {
@@ -1274,6 +1280,45 @@ async function prompt(id, params) {
       });
       update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
       say("web search on");
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
+    case "agy-ends-on-refusal":
+    case "agy-ends-on-every-refusal": {
+      // Antigravity (agy 1.6.1) ends its turn as `end_turn`, saying nothing, right after
+      // Postil denies a call (issue #335). It tries `git reset --hard`, which destroys work,
+      // and every run of Postil's refuses. Postil's note that the call was refused starts a
+      // turn of its own, where "agy-ends-on-refusal" answers as its first prompt asked (a
+      // reviewer's findings, a judge's verdict, or an ask's answer), and
+      // "agy-ends-on-every-refusal" tries the reset again.
+      const text = blocks[0] ?? "";
+      const told = text.startsWith("Postil refused your tool call");
+      if (told) say(`told: ${text.split(",")[0]}`);
+      if (!told || scenario === "agy-ends-on-every-refusal") {
+        if (!told) firstPrompt = text;
+        const toolCallId = `reset${prompts}`;
+        const command = "git reset --hard HEAD~1";
+        update({ sessionUpdate: "tool_call", toolCallId, title: command, kind: "execute" });
+        const answer = await ask("session/request_permission", {
+          sessionId: "S1",
+          toolCall: { toolCallId, title: command, kind: "execute", rawInput: { command } },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        });
+        if (answer.result?.outcome?.optionId !== "deny") say("reset");
+        update({ sessionUpdate: "tool_call_update", toolCallId, status: "failed" });
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      if (firstPrompt.includes("Do not change any file")) {
+        say(
+          'Found one.\n\n```json\n[{"note": "N1", "path": "a.txt", "line": 1, "finding": "a is too short", "fix": "say more"}]\n```',
+        );
+      } else if (firstPrompt.includes("F1 [N1] a.txt:1: a is too short")) {
+        say("F1: accepted - said more");
+      } else {
+        say("GRACE_DAYS is 3.");
+      }
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "grok-stops-on-refusal":
@@ -1871,8 +1916,8 @@ async function prompt(id, params) {
     }
     case "wire-oddities": {
       // Text cut in the middle of an emoji, which `JSON.stringify` writes as a lone escaped
-      // surrogate; bytes that are not UTF-8, twice; a reply to no request of the app's; and
-      // the prompt's reply with its id echoed as a string.
+      // surrogate; bytes that are not UTF-8, twice; Grok's skills reload; replies to no
+      // request of the app's; and the prompt's reply with its id echoed as a string.
       say("cut \ud83d");
       const latin = (text) =>
         Buffer.concat([
@@ -1888,8 +1933,10 @@ async function prompt(id, params) {
       process.stdout.write(latin("caf"));
       process.stdout.write(latin("th"));
       send({ id: id - 1, result: {} });
+      send({ id: "skills-reload", result: {} });
       send({ id: 999, result: {} });
       send({ id: id + 1, result: {} });
+      send({ id: "skills-reloaded", result: {} });
       return send({ id: String(id), result: { stopReason: "end_turn" } });
     }
     case "cancel-error":

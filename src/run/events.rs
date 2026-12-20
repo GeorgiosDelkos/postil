@@ -52,11 +52,13 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     let Some(runner) = runner.upgrade() else {
         return;
     };
-    // A turn that ended as cancelled on a refusal of Postil's, not on a Stop, is not the run's
-    // end: its agent is told the call stays refused and asked to go on (issue #295). Before
-    // anything below, which would end a review's chain and undo a read-only run's edits.
+    // A turn that ended on a refusal of Postil's, saying nothing after it, and not on a Stop,
+    // is not the run's end: its agent is told the call stays refused and asked to go on. Grok
+    // ends such a turn as cancelled (issue #295), Antigravity as `end_turn` (issue #335).
+    // Before anything below, which would end a review's chain, ask for a missing report, and
+    // undo a read-only run's edits.
     if let Event::TurnEnded(TurnEnd::Stopped {
-        reason: StopReason::Cancelled,
+        reason: StopReason::Cancelled | StopReason::EndTurn,
         usage,
         cost,
     }) = &event
@@ -2096,12 +2098,15 @@ fn ask_for_report(
     run.record_report_asked(problem, *usage, cost.clone(), || agent.prompt(&ask).is_ok())
 }
 
-/// Asks the agent of thread `id`, number `generation`, whose turn just ended as cancelled, to
-/// go on, when that turn ended on a refusal of Postil's ([`RunState::stopped_on_refusal`]):
-/// Grok 1.0.116 ends its whole turn on any rejected permission request, whichever rejecting
-/// option is chosen (its own docs: rejecting a permission card "ends the turn and refuses the
-/// call"), and offers no option that refuses a call and goes on. So a run that may only read
-/// would end at its agent's first try at something else, with no answer (issue #295).
+/// Asks the agent of thread `id`, number `generation`, whose turn just ended as cancelled or
+/// `end_turn`, to go on, when that turn ended on a refusal of Postil's
+/// ([`RunState::stopped_on_refusal`]): Grok 1.0.116 ends its whole turn, as cancelled, on any
+/// rejected permission request, whichever rejecting option is chosen (its own docs: rejecting
+/// a permission card "ends the turn and refuses the call"), and offers no option that refuses
+/// a call and goes on (issue #295). Antigravity (agy 1.6.1) ends its turn as `end_turn`, with
+/// no word, right after its `deny` (issue #335). So a run that may only read would end at its
+/// agent's first try at something else, with no answer. A turn that says anything after the
+/// refusal, or works on another call, is not taken for one that stopped on it.
 ///
 /// The gate stands: the call was refused, and the prompt ([`go_on_prompt`]) says it will be
 /// again. Asked in the same session, under one hold of the slots, as the report is

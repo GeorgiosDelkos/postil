@@ -510,13 +510,15 @@ fn odd_text_and_ids_on_the_wire_are_read_as_far_as_they_can_be_and_said() {
     assert_eq!(said(&events), "caf\u{FFFD}");
     // More of them in the same turn are not said again.
     assert_eq!(said(&events), "th\u{FFFD}");
-    // A reply to a request already answered is dropped; one to an id never used, or
-    // the next one not used yet, is said.
-    for expected in ["999", "the next id"] {
+    // A reply to a request already answered is dropped, and so is Grok's skills reload
+    // (issue #347); one to an id never used, the next one not used yet, or any other string
+    // id, is said.
+    for expected in ["999", "the next id", "\"skills-reloaded\""] {
         match next(&events) {
             Event::Unreadable(problem) => assert!(
                 problem.starts_with("a reply to no request of Postil's (id ")
-                    && (expected != "999" || problem.ends_with("(id 999)")),
+                    && (expected == "the next id"
+                        || problem.ends_with(&format!("(id {expected})"))),
                 "{expected}: {problem}"
             ),
             other => panic!("expected the reply said, got {other:?}"),

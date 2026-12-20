@@ -1894,6 +1894,14 @@ fn request_number(id: &Value) -> Option<u64> {
     }
 }
 
+/// Whether `id`, a reply's that names no request of the app's, is Grok's skills reload: Grok
+/// 1.0.116 writes a message with the id `"skills-reload"` into the ACP stream when it reloads
+/// its skills (in every run, often mid-reply; issues #293, #347). Only that exact string id:
+/// any other reply to no request is still said.
+fn is_grok_skills_reload(id: &Value) -> bool {
+    id.as_str() == Some("skills-reload")
+}
+
 /// The `id` and `method` of a JSON-RPC message from its head, as far as they come before any
 /// other member but `jsonrpc`, as agents write them: a message too long to read whole still
 /// says which request it is.
@@ -2167,6 +2175,10 @@ impl<F: FnMut(Event)> Reader<F> {
             }
             // A reply to a request whose caller timed out and left: nobody wants it.
             None if issued => {}
+            // Grok's own message, which it writes into the ACP stream whenever it reloads its
+            // skills ("skills-reload", in every run): no request of Postil's, whose ids are
+            // numbers, and nothing the run needs to show (issue #347).
+            None if is_grok_skills_reload(id) => {}
             // To no request the app made: had it meant one, the turn or a caller would wait
             // on it for ever, so it is said.
             None => self.emit(Event::Unreadable(format!(
