@@ -55,7 +55,8 @@ const grokWebSearch = (() => {
   }
   if (leader.size > 1) refuse("the argument '--leader' cannot be used with '--no-leader'");
   if (index !== extra.length - 1) refuse(`unexpected argument '${extra[index + 1]}' found`);
-  return search;
+  // A leader keeps the tools it started with: the flag has no effect there.
+  return search || leader.has("--leader");
 })();
 
 const send = (message) =>

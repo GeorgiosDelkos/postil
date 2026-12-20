@@ -676,14 +676,17 @@ always-approve when the engineer turned it on there, and Auto mode pinned on in 
 requirements file. What one of those changes in the worktree of a run that only reads is
 undone as its turn ends (`undo_read_only`), as any agent's is. Its web search would let a run
 that only reads send what it read out in a URL, so such a run (an ask, a Plan or Plan Judge
-stage, a proposing reviewer, a Hub evaluation) starts Grok without it (issue #287): a command
-`grok … agent … stdio` gets `--disable-web-search`, a flag of `grok` itself that goes before
-`agent` (`agent stdio` refuses it) and drops the `web_search` and `web_fetch` tools, and
-`--no-leader` after `agent`, as a shared leader process keeps the tools it started with and
-the flag has no effect there (`agents::launch_args`, from `Process::spawn`; checked against
-Grok 1.0.116's `--help` and its built-in documentation on 2026-12-20). A command that asks for
-`--leader` then fails to start, as Grok refuses the two together, and a command of another
-shape is started as it is. A run that may write keeps web search.
+stage, a proposing reviewer, a memory draft, a Planning Mode turn, as `Header::only_reads`
+says for the permission gate too, and every Hub evaluation) starts Grok without it (issue
+#287): a command `grok … agent … stdio` gets `--disable-web-search`, a flag of `grok` itself
+that goes before `agent` (`agent stdio` refuses it) and drops the `web_search` and
+`web_fetch` tools, and `--no-leader` after `agent`, as a shared leader process keeps the tools
+it started with and the flag has no effect there (`agents::launch_args`, from
+`Process::spawn`; checked against Grok 1.0.116's `--help` and its built-in documentation on
+2026-12-20). Grok takes either flag given twice, so a command that has one already starts; a
+command that asks for `--leader` fails to start, as Grok refuses it with `--no-leader`. A
+command of another shape, `grok` behind a wrapper (`env grok …`, a script of another name),
+is started as it is, with web search on. A run that may write keeps web search.
 
 ### The prompt
 
