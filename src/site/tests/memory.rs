@@ -2601,6 +2601,17 @@ fn a_never_sent_note_drafts_from_its_text() {
     for (note, run, ending) in [("N3", "R1", "discard"), ("N4", "R2", "apply")] {
         assert_eq!(send(&site, &[note]).0, StatusCode::OK);
         wait_for_run(&site, &nudges, run);
+        if ending == "apply" {
+            // The agent changed nothing: a commit of the engineer's in the worktree gives Apply
+            // something to write, which it refuses a thread without.
+            let record = super::threads::thread(&site, run);
+            let worktree = PathBuf::from(record["path"].as_str().unwrap());
+            fs::write(worktree.join("d.txt"), "d\n").unwrap();
+            repo.git(&["config", "user.name", "Postil Test"]);
+            repo.git(&["config", "commit.gpgSign", "false"]);
+            git_out(&worktree, &["add", "--all"]);
+            git_out(&worktree, &["commit", "--quiet", "--message", "mine"]);
+        }
         let (status, body) = super::threads::end(&site, ending, run);
         assert_eq!(status, StatusCode::OK, "{body}");
     }

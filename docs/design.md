@@ -1242,6 +1242,11 @@ Three things end a thread, each one of the engineer's clicks:
   engineer's, with every tracked change of the working tree added and each untracked file the
   patch writes (two threads may add the same one), deleted after. Postil leaves the engineer's
   index alone (section "The changes view").
+  A thread whose tip, after the safety check, is still its fork commit left no commit: it has
+  nothing to write, and Apply is refused (400) rather than ending it as applied. A commit the
+  engineer made in the worktree moves the tip past the fork, and is applied. The run's dialog
+  and the Runs view draw Apply there not as the main button, saying why, and the Runs view
+  offers no three-way merge for the refusal; Discard ends such a thread.
 - **Discard** ends the thread with nothing applied.
 - **A merged or closed pull request** (built, `src/run/pull.rs`, `src/github.rs`). Open pull
   request, in the thread's dialog, does not end the thread. It is never automatic: it writes
@@ -1342,6 +1347,11 @@ Three things end a thread, each one of the engineer's clicks:
     request no open thread holds gets one run of the chosen lane's implementing stage in a
     new thread, readied the same way, and none of the lane's other stages. Conflicts with
     failing checks are resolved first, alone: Fix CI is the step after.
+
+An ended thread (applied or discarded) takes no more runs: `POST /api/run/follow` and
+`/api/run/review` refuse it (400), and its run dialog offers neither the follow-up box nor
+Review. A follow-up drafted before it ended stays, read-only and saying the thread ended, to
+be copied until the dialog closes; it never holds the dialog open.
 
 **The safety check:** the worktree has no uncommitted change outside ignored files, and its
 branch is at the commit Postil made last or past it. Past it is a commit the engineer made

@@ -69,9 +69,10 @@ impl Runner {
     /// is under way in this window, its review is between two stages, or its worktree is
     /// being made, and [`Error::RunElsewhere`] while another window runs one;
     /// [`Error::BadRequest`] when there is no open thread `id`, or for Apply on a thread that
-    /// only reads; [`Error::ThreadChanged`] when the check fails; [`Error::ApplyConflict`] when
-    /// the changes do not fit the working tree, which then stays as it was; as
-    /// [`thread::update`]; and as [`thread::free`], once the thread is marked ended.
+    /// only reads or left no commit; [`Error::ThreadChanged`] when the check fails;
+    /// [`Error::ApplyConflict`] when the changes do not fit the working tree, which then stays
+    /// as it was; as [`thread::update`]; and as [`thread::free`], once the thread is marked
+    /// ended.
     pub(crate) fn end_thread(&self, id: &str, ending: Ending) -> Result<Clashes> {
         let home = self.home.as_deref().ok_or(Error::NoHome)?;
         // While the thread is busy in this window, its run holds the thread's lock, or a
@@ -104,6 +105,13 @@ impl Runner {
             self.drop_merge(&thread, false);
         }
         let tip = thread::check(&self.repo, home, &thread)?;
+        // The commit it started from: there is nothing to write, and ending it as applied
+        // would say there was. Discard ends it.
+        if applying && tip == thread.fork {
+            return Err(Error::BadRequest(format!(
+                "thread {id} left no commit: it has no changes to apply, discard it to end it"
+            )));
+        }
         let mut clashed = Clashes::default();
         if applying {
             let apply_res = if ending == Ending::ApplyThreeWay {

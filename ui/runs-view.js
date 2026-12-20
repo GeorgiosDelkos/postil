@@ -2451,7 +2451,10 @@ export function runsView({
         await runs.sync();
       } catch (error) {
         const msg = String(error?.message ?? error);
-        if (!threeWay) {
+        // Only changes that do not fit the files (src/error.rs, `ApplyConflict`) have a
+        // three-way merge to offer; a thread that left no commit, or changed in its worktree,
+        // has not.
+        if (!threeWay && msg.includes("do not fit your working tree")) {
           ui.applyConflict.set(threadId, msg);
           redrawDetail();
         } else {
@@ -2631,7 +2634,10 @@ export function runsView({
       // Nothing was changed: what is left is to write to the agent, or to drop it. The rest stays
       // at hand, for a commit the engineer made in the worktree.
       if (reviewControl) more.push(reviewControl);
-      more.push(apply(false), openPr(false), cleanup("Discard"));
+      const quiet = apply(false);
+      quiet.title =
+        "The thread left no commit: Apply writes only a commit you made in its worktree";
+      more.push(quiet, openPr(false), cleanup("Discard"));
     } else if (actionable && !pr) {
       if (reviewControl) acts.push(reviewControl);
       // An issue's work goes to GitHub, a note's into the engineer's own files.
