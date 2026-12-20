@@ -1349,6 +1349,7 @@ export function prReviewPanel({
         main: dock.ready === "main",
         checksRan: Boolean(ready.checksRan),
         key: `pr-ready:${pr.id}`,
+        armKey: `mark-ready:review:${pr.id}`,
         disabled: submitting,
         run: () => ready.markReady(readyBtnEl),
       });

@@ -4,7 +4,7 @@
 // stage bridges, and deterministic embedded `runsView` routing.
 
 import { confirmPill, hero, lamps, pill } from "./cockpit-parts.js";
-import { ARMED_FOR_MS, CONFIRM_AFTER_MS, el, uiIcon, webUrl } from "./dom.js";
+import { CONFIRM_AFTER_MS, actOnSecondClick, el, uiIcon, webUrl } from "./dom.js";
 import {
   checkBucket,
   checksRanOn,
@@ -589,6 +589,7 @@ export function buildPrReadiness(
       standing,
       main: next === "ready" && !(fix && fixIsMain),
       checksRan: checksRanOn(prItem),
+      armKey: markReadyArmKey(prItem),
       run: () => onMarkReady(prItem, ready),
     });
   }
@@ -713,6 +714,10 @@ export function markReadyAsk(standing) {
 // done on GitHub, so it is asked, never refused. The second click runs `run`, unless it comes
 // within [`CONFIRM_AFTER_MS`] of the first, and holding it down does nothing: the question is
 // to be read. The focus leaving it, or [`ARMED_FOR_MS`] passing, takes the question back.
+// `armKey` names the pull request (`markReadyArmKey`): a redraw between the two clicks draws
+// it still asking, so the second click answers rather than asks again (dom.js,
+// `actOnSecondClick`). Only while it asks the same: a review that ends between the clicks
+// asks anew, and the second click must not answer a question that was never read.
 // Both wordings lie in the button, one over the other (cockpit.css, `.mark-ready-text`), so
 // it keeps its width. Its `key` is the same whether it leads or not, so that the focus a
 // redraw gives back by key never lands on it from another main button. `checksRan` is whether
@@ -722,6 +727,7 @@ export function markReadyPill({
   main = false,
   checksRan = false,
   key = "mark-ready",
+  armKey = null,
   run,
   disabled = false,
   clock = Date.now,
@@ -747,31 +753,26 @@ export function markReadyPill({
     el("span", "mark-ready-say", label),
     el("span", "mark-ready-ask", markReadyAsk(standing)),
   );
-  let armedAt = null;
-  let timer = null;
-  const disarm = () => {
-    armedAt = null;
-    clearTimeout(timer);
-    timer = null;
-    button.classList.remove("is-armed");
-  };
-  button.addEventListener("click", () => {
-    if (armedAt === null) {
-      armedAt = clock();
-      button.classList.add("is-armed");
-      timer = setTimeout(disarm, ARMED_FOR_MS);
-      return;
-    }
-    if (clock() - armedAt < CONFIRM_AFTER_MS) return;
-    disarm();
-    run();
-  });
-  button.addEventListener("blur", disarm);
-  // Enter held down clicks once: its repeats would answer the question as well.
-  button.addEventListener("keydown", (event) => {
-    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  const disarm = () => button.classList.remove("is-armed");
+  actOnSecondClick(button, {
+    armKey: armKey === null ? null : `${armKey}?${markReadyAsk(standing)}`,
+    confirmAfter: CONFIRM_AFTER_MS,
+    hold: false,
+    clock,
+    arm: () => button.classList.add("is-armed"),
+    disarm,
+    act: () => {
+      disarm();
+      run();
+    },
   });
   return button;
+}
+
+// The `armKey` of the Mark ready of the pull request `pr` (`markReadyPill`), the same wherever
+// it is drawn.
+export function markReadyArmKey(pr) {
+  return pr ? `mark-ready:${pr.repoPath}::${pr.number}` : null;
 }
 
 // What the dock of an issue's Review stage offers, in order, the main one last and marked so:
@@ -1015,7 +1016,9 @@ export function buildReviewStage(
     }
     if (id === "ready") {
       const checksRan = readiness.checksRan;
-      const button = markReadyPill({ standing, main, checksRan, run: () => onMarkReady(button) });
+      const armKey = markReadyArmKey(prHub);
+      const run = () => onMarkReady(button);
+      const button = markReadyPill({ standing, main, checksRan, armKey, run });
       return button;
     }
     const word = ["done", "stale", "open"].includes(standing.state) ? "Review again" : "Review";
@@ -1344,6 +1347,7 @@ export function buildMergeChecklistStage(
           standing,
           main: readyNext,
           checksRan: checksRanOn(prHub),
+          armKey: markReadyArmKey(prHub),
           run: () => onMarkReady(prHub, ready),
         })
       : null;

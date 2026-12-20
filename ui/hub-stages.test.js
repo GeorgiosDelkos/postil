@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ARMED_FOR_MS } from "./dom.js";
+import { ARMED_FOR_MS, forgetArmed } from "./dom.js";
 import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
@@ -17,6 +17,7 @@ import {
   stageCommitsState,
   itemHasPr,
   lastRunSummary,
+  markReadyArmKey,
   markReadyAsk,
   markReadyPill,
   markReadyTitle,
@@ -993,6 +994,57 @@ test("Mark ready leads only after a review that is done, and otherwise asks befo
     click(left);
     assert.deepEqual(ran, ["none"]);
   });
+});
+
+test("Mark ready drawn again between its two clicks still asks, and its second click answers", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  forgetArmed();
+  withPage(() => {
+    let now = 0;
+    const ran = [];
+    const pr = { repoPath: "/r", number: 7 };
+    const make = (armKey = markReadyArmKey(pr), standing = { state: "none" }) =>
+      markReadyPill({
+        standing,
+        armKey,
+        run: () => ran.push(armKey),
+        clock: () => now,
+      });
+
+    // The first click asks; a sync that ends draws the dock again before the second.
+    click(make());
+    now += 100;
+    const again = make();
+    assert.ok(again.names.has("is-armed"), "drawn again, it still asks");
+    // A double click is one gesture, whichever button its second click lands on.
+    now += CONFIRM_AFTER_MS - 101;
+    click(again);
+    assert.deepEqual(ran, []);
+    now += 1;
+    click(again);
+    assert.deepEqual(ran, [markReadyArmKey(pr)]);
+    assert.ok(!again.names.has("is-armed"));
+    assert.ok(!make().names.has("is-armed"), "answered, it asks nothing of the next draw");
+
+    // Another pull request's Mark ready is not armed by this one's click.
+    click(make());
+    assert.ok(!make(markReadyArmKey({ repoPath: "/r", number: 8 })).names.has("is-armed"));
+    // Nor is the same number in another repository.
+    assert.ok(!make(markReadyArmKey({ repoPath: "/s", number: 7 })).names.has("is-armed"));
+    // A review that ends between the clicks asks anew: the question shown was never read.
+    const asksAnew = make(markReadyArmKey(pr), { state: "open", findings: 2 });
+    assert.ok(!asksAnew.names.has("is-armed"), "another question is asked anew");
+    now += CONFIRM_AFTER_MS;
+    click(asksAnew);
+    assert.deepEqual(ran, [markReadyArmKey(pr)], "its first click only asks");
+    // Left past the time it asks for, the one drawn again asks once more.
+    now += ARMED_FOR_MS;
+    const late = make();
+    assert.ok(!late.names.has("is-armed"));
+    click(late);
+    assert.deepEqual(ran, [markReadyArmKey(pr)]);
+  });
+  forgetArmed();
 });
 
 test("the Review stage shows the pull request as it stands, and leads with what is next", () => {

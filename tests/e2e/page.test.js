@@ -2658,10 +2658,11 @@ test("a pull request marked ready stays ready when a reply from before its sync 
     read: false,
   };
   // Every reply is the snapshot from before the sync that reads the pull request back.
+  let updatedAt = pr.updatedAt;
   const stale = (hub) => ({
     ...hub,
     repos: [{ path: "/r", name: "r", selected: true, exists: true, lastSynced: 1 }],
-    items: [pr],
+    items: [{ ...pr, updatedAt }],
     events: [event],
     unreadEvents: 1,
   });
@@ -2691,6 +2692,13 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await ready.click();
   await hub.locator(".mark-ready.is-armed .mark-ready-ask", { hasText: "click again" }).waitFor();
   assert.equal(marked, 0);
+  // The pull request changes on GitHub before the second click, and the dock is drawn again:
+  // drawn anew, the button still asks (issue #323).
+  await ready.evaluate((node) => (node.dataset.first = "1"));
+  updatedAt = "2026-01-02T00:00:00Z";
+  await page.evaluate(() => window.postil.hubChanged());
+  await hub.locator(".mark-ready:not([data-first])").waitFor();
+  assert.equal(await hub.locator(".mark-ready.is-armed").count(), 1, "still asks");
   // The second click answers the question once there was time to read it.
   await page.waitForTimeout(450);
   await ready.click();
