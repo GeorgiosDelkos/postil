@@ -1071,6 +1071,22 @@ test("a pull request merged on passing checks alone does not show its review as 
   const approved = buildItemTimeline(pr({ reviewDecision: "APPROVED" }));
   assert.equal(approved.stages.find((s) => s.id === "review_ci").state, "done");
   assert.match(approved.stages.find((s) => s.id === "review_ci").headline, /^All clear/);
+
+  // On one's own pull request GitHub takes a review only as a comment: an approval posted so
+  // is a review, a request for changes posted so still asks for them.
+  const posted = (requested) => {
+    const item = pr();
+    item.submittedPrReview = { verdict: "comment", requested, commentsCount: 0, submittedAt: 1 };
+    return buildItemTimeline(item).stages.find((s) => s.id === "review_ci");
+  };
+  assert.equal(posted("approve").state, "done");
+  assert.equal(posted("approve").review.state, "done");
+  const asked = posted("requestChanges");
+  assert.deepEqual(
+    [asked.state, asked.review.state, asked.review.why],
+    ["upcoming", "open", "changes"],
+  );
+  assert.match(asked.headline, /^Changes requested · /);
 });
 
 // #247: a pull request's own Merge stage says Postil merges it where its dock offers Merge…,

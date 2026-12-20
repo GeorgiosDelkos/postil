@@ -793,18 +793,23 @@ export function evaluatePostedPrReview({
   const fixSuppressesChangesRequested = Boolean(
     fixedAfterReview && reviewSubmitted?.verdict === "requestChanges",
   );
+  // GitHub takes no request for changes on one's own pull request: Postil posts it as a
+  // comment, which asks for the changes all the same (`requested`).
+  const askedChanges =
+    reviewSubmitted?.verdict === "requestChanges" ||
+    (reviewSubmitted?.verdict === "comment" && reviewSubmitted.requested === "requestChanges");
   const reviewClearedWithoutFix = Boolean(
     reviewSubmitted === true ||
     reviewSubmitted?.verdict === "approve" ||
-    (reviewSubmitted?.verdict === "comment" && (reviewSubmitted.commentsCount ?? 0) === 0),
+    (reviewSubmitted?.verdict === "comment" &&
+      !askedChanges &&
+      (reviewSubmitted.commentsCount ?? 0) === 0),
   );
   const postedUnfixedFindingsCount =
     !fixedAfterReview && !reviewClearedWithoutFix && reviewSubmitted
       ? (reviewSubmitted.commentsCount ?? 0)
       : 0;
-  const changesRequestedLocally = Boolean(
-    !fixedAfterReview && reviewSubmitted?.verdict === "requestChanges",
-  );
+  const changesRequestedLocally = Boolean(!fixedAfterReview && askedChanges);
   return {
     fixedAfterReview,
     fixSuppressesChangesRequested,
@@ -1182,9 +1187,7 @@ function buildReviewAndCiStage({
       headline = fixedAfterReview
         ? "Review posted & fixes pushed · ready to merge"
         : !reviewed
-          ? [UNREVIEWED_SAYS[standing.state] ?? "Not reviewed", readiness?.failures.detail]
-              .filter(Boolean)
-              .join(" · ")
+          ? [unreviewedSays(standing), readiness?.failures.detail].filter(Boolean).join(" · ")
           : (readiness?.counts.passed ?? 0) > 0
             ? `All clear · ${readiness.failures.detail}`
             : "Review approved · ready to merge";
@@ -1223,11 +1226,16 @@ function buildReviewAndCiStage({
   };
 }
 
-// What the Review stage of a pull request that can be merged says of a review not done.
-const UNREVIEWED_SAYS = {
-  stale: "Reviewed before the last commits",
-  lane: "Reviewed in the lane only",
-};
+// What the Review stage of a pull request that can be merged says of a review not done, as
+// its card does (hub-stages.js, `saysOf`).
+function unreviewedSays(standing) {
+  if (standing.state === "stale") return "Reviewed before the last commits";
+  if (standing.state === "lane") return "Reviewed in the lane only";
+  if (standing.state !== "open") return "Not reviewed";
+  if (standing.why === "changes") return "Changes requested";
+  const found = standing.findings;
+  return `${found} ${found === 1 ? "finding" : "findings"} open`;
+}
 
 // `mergesHere`: Postil's Merge… is offered, as the work that opened the pull request can merge
 // it; else it is merged on GitHub. An issue's own thread is that work when it holds the record.

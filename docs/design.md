@@ -171,8 +171,9 @@ Rules for this app:
 - **Passing checks let a pull request be merged, not reviewed.** A ready pull request whose
   checks pass waits for its merge, but its Review step is done only once it was reviewed (here,
   posted, approved on GitHub, or fixed after a posted review); else the step stays to come and
-  says "Not reviewed". Review PR #N, offered by an issue's Review stage, opens the pull
-  request on its own Review stage, where its review starts.
+  says "Not reviewed". A review of one's own pull request, which GitHub takes only as a comment,
+  counts as posted; one that asked for changes still asks for them. Review PR #N, offered by an
+  issue's Review stage, opens the pull request on its own Review stage, where its review starts.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
   anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
