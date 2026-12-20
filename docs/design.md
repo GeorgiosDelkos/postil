@@ -2271,6 +2271,8 @@ engineer turns on one by one.
   - **Up next** says "Blocked by postil-playground-api#4" where the lane's next stages would
     stand, linked to the blocking issue's page, its title naming every blocker. A blocked
     issue stands after the ready ones, and its Triage stage says the same with a Blocked chip.
+    A lane tried on it before and discarded, with nothing of it left, did not start it: the
+    issue is held as blocked all the same, on its lane as on its page (issue #336).
   - **Implement is not recommended.** The item's dock has the blocker's link and "Start
     anyway · <lane>" in place of the main Implement button: it starts the lane as Implement
     does.
@@ -2732,7 +2734,11 @@ engineer turns on one by one.
   item is sent with `?repo=` and runs in that repository's background runner; the open
   project, the view and the scroll stay as they are, and a signal says it started ("Started
   Easy lane for api #5 in the background") with Open, which switches there to watch it: the
-  pipeline started, or the thread a conflict resolution asked (`startedWorkOf`). The signal
+  pipeline started, or the thread a conflict resolution asked (`startedWorkOf`). A pipeline
+  of another repository that stopped or failed opens on the stage where it did, which says
+  "Stopped in api" (or "Failed in api"), not that it runs there, with Retry as its main button
+  and "Switch to api" beside it (issue #337); one whose thread has ended since offers a new
+  lane in Triage instead. The Triage stage's last-run row keeps its Retry too. The signal
   (`role="status"`) has Open and Dismiss in the tab order, stands 12 seconds, and does not go
   while the focus is in it. The
   lane shows on the Hub under Agents, under its repository's head, and what waits in it under
