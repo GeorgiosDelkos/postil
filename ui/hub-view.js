@@ -23,7 +23,9 @@ import {
   buildPrReadiness,
   buildReviewStage,
   buildStageFallbackCard,
+  buildEndedElsewhereCard,
   buildWaitsElsewhereCard,
+  endedElsewhere,
   elsewhereMergeId,
   fixNoticeOf,
   hasDualPlanModes,
@@ -2490,6 +2492,22 @@ export function hubView({
       );
       return;
     }
+    // Another repository's pipeline stopped or failed at this stage: nothing runs there, and it
+    // is retried in place (issue #337).
+    if (pipe && endedElsewhere({ ...selected, pipeline: pipe }, stage)) {
+      show(
+        buildEndedElsewhereCard(
+          { ...selected, pipeline: pipe },
+          {
+            onRetry: startInRepo ? () => void retryElsewhere(selected, pipe) : null,
+            onSwitchRepo: () => onSwitchRepoPipeline(pipe),
+            onTriage: () => jumpToStage("triage"),
+          },
+        ),
+      );
+      return;
+    }
+
     const lane = ui.chosenLane ?? item.recommendedLane;
     const prioMeta = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
     const tone = prioMeta.tone;

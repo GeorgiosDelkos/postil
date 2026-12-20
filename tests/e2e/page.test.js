@@ -2096,9 +2096,25 @@ test("a blocked issue says what blocks it, linked, and starts only anyway", asyn
     ...extra,
   });
   const blockedBy = [{ source: "reference", reference: "postil-playground-api#4", url: api4 }];
+  // #336: a lane tried once and discarded did not start it; it is held all the same.
+  const discarded = {
+    id: "R4",
+    lane: "easy",
+    status: "failed",
+    threadState: "discarded",
+    currentStage: 0,
+    stages: [],
+    createdAt: 1,
+  };
+  const label = [{ source: "label", reference: "blocked" }];
   const items = [
     issue(6, "Show each loan's due date", { blockedBy, labels: ["blocked"] }),
     issue(2, "Round the fees once"),
+    issue(8, "Require an API token", {
+      blockedBy: label,
+      labels: ["blocked"],
+      pipeline: discarded,
+    }),
   ];
   await page.route(/\/api\/hub(\?|$)/, async (route) => {
     const response = await route.fetch();
@@ -2134,6 +2150,10 @@ test("a blocked issue says what blocks it, linked, and starts only anyway", asyn
     .locator(".line-lane")
     .evaluateAll((lanes) => lanes.map((lane) => lane.dataset.unifiedId));
   assert.ok(order.indexOf("issue:/web::2") < order.indexOf("issue:/web::6"), JSON.stringify(order));
+  const tried = laneOf(page, "issue:/web::8").locator(".line-blocked");
+  await tried.waitFor();
+  assert.equal(await tried.textContent(), "Blocked");
+  assert.ok(order.indexOf("issue:/web::2") < order.indexOf("issue:/web::8"), JSON.stringify(order));
 
   await openLane(page, "issue:/web::6");
   const dock = hub.locator(".hub-stage-workbench > .dock");
@@ -2152,6 +2172,98 @@ test("a blocked issue says what blocks it, linked, and starts only anyway", asyn
   await openLane(page, "issue:/web::2");
   await dock.locator(".dock-main", { hasText: "Implement · Easy" }).waitFor();
   assert.equal(await dock.locator(".hub-blocked").count(), 0);
+});
+
+// #337: an Easy lane stopped in the repository that is not open runs nowhere. Its item opens
+// where it stopped, says so, not that it runs there, and retries it in place: the retry goes
+// to that repository's runner, and the open project stays.
+test("another repository's stopped lane says it stopped and retries there in place", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const stopped = {
+    id: "R21",
+    lane: "easy",
+    kind: "issue",
+    number: 17,
+    status: "stopped",
+    threadState: "open",
+    currentStage: 0,
+    stages: [
+      {
+        kind: "implement",
+        label: "Implementer",
+        agent: "Fake",
+        status: "stopped",
+        runId: "R21",
+        index: 0,
+      },
+    ],
+    createdAt: 1,
+  };
+  const item = {
+    repoPath: "/web",
+    repoName: "web",
+    kind: "issue",
+    number: 17,
+    title: "Show the loan's fees",
+    url: "https://github.com/o/web/issues/17",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    checks: [],
+    priority: "P2",
+    priorityScore: 10,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    pipeline: stopped,
+  };
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/web", name: "web", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items: [item],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const retried = [];
+  await page.route(/\/api\/lane\/retry/, (route) => {
+    retried.push([
+      new URL(route.request().url()).searchParams.get("repo"),
+      route.request().postData(),
+    ]);
+    return route.fulfill({ json: { id: "R21", lane: "easy", number: 17, kind: "issue" } });
+  });
+  await openHubView(page);
+  await openLane(page, "issue:/web::17");
+  const hub = page.locator("#hub");
+  await hub.locator('.spine-stage[data-stage-id="implement"][aria-current="step"]').waitFor();
+  const pane = hub.locator(".hub-stage-workbench");
+  await pane.getByText("Stopped in web").waitFor();
+  assert.equal(await pane.getByText(/runs in web/).count(), 0);
+  const dock = hub.locator(".hub-stage-workbench > .dock");
+  const retry = dock.locator(".dock-main", { hasText: "Retry" });
+  await retry.waitFor();
+  await dock.locator("button.pill", { hasText: "Switch to web" }).waitFor();
+  await retry.click();
+  await page.locator("#toast").getByText("Retrying R21 in web").waitFor();
+  assert.deepEqual(retried, [["/web", JSON.stringify({ pipeline: "R21" })]]);
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name);
 });
 
 // #311: with two repositories, a pull request of the one not open is merged from its Merge
