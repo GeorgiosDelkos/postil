@@ -752,6 +752,85 @@ fn a_repository_added_again_shows_its_last_snapshot_and_makes_no_events_for_the_
     );
 }
 
+/// Points the fake's repository's `origin` at `url`.
+fn set_origin(fake: &Fake, url: &str) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&fake.repo)
+        .args(["remote", "add", "origin", url])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+fn listed(fake: &Fake) -> Option<bool> {
+    let canonical = canonical_or_raw(&fake.repo);
+    lock(&fake.hub.inner)
+        .repos
+        .iter()
+        .find(|r| r.path == canonical)
+        .map(|r| r.selected)
+}
+
+/// Opening a project the Hub does not list lists it, selected, and tells the page; its first
+/// sync, from the snapshot it had before it was removed, raises no events for the gap.
+/// Opened again, it costs nothing, and one the engineer unselected stays unselected.
+#[test]
+fn a_project_opened_is_listed_selected_and_its_first_sync_makes_no_events() {
+    let fake = Fake::new("hub-watch-opened");
+    set_origin(&fake, "git@github.com:o/r.git");
+    fake.answer("api", "HTTP/2.0 200 OK\n\n[]", "", 0);
+    fake.answer("issues", &issues(&[1]), "", 0);
+    fake.answer("prs", "[]", "", 0);
+    fake.hub.add_repo(Path::new(&fake.repo), false).unwrap();
+    synced(&fake);
+    fake.hub.remove_repo(&fake.repo);
+    assert_eq!(listed(&fake), None);
+
+    // Weeks later: #1 closed, #2 opened.
+    age_cached_fetch(&fake, 1);
+    fake.answer("issues", &issues(&[2]), "", 0);
+    let told = fake.told.load(std::sync::atomic::Ordering::SeqCst);
+    let repo = Arc::new(Repo::open(Path::new(&fake.repo)).unwrap());
+    assert!(fake.hub.watch_opened(&repo), "listed now");
+    assert_eq!(listed(&fake), Some(true));
+    assert!(fake.told.load(std::sync::atomic::Ordering::SeqCst) > told);
+    assert!(
+        fake.hub.find_item(&fake.repo, WorkKind::Issue, 1).is_some(),
+        "its cached items show at once"
+    );
+    let calls = fake.calls().len();
+    let first = fake.sync(false);
+    assert_eq!(first.error, None);
+    assert!(fake.hub.find_item(&fake.repo, WorkKind::Issue, 2).is_some());
+    assert!(
+        fake.events.try_recv().is_err(),
+        "a first sync raises no events"
+    );
+    assert!(fake.calls().len() > calls);
+
+    let calls = fake.calls().len();
+    assert!(!fake.hub.watch_opened(&repo), "listed already");
+    fake.hub.set_selected(&fake.repo, false);
+    assert!(!fake.hub.watch_opened(&repo));
+    assert_eq!(listed(&fake), Some(false), "unselected stays unselected");
+    assert_eq!(fake.calls().len(), calls, "no fetch for one listed already");
+}
+
+/// A project whose `origin` is not on GitHub, or that has none, is not listed when opened:
+/// every sync of it would fail.
+#[test]
+fn a_project_opened_that_the_hub_cannot_sync_is_not_listed() {
+    let none = Fake::new("hub-watch-no-origin");
+    let repo = || Arc::new(Repo::open(Path::new(&none.repo)).unwrap());
+    assert!(!none.hub.watch_opened(&repo()));
+    assert_eq!(listed(&none), None);
+    set_origin(&none, "https://gitlab.com/o/r.git");
+    assert!(!none.hub.watch_opened(&repo()));
+    assert_eq!(listed(&none), None);
+    assert!(none.calls().is_empty(), "{:?}", none.calls());
+}
+
 /// Not selected, a repository is synced only by Sync all: what changed meanwhile is no
 /// news, whether found then or by the first sync once it is selected again.
 #[test]

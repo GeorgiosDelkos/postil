@@ -188,7 +188,42 @@ pub(crate) struct AutopilotView {
     pub(crate) active_count: usize,
     /// The launches that wait in the queue.
     pub(crate) pending_count: usize,
+    /// What each launch that waits in the queue is of and would do, oldest first.
+    pub(crate) pending: Vec<PendingLaunchView>,
     pub(crate) entries: Vec<AutopilotEntry>,
+}
+
+/// A launch that waits in the queue, as the page lists it: its item as it was queued, the
+/// rule that would launch, and why.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PendingLaunchView {
+    pub(crate) repo_path: String,
+    pub(crate) repo_name: String,
+    pub(crate) kind: WorkKind,
+    pub(crate) number: u64,
+    pub(crate) title: String,
+    pub(crate) url: String,
+    pub(crate) rule: AutopilotRule,
+    pub(crate) reason: String,
+    pub(crate) queued_at: u64,
+}
+
+impl PendingLaunchView {
+    fn of(pending: &PendingAutopilot) -> Self {
+        let item = &pending.item;
+        Self {
+            repo_path: item.repo_path.clone(),
+            repo_name: item.repo_name.clone(),
+            kind: item.kind,
+            number: item.number,
+            title: item.title.clone(),
+            url: item.url.clone(),
+            rule: pending.plan.rule,
+            reason: pending.plan.reason.clone(),
+            queued_at: pending.queued_at,
+        }
+    }
 }
 
 /// Deferred Autopilot plan waiting for a concurrency slot or quota window to free up.
@@ -1201,13 +1236,17 @@ impl AutopilotManager {
         taken
     }
 
+    /// What `api/autopilot` says. The queue is read in from the state file first when it
+    /// changed, so a launch another window queued, launched or dropped is listed as it stands.
     pub(crate) fn view(&self, enabled: bool, active_count: usize) -> AutopilotView {
-        let state = lock(&self.state);
+        let mut state = lock(&self.state);
+        self.merge_state_file(&mut state);
         AutopilotView {
             enabled,
             paused: self.is_paused(),
             active_count,
             pending_count: state.pending.len(),
+            pending: state.pending.iter().map(PendingLaunchView::of).collect(),
             entries: state.entries.clone(),
         }
     }

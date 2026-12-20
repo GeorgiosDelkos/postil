@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildUnifiedHubModel, unifiedItemId, unpushedFixOf, waitingRunOf } from "./hub-model.js";
+import {
+  buildUnifiedHubModel,
+  openProjectOffHub,
+  unifiedItemId,
+  unpushedFixOf,
+  waitingRunOf,
+} from "./hub-model.js";
 import { laneOf } from "./line-model.js";
 
 test("joins issues with linked PRs, attaches linked plans (preferring parent role), and avoids double-counting", () => {
@@ -781,4 +787,14 @@ test("another repository's pipeline whose agent waits for an answer is the engin
   assert.equal(waitingRunOf(null), null);
   assert.equal(waitingRunOf({ waiting: {} }), null, "no run named");
   assert.equal(waitingRunOf(pipelineOf({ waiting })).status, "waiting");
+});
+
+test("the open project is off the Hub when neither it nor a worktree of its clone is listed", () => {
+  const repos = [{ path: "/a/postil", memoryRepo: "postil" }];
+  assert.equal(openProjectOffHub(repos, { root: "/a/postil", memoryRepo: "postil" }), false);
+  assert.equal(openProjectOffHub(repos, { root: "/a/postil-wt", memoryRepo: "postil" }), false);
+  assert.equal(openProjectOffHub(repos, { root: "/b/local", memoryRepo: null }), true);
+  assert.equal(openProjectOffHub(repos, { root: "/b/other", memoryRepo: "other" }), true);
+  assert.equal(openProjectOffHub([], { root: "/b/local" }), false, "an empty Hub asks anyway");
+  assert.equal(openProjectOffHub(repos, null), false, "no project open");
 });

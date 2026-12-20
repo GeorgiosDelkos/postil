@@ -110,15 +110,27 @@ pub(crate) fn start_site(
     };
     let site = Site::new(config.as_deref(), home.as_deref(), bench, agents, signals)
         .with_session_scanner(sessions);
-    if let Some(repo) = startup_repo(dir, &settings, site.recent_file.as_deref())? {
-        site.open_with_settings(repo, LiveRun::Stop, Some(&settings))?;
-    }
+    open_at_start(&site, dir, &settings)?;
     // A benchmark of a file that cannot be read would time an empty pane and report it as a
     // result. Fail here instead, before the window opens.
     if let Some(file) = bench {
         site.repo()?.read(file)?;
     }
     Ok((site, settings))
+}
+
+/// Opens the project to open at start ([`startup_repo`]). A folder named on the command line
+/// is opened on purpose, as from the page, and is listed on the Hub when it is not
+/// ([`Site::watch_open_project`]). The last project, reopened by itself, is not: one the
+/// engineer removed from the Hub stays off it until they open it themselves.
+fn open_at_start(site: &Site, dir: Option<&Path>, settings: &Settings) -> Result<()> {
+    if let Some(repo) = startup_repo(dir, settings, site.recent_file.as_deref())? {
+        site.open_with_settings(repo, LiveRun::Stop, Some(settings))?;
+        if dir.is_some() {
+            site.watch_open_project();
+        }
+    }
+    Ok(())
 }
 
 /// The project to open at start: the one containing `dir` when given, else the most recent
@@ -1749,7 +1761,21 @@ impl Site {
             }
         }
         self.open(open_repo(&request.path)?, live)?;
+        self.watch_open_project();
         Ok(b"{}".to_vec())
+    }
+
+    /// Lists the project the engineer just opened on the Hub, selected, when it is not listed
+    /// and syncs with GitHub ([`HubManager::watch_opened`]), so the page, reloading into it,
+    /// shows its issues and pull requests. Opening is the engineer's act, so one they removed
+    /// from the Hub is listed again; a benchmark changes no list.
+    fn watch_open_project(&self) {
+        if self.bench.is_some() {
+            return;
+        }
+        if let Ok(repo) = self.repo() {
+            self.hub.watch_opened(&repo);
+        }
     }
 
     /// The reply to `/api/file/commit`, as [`Site::respond`] gives it.
