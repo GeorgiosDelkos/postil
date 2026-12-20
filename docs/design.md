@@ -656,7 +656,10 @@ How the app reads what an agent writes, beyond the schema:
 
 - A reply's `id` is matched as a number, a string of digits or a whole float (`3`, `"3"`,
   `3.0`). A reply to no request the app made is reported in the run; one to a request whose
-  caller gave up waiting is dropped.
+  caller gave up waiting is dropped, and so is Grok's skills reload, a message with the id
+  `"skills-reload"` that Grok (1.0.116) writes into the stream in every run, often mid-reply
+  (issue #347): it names no request of the app's, whose ids are numbers, and says nothing the
+  run needs.
 - An error answering a prompt the app had asked to cancel ends the turn as cancelled, not
   failed: ACP wants `stopReason: cancelled`, and some agents answer "Request cancelled".
 - A permission request or question that comes when no turn is running (a kept agent between
@@ -693,12 +696,16 @@ otherwise sends its questions (`AskUserQuestion`) as permission requests, which 
 would wave through unanswered (checked in claude-agent-acp at 130fbbc, `src/v1/acp-agent.ts`).
 How Grok asks a question is not checked yet.
 
-An agent that ends its turn as cancelled on one of those refusals, saying nothing after it,
-is told so and asked to go on, in the same session (`ask_to_go_on`, `src/run/events.rs`;
-logged as `goOnAsked`; Hub evaluations do the same in `src/hub/eval.rs`). Grok (1.0.116) ends
-its whole turn on any rejected permission request (issue #295): its own documentation says
-rejecting a permission card "ends the turn and refuses the call", and every rejecting option
-it offers does, `reject_once` ("No, and tell Grok what to do differently") included. Its
+An agent that ends its turn on one of those refusals, saying nothing after it, is told so
+and asked to go on, in the same session (`ask_to_go_on`, `src/run/events.rs`; logged as
+`goOnAsked`; Hub evaluations do the same in `src/hub/eval.rs`), whether the turn ended as
+cancelled or as `end_turn`. Antigravity (agy 1.6.1) ends its turn as `end_turn`, with no word,
+right after Postil answers its `deny` (issue #335), so its asks, and its reviews and judgings
+as the default peer reviewer and judge, ended "Done" with no answer. A turn that ended well
+with words after the refusal is no such stop, and is not asked again. Grok (1.0.116) ends
+its whole turn, as cancelled, on any rejected permission request (issue #295): its own
+documentation says rejecting a permission card "ends the turn and refuses the call", and
+every rejecting option it offers does, `reject_once` ("No, and tell Grok what to do differently") included. Its
 `reject_always` options would also save a deny rule into the engineer's Grok settings for the
 project, and its MCP requests offer `reject_once` alone. So an ask, a reviewer or a Plan
 Judge on Grok stopped at its first try at a fetch, a command or an MCP tool that writes, with

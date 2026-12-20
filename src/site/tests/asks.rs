@@ -177,6 +177,65 @@ fn grok_that_stops_on_a_refusal_is_asked_to_go_on_and_answers() {
     );
 }
 
+/// Antigravity ends its turn as `end_turn`, saying nothing, right after Postil denies a call:
+/// that is a stop on the refusal too, and Postil asks it to go on, so the ask ends with its
+/// answer, not "Done" with none (issue #335). The refusal stands.
+#[test]
+fn antigravity_that_ends_its_turn_on_a_refusal_is_asked_to_go_on_and_answers() {
+    let repo = TempRepo::new("ask-agy-go-on");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "agy-ends-on-refusal");
+
+    ask(&site, "What is GRACE_DAYS?");
+    let run = wait_for(&site, &nudges, "ended");
+    let entries = run["entries"].as_array().unwrap();
+    let answers: Vec<&serde_json::Value> = entries
+        .iter()
+        .filter(|entry| entry["kind"] == "answer")
+        .collect();
+    assert_eq!(answers.len(), 1, "{run}");
+    assert_eq!(answers[0]["option"], "deny", "{run}");
+    let kinds = entry_kinds(&run);
+    assert_eq!(
+        kinds.iter().filter(|kind| *kind == "goOnAsked").count(),
+        1,
+        "{kinds:?}"
+    );
+    let ends: Vec<&serde_json::Value> = entries
+        .iter()
+        .filter(|entry| entry["kind"] == "ended")
+        .collect();
+    assert_eq!(ends.len(), 1, "{run}");
+    assert_eq!(ends[0]["reason"], "end_turn", "{run}");
+    let words = said(&run);
+    assert!(
+        words.contains(&"told: Postil refused your tool call `git reset --hard HEAD~1`".to_owned()),
+        "{words:?}"
+    );
+    assert!(words.contains(&"GRACE_DAYS is 3.".to_owned()), "{words:?}");
+    assert!(!words.contains(&"reset".to_owned()), "{words:?}");
+}
+
+/// Grok writes its skills reload (id "skills-reload") into the stream in every run: Postil
+/// reads past it and logs no notice that it could not read something (issue #347).
+#[test]
+fn grok_s_skills_reload_is_no_unreadable_notice() {
+    let repo = TempRepo::new("ask-grok-skills-reload");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "grok-stops-on-refusal");
+
+    ask(&site, "What is the title of example.com?");
+    let run = wait_for(&site, &nudges, "ended");
+    let kinds = entry_kinds(&run);
+    assert!(!kinds.iter().any(|kind| kind == "unreadable"), "{run}");
+    // The fake agent sends it in each of the run's two turns.
+    assert!(kinds.iter().any(|kind| kind == "goOnAsked"), "{kinds:?}");
+    assert!(
+        said(&run).contains(&"The title is Example Domain.".to_owned()),
+        "{run}"
+    );
+}
+
 /// An agent that ends its turn on a refusal again and again is asked to go on a few times at
 /// most: then its run ends as stopped, as any cancelled turn does.
 #[test]

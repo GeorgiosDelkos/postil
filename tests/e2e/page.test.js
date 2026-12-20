@@ -3911,6 +3911,48 @@ test("q on a line asks about it, read-only, and its answer becomes a note on req
   assert.equal(await detail.getByRole("button", { name: "Discard" }).count(), 0);
 });
 
+// Asks `body` on line 1 of `a.rs` with q, and opens its run's dialog once it is answered.
+async function askOnLine(page, body) {
+  await page.locator("#filter").fill("a.rs");
+  await page.locator("#filter").press("Enter");
+  await page.locator("#code-rows .n").filter({ hasText: /^1$/ }).click();
+  await page.keyboard.press("q");
+  const composer = page.locator("#composer-host .composer");
+  await composer.locator("textarea").fill(body);
+  await composer.locator("textarea").press("Meta+Enter");
+  await composer.waitFor({ state: "detached" });
+  const card = page.locator("#notes .note").filter({ hasText: "Answered in R1" });
+  await card.waitFor();
+  await card.click();
+  await page.locator("#note-dialog").getByRole("button", { name: "Open R1" }).click();
+  return page.locator("#run-detail");
+}
+
+// Antigravity ends its turn as `end_turn`, saying nothing, right after Postil denies a call:
+// Postil asks it to go on, and the ask's answer is shown, not "Done" with none (issue #335).
+test("an ask whose agent ends its turn on a refusal is asked to go on and answers", async (t) => {
+  const { page } = await openProject(t, "agy-ends-on-refusal");
+  const detail = await askOnLine(page, "What is GRACE_DAYS?");
+  await detail.getByText("GRACE_DAYS is 3.").first().waitFor();
+  await showTab(detail, "Steps");
+  await detail
+    .locator(".detail-tab-panel .run-notice", {
+      hasText: "The agent stopped when Postil refused `git reset --hard HEAD~1`",
+    })
+    .waitFor();
+});
+
+// Grok writes its skills reload into the stream in every run: Postil shows no notice that it
+// could not read something (issue #347).
+test("Grok's skills reload is no notice of something unreadable", async (t) => {
+  const { page } = await openProject(t, "grok-stops-on-refusal");
+  const detail = await askOnLine(page, "What is the title of example.com?");
+  await detail.getByText("The title is Example Domain.").first().waitFor();
+  await showTab(detail, "Steps");
+  await detail.locator(".detail-tab-panel .run-notice", { hasText: "asked it to go on" }).waitFor();
+  assert.equal(await detail.getByText("could not read").count(), 0);
+});
+
 test("the Run tab lists the run of notes and leaves an analysis run out", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
