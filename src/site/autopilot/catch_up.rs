@@ -4,10 +4,11 @@
 //! whose evaluation an event of it waited for, once it is applied, as the lane and priority
 //! it gave may match a rule the event did not.
 //!
-//! Neither queues nor records a wait: what has no room, or waits, is left for the scheduler's
-//! next tick, so that a backlog never pushes out of the queue a plan an event made, nor fills
-//! the history with deferrals. What still waits [`GIVE_UP_SECS`] after it was first looked at
-//! is given up.
+//! Neither queues nor records a wait, but for an evaluated issue's launch while Autopilot is
+//! paused, which is queued as its event's would be: what has no room, or waits, is left for
+//! the scheduler's next tick, so that a backlog never pushes out of the queue a plan an event
+//! made, nor fills the history with deferrals. What still waits [`GIVE_UP_SECS`] after it was
+//! first looked at is given up.
 
 use std::collections::{HashMap, HashSet};
 
@@ -244,8 +245,9 @@ impl Site {
     /// to be built, whose triage first gave it the middle lane, is built once its evaluation
     /// finds it easy). The evaluation of an issue no event awaited, which the background
     /// evaluator makes of each issue in turn, takes up nothing: that would catch up on the
-    /// backlog unasked. What is taken up is launched, never queued: what has no room, or
-    /// waits, and an issue that came while a launch held Autopilot's lock (this runs on the
+    /// backlog unasked. What is taken up is launched, or queued while Autopilot is paused, so
+    /// that it shows in the sheet, outlasts a restart and launches at Resume; what has no room,
+    /// or waits, and an issue that came while a launch held Autopilot's lock (this runs on the
     /// evaluation's thread, which must not wait for it), are left for the scheduler's next
     /// tick.
     pub(in crate::site) fn consider_evaluated_issue(&self, item: &HubItem) {
