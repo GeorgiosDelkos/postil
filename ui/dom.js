@@ -582,14 +582,27 @@ const SIGNAL_MS = { work: 5000, you: 9000, fail: 9000 };
 // How long a signal with an action stands: long enough to reach its button by the keyboard.
 const ACTION_MS = 12000;
 
+// The signal elements that already keep their timer stopped while the focus is in them.
+const TOASTS_HELD = new WeakSet();
+
 // A signal: a few words over the dock, in the colour of what they mean (`tone`, as in
 // `tone-<it>`), for what has no better place to show. It goes by itself, or by its button.
 // `action` (`{ label, run }`) adds a button before Dismiss, such as Open for work started in
 // another repository (issue #301): a button in the tab order, which closes the signal and
 // runs. Closed while the focus is in it, the signal gives the focus back to where it was when
-// the signal came.
+// the signal came. While the focus is in it, it does not go by itself: a keyboard reaching
+// Open would otherwise see it vanish under it.
 export function showToast(text, tone = "work", action = null) {
   const toast = $("toast");
+  if (toast.addEventListener && !TOASTS_HELD.has(toast)) {
+    TOASTS_HELD.add(toast);
+    toast.addEventListener("focusin", () => clearTimeout(showToast.timer));
+    toast.addEventListener("focusout", (event) => {
+      if (toast.hidden || toast.contains(event.relatedTarget)) return;
+      clearTimeout(showToast.timer);
+      showToast.timer = setTimeout(showToast.close, showToast.ms);
+    });
+  }
   const before = document.activeElement;
   const opener = before && before !== document.body && !toast.contains(before) ? before : null;
   const close = () => {
@@ -624,10 +637,13 @@ export function showToast(text, tone = "work", action = null) {
     toast.showPopover();
   }
   clearTimeout(showToast.timer);
-  showToast.timer = setTimeout(
-    close,
-    action ? Math.max(ACTION_MS, SIGNAL_MS[tone]) : SIGNAL_MS[tone],
-  );
+  showToast.close = close;
+  showToast.ms = action ? Math.max(ACTION_MS, SIGNAL_MS[tone]) : SIGNAL_MS[tone];
+  // A signal shown while the focus is in the last one waits for the focus to leave.
+  const focused = document.activeElement;
+  if (!focused || focused === document.body || !toast.contains(focused)) {
+    showToast.timer = setTimeout(close, showToast.ms);
+  }
 }
 
 // Lets a signal be pressed while a dialog is open. What is outside a modal dialog is inert, the

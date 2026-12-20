@@ -893,7 +893,12 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   `/api/run/question` and the same `?repo=`. The answer reaches whichever runner holds the run,
   the open project's or one kept in the background (`Site::watched_runner`); a bare id goes to
   the open project's runner, as before, so the same id in two repositories never meets. The
-  sheet takes the focus and gives it back, closed, to the button that opened it. "Switch to
+  sheet takes the focus and gives it back, closed, to the button that opened it. Each read of
+  the Hub tells an open sheet what waits there now (`waitMark`): answered in another window,
+  timed out or asked anew, the sheet reads the run again and says nothing waits any more, or
+  draws the new request; a plan still at its gate is left as drawn, with what was typed for it.
+  The keys answer nothing while the focus is in a field (`input`, `textarea`, `select`,
+  `[contenteditable]`), as on the open project's pages. "Switch to
   <repo>" stays at its foot and in the item's dock, never needed. A request left open,
   answered or withdrawn tells the Hub too, a pipeline's thread only. A pipeline another
   Postil process runs says nothing of it, and is still answered by switching there (its runner
@@ -904,8 +909,9 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   `/api/lane/gate/discard`) reaches only the open project or a repository the Hub follows, by
   the path given and by its root: any other folder, a subdirectory of a followed repository
   included, is refused with 403 (`Error::NotWatched`) before any runner is made. A start, a
-  retry or a gate makes the repository's background runner when none is live; an answer or a
-  run's read never does, as no run of it can wait then. What Postil answers itself or refuses
+  retry, a gate or a read of its pipelines (the plan sheet's) makes the repository's
+  background runner when none is live, as a gate waits in the pipelines file across a restart;
+  an answer or a run's read never does, as no run of it can wait then. What Postil answers itself or refuses
   (`auto_answer`, a read-only stage's edits, a pipeline's merge and push) is the runner's, and
   holds whoever answers.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
@@ -2404,7 +2410,10 @@ engineer turns on one by one.
   conflict resolution or a retry the engineer starts from the Hub for another repository's
   item is sent with `?repo=` and runs in that repository's background runner; the open
   project, the view and the scroll stay as they are, and a signal says it started ("Started
-  Easy lane for api #5 in the background") with Open, which switches there to watch it. The
+  Easy lane for api #5 in the background") with Open, which switches there to watch it: the
+  pipeline started, or the thread a conflict resolution asked (`startedWorkOf`). The signal
+  (`role="status"`) has Open and Dismiss in the tab order, stands 12 seconds, and does not go
+  while the focus is in it. The
   lane shows on the Hub under Agents, under its repository's head, and what waits in it under
   You, as for Autopilot's. That runner's limits on agents and worktrees apply, and Autopilot
   counts the run among every live runner's. A plan of the Planning Mode already ran in its

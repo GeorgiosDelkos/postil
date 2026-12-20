@@ -504,6 +504,8 @@ export function hubView({
     onItems?.(ui.data);
     onBadgeChange?.(ui.data?.items?.length ?? 0);
     drawBell((ui.data?.events ?? []).filter((event) => !event.read).length);
+    // What waits under an open answer sheet may have been answered elsewhere meanwhile.
+    answers?.sync(ui.data?.items ?? []);
   }
 
   async function markEventsRead(id = null) {

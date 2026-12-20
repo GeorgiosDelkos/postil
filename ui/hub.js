@@ -866,13 +866,17 @@ export function backgroundStartSays(path, body, answer, repoName) {
   return `Started ${laneLabel(answer?.lane ?? body.lane)} lane for ${where} in the background`;
 }
 
-// The pipeline that work started in the background goes on in, to open with Open: a start's,
-// or a conflict resolution's (its thread's, or its one stage's), or null.
-export function startedPipelineOf(path, answer) {
+// Where work started in the background goes on, to open with Open: a start's or a retry's
+// pipeline (`{ pipelineId }`), a conflict resolution's thread when that thread was asked
+// (`{ threadId }`, a thread's id and no pipeline's), or the pipeline of its one stage; or null.
+export function startedWorkOf(path, answer) {
   if (path === "api/lane/resolve-conflicts") {
-    return answer?.followUp?.thread ?? answer?.pipeline?.id ?? null;
+    const threadId = answer?.followUp?.thread ?? null;
+    if (threadId) return { pipelineId: null, threadId };
+    const pipelineId = answer?.pipeline?.id ?? null;
+    return pipelineId ? { pipelineId, threadId: null } : null;
   }
-  return answer?.id ?? null;
+  return answer?.id ? { pipelineId: answer.id, threadId: null } : null;
 }
 
 // "1 file", "3 files".

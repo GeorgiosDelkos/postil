@@ -2066,17 +2066,33 @@ fn a_route_naming_a_repository_neither_open_nor_followed_is_refused() {
     let (site, _nudges) = run_site(&repo, "pipeline");
     site.hub.add_repo(&followed.root, false).unwrap();
     let opened = open_root(&site);
+    let followed_root = PathBuf::from(site_root(&followed.root));
+    // A linked worktree of the followed repository, inside it: a repository of its own.
+    followed.git(&["worktree", "add", "--quiet", "--detach", "linked"]);
+    // A link, inside the followed repository, to one the Hub does not follow.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&stranger.root, followed.root.join("to-stranger")).unwrap();
     let start_body = issue("easy", 7, false).to_string();
     let answer = serde_json::json!({ "run": "R1", "request": 0, "option": "allow" }).to_string();
     let question = serde_json::json!({ "run": "R1", "request": 0, "content": null }).to_string();
     let gate = serde_json::json!({ "pipeline": "R1" }).to_string();
     let revise = serde_json::json!({ "pipeline": "R1", "feedback": "x" }).to_string();
 
-    for path in [
+    let mut refused = vec![
         stranger.root.clone(),
-        PathBuf::from(site_root(&followed.root)).join("src"),
+        followed_root.join("src"),
         PathBuf::from("/nowhere/at/all"),
-    ] {
+        // Out of the followed repository by `..`, into one it does not follow.
+        followed_root
+            .join("..")
+            .join(stranger.root.file_name().unwrap()),
+        followed_root.join("linked"),
+        PathBuf::new(),
+    ];
+    if cfg!(unix) {
+        refused.push(followed_root.join("to-stranger"));
+    }
+    for path in refused {
         for (uri, body) in [
             (LANE_START.to_owned(), start_body.as_str()),
             (LANE_RESOLVE.to_owned(), start_body.as_str()),
@@ -2106,6 +2122,22 @@ fn a_route_naming_a_repository_neither_open_nor_followed_is_refused() {
         !stranger.root.join(".git/postil/pipelines.json").exists(),
         "nothing started there"
     );
+
+    // The followed repository however it is written: with a trailing slash, or by `..` back
+    // into it. Each reaches the one runner of its root.
+    for path in [
+        format!("{}/", followed_root.display()),
+        format!("{}/src/..", followed_root.display()),
+    ] {
+        let (status, reply) = get(&site, &in_repo(PIPELINES, Path::new(&path)));
+        assert_eq!(status, StatusCode::OK, "{path}: {reply}");
+    }
+    assert_eq!(
+        lock(&site.background_projects).len(),
+        1,
+        "one runner of one root"
+    );
+    site.shutdown();
 }
 
 /// The requests the runner of `site`'s open project tells of from now on, as they are told.

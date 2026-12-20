@@ -44,7 +44,7 @@ import {
   memoryBackendSummary,
   repoNameOf,
   repoRoute,
-  startedPipelineOf,
+  startedWorkOf,
 } from "./hub.js";
 import { hints } from "./hints.js";
 import { hubView } from "./hub-view.js";
@@ -715,11 +715,12 @@ async function startLaneInCurrentRepo(payload) {
   showToast(`Started ${started.lane} lane for #${started.number}`);
 }
 
-async function focusPipelineInCurrentRepo(pipelineId, runId) {
+async function focusPipelineInCurrentRepo(pipelineId, runId, threadId = null) {
   await Promise.all([runs.sync(), pipelineGate.sync()]);
   drawViews();
   showHub();
-  hub.selectWorkKey(`pipeline:${pipelineId}`, { runId: runId ?? null });
+  const key = threadId ? `thread:${threadId}` : `pipeline:${pipelineId}`;
+  hub.selectWorkKey(key, { runId: runId ?? null });
 }
 
 const hubBadgeDotEl = $("hub-badge-dot");
@@ -767,26 +768,30 @@ async function startInBackground(repoPath, route, body) {
   if (!response.ok) throw new Error(await response.text());
   const answer = await response.json();
   hub.changed();
-  const pipelineId = startedPipelineOf(route, answer);
-  const open = pipelineId
-    ? { label: "Open", run: () => void openPipelineInRepo({ repoPath, pipelineId, runId: null }) }
+  const started = startedWorkOf(route, answer);
+  const open = started
+    ? { label: "Open", run: () => void openPipelineInRepo({ repoPath, ...started, runId: null }) }
     : null;
   showToast(backgroundStartSays(route, body, answer, repoNameOf(repoPath)), "work", open);
   return answer;
 }
 
-// Opens pipeline `pipelineId` of the repository at `repoPath`: in the open project at once,
-// else once that repository is open, which the page reloads into.
-async function openPipelineInRepo({ repoPath, pipelineId, runId }) {
+// Opens pipeline `pipelineId`, or thread `threadId` when given, of the repository at
+// `repoPath`: in the open project at once, else once that repository is open, which the page
+// reloads into.
+async function openPipelineInRepo({ repoPath, pipelineId, runId, threadId = null }) {
   if (welcome.refuseWhileOpening()) return;
   if (state.projectOpen && sameRepoPath(state.repo?.root, repoPath)) {
-    await focusPipelineInCurrentRepo(pipelineId, runId);
+    await focusPipelineInCurrentRepo(pipelineId, runId, threadId);
     return;
   }
   // A draft refuses the open before the question standing is dropped for it.
   if (guardDraft("opening another project")) return;
   welcome.dropQuestion();
-  sessionStorage.setItem(PENDING_PIPELINE_KEY, JSON.stringify({ repoPath, pipelineId, runId }));
+  sessionStorage.setItem(
+    PENDING_PIPELINE_KEY,
+    JSON.stringify({ repoPath, pipelineId, runId, threadId }),
+  );
   hideHub();
   const outcome = await welcome.requestProject("api/open", repoPath);
   if (outcome !== true && outcome !== "conflict") {
@@ -2885,9 +2890,14 @@ async function start() {
     sessionStorage.removeItem(PENDING_PIPELINE_KEY);
     try {
       const pending = JSON.parse(pendingPipelineRaw);
-      if (sameRepoPath(pending?.repoPath, repo.root) && pending.pipelineId) {
-        await focusPipelineInCurrentRepo(pending.pipelineId, pending.runId ?? null);
-      } else if (pending?.pipelineId) {
+      const target = pending?.pipelineId || pending?.threadId;
+      if (sameRepoPath(pending?.repoPath, repo.root) && target) {
+        await focusPipelineInCurrentRepo(
+          pending.pipelineId,
+          pending.runId ?? null,
+          pending.threadId ?? null,
+        );
+      } else if (target) {
         showToast("Opened a different repository than the pending Hub run.");
       }
     } catch (error) {

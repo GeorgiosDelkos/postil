@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { approveBody, waitingIn } from "./hub-answer.js";
+import { approveBody, waitMark, waitingIn } from "./hub-answer.js";
 
 const permission = {
   kind: "permission",
@@ -42,4 +42,30 @@ test("a plan approved over the Hub is sent as its gate in the open project sends
     acceptedProposals: [],
     extraInstructions: null,
   });
+});
+
+test("an open sheet knows from the Hub's next read when what it shows was answered elsewhere", () => {
+  const waiting = { runId: "R9", kind: "permission", title: "Edit a.rs" };
+  const item = (pipeline) => ({ repoPath: "/api", kind: "issue", number: 6, pipeline });
+  const request = { kind: "request", repoPath: "/api", pipelineId: "R8", runId: "R9" };
+  const before = waitMark(request, [item({ id: "R8", status: "running", waiting })]);
+  assert.equal(before.waits, true);
+  const after = waitMark(request, [item({ id: "R8", status: "running" })]);
+  assert.equal(after.waits, false, "answered in another window");
+  assert.notEqual(after.mark, before.mark);
+  const asked = waitMark(request, [
+    item({ id: "R8", status: "running", waiting: { ...waiting, title: "Run cargo test" } }),
+  ]);
+  assert.equal(asked.waits, true);
+  assert.notEqual(asked.mark, before.mark, "the same run asks anew");
+  // The same pipeline id in another repository is another pipeline.
+  assert.equal(
+    waitMark(request, [{ ...item({ id: "R8", status: "running" }), repoPath: "/web" }]),
+    null,
+  );
+
+  const gate = { kind: "gate", repoPath: "/api", pipelineId: "R8" };
+  assert.equal(waitMark(gate, [item({ id: "R8", status: "awaitingGate" })]).waits, true);
+  assert.equal(waitMark(gate, [item({ id: "R8", status: "running" })]).waits, false);
+  assert.equal(waitMark(gate, []), null);
 });
