@@ -1236,6 +1236,11 @@ Three things end a thread, each one of the engineer's clicks:
   dialog draws Apply disabled and not as the main button there, saying so, as it does Open
   pull request; Discard ends such a thread.
 - **Discard** ends the thread with nothing applied.
+
+An ended thread (applied or discarded) takes no more runs: `POST /api/run/follow` and
+`/api/run/review` refuse it (400), and its run dialog offers neither the follow-up box nor
+Review. A follow-up drafted before it ended goes with the box, so it never holds the dialog
+open.
 - **A merged or closed pull request** (built, `src/run/pull.rs`, `src/github.rs`). Open pull
   request, in the thread's dialog, does not end the thread. It is never automatic: it writes
   to GitHub. On the request thread it checks, with no network, what would make the pull

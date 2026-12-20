@@ -59,6 +59,10 @@ import {
   threadOf,
 } from "./status.js";
 
+// Whether thread `record` (`store.thread`) was applied or discarded: it takes no more runs,
+// so no follow-up and no review (src/run.rs, `Runner::follow_up`). Not while it is unknown.
+const ended = (record) => Boolean(record) && record.state !== "open" && record.state !== "evicted";
+
 const capital = (word) => word.charAt(0).toUpperCase() + word.slice(1);
 
 // The memories a review's findings name, each once; none without a review.
@@ -410,8 +414,13 @@ export function runDialog({
     const summary = summaryBox(runSummary(latest, view.review ? null : review));
     if (latest.problem) summary.append(el("div", "run-notice", latest.problem));
     body.append(summary);
-    // Analyses and memory drafts take no follow-up (`POST api/run/follow` refuses them).
-    if (!view.review && !view.analysis && !view.remember) body.append(followUpBox(view, latest));
+    // Analyses and memory drafts take no follow-up (`POST api/run/follow` refuses them), nor
+    // does a thread applied or discarded: its draft, which could never be sent, goes with it.
+    if (ended(record)) {
+      if (following?.root === view.id) following = null;
+    } else if (!view.review && !view.analysis && !view.remember) {
+      body.append(followUpBox(view, latest));
+    }
     body.append(...actionBar(view, latest, record, review));
 
     const tabs = detailTabs(view, thread, notes, review, latest);
@@ -665,8 +674,9 @@ export function runDialog({
       if (map) start.append(map);
     }
     const reads = readsOnly(view, record);
-    // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`).
-    if (!view.review && !reads && !view.analysis) {
+    // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`), and
+    // one applied or discarded takes no more runs.
+    if (!view.review && !reads && !view.analysis && !ended(record)) {
       const choices = reviewerChoices();
       const candidates = reviewCandidates(choices.reviewers, choices.enabled);
       keepPick(pick, view.id, candidates, choices);
@@ -999,6 +1009,8 @@ export function runDialog({
   // When the run dialog holds a follow-up being written, says so beside it, focuses it, and
   // returns true: what would end the page (`action`, "quitting") waits for the engineer.
   function holdDraft(action) {
+    // A thread that ended since (in the Runs view, say) takes no follow-up: nothing holds.
+    if (following && ended(store.thread(following.root))) following = null;
     if (!following?.hasDraft()) return false;
     // A step, a finding or a reviewer's run leaves the box out of the dialog, though it is
     // kept: the thread it belongs to is shown again, with the box.

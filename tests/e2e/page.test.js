@@ -1657,6 +1657,38 @@ test("a follow-up being written holds the run dialog's buttons, and lets go once
   );
 });
 
+test("a thread that changed nothing offers no Apply, and once ended no follow-up or Review", async (t) => {
+  const { page, api } = await openProject(t, "echo-session");
+  const note = await addNote(api, "Reply OK and change nothing.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  const detail = await openRunDetail(page);
+
+  // Ended with no commit: Apply is off and not the main button, saying why, as the pull
+  // request is.
+  const apply = detail.locator(".run-actions-end button", { hasText: /^Apply$/ });
+  await detail.locator(".run-actions-end button:disabled", { hasText: /^Apply$/ }).waitFor();
+  assert.equal(await apply.evaluate((button) => button.classList.contains("primary")), false);
+  assert.equal(
+    await apply.getAttribute("title"),
+    "The thread left no commit: there is nothing to apply",
+  );
+
+  // A follow-up drafted before the thread ends goes with it: nothing holds the dialog.
+  await page.waitForFunction(
+    () => !document.querySelector("#run-detail .follow-up button[type=submit]")?.disabled,
+  );
+  await detail.locator(".follow-up-input").fill("And the tests.");
+  const discard = detail.locator(".run-actions-end button", { hasText: /discard/i });
+  await discard.click();
+  await detail.getByRole("button", { name: "Click again to discard" }).click();
+  await detail.locator(".run-thread-line", { hasText: "Discarded." }).waitFor();
+  await detail.locator(".follow-up").waitFor({ state: "detached" });
+  assert.equal(await detail.getByRole("button", { name: /^Review/ }).count(), 0);
+  await page.keyboard.press("Escape");
+  await detail.waitFor({ state: "hidden" });
+});
+
 test("Esc with Changes open and the focus elsewhere closes Changes, not the run (JS5)", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
