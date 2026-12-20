@@ -248,7 +248,9 @@ export function fileLinksChanged() {
 // search so `./missing.md` cannot open an unrelated file in another directory. A path that
 // holds the whole of a file's own, as one under the repository's root does, still opens it.
 // Without `basePath`, as in an agent's reply, every way of writing a file is looked up.
-function fileNamed(written, basePath = null) {
+// A link's address (`link`) is read as `imageFile` reads an image's: `%20` for a space, and
+// a space written as itself (`[a](<my notes.md>)`) is part of the name.
+function fileNamed(written, basePath = null, { link = false } = {}) {
   if (!fileLinks) return null;
   let candidate = written;
   let anchor = null;
@@ -257,7 +259,14 @@ function fileNamed(written, basePath = null) {
     candidate = written.slice(0, hash);
     anchor = written.slice(hash + 1) || null;
   }
-  const target = fileTarget(candidate);
+  if (link) {
+    try {
+      candidate = decodeURIComponent(candidate);
+    } catch {
+      // Not percent-encoded after all: the name as written.
+    }
+  }
+  const target = fileTarget(candidate, { spaces: link });
   if (!target) return null;
   const path = pathNamed(target.path, basePath);
   return path ? { path, line: target.line, anchor } : null;
@@ -827,7 +836,7 @@ function appendInline(node, parts, context, links = true) {
       }
       // An address the window does not open (`http://`, `javascript:`, a path that is no
       // file here): its label. A file of the repository opens in the code pane.
-      const file = files ? fileNamed(part.href, ctx.basePath) : null;
+      const file = files ? fileNamed(part.href, ctx.basePath, { link: true }) : null;
       if (file) {
         node.append(appendInline(fileButton(file), part.parts, plainCtx, false));
       } else {
