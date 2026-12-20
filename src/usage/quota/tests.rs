@@ -132,6 +132,7 @@ fn poller_preserves_last_ok_quota_during_refresh_and_on_transient_error() {
                 fetched_at: Some(1_795_000_000),
                 retry_after: None,
                 unverified_unavailable: false,
+                retry_at: None,
             },
             2 => QuotaReport::error("Claude usage endpoint returned HTTP 429"),
             3 => QuotaReport {
@@ -150,6 +151,7 @@ fn poller_preserves_last_ok_quota_during_refresh_and_on_transient_error() {
                 fetched_at: Some(1_795_000_300),
                 retry_after: None,
                 unverified_unavailable: false,
+                retry_at: None,
             },
             _ => QuotaReport::unavailable("Session expired"),
         }
@@ -228,6 +230,7 @@ fn poller_respects_cache_ttl_and_shorter_error_ttl() {
                 fetched_at: Some(1_795_000_000),
                 retry_after: None,
                 unverified_unavailable: false,
+                retry_at: None,
             }
         }
     })
@@ -276,6 +279,7 @@ fn poller_honors_retry_after_on_rate_limited_errors() {
                 fetched_at: Some(1_795_000_000),
                 retry_after: None,
                 unverified_unavailable: false,
+                retry_at: None,
             },
             2 => QuotaReport::rate_limited("rate limited", Duration::from_mins(5)),
             _ => QuotaReport::rate_limited("expired cooldown", Duration::ZERO),
@@ -311,6 +315,70 @@ fn poller_honors_retry_after_on_rate_limited_errors() {
     assert_eq!(retry.status, QuotaStatus::Loading);
     poller.join_probes();
     assert_eq!(*lock(&calls), 4);
+}
+
+/// A failed check says when it is made again, worked out when it was kept: the provider's
+/// cooldown when longer than the poller's own wait, else that wait, from then on. The first
+/// ask from that time checks again: the page asks then, and the retry is made on time rather
+/// than whenever something next happens to ask (issue #346).
+#[test]
+fn a_failed_check_says_when_it_is_made_again_and_is_made_again_then() {
+    let calls = Arc::new(Mutex::new(0_u32));
+    let counter = Arc::clone(&calls);
+    let poller = QuotaPoller::new(move |_, _| {
+        let n = {
+            let mut guard = lock(&counter);
+            *guard += 1;
+            *guard
+        };
+        match n {
+            1 => QuotaReport::rate_limited("rate limited (HTTP 429)", Duration::from_mins(15)),
+            2 => QuotaReport::error("network down"),
+            _ => QuotaReport::rate_limited("rate limited again", Duration::ZERO),
+        }
+    })
+    .with_cache_ttls(Duration::from_mins(5), Duration::from_mins(1));
+
+    let before = crate::usage::now_secs();
+    let _ = claude(&poller, QuotaFetch::Cached);
+    poller.join_probes();
+    let limited = claude(&poller, QuotaFetch::Cached);
+    let after = crate::usage::now_secs();
+    assert_eq!(limited.status, QuotaStatus::Error);
+    let at = limited
+        .retry_at
+        .expect("a failed check says when it is retried");
+    assert!((before + 15 * 60..=after + 15 * 60).contains(&at), "{at}");
+    assert_eq!(*lock(&calls), 1, "kept until then");
+    let said = serde_json::to_value(&limited).unwrap();
+    assert_eq!(said["retryAt"], at);
+
+    // The poller's own wait, for a failure that asks for no cooldown.
+    let _ = claude(&poller, QuotaFetch::Refresh);
+    poller.join_probes();
+    let failed = claude(&poller, QuotaFetch::Cached);
+    let at = failed.retry_at.expect("retried after the poller's wait");
+    assert!(
+        at >= before + 60 && at <= crate::usage::now_secs() + 60,
+        "{at}"
+    );
+
+    // A reading that is no failure says no retry.
+    let ok = QuotaPoller::new(|_, _| QuotaReport::unavailable("API key mode"));
+    let _ = claude(&ok, QuotaFetch::Cached);
+    ok.join_probes();
+    assert_eq!(claude(&ok, QuotaFetch::Cached).retry_at, None);
+
+    // Its time come (a zero wait here), the next ask checks again.
+    let quick = QuotaPoller::new(|_, _| QuotaReport::rate_limited("429", Duration::ZERO))
+        .with_cache_ttls(Duration::from_mins(5), Duration::ZERO);
+    let _ = claude(&quick, QuotaFetch::Cached);
+    quick.join_probes();
+    assert_eq!(
+        claude(&quick, QuotaFetch::Cached).status,
+        QuotaStatus::Loading
+    );
+    quick.join_probes();
 }
 
 #[test]
@@ -1189,6 +1257,7 @@ fn cached_max_used_percent_prefers_primary_windows_without_probing() {
             fetched_at: Some(1),
             retry_after: None,
             unverified_unavailable: false,
+            retry_at: None,
         },
         "Codex" => QuotaReport {
             status: QuotaStatus::Ok,
@@ -1206,6 +1275,7 @@ fn cached_max_used_percent_prefers_primary_windows_without_probing() {
             fetched_at: Some(1),
             retry_after: None,
             unverified_unavailable: false,
+            retry_at: None,
         },
         _ => QuotaReport::unavailable("none"),
     });
@@ -1253,6 +1323,7 @@ fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
         fetched_at: Some(900),
         retry_after: None,
         unverified_unavailable: false,
+        retry_at: None,
     });
     let _ = poller.query(&["Claude"], OsStr::new(""), QuotaFetch::Refresh);
     poller.join_probes();
@@ -1297,6 +1368,7 @@ fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
         fetched_at: Some(now_secs()),
         retry_after: None,
         unverified_unavailable: false,
+        retry_at: None,
     });
     let _ = fresh.query(&["Codex"], OsStr::new(""), QuotaFetch::Refresh);
     fresh.join_probes();

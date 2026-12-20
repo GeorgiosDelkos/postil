@@ -9,7 +9,9 @@ import { fetchSettingsJson as request } from "./settings-controls.js";
 import {
   highestQuotaTone,
   mergeUsageView,
+  nextQuotaRetry,
   quotaTone,
+  quotaUnknown,
   tightestQuotaText,
   tightestQuotaWindow,
   usageUrl,
@@ -22,6 +24,9 @@ const FRESH_MS = 300_000;
 const ERROR_FRESH_MS = 60_000;
 const AUTO_REFRESH_COOLDOWN_MS = 60_000;
 const MAX_POLLS = 45;
+// Asked again this long after a failed check's `retryAt`, and never sooner than RETRY_MIN_MS.
+const RETRY_LATE_MS = 2000;
+const RETRY_MIN_MS = 5000;
 const USAGE_CACHE_KEY = "postil.usageBarCache";
 
 function readCachedUsage() {
@@ -116,10 +121,13 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
     lastForceAtMs: 0,
     inFlight: false,
     pollTimer: null,
+    retryTimer: null,
     polls: 0,
     asked: 0,
     started: false,
     stripKey: "",
+    // The agents whose rings the bar shows, so a check under way keeps one it showed.
+    shown: new Set(),
   };
 
   function updateWarnDot(tone) {
@@ -152,8 +160,24 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
     } else if (!merged.scanning && !merged.polling) {
       ui.polls = 0;
     }
+    askAgainAtRetry(merged);
 
     renderStrip();
+  }
+
+  // A failed quota check is made again by the server at its `retryAt`, the first time it is
+  // asked from then: the page asks then, or it would show the failure until something else
+  // asked, past the retry it states (#346).
+  function askAgainAtRetry(view) {
+    clearTimeout(ui.retryTimer);
+    ui.retryTimer = null;
+    const retryAt = nextQuotaRetry(view?.agents);
+    if (retryAt === null) return;
+    const wait = Math.max(RETRY_MIN_MS, retryAt * 1000 - Date.now() + RETRY_LATE_MS);
+    ui.retryTimer = setTimeout(() => {
+      ui.retryTimer = null;
+      fetchUsage({ force: false, allowStale: true }).catch(() => {});
+    }, wait);
   }
 
   document.addEventListener("visibilitychange", () => {
@@ -214,7 +238,10 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
 
   function renderStrip() {
     const candidates = visibleQuotaAgents(ui.view?.agents, enabledNames());
-    const active = candidates.filter((agent) => Boolean(tightestQuotaText(agent.quota)));
+    const active = candidates.filter(
+      (agent) => Boolean(tightestQuotaText(agent.quota)) || quotaUnknown(agent, ui.shown),
+    );
+    ui.shown = new Set(active.map((agent) => agent.name));
 
     const key = JSON.stringify(
       active.map((agent) => {
@@ -222,7 +249,7 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
         return [
           agent.name,
           tightest ? [tightest.usedPercent, tightest.tone] : null,
-          tightestQuotaText(agent.quota),
+          tightestQuotaText(agent.quota) || unknownSays(agent),
         ];
       }),
     );
@@ -238,15 +265,27 @@ export function usageBar({ stripEl, warnDotEl, openUsage }) {
 
     const rings = active.map((agent) => {
       const tightest = tightestQuotaWindow(agent.quota);
-      const ring = el("span", `quota-ring tone-${ringTone(tightest?.tone)}`);
+      const text = tightestQuotaText(agent.quota);
+      const ring = el(
+        "span",
+        `quota-ring tone-${ringTone(tightest?.tone)}${text ? "" : " is-unknown"}`,
+      );
       if (tightest) ring.append(ringSvg(100 - tightest.usedPercent));
+      else if (!text) ring.append(ringSvg(0));
       ring.append(agentLogoIcon(agent.name) ?? el("span", "", agent.name[0]));
-      ring.title = `${agent.name} · ${tightestQuotaText(agent.quota)}`;
+      ring.title = `${agent.name} · ${text || unknownSays(agent)}`;
       return ring;
     });
 
     stripEl.replaceChildren(...rings);
     stripEl.hidden = false;
+  }
+
+  // What a ring with no reading behind it says on hover.
+  function unknownSays(agent) {
+    const quota = agent.quota;
+    if (quota?.status === "loading") return "checking quota…";
+    return `quota unknown: ${quota?.message ?? "the last check failed"}`;
   }
 
   stripEl.addEventListener("click", () => openUsage());

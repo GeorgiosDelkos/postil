@@ -2611,9 +2611,22 @@ engineer turns on one by one.
   `quotaPauseThresholdPercent` (10 to 100, 80 by default) of its quota window waits too: by
   the last reading the page's polls left, which counts only when under 15 minutes old and
   only for windows that have not reset since, so a page hidden for hours neither holds
-  Autopilot back nor lets it past a limit on old numbers.
+  Autopilot back nor lets it past a limit on old numbers. With no such reading (never read,
+  a failed check such as an HTTP 429, or one too old) the launch waits as well, and the check
+  asks for a fresh one. Either way the sheet says which agent's quota holds launches back and
+  why, while Autopilot runs (`api/autopilot`'s `quotaHolds`, `autopilotQuotaHoldSays`): what
+  its check said and when it is made again (`retryAt`), or how far past the limit it is. It is
+  said there because a catch-up records no wait. A hold is said for a minute after the last
+  launch it held back, and the next check that lets one through ends it (issue #346).
 - **The queue.** A launch that waits is queued, at most 16 (a 17th drops the oldest, which the
   history records), and tried again on the scheduler's thread every 30 seconds while any wait.
+  The plans are retried in place. Only one that launches, is passed over or is dropped leaves
+  the queue, so the queue never reads empty during a retry. One that waits on keeps its place
+  and the time it began to wait (`since`, which the sheet shows), and only its version
+  (`queuedAt` in the state file) moves on. Only a launch that was newly queued wakes the
+  scheduler. A catch-up runs on the scheduler's own tick, and it used to wake the scheduler
+  again for any plan already waiting, so the scheduler ran with no pause and pushed the plan's
+  time into the future (issue #346).
   One item waits once per rule: a launch queued for a rule and item already waiting takes the
   older one's place in the queue, with the item as it is now. One is dropped once:
   - its repository is no longer monitored, or its item is gone (closed, merged) or carries a
@@ -3006,7 +3019,11 @@ endpoint. The endpoint (Anthropic's
 `api/oauth/usage`) is the one Claude Code calls and is not documented, so Anthropic may change
 it; a probe that fails shows why and leaves the rest of the dialog working. A probe that fails
 (a Keychain that is locked or was denied, a call that went unanswered or answered an error) keeps
-the last reading and is tried again after the error's 60 s; only an answer that says there is no
+the last reading and is tried again after the error's 60 s, or the provider's cooldown when longer.
+The report says when (`retryAt`), and the page asks again then, so the next check is made on
+time and shown, with no other ask needed (issue #346). Until then an agent whose quota is not
+known keeps its ring in the top bar, dashed and muted, instead of leaving the bar.
+Only an answer that says there is no
 quota to read (signed out, API-key mode, a CLI too old to tell) drops it. An error tells which
 by what it says: Grok's billing error drops the reading only when it speaks of credentials or
 signing in, and Codex is signed out when its account read names no account. Other agents show no

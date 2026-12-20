@@ -280,10 +280,7 @@ impl Site {
                 }
             }
         }
-        self.wake_for_pending();
-        if changed || self.autopilot.pending_len() != waited {
-            (self.signals.hub)();
-        }
+        self.after_considering(waited, changed);
         considered
     }
 
@@ -384,6 +381,23 @@ impl Site {
                 })
     }
 
+    /// Tells what a batch of Autopilot's came to, `waited` plans having waited before it and
+    /// `changed` saying whether it recorded anything: the page, when the history or the queue
+    /// changed, and the scheduler, only for a plan the batch queued. One already waiting is
+    /// retried within [`crate::hub::PENDING_RETRY`] anyway. A catch-up runs on the scheduler's
+    /// own tick, and woke it at once again for any plan waiting, so it ran tick after tick
+    /// with no pause while a plan waited for the quota, which pushed the queued time on a
+    /// second each (#346).
+    fn after_considering(&self, waited: usize, changed: bool) {
+        let waiting = self.autopilot.pending_len();
+        if waiting > waited {
+            self.wake_for_pending();
+        }
+        if changed || waiting != waited {
+            (self.signals.hub)();
+        }
+    }
+
     /// Wakes the Hub's scheduler when plans wait, so it retries them within
     /// [`crate::hub::PENDING_RETRY`] rather than sleeping out a whole sync interval first.
     pub(super) fn wake_for_pending(&self) {
@@ -464,7 +478,9 @@ impl Site {
         if !ap.enabled || self.autopilot.is_paused() {
             return false;
         }
-        let mut pending = self.autopilot.take_pending();
+        // Retried where they wait: only what launches or is let go leaves the queue
+        // (`settle_pending`), so the queue never reads empty meanwhile (#346).
+        let mut pending = self.autopilot.pending_entries();
         // The fixes first, for the reviews that wait for them, as in a batch of events.
         pending.sort_by_key(|entry| entry.plan.rule != AutopilotRule::FixFailingCi);
         if pending.is_empty() {
@@ -474,33 +490,37 @@ impl Site {
         let mut room = self.launch_room(ap);
         let mut changed = false;
         for entry in pending {
+            // Closing or paused while this drain launched: what is left stays queued, on disk,
+            // so shutdown never silently drops queued Autopilot work.
+            if self.is_closing() || self.autopilot.is_paused() {
+                break;
+            }
             // The queue holds the item as it was when deferred. Launch on what the Hub holds
             // now, and drop a plan whose repository is no longer monitored, or whose item is
             // gone (closed, merged) or no longer calls for it
             // ([`autopilot::pending_still_applies`]). A drop is recorded, so the history does
             // not end on a deferral that will never launch.
-            let drop_plan = |detail: &str| {
-                self.autopilot.record(
-                    &entry.item,
-                    AutopilotRecord {
-                        rule: entry.plan.rule,
-                        outcome: AutopilotOutcome::DroppedPending,
-                        detail: detail.to_owned(),
-                        pipeline_id: None,
-                    },
-                );
-            };
             let item = match self.pending_item_now(&entry, ap) {
                 Ok(item) => item,
                 Err(detail) => {
-                    drop_plan(detail);
-                    changed = true;
+                    if self.autopilot.settle_pending(&entry) {
+                        self.autopilot.record(
+                            &entry.item,
+                            AutopilotRecord {
+                                rule: entry.plan.rule,
+                                outcome: AutopilotOutcome::DroppedPending,
+                                detail: detail.to_owned(),
+                                pipeline_id: None,
+                            },
+                        );
+                        changed = true;
+                    }
                     continue;
                 }
             };
             // Authorship-gated plans queued until the signed-in user was known: asked again before
             // the lock (at most every few minutes, `cached_gh_user`), read here from what that
-            // found, and queued again while it is still not.
+            // found, and left queued while it is still not.
             if matches!(
                 entry.plan.rule,
                 AutopilotRule::FixFailingCi | AutopilotRule::ImplementEasyIssue
@@ -515,25 +535,19 @@ impl Site {
                         } else {
                             autopilot::not_my_issue(&item)
                         };
-                        self.autopilot.record(&item, skip);
-                        changed = true;
+                        if self.autopilot.settle_pending(&entry) {
+                            self.autopilot.record(&item, skip);
+                            changed = true;
+                        }
                         continue;
                     }
-                    autopilot::Authorship::Unknown => {
-                        self.autopilot.enqueue_pending(item, entry.plan);
-                        continue;
-                    }
+                    autopilot::Authorship::Unknown => continue,
                 }
             }
-            // Closing or paused while this drain launched: re-enqueue remaining plans onto disk
-            // so shutdown never silently drops queued Autopilot work.
-            if self.is_closing() || self.autopilot.is_paused() {
-                self.autopilot.enqueue_pending(item, entry.plan);
-                continue;
-            }
-            if self.try_launch_autopilot(&item, &entry.plan, &settings, &mut room) {
-                changed = true;
-            }
+            // A plan that waits on is queued again by the launch, its place and its time kept;
+            // one launched, passed over or failed leaves the queue.
+            changed |= self.try_launch_autopilot(&item, &entry.plan, &settings, &mut room);
+            self.autopilot.settle_pending(&entry);
         }
         if changed || self.autopilot.pending_len() != waited {
             (self.signals.hub)();
@@ -667,15 +681,29 @@ impl Site {
                 .quota_pause_threshold_percent
                 .clamp(10, 100),
         );
-        match self.quotas.check_gate(&agents, threshold) {
-            crate::usage::quota::QuotaGate::Allowed => None,
+        let gate = self.quotas.check_gate(&agents, threshold);
+        // Over the limit, the gate looks no further: what the other agents' quotas are is not
+        // known from it.
+        let checked_all = !matches!(gate, crate::usage::quota::QuotaGate::OverLimit { .. });
+        let (holds, blocked) = match gate {
+            crate::usage::quota::QuotaGate::Allowed => (Vec::new(), None),
             crate::usage::quota::QuotaGate::OverLimit {
                 agent,
                 used_percent,
-            } => Some((
-                AutopilotOutcome::DeferredQuota,
-                format!("Deferred: {agent} quota at {used_percent:.0}% (limit {threshold:.0}%)"),
-            )),
+            } => {
+                let detail = format!("at {used_percent:.0}% (limit {threshold:.0}%)");
+                let hold = autopilot::QuotaHold {
+                    agent: agent.clone(),
+                    unknown: false,
+                    detail,
+                    retry_at: None,
+                    seen_at: 0,
+                };
+                let said = format!(
+                    "Deferred: {agent} quota at {used_percent:.0}% (limit {threshold:.0}%)"
+                );
+                (vec![hold], Some(said))
+            }
             crate::usage::quota::QuotaGate::NeedsRefresh(stale) => {
                 if let Some(search_path) = self.agents.path() {
                     let stale_refs: Vec<&str> = stale.iter().map(String::as_str).collect();
@@ -685,14 +713,55 @@ impl Site {
                         crate::usage::quota::QuotaFetch::Cached,
                     ));
                 }
-                Some((
-                    AutopilotOutcome::DeferredQuota,
-                    format!(
-                        "Deferred: waiting for fresh quota check ({})",
-                        stale.join(", ")
-                    ),
-                ))
+                let holds = stale.iter().map(|agent| self.unknown_quota_hold(agent));
+                let said = format!(
+                    "Deferred: waiting for fresh quota check ({})",
+                    stale.join(", ")
+                );
+                (holds.collect(), Some(said))
             }
+        };
+        // The agents this check let through are no hold any more; those it held are said in
+        // the sheet, as a catch-up records no wait (#346).
+        let fine: Vec<&str> = agents
+            .iter()
+            .copied()
+            .filter(|name| checked_all && !holds.iter().any(|hold| hold.agent == *name))
+            .collect();
+        if self.autopilot.note_quota_holds(holds, &fine) {
+            (self.signals.hub)();
+        }
+        blocked.map(|said| (AutopilotOutcome::DeferredQuota, said))
+    }
+
+    /// The hold of agent `name`, whose quota is not known: why, as its last check left it,
+    /// and when it is checked again after a failed one.
+    pub(in crate::site) fn unknown_quota_hold(&self, name: &str) -> autopilot::QuotaHold {
+        use crate::usage::quota::QuotaStatus;
+        let report = self.quotas.cached(name);
+        let failed = report
+            .as_ref()
+            .filter(|report| report.status == QuotaStatus::Error);
+        let detail = match (&report, failed) {
+            (_, Some(failed)) => format!(
+                "its last check failed: {}",
+                failed.message.as_deref().unwrap_or("no reason given")
+            ),
+            (Some(report), None) if report.status == QuotaStatus::Loading => {
+                "its quota is being checked".to_owned()
+            }
+            (Some(report), None) if report.status == QuotaStatus::Unavailable => format!(
+                "its quota could not be verified: {}",
+                report.message.as_deref().unwrap_or("no reason given")
+            ),
+            _ => "no reading of it is recent enough to go by; it is being checked".to_owned(),
+        };
+        autopilot::QuotaHold {
+            agent: name.to_owned(),
+            unknown: true,
+            detail,
+            retry_at: failed.and_then(|failed| failed.retry_at),
+            seen_at: 0,
         }
     }
 

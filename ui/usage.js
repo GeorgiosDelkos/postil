@@ -70,6 +70,15 @@ export function formatReset(resetsAt, nowSecs) {
   return remHours > 0 ? `resets in ${days}d ${remHours}h` : `resets in ${days}d`;
 }
 
+// When a failed quota check is made again (`retryAt`, Unix seconds), relative to `nowSecs`:
+// the provider's "retrying in ~N min" was worked out when it failed, and goes stale (#346).
+export function formatRetry(retryAt, nowSecs) {
+  if (!Number.isFinite(retryAt)) return "";
+  const delta = Math.round(retryAt - nowSecs);
+  if (delta <= 60) return "checked again within a minute";
+  return `checked again in ${Math.ceil(delta / 60)}m`;
+}
+
 // Formats an agent's credit or extra-usage line.
 export function formatCredits(credits) {
   if (!credits) return "";
@@ -224,10 +233,31 @@ export function mergeUsageView(previousView, nextView) {
         ...prevQuota,
         status: quota?.status ?? prevQuota.status,
         message: quota?.message,
+        retryAt: quota?.retryAt,
       },
     };
   });
   return { ...nextView, agents };
+}
+
+// Whether the top bar keeps `agent`'s ring though its quota has nothing to show: its check
+// failed, or a check is under way for one it already shows (`shown`, the names in the bar).
+// Its icon would otherwise go from the bar while its quota is not known, as after an HTTP 429
+// with no reading before it (#346). One with no quota to speak of (API key mode, signed out,
+// a custom agent) has none.
+export function quotaUnknown(agent, shown = new Set()) {
+  const status = agent?.quota?.status;
+  if (tightestQuotaText(agent?.quota)) return false;
+  return status === "error" || (status === "loading" && shown.has(agent.name));
+}
+
+// The earliest time (Unix seconds) a failed quota check among `agents` is made again, or null:
+// the page asks again then, so it shows what came of it (#346).
+export function nextQuotaRetry(agents) {
+  const times = (Array.isArray(agents) ? agents : [])
+    .filter((agent) => agent?.quota?.status === "error" && Number.isFinite(agent.quota.retryAt))
+    .map((agent) => agent.quota.retryAt);
+  return times.length > 0 ? Math.min(...times) : null;
 }
 
 // Built-in agents to show in the top bar: enabled built-in agents when

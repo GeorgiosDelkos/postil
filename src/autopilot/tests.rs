@@ -857,6 +857,7 @@ fn a_deferred_plan_applies_while_what_planned_it_stands() {
         item: item.clone(),
         plan: plan(rule),
         queued_at: 0,
+        since: 0,
     };
     let review = pending(&pr, AutopilotRule::ReviewPr);
     let fix = pending(&pr, AutopilotRule::FixFailingCi);
@@ -1178,6 +1179,7 @@ fn conflicting_prs_and_decision_labels_are_skipped_by_writable_rules() {
         item: pr_now.clone(),
         plan: plan(AutopilotRule::FixFailingCi),
         queued_at: 0,
+        since: 0,
     };
     assert!(pending_still_applies(&queued_ci, &pr_now, &settings, false));
     pr_now.mergeable = Some("CONFLICTING".to_owned());
@@ -1578,6 +1580,7 @@ fn a_queued_review_of_a_draft_applies_only_to_one_postil_opened() {
         item: ready,
         plan: plan(AutopilotRule::ReviewPr),
         queued_at: 0,
+        since: 0,
     };
     assert!(!pending_still_applies(&review, &draft, &settings, false));
     assert!(pending_still_applies(&review, &draft, &settings, true));
@@ -1891,6 +1894,7 @@ fn a_blocked_issue_is_left_until_it_is_ready() {
         item: easy.clone(),
         plan: plan(AutopilotRule::ImplementEasyIssue),
         queued_at: 0,
+        since: 0,
     };
     assert!(applies(&implement, &easy));
     assert!(!applies(&implement, &held));
@@ -1898,7 +1902,47 @@ fn a_blocked_issue_is_left_until_it_is_ready() {
         item: critical.clone(),
         plan: plan(AutopilotRule::PlanIssue),
         queued_at: 0,
+        since: 0,
     };
     assert!(applies(&plan_it, &critical));
     assert!(!applies(&plan_it, &blocked(critical.clone(), "#3")));
+}
+
+/// A retry of the queue reads its plans in place, and takes out only one that was not queued
+/// again meanwhile; one queued again keeps the time it began to wait, and a plan of a file
+/// from before that, whose version retries may have moved past the clock, is never said to
+/// wait since a time to come (issue #346).
+#[test]
+fn a_retry_takes_out_of_the_queue_only_what_was_not_queued_again() {
+    let mgr = AutopilotManager::new(None);
+    let pr = sample_pr("alice", &[], false);
+    mgr.enqueue_pending(pr.clone(), plan(AutopilotRule::ReviewPr));
+    let mut other = pr.clone();
+    other.number = 8;
+    mgr.enqueue_pending(other.clone(), plan(AutopilotRule::ReviewPr));
+
+    let read = mgr.pending_entries();
+    assert_eq!(read.len(), 2);
+    assert_eq!(mgr.pending_len(), 2, "read, not taken");
+    let since = mgr.view(true, 0).pending[0].queued_at;
+
+    // The first waits on: queued again, its time kept, it stays.
+    mgr.enqueue_pending(pr.clone(), plan(AutopilotRule::ReviewPr));
+    assert!(!mgr.settle_pending(&read[0]));
+    // The second launched: taken out, and not put back by a stale copy.
+    assert!(mgr.settle_pending(&read[1]));
+    assert!(!mgr.settle_pending(&read[1]));
+    let view = mgr.view(true, 0);
+    assert_eq!(view.pending_count, 1);
+    assert_eq!(view.pending[0].number, pr.number);
+    assert_eq!(view.pending[0].queued_at, since);
+
+    let now = crate::usage::now_secs();
+    let legacy = PendingAutopilot {
+        item: other,
+        plan: plan(AutopilotRule::ReviewPr),
+        queued_at: now + 4_500,
+        since: 0,
+    };
+    assert!(PendingLaunchView::of(&legacy).queued_at <= crate::usage::now_secs());
 }
