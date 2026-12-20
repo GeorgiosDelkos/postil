@@ -63,7 +63,7 @@ import {
   formatClearDoneToast,
   formatFreedBytes,
 } from "./runs-view-turns.js";
-import { prStanding, unpushedState } from "./hub.js";
+import { checksRanOn, prStanding, unpushedState } from "./hub.js";
 import { markReadyPill } from "./hub-stages.js";
 import { toggleSwitch } from "./settings-controls.js";
 import { reviewCandidates } from "./settings.js";
@@ -990,7 +990,7 @@ export function runsView({
     };
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
-      ready && [ready.standing, ready.next],
+      ready && [ready.standing, ready.next, ready.checksRan],
       prLiveRunKey(liveRun),
       busy,
       ui.threadOverflowOpen.has(ui.selectedKey),
@@ -1116,6 +1116,7 @@ export function runsView({
         : null,
       extrasSig(pipeline.id),
       standingOf(record),
+      checksRanOf(record),
       ui.applyConflict.get(pipeline.id) ?? null,
       ui.threadOverflowOpen.has(ui.selectedKey),
       ui.followSending.has(pipeline.id),
@@ -2068,6 +2069,7 @@ export function runsView({
       ui.followSending.has(root.id),
       extrasSig(root.id),
       standingOf(record),
+      checksRanOf(record),
       ui.applyConflict.get(root.id) ?? null,
       ui.threadOverflowOpen.has(ui.selectedKey),
       ui.stepPick.get((live ?? latest).id) ?? null,
@@ -2292,6 +2294,13 @@ export function runsView({
     return pr ? prStanding(hubPrOf(Number(prNumberOf(pr.url)))) : null;
   }
 
+  // Whether any check ran on the pull request of thread `record` (hub.js, `checksRanOn`): Mark
+  // ready's wording turns on it, and `standingOf` does not tell it.
+  function checksRanOf(record) {
+    const pr = record?.pullRequest;
+    return pr ? checksRanOn(hubPrOf(Number(prNumberOf(pr.url)))) : false;
+  }
+
   // Where the commits of thread `record` stand against its pull request as the Hub last read
   // it (hub.js, `unpushedState`): "none", "push", or "outdated".
   function commitsOf(record) {
@@ -2500,7 +2509,7 @@ export function runsView({
   // failed. One action is the main one: what brings the work a step on. `infoOnly` while the
   // pipeline still goes. `standing` is where the review of its pull request stands
   // (`threadStanding`): until one is done, the review leads a draft, not Mark ready, which
-  // starts CI, and while what one found is open nothing leads.
+  // reviews nothing, and while what one found is open nothing leads.
   function threadParts(
     root,
     latest,
@@ -2658,6 +2667,7 @@ export function runsView({
             ? markReadyPill({
                 standing,
                 main: next === "ready",
+                checksRan: checksRanOf(record),
                 key: `ready:${root.id}`,
                 disabled,
                 run: () =>
@@ -3112,7 +3122,7 @@ export function runsView({
     isEmbedded: () => ui.embeddedHost !== null,
     // Starts the settings' reviewers on thread `id`.
     startReview: (id) => runs.startReview(id),
-    // Marks the draft pull request of thread `id` ready, which starts its CI.
+    // Marks the draft pull request of thread `id` ready.
     markThreadReady: (id) => runThreadPrAction(id, "api/thread/pr/ready", { thread: id }),
     // Shows what pipeline `id` changed, from its first commit to its last.
     showChangesOf(id) {

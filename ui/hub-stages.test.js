@@ -17,6 +17,7 @@ import {
   markReadyPill,
   markReadyTitle,
   MARK_READY_LABEL,
+  MARK_READY_RAN_LABEL,
   prArrivals,
   resolveEmbeddedTarget,
   reviewEmbedsBuild,
@@ -800,6 +801,25 @@ test("Mark ready says that it starts CI and reviews nothing", () => {
   assert.match(markReadyTitle({ state: "lane" }), /Only the lane/);
 });
 
+test("Mark ready says nothing of starting CI once the draft's checks ran", () => {
+  assert.equal(MARK_READY_RAN_LABEL, "Mark ready");
+  for (const state of ["done", "none", "stale"]) {
+    const title = markReadyTitle({ state }, true);
+    assert.match(title, /^Promotes the draft on GitHub\. Its checks already ran\./);
+    assert.match(title, /does not review/);
+    assert.doesNotMatch(title, /starts its CI/);
+  }
+  withPage(() => {
+    const sure = markReadyPill({ standing: { state: "done" }, checksRan: true, run: () => {} });
+    assert.deepEqual(dockOf([sure]), ["Mark ready"]);
+    // Asking first, both wordings still lie in it, so it keeps its width.
+    const asks = markReadyPill({ standing: { state: "none" }, checksRan: true, run: () => {} });
+    assert.equal(withClass(asks, "mark-ready-say")[0].textContent, "Mark ready");
+    assert.match(withClass(asks, "mark-ready-ask")[0].textContent, /click again$/);
+    assert.doesNotMatch(asks.title, /starts its CI/);
+  });
+});
+
 test("Mark ready leads only after a review that is done, and otherwise asks before it acts", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   withPage(() => {
@@ -976,6 +996,33 @@ test("the Review stage shows the pull request as it stands, and leads with what 
     click(unpushed.acts.at(-1));
     assert.deepEqual(calls, ["work"]);
 
+    // CI ran on the draft (most repositories run it on drafts): nothing says marking it ready
+    // starts CI, and the checks are rows, not a line saying they have not run.
+    const passed = { name: "unittest", status: "COMPLETED", conclusion: "SUCCESS" };
+    const ran = draw(
+      issue9({ postFixReview: clean, workAt: 1, linkedPrItem: { ...draft9, checks: [passed] } }),
+    );
+    assert.deepEqual(ran.dock, ["Review again", "Mark ready!"]);
+    assert.match(ran.head.textContent, /its checks already ran/);
+    assert.doesNotMatch(ran.head.textContent, /start CI|CI starts/);
+    assert.ok(!ran.rows.some(([key]) => key === "checks"));
+    const allSkipped = draw(
+      issue9({
+        linkedPrItem: {
+          ...draft9,
+          checks: [{ name: "test", status: "COMPLETED", conclusion: "SKIPPED" }],
+        },
+      }),
+    );
+    assert.deepEqual(allSkipped.dock, ["Mark ready (starts CI)", "Review!"]);
+    assert.match(allSkipped.head.textContent, /CI starts when you mark it ready/);
+    assert.equal(ran.lamps, true);
+    assert.equal(ran.stage.headline, "Draft PR reviewed · its checks ran · mark it ready");
+    assert.match(ran.acts.at(-1).title, /Its checks already ran/);
+    const ranFresh = draw(issue9({ linkedPrItem: { ...draft9, checks: [passed] } }));
+    assert.deepEqual(ranFresh.dock, ["Mark ready", "Review!"]);
+    assert.equal(ranFresh.stage.subline, "Marking it ready does not review");
+
     // Merged, or closed, by the thread's own record: that is said, and nothing is offered.
     for (const state of ["merged", "closed"]) {
       const over = issue9({ linkedPrItem: null, postFixReview: clean });
@@ -1029,6 +1076,34 @@ test("a pull request's own stages lead with Mark ready only when its Review stag
     assert.deepEqual(merge(prItem(draft9)), ["Mark ready (starts CI)", "Review!"]);
     const stale = issue9({ postFixReview: chainOf(reviewerRun("R2")), workAt: 3 });
     assert.deepEqual(merge(stale), ["Mark ready (starts CI)", "Review!"]);
+
+    // Checks that ran on the draft: neither side says marking it ready starts CI.
+    const checks = [{ name: "unittest", status: "COMPLETED", conclusion: "SUCCESS" }];
+    const ranApproved = prItem({ ...draft9, checks, reviewDecision: "APPROVED" });
+    assert.deepEqual(readinessOf(ranApproved), [
+      "Draft PR reviewed · its checks ran · mark it ready",
+      ["Mark ready!"],
+    ]);
+    assert.deepEqual(readinessOf(prItem({ ...draft9, checks })), [
+      "Draft PR open · review it before marking it ready",
+      ["Mark ready"],
+    ]);
+    assert.deepEqual(merge(ranApproved), ["Mark ready!"]);
+
+    // Checks a workflow skipped on the draft, as Postil's own do, did not run: marking it ready
+    // still starts CI. One that ran beside them does count.
+    const skipped = { name: "test", status: "COMPLETED", conclusion: "SKIPPED" };
+    const skippedApproved = prItem({ ...draft9, checks: [skipped], reviewDecision: "APPROVED" });
+    assert.deepEqual(readinessOf(skippedApproved), [
+      "Draft PR reviewed · mark ready to start CI",
+      ["Mark ready (starts CI)!"],
+    ]);
+    assert.deepEqual(merge(skippedApproved), ["Mark ready (starts CI)!"]);
+    const mixed = prItem({ ...draft9, checks: [skipped, ...checks], reviewDecision: "APPROVED" });
+    assert.deepEqual(readinessOf(mixed), [
+      "Draft PR reviewed · its checks ran · mark it ready",
+      ["Mark ready!"],
+    ]);
   });
 });
 

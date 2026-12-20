@@ -1347,6 +1347,7 @@ export function prReviewPanel({
       readyBtnEl = markReadyPill({
         standing: ready.standing,
         main: dock.ready === "main",
+        checksRan: Boolean(ready.checksRan),
         key: `pr-ready:${pr.id}`,
         disabled: submitting,
         run: () => ready.markReady(readyBtnEl),

@@ -7,6 +7,7 @@ import { hero, lamps, pill } from "./cockpit-parts.js";
 import { ARMED_FOR_MS, el, uiIcon, webUrl } from "./dom.js";
 import {
   checkBucket,
+  checksRanOn,
   formatAge,
   isConflictingPr,
   laneLabel,
@@ -461,7 +462,9 @@ export function buildPrReadiness(
     reviewHere = null,
   },
 ) {
-  if (!prItem || prItem.kind !== "pullRequest") return { nodes: [], acts: [], ran: false };
+  if (!prItem || prItem.kind !== "pullRequest") {
+    return { nodes: [], acts: [], ran: false, checksRan: false };
+  }
   const readiness = summarizePrReadiness(prItem);
   if (reviewHere && readiness.review.none) readiness.review = reviewHere;
   const hasConflicts = isConflictingPr(prItem);
@@ -503,6 +506,7 @@ export function buildPrReadiness(
     ready = markReadyPill({
       standing,
       main: next === "ready" && !(fix && fixIsMain),
+      checksRan: checksRanOn(prItem),
       run: () => onMarkReady(prItem, ready),
     });
   }
@@ -539,10 +543,20 @@ export function buildPrReadiness(
   if (prItem.ciFailureExcerpt) {
     nodes.push(el("pre", "hub-ci-excerpt", prItem.ciFailureExcerpt));
   }
-  return { nodes, acts, ran: readiness.counts.total > 0 || hasConflicts };
+  return {
+    nodes,
+    acts,
+    ran: readiness.counts.total > 0 || hasConflicts,
+    checksRan: checksRanOn(prItem),
+  };
 }
 
 export const MARK_READY_LABEL = "Mark ready (starts CI)";
+
+// What Mark ready reads once the draft's checks ran: marking it ready starts no CI then.
+export const MARK_READY_RAN_LABEL = "Mark ready";
+
+const markReadyLabel = (checksRan) => (checksRan ? MARK_READY_RAN_LABEL : MARK_READY_LABEL);
 
 // How long after the first click a second one does not yet confirm: a double click is one
 // gesture, made before the question could be read.
@@ -598,10 +612,11 @@ const saysOf = (standing) => {
 };
 
 // What Mark ready says of itself, so that nobody takes it for the review. `standing` is where
-// the review stands (`reviewStandingOf`).
-export function markReadyTitle(standing) {
-  const what =
-    "Promotes the draft on GitHub, which starts its CI. It does not review the pull request.";
+// the review stands (`reviewStandingOf`), `checksRan` whether any check ran on the draft.
+export function markReadyTitle(standing, checksRan = false) {
+  const what = checksRan
+    ? "Promotes the draft on GitHub. Its checks already ran. It does not review the pull request."
+    : "Promotes the draft on GitHub, which starts its CI. It does not review the pull request.";
   if (standing?.state === "done") return what;
   return `${what} ${saysOf(standing).why} A second click confirms.`;
 }
@@ -619,10 +634,12 @@ export function markReadyAsk(standing) {
 // to be read. The focus leaving it, or [`ARMED_FOR_MS`] passing, takes the question back.
 // Both wordings lie in the button, one over the other (cockpit.css, `.mark-ready-text`), so
 // it keeps its width. Its `key` is the same whether it leads or not, so that the focus a
-// redraw gives back by key never lands on it from another main button.
+// redraw gives back by key never lands on it from another main button. `checksRan` is whether
+// any check ran on the draft (`checksRanOn`): it then says nothing of starting CI.
 export function markReadyPill({
   standing = NO_REVIEW,
   main = false,
+  checksRan = false,
   key = "mark-ready",
   run,
   disabled = false,
@@ -630,7 +647,8 @@ export function markReadyPill({
 }) {
   const sure = standing?.state === "done";
   const leads = main && sure;
-  const button = pill(MARK_READY_LABEL, sure ? run : null, {
+  const label = markReadyLabel(checksRan);
+  const button = pill(label, sure ? run : null, {
     main: leads,
     tone: leads ? "cyan" : null,
     icon: "pr",
@@ -639,13 +657,13 @@ export function markReadyPill({
   });
   if (leads) button.classList.add("dock-main");
   button.classList.add("mark-ready");
-  button.title = markReadyTitle(standing);
+  button.title = markReadyTitle(standing, checksRan);
   if (sure) return button;
   const text = button.lastChild;
   text.textContent = "";
   text.classList.add("mark-ready-text");
   text.append(
-    el("span", "mark-ready-say", MARK_READY_LABEL),
+    el("span", "mark-ready-say", label),
     el("span", "mark-ready-ask", markReadyAsk(standing)),
   );
   let armedAt = null;
@@ -812,6 +830,7 @@ export function buildReviewStage(
   if (unpushed) sub.push(says.title);
   else if (next === "respond") sub.push("a run waits for your answer");
   else if (next === "work") sub.push("a run is changing it");
+  else if (isDraft && checksRanOn(prHub)) sub.push(REVIEW_CI_RAN);
   else if (isDraft) sub.push(next === "ready" ? "ready to start CI" : REVIEW_CI_WAITS);
   const head = hero({
     tone: unpushed ? "you" : says.tone,
@@ -910,7 +929,8 @@ export function buildReviewStage(
       return reviewPill(`Submit in PR #${prHub.number}`, onReviewPr, true, title);
     }
     if (id === "ready") {
-      const button = markReadyPill({ standing, main, run: () => onMarkReady(button) });
+      const checksRan = readiness.checksRan;
+      const button = markReadyPill({ standing, main, checksRan, run: () => onMarkReady(button) });
       return button;
     }
     const word = ["done", "stale", "open"].includes(standing.state) ? "Review again" : "Review";
@@ -939,6 +959,8 @@ export function buildReviewStage(
 const FINDINGS_SHOWN = 5;
 
 const REVIEW_CI_WAITS = "CI starts when you mark it ready";
+// Most repositories run CI on drafts: once a check ran, marking it ready starts none.
+const REVIEW_CI_RAN = "its checks already ran";
 
 // What the Review row says where the review itself gave no word for what it came to.
 const REVIEW_SAYS = {
@@ -1157,7 +1179,12 @@ export function buildMergeChecklistStage(
   const reviewFirst = isDraft && !readyNext && Boolean(onReview);
   const ready =
     isDraft && prHub && onMarkReady
-      ? markReadyPill({ standing, main: readyNext, run: () => onMarkReady(prHub, ready) })
+      ? markReadyPill({
+          standing,
+          main: readyNext,
+          checksRan: checksRanOn(prHub),
+          run: () => onMarkReady(prHub, ready),
+        })
       : null;
   if (canOpenEmbedded && onOpenEmbeddedControls) {
     // The work's own dock merges or pushes: this one says which is next there.
