@@ -1116,6 +1116,7 @@ export function runsView({
         : null,
       extrasSig(pipeline.id),
       standingOf(record),
+      checksRanOf(record),
       ui.applyConflict.get(pipeline.id) ?? null,
       ui.threadOverflowOpen.has(ui.selectedKey),
       ui.followSending.has(pipeline.id),
@@ -2068,6 +2069,7 @@ export function runsView({
       ui.followSending.has(root.id),
       extrasSig(root.id),
       standingOf(record),
+      checksRanOf(record),
       ui.applyConflict.get(root.id) ?? null,
       ui.threadOverflowOpen.has(ui.selectedKey),
       ui.stepPick.get((live ?? latest).id) ?? null,
@@ -2290,6 +2292,13 @@ export function runsView({
   function standingOf(record) {
     const pr = record?.pullRequest;
     return pr ? prStanding(hubPrOf(Number(prNumberOf(pr.url)))) : null;
+  }
+
+  // Whether any check ran on the pull request of thread `record` (hub.js, `checksRanOn`): Mark
+  // ready's wording turns on it, and `standingOf` does not tell it.
+  function checksRanOf(record) {
+    const pr = record?.pullRequest;
+    return pr ? checksRanOn(hubPrOf(Number(prNumberOf(pr.url)))) : false;
   }
 
   // Where the commits of thread `record` stand against its pull request as the Hub last read
@@ -2658,7 +2667,7 @@ export function runsView({
             ? markReadyPill({
                 standing,
                 main: next === "ready",
-                checksRan: checksRanOn(hubPrOf(Number(prNumberOf(pr.url)))),
+                checksRan: checksRanOf(record),
                 key: `ready:${root.id}`,
                 disabled,
                 run: () =>

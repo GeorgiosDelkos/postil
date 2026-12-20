@@ -764,6 +764,18 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
   assert.equal(ranReviewed.actionHint, "Mark ready →");
   assert.equal(ranReviewed.next, "ready");
 
+  // Skipped checks did not run (Postil's own workflows skip drafts): CI still starts on ready.
+  const skipped = { name: "test", status: "COMPLETED", conclusion: "SKIPPED" };
+  const skippedReviewed = review(
+    item({ hubItem: { ...draft, checks: [skipped], reviewDecision: "APPROVED" } }),
+  );
+  assert.equal(skippedReviewed.headline, "Draft PR reviewed · mark ready to start CI");
+  assert.equal(skippedReviewed.actionHint, "Mark ready (starts CI) →");
+  const skippedFresh = review(item({ hubItem: { ...draft, checks: [skipped] } }));
+  assert.equal(skippedFresh.subline, "Marking it ready starts CI; it does not review");
+  const mixed = { ...ran, checks: [skipped, ...ran.checks], reviewDecision: "APPROVED" };
+  assert.equal(review(item({ hubItem: mixed })).actionHint, "Mark ready →");
+
   assert.equal(reviewStanding().state, "none");
   assert.equal(reviewStanding({ postFix: summarizePostFixReview(null) }).state, "none");
   assert.equal(summarizePostFixReview(null).done, false);

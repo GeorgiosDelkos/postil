@@ -506,7 +506,7 @@ export function buildPrReadiness(
     ready = markReadyPill({
       standing,
       main: next === "ready" && !(fix && fixIsMain),
-      checksRan: readiness.counts.total > 0,
+      checksRan: checksRanOn(prItem),
       run: () => onMarkReady(prItem, ready),
     });
   }
@@ -547,7 +547,7 @@ export function buildPrReadiness(
     nodes,
     acts,
     ran: readiness.counts.total > 0 || hasConflicts,
-    checksRan: readiness.counts.total > 0,
+    checksRan: checksRanOn(prItem),
   };
 }
 
@@ -612,7 +612,7 @@ const saysOf = (standing) => {
 };
 
 // What Mark ready says of itself, so that nobody takes it for the review. `standing` is where
-// the review stands (`reviewStandingOf`), `checksRan` whether any check reported on the draft.
+// the review stands (`reviewStandingOf`), `checksRan` whether any check ran on the draft.
 export function markReadyTitle(standing, checksRan = false) {
   const what = checksRan
     ? "Promotes the draft on GitHub. Its checks already ran. It does not review the pull request."
@@ -635,7 +635,7 @@ export function markReadyAsk(standing) {
 // Both wordings lie in the button, one over the other (cockpit.css, `.mark-ready-text`), so
 // it keeps its width. Its `key` is the same whether it leads or not, so that the focus a
 // redraw gives back by key never lands on it from another main button. `checksRan` is whether
-// any check reported on the draft (`checksRanOn`): it then says nothing of starting CI.
+// any check ran on the draft (`checksRanOn`): it then says nothing of starting CI.
 export function markReadyPill({
   standing = NO_REVIEW,
   main = false,
@@ -959,7 +959,7 @@ export function buildReviewStage(
 const FINDINGS_SHOWN = 5;
 
 const REVIEW_CI_WAITS = "CI starts when you mark it ready";
-// Most repositories run CI on drafts: once a check reported, marking it ready starts none.
+// Most repositories run CI on drafts: once a check ran, marking it ready starts none.
 const REVIEW_CI_RAN = "its checks already ran";
 
 // What the Review row says where the review itself gave no word for what it came to.

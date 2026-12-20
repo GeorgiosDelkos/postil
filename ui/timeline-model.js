@@ -5,6 +5,7 @@
 // Kept completely free of DOM globals so `node --test` tests every state directly.
 
 import {
+  checksRanOn,
   filesLabel,
   formatAge,
   isConflictingPr,
@@ -836,8 +837,8 @@ function buildReviewAndCiStage({
   const hasActionCi = !settling && (readiness?.counts.action ?? 0) > 0;
   const hasRunningCi =
     settling || prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
-  // Most repositories run CI on drafts: once a check reported, marking it ready starts none.
-  const draftCiRan = (readiness?.counts.total ?? 0) > 0;
+  // Most repositories run CI on drafts: once a check ran, marking it ready starts none.
+  const draftCiRan = checksRanOn(prItem);
   const readyAsk = draftCiRan
     ? "Marking it ready does not review"
     : "Marking it ready starts CI; it does not review";
