@@ -2792,6 +2792,58 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.tab), "conversation");
 });
 
+test("a run's dialog holds its tabs and its thread's buttons still as its run ends (#318)", async (t) => {
+  const { page, api } = await openProject(t);
+  // A window tall enough that a centred dialog would move with its height.
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  const detail = await openRunDetail(page);
+  await detail.locator(".run-actions-end", { hasText: "Apply" }).waitFor();
+  // Steps is short: the dialog is less high than it may be, and its height changes as the
+  // run ends.
+  await showTab(detail, "Steps");
+  await waitForAnimations(detail);
+  // Where the tabs and the last of the thread's buttons are, on every frame from here on.
+  await page.evaluate(() => {
+    window.e2eWhere = [];
+    const top = (node) => (node ? Math.round(node.getBoundingClientRect().top) : null);
+    const look = () => {
+      const dialog = document.getElementById("run-detail");
+      if (!dialog.open) return;
+      const last = [...dialog.querySelectorAll(".run-actions-end > *")].at(-1);
+      window.e2eWhere.push({
+        dialog: top(dialog),
+        height: Math.round(dialog.getBoundingClientRect().height),
+        tabs: top(dialog.querySelector(".detail-tabs")),
+        last: last ? `${last.textContent.trim()} at ${top(last)}` : null,
+      });
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await api("api/run/cancel", { method: "POST", body: JSON.stringify({ run: "R1" }) });
+  await detail
+    .locator('.note-dialog-body > .run-summary .run-progress[aria-valuenow="100"]')
+    .waitFor();
+  await page.locator("#run-header .stop").waitFor({ state: "detached" });
+  // Its thread read again, the buttons are back on.
+  await page.waitForFunction(
+    () => !document.querySelector("#run-detail .run-actions-end > button:last-child")?.disabled,
+  );
+  const seen = await page.evaluate(() => window.e2eWhere);
+  const [first] = seen;
+  // It stands at its top, where the tallest dialog stands centred, not centred itself.
+  assert.ok(first.height < 800, `less high than it may be: ${first.height}`);
+  assert.equal(first.dialog, (1200 - 800) / 2);
+  assert.equal(first.last?.startsWith("Apply at "), true, JSON.stringify(first));
+  const moved = seen.filter(
+    (where) =>
+      where.dialog !== first.dialog || where.tabs !== first.tabs || where.last !== first.last,
+  );
+  assert.deepEqual(moved, [], `nothing moves from ${JSON.stringify(first)}`);
+  assert.ok(seen.length > 1, "seen on more than one frame");
+});
+
 test("a failed run's dialog says why in its summary, and Conversation that no reply came", async (t) => {
   const { page, api } = await openProject(t, "refuse-first");
   const note = await addNote(api, "Rename two.");
@@ -3052,9 +3104,8 @@ async function openWalkthrough(t) {
   await page.locator("#tab-run").click();
   const detail = await openRunDetail(page);
   // A run that ends while its dialog is open draws it again twice: ended, with the report's
-  // Checks tab, then once its thread is read again, with its branch line. The dialog stands
-  // centred, so each move its tabs and buttons, and a click before the second lands where
-  // they were: Checks is clicked once the dialog shows the run done and its branch.
+  // Checks tab, then once its thread is read again. Checks is clicked once the dialog shows
+  // the run done and its branch.
   await detail.locator(".note-dialog-where", { hasText: /^Done · / }).waitFor();
   await detail.locator(".run-detail-body .run-thread-line").waitFor();
   await showTab(detail, "Checks");
