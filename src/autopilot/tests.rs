@@ -993,6 +993,75 @@ fn a_repeated_deferral_is_recorded_once_per_item_revision_and_rule() {
     assert_eq!(count(), 8);
 }
 
+/// The pause is saved with the queue: a restart, or another window, finds it paused until
+/// Resume, and a change of the queue in another window does not undo it.
+#[test]
+fn a_pause_is_saved_until_it_is_resumed() {
+    let dir = crate::testing::TempDir::new("autopilot-pause-saved");
+    let history_path = dir.path().join("autopilot-history.json");
+    let mgr = AutopilotManager::new(Some(history_path.clone()));
+    let elsewhere = AutopilotManager::new(Some(history_path.clone()));
+    assert!(!mgr.is_paused());
+    mgr.set_paused(true);
+    mgr.enqueue_pending(
+        sample_pr("alice", &[], false),
+        plan(AutopilotRule::ReviewPr),
+    );
+
+    let restarted = AutopilotManager::new(Some(history_path.clone()));
+    assert!(restarted.is_paused(), "a restart while paused stays paused");
+    assert!(restarted.view(true, 0).paused);
+    assert_eq!(restarted.pending_len(), 1);
+    let mut other = sample_pr("bob", &[], false);
+    other.number = 2;
+    elsewhere.enqueue_pending(other, plan(AutopilotRule::ReviewPr));
+    assert!(elsewhere.is_paused(), "paused in a window open before");
+    assert!(mgr.is_paused(), "a queue saved elsewhere keeps the pause");
+    assert!(AutopilotManager::new(Some(history_path.clone())).is_paused());
+
+    restarted.set_paused(false);
+    assert!(!mgr.is_paused(), "resumed in another window");
+    let resumed = AutopilotManager::new(Some(history_path));
+    assert!(!resumed.is_paused(), "Resume is saved too");
+    assert_eq!(resumed.pending_len(), 2);
+}
+
+/// A state file of version 1, from before the pause was saved, keeps its queue and reads as
+/// not paused; one of a newer version is not written over by a pause.
+#[test]
+fn a_state_file_of_another_version_and_the_pause() {
+    let dir = crate::testing::TempDir::new("autopilot-pause-versions");
+    let history_path = dir.path().join("autopilot-history.json");
+    let state_path = state_file_for(&history_path);
+    AutopilotManager::new(Some(history_path.clone())).enqueue_pending(
+        sample_pr("alice", &[], false),
+        plan(AutopilotRule::ReviewPr),
+    );
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(old["version"], STATE_VERSION);
+    old["version"] = serde_json::json!(1);
+    old.as_object_mut().unwrap().remove("paused");
+    std::fs::write(&state_path, old.to_string()).unwrap();
+
+    let upgraded = AutopilotManager::new(Some(history_path.clone()));
+    assert!(!upgraded.is_paused());
+    assert_eq!(upgraded.pending_len(), 1, "the queue is kept");
+    upgraded.set_paused(true);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(saved["version"], STATE_VERSION);
+    assert_eq!(saved["paused"], true);
+    assert_eq!(saved["pending"].as_array().unwrap().len(), 1);
+
+    let newer = r#"{"version":99,"paused":false}"#;
+    std::fs::write(&state_path, newer).unwrap();
+    let mgr = AutopilotManager::new(Some(history_path));
+    mgr.set_paused(true);
+    assert!(mgr.is_paused(), "paused in this window at least");
+    assert_eq!(std::fs::read_to_string(&state_path).unwrap(), newer);
+}
+
 #[test]
 fn the_pending_queue_says_whether_anything_waits_until_it_is_taken() {
     let mgr = AutopilotManager::new(None);

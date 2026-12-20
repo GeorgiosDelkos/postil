@@ -5,6 +5,7 @@ import {
   AUTOPILOT_OFF_SAYS,
   autopilotDockLabel,
   autopilotIdle,
+  autopilotPausedSays,
   autopilotQueueSays,
   autopilotOutcome,
   autopilotReasonIsMarkdown,
@@ -154,6 +155,16 @@ test("the Autopilot button counts what waits in the queue, paused or off too", (
   // The corner counts what the label and the list do.
   assert.equal(autopilotWaiting({ enabled: false, pendingCount: 1, pending: [queued, queued] }), 2);
   assert.equal(autopilotWaiting(null), 0);
+});
+
+test("the Autopilot sheet says a pause holds in every window and after a restart", () => {
+  assert.equal(autopilotPausedSays(null), null);
+  assert.equal(autopilotPausedSays({ enabled: true, paused: false }), null);
+  assert.equal(autopilotPausedSays({ enabled: false, paused: true }), null, "off says off");
+  assert.equal(
+    autopilotPausedSays({ enabled: true, paused: true }),
+    "Paused in every Postil window, and after a restart too, until Resume: nothing new starts. What it started goes on to its end.",
+  );
 });
 
 test("the Autopilot sheet says what becomes of the launches that wait", () => {
