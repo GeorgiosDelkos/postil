@@ -638,7 +638,7 @@ since 2026-07-20 and changes how a turn ends; the app does not negotiate it.
 | app to agent | `initialize` | Version and capabilities. The app advertises `fs` and `terminal` as false, and form questions (`elicitation.form`). From the reply it keeps which session methods the agent offers (`agentCapabilities.loadSession`, and `sessionCapabilities.resume`, `list` and `close`), read as "not offered" when absent or in a shape the schema does not give. The pinned schema has no `session/fork`. |
 | app to agent | `session/resume`, `session/load` | Reopen a thread's kept session in a new process of its agent, for a follow-up (section "Follow-ups"): `session/resume` when offered, else `session/load`, with the session's `cwd` and the `mcpServers` a new session would get. `session/load` replays the conversation as `session/update`s, before its reply and, for Antigravity, after it: they are dropped as updates between turns, and the prompt waits until none came for 200 ms (3 s at most). A refusal, or a reply that cannot be read, opens a new session in the same process; an agent that exits or falls silent is replaced by a new process. |
 | app to agent | `session/new` | `cwd` is the run's worktree. `mcpServers` holds hippius-mem in the stdio form when team memory is on and Ready, else it is empty; an agent that refuses the server is asked once more with none (docs/review-assist.md, "Agents get it"). The reply's model id (the model select's current value, else `models.currentModelId`, else Grok's `_meta`) is kept for the usage ledger. |
-| app to agent | `session/set_config_option` | Sets the session's model, when Settings names one the agent offers, before any prompt. Then sets its permission mode to the one that asks, when its mode select offers one and is on another (`wire::asking_mode`; "Agents that ask", below), on a new session and a reopened one alike; again before every later prompt, and at once when the agent says it left that mode. |
+| app to agent | `session/set_config_option` | Sets the session's model, when Settings names one the agent offers, before any prompt. Then sets its permission mode to the one that asks, when its mode select offers one and is on another (`wire::asking_mode`; "Agents that ask", below), on a new session and a reopened one alike; again before every later prompt, which waits for its reply, and at once when the agent says it left that mode. |
 | app to agent | `session/set_mode` | Only for an agent whose settings hold no mode select but whose reply lists `modes` (an adapter older than `configOptions`): its permission mode, as `session/set_config_option` sets it for the others. |
 | app to agent | `session/new`, `session/close`, `session/delete` | Grok only, after it reopened a session: a second session beside it, closed at once, so that Grok reads its settings again and takes the reopened session out of Auto mode ("Agents that ask", below). That second session, which holds no prompt, is then deleted: with `session/delete` when Grok offers it (1.0.116 does not), else, once Grok closed it, from Grok's store by the id Grok gave it, while it is still empty; never when that id is the reopened session's. |
 | app to agent | `session/prompt` | The notes. The response's `stopReason` ends the turn; its token counts (`usage`, or Grok's `_meta.usage`) and per-turn cost (Grok's `_meta.usage.costUsdTicks`) go to the usage ledger. |
@@ -770,11 +770,13 @@ controls each, and how it was checked on 2026-12-20:
 | Grok (1.0.116) | Auto mode, seeded in every session from the engineer's settings (a Claude `defaultMode` of `"auto"` is enough); `GROK_AUTO_PERMISSION_MODE=false` takes a session out of it only when Grok's remote settings arrive, which `session/new` asks for and `session/resume` and `session/load` do not. | Sets the variable for every agent (`Process::spawn`), and after a reopen opens a second session beside the reopened one and closes it (`Starting::regate_grok`); once the regate is done, that second session is deleted, as below. After either `session/new` it waits up to 10 s for `_x.ai/settings/update`, which Grok sends each time its remote settings arrive, with or without the variable, before any prompt; when none comes, the start fails, as Grok's sessions may still be in Auto (`Process::await_settings`). | Grok's debug log ("auto permission mode seeded", "Turned Auto off: its gate reads off target_sessions=2" only with the second session) and a plain ACP client: a resumed session ran `echo hi > probe.txt` by its classifier's verdict Allow, with `_meta.autoMode: false` too; with the second session it sent `session/request_permission` (issue #304). |
 | Codex (codex-acp) | The session's mode select: `read-only`, `auto` (its Default: "Approval is required to access the internet or edit other files") and `full-access` (asks nothing), from the engineer's own Codex configuration. | Sets it to `read-only` in a run that only reads, else to `auto` when it is on `full-access`. | The modes codex-acp reported for `session/new` without a sign-in; not run end to end, as Codex is not installed here. |
 | Antigravity (agy acp) | The session's mode select: `default` ("Ask before edits and commands, per your permission settings"), `accept-edits`, `auto`, `plan`. | Sets it to `default` when it is on another. | The modes agy reported for `session/new`; it was on `default` already here. |
-| OpenCode (1.19.6) | The permission rules of its configuration: by default every tool is allowed (`"*": "allow"`); its mode select (`build`, `plan`) chooses an agent, not when it asks. Rules are read last match first: OpenCode's defaults, each agent's built-in rules, the global `permission` (and the legacy `tools`), then the agent's own. | Reads the engineer's configuration as OpenCode merges it (global `opencode.json(c)` and `config.json`, `OPENCODE_CONFIG`, the repository's `opencode.json(c)`, each `.opencode` folder's and `~/.opencode`'s, their `agent`/`agents` and `mode`/`modes` Markdown files, `OPENCODE_CONFIG_DIR`, and `OPENCODE_CONFIG_CONTENT`; `src/acp/opencode.rs`), and starts it with `OPENCODE_CONFIG_CONTENT`, the engineer's own with each rule for `edit`, `bash` and `webfetch` (by name or wildcard, `*` included) laid over it, globally and for each agent: `allow` made `ask`, patterns included, `deny` and `ask` kept, every key in its place, so their order stands. A gated tool no global rule names gets `ask`; plan and explore keep refusing edits where no rule of the engineer's names them. A `default_agent` Postil did not find becomes `build`. A file it cannot read (JSON with comments, or a Markdown front matter beyond the plain YAML maps it reads: an escaped, merged or indented key, a flow mapping, a tag), one that is no plain file up to 1 MiB (a FIFO, a link to `/dev/zero`), a link back up in an agents folder, or an `{env:…}` or `{file:…}` in a key or a rule, which OpenCode replaces before it reads them, makes every agent ask for every tool, with `build` the default, and hand a task to no agent but those it read. | `opencode debug config` and `opencode debug agent` under an empty `HOME` (2026-12-20): with a global `bash` `{"*": "allow", "git push *": "deny"}`, a repository's `npm *` allow and `*` ask, a Markdown agent's `rm *` deny and `build`'s `webfetch` allow, each deny stayed deny and each allow became ask, for build, plan, explore and the Markdown agent; with no configuration, plan and explore still refused edits. Earlier, a free model's `echo hi > probe.txt` sent `session/request_permission`. |
+| OpenCode (1.19.6) | The permission rules of its configuration: by default every tool is allowed (`"*": "allow"`); its mode select (`build`, `plan`) chooses an agent, not when it asks. Rules are read last match first: OpenCode's defaults, each agent's built-in rules, the global `permission` (and the legacy `tools`), then the agent's own. | Starts it with `OPENCODE_DISABLE_PROJECT_CONFIG`, so it reads nothing of the repository's, and puts back what it vetted of it ("Repository code in OpenCode", below). Reads the engineer's configuration as OpenCode then merges it (global `opencode.json(c)` and `config.json`, `OPENCODE_CONFIG`, `~/.opencode`'s, their `agent`/`agents` and `mode`/`modes` Markdown files, `OPENCODE_CONFIG_DIR`, the repository's vetted part, and `OPENCODE_CONFIG_CONTENT`; `src/acp/opencode.rs`), and starts it with `OPENCODE_CONFIG_CONTENT`: the repository's vetted part, the engineer's own over it, and each rule for `edit`, `bash` and `webfetch` (by name or wildcard, `*` included) laid over it, globally and for each agent: `allow` made `ask`, patterns included, `deny` and `ask` kept, every key in its place, so their order stands. A gated tool no global rule names gets `ask`; plan and explore keep refusing edits where no rule of the engineer's names them. A `default_agent` Postil did not find becomes `build`. A file it cannot read (JSON with comments, or a Markdown front matter beyond the plain YAML maps it reads: an escaped, merged or indented key, a flow mapping, a tag), one that is no plain file up to 1 MiB (a FIFO, a link to `/dev/zero`), a link back up in an agents folder, or an `{env:…}` or `{file:…}` in a key or a rule, which OpenCode replaces before it reads them, makes every agent ask for every tool, with `build` the default, and hand a task to no agent but those it read. The engineer's `OPENCODE_PERMISSION`, read after everything, has its gated `allow` rules made `ask`. OpenCode is not started when the managed configuration, which it reads after Postil's content, allows a gated tool or cannot be read. | `opencode debug config` and `opencode debug agent` under an empty `HOME` (2026-12-20): with a global `bash` `{"*": "allow", "git push *": "deny"}`, a repository's `npm *` allow and `*` ask, a Markdown agent's `rm *` deny and `build`'s `webfetch` allow, each deny stayed deny and each allow became ask, for build, plan, explore and the Markdown agent; with no configuration, plan and explore still refused edits. Earlier, a free model's `echo hi > probe.txt` sent `session/request_permission`. |
 
 A custom agent is treated by what it reports: a mode select that offers `default`, or Codex's
 three modes, is set as above; a reply whose `_meta` says `grokShell: true` gets Grok's second
-session; the two environment variables reach every agent.
+session; the environment variables reach every agent. A custom agent's command that starts
+OpenCode by another name than `opencode` is not refused where OpenCode would be: it gets
+content that asks for every tool instead.
 
 What still passes unseen, as the gates see only what an agent asks for:
 
@@ -798,12 +800,13 @@ What still passes unseen, as the gates see only what an agent asks for:
   run without asking; it asks for the network (`git push`, `gh`) and for writes outside the
   workspace. An engineer's own approval rules apply as Codex reads them.
 - Antigravity: what the engineer's own permission settings allow in `default`.
-- OpenCode: tools other than edits, commands and fetches (MCP tools, subagents, web search);
-  what OpenCode reads after `OPENCODE_CONFIG_CONTENT` (an organisation's configuration from
-  its account, the managed configuration in `/Library/Application Support/opencode` or a
-  managed preferences profile) or fetches from a `.well-known/opencode`, and an agent a plugin
-  adds and a task starts as a subagent. A repository's plugin (`.opencode/plugin`), which
-  runs in OpenCode and may answer its permission requests itself, is not looked at.
+- OpenCode: tools other than edits, commands and fetches (the engineer's MCP tools,
+  subagents, web search); what OpenCode reads after `OPENCODE_CONFIG_CONTENT` from an
+  organisation's configuration in the engineer's account, or fetches from a
+  `.well-known/opencode` the engineer signed in to (both need the engineer's credentials to
+  read, which Postil does not open); and an agent the engineer's own plugin adds and a task
+  starts as a subagent. The engineer's own plugins and MCP servers (global configuration,
+  `~/.opencode`, `OPENCODE_CONFIG_DIR`) run as they would in a terminal.
 
 As a defence in depth, Postil follows each tool call's updates and notes whether its agent
 asked for it (`RunState::watch_call`). A call that completed without a request, and that a
@@ -821,6 +824,87 @@ by the notification alone. No answer closes the entry, so it stays unread until 
 reads it. The kind is new to the events file, so the file is version 3 from then on ("A run
 that waits for the engineer"). Hub evaluations, which run no `Run`, are not followed.
 
+The call is said with its token-like text masked (`src/redact.rs`, issue #331): tokens that
+name themselves (GitHub's, GitLab's, `sk-`, Slack's, npm's, `AKIA`, `AIza`, Stripe's, `hf_`),
+`Bearer` and `Authorization:` credentials, the values of flags, variables, headers, query
+parameters and JSON keys whose names say they are secrets (`--token`, `--password`,
+`GITHUB_TOKEN=`, `x-access-token:`, `?password=`), `-u user:password`, a `.netrc` line's
+password, a private key block, and a URL's user information, each replaced by `***`, in the run's entry, the Activity entry, the
+events file and the notification, and in the Activity entry and notification of a request
+too; the rest of the command stays. The run's own transcript keeps the command as the agent
+sent it. It is a list, not a proof: a secret with no telling name or prefix (`mysql -pX`, a
+bare AWS secret key, one encoded in base64 or in a URL's escapes) stays. A command is read
+once through, so a long one takes no longer than its length says.
+
+##### Repository code in OpenCode
+
+A repository can ship an OpenCode plugin (`.opencode/plugin/*.ts`), custom tools, a
+`package.json` OpenCode installs, and MCP servers, language servers, formatters and other
+plugins in its `opencode.json`. Each runs code inside OpenCode, unseen by Postil's gates, and
+a plugin can answer OpenCode's permission requests itself. The repository is not trusted:
+agents and pull-request authors write to it (issue #331).
+
+OpenCode 1.19.6 offers `OPENCODE_DISABLE_PROJECT_CONFIG` (read from its binary and checked
+with `opencode debug config` under an empty `HOME`, 2026-12-20): with it, OpenCode reads no
+`opencode.json(c)` of the repository, none of its `.opencode` folders (their configuration,
+agents, modes, commands, plugins and tools) and none of its `AGENTS.md`, `CLAUDE.md` or
+`CONTEXT.md`. `--pure` (`OPENCODE_PURE`) only leaves out external plugins, and
+`OPENCODE_DISABLE_DEFAULT_PLUGINS` only OpenCode's own; neither keeps out MCP servers or the
+repository's agents.
+
+Postil starts OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG`, and puts back, in its
+`OPENCODE_CONFIG_CONTENT`, only what it vetted of the repository's (`vetted_layer`):
+
+- its `permission`, `tools` and `default_agent`, whose gated `allow` rules ask as the
+  engineer's do, and its `model` and `small_model` by name (a model of the engineer's own
+  providers; no provider of the repository's, which could send the engineer's key to another
+  `baseURL` or install a package);
+- its agents and modes, from its `opencode.json(c)` files and its `.opencode` folders' JSON
+  and Markdown, field by field from OpenCode's own list (`model`, `variant`, `temperature`,
+  `top_p`, `prompt`, `tools`, `disable`, `description`, `mode`, `hidden`, `options`, `color`,
+  `steps`, `maxSteps`, `permission`), a Markdown file's body as its prompt. A `{file:…}` in
+  them is made absolute, as Postil's content is read from the working directory, and kept
+  only for a file in the repository. An agent that holds `{env:…}`, which would put the
+  engineer's environment in a prompt, or a file outside the repository, a Markdown agent
+  whose text holds `{env:…}` or `{file:…}` (OpenCode does not replace them in Markdown, but
+  would in the content), also spelled by a double-quoted scalar's escape (`"\u007benv:X}"`,
+  which in a rule makes every agent ask), one that links out of the repository, and one
+  whose front matter this reader does not follow, are left out;
+- its instruction files as OpenCode finds them: every `AGENTS.md` from the working directory
+  up to the repository's top, else every `CLAUDE.md` (unless the engineer turned those off),
+  else every `CONTEXT.md`, as absolute `instructions` after the engineer's own; one that
+  links out of the repository is left out.
+
+It fails closed: OpenCode reads nothing of the repository's but what Postil wrote, so a
+feature OpenCode adds later is kept out too, and a file Postil cannot read makes every agent
+ask for every tool, as before. The engineer's own `OPENCODE_DISABLE_PROJECT_CONFIG` puts back
+nothing, instructions neither. `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR` are read even with
+it, so OpenCode is not started (the run fails, saying why) when either names a path in the
+repository, read both as written and as the system opens it (a link, then `..`); a relative
+one is read from the agent's working directory, as OpenCode reads it.
+
+What it costs: the repository's plugins, custom tools, MCP servers, language servers,
+formatters, commands (`.opencode/command`), skills in `.opencode`, its provider settings, its
+own `instructions` list and every other setting are gone from OpenCode under Postil, as are
+agent fields outside the list. OpenCode's own formatters and language servers are off unless
+the engineer's configuration turns them on; when it does, they run the repository's tools
+(its `prettier` and that tool's configuration, `rust-analyzer`'s build scripts) as they
+would in a terminal. The rule order can differ from OpenCode's own
+where the repository's rules and those of `~/.opencode` or `OPENCODE_CONFIG_DIR` name the same
+tools, as the repository's now come after them; a gated `allow` asks either way. The other
+choice, refusing to start in a repository that ships plugins or MCP servers, would have to
+name each way a repository runs code, and miss the next one.
+
+The organisation's and the managed configurations OpenCode reads after Postil's content.
+Postil reads the managed one (`/Library/Application Support/opencode`, or the folder
+`OPENCODE_TEST_MANAGED_CONFIG_DIR` names, as OpenCode does; and each managed preferences
+profile `ai.opencode.managed.plist`, by `plutil`): when it allows a gated tool, globally or for
+an agent, gives a rule by a file or a variable, or cannot be read, OpenCode is not started. It
+does not keep it out, which would override the administrator. An organisation's
+configuration, and one fetched from a `.well-known/opencode`, stay a gap: Postil would need
+the engineer's account or `auth.json` to see them, and OpenCode offers no variable to keep
+them out but one that replaces every credential (`OPENCODE_AUTH_CONTENT`).
+
 ##### Mode drift
 
 An agent may leave the mode that asks during a session: Claude's `ExitPlanMode`, a mode the
@@ -828,8 +912,12 @@ model or a hook picks, a kept agent's next turn. Postil keeps each session in th
 (`Guard`, `src/acp/connection.rs`; issue #316):
 
 - Before every prompt, the first and each follow-up, a kept agent's too, the mode is set
-  again (the line goes out before the prompt, so the agent reads it first): ACP has no way to
-  ask which mode a session is in, and an agent may change it without a word.
+  again, and the prompt is held until the agent answers (issue #331): ACP has no way to ask
+  which mode a session is in, and an agent may change it without a word. A confirmation
+  sends the prompt; a refusal fails the turn with the prompt unsent ("Postil did not send the
+  prompt, as the agent did not go back to the permission mode that asks: …"); a Stop
+  meanwhile ends the turn as cancelled; and no answer within 30 s stops the agent and fails
+  the turn the same way, saying it did not answer.
 - Each `current_mode_update`, and each `config_option_update` whose mode select names a mode,
   is followed, between turns too; one that is not the mode that asks is set back at once.
   More than three times in one turn, the agent is stopped instead.
@@ -1865,7 +1953,7 @@ Mac. Antigravity runs through its CLI, `agy`, which replaced the older `gemini` 
 | Codex | `codex` | `npx -y @zed-industries/codex-acp` | Adapter. A session on `full-access` is set to `auto`, one that only reads to `read-only`. |
 | Antigravity | `agy` | `agy acp` | Native (`initialize` and `session/new` checked 2026-11-26, agy 1.5.18). Each session is set to the `default` mode. |
 | Grok | `grok` | `grok agent stdio` | Native (checked 2026-11-22). Started with `GROK_AUTO_PERMISSION_MODE=false`, and a reopened session gets a second session beside it, so it asks for its tool calls, and, in a run that only reads, with `--disable-web-search` and `--no-leader` ("ACP integration", "Agents that ask"). |
-| OpenCode | `opencode` | `opencode acp` | Native. Started with `OPENCODE_CONFIG_CONTENT` rules that make it ask for edits, commands and fetches. |
+| OpenCode | `opencode` | `opencode acp` | Native. Started with `OPENCODE_CONFIG_CONTENT` rules that make it ask for edits, commands and fetches, and with `OPENCODE_DISABLE_PROJECT_CONFIG`, so no plugin, tool or MCP server of the repository's runs in it ("Repository code in OpenCode"). |
 
 Cursor's CLI (`cursor-agent`) had no ACP mode on 2026-11-22, so it is not in the catalog.
 
@@ -2183,6 +2271,8 @@ engineer turns on one by one.
   - **Up next** says "Blocked by postil-playground-api#4" where the lane's next stages would
     stand, linked to the blocking issue's page, its title naming every blocker. A blocked
     issue stands after the ready ones, and its Triage stage says the same with a Blocked chip.
+    A lane tried on it before and discarded, with nothing of it left, did not start it: the
+    issue is held as blocked all the same, on its lane as on its page (issue #336).
   - **Implement is not recommended.** The item's dock has the blocker's link and "Start
     anyway · <lane>" in place of the main Implement button: it starts the lane as Implement
     does.
@@ -2644,7 +2734,11 @@ engineer turns on one by one.
   item is sent with `?repo=` and runs in that repository's background runner; the open
   project, the view and the scroll stay as they are, and a signal says it started ("Started
   Easy lane for api #5 in the background") with Open, which switches there to watch it: the
-  pipeline started, or the thread a conflict resolution asked (`startedWorkOf`). The signal
+  pipeline started, or the thread a conflict resolution asked (`startedWorkOf`). A pipeline
+  of another repository that stopped or failed opens on the stage where it did, which says
+  "Stopped in api" (or "Failed in api"), not that it runs there, with Retry as its main button
+  and "Switch to api" beside it (issue #337); one whose thread has ended since offers a new
+  lane in Triage instead. The Triage stage's last-run row keeps its Retry too. The signal
   (`role="status"`) has Open and Dismiss in the tab order, stands 12 seconds, and does not go
   while the focus is in it. The
   lane shows on the Hub under Agents, under its repository's head, and what waits in it under

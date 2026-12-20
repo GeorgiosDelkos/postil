@@ -6,8 +6,10 @@ import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
   buildPlanBridgeStage,
+  buildEndedElsewhereCard,
   buildRunsElsewhereCard,
   buildWaitsElsewhereCard,
+  endedElsewhere,
   buildPrReadiness,
   elsewhereMergeId,
   buildReviewStage,
@@ -1476,6 +1478,58 @@ test("a run of another repository is stopped from its item, after a second click
     assert.deepEqual(stopElsewhereActs(fix, null), []);
   });
   forgetArmed();
+});
+
+// #337: another repository's stopped pipeline runs nowhere; its stage says so and retries in place.
+test("a pipeline stopped in another repository says so where it stopped, with Retry", () => {
+  const pipeline = { id: "R21", lane: "easy", status: "stopped", threadState: "open" };
+  const item = { kind: "issue", repoName: "other", isActiveRepo: false, pipeline };
+  const implement = { id: "implement" };
+  assert.equal(endedElsewhere(item, implement), true);
+  // An Easy lane has no plan of its own: its Plan stage is not where it stopped.
+  assert.equal(endedElsewhere(item, { id: "plan" }), false);
+  // A Hard lane says so on the stage where it ended, and keeps the Plan it passed.
+  const hardStages = [
+    { kind: "plan", status: "done" },
+    { kind: "planJudge", status: "done" },
+    { kind: "implement", status: "pending" },
+  ];
+  const hard = (currentStage) => ({
+    ...item,
+    pipeline: { ...pipeline, lane: "hard", currentStage, stages: hardStages },
+  });
+  assert.equal(endedElsewhere(hard(0), { id: "plan" }), true);
+  assert.equal(endedElsewhere(hard(0), implement), false);
+  assert.equal(endedElsewhere({ ...hard(0), plan: { id: "P1" } }, { id: "plan" }), false);
+  assert.equal(endedElsewhere(hard(2), { id: "plan" }), false);
+  assert.equal(endedElsewhere(hard(2), implement), true);
+  assert.equal(endedElsewhere(item, { id: "triage" }), false);
+  assert.equal(endedElsewhere({ ...item, isActiveRepo: true }, implement), false);
+  const running = { ...item, pipeline: { ...pipeline, status: "running" } };
+  assert.equal(endedElsewhere(running, implement), false);
+  withPage(() => {
+    const pressed = [];
+    const card = buildEndedElsewhereCard(item, {
+      onRetry: () => pressed.push("retry"),
+      onSwitchRepo: () => pressed.push("switch"),
+      onTriage: () => pressed.push("triage"),
+    });
+    assert.match(card.nodes[0].textContent, /Stopped in other/);
+    assert.doesNotMatch(card.nodes[0].textContent, /runs in/);
+    assert.deepEqual(dockOf(card.acts), ["Switch to other", "Retry!"]);
+    click(card.acts[1]);
+    click(card.acts[0]);
+    assert.deepEqual(pressed, ["retry", "switch"]);
+    const failed = { ...item, pipeline: { ...pipeline, status: "failed" } };
+    assert.match(buildEndedElsewhereCard(failed, {}).nodes[0].textContent, /Failed in other/);
+    // Its thread ended since: no Retry, a new lane instead.
+    const applied = { ...item, pipeline: { ...pipeline, threadState: "applied" } };
+    const ended = buildEndedElsewhereCard(applied, {
+      onRetry: () => pressed.push("retry"),
+      onTriage: () => pressed.push("triage"),
+    });
+    assert.deepEqual(dockOf(ended.acts), ["Pick a lane!"]);
+  });
 });
 
 // #297: a pipeline is named by its first run, which is often the run that asks: "R5 · R5".
