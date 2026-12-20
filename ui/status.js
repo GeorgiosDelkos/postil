@@ -712,7 +712,8 @@ export function noteDialogKey(note, run, review, shown) {
 // (`reviewOf`) or null. Returns `{ tone, text, progress, facts }`: `tone` and `text` as
 // `statusLine` gives them; `progress` the bar's fill from 0 to 1, or null while a live run
 // has no plan to measure by; `facts` each a `{ label, tone }`, for its plan, its steps, its
-// checks and its review, each only when it has one.
+// checks and its review, each only when it has one; and `failure`, why a failed run failed
+// (`runFailure`), null for any other.
 export function runSummary(run, review = null) {
   const { plan, items } = foldRun(run.entries);
   const live = isLive(run);
@@ -743,7 +744,8 @@ export function runSummary(run, review = null) {
     facts.push(checksFact(claimed.length ? "Checks" : "Commands", counted, live));
   }
   if (review) facts.push(reviewFact(review));
-  return { tone, text, progress, facts };
+  const failure = run.status === "failed" ? runFailure(run) : null;
+  return { tone, text, progress, facts, failure };
 }
 
 // The fact that sums up checks `rows` (run.js, `evidence`): how many passed and how many did

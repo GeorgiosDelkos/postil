@@ -1480,7 +1480,8 @@ act on it.
 
 1. A summary (`summaryBox`, from `runSummary` in `ui/status.js`): the thread's latest status
    in words, a bar, and chips for its plan, its steps, its checks (passed, failed, not found
-   in the log, run before later edits) and its review, with the run's problem when it has one.
+   in the log, run before later edits) and its review, with the run's problem when it has one
+   and, for a failed run, why it failed (its log's `failed` entry, `runFailure`).
    The bar fills by the plan while the run goes on, runs on while there is no plan to measure
    by, and is full once it ended. A failed step is counted plainly: agents fail commands on
    their way, and only the run's status says whether the run failed.
@@ -1493,7 +1494,8 @@ act on it.
    pull request do with it.
 4. Tabs: Conversation (each turn, the latest first: what was asked and the reply), Review (its
    findings, then its reviewers), Steps, Checks, and Context (the plan, the notes, team
-   memory). A tab with nothing in it is left out.
+   memory). A failed turn with no reply says so there, not "No reply yet.", which reads as if
+   one may still come. A tab with nothing in it is left out.
 
 The Runs view's detail of a run is laid out the same way, its follow-up box under the pane's
 header so it stays in sight; a pipeline's detail leads with the same summary, its bar one

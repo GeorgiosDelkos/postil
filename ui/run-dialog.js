@@ -53,6 +53,7 @@ import {
   reviewKey,
   reviewOf,
   reviewOutcome,
+  runFailure,
   runSummary,
   stageReason,
   threadKey,
@@ -407,7 +408,12 @@ export function runDialog({
     asking = keptQuestion(asking, latest, store.answerQuestion);
     if (asking) body.append(asking.form);
 
-    const summary = summaryBox(runSummary(latest, view.review ? null : review));
+    const stands = runSummary(latest, view.review ? null : review);
+    const summary = summaryBox(stands);
+    // Why a failed run failed, from its log's `failed` entry: `problem` does not carry it.
+    if (stands.failure && stands.failure !== latest.problem) {
+      summary.append(el("div", "run-notice", stands.failure));
+    }
     if (latest.problem) summary.append(el("div", "run-notice", latest.problem));
     body.append(summary);
     // Analyses and memory drafts take no follow-up (`POST api/run/follow` refuses them).
@@ -559,8 +565,13 @@ export function runDialog({
         part.append(asked);
       }
       const reply = replyPart(turn);
+      const failure = turn.status === "failed" ? runFailure(turn) : null;
       if (reply) part.append(reply);
-      else if (isLive(turn)) {
+      else if (failure) {
+        // The latest turn's failure is in the summary above already.
+        const why = turn === latest ? "No reply: the run failed." : `No reply: ${failure}`;
+        part.append(section(`${turn.agent} · ${turn.id}`, el("div", "run-notice", why)));
+      } else if (isLive(turn)) {
         part.append(
           section(
             `${turn.agent} · ${turn.id}`,
