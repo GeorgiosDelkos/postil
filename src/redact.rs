@@ -7,7 +7,7 @@ const MASK: &str = "***";
 
 /// The prefixes of tokens that name themselves, with the fewest characters that must follow
 /// for one to count: GitHub's (`ghp_` and the rest, `github_pat_`), GitLab's (`glpat-`),
-/// OpenAI's and Anthropic's (`sk-`, `sk-ant-`, `sk-proj-`) and Slack's (`xox?-`). `sk-` wants
+/// the model vendors' API keys (`sk-`, `sk-ant-`, `sk-proj-`) and Slack's (`xox?-`). `sk-` wants
 /// more, as words such as `sk-learn` start with it.
 const PREFIXES: [(&str, usize); 11] = [
     ("github_pat_", 8),
@@ -115,11 +115,8 @@ fn secret_at(text: &str, at: usize) -> Option<(usize, String)> {
     let separator = bytes.get(after + quote).copied();
     let value_at = after + quote + 1;
     match separator {
-        Some(b':') if lower == "authorization" => {
-            authorization(text, value_at).map(|(end, value)| {
-                (end, format!("{}{value}", &text[at..value_at]))
-            })
-        }
+        Some(b':') if lower == "authorization" => authorization(text, value_at)
+            .map(|(end, value)| (end, format!("{}{value}", &text[at..value_at]))),
         Some(b':' | b'=') if secret_name(&lower) => {
             let blanks = if separator == Some(b':') {
                 Blanks::Allowed
@@ -171,7 +168,10 @@ fn masked_value(
     let bytes = text.as_bytes();
     let mut start = at;
     if blanks != Blanks::None {
-        while bytes.get(start).is_some_and(|byte| *byte == b' ' || *byte == b'\t') {
+        while bytes
+            .get(start)
+            .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
+        {
             start += 1;
         }
         if blanks == Blanks::Needed && start == at {

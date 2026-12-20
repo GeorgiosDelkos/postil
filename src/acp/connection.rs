@@ -1435,29 +1435,35 @@ impl State {
     }
 }
 
-/// The environment that makes an agent started in `cwd` ask for its tool calls whatever the
-/// engineer's own settings say ([`Process::spawn`]; docs/design.md, "Agents that ask"). Each
-/// variable is read by one agent and ignored by the others.
-fn asking_env(cwd: &Path) -> [(&'static str, String); 2] {
-    [
-        // Grok (1.0.116) takes Auto permission mode from the engineer's own settings (a
-        // Claude `defaultMode` of "auto" is enough), and then decides each tool call by its
-        // own classifier and never sends `session/request_permission`, so none of Postil's
-        // gates sees it (issue #272). With Auto off it moves its sessions to ask mode once its
-        // remote settings arrive, which a reopened session needs a hand with
-        // ([`Starting::regate_grok`]).
-        ("GROK_AUTO_PERMISSION_MODE", "false".to_owned()),
-        // OpenCode (1.19.6) allows every tool call by default, and asks only where a
-        // permission rule of its configuration says `ask`: the engineer's configuration is
-        // read, and its rules for edits, commands and fetches laid over it with `allow` made
-        // `ask` and `deny` kept ([`opencode::asking_content`]; checked 2026-12-20 with
-        // `opencode debug agent`, and `echo hi > probe.txt` then sent
-        // `session/request_permission`).
-        (
-            "OPENCODE_CONFIG_CONTENT",
-            opencode::asking_content(&opencode::Sources::from_env(cwd)),
-        ),
-    ]
+/// The environment that makes `program`, an agent started in `cwd`, ask for its tool calls
+/// whatever the engineer's own settings say, and run no code of the repository's
+/// ([`Process::spawn`]; docs/design.md, "Agents that ask"). Each variable is read by one agent
+/// and ignored by the others.
+///
+/// # Errors
+///
+/// [`Error::AgentProtocol`] for OpenCode where it cannot be made to ask, or to keep the
+/// repository's code out ([`opencode::asking_env`]).
+fn asking_env(cwd: &Path, program: &str) -> Result<Vec<(&'static str, String)>> {
+    let opencode = Path::new(program).file_name() == Some(OsStr::new("opencode"));
+    // OpenCode (1.19.6) allows every tool call by default, and asks only where a permission
+    // rule of its configuration says `ask`: the engineer's configuration is read, and its
+    // rules for edits, commands and fetches laid over it with `allow` made `ask` and `deny`
+    // kept; the repository's configuration, which can start plugins and MCP servers, is kept
+    // out, and only its vetted part put back ([`opencode::asking_env`]; checked 2026-12-20
+    // with `opencode debug config` and `opencode debug agent`, and `echo hi > probe.txt` then
+    // sent `session/request_permission`).
+    let mut env =
+        opencode::asking_env(&opencode::Sources::from_env(cwd), opencode).map_err(|why| {
+            Error::AgentProtocol(format!("OpenCode is not started in this repository: {why}"))
+        })?;
+    // Grok (1.0.116) takes Auto permission mode from the engineer's own settings (a Claude
+    // `defaultMode` of "auto" is enough), and then decides each tool call by its own
+    // classifier and never sends `session/request_permission`, so none of Postil's gates sees
+    // it (issue #272). With Auto off it moves its sessions to ask mode once its remote
+    // settings arrive, which a reopened session needs a hand with ([`Starting::regate_grok`]).
+    env.push(("GROK_AUTO_PERMISSION_MODE", "false".to_owned()));
+    Ok(env)
 }
 
 /// Where a blocked caller receives its reply: the `result` as the agent wrote it, read into
@@ -1518,7 +1524,7 @@ impl Process {
             // path its program was found on.
             .env("PATH", launch.search_path)
             // Made to ask for its tool calls, whatever the engineer's own settings say.
-            .envs(asking_env(launch.cwd))
+            .envs(asking_env(launch.cwd, program)?)
             // Its git works in the worktree it starts in: these, inherited from a terminal a
             // script or a hook left them set in, would point it at another repository or
             // index, as for Postil's own git (`repo::git_command`).

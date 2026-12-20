@@ -1314,7 +1314,10 @@ fn a_prompt_waits_for_the_mode_and_is_never_sent_to_an_agent_that_refuses_it() {
     ] {
         let (agent, events) = start(scenario).unwrap();
         let (told, end) = turn_ending(&agent, &events, "one");
-        assert!(told.is_empty(), "{scenario}: prompted all the same: {told:?}");
+        assert!(
+            told.is_empty(),
+            "{scenario}: prompted all the same: {told:?}"
+        );
         let TurnEnd::Failed(problem) = end else {
             panic!("{scenario}: {end:?}");
         };
