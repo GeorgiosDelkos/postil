@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   autopilotStepNote,
+  canRetryPipeline,
   checkState,
   checkTone,
   checksOf,
@@ -13,6 +14,7 @@ import {
   pipelineStatusLabel,
   prNumberOf,
   pullWorkText,
+  runCardLine,
   runWork,
 } from "./runs-overview.js";
 
@@ -285,4 +287,59 @@ test("a run's card names its notes, or its stage of a lane", () => {
   assert.equal(runWork({ id: "R4", notes: [] }, pipelines), "#10 Reviewer 1");
   assert.equal(runWork({ id: "R4", notes: ["N1", "N2"] }, pipelines), "N1 N2");
   assert.equal(runWork({ id: "R9", notes: [] }, pipelines), "");
+});
+
+test("a run's card names the stage it ran though a retry took its place, and says it failed", () => {
+  // Plan Judge R34 ended its turn with no verdict; its stage failed. Retried as R35.
+  const failedJudge = {
+    id: "R33",
+    number: 33,
+    status: "failed",
+    stages: [
+      { label: "Architect / Planner", runId: "R33", status: "completed" },
+      { label: "Plan Judge & Proposals", runId: "R34", status: "failed" },
+    ],
+  };
+  const judge = makeRun("R34", { notes: [] });
+  assert.equal(runWork(judge, [failedJudge]), "#33 Plan Judge & Proposals");
+  assert.deepEqual(runCardLine(judge, [failedJudge]), {
+    text: "Plan Judge & Proposals failed",
+    tone: "failed",
+    word: "Failed",
+  });
+  // The planner's run ended well, and its stage too.
+  assert.equal(runCardLine(makeRun("R33"), [failedJudge]).word, "Done");
+
+  const retried = {
+    ...failedJudge,
+    status: "running",
+    stages: [
+      failedJudge.stages[0],
+      { label: "Plan Judge & Proposals", runId: "R35", status: "running" },
+    ],
+    historyRunIds: ["R34", "R30"],
+    earlierTries: [{ runId: "R34", stage: 1, error: "no verdict" }],
+  };
+  assert.equal(runWork(judge, [retried]), "#33 Plan Judge & Proposals");
+  assert.equal(runCardLine(judge, [retried]).tone, "failed");
+  // The pipeline's own id is its first stage's first run, after a revised plan too.
+  const revised = { ...retried, stages: [{ ...retried.stages[0], runId: "R36" }] };
+  assert.equal(runWork(makeRun("R33", { notes: [] }), [revised]), "#33 Architect / Planner");
+  // A follow-up kept in the history has no stage to name.
+  assert.equal(runWork(makeRun("R30", { notes: [] }), [retried]), "#33");
+  // A run stopped, or of no lane, says what its own status says.
+  const stopped = makeRun("R34", { entries: [{ kind: "ended", reason: "cancelled" }] });
+  assert.equal(runCardLine(stopped, [failedJudge]).tone, "idle");
+  assert.equal(runCardLine(makeRun("R9"), [failedJudge]).word, "Done");
+});
+
+test("a pipeline whose thread ended offers no Retry (#256)", () => {
+  assert.equal(canRetryPipeline({ status: "stopped" }), true);
+  assert.equal(canRetryPipeline({ status: "failed" }, "open"), true);
+  assert.equal(canRetryPipeline({ status: "stopped" }, "evicted"), true);
+  assert.equal(canRetryPipeline({ status: "stopped" }, "discarded"), false);
+  assert.equal(canRetryPipeline({ status: "failed" }, "applied"), false);
+  assert.equal(canRetryPipeline({ status: "completed" }, "open"), false);
+  assert.equal(canRetryPipeline({ status: "awaitingGate" }), false);
+  assert.equal(canRetryPipeline(null), false);
 });

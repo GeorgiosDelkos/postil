@@ -112,6 +112,18 @@ pub(crate) struct PipelineStageRecord {
     pub(crate) ended_at: Option<u64>,
 }
 
+/// A stage's run that a retry or a revised plan took the place of ([`PipelineRun::earlier_tries`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EarlierTry {
+    pub(crate) run_id: String,
+    /// The index of its stage in [`PipelineRun::stages`].
+    pub(crate) stage: usize,
+    /// Why its stage failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+}
+
 /// Record of a PR review submitted to GitHub from Postil.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -223,6 +235,11 @@ pub(crate) struct PipelineRun {
     pub(crate) implement_run_id: Option<String>,
     /// Superseded run IDs (e.g. from prior Plan Gate revisions) kept so their logs aren't purged.
     pub(crate) history_run_ids: Vec<String>,
+    /// The stage runs a retry or a revised plan took the place of, each with its stage and how
+    /// it ended, so the page still names a run of `history_run_ids` by its stage and shows one
+    /// whose stage failed as failed. A record written before it was kept has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) earlier_tries: Vec<EarlierTry>,
     /// Structured escalation when an Implement agent stopped to ask the engineer for a decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) decision: Option<DecisionRequest>,
@@ -332,6 +349,29 @@ impl PipelineRun {
             head_branch: self.head_branch.clone(),
             diff,
             evaluation: self.evaluation.clone(),
+        }
+    }
+
+    /// Takes stage `index`'s run off it for another try, keeping it in the history with the
+    /// stage and how it ended ([`PipelineRun::earlier_tries`]).
+    fn set_aside_run(&mut self, index: usize) {
+        let Some(stage) = self.stages.get_mut(index) else {
+            return;
+        };
+        let Some(old_run) = stage.run_id.take() else {
+            return;
+        };
+        let error =
+            (stage.status == StageStatus::Failed).then(|| stage.error.clone().unwrap_or_default());
+        if !self.history_run_ids.contains(&old_run) {
+            self.history_run_ids.push(old_run.clone());
+        }
+        if !self.earlier_tries.iter().any(|done| done.run_id == old_run) {
+            self.earlier_tries.push(EarlierTry {
+                run_id: old_run,
+                stage: index,
+                error,
+            });
         }
     }
 
@@ -1840,8 +1880,6 @@ impl Runner {
             Vec::new()
         };
 
-        let stages = initial_stage_records(&resolved);
-
         let draft = PipelineRun {
             id: String::new(),
             lane: request.lane,
@@ -1859,7 +1897,7 @@ impl Runner {
             use_memory,
             status: PipelineStatus::Running,
             current_stage: 0,
-            stages,
+            stages: initial_stage_records(&resolved),
             plan: request.approved_plan,
             plan_reply: None,
             plan_judge: None,
@@ -1873,6 +1911,7 @@ impl Runner {
             memories,
             implement_run_id: None,
             history_run_ids: Vec::new(),
+            earlier_tries: Vec::new(),
             decision: None,
             pr_review_submitted: None,
             writable_pr,
@@ -2233,12 +2272,9 @@ impl Runner {
             pipeline.accepted_proposals.clear();
             pipeline.revision_feedback = Some(request.feedback.clone());
             pipeline.findings.clear();
-            for stage in &mut pipeline.stages {
-                if let Some(old_run) = stage.run_id.take()
-                    && !pipeline.history_run_ids.contains(&old_run)
-                {
-                    pipeline.history_run_ids.push(old_run);
-                }
+            for index in 0..pipeline.stages.len() {
+                pipeline.set_aside_run(index);
+                let stage = &mut pipeline.stages[index];
                 stage.status = StageStatus::Pending;
                 stage.error = None;
             }
@@ -2255,8 +2291,8 @@ impl Runner {
     /// # Errors
     ///
     /// [`Error::NoSuchPipeline`] when the pipeline does not exist, and
-    /// [`Error::PipelineConflict`] when it is not failed or stopped, or another pipeline is
-    /// active for the same item.
+    /// [`Error::PipelineConflict`] when it is not failed or stopped, its thread ended (a
+    /// pipeline discarded at its gate), or another pipeline is active for the same item.
     pub(crate) fn retry_pipeline(self: &Arc<Self>, pipeline_id: &str) -> Result<PipelineRun> {
         let refreshed = self.load_pipeline_from_file(pipeline_id);
         let key = lock(&self.pipelines)
@@ -2264,6 +2300,7 @@ impl Runner {
             .map(|pipeline| (pipeline.kind, pipeline.number))
             .or_else(|| refreshed.as_ref().map(|(p, _, _)| (p.kind, p.number)));
         if let Some(key) = key {
+            self.refuse_if_thread_ended(pipeline_id, key)?;
             self.refuse_if_active_in_file(key, Some(pipeline_id))?;
         }
         let (prior, retry_index) = {
@@ -2296,11 +2333,7 @@ impl Runner {
                 .position(|s| s.status == StageStatus::Failed)
                 .unwrap_or(pipeline.current_stage)
                 .min(pipeline.stages.len().saturating_sub(1));
-            if let Some(old_run) = pipeline.stages[stage_idx].run_id.take()
-                && !pipeline.history_run_ids.contains(&old_run)
-            {
-                pipeline.history_run_ids.push(old_run);
-            }
+            pipeline.set_aside_run(stage_idx);
             pipeline.begin_stage(stage_idx);
             self.persist_pipelines(&mut map);
             (prior, stage_idx)
@@ -2553,6 +2586,30 @@ impl Runner {
             .spawn(move || runner.discard_when_idle(&thread, live.as_deref()));
         drop(waited);
         Ok(())
+    }
+
+    /// Refuses a retry of pipeline `id`, of `key`, once its thread ended: a pipeline discarded
+    /// at its gate, or whose thread was discarded or applied since, has no worktree for a stage
+    /// to run in, and a new lane is what works on the item again. Ended is for good, so this is
+    /// read with no lock held. A thread the record does not hold is left to the launch.
+    fn refuse_if_thread_ended(&self, id: &str, key: (WorkKind, u64)) -> Result<()> {
+        let Ok(Some(thread)) = crate::thread::find(&self.repo, id) else {
+            return Ok(());
+        };
+        let ended = match thread.state {
+            crate::thread::State::Discarded => "discarded",
+            crate::thread::State::Applied => "applied",
+            crate::thread::State::Open | crate::thread::State::Evicted => return Ok(()),
+        };
+        let item = match key.0 {
+            WorkKind::Issue => "the issue",
+            WorkKind::PullRequest => "the pull request",
+        };
+        Err(Error::PipelineConflict(format!(
+            "pipeline {id} cannot be retried: its work was {ended}. Start a new lane for \
+             {item} (#{}) to work on it again",
+            key.1
+        )))
     }
 
     /// Refuses a start or retry for `key` while the pipelines file holds another active

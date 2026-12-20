@@ -7,6 +7,7 @@ import {
   isLive,
   openPermission,
   openQuestion,
+  statusLine,
   statusWord,
   worstEvidence,
 } from "./run.js";
@@ -31,6 +32,15 @@ const PIPELINE_STATUS_LABELS = {
   failed: "Failed",
   stopped: "Stopped",
 };
+
+// Whether pipeline `pipeline` can be retried: it failed or was stopped, and its thread, in
+// state `threadState` (null when not known), has not ended. One discarded at its Plan Gate, or
+// whose thread was discarded or applied since, has no worktree for a stage to run in: the server
+// refuses its Retry, and a new lane is what works on the item again.
+export function canRetryPipeline(pipeline, threadState = null) {
+  if (pipeline?.status !== "failed" && pipeline?.status !== "stopped") return false;
+  return threadState !== "discarded" && threadState !== "applied";
+}
 
 // A pipeline's status in words, for its card and its detail.
 export function pipelineStatusLabel(status) {
@@ -322,17 +332,42 @@ export function autopilotStepNote(pipeline, { hasPr, ahead }) {
     : { text: `Autopilot could not ${step}: ${end.why}`, tone: "error", why: end.why };
 }
 
+// The lane stage run `id` ran, as `{ pipeline, stage, failed }`, or null for a run of no lane.
+// A stage's latest run failed when its stage did; one a retry or a revised plan took the place of
+// is named by its record in `earlierTries`, and the pipeline's own id, its first run, is its first
+// stage's. An earlier run of no such record (a follow-up, or one kept before they were) has a
+// null `stage`.
+function stageRunOf(id, pipelines) {
+  for (const pipeline of pipelines) {
+    const stage = pipeline.stages?.find((one) => one.runId === id);
+    if (stage) return { pipeline, stage, failed: stage.status === "failed" };
+    const earlier = pipeline.earlierTries?.find((one) => one.runId === id);
+    if (earlier) {
+      const failed = earlier.error != null;
+      return { pipeline, stage: pipeline.stages?.[earlier.stage] ?? null, failed };
+    }
+    if (pipeline.id === id) return { pipeline, stage: pipeline.stages?.[0] ?? null, failed: false };
+    if (pipeline.historyRunIds?.includes(id)) return { pipeline, stage: null, failed: false };
+  }
+  return null;
+}
+
 // What run `view` is of, for its card: the notes sent in it, else the issue or pull
 // request its lane works on and its stage of that lane ("#10 Reviewer 1"), else "".
 export function runWork(view, pipelines) {
   if (view.notes.length > 0) return view.notes.join(" ");
-  for (const pipeline of pipelines) {
-    const stage = pipeline.stages?.find((one) => one.runId === view.id);
-    if (stage) return `#${pipeline.number} ${stage.label}`;
-    // One a retry or a plan asked for again took the place of.
-    if (pipeline.id === view.id || pipeline.historyRunIds?.includes(view.id)) {
-      return `#${pipeline.number}`;
-    }
-  }
-  return "";
+  const of = stageRunOf(view.id, pipelines);
+  if (!of) return "";
+  return of.stage ? `#${of.pipeline.number} ${of.stage.label}` : `#${of.pipeline.number}`;
+}
+
+// Run `run`'s state for its card, `{ text, tone, word }` as `statusLine` and `statusWord` give
+// it, unless the run ended its turn and the lane stage it ran failed all the same: a Plan Judge
+// that gave no verdict, or a stage whose reply could not be read. The card then says the stage
+// failed, as its pipeline does.
+export function runCardLine(run, pipelines) {
+  const line = statusLine(run);
+  const of = line.tone === "done" ? stageRunOf(run.id, pipelines) : null;
+  if (!of?.failed) return { ...line, word: statusWord(run) };
+  return { text: `${of.stage?.label ?? "Its stage"} failed`, tone: "failed", word: "Failed" };
 }

@@ -1493,7 +1493,11 @@ view on 2026-11-23.
 The Run tab (`ui/run-tab.js`) lists the runs of notes, newest first, one card each (an
 analysis run is not one: `GET /api/run` never gives it as the latest, and the tab leaves it
 out): the status's icon, the run id, the agent, the notes sent, and the status
-(`GET /api/runs` gives the ids).
+(`GET /api/runs` gives the ids). A lane's stage run has no notes: its card names the item and
+the stage ("#33 Plan Judge & Proposals"), a run a retry or a revised plan took the place of
+too, which the pipeline keeps with its stage and its failure (`earlierTries`). A run that
+ended its turn while its stage failed all the same, such as a Plan Judge that gave no
+verdict, says Failed, as its pipeline does.
 A card opens the run's dialog, which holds everything about it: the plan, one card per note
 (it opens the note's detail), one card per step (it opens the step whole: its command, diffs
 and output, with the arrow keys or ‹ › to move between steps and the run's id to go back),
@@ -2238,7 +2242,12 @@ engineer turns on one by one.
   Discard stops the pipeline and discards its thread; a stage run under way is asked to stop
   first, ended if it has not after 3 seconds, and the thread discarded once it has. A gate in
   a repository this window holds no project for is only stopped in its file; its thread is
-  discarded from that project. Stopping a run of the pipeline's thread stops the pipeline, but
+  discarded from that project. A pipeline whose thread ended so, or was discarded or applied
+  since, has no worktree for a stage to run in: its Retry is refused, saying to start a new
+  lane, and not offered (its card says Discarded). An issue whose plan was discarded reads on
+  the Hub as one not started: its Triage stage and the lane picker lead, and its last-run row
+  says the lane was discarded. The pipeline stays Stopped; the thread's state tells it apart
+  (`threadState` on the Hub), so one discarded before this reads the same. Stopping a run of the pipeline's thread stops the pipeline, but
   not one waiting at its gate: the run stopped then is a follow-up the engineer asked. A pull
   request's review is of its head as fetched (`pull/<n>/head`) next to its diff, so the code
   reviewed and the lines commented on are of one commit; the Hub's last-synced head serves

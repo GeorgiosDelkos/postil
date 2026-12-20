@@ -689,6 +689,11 @@ fn a_retry_restarts_a_failed_pipeline_s_failed_stage() {
             .any(|id| id == &first_run_id),
         "old failed run id should be archived in historyRunIds: {retried}"
     );
+    // With its stage and its failure, for the page to name and show it.
+    let earlier = &retried["earlierTries"][0];
+    assert_eq!(earlier["runId"], first_run_id.as_str(), "{retried}");
+    assert_eq!(earlier["stage"], 0, "{retried}");
+    assert!(earlier["error"].is_string(), "{retried}");
     let second_run_id = retried["stages"][0]["runId"].as_str().unwrap().to_owned();
     assert_ne!(
         second_run_id, first_run_id,
