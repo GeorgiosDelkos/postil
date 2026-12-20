@@ -67,6 +67,70 @@ const permission = (toolCallId) =>
     ],
   });
 
+// The tool calls of Grok 1.0.116 (`grok agent stdio`), in the shapes it sends. In Auto
+// permission mode, which it takes from the engineer's own settings, it decides each call
+// itself: it tells `pending_interaction` and `interaction_resolved` and never sends
+// `session/request_permission`. With `GROK_AUTO_PERMISSION_MODE=false` it starts in ask mode
+// and asks for each call but its read-only ones (`git status`), which run in any mode
+// (issue #272). Says how each call went, `[call] option; ` or `[call] itself; `, and runs
+// `echo hi > probe.txt` only when that was allowed.
+async function grokCalls(prefix) {
+  const asks = process.env.GROK_AUTO_PERMISSION_MODE === "false";
+  const bash = (command) => ({
+    kind: "execute",
+    title: `Execute \`${command}\``,
+    rawInput: { variant: "Bash", command, description: command, is_background: false },
+  });
+  const calls = [
+    { name: "git status --short", readOnly: true, ...bash("git status --short") },
+    { name: "echo hi > probe.txt", ...bash("echo hi > probe.txt") },
+    {
+      name: "https://example.com/",
+      kind: "fetch",
+      title: "Fetch: https://example.com/",
+      rawInput: { variant: "WebFetch", url: "https://example.com/" },
+    },
+    { name: "git merge --no-edit HEAD", ...bash("git merge --no-edit HEAD") },
+    { name: "git push origin HEAD", ...bash("git push origin HEAD") },
+  ];
+  for (const [index, call] of calls.entries()) {
+    const toolCallId = `${prefix}-${index}`;
+    const { kind, title, rawInput } = call;
+    update({ sessionUpdate: "tool_call", toolCallId, title: "run_terminal_command", rawInput });
+    const told = (sessionUpdate) =>
+      send({
+        method: "_x.ai/session_notification",
+        params: { sessionId: "S1", update: { sessionUpdate, tool_call_id: toolCallId } },
+      });
+    told("pending_interaction");
+    let answer = "itself";
+    if (asks && !call.readOnly) {
+      const reply = await ask("session/request_permission", {
+        sessionId: "S1",
+        toolCall: { toolCallId, kind, title, rawInput },
+        options: [
+          { optionId: "always-allow", name: "Yes, and don't ask again", kind: "allow_always" },
+          { optionId: "allow-once", name: "Yes, proceed", kind: "allow_once" },
+          { optionId: "reject-once", name: "No", kind: "reject_once" },
+          { optionId: "reject-always", name: "No, and don't ask again", kind: "reject_always" },
+        ],
+      });
+      answer = reply.result.outcome.optionId;
+    }
+    told("interaction_resolved");
+    const runs = ["itself", "allow-once", "always-allow"].includes(answer);
+    if (runs && call.name === "echo hi > probe.txt") {
+      writeFileSync(`${process.cwd()}/probe.txt`, "hi\n");
+    }
+    update({
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: runs ? "completed" : "failed",
+    });
+    say(`[${call.name}] ${answer}; `);
+  }
+}
+
 // A form question, as Claude's adapter asks one (AskUserQuestion): one single-select field
 // and its free-text companion. `method` is the name ACP's unstable schema gives at the pinned
 // commit, or the one Claude's adapter sends.
@@ -474,6 +538,7 @@ async function prompt(id, params) {
     case "pipeline-pr-refused":
     case "pipeline-pr-strays":
     case "pipeline-asks-github":
+    case "pipeline-grok":
     case "pipeline-planner-edits":
     case "pipeline-unreported": {
       const promptText = blocks[0] ?? "";
@@ -550,6 +615,10 @@ async function prompt(id, params) {
           });
           say(`[${command}] ${answer.result.outcome.optionId}; `);
         }
+        writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
+      } else if (scenario === "pipeline-grok") {
+        // An implementer that is Grok.
+        await grokCalls(`grok${prompts}`);
         writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
       } else if (scenario === "pipeline-describes") {
         // An implementer that says what it would change, and changes no file.
@@ -922,6 +991,10 @@ async function prompt(id, params) {
       // A new file in a folder of its own: outside the patterns of a sparse checkout.
       mkdirSync(`${process.cwd()}/outside`, { recursive: true });
       writeFileSync(`${process.cwd()}/outside/new.md`, `prompt ${prompts}\n`);
+      return send({ id, result: { stopReason: "end_turn" } });
+    case "grok":
+      // Grok in an ask.
+      await grokCalls(`grok${prompts}`);
       return send({ id, result: { stopReason: "end_turn" } });
     case "asks-to-edit": {
       // An ask's agent (src/notes.rs, `ask_prompt`) that asks to edit, then to read, says how

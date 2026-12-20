@@ -73,8 +73,8 @@ directory, and that rule holds here.
 - **A read-only thread clones no build folders,** cannot be applied or opened as a pull
   request, and is freed when its work is done: an analysis's as its run ends, an ask's when
   its note is resolved or deleted.
-- **Read-only as reviewers are.** Postil rejects every tool call but reads, searches, fetches
-  and thinking. An agent set to edit without asking is caught as its turn ends, by the edits
+- **Read-only as reviewers are.** Postil rejects every tool call but reads, searches and
+  thinking; a fetch is rejected too. An agent set to edit without asking is caught as its turn ends, by the edits
   its run reports; the worktree is reset and the run says so, as a proposing reviewer's does
   today. An analysis that edited stores nothing. An ask that edited shows its answer under
   that notice.

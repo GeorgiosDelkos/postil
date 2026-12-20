@@ -605,7 +605,7 @@ since 2026-07-20 and changes how a turn ends; the app does not negotiate it.
 | app to agent | `session/prompt` | The notes. The response's `stopReason` ends the turn; its token counts (`usage`, or Grok's `_meta.usage`) and per-turn cost (Grok's `_meta.usage.costUsdTicks`) go to the usage ledger. |
 | app to agent | `session/cancel` | `Esc`. Every pending permission request is answered `cancelled`, every open question `cancel`. |
 | agent to app | `session/update` | Shown only during a turn: ACP sends a turn's updates before its reply, and one between turns belongs to no run. `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, and `usage_update` (context fill and the session's cumulative cost, for the usage ledger, never shown in the run panel). Other kinds, and kinds or enum values newer than the pinned schema, are ignored or read as "other". |
-| agent to app | `session/request_permission` | Answered at once with the allow option (once, else always); in a run that only reads, a tool call that is not a read, search, fetch or think is answered with the reject option instead. With no such option, it waits for the engineer. A request between turns is answered cancelled, and one whose id is already open is refused. |
+| agent to app | `session/request_permission` | Answered at once with the allow option (once, else always); in a run that only reads, a tool call that is not a read, search or think (or a hippius-mem read) is answered with the reject option instead; a fetch is rejected there too, so text the run reads cannot send local files out in a URL. With no such option, it waits for the engineer. A request between turns is answered cancelled, and one whose id is already open is refused. |
 | agent to app | `elicitation/create`, `session/create_elicitation` | A question as a form; the reply is `accept` with the form's values, `decline` (skipped), or `cancel`. Unstable in ACP; the first name is the schema's at the pinned commit, the second Claude's adapter's. A URL question, or a form with no fields, is refused. |
 | agent to app | `$/cancel_request` | The agent withdraws a request: an open permission request or question closes, answered `cancelled` or `cancel`. |
 
@@ -643,11 +643,39 @@ and notifications it does not know (Grok's `_x.ai/...`, Claude's `_auth/...`) ar
 Every permission request of a run that may write is allowed, whatever the tool call: the owner
 decided on 2026-11-23 that runs go without permission prompts, and that only the agent's
 questions stop for the engineer. A run that only reads (an ask, an analysis, a memory draft)
-has its reads, searches, fetches and thinking allowed, and every other tool call rejected. A request is allowed once when the agent offers that, else always; one with no
+has its reads, searches and thinking allowed (and hippius-mem's reads), and every other tool
+call rejected, a fetch included: a prompt injected into what the run reads (an issue, a pull
+request, a file) could otherwise send local files out in a URL (`is_read_only_tool_call`,
+`src/run/events.rs`). A request is allowed once when the agent offers that, else always; one with no
 allow option waits, as before. Postil advertises form questions because Claude's adapter
 otherwise sends its questions (`AskUserQuestion`) as permission requests, which auto-allow
 would wave through unanswered (checked in claude-agent-acp at 130fbbc, `src/v1/acp-agent.ts`).
 How Grok asks a question is not checked yet.
+
+Grok (1.0.116) asks only in its ask mode. In Auto mode, which it takes from the engineer's own
+settings (a Claude `defaultMode` of `"auto"` in `~/.claude/settings.json` is enough), its own
+classifier decides each tool call: it tells `_x.ai/session_notification` `pending_interaction`
+and `interaction_resolved`, and never sends `session/request_permission`, so no gate of
+Postil's (a run that only reads, the merge guard, the GitHub-write guard) saw a Grok run (issue
+#272). `--permission-mode default` and a session's `_meta.autoMode: false` do not lift that
+mode; the environment variable `GROK_AUTO_PERMISSION_MODE=false` does (Grok's documentation
+names it beside `auto_mode.enabled`, and it outranks every settings file of Grok's but a
+requirements file). Postil sets it for every agent it starts, its runs, Hub evaluations and
+model listing alike (`src/acp/connection.rs`, `Process::spawn`; the other agents do not read
+it, and an engineer's own value of it is replaced), and Grok then asks for its commands, its
+fetches (`web_fetch`, kind `fetch`) and, as its own documentation says, its edits, which the
+gates answer as any agent's (checked 2026-12-20 with a plain ACP client: `echo hi >
+probe.txt`, `git merge` and `web_fetch` each sent a request). In a run that may write, that
+answer is allow, so Grok's own classifier no longer stands between it and a command, as no
+classifier stands for any other agent there. What Grok runs without asking in any mode still
+passes unseen: its read-only tools (`read_file`, `list_dir`, `grep`, and its web search, which
+runs on xAI's side, reports kind `search`, and can open a page by its URL, so a Grok run that
+only reads can still send what it read out in a URL), its list of read-only shell commands
+(`git status`, `ls`, `cat` and the like) and bare `mkdir` and `touch`, an `allow` rule or an
+"always allow" grant of the engineer's own Grok settings, always-approve when the engineer
+turned it on there, and Auto mode pinned on in a Grok requirements file. What one of those
+changes in the worktree of a run that only reads is undone as its turn ends
+(`undo_read_only`), as any agent's is.
 
 ### The prompt
 
@@ -893,7 +921,7 @@ no edit named that differ between its snapshots: a command wrote them, and repor
 has no text to show, or is past the 64 shown, is named. Decided with the owner on 2026-11-23:
 
 - **Every reviewer but the last proposes, read-only.** Postil rejects its tool calls but reads,
-  searches, fetches and thinking, and its prompt says not to change files. That stops only
+  searches and thinking (a fetch is rejected too), and its prompt says not to change files. That stops only
   the calls an agent asks permission for; an agent set to edit without asking is caught when
   its turn ends, by the edits its run reports, and the review stops there. An edit made
   through a command reports none. The reviewer ends its reply with its findings as a JSON
@@ -1625,7 +1653,7 @@ Mac. Antigravity runs through its CLI, `agy`, which replaced the older `gemini` 
 | Claude | `claude` | `npx -y @agentclientprotocol/claude-agent-acp` | Adapter around Claude Code. |
 | Codex | `codex` | `npx -y @zed-industries/codex-acp` | Adapter. |
 | Antigravity | `agy` | `agy acp` | Native (`initialize` and `session/new` checked 2026-11-26, agy 1.5.18). |
-| Grok | `grok` | `grok agent stdio` | Native (checked 2026-11-22). |
+| Grok | `grok` | `grok agent stdio` | Native (checked 2026-11-22). Started with `GROK_AUTO_PERMISSION_MODE=false`, so it asks for its tool calls ("ACP integration"). |
 | OpenCode | `opencode` | `opencode acp` | Native. |
 
 Cursor's CLI (`cursor-agent`) had no ACP mode on 2026-11-22, so it is not in the catalog.
@@ -2071,7 +2099,8 @@ engineer turns on one by one.
   search`). The answer to a permission request is one of the options the agent offered, so a
   refusal carries no words of its own: the prompt is where the agent is told why. The gate
   sees only what an agent asks permission for, as the command it shows: an agent whose own
-  permission mode runs commands without asking, a script file that calls `gh`, `curl` with a
+  permission mode runs commands without asking (Grok is started so that it asks: "ACP
+  integration"), a script file that calls `gh`, `curl` with a
   token of its own, a command built from a shell variable (`$GH issue create`), or an MCP
   tool under another name passes unseen, and the prompt is then the only guard. A thread of
   the engineer's own is not a pipeline's, and keeps `gh` and `git push`; Postil's own `gh`

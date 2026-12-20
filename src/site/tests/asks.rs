@@ -103,6 +103,35 @@ fn an_ask_runs_read_only_in_a_thread_of_its_own_and_logs_no_report() {
     );
 }
 
+/// Grok decides its own tool calls in Auto permission mode, which it takes from the
+/// engineer's settings; Postil starts it with that mode off, so it asks, and an ask's gate
+/// refuses its command and its fetch. Its read-only commands run without asking in any mode
+/// (issue #272).
+#[test]
+fn grok_in_an_ask_is_asked_for_its_calls_and_refused_its_command_and_fetch() {
+    let repo = TempRepo::new("ask-grok");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "grok");
+
+    ask(&site, "Why?");
+    let run = wait_for(&site, &nudges, "ended");
+    let said = run.to_string();
+    for (call, answer) in [
+        ("git status --short", "itself"),
+        ("echo hi > probe.txt", "reject-once"),
+        ("https://example.com/", "reject-once"),
+        ("git merge --no-edit HEAD", "reject-once"),
+        ("git push origin HEAD", "reject-once"),
+    ] {
+        assert!(
+            said.contains(&format!("[{call}] {answer}; ")),
+            "{call}: {said}"
+        );
+    }
+    let worktree = PathBuf::from(thread(&site, "R1")["path"].as_str().unwrap());
+    assert!(!worktree.join("probe.txt").exists());
+}
+
 #[test]
 fn the_prompt_of_an_ask_asks_for_no_change_and_quotes_its_lines_file_or_folder() {
     let repo = TempRepo::new("ask-prompt");

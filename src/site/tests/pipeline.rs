@@ -1677,6 +1677,31 @@ fn a_pipeline_s_agent_is_refused_github_writes_and_pushes_and_allowed_its_reads(
     }
 }
 
+/// Grok as a pipeline's implementer asks for its calls, since Postil starts it with Auto
+/// permission mode off, so the merge and push gates refuse its `git merge` and `git push`
+/// while its other command and its fetch are allowed (issue #272).
+#[test]
+fn grok_as_a_pipeline_s_agent_is_refused_its_merge_and_push() {
+    let repo = TempRepo::new("lane-grok");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-grok");
+    let id = start(&site, &issue("easy", 61, false));
+    wait_for_pipeline(&site, &nudges, &id, "completed");
+    let said = get_json(&site, &format!("{RUN}?id={id}")).to_string();
+    for (call, answer) in [
+        ("git status --short", "itself"),
+        ("echo hi > probe.txt", "allow-once"),
+        ("https://example.com/", "allow-once"),
+        ("git merge --no-edit HEAD", "reject-once"),
+        ("git push origin HEAD", "reject-once"),
+    ] {
+        assert!(
+            said.contains(&format!("[{call}] {answer}; ")),
+            "{call}: {said}"
+        );
+    }
+}
+
 /// A thread of the engineer's own, no pipeline's, keeps its agent's `gh` and `git push`:
 /// what it asks for there is the engineer's to have asked.
 #[test]
