@@ -38,6 +38,7 @@ import {
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import {
+  CONFIRM_AFTER_MS,
   actOnSecondClick,
   agentLogoIcon,
   el,
@@ -3264,6 +3265,8 @@ export function hubView({
           holdButton("trash", "Discard the plan", discard, {
             key: `discard-gate:${pipe.id}`,
             disabled: ui.discarding.has(discardKey),
+            // A double click is not two, as at the open project's gate.
+            confirmAfter: CONFIRM_AFTER_MS,
           }),
         );
       }

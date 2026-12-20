@@ -23,14 +23,21 @@ export function iconButton(icon, label, run, { key = null, disabled = false, pre
 }
 
 // An icon button for what cannot be taken back: held down, or clicked twice, it runs `act`.
-// `armKey`, which names what it acts on, keeps it armed when the view is drawn again
-// (dom.js, `actOnSecondClick`).
-export function holdButton(icon, label, act, { key = null, disabled = false, armKey = null } = {}) {
+// `armKey`, which names what it acts on, keeps it armed when the view is drawn again, and
+// `confirmAfter` lets no second click act sooner than that after the first, so a double click
+// does not (dom.js, `actOnSecondClick`).
+export function holdButton(
+  icon,
+  label,
+  act,
+  { key = null, disabled = false, armKey = null, confirmAfter = 0 } = {},
+) {
   const button = iconButton(icon, `${label} (hold, or click twice)`, null, { key, disabled });
   button.setAttribute("aria-label", label);
   const say = (text) => button.setAttribute("aria-label", text);
   actOnSecondClick(button, {
     armKey,
+    confirmAfter,
     arm: () => {
       button.classList.add("is-armed");
       say(`Confirm ${label}`);
