@@ -343,6 +343,16 @@ pub(super) struct Header {
     pub(super) plan: Option<String>,
 }
 
+impl Header {
+    /// Whether the run only reads: every tool call it asks for but a read is refused, and its
+    /// agent starts with no way to the web it would take unasked (`agents::launch_args`).
+    /// So does a run whose thread or stage only reads ([`Header::read_only`]), and a reviewer
+    /// that proposes, whose review a Stop ending its chain does not make a judge.
+    pub(super) fn only_reads(&self) -> bool {
+        self.read_only || self.review.as_ref().is_some_and(|stage| !stage.judges())
+    }
+}
+
 /// What a new run is: a send of notes, a reviewer's stage, a follow-up, an analysis, a
 /// memory draft, or a planning session turn. One value, so a header never holds two of them.
 #[derive(Debug)]

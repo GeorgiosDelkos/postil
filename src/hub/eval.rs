@@ -1162,6 +1162,7 @@ fn run_single_evaluation(
         timeout: EVAL_START_TIMEOUT,
         // macOS Seatbelt read-only containment: denies live repo writes and credential reads.
         sandbox: SandboxMode::ReadOnly,
+        read_only: true,
     };
     let starting = match Agent::spawn(&launch, move |event| {
         handle_eval_event(event, &collector, &responder_cb);

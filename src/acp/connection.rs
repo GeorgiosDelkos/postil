@@ -68,6 +68,9 @@ pub(crate) struct Launch<'a> {
     /// so the agent CLI skips project hooks, `.mcp.json` servers, and auto-loaded repo
     /// instructions inside the checkout.
     pub(crate) sandbox: crate::sandbox::SandboxMode,
+    /// Whether the run only reads: an agent that would reach the web on its own is started
+    /// without it ([`agents::launch_args`]).
+    pub(crate) read_only: bool,
 }
 
 /// What the agent reports, in the order it reported it. Delivered on the agent's reader
@@ -1072,6 +1075,7 @@ impl Process {
         let program = words
             .next()
             .ok_or_else(|| Error::BadRequest("the agent has no command".to_owned()))?;
+        let words = agents::launch_args(program, words, launch.read_only);
         let path = agents::find_program(program, launch.search_path).ok_or_else(|| {
             Error::AgentNotFound {
                 program: program.to_owned(),

@@ -42,6 +42,7 @@ fn start_command(command: &str, timeout: Duration) -> Result<(Agent, Receiver<Ev
         mcp_servers: &[],
         timeout,
         sandbox: crate::sandbox::SandboxMode::None,
+        read_only: false,
     };
     let agent = Agent::spawn(&launch, move |event| drop(sender.send(event)))?
         .open_session(None)?
@@ -65,6 +66,7 @@ fn open(command: &str, session: Option<&str>) -> Result<(Opened, Receiver<Event>
         mcp_servers: &[],
         timeout: WAIT,
         sandbox: crate::sandbox::SandboxMode::None,
+        read_only: false,
     };
     let starting = Agent::spawn(&launch, move |event| drop(sender.send(event)))?;
     let opened = match session {
@@ -663,6 +665,7 @@ fn a_repository_path_that_is_not_utf8_is_refused_before_an_agent_starts() {
         mcp_servers: &[],
         timeout: WAIT,
         sandbox: crate::sandbox::SandboxMode::None,
+        read_only: false,
     };
     let error = Agent::spawn(&launch, drop).unwrap_err().to_string();
     assert!(error.contains("is not UTF-8"), "{error}");
@@ -975,6 +978,7 @@ fn a_starting_agent_can_be_stopped_from_another_thread() {
         // Far longer than the test: only the stop can end the wait.
         timeout: Duration::from_secs(600),
         sandbox: crate::sandbox::SandboxMode::None,
+        read_only: false,
     };
     let starting = Agent::spawn(&launch, |_| {}).unwrap();
     let stopper = starting.stopper();

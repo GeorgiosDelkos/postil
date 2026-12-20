@@ -205,6 +205,7 @@ impl Runner {
                 mcp_servers: servers,
                 timeout: START_TIMEOUT,
                 sandbox: crate::sandbox::SandboxMode::for_untrusted(pending.untrusted_checkout),
+                read_only: pending.run.state().header.only_reads(),
             };
             // Weak: the runner owns the agent, whose reader thread owns this callback.
             let events = Arc::downgrade(self);

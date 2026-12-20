@@ -669,13 +669,21 @@ probe.txt`, `git merge` and `web_fetch` each sent a request). In a run that may 
 answer is allow, so Grok's own classifier no longer stands between it and a command, as no
 classifier stands for any other agent there. What Grok runs without asking in any mode still
 passes unseen: its read-only tools (`read_file`, `list_dir`, `grep`, and its web search, which
-runs on xAI's side, reports kind `search`, and can open a page by its URL, so a Grok run that
-only reads can still send what it read out in a URL), its list of read-only shell commands
-(`git status`, `ls`, `cat` and the like) and bare `mkdir` and `touch`, an `allow` rule or an
-"always allow" grant of the engineer's own Grok settings, always-approve when the engineer
-turned it on there, and Auto mode pinned on in a Grok requirements file. What one of those
-changes in the worktree of a run that only reads is undone as its turn ends
-(`undo_read_only`), as any agent's is.
+runs on xAI's side, reports kind `search`, and can open a page by its URL), its list of
+read-only shell commands (`git status`, `ls`, `cat` and the like) and bare `mkdir` and
+`touch`, an `allow` rule or an "always allow" grant of the engineer's own Grok settings,
+always-approve when the engineer turned it on there, and Auto mode pinned on in a Grok
+requirements file. What one of those changes in the worktree of a run that only reads is
+undone as its turn ends (`undo_read_only`), as any agent's is. Its web search would let a run
+that only reads send what it read out in a URL, so such a run (an ask, a Plan or Plan Judge
+stage, a proposing reviewer, a Hub evaluation) starts Grok without it (issue #287): a command
+`grok … agent … stdio` gets `--disable-web-search`, a flag of `grok` itself that goes before
+`agent` (`agent stdio` refuses it) and drops the `web_search` and `web_fetch` tools, and
+`--no-leader` after `agent`, as a shared leader process keeps the tools it started with and
+the flag has no effect there (`agents::launch_args`, from `Process::spawn`; checked against
+Grok 1.0.116's `--help` and its built-in documentation on 2026-12-20). A command that asks for
+`--leader` then fails to start, as Grok refuses the two together, and a command of another
+shape is started as it is. A run that may write keeps web search.
 
 ### The prompt
 
@@ -1653,7 +1661,7 @@ Mac. Antigravity runs through its CLI, `agy`, which replaced the older `gemini` 
 | Claude | `claude` | `npx -y @agentclientprotocol/claude-agent-acp` | Adapter around Claude Code. |
 | Codex | `codex` | `npx -y @zed-industries/codex-acp` | Adapter. |
 | Antigravity | `agy` | `agy acp` | Native (`initialize` and `session/new` checked 2026-11-26, agy 1.5.18). |
-| Grok | `grok` | `grok agent stdio` | Native (checked 2026-11-22). Started with `GROK_AUTO_PERMISSION_MODE=false`, so it asks for its tool calls ("ACP integration"). |
+| Grok | `grok` | `grok agent stdio` | Native (checked 2026-11-22). Started with `GROK_AUTO_PERMISSION_MODE=false`, so it asks for its tool calls, and, in a run that only reads, with `--disable-web-search` and `--no-leader` ("ACP integration"). |
 | OpenCode | `opencode` | `opencode acp` | Native. |
 
 Cursor's CLI (`cursor-agent`) had no ACP mode on 2026-11-22, so it is not in the catalog.

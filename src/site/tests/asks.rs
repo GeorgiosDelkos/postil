@@ -132,6 +132,56 @@ fn grok_in_an_ask_is_asked_for_its_calls_and_refused_its_command_and_fetch() {
     assert!(!worktree.join("probe.txt").exists());
 }
 
+/// A site on `repo` whose agent is Grok by its own command line, `grok agent stdio`, played by
+/// the fake agent's "grok-cli" behind a `grok` program of its own.
+fn grok_cli_site(repo: &TempRepo) -> (Site, mpsc::Receiver<()>) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (site, nudges) = run_site(repo, "plain");
+    // Inside the git directory, where no file listing sees it and the repository's drop
+    // removes it.
+    let bin = repo.root.join(".git/test-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let grok = bin.join("grok");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-agent.mjs");
+    let wrapper = format!(
+        "#!/bin/sh\nexec node {} grok-cli \"$@\"\n",
+        script.display()
+    );
+    fs::write(&grok, wrapper).unwrap();
+    fs::set_permissions(&grok, fs::Permissions::from_mode(0o755)).unwrap();
+    let command = format!("{} agent stdio", grok.display());
+    set_agents(&site, &[("Grok CLI", &command)], "Grok CLI");
+    (site, nudges)
+}
+
+/// Grok searches the web without asking in every permission mode, and its search opens any
+/// URL: an ask starts it with web search off, in a process of its own, while a run that may
+/// write keeps it (issue #287).
+#[test]
+fn grok_in_an_ask_starts_with_web_search_off() {
+    let repo = TempRepo::new("ask-grok-no-web");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = grok_cli_site(&repo);
+
+    ask(&site, "Why?");
+    let run = wait_for(&site, &nudges, "ended");
+    let words = said(&run);
+    assert!(
+        words.contains(&"argv --disable-web-search agent --no-leader stdio".to_owned()),
+        "{words:?}"
+    );
+    assert!(words.contains(&"web search off".to_owned()), "{words:?}");
+
+    post_note(&site, "a.txt", 1, 1, "one");
+    let (status, body) = send(&site, &["N2"]);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run = wait_for_run(&site, &nudges, "R2");
+    let words = said(&run);
+    assert!(words.contains(&"argv agent stdio".to_owned()), "{words:?}");
+    assert!(words.contains(&"web search on".to_owned()), "{words:?}");
+}
+
 #[test]
 fn the_prompt_of_an_ask_asks_for_no_change_and_quotes_its_lines_file_or_folder() {
     let repo = TempRepo::new("ask-prompt");
