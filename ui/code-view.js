@@ -8,6 +8,7 @@ import { attachDictation } from "./dictation.js";
 import {
   $,
   appendTokens,
+  countText,
   copyText as copyToClipboard,
   el,
   isComposing,
@@ -350,10 +351,13 @@ export function codeView({
         { label: "Markdown view" },
       );
       keepFocus(meta, () =>
-        meta.replaceChildren(toggle, el("span", "meta-counts", `${state.file.lines.length} lines`)),
+        meta.replaceChildren(
+          toggle,
+          el("span", "meta-counts", countText(state.file.lines.length, "line")),
+        ),
       );
     } else {
-      meta.textContent = state.file ? `${state.file.lines.length} lines` : "";
+      meta.textContent = state.file ? countText(state.file.lines.length, "line") : "";
     }
   }
 

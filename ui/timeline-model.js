@@ -71,23 +71,18 @@ function mapReadinessTone(tone) {
   return "neutral";
 }
 
-// Works on both full `PipelineStage` (has `.kind`) and compact `HubPipelineStageSummary` (label).
+// Both a full `PipelineStage` and the Hub's `HubPipelineStageSummary` carry `kind`; labels are
+// not read, as lanes reword them.
 function isPlanStageEntry(stage) {
-  if (!stage) return false;
-  if (stage.kind) return stage.kind === "plan";
-  return stage.label === "Architect" || stage.label === "Context & Architecture";
+  return stage?.kind === "plan";
 }
 
 function isPlanJudgeStageEntry(stage) {
-  if (!stage) return false;
-  if (stage.kind) return stage.kind === "planJudge";
-  return stage.label === "Plan Judge";
+  return stage?.kind === "planJudge";
 }
 
 function isImplementStageEntry(stage) {
-  if (!stage) return false;
-  if (stage.kind) return stage.kind === "implement";
-  return stage.label === "Implementer" || stage.label === "Fixer";
+  return stage?.kind === "implement";
 }
 
 function isPlanningPhase(pipeline) {

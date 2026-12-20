@@ -39,7 +39,8 @@ edits in isolated worktrees.
    dropped on the window opens too. A folder outside any repository gets an offer to make it one (`git init`). One
    window shows one project; opening another replaces it, and the project name in the top bar
    leads back to the projects. The file list comes from `git ls-files` plus untracked
-   files that are not ignored.
+   files that are not ignored; the tree also keeps each file deleted and not yet committed,
+   whether only on the disk or staged (`git rm`, a rename's source), with its `D`.
 2. **Read.** A file tree on the left, a fuzzy finder on `Cmd-P`, one code pane with syntax colors.
    Diff in the dock shows every uncommitted change against `HEAD` (against nothing before the first
    commit), new files included unless git cannot read them all, which the view then says, in the
@@ -331,7 +332,7 @@ one more moving part whose only job is to schedule a handful of tasks.
 | `ui/settings.js`, `ui/settings-controls.js`, `ui/settings-dialog.js` | The settings dialog: its rules (tested with `node --test`), shared controls, and drawing. |
 | `ui/wizard.js`, `ui/wizard-dialog.js` | The first-run startup wizard: its rules (tested with `node --test`) and 4-step dialog. |
 | `ui/run.js`, `ui/run-panel.js` | The send step's and the run panel's rules (tested with `node --test`), and the run panel: `run-store.js` reads the runs, `run-tab.js` and `run-dialog.js` draw them. |
-| `ui/markdown.js`, `ui/markdown-view.js` | The Markdown and safe HTML subset an agent, a teammate or GitHub wrote. `markdown.js` reads it into blocks (tested with `node --test`): headings, nested lists and tasks, fenced code, tables, quotes and alerts, `<details>` (in GitHub's forms only: its tag at the start of a line with nothing or its `<summary>` after it, closed by `</details>` alone on a line or at the end of the line that opened it, so a sentence about the tag folds nothing), safe inline and block HTML (`<b>`, `<i>`, `<kbd>`, `<mark>`, `<table>`, `<ul>`/`<ol>`, `<h1>`–`<h6>`, `<a>`, `<img>`, etc. — never `innerHTML`, unsafe tags and URLs remain escaped text), and inline marks one inside another. `markdown-view.js` builds the elements (`fillMarkdown`), and every view that shows such text draws it through that inside unified rich prose cards (`.hub-insp-desc` / `.work-prose-card`): Hub descriptions, prompts, follow-ups, replies, findings, questions, thoughts, plans, notes, comments. A fenced block in a language the app has a grammar for is colored as the code pane colors a file, through `POST /api/highlight` once the block has settled, and a path that names a file of the repository (a link's address, or inline code such as `src/a.rs:12`) is a button that opens it in the code pane. A Markdown file opened in the code pane is drawn through the same two modules as a document (`fillMarkdown` with `document`, the pane's Rendered and Source switch), read as CommonMark reads a file where a reply is read as agents write one: a line break inside a paragraph is a space unless two spaces or a backslash end the line, a line of `=` or `-` under text makes it a heading, YAML front matter on the first line is a small table of its keys (or its text as written when it is more than `key: value` lines), an image that names an image file of the repository is drawn from `GET /api/image`, and GFM footnotes are raised numbers that jump to the notes listed at the end and back. Headings are `h1`–`h6` named by `data-md-anchor`, which links, footnotes and `#anchor` jumps go by: no element takes an `id` from the text. |
+| `ui/markdown.js`, `ui/markdown-view.js` | The Markdown and safe HTML subset an agent, a teammate or GitHub wrote. `markdown.js` reads it into blocks (tested with `node --test`): headings, nested lists and tasks, fenced code, tables, quotes and alerts, `<details>` (in GitHub's forms only: its tag at the start of a line with nothing or its `<summary>` after it, closed by `</details>` alone on a line or at the end of the line that opened it, so a sentence about the tag folds nothing), safe inline and block HTML (`<b>`, `<i>`, `<kbd>`, `<mark>`, `<table>`, `<ul>`/`<ol>`, `<h1>`–`<h6>`, `<a>`, `<img>`, etc. — never `innerHTML`, unsafe tags and URLs remain escaped text), and inline marks one inside another. `markdown-view.js` builds the elements (`fillMarkdown`), and every view that shows such text draws it through that inside unified rich prose cards (`.hub-insp-desc` / `.work-prose-card`): Hub descriptions, prompts, follow-ups, replies, findings, questions, thoughts, plans, notes, comments. A fenced block in a language the app has a grammar for is colored as the code pane colors a file, through `POST /api/highlight` once the block has settled, and a path that names a file of the repository (a link's address, percent-decoded as GitHub reads it so `%20` or a space inside `<…>` is a space of the name, or inline code such as `src/a.rs:12`) is a button that opens it in the code pane. A Markdown file opened in the code pane is drawn through the same two modules as a document (`fillMarkdown` with `document`, the pane's Rendered and Source switch), read as CommonMark reads a file where a reply is read as agents write one: a line break inside a paragraph is a space unless two spaces or a backslash end the line, a line of `=` or `-` under text makes it a heading, YAML front matter on the first line is a small table of its keys (or its text as written when it is more than `key: value` lines), an image that names an image file of the repository is drawn from `GET /api/image`, and GFM footnotes are raised numbers that jump to the notes listed at the end and back. Headings are `h1`–`h6` named by `data-md-anchor`, which links, footnotes and `#anchor` jumps go by: no element takes an `id` from the text. |
 | `ui/status.js`, `ui/note-dialog.js` | Each note's status from its run (tested with `node --test`), and the note detail dialog. |
 | `ui/usage.js`, `ui/usage-dialog.js` | The Usage dialog: its formatting rules (tested with `node --test`) and its drawing. |
 | `ui/diagram.js`, `ui/diagram-svg.js`, `ui/diagram-view.js` | The map: its rules (layout through dagre, a node's state, search, pan and zoom arithmetic, the stripes and chips a file shows (`fileMarks`, `innermost`) and the node of a code line, tested with `node --test`), pure SVG primitives, and the interactive canvas, keyboard, and node dialog. |
@@ -531,7 +532,10 @@ The app runs the `git` binary. No libgit2, no gitoxide.
   (the mode marks submodules and the tag skip-worktree entries; the list leaves out both a
   submodule and a skip-worktree file that is not on disk)
   and `--others --exclude-standard` for the untracked ones. Callers that ask at the same time
-  share one pair of calls (`Repo::files`).
+  share one pair of calls (`Repo::files`). `GET /api/repo` adds to it each path `git status`
+  has as deleted that the index no longer holds (a `git rm`, a rename's source:
+  `repo::with_staged_deletions`), so the tree shows a staged deletion as it shows one only on
+  the disk; `Repo::files` itself, which the map and the definitions read, leaves them out.
 - Snapshot before a run: `git add -A` and `git write-tree` against a temporary index file
   (`GIT_INDEX_FILE`). This captures the whole working tree, untracked files included, as one tree
   hash, and touches neither the real index nor the working tree.
@@ -1607,6 +1611,12 @@ engineer turns on one by one.
   branch or repository (decided in the redesign of 2026-12-17). The Repositories sheet chooses which
   repositories are listed, adds one and opens one in Code; the Autopilot sheet turns it on and
   lists what it did; the bell in the top bar opens the events.
+- **Another repository's pipeline is summed up, kinds and all.** The Hub sends each stage's
+  kind with its label (`HubPipelineStageSummary`), and the page tells plan, build and review
+  stages apart by kind only, as lanes reword their labels. An issue whose pipeline waits at
+  its Plan Gate (or drafts its plan) in a repository not open in this window has a Plan stage
+  that leads there ("The plan waits in …", Switch to it), before any Planning Mode plan
+  attached to the issue, which the Gate / Plan toggle still shows (`planGateOf`).
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. Only a selected repository has its items listed and is synced on the interval; an
   unselected one shows no items and is synced only by Sync all. Creating an issue from the

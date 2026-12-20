@@ -302,6 +302,9 @@ test("a place in a file as agents write it, and the file of the repository it na
   for (const written of ["https://a.io", "mailto:a@b.io", "#top", "two words.rs", "a.rs:x", ""]) {
     assert.equal(fileTarget(written), null, written);
   }
+  // A link's address may hold a space; a line break still ends it.
+  assert.deepEqual(fileTarget("my notes.md:4", { spaces: true }), { path: "my notes.md", line: 4 });
+  assert.equal(fileTarget("my\nnotes.md", { spaces: true }), null);
 
   const named = fileIndex(["ui/a.js", "src/a.js", "ui/dialog-parts.js", "Makefile"], "/repo");
   assert.equal(named("ui/a.js"), "ui/a.js");
@@ -503,6 +506,38 @@ test("a reply's file written from here or from the repository's root is a button
         basePath: "docs/guide.md",
       });
       assert.equal(outline(page.childNodes[0]), "p(button.md-file(abs) and span.md-ref(gone).)");
+    } finally {
+      setFileLinks(null);
+    }
+  }));
+
+test("a link to a file with a space or an encoded character in its name is a button", () =>
+  withDocument(() => {
+    const opened = [];
+    setFileLinks({
+      resolve: fileIndex(["README.md", "docs/new file ü.md", "docs/notes with spaces & ü.md"]),
+      open: (path, line) => opened.push([path, line]),
+    });
+    try {
+      const view = new FakeNode("div");
+      fillMarkdown(
+        view,
+        "[a](docs/new%20file%20%C3%BC.md) [b](<docs/notes with spaces & ü.md>) " +
+          "[c](docs/new%20file%20%C3%BC.md#L2) [d](docs/missing%20file.md) [e](%E0%A4%A.md) " +
+          "[f](docs/new%20file%20%C3%BC.md%3A2) `docs/new file ü.md`",
+        { document: true, basePath: "README.md" },
+      );
+      assert.equal(
+        outline(view.childNodes[0]),
+        "p(button.md-file(a) button.md-file(b) button.md-file(c) span.md-ref(d) " +
+          "span.md-ref(e) span.md-ref(f) code(docs/new file ü.md))",
+      );
+      for (const index of [0, 2, 4]) view.childNodes[0].childNodes[index].listeners.click();
+      assert.deepEqual(opened, [
+        ["docs/new file ü.md", null],
+        ["docs/notes with spaces & ü.md", null],
+        ["docs/new file ü.md", 2],
+      ]);
     } finally {
       setFileLinks(null);
     }

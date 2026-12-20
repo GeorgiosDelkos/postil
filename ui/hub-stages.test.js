@@ -5,6 +5,7 @@ import { ARMED_FOR_MS } from "./dom.js";
 import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
+  buildPlanBridgeStage,
   buildPrReadiness,
   buildReviewStage,
   CONFIRM_AFTER_MS,
@@ -18,6 +19,7 @@ import {
   markReadyTitle,
   MARK_READY_LABEL,
   MARK_READY_RAN_LABEL,
+  planGateOf,
   prArrivals,
   resolveEmbeddedTarget,
   reviewEmbedsBuild,
@@ -1174,4 +1176,80 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
   assert.equal(fixNoticeOf({ ...item, unpushedFix: null }, waits), null);
   assert.equal(fixNoticeOf({ ...item, isActiveRepo: false }, waits), null);
   assert.equal(fixNoticeOf(null, waits), null);
+});
+
+// #245: an issue of another repository whose pipeline waits at its Plan Gate, a Planning Mode
+// plan attached to it too. The Plan stage leads to that gate, not into the attached plan.
+test("a Plan Gate of another repository leads there before an attached plan", () => {
+  const issue = {
+    id: "issue:/other::7",
+    kind: "issue",
+    isActiveRepo: false,
+    repoName: "other",
+    number: 7,
+    plan: { id: "P3", status: "ready" },
+    pipeline: {
+      id: "R40",
+      status: "awaitingGate",
+      currentStage: 1,
+      stages: [{ kind: "plan" }, { kind: "planJudge" }, { kind: "implement" }],
+    },
+  };
+  const plan = { id: "plan" };
+  assert.deepEqual(planGateOf(issue), { pipe: issue.pipeline, here: false });
+  assert.equal(resolveEmbeddedTarget(issue, plan), null);
+  assert.equal(hasDualPlanModes(issue, plan), true);
+  // Asked for, the attached plan is still there.
+  assert.equal(resolveEmbeddedTarget(issue, plan, { planSubMode: "plan" })?.key, "P3");
+
+  withPage(() => {
+    let switched = 0;
+    const card = buildPlanBridgeStage(issue, plan, {
+      gateElsewhere: true,
+      onOpenPlanSession: () => assert.fail("the attached plan is not offered"),
+      onSwitchRepo: () => (switched += 1),
+    });
+    assert.match(card.nodes[0].textContent, /The plan waits in other/);
+    assert.deepEqual(dockOf(card.acts), ["Switch to other!"]);
+    click(card.acts[0]);
+    assert.equal(switched, 1);
+    // Without the gate, the attached plan is the card, as before.
+    const attached = buildPlanBridgeStage(issue, plan, { onOpenPlanSession: () => {} });
+    assert.deepEqual(dockOf(attached.acts), ["Open the plan!"]);
+  });
+
+  // A pipeline of another repository past its plan (or never planned) does not take the stage.
+  const building = {
+    ...issue,
+    pipeline: { ...issue.pipeline, status: "running", currentStage: 2 },
+  };
+  assert.equal(planGateOf(building), null);
+  assert.equal(resolveEmbeddedTarget(building, plan)?.key, "P3");
+  assert.equal(hasDualPlanModes(building, plan), false);
+  // With no plan attached, its Plan stage does not say a plan waits there.
+  withPage(() => {
+    const card = buildPlanBridgeStage({ ...building, plan: null }, plan, { onSwitchRepo() {} });
+    assert.match(card.nodes[0].textContent, /It runs in other/);
+    assert.doesNotMatch(card.nodes[0].textContent, /plan waits/);
+    const easy = {
+      ...building,
+      plan: null,
+      pipeline: { id: "R41", status: "completed", stages: [{ kind: "implement" }] },
+    };
+    assert.match(buildPlanBridgeStage(easy, plan, {}).nodes[0].textContent, /It runs in other/);
+    const waiting = buildPlanBridgeStage({ ...issue, plan: null }, plan, {});
+    assert.match(waiting.nodes[0].textContent, /The plan waits in other/);
+  });
+  // One drafting its plan there does.
+  const drafting = {
+    ...issue,
+    pipeline: { ...issue.pipeline, status: "running", currentStage: 0 },
+  };
+  assert.deepEqual(planGateOf(drafting), { pipe: drafting.pipeline, here: false });
+
+  // In the open project, the gate is embedded as before.
+  const here = { ...issue, isActiveRepo: true };
+  assert.equal(resolveEmbeddedTarget(here, plan)?.key, "pipeline:R40");
+  assert.deepEqual(planGateOf(here, new Set(["R40"])), { pipe: here.pipeline, here: true });
+  assert.equal(planGateOf(here, new Set()), null);
 });

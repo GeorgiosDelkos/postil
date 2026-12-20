@@ -1499,12 +1499,17 @@ export function inline(text, { depth = 0, inLink = false } = {}) {
   return parts;
 }
 
+const FILE_TARGET = /^([^\s:#?*<>|"'`]+?)(?::(\d+)(?:[-:]\d+)?|#L(\d+)(?:-L?\d+)?)?$/;
+const SPACED_FILE_TARGET =
+  /^([^\t\n\v\f\r:#?*<>|"'`]+?)(?::(\d+)(?:[-:]\d+)?|#L(\d+)(?:-L?\d+)?)?$/;
+
 // A place in a file as agents write it: `src/a.rs`, `src/a.rs:12`, `src/a.rs:12-20`,
 // `src/a.rs:12:5` or `src/a.rs#L12-L20`, as `{ path, line }` with `line` null when it names
 // none. Null for what is no path: an address with a scheme, a page's `#anchor`, text with
-// spaces.
-export function fileTarget(written) {
-  const match = written.match(/^([^\s:#?*<>|"'`]+?)(?::(\d+)(?:[-:]\d+)?|#L(\d+)(?:-L?\d+)?)?$/);
+// spaces unless `spaces` allows them, as a Markdown link's address does
+// (`[a](<docs/my notes.md>)`).
+export function fileTarget(written, { spaces = false } = {}) {
+  const match = written.match(spaces ? SPACED_FILE_TARGET : FILE_TARGET);
   if (!match) return null;
   const line = match[2] ?? match[3];
   return { path: match[1], line: line === undefined ? null : Number(line) };

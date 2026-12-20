@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 use crate::hub::HubItem;
-use crate::lane::{Lane, WorkKind};
+use crate::lane::{Lane, StageKind, WorkKind};
 use crate::repo::{FileStamp, Repo};
 use crate::run::pipeline::{self, PipelineRun, PipelineStatus, StageStatus};
 use crate::sync::lock;
@@ -17,6 +17,9 @@ use crate::sync::lock;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HubPipelineStageSummary {
+    /// Its role, which the page reads to tell plan, build and review stages apart: labels
+    /// change as lanes are reworded.
+    pub(crate) kind: StageKind,
     pub(crate) label: String,
     pub(crate) agent: String,
     #[serde(default)]
@@ -124,6 +127,7 @@ impl PipelineBrief {
                 .stages
                 .iter()
                 .map(|s| HubPipelineStageSummary {
+                    kind: s.kind,
                     label: s.label.clone(),
                     agent: s.agent.clone(),
                     model: s.model.clone(),
@@ -529,7 +533,6 @@ mod tests {
 
     /// A custom lane's pipeline for issue #80, its one stage run by `run_id`.
     fn pipe(id: &str, status: PipelineStatus, created_at: u64, run_id: &str) -> PipelineRun {
-        use crate::lane::StageKind;
         use crate::run::pipeline::PipelineStageRecord;
         use crate::settings::CapabilityTier;
 
@@ -614,6 +617,30 @@ mod tests {
         assert_eq!(attached.id, "R6");
         assert_eq!(attached.status, PipelineStatus::Running);
         assert_eq!(attached.active_run_id.as_deref(), Some("R6"));
+    }
+
+    /// Each stage of the summary carries its kind, so the page tells a plan stage from a
+    /// build one whatever the lane calls it (#244).
+    #[test]
+    fn a_pipeline_summary_carries_each_stage_s_kind() {
+        let mut run = pipe("R7", PipelineStatus::AwaitingGate, 100, "R7");
+        let mut plan = run.stages[0].clone();
+        plan.kind = StageKind::Plan;
+        plan.label = "Architect / Planner".to_owned();
+        let mut judge = run.stages[0].clone();
+        judge.kind = StageKind::PlanJudge;
+        run.stages.insert(0, judge);
+        run.stages.insert(0, plan);
+        let brief = PipelineBrief::from_run(&run);
+        let summary = summarize_pipeline(&brief, &HashMap::new(), (None, None));
+        let kinds: Vec<_> = summary.stages.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            [StageKind::Plan, StageKind::PlanJudge, StageKind::Implement]
+        );
+        let json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(json["stages"][0]["kind"], "plan");
+        assert_eq!(json["stages"][1]["kind"], "planJudge");
     }
 
     /// Only a pipeline another process runs is marked for the page to read again on a timer:
