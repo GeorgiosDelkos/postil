@@ -705,15 +705,16 @@ as the default peer reviewer and judge, ended "Done" with no answer. A turn that
 with words after the refusal is no such stop, and is not asked again. Grok (1.0.116) ends
 its whole turn, as cancelled, on any rejected permission request (issue #295): its own
 documentation says rejecting a permission card "ends the turn and refuses the call", and
-every rejecting option it offers does, `reject_once` ("No, and tell Grok what to do differently") included. Its
-`reject_always` options would also save a deny rule into the engineer's Grok settings for the
-project, and its MCP requests offer `reject_once` alone. So an ask, a reviewer or a Plan
+every rejecting option it offers does, `reject_once` ("No, and tell Grok what to do
+differently") included. Its `reject_always` options would also save a deny rule into the
+engineer's Grok settings for the project, and its MCP requests offer `reject_once` alone. So an ask, a reviewer or a Plan
 Judge on Grok stopped at its first try at a fetch, a command or an MCP tool that writes, with
 no answer. The note (`go_on_prompt`) says the call was refused, that it will be refused again
 in any form, and to finish the task without it; the gate is not lifted, and the refused call
 is not retried for the agent. A run's agent is asked at most three times
-(`GO_ON_LIMIT`): one that still stops ends its run as stopped, and a pipeline's stage then
-says which refusal it stopped on. A Stop of the engineer's is never answered this way, nor a
+(`GO_ON_LIMIT`): one that still stops ends its run as its last turn ended, as stopped when
+that turn was cancelled and as done, with no answer, when it was `end_turn`, and a pipeline's
+stage then says which refusal it stopped on. A Stop of the engineer's is never answered this way, nor a
 rejection the engineer chose on the page, nor a turn that went on past the refusal (a word, or
 another call) before it ended, nor one that ends with a request still left to the engineer.
 

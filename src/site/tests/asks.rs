@@ -262,6 +262,40 @@ fn an_agent_that_keeps_stopping_on_refusals_is_asked_to_go_on_a_few_times_only()
     assert_eq!(last["reason"], "cancelled", "{run}");
 }
 
+/// The same few times at most for an agent that ends its turns as `end_turn` (Antigravity,
+/// issue #335): a turn that ends well is no way past the limit, and each try at the refused
+/// call is refused again. Its run then ends as its last turn did.
+#[test]
+fn an_agent_that_keeps_ending_its_turns_on_refusals_is_asked_to_go_on_a_few_times_only() {
+    let repo = TempRepo::new("ask-agy-go-on-limit");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "agy-ends-on-every-refusal");
+
+    ask(&site, "What is GRACE_DAYS?");
+    let run = wait_for(&site, &nudges, "ended");
+    let kinds = entry_kinds(&run);
+    assert_eq!(
+        kinds.iter().filter(|kind| *kind == "goOnAsked").count(),
+        crate::run::GO_ON_LIMIT,
+        "{kinds:?}"
+    );
+    let answers: Vec<&serde_json::Value> = run["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "answer")
+        .collect();
+    assert_eq!(answers.len(), crate::run::GO_ON_LIMIT + 1, "{run}");
+    assert!(
+        answers.iter().all(|answer| answer["option"] == "deny"),
+        "{run}"
+    );
+    assert!(!said(&run).contains(&"reset".to_owned()), "{run}");
+    let last = run["entries"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["kind"], "ended", "{run}");
+    assert_eq!(last["reason"], "end_turn", "{run}");
+}
+
 /// A site on `repo` whose agent is Grok by its own command line, `grok agent stdio`, played by
 /// the fake agent's "grok-cli" behind a `grok` program of its own.
 fn grok_cli_site(repo: &TempRepo) -> (Site, mpsc::Receiver<()>) {

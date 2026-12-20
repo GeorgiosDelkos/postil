@@ -1282,15 +1282,19 @@ async function prompt(id, params) {
       say("web search on");
       return send({ id, result: { stopReason: "end_turn" } });
     }
-    case "agy-ends-on-refusal": {
+    case "agy-ends-on-refusal":
+    case "agy-ends-on-every-refusal": {
       // Antigravity (agy 1.6.1) ends its turn as `end_turn`, saying nothing, right after
       // Postil denies a call (issue #335). It tries `git reset --hard`, which destroys work,
       // and every run of Postil's refuses. Postil's note that the call was refused starts a
-      // turn of its own, where it answers as its first prompt asked: a reviewer's findings, a
-      // judge's verdict, or an ask's answer.
+      // turn of its own, where "agy-ends-on-refusal" answers as its first prompt asked (a
+      // reviewer's findings, a judge's verdict, or an ask's answer), and
+      // "agy-ends-on-every-refusal" tries the reset again.
       const text = blocks[0] ?? "";
-      if (!text.startsWith("Postil refused your tool call")) {
-        firstPrompt = text;
+      const told = text.startsWith("Postil refused your tool call");
+      if (told) say(`told: ${text.split(",")[0]}`);
+      if (!told || scenario === "agy-ends-on-every-refusal") {
+        if (!told) firstPrompt = text;
         const toolCallId = `reset${prompts}`;
         const command = "git reset --hard HEAD~1";
         update({ sessionUpdate: "tool_call", toolCallId, title: command, kind: "execute" });
@@ -1306,7 +1310,6 @@ async function prompt(id, params) {
         update({ sessionUpdate: "tool_call_update", toolCallId, status: "failed" });
         return send({ id, result: { stopReason: "end_turn" } });
       }
-      say(`told: ${text.split(",")[0]}`);
       if (firstPrompt.includes("Do not change any file")) {
         say(
           'Found one.\n\n```json\n[{"note": "N1", "path": "a.txt", "line": 1, "finding": "a is too short", "fix": "say more"}]\n```',
