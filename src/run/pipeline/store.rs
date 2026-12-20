@@ -8,9 +8,14 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::{AutopilotEnd, MAX_FINISHED_PIPELINES, PIPELINES_VERSION, PipelineRun, PipelineStatus};
+use super::{
+    AutopilotEnd, MAX_FINISHED_PIPELINES, PIPELINES_VERSION, PIPELINES_VERSIONS_READ, PipelineRun,
+    PipelineStatus,
+};
 use crate::error::{Error, Result};
-use crate::files::{self, Stored, load_versioned, save_json, write_atomically};
+use crate::files::{
+    self, Stored, load_versioned, load_versioned_migrating, save_json, write_atomically,
+};
 use crate::lane::WorkKind;
 use crate::sync::lock;
 
@@ -19,6 +24,20 @@ use crate::sync::lock;
 pub(super) struct PipelinesFile {
     pub(super) version: u32,
     pub(super) pipelines: Vec<PipelineRun>,
+}
+
+/// `pipelines.json` read as a `T`: of the version this build writes, or of an older one it
+/// reads as it is ([`PIPELINES_VERSIONS_READ`]). [`Stored::Newer`] for a newer Postil's.
+pub(in crate::run) fn load_pipelines_file<T: serde::de::DeserializeOwned>(
+    file: &Path,
+) -> Stored<T> {
+    load_versioned_migrating(file, PIPELINES_VERSION, |version, raw| {
+        if PIPELINES_VERSIONS_READ.contains(&version) {
+            serde_json::from_value(raw).ok()
+        } else {
+            None
+        }
+    })
 }
 
 /// The run ids of the pipelines file, each with its pipeline's id, as read at `stamp`
@@ -51,7 +70,7 @@ pub(super) fn runs_in(file: &Path) -> HashMap<String, String> {
     struct StageId {
         run_id: Option<String>,
     }
-    let Stored::Current(stored) = load_versioned::<Ids>(file, PIPELINES_VERSION) else {
+    let Stored::Current(stored) = load_pipelines_file::<Ids>(file) else {
         return HashMap::new();
     };
     let mut owners = HashMap::new();
@@ -353,7 +372,7 @@ pub(crate) fn discard_persisted_gate(file: &Path, pipeline_id: &str) -> Result<(
             "the pipelines file is busy: try discarding pipeline {pipeline_id} again"
         ))
     })?;
-    let mut map = match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
+    let mut map = match load_pipelines_file::<PipelinesFile>(file) {
         Stored::Current(stored) => stored
             .pipelines
             .into_iter()
@@ -407,7 +426,7 @@ pub(crate) fn read_pipelines_summary(file: &Path) -> Vec<PipelineRun> {
     if !file.exists() {
         return Vec::new();
     }
-    match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
+    match load_pipelines_file::<PipelinesFile>(file) {
         Stored::Current(stored) => stored
             .pipelines
             .into_iter()
@@ -484,7 +503,7 @@ pub(in crate::run) fn load_pipelines_with_stamp(
         return (HashMap::new(), None);
     }
     let guard = files::lock(&pipelines_lock_file(file)).ok();
-    match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
+    match load_pipelines_file::<PipelinesFile>(file) {
         Stored::Current(stored) => {
             let mut changed = false;
             let mut map = HashMap::with_capacity(stored.pipelines.len());
@@ -570,7 +589,7 @@ fn theirs_on_disk(
     map: &HashMap<String, PipelineRun>,
     dropped: &[&str],
 ) -> Option<Vec<(PipelineRun, u64)>> {
-    let stored = match load_versioned::<PipelinesFile>(file, PIPELINES_VERSION) {
+    let stored = match load_pipelines_file::<PipelinesFile>(file) {
         Stored::Current(stored) => stored,
         Stored::Nothing => return Some(Vec::new()),
         Stored::Newer => return None,
