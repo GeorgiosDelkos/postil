@@ -227,6 +227,19 @@ test("Postil's ask for a missing report is a row, and the next turn's words a me
   assert.equal(items[2].text, "Done.");
 });
 
+test("an agent asked to go on after a refusal has a notice, and its next words a message of their own", () => {
+  const { items } = foldRun([
+    { kind: "message", text: "I will look at the taste" },
+    { kind: "goOnAsked", refused: "`hippius-mem__taste`" },
+    { kind: "message", text: "The title is Example Domain." },
+  ]);
+  assert.deepEqual(
+    items.map((item) => item.type),
+    ["message", "notice", "message"],
+  );
+  assert.match(items[1].text, /refused `hippius-mem__taste`, so Postil asked it to go on/);
+});
+
 test("a call the agent ran without asking is a notice after its step", () => {
   const { items } = foldRun([
     tool("t1", { title: "git push origin HEAD" }),

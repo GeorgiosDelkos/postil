@@ -98,6 +98,10 @@ pub(super) enum InThread<'a> {
 /// version is not read, as one that does not parse is not ([`parse_header`]).
 const LOG_VERSION: u32 = 10;
 
+/// How many times a run's agent that ended its turn on a refusal is asked to go on
+/// ([`Entry::GoOnAsked`]): an agent that keeps asking for what is refused ends its run.
+pub(crate) const GO_ON_LIMIT: usize = 3;
+
 /// One run and its log.
 pub(crate) struct Run {
     file: PathBuf,
@@ -528,6 +532,12 @@ pub(crate) enum Entry {
     /// read), and Postil asked it once, in the same session, for the report
     /// ([`crate::report::ASK_MISSING`]): the run goes on with that turn (issue #229).
     ReportAsked { problem: String },
+    /// Postil refused a tool call of the agent's (`refused` names it), and the agent ended its
+    /// turn as cancelled at once, with no word after the refusal: Grok ends its whole turn on
+    /// any rejected permission request (issue #295). Postil told it in the same session that
+    /// the call was refused and will be again, and asked it to go on without it
+    /// ([`GO_ON_LIMIT`] times at most in a run): the run goes on with that turn.
+    GoOnAsked { refused: String },
     /// The title and the text of the pull request, which the agent of a pipeline's writable
     /// run wrote between marks in its reply (`written::PULL_REQUEST`), logged with the run's
     /// end when its turn ended well. `block` is the marks and what is between them as the
@@ -1104,6 +1114,31 @@ impl Run {
         }
         state.usage.record_turn(tokens, cost);
         self.write(&mut state, Entry::ReportAsked { problem });
+        true
+    }
+
+    /// Asks this run's agent, whose turn just ended as cancelled on a refusal of Postil's
+    /// ([`RunState::stopped_on_refusal`]), to go on without the refused call, in a turn of its
+    /// own (`ask` is given what was refused, and is true once the prompt is sent), and logs it
+    /// ([`Entry::GoOnAsked`]), keeping what the turn that ended used (`tokens`, `cost`) for the
+    /// run's total. Under one hold of the state, so a run that ended, or that the engineer asked
+    /// to stop, meanwhile is asked nothing. False, with nothing logged, then or when `ask`
+    /// failed.
+    pub(super) fn record_go_on_asked(
+        &self,
+        tokens: Option<PromptUsage>,
+        cost: Option<UsageCost>,
+        ask: impl FnOnce(&str) -> bool,
+    ) -> bool {
+        let mut state = self.state();
+        let Some(refused) = state.stopped_on_refusal() else {
+            return false;
+        };
+        if !ask(&refused) {
+            return false;
+        }
+        state.usage.record_turn(tokens, cost);
+        self.write(&mut state, Entry::GoOnAsked { refused });
         true
     }
 
@@ -1759,6 +1794,73 @@ impl RunState {
                 .any(|entry| matches!(entry, Entry::ReportAsked { .. }))
     }
 
+    /// What Postil refused in this live run's turn, when the turn is to end as cancelled
+    /// because of it: the last request of the turn that was answered was answered with a
+    /// rejecting option, and the agent said nothing after it. `None` when the engineer asked
+    /// the run to stop, when its agent was asked to go on [`GO_ON_LIMIT`] times already, or
+    /// when the turn holds no such refusal. Named by the request's title, as it is shown
+    /// ([`sanitize_denied_label`]), else as "a tool call".
+    pub(super) fn stopped_on_refusal(&self) -> Option<String> {
+        if !self.live() || self.cancel_requested || self.cancel_asked.is_some() {
+            return None;
+        }
+        let asked = self
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, Entry::GoOnAsked { .. }))
+            .count();
+        if asked >= GO_ON_LIMIT {
+            return None;
+        }
+        // The turn: what came after the last prompt Postil sent in this run.
+        let start = self
+            .entries
+            .iter()
+            .rposition(|entry| matches!(entry, Entry::ReportAsked { .. } | Entry::GoOnAsked { .. }))
+            .map_or(0, |at| at + 1);
+        let turn = &self.entries[start..];
+        let (at, request, chosen) =
+            turn.iter()
+                .enumerate()
+                .rev()
+                .find_map(|(at, entry)| match entry {
+                    Entry::Answer {
+                        request,
+                        option: Some(chosen),
+                    } => Some((at, *request, chosen)),
+                    _ => None,
+                })?;
+        let spoke = turn[at..]
+            .iter()
+            .any(|entry| matches!(entry, Entry::Message { text, .. } if !text.trim().is_empty()));
+        if spoke {
+            return None;
+        }
+        let title = turn.iter().find_map(|entry| match entry {
+            Entry::Permission {
+                request: asked,
+                title,
+                options,
+                ..
+            } if *asked == request => options
+                .iter()
+                .any(|option| {
+                    option.id == *chosen
+                        && matches!(
+                            option.kind,
+                            PermissionKind::RejectOnce | PermissionKind::RejectAlways
+                        )
+                })
+                .then_some(title.as_deref()),
+            _ => None,
+        })?;
+        Some(
+            title
+                .and_then(sanitize_denied_label)
+                .map_or_else(|| "a tool call".to_owned(), |title| format!("`{title}`")),
+        )
+    }
+
     /// The agent's reply: its message parts joined, a blank line between messages.
     ///
     /// Folded as the page folds it (`ui/run.js`, `foldRun`; `ui/status.js`, `replyText`), so
@@ -1817,6 +1919,7 @@ impl RunState {
                 | Entry::Unreadable { .. }
                 | Entry::Unasked { .. }
                 | Entry::ReportAsked { .. }
+                | Entry::GoOnAsked { .. }
                 | Entry::Failed { .. } => last = None,
                 Entry::Started
                 | Entry::SessionNotice { .. }
@@ -2236,6 +2339,7 @@ impl RunState {
             | Entry::Report { .. }
             | Entry::NoReport { .. }
             | Entry::ReportAsked { .. }
+            | Entry::GoOnAsked { .. }
             | Entry::PullText { .. }
             | Entry::Snapshot { .. } => {}
         }
