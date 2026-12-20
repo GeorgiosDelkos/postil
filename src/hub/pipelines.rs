@@ -582,6 +582,7 @@ mod tests {
             memories: Vec::new(),
             implement_run_id: None,
             history_run_ids: Vec::new(),
+            earlier_tries: Vec::new(),
             decision: None,
             pr_review_submitted: None,
             writable_pr: false,

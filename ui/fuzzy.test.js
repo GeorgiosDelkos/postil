@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { lowerAligned, preparePaths, rank } from "./fuzzy.js";
+import { lowerAligned, preparePaths, rank, splitLine } from "./fuzzy.js";
 
 const paths = (results) => results.map((result) => result.path);
 
@@ -84,4 +84,12 @@ test("a path whose lowercase is longer still marks the characters typed", () => 
   assert.equal(lowerAligned("ABC"), "abc");
   const [prepared] = rank("ab", preparePaths(["İİ/xab.js"]), 5);
   assert.deepEqual(prepared.positions, found.positions);
+});
+
+test("a trailing `:N` is a line, split off the text to find", () => {
+  assert.deepEqual(splitLine(" fees.py:22 "), { text: "fees.py", line: 22 });
+  assert.deepEqual(splitLine("a:1:2"), { text: "a:1", line: 2 });
+  assert.deepEqual(splitLine("fees.py"), { text: "fees.py", line: null });
+  assert.deepEqual(splitLine(":22"), { text: ":22", line: null });
+  assert.deepEqual(splitLine("fees.py:"), { text: "fees.py:", line: null });
 });

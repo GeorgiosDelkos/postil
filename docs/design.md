@@ -118,6 +118,10 @@ Rules for this app:
 - **Few words; the rest on request.** A setting is an icon, a name and its control, a tile a
   logo and a name. What a thing does, its path, its shortcut and its details are its hover text,
   drawn by the page 350 ms after the pointer rests on it (`ui/hints.js`).
+- **A choice of a few is a radio group.** Tiles and segmented rows (Settings, the wizard, Usage,
+  Changes, Code) follow the ARIA radio group pattern (`radioArrowKeys`, `ui/dom.js`): the group
+  is one tab stop, on the checked radio (or the first, when none is), and the arrow keys, Home
+  and End move within it and choose.
 - **A signal, not a message box.** What has no better place to show is a pill over the dock, in
   the colour of what it means, with an icon and a close button (`showToast`, `ui/dom.js`). Work
   goes by itself after 5 s, what went wrong after 9.
@@ -178,7 +182,8 @@ Rules for this app:
   counts as posted; one that asked for changes still asks for them. Review PR #N, offered by an
   issue's Review stage, opens the pull request on its own Review stage, where its review starts.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
-  anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
+  anything field (`Cmd-K`, `ui/palette.js`; a file row shows a file icon, and `path:line`, as
+  in the sidebar's finder, opens the file at that line), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
   activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`). A sheet that closes gives
   the focus back to the button that opened it, and that button leaves Space to the Hub until the
@@ -1019,6 +1024,14 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
   Walkthrough order instead, with each hunk's rating and the review's findings beside their
   lines; the 400-line limit is then per step (`docs/review-assist.md`, "Guided walkthrough and
   risk"). A thread of several runs keeps the order above.
+- **Following the thread** (issue #262). A view that shows a thread up to its latest turn
+  follows it (`threadTip` and `followTip` in `ui/status.js`): a follow-up of the thread brings
+  the view to the new turn, "Changes in R7" becoming "Changes in R7 to R8", compared with the
+  files as they are now while the turn goes on, and the turn's end reads it again from its
+  snapshot, keeping the order, the place scrolled to and the files ticked Viewed that read the
+  same. It leaves the focus where it is. A range that ends before the thread's latest turn,
+  asked for on purpose, stands, and a view with a note being written in it, even one with no
+  text yet, is left as it is until the note is saved or discarded.
 
 ### Worktrees
 
@@ -1498,7 +1511,12 @@ view on 2026-11-23.
 The Run tab (`ui/run-tab.js`) lists the runs of notes, newest first, one card each (an
 analysis run is not one: `GET /api/run` never gives it as the latest, and the tab leaves it
 out): the status's icon, the run id, the agent, the notes sent, and the status
-(`GET /api/runs` gives the ids).
+(`GET /api/runs` gives the ids). A lane's stage run has no notes: its card names the item and
+the stage ("#33 Plan Judge & Proposals"), a run a retry or a revised plan took the place of
+too, which the pipeline keeps with its stage and its failure (`earlierTries`). A run that
+ended its turn while its stage failed all the same, such as a Plan Judge that gave no
+verdict, says Failed, as its pipeline does, on its card and, the latest run, in the tray
+header and the tab's light.
 A card opens the run's dialog, which holds everything about it: the plan, one card per note
 (it opens the note's detail), one card per step (it opens the step whole: its command, diffs
 and output, with the arrow keys or ‹ › to move between steps and the run's id to go back),
@@ -1515,7 +1533,11 @@ act on it.
    and, for a failed run, why it failed (its log's `failed` entry, `runFailure`).
    The bar fills by the plan while the run goes on, runs on while there is no plan to measure
    by, and is full once it ended. A failed step is counted plainly: agents fail commands on
-   their way, and only the run's status says whether the run failed.
+   their way, and only the run's status says whether the run failed. Its steps are the whole
+   thread's, counted as the Steps tab counts them (`isStep`), and in a thread of several turns
+   the chip says so, "5 steps in 2 turns", so it never reads "1 step" beside "Steps 5" (issue
+   #263); its plan, checks and status are the latest turn's. A run's card in the Runs view
+   counts its own tools, as its steps card beside it does.
 2. The box for a follow-up, the most used action after reading.
 3. One bar of actions: Changes and Change map at its start, which only show; Review, the pull
    request, Discard and Apply at its end, Apply last. Review is split: its ▾ opens a picker of
@@ -1523,7 +1545,10 @@ act on it.
    offered; the last ticked judges and fixes (`POST /api/run/review` takes them as
    `reviewers`). Under the bar a line says in words where the work is and what Apply and the
    pull request do with it.
-4. Tabs: Conversation (each turn, the latest first: what was asked and the reply), Review (its
+4. Tabs: Conversation (each turn, the latest first: what was asked and the reply; in a thread
+   of several turns each is headed, a follow-up "You · R2" and the turn the thread started
+   from by its notes, "Notes N1 N3 · R1", each with its place and first line, or its prompt
+   (`turnLabel`), and each reply names its run, "Claude's reply · R1"), Review (its
    findings, then its reviewers), Steps, Checks, and Context (the plan, the notes, team
    memory). A failed turn with no reply says so there, not "No reply yet.", which reads as if
    one may still come. A tab with nothing in it is left out.
@@ -2243,11 +2268,17 @@ engineer turns on one by one.
   Discard stops the pipeline and discards its thread; a stage run under way is asked to stop
   first, ended if it has not after 3 seconds, and the thread discarded once it has. A gate in
   a repository this window holds no project for is only stopped in its file; its thread is
-  discarded from that project. Stopping a run of the pipeline's thread stops the pipeline, but
-  not one waiting at its gate: the run stopped then is a follow-up the engineer asked. A pull
-  request's review is of its head as fetched (`pull/<n>/head`) next to its diff, so the code
-  reviewed and the lines commented on are of one commit; the Hub's last-synced head serves
-  only when the fetch fails. When `gh` gives the pull request's head, the review is of that
+  discarded from that project. A pipeline whose thread ended so, or was discarded or applied
+  since, has no worktree for a stage to run in: its Retry is refused, saying to start a new
+  lane, and not offered (its card says Discarded). An issue whose plan was discarded reads on
+  the Hub as one not started: its Triage stage and the lane picker lead, and its last-run row
+  says the lane was discarded. The pipeline stays Stopped; the thread's state tells it apart
+  (`threadState` on the Hub), so one discarded before this reads the same. Stopping a run of the
+  pipeline's thread stops the pipeline, but not one waiting at its gate: the run stopped then is
+  a follow-up the engineer asked. A pull request's review is of its head as fetched
+  (`pull/<n>/head`) next to its diff, so the code reviewed and the lines commented on are of one
+  commit; the Hub's last-synced head serves only when the fetch fails. When `gh` gives the pull
+  request's head, the review is of that
   head, once the fetch brought it in or the repository had it already, and is refused when
   the repository does not have it: the default remote may be another repository (a fork)
   with a pull request of the same number, so what it gave is not taken in its place. A CI
@@ -2586,6 +2617,8 @@ retired; the measured numbers above are the baseline to not regress.
    value; folders start closed, opening a file opens the folders around it, and a closed
    folder shows the count of notes inside it. Keys follow the ARIA tree pattern: up and down
    move, right opens or enters a folder, left closes it or goes to the parent, Enter opens.
+   Every row of the file list (tree, matches, Changed) has its path as hover text, so a name
+   the rail cuts short with an ellipsis can still be read whole.
    Which folders are open is kept per working tree in `<git dir>/postil/folders.json`
    (`GET`/`PUT /api/folders`, a `PUT` naming its project's root), so the tree opens as it was
    left; like `layout.json`, a file that cannot be read counts as none open. Rows carry

@@ -552,11 +552,28 @@ test("the palette finds work, files and commands, and Escape leaves it and stays
   // A file opens in Code, from the dock's field too.
   await page.locator("#hub .hub-home .dock-find").click();
   await find.fill("a.rs");
-  await page.getByRole("option", { name: "src/a.rs" }).waitFor();
+  const row = page.getByRole("option", { name: "src/a.rs" });
+  await row.waitFor();
+  // A file's row shows a file, not a note.
+  assert.equal(await row.locator("svg").innerHTML(), await uiIconMarkup(page, "file"));
   await find.press("Enter");
   await page.locator("#code-pane").waitFor({ state: "visible" });
   await page.locator("#crumbs", { hasText: "a.rs" }).waitFor();
+
+  // `path:line`, as the sidebar's finder takes it, opens the file at that line.
+  await page.keyboard.press("Meta+k");
+  await find.fill("a.rs:3");
+  await page.getByRole("option", { name: "src/a.rs:3" }).waitFor();
+  await find.press("Enter");
+  await page.locator('#code-rows .ln.mapped[data-line="2"]').waitFor();
 });
+
+// The markup of the page's icon `name` (ui/dom.js, `uiIcon`), to tell one icon from another.
+const uiIconMarkup = (page, name) =>
+  page.evaluate(async (named) => {
+    const { uiIcon } = await import("./dom.js");
+    return uiIcon(named).innerHTML;
+  }, name);
 
 test("the dock in Code reads the Hub by itself, and offers what waits as it comes", async (t) => {
   const { page, api } = await openProject(t, "ask-number");
@@ -1716,6 +1733,79 @@ test("a thread that changed nothing leads with no Apply, and once ended no follo
   await detail.waitFor({ state: "hidden" });
 });
 
+// The changes view shows a thread up to its latest turn: a follow-up that changes a file brings
+// it to the new turn, retitled, with what the turn changed (issue #262).
+test("the changes view of a thread follows it to a follow-up's turn", async (t) => {
+  const { page, api } = await openProject(t, "writes-on-ask");
+  const ended = async (id) => {
+    for (let tries = 0; ; tries += 1) {
+      const run = await api("api/run");
+      if (run?.id === id && run.status === "ended") return;
+      assert.ok(tries < 200, `${id} did not end`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  const note = await addNote(api, "Reply OK and change nothing.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await ended("R1");
+  await page.locator("#tab-run").click();
+  const detail = await openRunDetail(page);
+  await detail.getByRole("button", { name: "Changes" }).click();
+  const title = page.locator("#crumbs b");
+  const counts = page.locator("#file-meta .meta-counts");
+  await title.filter({ hasText: /^Changes in R1$/ }).waitFor();
+  await counts.filter({ hasText: "0 files · +0 -0" }).waitFor();
+  await page.locator("#changes-view .empty", { hasText: "No file changed." }).waitFor();
+
+  const follow = { of: "R1", text: "Write a.txt." };
+  await api("api/run/follow", { method: "POST", body: JSON.stringify(follow) });
+  await ended("R2");
+  await title.filter({ hasText: /^Changes in R1 to R2$/ }).waitFor();
+  await counts.filter({ hasText: "1 file · +1 -0" }).waitFor();
+  await page.locator("#changes-view", { hasText: "written" }).waitFor();
+  // Its end was read: the diff is no longer compared with the files as they are now.
+  await page.waitForFunction(
+    () => !document.querySelector("#changes-view .changes-notice")?.textContent.includes("now"),
+  );
+});
+
+// A thread of two turns: the summary counts the steps the Steps tab lists, and says in how many
+// turns; each turn of Conversation says who asked it and whose reply is whose (issue #263).
+test("a thread's dialog counts every turn's steps and heads each turn", async (t) => {
+  const { page, api } = await openProject(t, "evidence");
+  const ended = async (id) => {
+    for (let tries = 0; ; tries += 1) {
+      const run = await api("api/run");
+      if (run?.id === id && run.status === "ended") return;
+      assert.ok(tries < 200, `${id} did not end`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  const note = await addNote(api, "Check it.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await ended("R1");
+  const follow = { of: "R1", text: "And again." };
+  await api("api/run/follow", { method: "POST", body: JSON.stringify(follow) });
+  await ended("R2");
+  await page.locator("#tab-run").click();
+  const detail = await openRunDetail(page, page.locator("#run .run-entry").first());
+  await detail.locator("#run-detail-title", { hasText: "R1 to R2" }).waitFor();
+
+  const summary = detail.locator(".note-dialog-body > .run-summary");
+  await summary.locator(".run-summary-fact", { hasText: "4 steps in 2 turns" }).waitFor();
+  await detail.locator(".detail-tab", { hasText: /^Steps\s*4$/ }).waitFor();
+
+  const labels = detail.locator(".detail-tab-panel .run-turn .note-dialog-label");
+  await labels.first().waitFor();
+  const said = await labels.allTextContents();
+  assert.equal(said.length, 4, JSON.stringify(said));
+  assert.equal(said[0], "You · R2");
+  assert.match(said[1], /'s reply · R2$/);
+  assert.equal(said[2], `Note ${note.id} · R1`);
+  assert.match(said[3], /'s reply · R1$/);
+  await detail.locator(".run-turn-notes", { hasText: `${note.id} · a.rs:1 · Check it.` }).waitFor();
+});
+
 test("Esc with Changes open and the focus elsewhere closes Changes, not the run (JS5)", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);
@@ -2190,6 +2280,44 @@ test("the Changed list drawn again keeps its focus, and Show in files leaves Sea
   await page.waitForFunction(() => document.activeElement?.matches('#files .dir[data-path="src"]'));
 });
 
+test("every row of the file list has its whole path as hover text, for a name cut short", async (t) => {
+  const { page, api } = await openProject(t);
+  const titles = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("#files .file, #files .dir")].map((row) => [
+        row.dataset.path,
+        row.title,
+      ]),
+    );
+  // The tree: the folder and the files in it.
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.locator('#files .file[data-path="src/a.rs"]').waitFor();
+  // Away from the rows: a row under the pointer lends its title to the page's hint (hints.js).
+  await page.mouse.move(0, 0);
+  for (const [path, title] of await titles()) assert.equal(title, path);
+  assert.ok(
+    (await titles()).some(([path]) => path === "src"),
+    "the folder's row too",
+  );
+
+  // The filter's matches, whose marked label is not plain text.
+  await page.locator("#filter").fill("rs");
+  await page.locator("#files .file").nth(2).waitFor();
+  assert.deepEqual(await titles(), [
+    ["src/a.rs", "src/a.rs"],
+    ["src/b.rs", "src/b.rs"],
+    ["src/c.rs", "src/c.rs"],
+  ]);
+
+  // The Changed list.
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "src/b.rs"), "changed\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator('#mode-changed[aria-label="Changed (1)"]').click();
+  await page.locator('#files .file[data-path="src/b.rs"]').waitFor();
+  assert.deepEqual(await titles(), [["src/b.rs", "src/b.rs"]]);
+});
+
 test("a long tree scrolled away from its Tab stop gives it to a row in view", async (t) => {
   const files = { "src/a.rs": "fn a() {}\n" };
   for (let n = 100; n < 400; n += 1) files[`f${n}.txt`] = `${n}\n`;
@@ -2501,6 +2629,16 @@ test("Usage button opens the usage report, switches filters, and Refresh settles
   await dialog.getByRole("radio", { name: "7d", checked: true }).waitFor();
   await page.keyboard.press("End");
   await dialog.getByRole("radio", { name: "All", exact: true, checked: true }).waitFor();
+  // The group is one tab stop, as a native one is: Tab leaves it rather than stepping on to
+  // another radio of it.
+  const range = dialog.locator('[role="radiogroup"][aria-label="Time range"]');
+  assert.equal(await range.locator('[role="radio"][tabindex="0"]').count(), 1);
+  await page.keyboard.press("Tab");
+  assert.equal(
+    await range.evaluate((group) => group.contains(document.activeElement)),
+    false,
+    "Tab left the group",
+  );
   const refresh = dialog.getByRole("button", { name: "Refresh" });
   await refresh.click();
   // Even when the reply matches the previous view, Refresh must settle back to enabled.

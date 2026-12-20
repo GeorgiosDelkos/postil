@@ -62,6 +62,7 @@ fn sample(id: &str, kind: WorkKind, status: PipelineStatus, stages: &[StageKind]
         memories: Vec::new(),
         implement_run_id: None,
         history_run_ids: Vec::new(),
+        earlier_tries: Vec::new(),
         decision: None,
         pr_review_submitted: None,
         writable_pr: false,
@@ -1446,6 +1447,84 @@ fn a_pipeline_another_window_started_for_the_issue_refuses_a_retry_here() {
 }
 
 #[test]
+fn a_pipeline_whose_thread_ended_is_not_retried() {
+    for (state, word) in [
+        (crate::thread::State::Discarded, "discarded"),
+        (crate::thread::State::Applied, "applied"),
+    ] {
+        let dir = TempDir::new("pipeline-retry-ended");
+        let runner = runner(&dir);
+        // Discarded at its Plan Gate: stopped, its thread discarded.
+        let mut old = running("R1", std::process::id());
+        old.status = PipelineStatus::Stopped;
+        old.owner_pid = None;
+        insert(&runner, old);
+        seed_test_thread(&runner.repo, &dir.path().join("wt"), "R1", state, false);
+
+        let error = runner.retry_pipeline("R1").unwrap_err();
+        assert!(
+            matches!(&error, Error::PipelineConflict(why)
+                if why.contains(word) && why.contains("new lane") && why.contains("#7")),
+            "{error}"
+        );
+        assert_eq!(
+            runner.pipeline("R1").unwrap().status,
+            PipelineStatus::Stopped
+        );
+    }
+}
+
+#[test]
+fn a_run_set_aside_for_another_try_keeps_its_stage_and_failure() {
+    let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Failed, &HARD);
+    pipeline.stages[0].run_id = Some("R1".to_owned());
+    pipeline.stages[0].status = StageStatus::Completed;
+    pipeline.stages[1].run_id = Some("R2".to_owned());
+    pipeline.stages[1].status = StageStatus::Failed;
+    pipeline.stages[1].error = Some("no verdict".to_owned());
+
+    pipeline.set_aside_run(1, true);
+    pipeline.set_aside_run(0, true);
+    // Nothing to set aside: a stage with no run, and one past the last.
+    pipeline.set_aside_run(2, true);
+    pipeline.set_aside_run(99, true);
+
+    assert_eq!(pipeline.history_run_ids, ["R2", "R1"]);
+    assert_eq!(
+        pipeline.earlier_tries,
+        [
+            EarlierTry {
+                run_id: "R2".to_owned(),
+                stage: 1,
+                error: Some("no verdict".to_owned()),
+            },
+            EarlierTry {
+                run_id: "R1".to_owned(),
+                stage: 0,
+                error: None,
+            },
+        ]
+    );
+    assert!(pipeline.stages.iter().all(|stage| stage.run_id.is_none()));
+    // Kept in the file, and read back from it; a record of before reads as none.
+    let json = serde_json::to_value(&pipeline).unwrap();
+    assert_eq!(json["earlierTries"][0]["error"], "no verdict");
+    assert!(json["earlierTries"][1].get("error").is_none());
+    let mut old = json;
+    old.as_object_mut().unwrap().remove("earlierTries");
+    let read: PipelineRun = serde_json::from_value(old).unwrap();
+    assert_eq!(read.earlier_tries, []);
+
+    // A stage the engineer stopped is marked failed with why, but did not fail.
+    let mut stopped = sample("R5", WorkKind::Issue, PipelineStatus::Running, &HARD);
+    stopped.stages[0].run_id = Some("R5".to_owned());
+    stopped.stages[0].status = StageStatus::Running;
+    stopped.stop("stopped by the engineer");
+    stopped.set_aside_run(0, false);
+    assert_eq!(stopped.earlier_tries[0].error, None);
+}
+
+#[test]
 fn retry_is_not_held_up_by_a_pipeline_of_another_issue() {
     let dir = TempDir::new("pipeline-retry-other");
     let runner = runner(&dir);
@@ -2119,6 +2198,7 @@ fn a_save_moves_a_pr_diff_to_its_own_file_and_it_is_read_from_there() {
         memories: Vec::new(),
         implement_run_id: None,
         history_run_ids: Vec::new(),
+        earlier_tries: Vec::new(),
         decision: None,
         pr_review_submitted: None,
         writable_pr: false,

@@ -65,7 +65,12 @@ import {
   switchPrMode,
   syncRecommendedLane,
 } from "./hub.js";
-import { isPipelineActive, pipelineStatusLabel, prNumberOf } from "./runs-overview.js";
+import {
+  canRetryPipeline,
+  isPipelineActive,
+  pipelineStatusLabel,
+  prNumberOf,
+} from "./runs-overview.js";
 import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
 import { laneOf, laneTag, lanesOf, plainTitle } from "./line-model.js";
 import { lineView } from "./line-view.js";
@@ -2754,6 +2759,13 @@ export function hubView({
       } else if (linkedOpenPr) {
         const suffix = linkedOpenPr.isDraft ? "open · draft" : "open";
         summaryText = `${laneLabel(pipe.lane)} Lane · PR #${linkedOpenPr.number} (${suffix})`;
+      } else if (
+        (pipe.status === "failed" || pipe.status === "stopped") &&
+        !canRetryPipeline(pipe, threadState)
+      ) {
+        // Discarded at its Plan Gate, or its thread ended since: the lanes below start it again.
+        const ended = threadState === "applied" ? "Applied" : "Discarded";
+        summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)} · ${ended}`;
       } else if (pipe.status === "completed" && item.kind === "issue" && threadState === "open") {
         summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Open PR`;
       } else if (pipe.status === "completed" && item.kind === "pullRequest" && !pipe.writablePr) {
