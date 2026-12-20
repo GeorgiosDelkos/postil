@@ -1365,9 +1365,14 @@ export function buildMergeChecklistStage(
     const reviewed = (reviewStage?.next ?? "merge") === "merge";
     const lead = clear && reviewed && !reviewFirst;
     const busy = Boolean(work && work.kind !== "failed");
+    // Armed by what it merges: a thread id is its repository's own, so another repository's
+    // thread of the same id never takes the second click.
+    const armKey = item.isActiveRepo
+      ? `merge-stage:${merge.id}`
+      : `merge-stage:${item.repoPath}\n${merge.id}`;
     const button = confirmPill("Merge", () => merge.run(), {
       key: lead ? "dock-main" : `merge-stage:${merge.id}`,
-      armKey: `merge-stage:${merge.id}`,
+      armKey,
       confirmAfter: CONFIRM_AFTER_MS,
       main: lead,
       tone: lead ? "cyan" : null,
