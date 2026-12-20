@@ -31,6 +31,7 @@ import {
   threadOf,
   threadTip,
   followTip,
+  turnLabel,
 } from "./status.js";
 
 const open = (id, path = "a.rs") => ({ id, path, state: { kind: "open" } });
@@ -809,6 +810,36 @@ test("a run's summary says how it stands, how far it got, and what came of it", 
     findings: [],
   });
   assert.deepEqual(reviewing.facts, [{ label: "Review under way", tone: "busy" }]);
+});
+
+test("a thread's summary counts the steps of every turn, as Steps does, and says in how many", () => {
+  const first = run("R1", "ended", [
+    tool("t1", "read", "a.rs"),
+    tool("t2", "edit", "a.rs"),
+    { kind: "message", text: "Done.", message: null },
+    ended("end_turn"),
+  ]);
+  const second = {
+    ...run("R2", "ended", [tool("t3", "read", "b.rs"), ended("end_turn")]),
+    followUp: { of: "R1", text: "More." },
+  };
+  assert.deepEqual(runSummary(second).facts, [{ label: "1 step", tone: "idle" }], "one turn");
+  assert.deepEqual(runSummary(second, null, [first, second]).facts, [
+    { label: "3 steps in 2 turns", tone: "idle" },
+  ]);
+  // A request still open shows above the tabs, not as a step; one answered is a step.
+  const asked = { kind: "permission", request: 1, title: "Edit a.rs", options: [] };
+  assert.deepEqual(runSummary(run("R3", "waiting", [asked])).facts, []);
+  const answered = run("R3", "running", [asked, { kind: "answer", request: 1, option: "once" }]);
+  assert.deepEqual(runSummary(answered).facts, [{ label: "1 step", tone: "idle" }]);
+});
+
+test("each turn of a thread of several says who asked it, and in which run", () => {
+  assert.equal(turnLabel({ id: "R2", followUp: { of: "R1", text: "More." } }), "You · R2");
+  assert.equal(turnLabel({ id: "R1", notes: ["N1", "N3"] }), "Notes N1 N3 · R1");
+  assert.equal(turnLabel({ id: "R1", notes: ["N1"] }), "Note N1 · R1");
+  assert.equal(turnLabel({ id: "R1", notes: [], prompt: "Do it." }), "Prompt · R1");
+  assert.equal(turnLabel({ id: "R1", notes: [] }), null);
 });
 
 test("a pipeline's summary has a segment per stage and names the stage under way", () => {

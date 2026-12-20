@@ -727,16 +727,39 @@ export function noteDialogKey(note, run, review, shown) {
   ]);
 }
 
+// What a turn of a thread of several says above itself in its dialog's Conversation, so each
+// reply can be told from the others (issue #263): who asked it and in which run. A follow-up is
+// the engineer's words ("You · R2"); the turn the thread started from names its notes
+// ("Notes N1 N3 · R1") or the prompt it was given. Null for a turn started from neither.
+export function turnLabel(turn) {
+  if (turn.followUp) return `You · ${turn.id}`;
+  const notes = turn.notes ?? [];
+  if (notes.length)
+    return `${notes.length === 1 ? "Note" : "Notes"} ${notes.join(" ")} · ${turn.id}`;
+  return turn.prompt ? `Prompt · ${turn.id}` : null;
+}
+
+// Whether `item`, one of a run's `foldRun` items, is a step its dialog's Steps tab lists: all
+// but the agent's messages and, while the run goes on (`live`), a permission or a question not
+// answered yet, which shows above the tabs.
+export function isStep(item, live) {
+  if (item.type === "message") return false;
+  const asking = item.type === "permission" || item.type === "question";
+  return !(live && asking && item.answer === undefined);
+}
+
 // What the top of a run's dialog and of its Runs detail says before anything else, as a pull
 // request's page on GitHub leads with its checks and its merge box (owner, 2026-12-09): how the
 // run stands, how far it got, and what came of it, so nobody scrolls past every step to learn
 // it. `run` is the turn shown (the thread's latest), `review` its thread's review
-// (`reviewOf`) or null. Returns `{ tone, text, progress, facts }`: `tone` and `text` as
+// (`reviewOf`) or null, and `thread` the thread's turns, `run` last: its steps are counted over
+// them all, as the Steps tab counts them, and say how many turns they are in when more than one
+// (issue #263). Returns `{ tone, text, progress, facts }`: `tone` and `text` as
 // `statusLine` gives them; `progress` the bar's fill from 0 to 1, or null while a live run
 // has no plan to measure by; `facts` each a `{ label, tone }`, for its plan, its steps, its
 // checks and its review, each only when it has one; and `failure`, why a failed run failed
 // (`runFailure`), null for any other.
-export function runSummary(run, review = null) {
+export function runSummary(run, review = null, thread = [run]) {
   const { plan, items } = foldRun(run.entries);
   const live = isLive(run);
   const { tone, text } = statusLine(run);
@@ -751,10 +774,21 @@ export function runSummary(run, review = null) {
       tone: finished ? "done" : live ? "busy" : "idle",
     });
   }
-  const tools = items.filter((item) => item.type === "tool");
-  if (tools.length) {
-    const failed = tools.filter((tool) => toolRow(tool, live).state === "failed").length;
-    const steps = `${tools.length} ${tools.length === 1 ? "step" : "steps"}`;
+  let count = 0;
+  let failed = 0;
+  for (const turn of thread) {
+    const going = isLive(turn);
+    const steps = (turn === run ? items : foldRun(turn.entries).items).filter((item) =>
+      isStep(item, going),
+    );
+    count += steps.length;
+    failed += steps.filter(
+      (step) => step.type === "tool" && toolRow(step, going).state === "failed",
+    ).length;
+  }
+  if (count) {
+    let steps = `${count} ${count === 1 ? "step" : "steps"}`;
+    if (thread.length > 1) steps += ` in ${thread.length} turns`;
     // A step that failed is how an agent works (a test run before its fix): only the run's
     // own status says whether it failed, so the count is plain.
     facts.push({ label: failed ? `${steps} · ${failed} failed` : steps, tone: "idle" });

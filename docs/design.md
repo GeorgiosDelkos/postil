@@ -1517,7 +1517,10 @@ act on it.
    and, for a failed run, why it failed (its log's `failed` entry, `runFailure`).
    The bar fills by the plan while the run goes on, runs on while there is no plan to measure
    by, and is full once it ended. A failed step is counted plainly: agents fail commands on
-   their way, and only the run's status says whether the run failed.
+   their way, and only the run's status says whether the run failed. Its steps are the whole
+   thread's, counted as the Steps tab counts them (`isStep`), and in a thread of several turns
+   the chip says so, "5 steps in 2 turns", so it never reads "1 step" beside "Steps 5" (issue
+   #263); its plan, checks and status are the latest turn's.
 2. The box for a follow-up, the most used action after reading.
 3. One bar of actions: Changes and Change map at its start, which only show; Review, the pull
    request, Discard and Apply at its end, Apply last. Review is split: its ▾ opens a picker of
@@ -1525,7 +1528,10 @@ act on it.
    offered; the last ticked judges and fixes (`POST /api/run/review` takes them as
    `reviewers`). Under the bar a line says in words where the work is and what Apply and the
    pull request do with it.
-4. Tabs: Conversation (each turn, the latest first: what was asked and the reply), Review (its
+4. Tabs: Conversation (each turn, the latest first: what was asked and the reply; in a thread
+   of several turns each is headed, a follow-up "You · R2" and the turn the thread started
+   from by its notes, "Notes N1 N3 · R1", each with its place and first line, or its prompt
+   (`turnLabel`), and each reply names its run, "Claude's reply · R1"), Review (its
    findings, then its reviewers), Steps, Checks, and Context (the plan, the notes, team
    memory). A failed turn with no reply says so there, not "No reply yet.", which reads as if
    one may still come. A tab with nothing in it is left out.

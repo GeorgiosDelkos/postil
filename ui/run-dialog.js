@@ -45,6 +45,7 @@ import {
 } from "./run.js";
 import {
   freshAgent,
+  isStep,
   noteStatus,
   planProgress,
   replyShown,
@@ -58,6 +59,7 @@ import {
   stageReason,
   threadKey,
   threadOf,
+  turnLabel,
 } from "./status.js";
 
 // Whether thread `record` (`store.thread`) was applied or discarded: it takes no more runs,
@@ -412,7 +414,12 @@ export function runDialog({
     asking = keptQuestion(asking, latest, store.answerQuestion);
     if (asking) body.append(asking.form);
 
-    const stands = runSummary(latest, view.review ? null : review);
+    // Its steps are the whole thread's, as the Steps tab counts them.
+    const stands = runSummary(
+      latest,
+      view.review ? null : review,
+      thread.length ? thread : [latest],
+    );
     const summary = summaryBox(stands);
     // Why a failed run failed, from its log's `failed` entry: `problem` does not carry it.
     if (stands.failure && stands.failure !== latest.problem) {
@@ -553,9 +560,12 @@ export function runDialog({
   }
 
   // Each turn of the thread, the latest first, beneath the box that asks for the next: what
-  // the engineer asked, what the agent replied, and why anything is missing.
+  // the engineer asked, what the agent replied, and why anything is missing. In a thread of
+  // several turns each says which it is: its first part names who asked it (`turnLabel`), and
+  // its reply its run (issue #263).
   function conversation(thread, latest) {
     const parts = [];
+    const labelled = thread.length > 1;
     for (const turn of [...thread].reverse()) {
       const part = el("article", "run-turn");
       if (turn.followUp) {
@@ -578,8 +588,11 @@ export function runDialog({
           );
         }
         part.append(asked);
+      } else if (labelled) {
+        const opening = openingPart(turn);
+        if (opening) part.append(opening);
       }
-      const reply = replyPart(turn);
+      const reply = replyPart(turn, labelled);
       const failure = turn.status === "failed" ? runFailure(turn) : null;
       if (reply) part.append(reply);
       else if (turn.status === "failed") {
@@ -881,12 +894,31 @@ export function runDialog({
 
   // A run's reply, or null before it writes one: its text is written in place as it streams
   // (`streamed`), and only the reply's own nodes change.
-  function replyPart(turn) {
+  // `labelled`: the reply names its run, as one of several turns.
+  function replyPart(turn, labelled = false) {
     let text = replyShown(turn);
     if (!text) return null;
     const view = markdownView(text);
     streamed.push(markdownStream(view, text, () => replyShown(store.byId(turn.id) ?? turn)));
-    return section(isLive(turn) ? `${turn.agent} is writing` : `${turn.agent}'s reply`, view);
+    const who = isLive(turn) ? `${turn.agent} is writing` : `${turn.agent}'s reply`;
+    return section(labelled ? `${who} · ${turn.id}` : who, view);
+  }
+
+  // What the turn a thread started from was asked (`turnLabel`): each note sent, with its place
+  // and the first line of its words, or that Context holds the prompt. Null for a turn started
+  // from neither.
+  function openingPart(turn) {
+    const label = turnLabel(turn);
+    if (!label) return null;
+    const notes = turn.notes ?? [];
+    if (!notes.length) return section(label, el("div", "muted", "Context shows the prompt."));
+    const lines = el("div", "run-turn-notes");
+    for (const id of notes) {
+      const note = noteOf(id);
+      const said = note ? `${shortPlace(note)} · ${note.body.split("\n")[0]}` : "deleted";
+      lines.append(el("div", "muted", `${id} · ${said}`));
+    }
+    return section(label, lines);
   }
 
   // A turn's Checks (docs/review-assist.md, "Evidence on the run"): each check its report
@@ -1335,15 +1367,7 @@ function stepsOf(view) {
   const live = isLive(view);
   return foldRun(view.entries)
     .items.map((item, index) => ({ item, index, key: stepKey(item, index) }))
-    .filter(
-      ({ item }) =>
-        item.type !== "message" &&
-        !(
-          live &&
-          (item.type === "permission" || item.type === "question") &&
-          item.answer === undefined
-        ),
-    );
+    .filter(({ item }) => isStep(item, live));
 }
 
 function section(label, ...content) {
