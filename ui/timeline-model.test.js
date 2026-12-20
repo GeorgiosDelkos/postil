@@ -1216,6 +1216,18 @@ test("a plan discarded at its Plan Gate leaves the issue to start afresh (#256)"
     for (const stage of discarded.stages.slice(2)) assert.equal(stage.state, "upcoming");
   }
 
+  // A pull request another opened for the issue leaves it discarded too: no Retry, the pull
+  // request leads.
+  const linked = buildItemTimeline(
+    issueItem({
+      pipeline: stopped,
+      thread: { id: "R6", state: "discarded" },
+      hubItem: { ...issueItem().hubItem, linkedPr: { number: 9, state: "open" } },
+    }),
+  );
+  assert.equal(linked.stages[1].headline, "Plan discarded (Hard lane, R6)");
+  assert.notEqual(linked.stages[1].state, "attention");
+
   // Only stopped, its thread still there: Retry works, so it leads.
   const onlyStopped = buildItemTimeline(
     issueItem({ pipeline: stopped, thread: { id: "R6", state: "open" } }),

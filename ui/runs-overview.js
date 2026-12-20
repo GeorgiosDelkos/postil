@@ -340,7 +340,10 @@ export function autopilotStepNote(pipeline, { hasPr, ahead }) {
 function stageRunOf(id, pipelines) {
   for (const pipeline of pipelines) {
     const stage = pipeline.stages?.find((one) => one.runId === id);
-    if (stage) return { pipeline, stage, failed: stage.status === "failed" };
+    // A stage the engineer stopped is marked failed too, with why: stopped, it did not fail.
+    if (stage) {
+      return { pipeline, stage, failed: stage.status === "failed" && pipeline.status === "failed" };
+    }
     const earlier = pipeline.earlierTries?.find((one) => one.runId === id);
     if (earlier) {
       const failed = earlier.error != null;

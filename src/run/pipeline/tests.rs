@@ -1483,11 +1483,11 @@ fn a_run_set_aside_for_another_try_keeps_its_stage_and_failure() {
     pipeline.stages[1].status = StageStatus::Failed;
     pipeline.stages[1].error = Some("no verdict".to_owned());
 
-    pipeline.set_aside_run(1);
-    pipeline.set_aside_run(0);
+    pipeline.set_aside_run(1, true);
+    pipeline.set_aside_run(0, true);
     // Nothing to set aside: a stage with no run, and one past the last.
-    pipeline.set_aside_run(2);
-    pipeline.set_aside_run(99);
+    pipeline.set_aside_run(2, true);
+    pipeline.set_aside_run(99, true);
 
     assert_eq!(pipeline.history_run_ids, ["R2", "R1"]);
     assert_eq!(
@@ -1514,6 +1514,14 @@ fn a_run_set_aside_for_another_try_keeps_its_stage_and_failure() {
     old.as_object_mut().unwrap().remove("earlierTries");
     let read: PipelineRun = serde_json::from_value(old).unwrap();
     assert_eq!(read.earlier_tries, []);
+
+    // A stage the engineer stopped is marked failed with why, but did not fail.
+    let mut stopped = sample("R5", WorkKind::Issue, PipelineStatus::Running, &HARD);
+    stopped.stages[0].run_id = Some("R5".to_owned());
+    stopped.stages[0].status = StageStatus::Running;
+    stopped.stop("stopped by the engineer");
+    stopped.set_aside_run(0, false);
+    assert_eq!(stopped.earlier_tries[0].error, None);
 }
 
 #[test]

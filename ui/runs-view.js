@@ -991,6 +991,8 @@ export function runsView({
     };
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
+      // A thread discarded since takes Retry away.
+      runs.thread(pipeline.id)?.state ?? null,
       ready && [ready.standing, ready.next, ready.checksRan],
       prLiveRunKey(liveRun),
       busy,

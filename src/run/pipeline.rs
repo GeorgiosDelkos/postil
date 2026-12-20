@@ -353,16 +353,18 @@ impl PipelineRun {
     }
 
     /// Takes stage `index`'s run off it for another try, keeping it in the history with the
-    /// stage and how it ended ([`PipelineRun::earlier_tries`]).
-    fn set_aside_run(&mut self, index: usize) {
+    /// stage and how it ended ([`PipelineRun::earlier_tries`]). `failed` says the pipeline
+    /// failed, as it was before the engineer's word: a stage stopped is marked failed too
+    /// ([`PipelineRun::stop`]), and did not fail.
+    fn set_aside_run(&mut self, index: usize, failed: bool) {
         let Some(stage) = self.stages.get_mut(index) else {
             return;
         };
         let Some(old_run) = stage.run_id.take() else {
             return;
         };
-        let error =
-            (stage.status == StageStatus::Failed).then(|| stage.error.clone().unwrap_or_default());
+        let error = (failed && stage.status == StageStatus::Failed)
+            .then(|| stage.error.clone().unwrap_or_default());
         if !self.history_run_ids.contains(&old_run) {
             self.history_run_ids.push(old_run.clone());
         }
@@ -2273,7 +2275,7 @@ impl Runner {
             pipeline.revision_feedback = Some(request.feedback.clone());
             pipeline.findings.clear();
             for index in 0..pipeline.stages.len() {
-                pipeline.set_aside_run(index);
+                pipeline.set_aside_run(index, false);
                 let stage = &mut pipeline.stages[index];
                 stage.status = StageStatus::Pending;
                 stage.error = None;
@@ -2333,7 +2335,7 @@ impl Runner {
                 .position(|s| s.status == StageStatus::Failed)
                 .unwrap_or(pipeline.current_stage)
                 .min(pipeline.stages.len().saturating_sub(1));
-            pipeline.set_aside_run(stage_idx);
+            pipeline.set_aside_run(stage_idx, prior.status == PipelineStatus::Failed);
             pipeline.begin_stage(stage_idx);
             self.persist_pipelines(&mut map);
             (prior, stage_idx)

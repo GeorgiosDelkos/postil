@@ -327,6 +327,10 @@ test("a run's card names the stage it ran though a retry took its place, and say
   assert.equal(runWork(makeRun("R33", { notes: [] }), [revised]), "#33 Architect / Planner");
   // A follow-up kept in the history has no stage to name.
   assert.equal(runWork(makeRun("R30", { notes: [] }), [retried]), "#33");
+  // A stage stopped is marked failed, but its run that had ended its turn did not fail.
+  const stoppedJudge = { ...failedJudge, status: "stopped" };
+  assert.equal(runCardLine(judge, [stoppedJudge]).word, "Done");
+  assert.equal(runWork(judge, [stoppedJudge]), "#33 Plan Judge & Proposals");
   // A run stopped, or of no lane, says what its own status says.
   const stopped = makeRun("R34", { entries: [{ kind: "ended", reason: "cancelled" }] });
   assert.equal(runCardLine(stopped, [failedJudge]).tone, "idle");

@@ -311,13 +311,14 @@ function effectiveThreadState(thread, pipeline) {
   return thread?.state ?? pipeline?.threadState ?? null;
 }
 
-// Whether `pipeline`, of an issue with no pull request, was discarded while it planned: Discard at
-// its Plan Gate stops it and discards its thread, so no stage of it can run again. The issue
-// then starts afresh, the lane picker leading, as one never started does. Read from the thread's
-// state, so a pipeline discarded before it was told apart reads the same.
-function isPlanDiscarded(pipeline, threadState, hasPr) {
+// Whether `pipeline`, which opened no pull request (`ownPr`), was discarded while it planned:
+// Discard at its Plan Gate stops it and discards its thread, so no stage of it can run again.
+// The issue then reads as one this lane never started, the lane picker leading (or the pull
+// request another opened for it). Read from the thread's state, so a pipeline discarded before
+// it was told apart reads the same.
+function isPlanDiscarded(pipeline, threadState, ownPr) {
   return (
-    !hasPr &&
+    !ownPr &&
     threadState === "discarded" &&
     (pipeline?.status === "stopped" || pipeline?.status === "failed") &&
     isPlanningPhase(pipeline)
@@ -1336,14 +1337,14 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
   const postFix = summarizePostFixReview(item.postFixReview);
   const pr = effectivePullRequest(thread, pipeline);
   const hasPr = Boolean(prItem || pr || hubItem?.linkedPr);
-  const discardedPlan = isPlanDiscarded(pipeline, effectiveThreadState(thread, pipeline), hasPr);
+  const threadState = effectiveThreadState(thread, pipeline);
+  const discardedPlan = isPlanDiscarded(pipeline, threadState, Boolean(pr));
   // A plan discarded leaves nothing of its lane to go on with: the issue reads as not started.
   if (discardedPlan) {
     return buildIssueTimeline({ ...item, pipeline: null, thread: null, liveRun: null }, nowMs, {
       discarded: pipeline,
     });
   }
-  const threadState = effectiveThreadState(thread, pipeline);
   const skippedByLocalEnd = !hasPr && (threadState === "applied" || threadState === "discarded");
 
   const triage = buildIssueTriageStage(
