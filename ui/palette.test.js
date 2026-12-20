@@ -36,3 +36,23 @@ test("extra words match as typed, not as letters scattered over them", () => {
   assert.deepEqual(ids(matchEntries("catal", entries)), ["file", "catalog"]);
   assert.deepEqual(ids(matchEntries("playground", entries)), ["search"]);
 });
+
+test("a file is found by `path:line` and opens at that line", () => {
+  const opened = [];
+  const file = (path) =>
+    entry(`file:${path}`, path, { atLine: (line) => opened.push([path, line]) });
+  const entries = [
+    entry("settings", "Settings"),
+    file("shelf/fees.py"),
+    file("tests/test_fees.py"),
+  ];
+  const found = matchEntries("fees.py:22", entries);
+  assert.deepEqual(ids(found), ["file:shelf/fees.py:22", "file:tests/test_fees.py:22"]);
+  assert.equal(found[0].label, "shelf/fees.py:22");
+  found[0].run();
+  assert.deepEqual(opened, [["shelf/fees.py", 22]]);
+  // A command takes no line, and a name that ends in `:N` is still found whole.
+  assert.deepEqual(ids(matchEntries("settings:3", entries)), []);
+  const odd = [entry("odd", "Deploy 1:2")];
+  assert.deepEqual(ids(matchEntries("deploy 1:2", odd)), ["odd"]);
+});

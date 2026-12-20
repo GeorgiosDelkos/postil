@@ -180,7 +180,8 @@ Rules for this app:
   counts as posted; one that asked for changes still asks for them. Review PR #N, offered by an
   issue's Review stage, opens the pull request on its own Review stage, where its review starts.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
-  anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
+  anything field (`Cmd-K`, `ui/palette.js`; a file row shows a file icon, and `path:line`, as
+  in the sidebar's finder, opens the file at that line), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
   activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`).
 - **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by

@@ -552,11 +552,28 @@ test("the palette finds work, files and commands, and Escape leaves it and stays
   // A file opens in Code, from the dock's field too.
   await page.locator("#hub .hub-home .dock-find").click();
   await find.fill("a.rs");
-  await page.getByRole("option", { name: "src/a.rs" }).waitFor();
+  const row = page.getByRole("option", { name: "src/a.rs" });
+  await row.waitFor();
+  // A file's row shows a file, not a note.
+  assert.equal(await row.locator("svg").innerHTML(), await uiIconMarkup(page, "file"));
   await find.press("Enter");
   await page.locator("#code-pane").waitFor({ state: "visible" });
   await page.locator("#crumbs", { hasText: "a.rs" }).waitFor();
+
+  // `path:line`, as the sidebar's finder takes it, opens the file at that line.
+  await page.keyboard.press("Meta+k");
+  await find.fill("a.rs:3");
+  await page.getByRole("option", { name: "src/a.rs:3" }).waitFor();
+  await find.press("Enter");
+  await page.locator('#code-rows .ln.mapped[data-line="2"]').waitFor();
 });
+
+// The markup of the page's icon `name` (ui/dom.js, `uiIcon`), to tell one icon from another.
+const uiIconMarkup = (page, name) =>
+  page.evaluate(async (named) => {
+    const { uiIcon } = await import("./dom.js");
+    return uiIcon(named).innerHTML;
+  }, name);
 
 test("the dock in Code reads the Hub by itself, and offers what waits as it comes", async (t) => {
   const { page, api } = await openProject(t, "ask-number");
