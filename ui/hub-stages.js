@@ -5,6 +5,7 @@
 
 import { confirmPill, hero, lamps, pill } from "./cockpit-parts.js";
 import { CONFIRM_AFTER_MS, actOnSecondClick, el, uiIcon, webUrl } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import {
   checkBucket,
   checksRanOn,
@@ -1371,13 +1372,11 @@ export function buildMergeChecklistStage(
     const busy = Boolean(work && work.kind !== "failed");
     // Armed by what it merges: a thread id is its repository's own, so another repository's
     // thread of the same id never takes the second click.
-    const armKey = item.isActiveRepo
-      ? `merge-stage:${merge.id}`
-      : `merge-stage:${item.repoPath}\n${merge.id}`;
     const button = confirmPill("Merge", () => merge.run(), {
       key: lead ? "dock-main" : `merge-stage:${merge.id}`,
-      armKey,
-      confirmAfter: CONFIRM_AFTER_MS,
+      ...confirmOf.stageMerge(item.repoPath, merge.id, {
+        head: prThread?.lastPushed ?? prHub?.headOid,
+      }),
       main: lead,
       tone: lead ? "cyan" : null,
       disabled: isDraft || busy || launching,

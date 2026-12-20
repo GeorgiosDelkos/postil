@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   buildUnifiedHubModel,
   openProjectOffHub,
+  shownOnHub,
   unifiedItemId,
   unpushedFixOf,
   waitingRunOf,
@@ -881,4 +882,64 @@ test("the open project is off the Hub when neither it nor a worktree of its clon
   assert.equal(openProjectOffHub(repos, { root: "/b/other", memoryRepo: "other" }), true);
   assert.equal(openProjectOffHub([], { root: "/b/local" }), false, "an empty Hub asks anyway");
   assert.equal(openProjectOffHub(repos, null), false, "no project open");
+});
+
+// #298: plans are kept for every repository in one file, and one made in a clone the Hub does
+// not watch stood on the timeline under that clone's head. The Hub shows the open project and
+// the repositories it watches; the plan comes back once its clone is added.
+test("the Hub shows plans and items of the open project and its watched repositories only", () => {
+  const plan = (id, repoPath) => ({ id, repoPath, repoName: id, title: `Plan ${id}` });
+  const plans = [
+    plan("P1", "/open"),
+    plan("P2", "/watched"),
+    plan("P3", "/stray"),
+    plan("P4", "/muted"),
+    { id: "P5", title: "Names no repository" },
+  ];
+  const issue = (repoPath, number) => ({ repoPath, repoName: "x", kind: "issue", number });
+  const build = (repos) =>
+    buildUnifiedHubModel({
+      hubView: { repos, items: [issue("/watched", 1), issue("/stray", 2)] },
+      plans,
+      activeRepoPath: "/open",
+    });
+  const watched = [
+    { path: "/watched", name: "watched", selected: true },
+    { path: "/muted", name: "muted", selected: false },
+  ];
+  const model = build(watched);
+  assert.deepEqual(
+    model.draftPlans.map((each) => each.plan.id),
+    ["P1", "P2", "P5"],
+  );
+  assert.deepEqual(
+    model.flatItems.filter((each) => each.kind === "issue").map((each) => each.id),
+    ["issue:/watched::1"],
+    "an item a reply still carries for a repository taken off the Hub has no lane",
+  );
+  assert.ok(!model.repos.some((repo) => repo.path === "/stray"));
+  // Added to the Hub, the clone's plan and issue are back.
+  const added = build([...watched, { path: "/stray", name: "stray", selected: true }]);
+  assert.ok(added.draftPlans.some((each) => each.plan.id === "P3"));
+  assert.ok(added.byId.has("issue:/stray::2"));
+
+  const repos = new Map(watched.map((repo) => [repo.path, repo]));
+  assert.equal(shownOnHub("/open", repos, "/open"), true);
+  assert.equal(shownOnHub("/watched", repos, "/open"), true);
+  assert.equal(shownOnHub("/muted", repos, "/open"), false);
+  assert.equal(shownOnHub("/stray", repos, "/open"), false);
+  assert.equal(shownOnHub(undefined, repos, "/open"), true);
+
+  // A plan still planning, or whose page is open, stays: taking its repository off the Hub
+  // strands no agent waiting there.
+  const running = buildUnifiedHubModel({
+    hubView: { repos: watched, items: [] },
+    plans: [{ ...plan("P6", "/stray"), activeRunId: "r1" }, plan("P7", "/muted")],
+    activeRepoPath: "/open",
+    pinnedWorkKeys: ["plan:P7"],
+  });
+  assert.deepEqual(
+    running.draftPlans.map((each) => each.plan.id),
+    ["P6", "P7"],
+  );
 });

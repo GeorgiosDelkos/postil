@@ -13,6 +13,7 @@ import {
   summarizePrReadiness,
   unpushedState,
 } from "./hub.js";
+import { blockerOf } from "./blocked.js";
 import { isPlanReadyToPublish, planStatusLabel } from "./plan-helpers.js";
 import { foldRun, isLive, openPermission, openQuestion } from "./run.js";
 import { isFailingCheck, prNumberOf } from "./runs-overview.js";
@@ -440,6 +441,12 @@ function buildIssueTriageStage(item, hubItem, hasPipelineOrPr, nowMs) {
     state = "attention";
     headline = "AI evaluation failed";
     actionHint = "Re-evaluate or Launch →";
+  } else if (!hasPipelineOrPr && blockerOf(hubItem)) {
+    // Blocked (#296): not recommended to start, though it still can be.
+    state = "upcoming";
+    headline = blockerOf(hubItem).text;
+    actionHint = "Start anyway →";
+    chips.push({ label: "Blocked", tone: "warn" });
   } else if (!hasPipelineOrPr) {
     state = "upcoming";
     headline = ai ? "Ready to plan or implement" : "Awaiting triage or launch";

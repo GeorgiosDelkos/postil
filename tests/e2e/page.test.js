@@ -242,6 +242,18 @@ async function draws(page, count, what = "run") {
   await page.waitForFunction(([key, at]) => window.e2eDraws[key] >= at, target);
 }
 
+// Clicks `button` once, then has the window regain the focus, which reads every thread again
+// and draws the view anew, and waits until the button clicked is gone: a redraw between the
+// two clicks of a button that asks once more, which must stay armed (#328). Returns once a
+// second click may confirm (`CONFIRM_AFTER_MS`).
+async function clickThenRedraw(page, button) {
+  const clicked = await button.elementHandle();
+  await button.click();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await until(page, (node) => !node.isConnected, clicked);
+  await page.waitForTimeout(450);
+}
+
 async function openHubView(page) {
   await page.locator("#toggle-hub").click();
 }
@@ -793,6 +805,8 @@ test("the note dialog keeps its scroll and its two-click Delete while its run st
 
   await dialog.getByRole("button", { name: "Delete note" }).click();
   await draws(page, 5, "noteDialog");
+  // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
+  await page.waitForTimeout(450);
   await dialog.getByRole("button", { name: "Click again to delete" }).click();
   await dialog.waitFor({ state: "hidden" });
   // The page sends the delete after it closed the dialog; the note's card goes once it is done.
@@ -846,6 +860,8 @@ test("a read of the notes answered while a delete is on its way does not keep th
   await page.locator("#notes .note").first().click();
   const dialog = page.locator("#note-dialog");
   await dialog.getByRole("button", { name: "Delete note" }).click();
+  // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
+  await page.waitForTimeout(450);
   await dialog.getByRole("button", { name: "Click again to delete" }).click();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await read;
@@ -2046,6 +2062,98 @@ test("with two repositories, the one not open starts its lane and is answered in
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
 });
 
+// #296: postil-playground-web#6 is blocked on postil-playground-api#4. Up next says so, linked
+// to the blocking issue, after what is ready to start; its item recommends nothing, and still
+// starts on "Start anyway".
+test("a blocked issue says what blocks it, linked, and starts only anyway", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const hour = (ago) => new Date(Date.now() - ago * 3_600_000).toISOString();
+  const api4 = "https://github.com/GeorgiosDelkos/postil-playground-api/issues/4";
+  const issue = (number, title, extra = {}) => ({
+    repoPath: "/web",
+    repoName: "web",
+    kind: "issue",
+    number,
+    title,
+    url: `https://github.com/GeorgiosDelkos/postil-playground-web/issues/${number}`,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: number === 6 ? 80 : 10,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: hour(number),
+    updatedAt: hour(number),
+    ...extra,
+  });
+  const blockedBy = [{ source: "reference", reference: "postil-playground-api#4", url: api4 }];
+  const items = [
+    issue(6, "Show each loan's due date", { blockedBy, labels: ["blocked"] }),
+    issue(2, "Round the fees once"),
+  ];
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/web", name: "web", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const started = [];
+  await page.route(/\/api\/lane\/start/, (route) => {
+    started.push(JSON.parse(route.request().postData()).number);
+    return route.fulfill({ json: { id: "R20", lane: "easy", number: 6, kind: "issue" } });
+  });
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  const link = laneOf(page, "issue:/web::6").locator("a.line-blocked");
+  await link.waitFor();
+  assert.equal(await link.textContent(), "Blocked by postil-playground-api#4");
+  assert.equal(await link.getAttribute("href"), api4);
+  assert.match(await link.getAttribute("title"), /postil-playground-api#4/);
+  assert.equal(await laneOf(page, "issue:/web::2").locator(".line-blocked").count(), 0);
+  // The ready one first, though the blocked one ranks higher.
+  const order = await hub
+    .locator(".line-lane")
+    .evaluateAll((lanes) => lanes.map((lane) => lane.dataset.unifiedId));
+  assert.ok(order.indexOf("issue:/web::2") < order.indexOf("issue:/web::6"), JSON.stringify(order));
+
+  await openLane(page, "issue:/web::6");
+  const dock = hub.locator(".hub-stage-workbench > .dock");
+  const blocked = dock.locator("a.hub-blocked");
+  await blocked.waitFor();
+  assert.equal(await blocked.getAttribute("href"), api4);
+  assert.equal(await blocked.textContent(), "Blocked by postil-playground-api#4");
+  const anyway = dock.locator("button.pill", { hasText: "Start anyway · Easy" });
+  await anyway.waitFor();
+  assert.equal(await dock.locator(".dock-main", { hasText: /Implement|Start/ }).count(), 0);
+  await anyway.click();
+  await page.locator("#toast").getByText("Started Easy lane for web #6").waitFor();
+  assert.deepEqual(started, [6]);
+
+  // A ready issue is recommended as ever.
+  await openLane(page, "issue:/web::2");
+  await dock.locator(".dock-main", { hasText: "Implement · Easy" }).waitFor();
+  assert.equal(await dock.locator(".hub-blocked").count(), 0);
+});
+
 // #311: with two repositories, a pull request of the one not open is merged from its Merge
 // stage in place: the merge goes to that repository's runner by its path and the thread's id,
 // a refusal there is said in the stage, no switch is offered or made, and the open project
@@ -2989,6 +3097,43 @@ test("a follow-up being written holds the run dialog's buttons, and lets go once
   );
 });
 
+test("the run dialog's Discard stays armed when the thread is read again between its clicks (#328)", async (t) => {
+  const { page, api } = await openProject(t, "echo-session");
+  const note = await addNote(api, "Reply OK and change nothing.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  const detail = await openRunDetail(page);
+  const discard = detail.locator(".run-actions-end button:enabled", { hasText: /^Discard$/ });
+  await discard.waitFor();
+
+  // A double click only asks: nothing brings the thread's work back.
+  await discard.dblclick();
+  const armed = detail.locator(".run-actions-end button", { hasText: "Click again to discard" });
+  await armed.waitFor();
+  assert.equal((await api("api/thread?id=R1")).state, "open");
+  await page.waitForTimeout(450);
+
+  // Another run starting between the clicks reads every thread again, and the dialog is drawn
+  // anew: the Discard drawn in place of the one clicked still asks, and the engineer's second
+  // click discards.
+  const clicked = await armed.elementHandle();
+  const other = await addNote(api, "Reply OK again.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [other.id] }) });
+  await until(
+    page,
+    (node) => {
+      window.postil.runChanged();
+      return !node.isConnected;
+    },
+    clicked,
+  );
+  await detail
+    .locator(".run-actions-end button:enabled", { hasText: "Click again to discard" })
+    .click();
+  await detail.locator(".run-thread-line", { hasText: "Discarded." }).waitFor();
+  assert.equal((await api("api/thread?id=R1")).state, "discarded");
+});
+
 test("a thread that changed nothing leads with no Apply, and once ended no follow-up or Review", async (t) => {
   const { page, api } = await openProject(t, "echo-session");
   const note = await addNote(api, "Reply OK and change nothing.");
@@ -3017,6 +3162,8 @@ test("a thread that changed nothing leads with no Apply, and once ended no follo
   await detail.locator(".follow-up-input").fill("And the tests.");
   const discard = detail.locator(".run-actions-end button", { hasText: /discard/i });
   await discard.click();
+  // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
+  await page.waitForTimeout(450);
   await detail.getByRole("button", { name: "Click again to discard" }).click();
   await detail.locator(".run-thread-line", { hasText: "Discarded." }).waitFor();
   await detail.locator(".follow-up", { hasText: "This thread ended" }).waitFor();
@@ -3290,6 +3437,8 @@ test("a note's remark on the code follows an edit and a delete of the note (JS18
   assert.equal(await chip.count(), 1);
 
   await dialog.getByRole("button", { name: "Delete note" }).click();
+  // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
+  await page.waitForTimeout(450);
   await dialog.getByRole("button", { name: "Click again to delete" }).click();
   await chip.waitFor({ state: "detached" });
 });
@@ -6162,6 +6311,8 @@ test("a flow's question is refused in the page, Trace from Here starts at the fi
   await question.hover();
   await remove.filter({ hasText: /^×$/ }).waitFor();
   await remove.click();
+  // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
+  await page.waitForTimeout(450);
   await remove.click();
   await row.waitFor({ state: "detached" });
   await page.locator(".map-empty", { hasText: /^No trace yet/ }).waitFor();
@@ -6666,6 +6817,8 @@ test("a ticked note deleted in the send step leaves it, and a double click sends
   await page.locator("#prompt-preview").filter({ hasText: "Rename two." }).waitFor();
   const second = page.locator("#notes .note-item").filter({ hasText: "Rename two." });
   await second.locator(".note-delete").click();
+  // A double click only asks: the second click comes once it may (CONFIRM_AFTER_MS).
+  await page.waitForTimeout(450);
   await second.locator(".note-delete").click();
   await page.locator("#note-count").filter({ hasText: "1 of 1 selected" }).waitFor();
   await page.waitForFunction(
@@ -8028,6 +8181,70 @@ test("a Plan Gate approved with instructions sends them, and its box no longer h
   await page.waitForFunction(() => window.posted.includes("quit"));
 });
 
+// #328: the Plan Gate's Discard is armed by the plan it drops. The pipelines read again between
+// its clicks draw the gate anew: the same plan keeps it armed, and the second click discards;
+// another plan at the gate, asked for meanwhile, is asked of anew.
+test("the Plan Gate's Discard stays armed when the gate is drawn again, and asks anew for another plan", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let pipeline = GATE;
+  const discards = [];
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [pipeline] }));
+  await page.route("**/api/lane/gate/discard", (route) => {
+    discards.push(JSON.parse(route.request().postData()));
+    pipeline = { ...GATE, status: "cancelled" };
+    return route.fulfill({ json: {} });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Split the slot lock" });
+  const discard = view.locator('button[data-focus-key="gate-discard:R-gate"]:not(:disabled)');
+  await discard.waitFor();
+  // Drawn again: a run's change reads the pipelines again.
+  const redrawn = async (clicked) =>
+    until(
+      page,
+      (node) => {
+        window.postil.runChanged();
+        return !node.isConnected;
+      },
+      clicked,
+    );
+
+  // Another plan written meanwhile: the Discard drawn with it is at rest, and a click arms it.
+  let clicked = await discard.elementHandle();
+  await discard.click();
+  await view.getByRole("button", { name: "Confirm Discard the plan" }).waitFor();
+  pipeline = {
+    ...GATE,
+    stages: [
+      { kind: "plan", status: "completed", runId: "R-gate-2" },
+      { kind: "planJudge", status: "completed", runId: "R-judge-2" },
+    ],
+    plan: { summary: "Split it in three.", steps: [] },
+  };
+  await redrawn(clicked);
+  await page.waitForTimeout(450);
+  await view.getByRole("button", { name: "Discard the plan", exact: true }).waitFor();
+  assert.equal(await view.getByRole("button", { name: "Confirm Discard the plan" }).count(), 0);
+  assert.deepEqual(discards, []);
+
+  // The same plan drawn again between the clicks, with its judge's word: still armed, and the
+  // second click discards.
+  await view.getByText("Split it in three.").waitFor();
+  clicked = await discard.elementHandle();
+  await discard.click();
+  await view.getByRole("button", { name: "Confirm Discard the plan" }).waitFor();
+  pipeline = { ...pipeline, planJudge: { verdict: "approve", critique: "Three is right." } };
+  await redrawn(clicked);
+  await page.waitForTimeout(450);
+  await view.getByRole("button", { name: "Confirm Discard the plan" }).click();
+  const deadline = Date.now() + WAIT;
+  while (discards.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
+  assert.deepEqual(discards, [{ repo: discards[0]?.repo, pipeline: "R-gate" }]);
+});
+
 test("Hub and Reader modes remember their last view and support collapsible right sidebars", async (t) => {
   const { page } = await openProject(t, "plain");
   // Starts in Code workspace with Notes tray visible.
@@ -8426,7 +8643,8 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   await view.locator(".runs-more-btn").click();
   const discardBtn = view.locator('button[data-focus-key="discard:R2"]:not(:disabled)');
   await discardBtn.waitFor();
-  await discardBtn.click();
+  // Each two-click button here is drawn again between its clicks, and stays armed (#328).
+  await clickThenRedraw(page, discardBtn);
   await view.locator('button[data-focus-key="discard:R2"]', { hasText: "Confirm discard" }).click();
   await until(page, async () => {
     const t = await fetch("api/thread?id=R2").then((res) => res.json());
@@ -8449,7 +8667,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   // Its thread's record read, nothing draws the header again and disarms the button.
   await view.locator(".runs-more-btn").click();
   await view.locator('button[data-focus-key="discard:R1"]:not(:disabled)').waitFor();
-  await deleteBtn.click();
+  await clickThenRedraw(page, deleteBtn);
   await view.getByRole("button", { name: "Confirm Delete" }).click();
   // With nothing left of it to show, the timeline is back, without it.
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
@@ -8460,7 +8678,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   await page.locator("#toggle-files").click();
   const clearBtn = page.locator("#inbox .inbox-group-clear");
   await clearBtn.waitFor({ state: "visible" });
-  await clearBtn.click();
+  await clickThenRedraw(page, clearBtn);
   await page.locator("#inbox .inbox-group-clear", { hasText: "Confirm?" }).click();
   await page.locator('#inbox .inbox-row[data-id="R2"]').waitFor({ state: "detached" });
 
@@ -10373,6 +10591,8 @@ test("a merge left under way is shown on its thread, with the ways to go on with
     .elementHandle();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await until(page, (button) => !button.isConnected, clicked);
+  // Nothing in the page brings the resolutions back: a double click only asks.
+  await page.waitForTimeout(450);
   await view.locator('button[data-focus-key="take-back:R1"].is-armed').click();
   const deadline = Date.now() + 4000;
   while (asked.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);

@@ -7,6 +7,7 @@ import { answerSheet } from "./hub-answer.js";
 import { openCloseIssueModal } from "./hub-dialogs.js";
 import { openNewSheet } from "./new-sheet.js";
 import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
+import { blockerOf } from "./blocked.js";
 import { buildUnifiedHubModel, openProjectOffHub, unifiedItemId } from "./hub-model.js";
 import {
   autopilotDockLabel,
@@ -38,7 +39,6 @@ import {
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import {
-  CONFIRM_AFTER_MS,
   actOnSecondClick,
   agentLogoIcon,
   el,
@@ -47,6 +47,7 @@ import {
   uiIcon,
   webUrl,
 } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import {
   filesLabel,
   LANES,
@@ -1810,6 +1811,7 @@ export function hubView({
     };
     disarm();
     actOnSecondClick(button, {
+      ...confirmOf.laneClear(lane.node.meta?.pipelineId ?? lane.node.meta?.threadId),
       arm() {
         button.classList.add("armed");
         name("Click again to delete");
@@ -3265,8 +3267,11 @@ export function hubView({
           holdButton("trash", "Discard the plan", discard, {
             key: `discard-gate:${pipe.id}`,
             disabled: ui.discarding.has(discardKey),
-            // A double click is not two, as at the open project's gate.
-            confirmAfter: CONFIRM_AFTER_MS,
+            // Armed by the repository and the plan, and a double click is not two, as at the
+            // open project's gate.
+            ...confirmOf.gateDiscard(item.repoPath, pipe.id, {
+              plan: pipe.stages?.find((stage) => stage.kind === "plan")?.runId,
+            }),
           }),
         );
       }
@@ -3583,9 +3588,20 @@ export function hubView({
         planBtn.addEventListener("click", () => onPlanIssue(item));
         acts.push(planBtn);
       }
+      // A blocked issue is not recommended to start: its button is no main one, and says it
+      // starts anyway, beside a link to what blocks it (#296).
+      const blocked = blockerOf(item);
+      if (blocked) acts.push(blockedLink(blocked));
       const verb =
-        item.kind === "pullRequest" ? (ui.prMode === "fix" ? "Fix PR" : "Review PR") : "Implement";
-      const startBtn = el("button", "pill dock-main is-main");
+        item.kind === "pullRequest"
+          ? ui.prMode === "fix"
+            ? "Fix PR"
+            : "Review PR"
+          : blocked
+            ? "Start anyway"
+            : "Implement";
+      const startBtn = el("button", blocked ? "pill" : "pill dock-main is-main");
+      if (blocked) startBtn.title = `${blocked.title}: not recommended to start`;
       startBtn.type = "button";
       startBtn.disabled = ui.launching || (Boolean(ui.stagePreviewError) && !ui.customStages);
       // What is red is named in the prompt, as the quick Fix of the review mode names it.
@@ -3613,6 +3629,19 @@ export function hubView({
     }
 
     return acts;
+  }
+
+  // "Blocked by api#4" in an item's dock, linked to the blocking issue's page when it has one.
+  function blockedLink(blocked) {
+    const href = webUrl(blocked.url);
+    const link = el(href ? "a" : "span", "pill hub-blocked tone-you");
+    if (href) {
+      link.href = href;
+      link.rel = "noopener noreferrer";
+    }
+    link.title = blocked.title;
+    link.append(uiIcon("alertCircle"), el("span", "", blocked.text));
+    return link;
   }
 
   // The dock under one item: where else it is, the way to anything, and `acts`, the stage's own

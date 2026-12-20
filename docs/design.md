@@ -430,6 +430,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/line-model.js`, `ui/line-view.js`, `ui/spine-view.js` | The timeline: which lanes there are and where their stages fall (tested with `node --test`), the lanes drawn, and the row of stages over an opened item. |
 | `ui/palette.js`, `ui/sheet.js`, `ui/hub-sheets.js` | Find or do anything (`Cmd-K`), the frame every sheet shares, and the repositories, Autopilot and activity sheets. |
 | `ui/hub-answer.js` | The sheet over the Hub that answers, in place, a permission request, a question or a plan at its gate of a repository that is not open (issue #302). |
+| `ui/confirm-keys.js` | What arms each button that acts on its second click, and how soon that click may come (tested with `node --test`). |
 | `ui/cockpit-parts.js`, `ui/item-frame.js` | What an item's page is made of: the state card, lamps, beads, icons that open what is behind them, pills and buttons that are held to confirm; and the page's frame with its dock and the box to write in. |
 | `ui/plan-helpers.js`, `ui/plan-view.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
 | `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-turns.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
@@ -1839,6 +1840,21 @@ lines at most, so the engineer scans and moves fast. Everything else (what the a
 diffs and output, the whole reply) is in the dialog a card opens. The owner set this for every
 view on 2026-11-23.
 
+What cannot be taken back asks once more: a Discard, a Delete, a Merge, Mark ready, a plan's
+Discard at its gate, taking a merge back, Clear, and no longer following a repository. The
+first click arms the button, which says the next click acts; the second, within five seconds,
+acts (`actOnSecondClick`, `ui/dom.js`). Every such button is armed by a key naming the
+repository, the thing it acts on and the question it asks, or the state it is asked of: the
+commit a Discard drops, the head a Merge merges, the plan a gate's Discard drops, the items a
+Clear clears (`confirmOf`, `ui/confirm-keys.js`; issue #328). The view drawn again between the
+two clicks, as a thread read again or a sync draws it, draws the button still armed, so the
+second click acts rather than arming once more. Another repository's thing of the same id,
+another thing, or a question that changed is asked anew, and opening another repository,
+thread, item or plan, or closing the run dialog, forgets what was armed. A second click within
+400 ms of the first does nothing yet (`CONFIRM_AFTER_MS`): a double click is one gesture, made
+before the question was read. Enter or Space held down never answers. The armed button's
+accessible name says that the next click acts, so a screen reader reads the question.
+
 ### The Run tab
 
 The Run tab (`ui/run-tab.js`) lists the runs of notes, newest first, one card each (an
@@ -2008,6 +2024,15 @@ engineer turns on one by one.
   selected. Only a selected repository has its items listed and is synced on the interval; an
   unselected one shows no items and is synced only by Sync all. Creating an issue from the
   Hub selects its repository if it is not.
+- **The Hub shows the open project and the repositories it watches, nothing else** (owner
+  decision, issue #298). Plans are kept for every repository in one file
+  (`<config dir>/plans.json`, `src/plans.rs`), so a plan made in a clone the Hub does not
+  watch, or in one taken off it or unselected, was drawn under that clone's head. The page's
+  model leaves out every plan of a repository that is neither the open project nor a selected
+  one of `hub.json`, and every item a reply still carries for a repository it no longer lists
+  (`shownOnHub` in `ui/hub-model.js`). A plan still planning, or the one whose page is open,
+  stays until its run ends or the page is left, so no agent is stranded out of sight. Nothing
+  is deleted: once the clone is added to the Hub, or selected again, its plans are back.
 - **Opening a project lists it** (owner decision, issue #277): a project opened from the page
   (`api/open`, `api/init`) or named on the command line that the Hub does not list is added
   to `hub.json`, selected, under the file's lock as every list change is, so the page,
@@ -2202,6 +2227,49 @@ engineer turns on one by one.
   cancelled or runs. A run cancelled (most often for a newer push) or awaiting a maintainer's
   approval fails nothing. A pull request first seen with its checks failing is opened and
   failing.
+- **Blocked issues** (owner decision, issue #296: detect, show, hold). An open issue is
+  blocked while any of these hold (`src/hub/blocked.rs`):
+  - it carries the `blocked` label, in any case;
+  - its body says it is "blocked by", "blocked on" or "depends on" an issue that is still open:
+    `#N`, `repo#N` (a repository of the same owner), `owner/repo#N` or an issue's or pull
+    request's URL, several joined by commas, "and" or blanks. Code (fenced or inline) and HTML
+    comments (an issue template's hints) say nothing, and the issue naming itself does not
+    count. A body is anyone's text: past the first 20 issues it names, the issue is held as
+    blocked by issues not read, and nothing more of it is asked;
+  - GitHub's own issue dependencies say an open issue blocks it (`blockedBy`).
+
+  It is found as a full fetch lands, with one GraphQL query (`gh api graphql`) for the
+  repository: its newest 100 open issues' native blockers (10 each at most), and, for each
+  issue its bodies name, whether it is open, all in one request whatever the repositories.
+  What was found of a named issue is kept in memory for the sync interval
+  (`autopilot.syncIntervalSecs`) for every repository's fetch, so an issue named by many, or
+  by issues of several repositories, is asked of once an interval at most. One query asks of
+  200 named issues at most, those asked longest ago first, so a fetch asks of the rest the
+  next time; one not asked of is held as before, or unknown. Nothing more is
+  asked between full fetches: a blocker that closes is seen by the next full fetch of the
+  blocked issue's repository, within the sync interval while Autopilot is on and within 15
+  minutes otherwise. A host whose GraphQL API has no `blockedBy` (an Enterprise Server from
+  before issue dependencies) is asked without it from then on while Postil runs; the label
+  and the body still count. A named issue Postil cannot read (a repository it cannot see, a
+  number that is none, another host) counts as open and is shown as unknown. A query that
+  fails keeps what the snapshot before knew of each blocker, so a failure never reads as the
+  issue being ready; a blocker it never knew of is unknown, and a new issue whose native
+  blockers no query read is held by them, unread, until one does. The blockers are kept with the
+  item (`blockedBy`, in `hub-cache.json`, which an older Postil reads as it is).
+
+  - **Up next** says "Blocked by postil-playground-api#4" where the lane's next stages would
+    stand, linked to the blocking issue's page, its title naming every blocker. A blocked
+    issue stands after the ready ones, and its Triage stage says the same with a Blocked chip.
+  - **Implement is not recommended.** The item's dock has the blocker's link and "Start
+    anyway · <lane>" in place of the main Implement button: it starts the lane as Implement
+    does.
+  - **Autopilot leaves it.** A rule that would plan or build it records "Skipped: blocked"
+    (`skippedBlocked`, once, with what blocks it), and a plan queued before it was found
+    blocked is dropped.
+  - **Ready again.** The sync that finds a blocked issue unblocked (its blockers closed, or its
+    label taken off) raises an issue update that says so in the events, "Ready:
+    postil-playground-api#4 closed", once, though its text changed too. Autopilot takes that
+    update up as any other, so the issue is planned or built then.
 - **A change made here** is in the snapshot before any sync, so no comparison finds it: a
   pull request marked ready in Postil, and one Postil opens, draft or not, raise their
   event (marked ready, opened) themselves, once, as the snapshot is changed
@@ -2245,7 +2313,8 @@ engineer turns on one by one.
     re-plan it);
   - implement an issue opened or updated with the label the engineer names, when the Hub
     recommends the Easy lane (excluding issues with decision/discussion signals or empty,
-    underspecified bodies); this rule wins over planning;
+    underspecified bodies); this rule wins over planning. Neither issue rule takes up a
+    blocked issue (above, "Blocked issues") until it is ready;
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
 

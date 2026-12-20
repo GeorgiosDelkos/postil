@@ -4,6 +4,7 @@
 
 import { hero, holdButton, iconButton, pill, toneOf } from "./cockpit-parts.js";
 import { el, focusUnlessTyping, isComposing, showToast, statusIcon } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import { isMemoryId } from "./memory.js";
 import { fullPlace } from "./note-place.js";
@@ -336,6 +337,7 @@ export function notesPanel({
         ),
         holdButton("trash", "Delete", () => void deleteNote(note), {
           key: `note-delete:${note.id}`,
+          ...confirmOf.noteDelete("work", note.id),
         }),
       );
       if (ask) {

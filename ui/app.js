@@ -35,6 +35,7 @@ import {
   showToast,
   toastOverDialogs,
 } from "./dom.js";
+import { armIn } from "./confirm-keys.js";
 import { fileHistory } from "./file-history.js";
 import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
@@ -2296,6 +2297,8 @@ function showRepo(repo) {
   const prevFiles = state.repo?.files ?? null;
   const prevRoot = state.repo?.root ?? null;
   state.repo = repo;
+  // The buttons that act on a second click name it in what arms them (confirm-keys.js).
+  armIn(repo.root);
   const filesChanged = !sameStrings(prevFiles, repo.files);
   if (filesChanged) state.tree = buildTree(repo.files);
   if (filesChanged || prevRoot !== repo.root) {

@@ -37,6 +37,7 @@ import {
   zoomAt,
 } from "./diagram.js";
 import { actOnSecondClick, backButton, el, isComposing, keepFocus, uiIcon } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { loadDagre } from "./mermaid.js";
 import { parsePatch } from "./patch.js";
 import { isLive } from "./run.js";
@@ -622,14 +623,17 @@ export function diagramView({
     remove.type = "button";
     remove.setAttribute("aria-label", `Delete the trace ${flow.title}`);
     actOnSecondClick(remove, {
+      ...confirmOf.traceDelete(flow.id),
       area: row,
       arm: () => {
         row.classList.add("confirming");
         remove.textContent = "Delete";
+        remove.setAttribute("aria-label", `Click again to delete the trace ${flow.title}`);
       },
       disarm: () => {
         row.classList.remove("confirming");
         remove.textContent = "×";
+        remove.setAttribute("aria-label", `Delete the trace ${flow.title}`);
       },
       act: () => deleteDiagram(flow.id).catch((error) => onError(String(error))),
     });

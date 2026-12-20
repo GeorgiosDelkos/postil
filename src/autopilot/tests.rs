@@ -1815,3 +1815,90 @@ fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request(
         assert_eq!(notification_for(one, NotificationLevel::Off), None);
     }
 }
+
+/// A blocker of `item` (#296): issue `reference` its body names.
+fn blocked(mut item: HubItem, reference: &str) -> HubItem {
+    item.blocked_by.push(crate::hub::IssueBlocker {
+        source: crate::hub::BlockerSource::Reference,
+        reference: reference.to_owned(),
+        url: None,
+        unknown: false,
+    });
+    item
+}
+
+#[test]
+fn a_blocked_issue_is_left_until_it_is_ready() {
+    let settings = AutopilotSettings {
+        enabled: true,
+        auto_plan_high_priority_issues: true,
+        auto_implement_label: Some("postil:auto".to_owned()),
+        ..Default::default()
+    };
+    let evaluate = |item: &HubItem| {
+        evaluate_event(
+            &sample_event(item, HubEventKind::IssueOpened),
+            item,
+            &settings,
+            Some("alice"),
+            false,
+        )
+    };
+    let easy = sample_issue("Fix typo in tooltip", &["typo", "postil:auto"]);
+    let held = blocked(easy.clone(), "api#4");
+    let Some(RuleMatch::Skip {
+        rule,
+        outcome,
+        detail,
+    }) = evaluate(&held)
+    else {
+        panic!("a blocked issue is skipped");
+    };
+    assert_eq!(rule, AutopilotRule::ImplementEasyIssue);
+    assert_eq!(outcome, AutopilotOutcome::SkippedBlocked);
+    assert_eq!(
+        detail,
+        "Issue #7 is blocked by api#4: left until it is ready"
+    );
+    assert!(matches!(evaluate(&easy), Some(RuleMatch::Launch(_))));
+
+    let critical = sample_issue("Crash on empty workspace", &["bug", "critical"]);
+    let mut labelled = critical.clone();
+    labelled.labels.push("blocked".to_owned());
+    labelled.blocked_by.push(crate::hub::IssueBlocker {
+        source: crate::hub::BlockerSource::Label,
+        reference: "blocked".to_owned(),
+        url: None,
+        unknown: false,
+    });
+    assert!(matches!(
+        evaluate(&labelled),
+        Some(RuleMatch::Skip {
+            rule: AutopilotRule::PlanIssue,
+            outcome: AutopilotOutcome::SkippedBlocked,
+            ref detail,
+        }) if detail.contains("its `blocked` label")
+    ));
+    // One no rule takes up says nothing.
+    let plain = blocked(sample_issue("Rename a field", &[]), "#3");
+    assert!(evaluate(&plain).is_none());
+
+    // A plan queued before its issue was found blocked is dropped.
+    let applies = |pending: &PendingAutopilot, now: &HubItem| {
+        pending_still_applies(pending, now, &settings, false)
+    };
+    let implement = PendingAutopilot {
+        item: easy.clone(),
+        plan: plan(AutopilotRule::ImplementEasyIssue),
+        queued_at: 0,
+    };
+    assert!(applies(&implement, &easy));
+    assert!(!applies(&implement, &held));
+    let plan_it = PendingAutopilot {
+        item: critical.clone(),
+        plan: plan(AutopilotRule::PlanIssue),
+        queued_at: 0,
+    };
+    assert!(applies(&plan_it, &critical));
+    assert!(!applies(&plan_it, &blocked(critical.clone(), "#3")));
+}

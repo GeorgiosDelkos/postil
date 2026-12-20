@@ -3,6 +3,7 @@
 
 import { iconButton, pill } from "./cockpit-parts.js";
 import { actOnSecondClick, el, uiIcon } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { formatAge } from "./hub.js";
 import { fillInlineMarkdown } from "./markdown-view.js";
 import { sheetRow } from "./sheet.js";
@@ -22,8 +23,16 @@ function repoRow(repo, { count, openRepo, mutate }) {
   });
   remove.classList.add("hub-repo-remove");
   actOnSecondClick(remove, {
-    arm: () => remove.classList.add("armed"),
-    disarm: () => remove.classList.remove("armed"),
+    ...confirmOf.repoUnfollow(repo.path),
+    // Its name is what is read out: the armed one says what the next click does.
+    arm: () => {
+      remove.classList.add("armed");
+      remove.setAttribute("aria-label", `Click again to stop following ${repo.name}`);
+    },
+    disarm: () => {
+      remove.classList.remove("armed");
+      remove.setAttribute("aria-label", `Stop following ${repo.name} (click twice)`);
+    },
     act: () => void mutate({ action: "remove", path: repo.path }),
   });
   const say = repo.error ? "error" : repo.syncing ? "syncing" : repo.selected ? String(count) : "";
@@ -139,6 +148,7 @@ const OUTCOMES = {
   skippedForkPr: ["Skipped: from a fork", "rest"],
   skippedNeedsDecision: ["Skipped: needs your decision", "rest"],
   skippedConflictingPr: ["Skipped: has conflicts", "rest"],
+  skippedBlocked: ["Skipped: blocked", "rest"],
   droppedPending: ["No longer needed", "rest"],
   openedPullRequest: ["Opened a draft pull request", "work"],
   pushedFix: ["Pushed the fix", "work"],
