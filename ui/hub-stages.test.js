@@ -1226,6 +1226,20 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
   assert.equal(planGateOf(building), null);
   assert.equal(resolveEmbeddedTarget(building, plan)?.key, "P3");
   assert.equal(hasDualPlanModes(building, plan), false);
+  // With no plan attached, its Plan stage does not say a plan waits there.
+  withPage(() => {
+    const card = buildPlanBridgeStage({ ...building, plan: null }, plan, { onSwitchRepo() {} });
+    assert.match(card.nodes[0].textContent, /It runs in other/);
+    assert.doesNotMatch(card.nodes[0].textContent, /plan waits/);
+    const easy = {
+      ...building,
+      plan: null,
+      pipeline: { id: "R41", status: "completed", stages: [{ kind: "implement" }] },
+    };
+    assert.match(buildPlanBridgeStage(easy, plan, {}).nodes[0].textContent, /It runs in other/);
+    const waiting = buildPlanBridgeStage({ ...issue, plan: null }, plan, {});
+    assert.match(waiting.nodes[0].textContent, /The plan waits in other/);
+  });
   // One drafting its plan there does.
   const drafting = {
     ...issue,

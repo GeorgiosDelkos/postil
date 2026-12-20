@@ -1039,10 +1039,15 @@ const CHECK_ICON = {
 };
 
 // The Plan stage of an issue whose pipeline runs in another repository: it leads there.
-function planElsewhereCard(item, onSwitchRepo) {
+// `waits`: its plan waits at the gate or is drafted there (`planGateOf`); else the pipeline is
+// past its plan or has none, as an Easy lane's, and nothing there waits to be approved.
+function planElsewhereCard(item, onSwitchRepo, waits = true) {
+  const id = item.pipeline.id;
   return buildStageFallbackCard({
-    title: `The plan waits in ${item.repoName}`,
-    hint: `Pipeline ${item.pipeline.id} runs there. Switch to it to read and approve the plan.`,
+    title: waits ? `The plan waits in ${item.repoName}` : `It runs in ${item.repoName}`,
+    hint: waits
+      ? `Pipeline ${id} runs there. Switch to it to read and approve the plan.`
+      : `Pipeline ${id} runs there, no plan of it waiting. Switch to it to follow it.`,
     primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
     onPrimary: onSwitchRepo,
   });
@@ -1080,7 +1085,9 @@ export function buildPlanBridgeStage(
       : [];
     return { nodes, acts };
   }
-  if (item.pipeline && !item.isActiveRepo) return planElsewhereCard(item, onSwitchRepo);
+  if (item.pipeline && !item.isActiveRepo) {
+    return planElsewhereCard(item, onSwitchRepo, Boolean(planGateOf(item)));
+  }
   const canPlan = !hasOpenPr && item.hubItem && onPlanIssue;
   return buildStageFallbackCard({
     icon: "plan",
