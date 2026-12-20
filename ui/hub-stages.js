@@ -16,7 +16,14 @@ import {
   summarizePrReadiness,
   unpushedState,
 } from "./hub.js";
-import { isFailingCheck, isPipelineActive, prNumberOf, pullWorkText } from "./runs-overview.js";
+import {
+  canRetryPipeline,
+  isFailingCheck,
+  isPipelineActive,
+  pipelineStatusLabel,
+  prNumberOf,
+  pullWorkText,
+} from "./runs-overview.js";
 import {
   buildItemTimeline,
   evaluatePostedPrReview,
@@ -35,6 +42,66 @@ export function effectiveStagePr(item, pipe = null) {
     item?.hubItem?.pipeline?.pullRequest ??
     null
   );
+}
+
+// What the Triage stage's last-run row says of finished pipeline `pipe` of Hub item `item`, with
+// `selected` the timeline item when the item's repository is the open one (its threads are read
+// then): `{ summaryText, pr, linkedOpenPr, threadState, readyWritablePr, readyForAction }`. A
+// read-only PR review's thread ends once its run does, so its "discarded" says nothing of the
+// engineer: the review waits to be submitted, or was, in any repository, and one that failed or
+// was stopped says only that. A review of a pull request since closed or merged waits for
+// nothing.
+export function lastRunSummary(item, pipe, selected = null) {
+  const pr = effectiveStagePr(selected, pipe);
+  const threadState =
+    selected?.thread?.state ?? pipe.threadState ?? item.pipeline?.threadState ?? null;
+  const prSubmitted = Boolean(pipe.prReviewSubmitted ?? item.pipeline?.prReviewSubmitted);
+  const prNum = prNumberOf(pr?.url);
+  const linkedOpenPr = item.kind === "issue" && !pr ? (item.linkedPr ?? null) : null;
+  const readOnlyPrReview = item.kind === "pullRequest" && !pipe.writablePr;
+  const readyWritablePr =
+    pipe.status === "completed" &&
+    item.kind === "pullRequest" &&
+    pipe.writablePr &&
+    threadState === "open" &&
+    pr?.state === "open" &&
+    hasUnpushedStageCommits(selected, pr);
+  const lane = `${laneLabel(pipe.lane)} Lane`;
+  let summaryText = `${lane} · ${pipelineStatusLabel(pipe.status)}`;
+  if (pipe.status === "needsDecision") {
+    summaryText = `${lane} · Needs your decision`;
+  } else if (readyWritablePr) {
+    summaryText = `${lane} · Completed — Ready to Review & Push`;
+  } else if (pr) {
+    const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";
+    summaryText = `${lane} · ${prNum ? `PR #${prNum}` : "PR"} (${pr.state}${draftSuffix})`;
+  } else if (linkedOpenPr) {
+    const suffix = linkedOpenPr.isDraft ? "open · draft" : "open";
+    summaryText = `${lane} · PR #${linkedOpenPr.number} (${suffix})`;
+  } else if (
+    !readOnlyPrReview &&
+    (((pipe.status === "failed" || pipe.status === "stopped") &&
+      !canRetryPipeline(pipe, threadState)) ||
+      (pipe.status === "completed" && (threadState === "discarded" || threadState === "applied")))
+  ) {
+    // Discarded at its Plan Gate, or its thread ended since (once it finished too, with no
+    // pull request): the lanes below start it again.
+    const ended = threadState === "applied" ? "Applied" : "Discarded";
+    summaryText = `${lane} · ${pipelineStatusLabel(pipe.status)} · ${ended}`;
+  } else if (pipe.status === "completed" && item.kind === "issue" && threadState === "open") {
+    summaryText = `${lane} · Completed — Ready to Open PR`;
+  } else if (pipe.status === "completed" && readOnlyPrReview) {
+    summaryText = prSubmitted
+      ? `${lane} · Review Submitted`
+      : `${lane} · Completed — Ready to Submit Review`;
+  }
+  const readyForAction =
+    pipe.status === "needsDecision" ||
+    readyWritablePr ||
+    (pipe.status === "completed" &&
+      ((item.kind === "issue" && !pr && !linkedOpenPr && threadState === "open") ||
+        (readOnlyPrReview && !prSubmitted && (!pr || pr.state === "open"))));
+  return { summaryText, pr, linkedOpenPr, threadState, readyWritablePr, readyForAction };
 }
 
 // Where the stage's own commits stand against the open PR branch (`unpushedState`): "none",

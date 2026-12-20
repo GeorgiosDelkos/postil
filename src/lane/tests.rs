@@ -910,8 +910,8 @@ fn parse_decision_request_extracts_escalation_even_before_a_trailing_report_bloc
     assert_eq!(
         req.options,
         vec![
-            "Option A: soft-delete for 7 days",
-            "Option B: hard-delete immediately"
+            plain("Option A: soft-delete for 7 days"),
+            plain("Option B: hard-delete immediately"),
         ]
     );
 
@@ -925,6 +925,252 @@ fn parse_decision_request_extracts_escalation_even_before_a_trailing_report_bloc
         parse_decision_request("```json\n{\"needsDecision\": true, \"reason\": \"   \"}\n```")
             .is_none()
     );
+}
+
+fn plain(option: &str) -> DecisionOption {
+    DecisionOption {
+        option: option.to_owned(),
+        tradeoffs: None,
+    }
+}
+
+fn traded(option: &str, tradeoffs: &str) -> DecisionOption {
+    DecisionOption {
+        option: option.to_owned(),
+        tradeoffs: Some(tradeoffs.to_owned()),
+    }
+}
+
+/// The escalation of issue #291 as real Claude wrote it: options as `{option, tradeoffs}`
+/// objects, and the report Postil then asked for after it.
+#[test]
+fn parse_decision_request_reads_options_written_as_objects() {
+    let reply = r#"I haven't changed anything. The issue is labelled blocked and needs-decision.
+
+```json
+{
+  "needsDecision": true,
+  "reason": "Issue #6 is labelled blocked/needs-decision ...",
+  "questions": ["Where should valid tokens live: ...", "..."],
+  "options": [
+    { "option": "One shared token from an env var ...", "tradeoffs": "Smallest server change ..." },
+    { "option": "Per-member tokens file ...", "tradeoffs": "..." }
+  ]
+}
+```
+
+```json
+{"steps": [], "checks": []}
+```
+"#;
+    let req = parse_decision_request(reply).expect("decision request parsed");
+    assert_eq!(
+        req.reason,
+        "Issue #6 is labelled blocked/needs-decision ..."
+    );
+    assert_eq!(
+        req.questions,
+        vec!["Where should valid tokens live: ...", "..."]
+    );
+    assert_eq!(
+        req.options,
+        vec![
+            traded(
+                "One shared token from an env var ...",
+                "Smallest server change ..."
+            ),
+            traded("Per-member tokens file ...", "..."),
+        ]
+    );
+}
+
+/// Other shapes agents write: a label with a description, an option with no tradeoffs, a
+/// plain string beside objects, an object with no field Postil knows, a question object,
+/// and `needsDecision` as a string.
+#[test]
+fn parse_decision_request_reads_labels_descriptions_and_mixed_options() {
+    let reply = r#"```json
+{
+  "needsDecision": "true",
+  "reason": "  Pick one.  ",
+  "questions": [{"question": "Which?"}, "  ", "Why?"],
+  "options": [
+    {"label": "A", "description": "fast"},
+    {"option": "B"},
+    "C",
+    {"pros": "cheap", "cons": "slow"},
+    {"tradeoffs": "only tradeoffs"},
+    {},
+    "   "
+  ]
+}
+```"#;
+    let req = parse_decision_request(reply).expect("decision request parsed");
+    assert_eq!(req.reason, "Pick one.");
+    assert_eq!(req.questions, vec!["Which?", "Why?"]);
+    assert_eq!(
+        req.options,
+        vec![
+            traded("A", "fast"),
+            plain("B"),
+            plain("C"),
+            plain("cons: slow; pros: cheap"),
+            plain("only tradeoffs"),
+        ]
+    );
+}
+
+/// An option's other fields are its tradeoffs when it names none (`pros` and `cons`), and
+/// tradeoffs written as an object keep their text.
+#[test]
+fn parse_decision_request_keeps_pros_cons_and_object_tradeoffs() {
+    let reply = r#"```json
+{
+  "needsDecision": true,
+  "reason": "r",
+  "options": [
+    {"option": "A", "pros": "cheap", "cons": "slow"},
+    {"name": "B", "tradeoffs": {"pros": "fast", "cons": ["costly", "new"]}}
+  ]
+}
+```"#;
+    let req = parse_decision_request(reply).expect("decision request parsed");
+    assert_eq!(
+        req.options,
+        vec![
+            traded("A", "cons: slow; pros: cheap"),
+            traded("B", "cons: costly; new; pros: fast"),
+        ]
+    );
+}
+
+/// A decision that gives questions but no reason still reaches the engineer; one whose
+/// block is not JSON, or says nothing, is told apart from a reply that asks nothing.
+#[test]
+fn decision_escalation_tells_an_unreadable_block_from_none() {
+    let questions_only = "```json\n{\"needsDecision\": true, \"questions\": [\"A or B?\"]}\n```";
+    let Some(Escalation::Asked(req)) = decision_escalation(questions_only) else {
+        panic!("questions alone ask");
+    };
+    assert_eq!(req.questions, vec!["A or B?"]);
+    assert_eq!(
+        req.reason,
+        "The implementer stopped for your decision without saying why."
+    );
+
+    let broken = "Which store?\n\n```json\n{\"needsDecision\": true, \"reason\": \"x\", \
+                  \"options\": [{\"option\": \"env\",}]}\n```\n\n```json\n{\"steps\": [], \
+                  \"checks\": []}\n```";
+    let Some(Escalation::Unreadable(why)) = decision_escalation(broken) else {
+        panic!("a broken block is unreadable");
+    };
+    assert!(
+        why.starts_with("its needsDecision block does not parse: "),
+        "{why}"
+    );
+    assert_eq!(parse_decision_request(broken), None);
+
+    // A decision block that reads, before a last block that is not JSON at all: that last
+    // block is passed over by no reader, so the earlier one (a draft or a quoted example, it
+    // may be) does not ask, which would put the turn's edits back; it reads as unreadable.
+    let then_broken = "```json\n{\"needsDecision\": true, \"reason\": \"x\"}\n```\n\n\
+                       ```json\n{\"steps\": [],}\n```";
+    let Some(Escalation::Unreadable(why)) = decision_escalation(then_broken) else {
+        panic!("a decision before a broken last block does not ask");
+    };
+    assert!(
+        why.starts_with("the reply's last ```json block does not parse: "),
+        "{why}"
+    );
+    assert_eq!(parse_decision_request(then_broken), None);
+    // One set to false there asks nothing at all.
+    assert_eq!(
+        decision_escalation(
+            "```json\n{\"needsDecision\": false}\n```\n\n```json\n{\"steps\": [],}\n```"
+        ),
+        None
+    );
+
+    let empty = "```json\n{\"needsDecision\": true}\n```";
+    assert!(matches!(
+        decision_escalation(empty),
+        Some(Escalation::Unreadable(_))
+    ));
+    assert_eq!(decision_escalation("Done, no block."), None);
+    assert_eq!(
+        decision_escalation("Done.\n```json\n{\"steps\": [],}\n```"),
+        None
+    );
+    assert_eq!(
+        decision_escalation("```json\n{\"needsDecision\": false, \"reason\": \"x\"}\n```"),
+        None
+    );
+}
+
+/// Decisions saved before options had tradeoffs hold strings; they read back, and an option
+/// is saved as an object, its tradeoffs left out when it has none.
+#[test]
+fn decision_options_read_saved_strings_and_save_as_objects() {
+    let saved: DecisionRequest = serde_json::from_str(
+        r#"{"reason": "r", "questions": [], "options": ["A", {"option": "B", "tradeoffs": "t"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(saved.options, vec![plain("A"), traded("B", "t")]);
+    assert_eq!(
+        serde_json::to_value(&saved.options).unwrap(),
+        serde_json::json!([{"option": "A"}, {"option": "B", "tradeoffs": "t"}])
+    );
+}
+
+/// Every prompt that may end in a decision says each option is an object with its tradeoffs,
+/// and gives the block's shape.
+#[test]
+fn decision_prompt_names_each_field_s_type() {
+    assert!(DECISION_BLOCK.contains("questions (an array of strings"));
+    assert!(DECISION_BLOCK.contains(
+        "each an object with option, a string naming it, and tradeoffs, a string with its \
+         brief tradeoffs"
+    ));
+    let example = &DECISION_BLOCK[DECISION_BLOCK.find("{\"needsDecision\"").unwrap()..];
+    let example = example.trim_end_matches('.');
+    let parsed: serde_json::Value = serde_json::from_str(example).unwrap();
+    assert!(parsed["options"][0]["tradeoffs"].is_string(), "{parsed}");
+    // The example, fenced as the prompt asks, reads as a decision.
+    let fenced = format!("```json\n{example}\n```");
+    assert!(parse_decision_request(&fenced).is_some(), "{fenced}");
+
+    // The three prompts that may end in a decision all give this one wording.
+    for rules in [follow_up_rules(false), follow_up_rules(true)] {
+        assert!(rules.contains(DECISION_BLOCK), "{rules}");
+    }
+    let task = TaskContext {
+        kind: WorkKind::PullRequest,
+        number: 7,
+        title: "t".to_owned(),
+        body: "b".to_owned(),
+        url: String::new(),
+        labels: Vec::new(),
+        base_branch: Some("main".to_owned()),
+        head_branch: Some("fix".to_owned()),
+        diff: None,
+        evaluation: None,
+    };
+    for resolve_conflicts in [false, true] {
+        let inputs = ImplementInputs {
+            lane: Lane::Easy,
+            plan: None,
+            accepted_proposals: &[],
+            extra_instructions: None,
+            ci_context: None,
+            with_team_memory_hint: false,
+            resolve_conflicts,
+            conflict_base_oid: None,
+            writes_pull_request: false,
+        };
+        let prompt = issue_implement_prompt(&task, &MemoryBlock::default(), &inputs);
+        assert!(prompt.contains(DECISION_BLOCK), "{prompt}");
+        assert!(!prompt.contains("array of viable options"), "{prompt}");
+    }
 }
 
 #[test]

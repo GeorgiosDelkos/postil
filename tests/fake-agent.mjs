@@ -561,6 +561,8 @@ async function prompt(id, params) {
   switch (scenario) {
     case "pipeline":
     case "pipeline-describes":
+    case "pipeline-decides":
+    case "pipeline-decides-unreadable":
     case "pipeline-writes-outside":
     case "pipeline-branches":
     case "pipeline-reverts":
@@ -653,6 +655,24 @@ async function prompt(id, params) {
         // An implementer that is Grok.
         await grokCalls(`grok${prompts}`);
         writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
+      } else if (scenario === "pipeline-decides") {
+        // An implementer that stops for a decision, its options objects as real Claude
+        // wrote them (issue #291).
+        const decision = {
+          needsDecision: true,
+          reason: "Issue #6 is labelled blocked/needs-decision.",
+          questions: ["Where should valid tokens live?"],
+          options: [
+            { option: "One shared token from an env var", tradeoffs: "Smallest server change" },
+            { option: "Per-member tokens file", tradeoffs: "Revocable per member" },
+          ],
+        };
+        say(`I haven't changed anything.\n\n\`\`\`json\n${JSON.stringify(decision)}\n\`\`\``);
+      } else if (scenario === "pipeline-decides-unreadable") {
+        // An implementer that stops for a decision in a block that is not JSON.
+        say(
+          'I haven\'t changed anything. Which store?\n\n```json\n{"needsDecision": true, "reason": "Pick a store", "options": [{"option": "env",}]}\n```',
+        );
       } else if (scenario === "pipeline-describes") {
         // An implementer that says what it would change, and changes no file.
         say("I would split the slot lock in src/run.rs.");
