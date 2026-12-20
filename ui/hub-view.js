@@ -279,6 +279,11 @@ export function hubView({
     triagePeek: "about",
     doneCount: 0,
     embeddedSelectionKey: null,
+    // The item whose stage was just picked: its embedded work opens at the stage's own view, not
+    // at a run opened under it before.
+    stagePickedFor: null,
+    // The item on screen, its lane and the stage it shows, for the dock's main action (`ownLane`).
+    shownStage: null,
     // Whether a pull request's page shows the fix that is not pushed in place of the
     // pipeline it stands for, where the engineer chose, by item: `{ pipelineId, shown }` of
     // the fix chosen of (`fixNoticeOf`).
@@ -1865,7 +1870,20 @@ export function hubView({
   }
 
   // What the dock's way to the next lane shows of it, for a digest.
-  function nextKey() {
+  // The lane of the item on screen, while it waits for the engineer somewhere the page does not
+  // show: at another stage, or at this one while a part of it is open (`away`, a run opened
+  // from the stage's work). The dock's main action then leads back there, never to another item.
+  function ownLane(away = false) {
+    const shown = ui.shownStage;
+    if (!ui.shown || !shown || shown.id !== ui.selectedId) return null;
+    const { lane } = shown;
+    if (lane.group !== "you") return null;
+    return lane.stage !== shown.stageId || away ? lane : null;
+  }
+
+  function nextKey({ away = false } = {}) {
+    const own = ownLane(away);
+    if (own) return ["own", own.id, own.stage, own.ask, own.tone];
     const next = nextLane();
     return next ? [next.id, next.ask, next.tone, next.title] : lineState().title;
   }
@@ -1908,11 +1926,19 @@ export function hubView({
 
   // The dock's main action where nothing on screen has one of its own: the next thing that
   // waits for the engineer.
-  function nextButton() {
-    const next = nextLane();
+  function nextButton({ away = false } = {}) {
     const go = el("button", "pill dock-main");
     go.type = "button";
     go.dataset.focusKey = "dock-main";
+    const own = ownLane(away);
+    if (own) {
+      go.classList.add("is-hot", `tone-${own.tone}`);
+      go.append(el("span", "", own.ask), uiIcon("arrowRight"));
+      go.title = [own.stageTitle, own.why].filter(Boolean).join(": ");
+      go.addEventListener("click", () => selectStageForItem(own.id, own.stage));
+      return go;
+    }
+    const next = nextLane();
     // Seen from Code or the Map, what it opens is in the Hub.
     const here = (act) => () => {
       if (!ui.shown) showSelf();
@@ -1996,6 +2022,7 @@ export function hubView({
     if (!unifiedId) return;
     if (stageId) ui.manualStageByItem.set(unifiedId, stageId);
     else ui.manualStageByItem.delete(unifiedId);
+    ui.stagePickedFor = unifiedId;
     ui.headDigest = null;
     ui.wbDigest = null;
     render();
@@ -2009,6 +2036,9 @@ export function hubView({
     const manualStageId = ui.manualStageByItem.get(selected.id) ?? null;
     const { stage: activeStage } = resolveInspectedStage(timeline, manualStageId);
     dom.spine.render(selected.id, timeline, activeStage);
+    ui.shownStage = { id: selected.id, lane: laneOf(selected), stageId: activeStage?.id ?? null };
+    const picked = ui.stagePickedFor === selected.id;
+    ui.stagePickedFor = null;
 
     const planSubMode = ui.planSubModeByItem.get(selected.id) ?? "gate";
     const reviewSubMode =
@@ -2075,6 +2105,7 @@ export function hubView({
         ui.wbDigest = null;
         runsMain.mountEmbedded(dom.wbEmbedded, embeddedTarget.key, {
           prViewTab: embeddedTarget.prViewTab,
+          atRoot: picked,
         });
         return;
       }

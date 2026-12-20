@@ -189,6 +189,15 @@ Rules for this app:
   the focus back to the button that opened it, and that button leaves Space to the Hub until the
   focus leaves it: Space opens the next lane that waits, as after Usage or Settings, not the
   sheet again; Enter still presses the button.
+- **An item's dock leads to the item's own work first.** Where the view on screen has no
+  action of its own, the dock's main action is the item's: while the item waits for the
+  engineer at another stage, or at this one with a part of it open (a stage's run opened from
+  its pills, a note), it names what the item waits for (Open PR, Review) and shows that
+  stage (`ownLane`). Only an item that waits for nothing, or waits right where the page is,
+  leads on to the next lane, another item's. A stage picked in the stage row always shows
+  that stage's own view, never a run opened under it before (`mountEmbedded`'s `atRoot`):
+  every stage of an issue's pipeline is the same runs key, so the runs view would otherwise
+  keep the run (#268).
 - **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by
   dragging the divider in the gap beside them, or with the arrow keys on a focused divider;
   a double-click resets one. The rail holds the file list and its filter, in Code only;

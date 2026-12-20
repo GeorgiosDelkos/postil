@@ -1116,8 +1116,8 @@ const runsMain = runsView({
   repoRoot: () => state.repo?.root ?? null,
   dockLinks: () => hub.dockLinks(),
   findButton: () => hub.findButton(),
-  nextButton: () => hub.nextButton(),
-  nextKey: () => hub.nextKey(),
+  nextButton: (options) => hub.nextButton(options),
+  nextKey: (options) => hub.nextKey(options),
   hubPrOf: (prNumber) =>
     state.repo?.root && prNumber ? hub.findPrItem(state.repo.root, prNumber) : null,
   draftReviewStepOf: (prNumber) =>

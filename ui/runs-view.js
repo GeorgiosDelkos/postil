@@ -391,8 +391,8 @@ export function runsView({
     dom.tools.replaceChildren(...all);
     // Nothing to do here, or nothing that leads: the next thing that waits.
     const withNext = acts.length === 0 || next;
-    ui.next = withNext ? nextKey() : null;
-    dom.acts.replaceChildren(...acts, ...(withNext ? [nextButton()] : []));
+    ui.next = withNext ? nextKey(dockPlace()) : null;
+    dom.acts.replaceChildren(...acts, ...(withNext ? [nextButton(dockPlace())] : []));
     const shown = open ? [...drawer, ...rare] : drawer;
     dom.drawer.replaceChildren(...shown);
     dom.drawer.hidden = shown.length === 0;
@@ -451,6 +451,12 @@ export function runsView({
         for (const st of p.stages ?? []) if (st.runId) want(st.runId);
       }
     }
+  }
+
+  // Where the detail stands in the Hub's item, for the dock's Next: `away` from the view the
+  // item's stage opened (a stage's run, a note), whose own actions are not on screen.
+  function dockPlace() {
+    return { away: ui.embeddedRootKey !== null && ui.selectedKey !== ui.embeddedRootKey };
   }
 
   function isRendered() {
@@ -610,7 +616,7 @@ export function runsView({
   function renderDetailPane(tree, pipelines, liveRuns, knownViews, notes) {
     const { detailBody } = ui.dom;
     ui.activePermissionRunId = null;
-    if (ui.next !== null && JSON.stringify(ui.next) !== JSON.stringify(nextKey())) {
+    if (ui.next !== null && JSON.stringify(ui.next) !== JSON.stringify(nextKey(dockPlace()))) {
       ui.detailDigest = null;
     }
     const links = linksKey(dockLinks());
@@ -3084,7 +3090,9 @@ export function runsView({
     });
   }
 
-  function mountEmbedded(hostEl, selectionKey, { prViewTab = null } = {}) {
+  // Shows `selectionKey` in `hostEl`, at the part of it last opened there unless `atRoot`: a
+  // stage picked in the Hub's row shows that stage's own view.
+  function mountEmbedded(hostEl, selectionKey, { prViewTab = null, atRoot = false } = {}) {
     if (!hostEl) return;
     ensureShell(hostEl);
     if (ui.embeddedHost && ui.embeddedRootKey && ui.selectedKey) {
@@ -3106,6 +3114,13 @@ export function runsView({
       if (pid && ui.prViewTab.get(pid) !== prViewTab) {
         ui.prViewTab.set(pid, prViewTab);
         tabChanged = true;
+      }
+    }
+    if (atRoot) {
+      ui.embeddedSubKeyByRoot.delete(selectionKey);
+      if (ui.selectedKey !== selectionKey) {
+        ui.selectedKey = selectionKey;
+        ui.detailDigest = null;
       }
     }
     if (rootChanged || tabChanged) {
