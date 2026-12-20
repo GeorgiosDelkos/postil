@@ -258,6 +258,13 @@ export function autopilotDockLabel(ap) {
   return waiting > 0 ? `Autopilot: ${state} · ${waiting} waiting` : `Autopilot: ${state}`;
 }
 
+// What a pause holds back, and for how long: it is saved, so it holds in every window and after
+// a restart, until Resume. Off, there is no pause to speak of.
+export function autopilotPausedSays(ap) {
+  if (!ap?.enabled || !ap.paused) return null;
+  return "Paused in every Postil window, and after a restart too, until Resume: nothing new starts. What it started goes on to its end.";
+}
+
 // What becomes of the queued launches, said over their list: they start once Autopilot runs
 // again, each checked first against its item as it then stands.
 export function autopilotQueueSays(ap) {
@@ -333,6 +340,8 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   const rows = [];
   const turnOn = ap && !ap.enabled ? autopilotTurnOnSays(rules) : null;
   if (turnOn) rows.push(el("p", "hub-ap-note", turnOn));
+  const paused = autopilotPausedSays(ap);
+  if (paused) rows.push(el("p", "hub-ap-note hub-ap-paused-note", paused));
   const queue = autopilotQueueSays(ap);
   if (queue) {
     rows.push(el("p", "hub-ap-note hub-ap-queue-note", queue));

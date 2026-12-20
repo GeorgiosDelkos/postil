@@ -4,13 +4,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, Scanner};
-use crate::files::{Stored, load_versioned, save_json_relaxed};
+use crate::files::{Stored, load_versioned, load_versioned_migrating, save_json_relaxed};
 use crate::github;
 use crate::hub::{self, HubEvent, HubEventKind, HubItem, HubManager, Priority};
 use crate::lane::{Lane, WorkKind};
@@ -435,7 +435,11 @@ struct HistoryFile {
     entries: Vec<AutopilotEntry>,
 }
 
-const STATE_VERSION: u32 = 1;
+/// The state file's version. Version 2 added `paused`: a build of version 1, which refuses a
+/// field it does not know, leaves a file of 2 alone as newer, where it would otherwise set it
+/// aside as unreadable and write over it, the pause and the queue with it. A file of 1 reads as
+/// one of 2 that is not paused.
+const STATE_VERSION: u32 = 2;
 /// Hard ceiling on persisted launch-dedup keys so `autopilot-state.json` stays bounded while
 /// outlasting the 200-entry UI history cap by an order of magnitude.
 const MAX_LAUNCHED_KEYS: usize = 5_000;
@@ -507,6 +511,9 @@ struct AutopilotStateFile {
     launched_keys: Vec<LaunchedKey>,
     #[serde(default)]
     launch_counts: Vec<CiFixCountEntry>,
+    /// Paused from the Hub: no window launches anything until Resume, after a restart too.
+    #[serde(default)]
+    paused: bool,
 }
 
 fn state_file_for(history_file: &Path) -> PathBuf {
@@ -562,14 +569,15 @@ struct HistoryState {
     state_seen: Option<crate::repo::FileStamp>,
     /// The login `gh` is signed in as, by host.
     gh_users: HashMap<String, GhUserCache>,
+    /// Whether Autopilot is paused, as the state file last said or this process last set it.
+    paused: bool,
 }
 
-/// Manages Autopilot runtime pause state, deduplication ledger, and persisted audit trail.
+/// Manages Autopilot's saved pause, deduplication ledger, and persisted audit trail.
 #[derive(Clone)]
 pub(crate) struct AutopilotManager {
     file: Option<PathBuf>,
     state_file: Option<PathBuf>,
-    paused: Arc<AtomicBool>,
     state: Arc<Mutex<HistoryState>>,
 }
 
@@ -591,6 +599,7 @@ impl AutopilotManager {
         let (persisted, state_newer_file) = state_file
             .as_deref()
             .map_or_else(|| (AutopilotStateFile::default(), false), load_state_file);
+        let paused = persisted.paused;
         let mut history = HistoryState {
             entries,
             pending: persisted.pending,
@@ -608,6 +617,7 @@ impl AutopilotManager {
             seen,
             state_seen,
             gh_users: HashMap::new(),
+            paused,
         };
         for key in persisted.launched_keys {
             record_launched_key(&mut history, key);
@@ -619,17 +629,22 @@ impl AutopilotManager {
         Self {
             file,
             state_file,
-            paused: Arc::new(AtomicBool::new(false)),
             state: Arc::new(Mutex::new(history)),
         }
     }
 
+    /// Whether Autopilot is paused, in this window or another: the state file is read in
+    /// first when it changed.
     pub(crate) fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::SeqCst)
+        let mut state = lock(&self.state);
+        self.merge_state_file(&mut state);
+        state.paused
     }
 
+    /// Pauses or resumes Autopilot for every window, saved so it holds after a restart.
     pub(crate) fn set_paused(&self, paused: bool) {
-        self.paused.store(paused, Ordering::SeqCst);
+        lock(&self.state).paused = paused;
+        self.save_state_file(Some(paused));
     }
 
     /// True if `rule` has already launched for this exact `(repo, kind, number, revision)`, in
@@ -1003,11 +1018,17 @@ impl AutopilotManager {
         if stamp.is_none() || stamp == state.state_seen {
             return;
         }
-        let (on_disk, newer) = load_state_file(file);
-        if newer {
-            state.state_newer_file = true;
-            return;
-        }
+        let on_disk = match load_state(file) {
+            Stored::Current(on_disk) => {
+                state.paused = on_disk.paused;
+                on_disk
+            }
+            Stored::Newer => {
+                state.state_newer_file = true;
+                return;
+            }
+            Stored::Nothing => AutopilotStateFile::default(),
+        };
         merge_tombstones(state, on_disk.removed_pending);
         for pending in on_disk.pending {
             merge_pending_entry(state, pending);
@@ -1022,6 +1043,12 @@ impl AutopilotManager {
     }
 
     fn persist_state_file(&self) {
+        self.save_state_file(None);
+    }
+
+    /// Writes this process's state merged with the file's, under the file's lock. The pause is
+    /// the file's, being saved by every change of it, unless `paused` sets it.
+    fn save_state_file(&self, paused: Option<bool>) {
         let Some(file) = &self.state_file else {
             return;
         };
@@ -1031,11 +1058,21 @@ impl AutopilotManager {
         let Ok(_held) = crate::files::lock(&file.with_extension("lock")) else {
             return;
         };
-        let (on_disk, newer) = load_state_file(file);
+        let stored = load_state(file);
         let mut state = lock(&self.state);
-        if newer {
-            state.state_newer_file = true;
-            return;
+        let on_disk = match stored {
+            Stored::Current(on_disk) => {
+                state.paused = on_disk.paused;
+                on_disk
+            }
+            Stored::Newer => {
+                state.state_newer_file = true;
+                return;
+            }
+            Stored::Nothing => AutopilotStateFile::default(),
+        };
+        if let Some(paused) = paused {
+            state.paused = paused;
         }
         merge_tombstones(&mut state, on_disk.removed_pending);
         for pending in on_disk.pending {
@@ -1084,6 +1121,7 @@ impl AutopilotManager {
                     count,
                 })
                 .collect(),
+            paused: state.paused,
         };
         drop(state);
         if save_json_relaxed(file, &snapshot).is_ok() {
@@ -1243,7 +1281,7 @@ impl AutopilotManager {
         self.merge_state_file(&mut state);
         AutopilotView {
             enabled,
-            paused: self.is_paused(),
+            paused: state.paused,
             active_count,
             pending_count: state.pending.len(),
             pending: state.pending.iter().map(PendingLaunchView::of).collect(),
@@ -1933,17 +1971,29 @@ fn load_history(file: &Path) -> (Vec<AutopilotEntry>, bool) {
 }
 
 fn load_state_file(file: &Path) -> (AutopilotStateFile, bool) {
-    match load_versioned::<AutopilotStateFile>(file, STATE_VERSION) {
-        Stored::Current(mut stored) => {
-            if stored.pending.len() > MAX_PENDING_ENTRIES {
-                let drop_count = stored.pending.len() - MAX_PENDING_ENTRIES;
-                stored.pending.drain(..drop_count);
-            }
-            (stored, false)
-        }
+    match load_state(file) {
+        Stored::Current(stored) => (stored, false),
         Stored::Newer => (AutopilotStateFile::default(), true),
         Stored::Nothing => (AutopilotStateFile::default(), false),
     }
+}
+
+/// The state file, its queue capped; one of version 1, which has no `paused`, reads as not
+/// paused.
+fn load_state(file: &Path) -> Stored<AutopilotStateFile> {
+    let migrate = |stored, raw| {
+        (stored == 1)
+            .then(|| serde_json::from_value::<AutopilotStateFile>(raw).ok())
+            .flatten()
+    };
+    let mut loaded = load_versioned_migrating(file, STATE_VERSION, migrate);
+    if let Stored::Current(stored) = &mut loaded
+        && stored.pending.len() > MAX_PENDING_ENTRIES
+    {
+        let drop_count = stored.pending.len() - MAX_PENDING_ENTRIES;
+        stored.pending.drain(..drop_count);
+    }
+    loaded
 }
 
 fn pending_key(p: &PendingAutopilot) -> CiFixCountKey {
