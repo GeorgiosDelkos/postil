@@ -1087,6 +1087,12 @@ impl Process {
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
             // path its program was found on.
             .env("PATH", launch.search_path)
+            // Grok (1.0.116) takes Auto permission mode from the engineer's own settings (a
+            // Claude `defaultMode` of "auto" is enough), and then decides each tool call by
+            // its own classifier and never sends `session/request_permission`, so none of
+            // Postil's gates sees it (issue #272). With Auto off it starts in ask mode, as
+            // `grok agent` does by default, and asks. Other agents do not read the variable.
+            .env("GROK_AUTO_PERMISSION_MODE", "false")
             // Its git works in the worktree it starts in: these, inherited from a terminal a
             // script or a hook left them set in, would point it at another repository or
             // index, as for Postil's own git (`repo::git_command`).

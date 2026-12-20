@@ -628,6 +628,24 @@ otherwise sends its questions (`AskUserQuestion`) as permission requests, which 
 would wave through unanswered (checked in claude-agent-acp at 130fbbc, `src/v1/acp-agent.ts`).
 How Grok asks a question is not checked yet.
 
+Grok (1.0.116) asks only in its ask mode. In Auto mode, which it takes from the engineer's own
+settings (a Claude `defaultMode` of `"auto"` in `~/.claude/settings.json` is enough), its own
+classifier decides each tool call: it tells `_x.ai/session_notification` `pending_interaction`
+and `interaction_resolved`, and never sends `session/request_permission`, so no gate of
+Postil's (a run that only reads, the merge guard, the GitHub-write guard) saw a Grok run (issue
+#272). `--permission-mode default` and a session's `_meta.autoMode: false` do not lift that
+mode; the environment variable `GROK_AUTO_PERMISSION_MODE=false` does. Postil sets it for every
+agent it starts (`src/acp/connection.rs`, `Process::spawn`; the others do not read it), and
+Grok then asks for its commands, its fetches (`web_fetch`, kind `fetch`) and, as its own
+documentation says, its edits, which the gates answer as any agent's (checked 2026-12-20 with a plain ACP client: `echo hi >
+probe.txt`, `git merge` and `web_fetch` each sent a request). What Grok runs without asking in
+any mode still passes unseen: its read-only tools (`read_file`, `list_dir`, `grep`, its web
+search, which runs on xAI's side and reports kind `search`), its list of read-only shell
+commands (`git status`, `ls`, `cat` and the like) and bare `mkdir` and `touch`, an `allow` rule
+or an "always allow" grant of the engineer's own Grok settings, and always-approve when the
+engineer turned it on there. What one of those changes in the worktree of a run that only reads
+is undone as its turn ends (`undo_read_only`), as any agent's is.
+
 ### The prompt
 
 One text block, then one `resource_link` per file with line or file notes. Every agent must
@@ -1595,7 +1613,7 @@ Mac. Antigravity runs through its CLI, `agy`, which replaced the older `gemini` 
 | Claude | `claude` | `npx -y @agentclientprotocol/claude-agent-acp` | Adapter around Claude Code. |
 | Codex | `codex` | `npx -y @zed-industries/codex-acp` | Adapter. |
 | Antigravity | `agy` | `agy acp` | Native (`initialize` and `session/new` checked 2026-11-26, agy 1.5.18). |
-| Grok | `grok` | `grok agent stdio` | Native (checked 2026-11-22). |
+| Grok | `grok` | `grok agent stdio` | Native (checked 2026-11-22). Started with `GROK_AUTO_PERMISSION_MODE=false`, so it asks for its tool calls ("ACP integration"). |
 | OpenCode | `opencode` | `opencode acp` | Native. |
 
 Cursor's CLI (`cursor-agent`) had no ACP mode on 2026-11-22, so it is not in the catalog.
@@ -2014,7 +2032,8 @@ engineer turns on one by one.
   search`). The answer to a permission request is one of the options the agent offered, so a
   refusal carries no words of its own: the prompt is where the agent is told why. The gate
   sees only what an agent asks permission for, as the command it shows: an agent whose own
-  permission mode runs commands without asking, a script file that calls `gh`, `curl` with a
+  permission mode runs commands without asking (Grok is started so that it asks: "ACP
+  integration"), a script file that calls `gh`, `curl` with a
   token of its own, a command built from a shell variable (`$GH issue create`), or an MCP
   tool under another name passes unseen, and the prompt is then the only guard. A thread of
   the engineer's own is not a pipeline's, and keeps `gh` and `git push`; Postil's own `gh`
