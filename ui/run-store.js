@@ -67,6 +67,9 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
   const others = new Map();
   const asked = new Set();
   const failed = new Map();
+  // Runs a list named and a later one did not: deleted, so never asked for, though a note's
+  // card still names the run it was sent in. One listed again is read as any other.
+  const gone = new Set();
   let notifyScheduled = false;
   let notifyLoaded = false;
   function scheduleNotify(loaded) {
@@ -190,6 +193,8 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     ids = reply.runs;
     index = Array.isArray(reply.index) ? reply.index : [];
     const valid = new Set(ids);
+    for (const id of prevIds) if (!valid.has(id)) gone.add(id);
+    for (const id of valid) gone.delete(id);
     for (const id of others.keys()) {
       if (!valid.has(id)) {
         others.delete(id);
@@ -398,7 +403,7 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       others.set(id, known);
       return known;
     }
-    if (asked.has(id)) return null;
+    if (asked.has(id) || gone.has(id)) return null;
     asked.add(id);
     const ask = (runAsks += 1);
     runAsk.set(id, ask);

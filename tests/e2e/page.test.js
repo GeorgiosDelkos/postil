@@ -7907,6 +7907,13 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   // The discarded thread leaves, and the timeline comes back by itself.
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
 
+  // Once a run is deleted, nothing asks for its log: the notes sent in it still name it.
+  const askedGone = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (response.status() === 404 && url.pathname.endsWith("/api/run")) askedGone.push(url.search);
+  });
+
   // Per-item two-click Delete on R1 from the Hub workbench header.
   await openLane(page, "thread:R1");
   const deleteBtn = view.locator('.runs-delete-btn[data-delete-work-id="R1"]');
@@ -7931,6 +7938,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
 
   const after = await api("api/runs");
   assert.deepEqual(after.runs, []);
+  assert.deepEqual(askedGone, [], "a deleted run's log was asked for");
 });
 
 test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Open PRs group, and merges with merge commit", async (t) => {

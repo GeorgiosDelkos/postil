@@ -146,7 +146,9 @@ Rules for this app:
   repository there are no heads, and a group draws no head for a repository it holds no lane
   of. The heads are `h3`s under the group's `h2`, not focus stops, and Space steps through the
   lanes in the order they are drawn, so in You the open project's come before a broken lane of
-  another. A lane opens into the item: its stages in one row
+  another. Inside a repository, You puts a run that waits for an answer first (its agent stands
+  still until it has one), then broken lanes, then the rest by priority and by how long they
+  waited; the dock's Next follows that order (#310). A lane opens into the item: its stages in one row
   (`ui/spine-view.js`) over the chosen stage's content. An issue whose lane pipeline was just
   started, or is opened from it, shows the stage that pipeline is at: Plan while it plans or
   waits at its Plan Gate, else Implement (`issueStageOfPipeline`). A lane's button says what

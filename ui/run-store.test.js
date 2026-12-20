@@ -887,6 +887,43 @@ test("deleted live background run missing from api/runs is pruned without an err
   assert.deepEqual(errors, []);
 });
 
+test("a run deleted since the list named it is not asked for, and one listed again is", async (t) => {
+  let runs = ["R2", "R1"];
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "api/runs") return new Response(JSON.stringify({ runs, index: [] }));
+    if (url.startsWith("api/run?id=")) {
+      asked.push(url);
+      const id = new URL(url, "http://x/").searchParams.get("id");
+      if (!runs.includes(id)) return new Response("gone", { status: 404 });
+      return new Response(JSON.stringify({ id, status: "ended", entries: [] }));
+    }
+    return new Response("null");
+  });
+  const store = runStore({
+    render() {},
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => assert.fail(text),
+  });
+  await store.reload();
+
+  // The lane of R1 deleted: the page reads the list again, and a note sent in R1 draws on.
+  runs = ["R2"];
+  await store.reload();
+  assert.equal(store.byId("R1"), null);
+  await settle();
+  assert.deepEqual(asked, [], "the deleted run's log is not asked for");
+  assert.equal(store.failure("R1"), undefined);
+
+  // A run of that number made again is listed, and read.
+  runs = ["R2", "R1"];
+  await store.reload();
+  store.byId("R1");
+  await settle();
+  assert.deepEqual(asked, ["api/run?id=R1"]);
+});
+
 test("a thread's context fill is read again on every pass, and goes with its agent", async (t) => {
   const run = { id: "R1", notes: ["N1"], prompt: "p", status: "ended", total: 1, entries: [] };
   let contexts = [{ thread: "R1", run: "R1", used: 62, size: 100 }];
