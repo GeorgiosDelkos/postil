@@ -649,17 +649,24 @@ classifier decides each tool call: it tells `_x.ai/session_notification` `pendin
 and `interaction_resolved`, and never sends `session/request_permission`, so no gate of
 Postil's (a run that only reads, the merge guard, the GitHub-write guard) saw a Grok run (issue
 #272). `--permission-mode default` and a session's `_meta.autoMode: false` do not lift that
-mode; the environment variable `GROK_AUTO_PERMISSION_MODE=false` does. Postil sets it for every
-agent it starts (`src/acp/connection.rs`, `Process::spawn`; the others do not read it), and
-Grok then asks for its commands, its fetches (`web_fetch`, kind `fetch`) and, as its own
-documentation says, its edits, which the gates answer as any agent's (checked 2026-12-20 with a plain ACP client: `echo hi >
-probe.txt`, `git merge` and `web_fetch` each sent a request). What Grok runs without asking in
-any mode still passes unseen: its read-only tools (`read_file`, `list_dir`, `grep`, its web
-search, which runs on xAI's side and reports kind `search`), its list of read-only shell
-commands (`git status`, `ls`, `cat` and the like) and bare `mkdir` and `touch`, an `allow` rule
-or an "always allow" grant of the engineer's own Grok settings, and always-approve when the
-engineer turned it on there. What one of those changes in the worktree of a run that only reads
-is undone as its turn ends (`undo_read_only`), as any agent's is.
+mode; the environment variable `GROK_AUTO_PERMISSION_MODE=false` does (Grok's documentation
+names it beside `auto_mode.enabled`, and it outranks every settings file of Grok's but a
+requirements file). Postil sets it for every agent it starts, its runs, Hub evaluations and
+model listing alike (`src/acp/connection.rs`, `Process::spawn`; the other agents do not read
+it, and an engineer's own value of it is replaced), and Grok then asks for its commands, its
+fetches (`web_fetch`, kind `fetch`) and, as its own documentation says, its edits, which the
+gates answer as any agent's (checked 2026-12-20 with a plain ACP client: `echo hi >
+probe.txt`, `git merge` and `web_fetch` each sent a request). In a run that may write, that
+answer is allow, so Grok's own classifier no longer stands between it and a command, as no
+classifier stands for any other agent there. What Grok runs without asking in any mode still
+passes unseen: its read-only tools (`read_file`, `list_dir`, `grep`, and its web search, which
+runs on xAI's side, reports kind `search`, and can open a page by its URL, so a Grok run that
+only reads can still send what it read out in a URL), its list of read-only shell commands
+(`git status`, `ls`, `cat` and the like) and bare `mkdir` and `touch`, an `allow` rule or an
+"always allow" grant of the engineer's own Grok settings, always-approve when the engineer
+turned it on there, and Auto mode pinned on in a Grok requirements file. What one of those
+changes in the worktree of a run that only reads is undone as its turn ends
+(`undo_read_only`), as any agent's is.
 
 ### The prompt
 
