@@ -446,14 +446,15 @@ export const HOLD_MS = 700;
 // would let the second act on one click. Leaving the view forgets it (`forgetArmed`).
 // `confirmAfter` ms after the first click, a second one does nothing yet: a double click must
 // not answer the question it asks ([`CONFIRM_AFTER_MS`] for a merge). Enter held down clicks
-// once: the clicks its repeats send would answer too.
+// once: the clicks its repeats send would answer too. `hold: false` takes the hold away, for a
+// question that is to be read before it is answered. `clock` tells the time, `Date.now`.
 export function actOnSecondClick(
   button,
-  { area = null, armKey = null, confirmAfter = 0, arm, disarm, act },
+  { area = null, armKey = null, confirmAfter = 0, hold = true, clock = Date.now, arm, disarm, act },
 ) {
   const key = armKey;
   let armed = false;
-  // When it was armed, by `Date.now()`.
+  // When it was armed, by `clock()`.
   let armedAt = 0;
   let timer = null;
   let holding = null;
@@ -480,7 +481,7 @@ export function actOnSecondClick(
   button.addEventListener("pointerdown", (event) => {
     held = false;
     // Ctrl-click is a right click: its menu takes the release, and nothing would let go.
-    if (event.button !== 0 || event.ctrlKey || button.disabled) return;
+    if (!hold || event.button !== 0 || event.ctrlKey || button.disabled) return;
     globalThis.window?.addEventListener("blur", letGo);
     button.classList?.add("is-holding");
     holding = setTimeout(() => {
@@ -503,13 +504,13 @@ export function actOnSecondClick(
       return;
     }
     if (armed) {
-      if (Date.now() - armedAt < confirmAfter) return;
+      if (clock() - armedAt < confirmAfter) return;
       stop();
       act();
       return;
     }
     armed = true;
-    armedAt = Date.now();
+    armedAt = clock();
     timer = setTimeout(reset, ARMED_FOR_MS);
     if (key !== null) armedUntil.set(key, { at: armedAt, until: armedAt + ARMED_FOR_MS });
     arm();
@@ -517,7 +518,7 @@ export function actOnSecondClick(
   button.addEventListener("blur", reset);
   area?.addEventListener("mouseleave", reset);
   const before = key === null ? null : armedUntil.get(key);
-  const left = before ? before.until - Date.now() : 0;
+  const left = before ? before.until - clock() : 0;
   if (left > 0) {
     armed = true;
     armedAt = before.at;
