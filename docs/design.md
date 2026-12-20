@@ -581,7 +581,7 @@ since 2026-07-20 and changes how a turn ends; the app does not negotiate it.
 | app to agent | `session/prompt` | The notes. The response's `stopReason` ends the turn; its token counts (`usage`, or Grok's `_meta.usage`) and per-turn cost (Grok's `_meta.usage.costUsdTicks`) go to the usage ledger. |
 | app to agent | `session/cancel` | `Esc`. Every pending permission request is answered `cancelled`, every open question `cancel`. |
 | agent to app | `session/update` | Shown only during a turn: ACP sends a turn's updates before its reply, and one between turns belongs to no run. `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, and `usage_update` (context fill and the session's cumulative cost, for the usage ledger, never shown in the run panel). Other kinds, and kinds or enum values newer than the pinned schema, are ignored or read as "other". |
-| agent to app | `session/request_permission` | Answered at once with the allow option (once, else always); in a run that only reads, a tool call that is not a read, search, fetch or think is answered with the reject option instead. With no such option, it waits for the engineer. A request between turns is answered cancelled, and one whose id is already open is refused. |
+| agent to app | `session/request_permission` | Answered at once with the allow option (once, else always); in a run that only reads, a tool call that is not a read, search or think (or a hippius-mem read) is answered with the reject option instead; a fetch is rejected there too, so text the run reads cannot send local files out in a URL. With no such option, it waits for the engineer. A request between turns is answered cancelled, and one whose id is already open is refused. |
 | agent to app | `elicitation/create`, `session/create_elicitation` | A question as a form; the reply is `accept` with the form's values, `decline` (skipped), or `cancel`. Unstable in ACP; the first name is the schema's at the pinned commit, the second Claude's adapter's. A URL question, or a form with no fields, is refused. |
 | agent to app | `$/cancel_request` | The agent withdraws a request: an open permission request or question closes, answered `cancelled` or `cancel`. |
 
@@ -619,7 +619,10 @@ and notifications it does not know (Grok's `_x.ai/...`, Claude's `_auth/...`) ar
 Every permission request of a run that may write is allowed, whatever the tool call: the owner
 decided on 2026-11-23 that runs go without permission prompts, and that only the agent's
 questions stop for the engineer. A run that only reads (an ask, an analysis, a memory draft)
-has its reads, searches, fetches and thinking allowed, and every other tool call rejected. A request is allowed once when the agent offers that, else always; one with no
+has its reads, searches and thinking allowed (and hippius-mem's reads), and every other tool
+call rejected, a fetch included: a prompt injected into what the run reads (an issue, a pull
+request, a file) could otherwise send local files out in a URL (`is_read_only_tool_call`,
+`src/run/events.rs`). A request is allowed once when the agent offers that, else always; one with no
 allow option waits, as before. Postil advertises form questions because Claude's adapter
 otherwise sends its questions (`AskUserQuestion`) as permission requests, which auto-allow
 would wave through unanswered (checked in claude-agent-acp at 130fbbc, `src/v1/acp-agent.ts`).
@@ -860,7 +863,7 @@ no edit named that differ between its snapshots: a command wrote them, and repor
 has no text to show, or is past the 64 shown, is named. Decided with the owner on 2026-11-23:
 
 - **Every reviewer but the last proposes, read-only.** Postil rejects its tool calls but reads,
-  searches, fetches and thinking, and its prompt says not to change files. That stops only
+  searches and thinking (a fetch is rejected too), and its prompt says not to change files. That stops only
   the calls an agent asks permission for; an agent set to edit without asking is caught when
   its turn ends, by the edits its run reports, and the review stops there. An edit made
   through a command reports none. The reviewer ends its reply with its findings as a JSON
