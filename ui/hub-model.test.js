@@ -766,6 +766,53 @@ test("a pull request knows the issue pipeline that opened it only while that thr
   assert.equal(discarded.prThread, undefined);
 });
 
+// #311: in a repository that is not open no thread is read: the issue pipeline's summary says
+// whether its thread opened the pull request and still works, and so merges it in place.
+test("another repository's pull request knows the issue pipeline that opened it from its summary", () => {
+  const modelWith = (threadState) =>
+    buildUnifiedHubModel({
+      hubView: {
+        repos: [
+          { path: "/repo", name: "repo", selected: true },
+          { path: "/api", name: "api", selected: true },
+        ],
+        items: [
+          {
+            repoPath: "/api",
+            repoName: "api",
+            kind: "issue",
+            number: 22,
+            title: "Fees are rounded twice",
+            linkedPr: { number: 23 },
+            pipeline: {
+              id: "R57",
+              lane: "easy",
+              status: "completed",
+              stages: [],
+              threadState,
+              pullRequest: { url: "https://github.com/o/api/pull/23", state: "open" },
+            },
+          },
+          {
+            repoPath: "/api",
+            repoName: "api",
+            kind: "pullRequest",
+            number: 23,
+            title: "Round the fees once",
+            isDraft: false,
+            linkedIssues: [22],
+            checks: [],
+          },
+        ],
+      },
+      activeRepoPath: "/repo",
+    }).byId.get("pr:/api::23");
+  const open = modelWith("open");
+  assert.equal(open.openedBy.id, "R57");
+  assert.equal(open.prThread, undefined);
+  assert.equal(modelWith("discarded").openedBy, undefined);
+});
+
 // Issue #270: the page reads no run of a repository that is not open, so the Hub's own word that
 // a run of the pipeline waits for an answer is what puts the item before the engineer.
 test("another repository's pipeline whose agent waits for an answer is the engineer's to answer", () => {

@@ -2909,6 +2909,24 @@ impl Runner {
     /// [`Error::PipelineConflict`] when another live Postil process owns the pipeline: its
     /// next save would undo the discard, so it is that process's to make.
     pub(crate) fn discard_pipeline(self: &Arc<Self>, id: &str) -> Result<()> {
+        self.discard_pipeline_where(id, false)
+    }
+
+    /// As [`Runner::discard_pipeline`], for a Plan Gate's Discard that names its repository:
+    /// only while the pipeline waits at its gate, as a gate kept in the pipelines file is
+    /// discarded only then (`discard_persisted_gate`). A page drawn before the plan was
+    /// approved or sent back elsewhere (the Hub's plan sheet, read again only once the Hub
+    /// is) must not stop the work that followed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::discard_pipeline`], and [`Error::PipelineConflict`] when the pipeline does
+    /// not wait at its gate.
+    pub(crate) fn discard_pipeline_gate(self: &Arc<Self>, id: &str) -> Result<()> {
+        self.discard_pipeline_where(id, true)
+    }
+
+    fn discard_pipeline_where(self: &Arc<Self>, id: &str, at_gate: bool) -> Result<()> {
         let refreshed = self.load_pipeline_from_file(id);
         {
             let mut map = lock(&self.pipelines);
@@ -2917,6 +2935,11 @@ impl Runner {
                 .get(id)
                 .ok_or_else(|| Error::NoSuchPipeline { id: id.to_owned() })?;
             self.refuse_if_held_elsewhere(pipeline)?;
+            if at_gate && pipeline.status != PipelineStatus::AwaitingGate {
+                return Err(Error::PipelineConflict(format!(
+                    "pipeline {id} is not awaiting plan approval"
+                )));
+            }
         }
         self.stop_pipeline(id);
         let (busy_now, live) = {

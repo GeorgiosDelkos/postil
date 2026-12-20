@@ -215,8 +215,14 @@ Rules for this app:
   or failed on GitHub, shows in the stage itself, a refusal until the thread is pushed, marked
   ready or moves on. With commits to push, conflicts or work out of date, Merge… opens the
   work, whose dock deals with them. With no such work, Merge is not offered and Merge on
-  GitHub leads. An item of another repository offers to switch to it: the thread's merge acts
-  in the open project's runner only. The item gone once merged, the focus goes to the Hub's
+  GitHub leads. An item of another repository merges in place too (issue #311): the thread
+  that opened its pull request, known from its pipeline's summary (its thread open or evicted,
+  its pull request open: `mergesElsewhere`, `elsewhereMergeId`), is merged with
+  `POST /api/thread/pr/merge?repo=<path>` in that repository's runner, which refuses it as it
+  refuses the open project's (commits not pushed, the pull request not open, work under way,
+  its head moved since the last push: `--match-head-commit`), and the stage reads the thread
+  with `GET /api/thread?id=…&repo=` while the merge is under way. With commits to push there,
+  Switch to it stays the way. The item gone once merged, the focus goes to the Hub's
   home. The Merge stage's line follows the same rule: "Regular merge commit" where Merge is
   offered, "Merge it on GitHub" where it is not.
 - **Passing checks let a pull request be merged, not reviewed.** A ready pull request whose
@@ -1055,13 +1061,15 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   is that process's).
 - **A route that names a repository** (`?repo=<path>` on `/api/run` (GET), `/api/run/permission`,
   `/api/run/question`, `/api/pipelines`, `/api/lane/start`, `/api/lane/resolve-conflicts`,
-  `/api/lane/retry`, `/api/lane/gate/approve` and `/gate/revise`, and the body's `repo` of
+  `/api/lane/retry`, `/api/lane/gate/approve` and `/gate/revise`, `/api/thread` (GET) and
+  `/api/thread/pr/merge`, and the body's `repo` of
   `/api/lane/gate/discard`) reaches only the open project or a repository the Hub follows, by
   the path given and by its root: any other folder, a subdirectory of a followed repository
   included, is refused with 403 (`Error::NotWatched`) before any runner is made. A start, a
   retry, a gate or a read of its pipelines (the plan sheet's) makes the repository's
-  background runner when none is live, as a gate waits in the pipelines file across a restart;
-  an answer or a run's read never does, as no run of it can wait then. What Postil answers itself or refuses
+  background runner when none is live, as a gate waits in the pipelines file across a restart,
+  and so does a merge, which a runner does; an answer or a run's read never does, as no run of
+  it can wait then, nor a thread's read, which reads the threads file when no runner is live. What Postil answers itself or refuses
   (`auto_answer`, a read-only stage's edits, a pipeline's merge and push) is the runner's, and
   holds whoever answers.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
@@ -1912,9 +1920,12 @@ engineer turns on one by one.
   its Plan Gate (or drafts its plan) in a repository not open in this window has a Plan stage
   that says so ("The plan waits in …"), before any Planning Mode plan attached to the issue,
   which the Gate / Plan toggle still shows (`planGateOf`). At the gate, "Read the plan" opens
-  the plan over the Hub (`ui/hub-answer.js`): its summary, steps and the judge's verdict, a
+  the plan over the Hub (`ui/hub-answer.js`): its summary, steps, what must stay true, risks
+  and tests (`planLists`, as the open project's gate names them), the judge's verdict, a
   checkbox per proposal and the instructions' box, approved or sent back with
-  `/api/lane/gate/approve` or `/gate/revise` and `?repo=` (issue #302). One still drafting its
+  `/api/lane/gate/approve` or `/gate/revise` and `?repo=` (issue #302), or discarded, held or
+  clicked twice, with `/api/lane/gate/discard` and the repository in its body (issue #308):
+  deciding in place is never deciding on less than at the open project's gate. One still drafting its
   plan has nothing to approve yet, and offers Switch to it alone.
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. Only a selected repository has its items listed and is synced on the interval; an
@@ -2570,7 +2581,8 @@ engineer turns on one by one.
   lane shows on the Hub under Agents, under its repository's head, and what waits in it under
   You, as for Autopilot's. That runner's limits on agents and worktrees apply, and Autopilot
   counts the run among every live runner's. A plan of the Planning Mode already ran in its
-  repository's runner without a switch. What still opens the repository: following a run's stream and
+  repository's runner without a switch, and a pull request is merged from its Merge stage in
+  place (issue #311). What still opens the repository: following a run's stream and
   its thread's page (the diff, Open PR, Push, a `needsDecision` escalation's answer), which
   read the open project's runs and threads; and anything of a pipeline another Postil
   process runs, whose runner no route of this one can reach. A project

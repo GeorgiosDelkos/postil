@@ -7,6 +7,7 @@
 //! run's failed log is its `log` file.
 
 use super::hub::sample_auto_issue;
+use super::pipeline::in_repo;
 use super::threads::{end, thread};
 use super::*;
 use crate::agents::find_program;
@@ -1959,4 +1960,111 @@ fn edits_made_by_hand_after_aborting_the_merge_are_kept_and_the_next_run_says_wh
         git_out(&worktree, &["branch", "--all", "--contains", kept]),
         ""
     );
+}
+
+/// `GET /api/thread`, and the routes under it.
+const THREAD: &str = "postil://localhost/api/thread";
+
+/// A pull request of a followed repository that is not open is merged from the Hub where it
+/// stands, in that repository's runner, and its thread is read there: the open project stays
+/// as it is, and every refusal of a merge in the open project holds there too, before `gh` is
+/// asked (issue #311). A repository neither open nor followed is refused before any runner is
+/// made for it.
+#[test]
+fn a_followed_repository_s_pull_request_is_merged_in_place_with_the_same_refusals() {
+    let (repo, site, nudges, gh, _bare) = published("pull-merge-in-place");
+    let other = TempRepo::new("pull-merge-in-place-open");
+    let stranger = TempRepo::new("pull-merge-in-place-stranger");
+    other.write("b.txt", "b\n");
+    other.commit();
+    stranger.write("c.txt", "c\n");
+    stranger.commit();
+    sent(&site, &nudges, "one");
+    assert_eq!(ask(&site, "pr", "R1").0, StatusCode::OK);
+    let opened = settled(&site, &nudges, "R1");
+    let pushed = opened["pullRequest"]["lastPushed"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let worktree = PathBuf::from(opened["path"].as_str().unwrap());
+    site.hub.add_repo(&repo.root, false).unwrap();
+    let keep = serde_json::json!({ "path": other.root, "keepBackground": true }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/open", &keep);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let open_root = site.repo().unwrap().root().to_path_buf();
+    let root = PathBuf::from(site_root(&repo.root));
+    let merge_uri = |path: &Path| in_repo(&format!("{THREAD}/pr/merge"), path);
+    let record = |site: &Site| get_json(site, &in_repo(&format!("{THREAD}?id=R1"), &root));
+    let merge = serde_json::json!({ "thread": "R1", "method": "merge", "cleanup": true });
+    let gh_merged = || {
+        fs::read_to_string(gh.join("calls"))
+            .unwrap_or_default()
+            .contains("pr merge")
+    };
+
+    // Read where it stands, from its threads file while no runner of it is live: a read makes
+    // none.
+    assert_eq!(record(&site)["pullRequest"]["state"], "open");
+    assert!(
+        site.live_runner_at(&root).is_none(),
+        "a read makes no runner"
+    );
+    // The open project holds no thread R1, and a repository the Hub does not follow is
+    // refused, with no runner made for it.
+    let (status, body) = ask_with(&site, "pr/merge", &merge);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let pooled = lock(&site.background_projects).len();
+    for path in [stranger.root.clone(), root.join("src")] {
+        let (status, body) = post(&site, &merge_uri(&path), &merge.to_string());
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path:?}: {body}");
+        let (status, body) = get(&site, &in_repo(&format!("{THREAD}?id=R1"), &path));
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path:?}: {body}");
+    }
+    assert_eq!(lock(&site.background_projects).len(), pooled);
+    assert!(
+        site.live_runner_at(&stranger.root).is_none(),
+        "no runner made"
+    );
+
+    // Commits its pull request lacks are refused, as in the open project.
+    fs::write(worktree.join("more.txt"), "more\n").unwrap();
+    git_out(&worktree, &["add", "more.txt"]);
+    git_out(&worktree, &["commit", "--quiet", "-m", "More"]);
+    let (status, body) = post(&site, &merge_uri(&root), &merge.to_string());
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("push them before merging"), "{body}");
+    git_out(&worktree, &["reset", "--quiet", "--hard", &pushed]);
+    assert!(!gh_merged(), "nothing merged");
+
+    // Taken, the merge runs in that repository's runner, at the head Postil pushed; another
+    // asked while it is under way is refused.
+    fs::write(gh.join("hold"), "").unwrap();
+    let (status, body) = post(&site, &merge_uri(&root), &merge.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(record(&site)["pullRequestWork"]["kind"], "updating");
+    let (status, body) = post(&site, &merge_uri(&root), &merge.to_string());
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("under way"), "{body}");
+    fs::remove_file(gh.join("hold")).unwrap();
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let (_, raw) = get(&site, &in_repo(&format!("{THREAD}?id=R1"), &root));
+        if raw.trim() == "null" {
+            break;
+        }
+        nudged(&nudges, deadline, || {
+            format!("never merged and retired: {raw}")
+        });
+    }
+    let calls = fs::read_to_string(gh.join("calls")).unwrap();
+    assert!(
+        calls.contains(&format!("pr merge 7 --merge --match-head-commit {pushed}")),
+        "{calls}"
+    );
+    assert_eq!(
+        site.repo().unwrap().root(),
+        open_root,
+        "the open project stays"
+    );
+    site.shutdown();
 }

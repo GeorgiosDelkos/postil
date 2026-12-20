@@ -16,6 +16,7 @@ const LANE_APPROVE: &str = "postil://localhost/api/lane/gate/approve";
 const LANE_REVISE: &str = "postil://localhost/api/lane/gate/revise";
 const LANE_DISCARD: &str = "postil://localhost/api/lane/gate/discard";
 const LANE_RETRY: &str = "postil://localhost/api/lane/retry";
+const THREAD: &str = "postil://localhost/api/thread";
 const SUBMIT_REVIEW: &str = "postil://localhost/api/pr/submit-review";
 
 const FAKE_GH: &str = r#"#!/bin/sh
@@ -272,6 +273,28 @@ fn discarding_a_plan_gate_stops_the_pipeline_for_good() {
     // The issue is free for a new pipeline.
     let next = start(&site, &issue("easy", 32, false));
     assert_ne!(next, id);
+}
+
+/// A gate's discard that names its repository, as the Hub's plan sheet sends it, discards only
+/// a plan that still waits: a sheet drawn before the plan was approved elsewhere must not stop
+/// the work that followed (issue #308).
+#[test]
+fn a_gate_s_discard_after_the_plan_was_approved_is_refused() {
+    let repo = TempRepo::new("lane-discard-stale");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline");
+    let id = start(&site, &issue("hard", 33, true));
+    wait_for_pipeline(&site, &nudges, &id, "awaitingGate");
+    let approve = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_APPROVE, &approve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let named = serde_json::json!({ "pipeline": id, "repo": repo.root }).to_string();
+    let (status, body) = post(&site, LANE_DISCARD, &named);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("not awaiting plan approval"), "{body}");
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    assert_eq!(done["status"], "completed", "{done}");
 }
 
 /// A gate's discard names a pipeline. A thread of the engineer's own notes is no pipeline's:
@@ -2111,7 +2134,7 @@ fn a_stage_waiting_for_an_answer_is_said_in_the_hub_from_a_background_project() 
 }
 
 /// `uri` with `?repo=<root>` (or `&repo=` after a query), percent-encoded.
-fn in_repo(uri: &str, root: &Path) -> String {
+pub(super) fn in_repo(uri: &str, root: &Path) -> String {
     let joiner = if uri.contains('?') { '&' } else { '?' };
     let repo = super::projects::percent_encode_query(&root.to_string_lossy());
     format!("{uri}{joiner}repo={repo}")
@@ -2316,6 +2339,7 @@ fn a_route_naming_a_repository_neither_open_nor_followed_is_refused() {
     let question = serde_json::json!({ "run": "R1", "request": 0, "content": null }).to_string();
     let gate = serde_json::json!({ "pipeline": "R1" }).to_string();
     let revise = serde_json::json!({ "pipeline": "R1", "feedback": "x" }).to_string();
+    let merge = serde_json::json!({ "thread": "R1", "cleanup": true }).to_string();
 
     let mut refused = vec![
         stranger.root.clone(),
@@ -2340,11 +2364,16 @@ fn a_route_naming_a_repository_neither_open_nor_followed_is_refused() {
             (LANE_RETRY.to_owned(), gate.as_str()),
             (format!("{RUN}/permission"), answer.as_str()),
             (format!("{RUN}/question"), question.as_str()),
+            (format!("{THREAD}/pr/merge"), merge.as_str()),
         ] {
             let (status, reply) = post(&site, &in_repo(&uri, &path), body);
             assert_eq!(status, StatusCode::FORBIDDEN, "{uri} {path:?}: {reply}");
         }
-        for uri in [PIPELINES.to_owned(), format!("{RUN}?id=R1")] {
+        for uri in [
+            PIPELINES.to_owned(),
+            format!("{RUN}?id=R1"),
+            format!("{THREAD}?id=R1"),
+        ] {
             let (status, reply) = get(&site, &in_repo(&uri, &path));
             assert_eq!(status, StatusCode::FORBIDDEN, "{uri} {path:?}: {reply}");
         }

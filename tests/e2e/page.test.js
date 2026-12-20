@@ -2046,6 +2046,306 @@ test("with two repositories, the one not open starts its lane and is answered in
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
 });
 
+// #311: with two repositories, a pull request of the one not open is merged from its Merge
+// stage in place: the merge goes to that repository's runner by its path and the thread's id,
+// a refusal there is said in the stage, no switch is offered or made, and the open project
+// stays.
+test("with two repositories, the one not open merges its pull request in place, never opened", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const hubItem = {
+    repoPath: "/api",
+    repoName: "api",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    isDraft: false,
+    checks: [],
+    additions: 0,
+    deletions: 0,
+    changedFiles: 0,
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  const pull = {
+    ...hubItem,
+    kind: "pullRequest",
+    number: 23,
+    title: "Round the fees once",
+    url: "https://github.com/o/api/pull/23",
+    headRef: "postil/R57",
+    baseRef: "main",
+    linkedIssues: [22],
+    mergeable: "MERGEABLE",
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS", workflowName: "ci" }],
+  };
+  // The issue's pipeline, whose thread opened the pull request, as the Hub sums it up there.
+  const issue = {
+    ...hubItem,
+    kind: "issue",
+    number: 22,
+    title: "Fees are rounded twice",
+    url: "https://github.com/o/api/issues/22",
+    linkedPr: { number: 23 },
+    pipeline: {
+      id: "R57",
+      lane: "easy",
+      status: "completed",
+      currentStage: 0,
+      stages: [
+        {
+          index: 0,
+          kind: "implement",
+          label: "Implementer",
+          agent: "Fake",
+          status: "completed",
+          runId: "R57",
+        },
+      ],
+      activeRunId: null,
+      createdAt: 1,
+      prReviewSubmitted: false,
+      writablePr: false,
+      threadState: "open",
+      pullRequest: { url: pull.url, state: "open", isDraft: false },
+    },
+  };
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items: [issue, pull],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const opens = [];
+  await page.route(/\/api\/(open|init)$/, (route) => {
+    opens.push(route.request().postData());
+    return route.fulfill({ status: 500, body: "no switch here" });
+  });
+  const merges = [];
+  const reads = [];
+  let refuse = true;
+  await page.route(/\/api\/thread\/pr\/merge/, (route) => {
+    const url = new URL(route.request().url());
+    merges.push({ repo: url.searchParams.get("repo"), body: route.request().postData() });
+    if (refuse) {
+      refuse = false;
+      return route.fulfill({ status: 400, body: "R57 has commits its pull request does not have" });
+    }
+    return route.fulfill({ json: {} });
+  });
+  await page.route(/\/api\/thread\?id=R57/, (route) => {
+    reads.push(new URL(route.request().url()).searchParams.get("repo"));
+    // Merged and retired there: no record left.
+    return route.fulfill({ json: null });
+  });
+
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await openLane(page, "pr:/api::23");
+  await stageOf(page, "merge").click();
+  await hub.locator('.spine-stage[data-stage-id="merge"][aria-current="step"]').waitFor();
+  const dock = hub.locator(".hub-stage-workbench > .dock .dock-acts");
+  const mergeBtn = dock.locator("button", { hasText: "Merge" });
+  await mergeBtn.waitFor();
+  assert.equal(await dock.getByText("Switch to api").count(), 0, "no switch offered");
+  assert.equal(await dock.getByText("Merge…").count(), 0);
+  const twice = async () => {
+    await mergeBtn.click();
+    assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
+    await page.waitForTimeout(450);
+    await mergeBtn.click();
+  };
+
+  // Refused there: said in place.
+  await twice();
+  const stage = hub.locator(".hub-stage-workbench");
+  const refusal = stage.locator(".merge-failed", { hasText: "commits its pull request" });
+  await refusal.waitFor();
+  assert.equal(merges.length, 1);
+
+  // Asked again, it merges, addressed to that repository by its path and the thread's id.
+  await twice();
+  await refusal.waitFor({ state: "detached" });
+  const deadline = Date.now() + WAIT;
+  while ((merges.length < 2 || reads.length === 0) && Date.now() < deadline) {
+    await page.waitForTimeout(50);
+  }
+  assert.equal(merges.length, 2);
+  for (const merge of merges) {
+    assert.equal(merge.repo, "/api");
+    assert.deepEqual(JSON.parse(merge.body), { thread: "R57", method: "merge", cleanup: true });
+  }
+  assert.ok(reads.length > 0 && reads.every((name) => name === "/api"), JSON.stringify(reads));
+  assert.deepEqual(opens, [], "merged without opening its repository");
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name);
+  assert.ok(await hub.isVisible(), "still on the Hub");
+});
+
+// #308: with two repositories, the plan of the one not open is read over the Hub as whole as
+// at the open project's gate (its invariants, risks and tests), discarded there as there, and
+// a sheet whose plan was decided elsewhere while it was open says so and offers nothing more.
+test("with two repositories, the one not open shows its whole plan in place, discards it there, and says when it was decided elsewhere", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const state = { status: "awaitingGate" };
+  const stages = [
+    { kind: "plan", label: "Plan", agent: "Fake", status: "completed", runId: "R40" },
+    { kind: "planJudge", label: "Plan Judge", agent: "Fake", status: "completed", runId: "R41" },
+    { kind: "implement", label: "Implement", agent: "Fake", status: "pending", runId: null },
+  ];
+  const summary = () => ({
+    id: "R40",
+    lane: "hard",
+    status: state.status,
+    currentStage: 1,
+    stages,
+    activeRunId: null,
+    createdAt: 1,
+    prReviewSubmitted: false,
+    writablePr: false,
+  });
+  const pipeline = () => ({
+    ...summary(),
+    kind: "issue",
+    number: 6,
+    title: "Split the slot lock",
+    humanGate: true,
+    findings: [],
+    plan: {
+      summary: "Split the lock in two.",
+      steps: [{ path: "src/slot.rs", change: "Take the read lock first." }],
+      invariants: ["No slot is read while it is written"],
+      risks: ["A deadlock between the two locks"],
+      tests: ["slots_lock_in_order"],
+    },
+    planJudge: {
+      verdict: "approve",
+      critique: "Sound.",
+      proposals: [{ id: "P1", title: "Name the order", detail: "Say it in a comment." }],
+    },
+  });
+  const issue = {
+    repoPath: "/api",
+    repoName: "api",
+    kind: "issue",
+    number: 6,
+    title: "Split the slot lock",
+    url: "https://github.com/o/api/issues/6",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "hard",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items: [{ ...issue, pipeline: summary() }],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const opens = [];
+  await page.route(/\/api\/(open|init)$/, (route) => {
+    opens.push(route.request().postData());
+    return route.fulfill({ status: 500, body: "no switch here" });
+  });
+  const reads = [];
+  await page.route(/\/api\/pipelines\?/, (route) => {
+    reads.push(new URL(route.request().url()).searchParams.get("repo"));
+    return route.fulfill({ json: [pipeline()] });
+  });
+  const discards = [];
+  await page.route(/\/api\/lane\/gate\/discard/, (route) => {
+    const url = new URL(route.request().url());
+    discards.push({ repo: url.searchParams.get("repo"), body: route.request().postData() });
+    return route.fulfill({ json: {} });
+  });
+
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await openLane(page, "issue:/api::6");
+  const read = hub.locator(".hub-stage-workbench > .dock .dock-main", { hasText: "Read the plan" });
+  await read.click();
+  const sheet = page.locator("#hub-answer");
+  await sheet.getByText("Take the read lock first.").waitFor();
+  assert.ok(reads.length > 0 && reads.every((name) => name === "/api"), JSON.stringify(reads));
+  // The plan as whole as at the open project's gate.
+  for (const [head, line] of [
+    ["What must stay true", "No slot is read while it is written"],
+    ["Risks", "A deadlock between the two locks"],
+    ["Tests", "slots_lock_in_order"],
+  ]) {
+    await sheet.locator(".hub-answer-head", { hasText: head }).waitFor();
+    await sheet.locator("li", { hasText: line }).waitFor();
+  }
+  await sheet.getByText("Name the order").waitFor();
+
+  // Discarded there, held or clicked twice, by the repository the body names.
+  const discard = sheet.getByRole("button", { name: "Discard the plan" });
+  await discard.click();
+  await page.waitForTimeout(450);
+  await sheet.getByRole("button", { name: "Confirm Discard the plan" }).click();
+  await sheet.waitFor({ state: "hidden" });
+  assert.equal(discards.length, 1);
+  assert.equal(discards[0].repo, null, "the body names the repository");
+  assert.deepEqual(JSON.parse(discards[0].body), { repo: "/api", pipeline: "R40" });
+
+  // Opened again, and decided in another window while it is open: the Hub's next read says
+  // so, and the sheet says it waits no more, with nothing left to approve or discard.
+  await openLane(page, "issue:/api::6");
+  await read.click();
+  await sheet.getByText("Take the read lock first.").waitFor();
+  await sheet.getByRole("button", { name: "Approve" }).waitFor();
+  state.status = "running";
+  await page.evaluate(() => window.postil.hubChanged());
+  await sheet.getByText("The plan waits no more").waitFor({ timeout: WAIT });
+  assert.equal(await sheet.getByRole("button", { name: "Approve" }).count(), 0);
+  assert.equal(await sheet.getByRole("button", { name: "Discard the plan" }).count(), 0);
+  assert.equal(await sheet.getByText("Take the read lock first.").count(), 0);
+  assert.deepEqual(opens, [], "never opened");
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name);
+});
+
 test("with one repository a group's lanes have no repository head", async (t) => {
   const { drawn } = await timelineByRepository(
     t,
