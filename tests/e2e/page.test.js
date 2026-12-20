@@ -1287,6 +1287,156 @@ test("a pull request stands under the issue it is for, a line dropping into it w
   assert.equal(fade.width, fade.seamHeight, "and as thick");
 });
 
+// The timeline of the Hub read as `repos` with an open issue per [repository name, number], and
+// what each of its groups holds: its head, then a repository's head or a lane, in order.
+async function timelineByRepository(t, repos, issues) {
+  const { page } = await openProject(t, "plain");
+  const hour = (ago) => new Date(Date.now() - ago * 3_600_000).toISOString();
+  const items = issues.map(([name, number]) => ({
+    repoPath: `/${name}`,
+    repoName: name,
+    kind: "issue",
+    number,
+    title: `Issue ${number} of ${name}`,
+    url: `https://github.com/o/${name}/issues/${number}`,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: hour(number),
+    updatedAt: hour(number),
+  }));
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: repos.map((name) => ({
+          path: `/${name}`,
+          name,
+          selected: true,
+          exists: true,
+          lastSynced: 1,
+        })),
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await openHubView(page);
+  const lanes = page.locator("#hub .line-lanes");
+  await lanes
+    .locator(".line-lane")
+    .nth(issues.length - 1)
+    .waitFor();
+  const drawn = await lanes.evaluate((host) =>
+    [...host.children].map((node) => {
+      if (node.classList.contains("line-repo-group")) {
+        return {
+          repo: node.textContent,
+          hue: [...node.classList].find((name) => name.startsWith("repo-hue-")),
+          color: getComputedStyle(node).color,
+          focusable: node.tabIndex >= 0,
+        };
+      }
+      if (node.classList.contains("line-lane")) {
+        const tag = node.querySelector(".line-tag");
+        return {
+          lane: node.dataset.unifiedId,
+          tag: node.querySelector(".line-repo")?.textContent ?? null,
+          number: tag.textContent,
+          label: node.querySelector(".line-title").getAttribute("aria-label"),
+          hue: [...tag.classList].find((name) => name.startsWith("repo-hue-")) ?? null,
+          color: getComputedStyle(tag).color,
+        };
+      }
+      return node.classList.contains("line-group") ? { group: node.firstChild.textContent } : null;
+    }),
+  );
+  return { page, drawn };
+}
+
+test("with two repositories a group's lanes stand by repository, each under its head in its colour", async (t) => {
+  const { page, drawn: all } = await timelineByRepository(
+    t,
+    ["web", "api"],
+    [
+      ["web", 1],
+      ["api", 2],
+      ["web", 3],
+      ["api", 4],
+    ],
+  );
+  const drawn = all.filter(Boolean);
+  assert.deepEqual(
+    drawn.filter((node) => node.group !== undefined),
+    [{ group: "Up next" }],
+    JSON.stringify(all),
+  );
+  // Neither is the open project, so by name: each head, then that repository's lanes.
+  // Under its repository's head a lane's tag is its number alone: the head names it.
+  const shape = drawn.slice(1).map((node) => (node.repo ? `head ${node.repo}` : node.number));
+  assert.deepEqual(shape, ["head api", "#4", "#2", "head web", "#3", "#1"]);
+  assert.ok(drawn.every((node) => node.tag == null));
+  // A reader who moves from lane to lane, past the heads, still hears the repository.
+  assert.match(drawn.find((node) => node.lane === "issue:/api::4").label, /^Issue api #4/);
+  assert.deepEqual(
+    drawn
+      .filter((node) => node.lane)
+      .map((node) => node.lane)
+      .toSorted(),
+    ["issue:/api::2", "issue:/api::4", "issue:/web::1", "issue:/web::3"],
+  );
+  const heads = drawn.filter((node) => node.repo !== undefined);
+  assert.ok(
+    heads.every((head) => !head.focusable),
+    "a repository's head is no focus stop",
+  );
+  // Its lanes' tags are in the colour of its head, which is never the other's.
+  for (const head of heads) {
+    for (const lane of drawn.filter((node) => node.lane?.startsWith(`issue:/${head.repo}:`))) {
+      assert.equal(lane.hue, head.hue);
+      assert.equal(lane.color, head.color);
+    }
+  }
+  assert.notEqual(heads[0].hue, heads[1].hue);
+  assert.notEqual(heads[0].color, heads[1].color);
+  // Another range draws the same heads again.
+  await page.locator("#hub .line-ruler .segment", { hasText: "1w" }).click();
+  await page.locator('#hub .line-ruler .segment[aria-pressed="true"]', { hasText: "1w" }).waitFor();
+  assert.equal(await page.locator("#hub .line-repo-group").count(), 2);
+});
+
+test("with one repository a group's lanes have no repository head", async (t) => {
+  const { drawn } = await timelineByRepository(
+    t,
+    ["web"],
+    [
+      ["web", 1],
+      ["web", 2],
+    ],
+  );
+  const lanes = drawn.filter((node) => node?.lane);
+  assert.equal(lanes.length, 2);
+  assert.deepEqual(
+    drawn.filter((node) => node?.repo !== undefined),
+    [],
+  );
+  assert.ok(lanes.every((node) => node.tag === null && node.hue === null));
+});
+
 test("what Autopilot did is said in words, with the rule and the reason, and a row opens its item", async (t) => {
   const { page } = await openProject(t, "plain");
   const issue = {
@@ -1423,6 +1573,115 @@ test("what Autopilot did is said in words, with the rule and the reason, and a r
   await rows.nth(0).click();
   await sheet.waitFor({ state: "hidden" });
   await hub.locator(".item-title", { hasText: "Add a format_cents helper" }).waitFor();
+});
+
+test("Autopilot's rules are chosen while it is off, and its sheet says what turning it on takes up", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const current = await api("api/settings");
+  const autopilot = {
+    ...current.settings.autopilot,
+    enabled: false,
+    autoReviewPrs: true,
+    autoPlanHighPriorityIssues: false,
+    autoFixMyFailingCi: true,
+    autoImplementLabel: null,
+  };
+  const body = JSON.stringify({
+    revision: current.revision,
+    settings: { ...current.settings, autopilot },
+  });
+  await api("api/settings", { method: "PUT", body });
+  const saved = () => fetch("api/settings").then((reply) => reply.json());
+
+  await openSettingsPage(page, "Autopilot");
+  const settings = page.locator("#settings");
+  const review = settings.locator('[data-key="autopilot-review-prs"]');
+  await review.waitFor();
+  assert.equal(await review.isDisabled(), false, "a rule is chosen while Autopilot is off");
+  assert.equal(await settings.locator('[data-key="autopilot-impl-label"]').isDisabled(), false);
+  await review.click();
+  await until(page, async () => {
+    const { settings } = await (await fetch("api/settings")).json();
+    return settings.autopilot.autoReviewPrs === false && settings.autopilot.enabled === false;
+  });
+  await settings.getByRole("button", { name: "Done" }).click();
+
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await hub.locator('.hub-autopilot-btn[title="Autopilot: off"]').click();
+  const sheet = page.locator("#hub-autopilot");
+  await sheet.getByRole("heading", { name: "Autopilot is off" }).waitFor();
+  assert.equal(
+    await sheet.locator(".hub-ap-note").textContent(),
+    "Turned on, it first takes up what is open now under: Fix my failing checks. " +
+      "Change them under Rules first.",
+  );
+  await sheet.getByRole("button", { name: "Turn on" }).click();
+  await sheet.getByRole("heading", { name: "Autopilot is on" }).waitFor();
+  await until(page, async () => {
+    const { settings } = await (await fetch("api/settings")).json();
+    return settings.autopilot.enabled === true;
+  });
+  const { settings: after } = await page.evaluate(saved);
+  assert.deepEqual(
+    [after.autopilot.autoReviewPrs, after.autopilot.autoFixMyFailingCi],
+    [false, true],
+    "turned on with the rules as they were left",
+  );
+});
+
+test("the launches Autopilot queued while paused are counted on its button and listed in its sheet", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const now = Math.floor(Date.now() / 1000);
+  const queued = {
+    repoPath: "/r",
+    repoName: "playground",
+    kind: "issue",
+    number: 14,
+    title: "Fix the typo in the fee note",
+    url: "https://github.com/o/playground/issues/14",
+    rule: "implementEasyIssue",
+    reason: "Easy issue #14 carries `autopilot`",
+    queuedAt: now - 120,
+  };
+  await page.route("**/api/autopilot", (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        paused: true,
+        activeCount: 0,
+        pendingCount: 1,
+        pending: [queued],
+        entries: [],
+      },
+    }),
+  );
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  const button = hub.locator('.hub-autopilot-btn[title="Autopilot: paused · 1 waiting"]');
+  await button.waitFor();
+  assert.equal(await button.locator(".dock-count").textContent(), "1");
+  await button.click();
+  const sheet = page.locator("#hub-autopilot");
+  await sheet.getByRole("heading", { name: "Autopilot is paused" }).waitFor();
+  assert.match(
+    await sheet.locator(".hub-ap-queue-note").textContent(),
+    /^1 launch waits for Resume\. Resumed, it starts within the limits, each checked first against its item as it then stands, and dropped if it no longer applies\. Turned off, it waits until Autopilot is on again\.$/,
+  );
+  const row = sheet.locator(".hub-ap-queued");
+  assert.deepEqual(
+    await row.evaluate((node) => [
+      node.querySelector(".hub-ap-title").textContent,
+      node.querySelector(".hub-ap-why").textContent,
+      node.querySelector(".hub-ap-outcome").textContent,
+    ]),
+    [
+      "playground #14 · Fix the typo in the fee note",
+      "Build labelled issues · Easy issue #14 carries autopilot",
+      "Waiting: paused",
+    ],
+  );
+  assert.equal(await sheet.locator(".sheet-none").count(), 0, "not said to have done nothing");
 });
 
 test("a pull request marked ready stays ready when a reply from before its sync comes back, and a mode chosen keeps the focus", async (t) => {

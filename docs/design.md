@@ -131,7 +131,22 @@ Rules for this app:
   ring per agent with what is left of its quota, the activity bell, Usage and Settings. The
   timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
   four groups: You, Agents, Up next and Done. Left of the Now line is when each stage ran, right of
-  it the stages to come. A lane opens into the item: its stages in one row
+  it the stages to come. State comes first, then the repository (asked for by the owner on
+  2026-12-20, #278): with more than one repository, a group's lanes stand together by
+  repository under a small head with its name (`ui/line-groups.js`), the open project's first
+  and the others by name, so a repository keeps its place while its lanes change state; inside
+  one, the lanes keep their order, and a lane that came from another stays under it. A
+  repository has a colour (`--repo-1` to `--repo-5`): a muted, cool hue on its head's stripe
+  and name and on its lanes' tags, never amber, sage, green or red, and it does not glow, for
+  glow is state's. Each takes the colour its name hashes to unless a repository before it by
+  name took it, then the next free one, so up to five shown never share one; the price is
+  that a repository added or dropped can move the colour of one after it by name. Under its
+  repository's head a lane's tag is its number alone (the lane's label still names the
+  repository for a reader); a lane under another repository's work names its own. With one
+  repository there are no heads, and a group draws no head for a repository it holds no lane
+  of. The heads are `h3`s under the group's `h2`, not focus stops, and Space steps through the
+  lanes in the order they are drawn, so in You the open project's come before a broken lane of
+  another. A lane opens into the item: its stages in one row
   (`ui/spine-view.js`) over the chosen stage's content. An issue whose lane pipeline was just
   started, or is opened from it, shows the stage that pipeline is at: Plan while it plans or
   waits at its Plan Gate, else Implement (`issueStageOfPipeline`).
@@ -1689,6 +1704,31 @@ engineer turns on one by one.
   selected. Only a selected repository has its items listed and is synced on the interval; an
   unselected one shows no items and is synced only by Sync all. Creating an issue from the
   Hub selects its repository if it is not.
+- **Opening a project lists it** (owner decision, issue #277): a project opened from the page
+  (`api/open`, `api/init`) or named on the command line that the Hub does not list is added
+  to `hub.json`, selected, under the file's lock as every list change is, so the page,
+  reloading into it, shows its issues and pull requests (its cached ones at once, if it was
+  listed before). The scheduler is woken for it rather than made to fetch at once, and its
+  first sync is a first, with no events. Its listing is taken back in the Repositories sheet.
+  - A project listed already is left as it is: one the engineer unselected stays unselected,
+    and opening it costs no fetch.
+  - One the engineer removed is listed again when they open it again: opening is an act of
+    their own, as removing was, and the newer act wins. The last project reopened by itself
+    at start (`reopenLastProject`) is not listed: nobody asked for it, so a project removed
+    on purpose does not come back at every start. No list of removed projects is kept for
+    this, which `hub.json` would need a new version for.
+  - A linked worktree of a listed clone is not listed, nor a clone one of whose worktrees is
+    listed: its issues are on the Hub already, and would show, and be synced, twice.
+  - One with no remote on GitHub is not listed: `gh` lists nothing for it, and every sync
+    would fail and mark Repositories. Any remote counts, not only `origin`: `gh` lists the
+    `upstream` of a fork kept on another forge. A host is GitHub's when it is
+    `github.com`, names GitHub (an Enterprise Server such as `github.corp.com`, an SSH alias
+    such as `github-work`) or is an Enterprise Cloud tenant (`*.ghe.com`); an Enterprise
+    Server under another name is added by hand in the Repositories sheet, which adds any
+    repository. A benchmark lists nothing.
+  - An open project the Hub does not list, nor a repository of its `origin`, is named in the
+    Hub's banner, which says Repositories adds it, so a Hub without it does not look stuck
+    on the projects before it. A Hub listing nothing asks for a repository anyway.
 - **Two windows share `hub.json`.** Every change is made under the file's lock (`hub.lock`,
   waited on for at most 2 s) to the list as the file holds it, so neither window loses the
   other's additions or brings back its removals. A change whose lock waited too long is saved
@@ -2208,7 +2248,12 @@ engineer turns on one by one.
   issue's opening; a pull request's, and its failing checks when they settled failing at the
   commit it is at now); and when a rule is switched on while Autopilot is on, it does so for
   that rule alone (`Site::catch_up_autopilot`, on the Hub scheduler's tick, which the save
-  wakes). A label to build issues by that is changed, not set, turns no rule on. A window
+  wakes). The rules it takes are those on as the save that turns Autopilot on leaves them:
+  the switches of the rules, and the label to build issues by, can be changed in Settings
+  while Autopilot is off, when they start nothing, so the engineer chooses what the catch-up
+  takes up before turning it on (issue #274); the Autopilot sheet, while off, says which
+  rules turning it on would take up (`autopilotTurnOnSays`). A label to build issues by that
+  is changed, not set, turns no rule on. A window
   that starts with Autopilot on does not catch up, nor does a repository added or selected
   again: what changed while the app was closed raises its events at the first sync, which
   diffs against the cache the last one wrote (trusted when written after the repository was
@@ -2249,7 +2294,15 @@ engineer turns on one by one.
   Markdown (a failure's as plain text, being an error's own words); then the outcome in
   plain words ("Started", "Waiting for a free slot", "Skipped: label") and its age. An
   outcome or rule of a newer server that the page has no words for is said by its name,
-  spaced out (`ui/hub-sheets.js`, `autopilotOutcome`).
+  spaced out (`ui/hub-sheets.js`, `autopilotOutcome`). The launches that wait in the queue
+  (`api/autopilot`'s `pending`, each with its item as it was queued, the rule, the plan's
+  reason and when it was queued) are counted at the button's corner and in its label, paused
+  or off too ("Autopilot: paused · 1 waiting", `autopilotDockLabel`), and listed over the
+  history, each a row that opens its item and says what it waits for ("Waiting: paused"),
+  under a line that says what becomes of them (`autopilotQueueSays`, issue #275): resumed,
+  or once Autopilot is turned on again, they start within the limits, each checked first
+  against its item as it then stands and dropped if it no longer applies; turned off, they
+  are kept, not dropped, and wait until it is on again.
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
   kept in the background: opened without a window of its own, with no symbol index. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too
