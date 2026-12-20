@@ -6,7 +6,7 @@
 import { openCloseIssueModal } from "./hub-dialogs.js";
 import { openNewSheet } from "./new-sheet.js";
 import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
-import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
+import { buildUnifiedHubModel, openProjectOffHub, unifiedItemId } from "./hub-model.js";
 import {
   autopilotDockLabel,
   autopilotWaiting,
@@ -181,6 +181,8 @@ export function hubView({
   onPlanIssue,
   findPlanForIssue,
   getActiveRepoPath = () => null,
+  // The open project, as `api/repo` gives it, or null with none open.
+  getActiveRepo = () => null,
   getPipelines = () => [],
   getThreads = () => ({}),
   getRuns = () => [],
@@ -1633,6 +1635,13 @@ export function hubView({
     panel.body.scrollTop = scroll;
   }
 
+  // The name of the open project when the Hub does not list it (`openProjectOffHub`), else "".
+  function offHubName() {
+    const open = getActiveRepo?.() ?? null;
+    if (!ui.data || !openProjectOffHub(ui.data.repos, open)) return "";
+    return open.name || open.root;
+  }
+
   // Draws again what stands around the timeline and the items: the banner, the sync button, and
   // the sheet that is open, when what it shows changed.
   function renderTopBar(dom) {
@@ -1644,6 +1653,7 @@ export function hubView({
       Boolean(ui.data?.ghAvailable),
       Boolean(ui.data?.ghScanning),
       Boolean(ui.data?.listNotSaved),
+      offHubName(),
       open,
       open === "repos" ? [ui.data?.repos, ui.recent, ui.data?.items?.length] : null,
       open === "autopilot" ? [ui.autopilot, ui.autopilotBusy] : null,
@@ -1666,12 +1676,15 @@ export function hubView({
     dom.reposBtn.setAttribute("aria-label", dom.reposBtn.title);
 
     const missing = ui.data && !ui.data.ghAvailable && !ui.data.ghScanning;
-    dom.ghBanner.hidden = !ui.data?.listNotSaved && !missing;
+    const offHub = offHubName();
+    dom.ghBanner.hidden = !ui.data?.listNotSaved && !missing && !offHub;
     dom.ghBanner.textContent = ui.data?.listNotSaved
       ? "A newer Postil wrote this list: changes made to it here last only until this window closes."
       : missing
         ? "GitHub CLI (`gh`) was not found. Install it and run `gh auth login` to see issues and pull requests."
-        : "";
+        : offHub
+          ? `${offHub}, the open project, is not on the Hub, so its issues and pull requests are not listed. Repositories adds it.`
+          : "";
     if (open) fillSheet(open);
   }
 

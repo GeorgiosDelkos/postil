@@ -365,6 +365,25 @@ pub(crate) struct HubView {
     pub(crate) list_not_saved: bool,
 }
 
+/// Whether the Hub can sync `repo`, as far as opening it can tell without asking GitHub: a
+/// remote of it is on GitHub ([`is_github_host`]), `origin` (read from a cache) or another,
+/// such as the `upstream` of a fork kept on another forge, which `gh` then lists from. With
+/// none, `gh` lists nothing and every sync fails, so an opened project is not listed for it
+/// ([`HubManager::watch_opened`]); the Repositories sheet still adds any repository by hand.
+fn syncs_with_github(repo: &Repo) -> bool {
+    repo.origin_host().is_some_and(|host| is_github_host(&host))
+        || repo.remote_hosts().iter().any(|host| is_github_host(host))
+}
+
+/// Whether `host`, a remote's, is GitHub's: `github.com`, a GitHub Enterprise Cloud tenant
+/// (`*.ghe.com`), or any host naming GitHub (an Enterprise Server such as `github.corp.com`,
+/// or an SSH alias such as `github-work`). An Enterprise Server under another name is missed,
+/// and is added by hand.
+fn is_github_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host.contains("github") || host.ends_with(".ghe.com")
+}
+
 /// The repository's events check ([`github::check_repo_events_etag`]), sending `etag`. `gh api`
 /// goes to github.com unless told a host: taken from the newest item when there is one, else
 /// from `repo`'s `origin` remote URL so 0-item repositories still benefit from `ETag` 304 checks.
@@ -1435,8 +1454,61 @@ impl HubManager {
     pub(crate) fn add_repo(&self, path: &Path, use_memory: bool) -> Result<()> {
         let repo = Arc::new(Repo::open(path)?);
         let canonical = repo.root().to_string_lossy().into_owned();
-        let cached = load_repo_cache(&repo);
-        let added = {
+        self.list_repo(&repo, true);
+        self.sync_repo(&canonical, use_memory);
+        self.wake_scheduler();
+        Ok(())
+    }
+
+    /// Lists `repo`, the project the engineer just opened, selected, when the Hub does not list
+    /// it yet and its `origin` is on GitHub ([`syncs_with_github`]), and wakes the scheduler,
+    /// whose sync of it is a first, with no events. One listed already, selected or not, stays
+    /// as it is: opening a project neither selects it nor costs a fetch. Returns whether it was
+    /// listed now.
+    pub(crate) fn watch_opened(&self, repo: &Arc<Repo>) -> bool {
+        // Most opens are of a listed project: the file is read, without its lock, and that is
+        // all. One the other window removed meanwhile is listed again, as opening it asks.
+        self.follow_file();
+        if self.is_monitored(&repo.root().to_string_lossy())
+            || !syncs_with_github(repo)
+            || self.lists_its_clone(repo)
+        {
+            return false;
+        }
+        let listed = self.list_repo(repo, false);
+        if listed {
+            self.wake_scheduler();
+            (self.notify)();
+        }
+        listed
+    }
+
+    /// Whether the Hub lists another working tree of `repo`'s clone: the clone itself when
+    /// `repo` is a linked worktree of it, or a worktree of the clone `repo` is. Its issues and
+    /// pull requests are listed already, and listing `repo` too would show each of them twice
+    /// and sync them twice.
+    fn lists_its_clone(&self, repo: &Repo) -> bool {
+        let Some(shared) = repo.shared_git_dir() else {
+            return false;
+        };
+        let paths: Vec<String> = lock(&self.inner)
+            .repos
+            .iter()
+            .map(|r| r.path.clone())
+            .collect();
+        paths.iter().any(|path| {
+            self.cached_repo(path)
+                .is_some_and(|listed| listed.shared_git_dir().as_ref() == Some(&shared))
+        })
+    }
+
+    /// Lists `repo` selected, under the file's lock, with the list as the file holds it, and
+    /// shows its cached items at once. One listed already is selected when `select_listed`
+    /// says so, else left as it is. Returns whether it was listed now.
+    fn list_repo(&self, repo: &Arc<Repo>, select_listed: bool) -> bool {
+        let canonical = repo.root().to_string_lossy().into_owned();
+        let cached = load_repo_cache(repo);
+        let (added, listed_now) = {
             let held = self.lock_file();
             let mut inner = lock(&self.inner);
             let added = self.reread(&mut inner);
@@ -1446,6 +1518,12 @@ impl HubManager {
                 .find(|r| r.path == canonical)
                 .map(|r| r.added_at);
             if let Some(existing) = inner.repos.iter_mut().find(|r| r.path == canonical) {
+                if !select_listed {
+                    drop(inner);
+                    drop(held);
+                    self.finish_reread(added);
+                    return false;
+                }
                 existing.selected = true;
             } else {
                 inner.repos.push(MonitoredRepo {
@@ -1454,9 +1532,7 @@ impl HubManager {
                     added_at: now_secs(),
                 });
             }
-            inner
-                .repo_cache
-                .insert(canonical.clone(), Arc::clone(&repo));
+            inner.repo_cache.insert(canonical.clone(), Arc::clone(repo));
             if let Some(cache) = cached {
                 // Shown at once; but a cache written before the repository was listed
                 // (removed, maybe long ago, and added again here or in another window) makes
@@ -1465,16 +1541,14 @@ impl HubManager {
                 let trusted = listed_at.is_some_and(|at| cache.synced_at >= at);
                 inner
                     .by_path
-                    .entry(canonical.clone())
+                    .entry(canonical)
                     .or_insert_with(|| RepoSyncState::from_cache(cache, trusted));
             }
             self.save_locked(&mut inner, held.as_ref());
-            added
+            (added, listed_at.is_none())
         };
         self.finish_reread(added);
-        self.sync_repo(&canonical, use_memory);
-        self.wake_scheduler();
-        Ok(())
+        listed_now
     }
 
     /// Removes `path` from the monitored list.

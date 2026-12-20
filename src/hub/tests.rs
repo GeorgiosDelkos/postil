@@ -1192,3 +1192,122 @@ fn the_pace_is_the_autopilot_settings_interval_and_switch() {
         }
     );
 }
+
+#[test]
+fn a_host_is_github_s_when_it_names_github_or_is_an_enterprise_cloud_tenant() {
+    for host in [
+        "github.com",
+        "GitHub.com",
+        "github.corp.example",
+        "github-work",
+        "acme.ghe.com",
+    ] {
+        assert!(is_github_host(host), "{host}");
+    }
+    for host in [
+        "gitlab.com",
+        "bitbucket.org",
+        "codeberg.org",
+        "ghe.com.evil",
+        "git.corp",
+    ] {
+        assert!(!is_github_host(host), "{host}");
+    }
+}
+
+/// The other window removed the project this one opens: the file is read first, so it is
+/// listed again, under the lock, and the other window's list keeps it.
+#[test]
+fn a_project_opened_after_the_other_window_removed_it_is_listed_again() {
+    let dir = crate::testing::TempDir::new("hub-watch-two-windows");
+    let file = dir.path().join("hub.json");
+    let manager = || {
+        let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
+        HubManager::new(
+            Some(file.clone()),
+            scanner(),
+            crate::memory::Memory::new(scanner()),
+            Arc::new(|| {}),
+        )
+    };
+    let root = dir.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    let repo = Arc::new(Repo::init(&root).unwrap());
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["remote", "add", "origin", "https://github.com/o/r.git"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let key = repo.root().to_string_lossy().into_owned();
+    let (one, two) = (manager(), manager());
+
+    assert!(one.watch_opened(&repo));
+    two.remove_repo(&key);
+    assert!(one.watch_opened(&repo), "removed elsewhere");
+    two.follow_file();
+    assert!(two.is_monitored(&key));
+    assert!(
+        lock(&manager().inner)
+            .repos
+            .iter()
+            .any(|r| r.path == key && r.selected)
+    );
+}
+
+/// Runs `git` in `dir`, as an engineer who commits.
+fn git_in(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A fork kept on another forge, whose `upstream` is on GitHub, is listed when opened: `gh`
+/// lists that remote's issues. A linked worktree of a listed clone is not, nor the clone when
+/// a worktree of it is listed: its issues are on the Hub already, and would show twice.
+#[test]
+fn a_project_opened_is_listed_for_any_github_remote_but_not_beside_its_own_clone() {
+    let dir = crate::testing::TempDir::new("hub-watch-worktree");
+    let manager = test_manager();
+    let root = dir.path().join("clone");
+    std::fs::create_dir(&root).unwrap();
+    let clone = Arc::new(Repo::init(&root).unwrap());
+    git_in(
+        &root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@gitlab.com:o/github-tools.git",
+        ],
+    );
+    assert!(!manager.watch_opened(&clone), "only a GitLab origin");
+    git_in(
+        &root,
+        &["remote", "add", "upstream", "https://github.com/o/r.git"],
+    );
+    assert!(manager.watch_opened(&clone), "a GitHub upstream");
+
+    git_in(&root, &["commit", "--allow-empty", "-m", "first"]);
+    let linked = dir.path().join("linked");
+    git_in(
+        &root,
+        &["worktree", "add", "-b", "side", &linked.to_string_lossy()],
+    );
+    let worktree = Arc::new(Repo::open(&linked).unwrap());
+    assert!(!manager.watch_opened(&worktree), "its clone is listed");
+    assert!(!manager.is_monitored(&worktree.root().to_string_lossy()));
+
+    manager.remove_repo(&clone.root().to_string_lossy());
+    assert!(
+        manager.watch_opened(&worktree),
+        "its clone is not listed now"
+    );
+    assert!(!manager.watch_opened(&clone), "a worktree of it is listed");
+}

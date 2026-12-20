@@ -1668,6 +1668,31 @@ engineer turns on one by one.
   selected. Only a selected repository has its items listed and is synced on the interval; an
   unselected one shows no items and is synced only by Sync all. Creating an issue from the
   Hub selects its repository if it is not.
+- **Opening a project lists it** (owner decision, issue #277): a project opened from the page
+  (`api/open`, `api/init`) or named on the command line that the Hub does not list is added
+  to `hub.json`, selected, under the file's lock as every list change is, so the page,
+  reloading into it, shows its issues and pull requests (its cached ones at once, if it was
+  listed before). The scheduler is woken for it rather than made to fetch at once, and its
+  first sync is a first, with no events. Its listing is taken back in the Repositories sheet.
+  - A project listed already is left as it is: one the engineer unselected stays unselected,
+    and opening it costs no fetch.
+  - One the engineer removed is listed again when they open it again: opening is an act of
+    their own, as removing was, and the newer act wins. The last project reopened by itself
+    at start (`reopenLastProject`) is not listed: nobody asked for it, so a project removed
+    on purpose does not come back at every start. No list of removed projects is kept for
+    this, which `hub.json` would need a new version for.
+  - A linked worktree of a listed clone is not listed, nor a clone one of whose worktrees is
+    listed: its issues are on the Hub already, and would show, and be synced, twice.
+  - One with no remote on GitHub is not listed: `gh` lists nothing for it, and every sync
+    would fail and mark Repositories. Any remote counts, not only `origin`: `gh` lists the
+    `upstream` of a fork kept on another forge. A host is GitHub's when it is
+    `github.com`, names GitHub (an Enterprise Server such as `github.corp.com`, an SSH alias
+    such as `github-work`) or is an Enterprise Cloud tenant (`*.ghe.com`); an Enterprise
+    Server under another name is added by hand in the Repositories sheet, which adds any
+    repository. A benchmark lists nothing.
+  - An open project the Hub does not list, nor a repository of its `origin`, is named in the
+    Hub's banner, which says Repositories adds it, so a Hub without it does not look stuck
+    on the projects before it. A Hub listing nothing asks for a repository anyway.
 - **Two windows share `hub.json`.** Every change is made under the file's lock (`hub.lock`,
   waited on for at most 2 s) to the list as the file holds it, so neither window loses the
   other's additions or brings back its removals. A change whose lock waited too long is saved
