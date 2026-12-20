@@ -946,7 +946,7 @@ const REVIEW_SAYS = {
   done: "Clean",
   stale: "Of before the last commits",
   open: "Open",
-  lane: "A stage of the lane",
+  lane: "Reviewed in the lane",
 };
 
 // The Review light for a review GitHub does not know of.
@@ -971,6 +971,7 @@ function reviewBy(standing, item, nowMs) {
     const at = stages.at(-1)?.startedAt;
     return [who, at ? formatAge(at, nowMs) : ""].filter(Boolean).join(" · ");
   }
+  if (standing.source === "lane") return (standing.by ?? []).join(", ");
   if (standing.source === "posted") return "posted to GitHub";
   if (standing.source === "github") return "on GitHub";
   if (standing.source === "pr") return "of the pull request, not posted";
