@@ -674,6 +674,16 @@ test("a review stands as done only when it is of the work as it is and found not
     stages: [...built.stages, { kind: "reviewPropose", status: "completed" }],
   };
   assert.equal(state(issue9({ pipeline: reviewedLane })), "lane");
+  // It names who reviewed in the lane.
+  const byAntigravity = {
+    ...built,
+    stages: [
+      ...built.stages,
+      { kind: "reviewPropose", status: "completed", agent: "Antigravity" },
+      { kind: "reviewPropose", status: "failed", agent: "Grok" },
+    ],
+  };
+  assert.deepEqual(reviewStandingOf(issue9({ pipeline: byAntigravity })).by, ["Antigravity"]);
   assert.equal(
     state(issue9({ pipeline: reviewedLane, postFixReview: chainOf(reviewerRun()) })),
     "done",
