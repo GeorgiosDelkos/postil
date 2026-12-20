@@ -1218,6 +1218,58 @@ async function prompt(id, params) {
       say("web search on");
       return send({ id, result: { stopReason: "end_turn" } });
     }
+    case "grok-stops-on-refusal":
+    case "grok-stops-on-every-refusal": {
+      // Grok 1.0.116 ends its whole turn, as cancelled, when a permission request is answered
+      // with a rejecting option (issue #295). It asks for hippius-mem's taste as it does,
+      // with no arguments and its MCP options. Postil's note that the call was refused starts
+      // a turn of its own: "grok-stops-on-refusal" then answers, and
+      // "grok-stops-on-every-refusal" asks for taste again.
+      if (
+        scenario === "grok-stops-on-refusal" &&
+        (blocks[0] ?? "").startsWith("Postil refused your tool call")
+      ) {
+        say(`told: ${blocks[0].split(",")[0]}`);
+        say("The title is Example Domain.");
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      const toolCallId = `taste${prompts}`;
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId,
+        title: "hippius-mem__taste",
+        kind: "other",
+      });
+      const answer = await ask("session/request_permission", {
+        sessionId: "S1",
+        toolCall: { toolCallId, title: "hippius-mem__taste" },
+        options: [
+          { optionId: "always-allow", name: "always allow", kind: "allow_always" },
+          { optionId: "allow-once", name: "allow once", kind: "allow_once" },
+          { optionId: "reject-once", name: "reject once", kind: "reject_once" },
+        ],
+      });
+      if (answer.result?.outcome?.optionId === "reject-once") {
+        update({
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          status: "failed",
+          content: [
+            {
+              type: "content",
+              content: {
+                type: "text",
+                text: "User rejected the execution for tool `hippius-mem__taste`",
+              },
+            },
+          ],
+        });
+        return send({ id, result: { stopReason: "cancelled" } });
+      }
+      update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
+      say("The title is Example Domain.");
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     case "asks-to-edit": {
       // An ask's agent (src/notes.rs, `ask_prompt`) that asks to edit, then to read, says how
       // each was answered, and ends its answer with a block shaped like an author's report.

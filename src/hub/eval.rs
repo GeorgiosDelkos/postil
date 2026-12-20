@@ -1297,6 +1297,12 @@ struct TurnCollector {
     failure_reason: Option<String>,
     denied_tool: Option<BlockedTool>,
     last_activity: Instant,
+    /// The turn ended as cancelled on a refusal of Postil's, with no word after it, and the
+    /// agent is to be asked to go on ([`wait_for_eval_turn`]): Grok ends its whole turn on any
+    /// rejected permission request (issue #295).
+    go_on: bool,
+    /// How many times the agent was asked to go on, at most [`crate::run::GO_ON_LIMIT`].
+    go_on_asked: usize,
 }
 
 impl TurnCollector {
@@ -1308,6 +1314,40 @@ impl TurnCollector {
             failure_reason: None,
             denied_tool: None,
             last_activity: Instant::now(),
+            go_on: false,
+            go_on_asked: 0,
+        }
+    }
+
+    /// Takes the end of a turn: the evaluation's end, unless the turn stopped on a refusal of
+    /// Postil's and its agent is to be asked to go on ([`wait_for_eval_turn`]), when the next
+    /// turn says how the evaluation ends.
+    fn end_turn(&mut self, end: crate::acp::TurnEnd) {
+        self.go_on = matches!(
+            end,
+            crate::acp::TurnEnd::Stopped {
+                reason: StopReason::Cancelled,
+                ..
+            }
+        ) && self.denied_tool.is_some()
+            && self.go_on_asked < crate::run::GO_ON_LIMIT;
+        if self.go_on {
+            return;
+        }
+        self.done = true;
+        match end {
+            crate::acp::TurnEnd::Stopped {
+                reason: StopReason::EndTurn,
+                ..
+            } => self.ok = true,
+            crate::acp::TurnEnd::Stopped { reason, .. } => {
+                self.ok = false;
+                self.failure_reason = Some(format!("turn stopped early ({reason:?})"));
+            }
+            crate::acp::TurnEnd::Failed(message) => {
+                self.ok = false;
+                self.failure_reason = Some(message);
+            }
         }
     }
 }
@@ -1381,24 +1421,7 @@ fn handle_eval_event(
             }
         }
         Event::TurnEnded(end) => {
-            let mut state = lock(&collector.0);
-            state.done = true;
-            match end {
-                crate::acp::TurnEnd::Stopped {
-                    reason: StopReason::EndTurn,
-                    ..
-                } => {
-                    state.ok = true;
-                }
-                crate::acp::TurnEnd::Stopped { reason, .. } => {
-                    state.ok = false;
-                    state.failure_reason = Some(format!("turn stopped early ({reason:?})"));
-                }
-                crate::acp::TurnEnd::Failed(message) => {
-                    state.ok = false;
-                    state.failure_reason = Some(message);
-                }
-            }
+            lock(&collector.0).end_turn(end);
             collector.1.notify_all();
         }
         Event::Exited { stderr } => {
@@ -1443,6 +1466,36 @@ fn wait_for_eval_turn(
                 failure_reason: None,
                 denied_tool: None,
             };
+        }
+        if state.go_on {
+            // The refusal stands; the agent is told so and asked to finish without the call
+            // (`run::go_on_prompt`). An evaluation only reads.
+            state.go_on = false;
+            state.go_on_asked += 1;
+            let refused = match state.denied_tool.take() {
+                // The agent's own text: a backtick would end the code span.
+                Some(BlockedTool::Named(tool)) => format!("`{}`", tool.replace('`', "'")),
+                Some(BlockedTool::Unnamed) | None => "a tool call".to_owned(),
+            };
+            drop(state);
+            let ask = [ContentBlock::Text {
+                text: crate::run::go_on_prompt(&refused, true),
+            }];
+            let sent = agent.prompt(&ask);
+            state = lock(&collector.0);
+            if let Err(error) = sent {
+                return EvalTurnResult {
+                    ok: false,
+                    reply: std::mem::take(&mut state.reply),
+                    failure_reason: Some(format!(
+                        "the agent stopped after Postil refused {refused}, and could not be \
+                         asked to go on: {error}"
+                    )),
+                    denied_tool: None,
+                };
+            }
+            state.last_activity = Instant::now();
+            continue;
         }
         let now = Instant::now();
         let total_remaining = total_deadline.saturating_duration_since(now);
@@ -2262,6 +2315,137 @@ rl.on('line', (line) => {{
         assert_eq!(arr[3]["result"]["action"], "decline");
 
         // Closing while idle returns promptly without deadlocking.
+        evaluator.close();
+    }
+
+    /// A Grok of its own for an evaluation: it asks for hippius-mem's taste with no arguments,
+    /// ends its turn as cancelled when that is rejected, and gives its evaluation when told the
+    /// call was refused. Logs the start of each prompt to `log_file`.
+    fn write_fake_grok_eval_agent(dir: &Path, log_file: &Path) -> std::path::PathBuf {
+        let script = dir.join("fake-grok.mjs");
+        std::fs::write(
+            &script,
+            format!(
+                r#"import * as readline from 'node:readline';
+import * as fs from 'node:fs';
+const logPath = {log_path};
+const prompts = [];
+const rl = readline.createInterface({{ input: process.stdin }});
+const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
+const update = (update) =>
+  send({{ jsonrpc: '2.0', method: 'session/update', params: {{ sessionId: 's1', update }} }});
+let promptId = null;
+rl.on('line', (line) => {{
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {{
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ protocolVersion: 1 }} }});
+  }} else if (msg.method === 'session/new') {{
+    send({{ jsonrpc: '2.0', id: msg.id, result: {{ sessionId: 's1' }} }});
+  }} else if (msg.method === 'session/prompt') {{
+    promptId = msg.id;
+    const text = msg.params.prompt[0].text;
+    prompts.push(text.slice(0, 60));
+    fs.writeFileSync(logPath, JSON.stringify(prompts));
+    if (text.startsWith('Postil refused your tool call')) {{
+      update({{
+        sessionUpdate: 'agent_message_chunk',
+        content: {{
+          type: 'text',
+          text: '```json\n{{"relevance":"possiblyFixed","summary":"Fixed","considerations":[],"priority":"P3","priorityScore":14,"priorityReason":"Fixed","recommendedLane":"easy","laneReason":"Check"}}\n```',
+        }},
+      }});
+      send({{ jsonrpc: '2.0', id: promptId, result: {{ stopReason: 'end_turn' }} }});
+      return;
+    }}
+    send({{
+      jsonrpc: '2.0',
+      id: 'r1',
+      method: 'session/request_permission',
+      params: {{
+        sessionId: 's1',
+        toolCall: {{ toolCallId: 't1', title: 'hippius-mem__taste' }},
+        options: [
+          {{ optionId: 'always-allow', name: 'always allow', kind: 'allow_always' }},
+          {{ optionId: 'allow-once', name: 'allow once', kind: 'allow_once' }},
+          {{ optionId: 'reject-once', name: 'reject once', kind: 'reject_once' }},
+        ],
+      }},
+    }});
+  }} else if (msg.id === 'r1') {{
+    if (msg.result.outcome.optionId !== 'reject-once') throw new Error('taste was allowed');
+    update({{ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'failed' }});
+    send({{ jsonrpc: '2.0', id: promptId, result: {{ stopReason: 'cancelled' }} }});
+  }}
+}});
+"#,
+                log_path = serde_json::to_string(log_file).unwrap()
+            ),
+        )
+        .unwrap();
+        script
+    }
+
+    /// Grok ends its whole turn as cancelled when a permission request is rejected (issue
+    /// #295): an evaluation whose Grok asks for hippius-mem's taste with no arguments, which
+    /// it refuses, tells it the call stays refused, asks it to go on in the same session, and
+    /// stores the evaluation it then gives.
+    #[test]
+    fn an_evaluation_whose_agent_stops_on_a_refusal_asks_it_to_go_on() {
+        let dir = crate::testing::TempDir::new("hub-eval-go-on");
+        let repo = init_test_git_repo(&dir.path().join("repo"));
+        let repo_path = repo.root().to_string_lossy().into_owned();
+        let log_file = dir.path().join("prompts.json");
+        let script = write_fake_grok_eval_agent(dir.path(), &log_file);
+
+        let agents = Scanner::new(|| std::env::var_os("PATH").unwrap_or_default());
+        let memory = crate::memory::Memory::new(agents.clone());
+        let hub = HubManager::new(None, agents.clone(), memory, Arc::new(|| {}));
+        let mut issue = sample_issue(98, "Stale bug", "rev-98");
+        issue.repo_path.clone_from(&repo_path);
+        hub.seed_snapshot(&repo_path, vec![issue.clone()]);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let evaluator = IssueEvaluator::new();
+        let ctx = EvalContext {
+            agent: AgentChoice {
+                name: "Fake Grok".to_owned(),
+                command: format!("node {}", script.display()),
+                model: None,
+            },
+            hub: hub.clone(),
+            agents,
+            notify: Arc::new(move || {
+                done_tx.send(()).ok();
+            }),
+        };
+        assert!(evaluator.enqueue_urgent(issue, ctx, true));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(updated) = hub.find_item(&repo_path, WorkKind::Issue, 98)
+                && let Some(ai) = updated.ai_evaluation
+            {
+                assert_eq!(ai.relevance, IssueRelevance::PossiblyFixed);
+                break;
+            }
+            assert!(
+                evaluator
+                    .error_for(&repo_path, WorkKind::Issue, 98)
+                    .is_none(),
+                "{:?}",
+                evaluator.error_for(&repo_path, WorkKind::Issue, 98)
+            );
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the evaluation"
+            );
+            done_rx.recv_timeout(Duration::from_millis(50)).ok();
+        }
+        let prompts: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(&log_file).unwrap()).unwrap();
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        assert!(
+            prompts[1].starts_with("Postil refused your tool call `hippius-mem__taste`"),
+            "{prompts:?}"
+        );
         evaluator.close();
     }
 

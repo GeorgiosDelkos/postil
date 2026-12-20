@@ -684,6 +684,28 @@ otherwise sends its questions (`AskUserQuestion`) as permission requests, which 
 would wave through unanswered (checked in claude-agent-acp at 130fbbc, `src/v1/acp-agent.ts`).
 How Grok asks a question is not checked yet.
 
+An agent that ends its turn as cancelled on one of those refusals, saying nothing after it,
+is told so and asked to go on, in the same session (`ask_to_go_on`, `src/run/events.rs`;
+logged as `goOnAsked`; Hub evaluations do the same in `src/hub/eval.rs`). Grok (1.0.116) ends
+its whole turn on any rejected permission request (issue #295): its own documentation says
+rejecting a permission card "ends the turn and refuses the call", and every rejecting option
+it offers does, `reject_once` ("No, and tell Grok what to do differently") included. Its
+`reject_always` options would also save a deny rule into the engineer's Grok settings for the
+project, and its MCP requests offer `reject_once` alone. So an ask, a reviewer or a Plan
+Judge on Grok stopped at its first try at a fetch, a command or an MCP tool that writes, with
+no answer. The note (`go_on_prompt`) says the call was refused, that it will be refused again
+in any form, and to finish the task without it; the gate is not lifted, and the refused call
+is not retried for the agent. A run's agent is asked at most three times
+(`GO_ON_LIMIT`): one that still stops ends its run as stopped, and a pipeline's stage then
+says which refusal it stopped on. A Stop of the engineer's is never answered this way, nor a
+rejection the engineer chose on the page, nor a turn that went on past the refusal (a word, or
+another call) before it ended, nor one that ends with a request still left to the engineer.
+
+The hippius-mem allowlist is not widened for Grok. Grok's MCP permission requests carry no
+arguments (`rawInput`), so a `taste` call cannot be told from one that appends, sets or
+accepts team taste, and an MCP tool can do anything its server lets it: a `taste` call that
+shows no reading `action` stays refused, and the agent goes on without it.
+
 Grok (1.0.116) asks only in its ask mode. In Auto mode, which it takes from the engineer's own
 settings (a Claude `defaultMode` of `"auto"` in `~/.claude/settings.json` is enough), its own
 classifier decides each tool call: it tells `_x.ai/session_notification` `pending_interaction`

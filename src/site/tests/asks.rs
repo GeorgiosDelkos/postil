@@ -132,6 +132,77 @@ fn grok_in_an_ask_is_asked_for_its_calls_and_refused_its_command_and_fetch() {
     assert!(!worktree.join("probe.txt").exists());
 }
 
+/// Grok ends its whole turn as cancelled when Postil refuses a call, and asks for
+/// hippius-mem's taste with no arguments, which an ask refuses: Postil tells it the call stays
+/// refused and asks it to go on, in the same session, and the ask ends with its answer, not
+/// "Stopped" (issue #295). The refusal stands.
+#[test]
+fn grok_that_stops_on_a_refusal_is_asked_to_go_on_and_answers() {
+    let repo = TempRepo::new("ask-grok-go-on");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "grok-stops-on-refusal");
+
+    ask(&site, "What is the title of example.com?");
+    let run = wait_for(&site, &nudges, "ended");
+    let kinds = entry_kinds(&run);
+    let answers: Vec<&serde_json::Value> = run["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "answer")
+        .collect();
+    assert_eq!(answers.len(), 1, "{run}");
+    assert_eq!(answers[0]["option"], "reject-once", "{run}");
+    assert_eq!(
+        kinds.iter().filter(|kind| *kind == "goOnAsked").count(),
+        1,
+        "{kinds:?}"
+    );
+    let ends: Vec<&serde_json::Value> = run["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "ended")
+        .collect();
+    assert_eq!(ends.len(), 1, "{run}");
+    assert_eq!(ends[0]["reason"], "end_turn", "{run}");
+    let words = said(&run);
+    assert!(
+        words.contains(&"told: Postil refused your tool call `hippius-mem__taste`".to_owned()),
+        "{words:?}"
+    );
+    assert!(
+        words.contains(&"The title is Example Domain.".to_owned()),
+        "{words:?}"
+    );
+}
+
+/// An agent that ends its turn on a refusal again and again is asked to go on a few times at
+/// most: then its run ends as stopped, as any cancelled turn does.
+#[test]
+fn an_agent_that_keeps_stopping_on_refusals_is_asked_to_go_on_a_few_times_only() {
+    let repo = TempRepo::new("ask-grok-go-on-limit");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "grok-stops-on-every-refusal");
+
+    ask(&site, "What is the title of example.com?");
+    let run = wait_for(&site, &nudges, "ended");
+    let kinds = entry_kinds(&run);
+    assert_eq!(
+        kinds.iter().filter(|kind| *kind == "goOnAsked").count(),
+        crate::run::GO_ON_LIMIT,
+        "{kinds:?}"
+    );
+    assert_eq!(
+        kinds.iter().filter(|kind| *kind == "permission").count(),
+        crate::run::GO_ON_LIMIT + 1,
+        "{kinds:?}"
+    );
+    let last = run["entries"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["kind"], "ended", "{run}");
+    assert_eq!(last["reason"], "cancelled", "{run}");
+}
+
 /// A site on `repo` whose agent is Grok by its own command line, `grok agent stdio`, played by
 /// the fake agent's "grok-cli" behind a `grok` program of its own.
 fn grok_cli_site(repo: &TempRepo) -> (Site, mpsc::Receiver<()>) {
