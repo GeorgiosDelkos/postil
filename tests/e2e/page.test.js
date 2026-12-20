@@ -2207,6 +2207,44 @@ test("the Changed list drawn again keeps its focus, and Show in files leaves Sea
   await page.waitForFunction(() => document.activeElement?.matches('#files .dir[data-path="src"]'));
 });
 
+test("every row of the file list has its whole path as hover text, for a name cut short", async (t) => {
+  const { page, api } = await openProject(t);
+  const titles = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("#files .file, #files .dir")].map((row) => [
+        row.dataset.path,
+        row.title,
+      ]),
+    );
+  // The tree: the folder and the files in it.
+  await page.locator('#files .dir[data-path="src"]').click();
+  await page.locator('#files .file[data-path="src/a.rs"]').waitFor();
+  // Away from the rows: a row under the pointer lends its title to the page's hint (hints.js).
+  await page.mouse.move(0, 0);
+  for (const [path, title] of await titles()) assert.equal(title, path);
+  assert.ok(
+    (await titles()).some(([path]) => path === "src"),
+    "the folder's row too",
+  );
+
+  // The filter's matches, whose marked label is not plain text.
+  await page.locator("#filter").fill("rs");
+  await page.locator("#files .file").nth(2).waitFor();
+  assert.deepEqual(await titles(), [
+    ["src/a.rs", "src/a.rs"],
+    ["src/b.rs", "src/b.rs"],
+    ["src/c.rs", "src/c.rs"],
+  ]);
+
+  // The Changed list.
+  const { root } = await api("api/repo");
+  writeFileSync(join(root, "src/b.rs"), "changed\n");
+  await page.evaluate(() => dispatchEvent(new Event("focus")));
+  await page.locator('#mode-changed[aria-label="Changed (1)"]').click();
+  await page.locator('#files .file[data-path="src/b.rs"]').waitFor();
+  assert.deepEqual(await titles(), [["src/b.rs", "src/b.rs"]]);
+});
+
 test("a long tree scrolled away from its Tab stop gives it to a row in view", async (t) => {
   const files = { "src/a.rs": "fn a() {}\n" };
   for (let n = 100; n < 400; n += 1) files[`f${n}.txt`] = `${n}\n`;

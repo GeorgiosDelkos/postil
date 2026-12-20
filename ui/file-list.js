@@ -400,6 +400,7 @@ export function fileList({
     const button = el("button", "dir");
     button.type = "button";
     button.dataset.path = row.path;
+    button.title = row.path;
     button.setAttribute("aria-expanded", String(row.open));
     button.append(
       el("span", "chevron"),
@@ -462,6 +463,8 @@ export function fileList({
     const row = el("button", "file");
     row.type = "button";
     row.dataset.path = path;
+    // A name too long for the rail ends in an ellipsis: the hover text has it whole.
+    row.title = path;
     row.append(typeof label === "string" ? el("span", "name", label) : label);
     // The file the pane is for: the open one, or the one it says it could not read.
     if ((state.file?.path ?? state.wanted) === path) row.classList.add("open");

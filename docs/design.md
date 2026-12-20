@@ -2586,6 +2586,8 @@ retired; the measured numbers above are the baseline to not regress.
    value; folders start closed, opening a file opens the folders around it, and a closed
    folder shows the count of notes inside it. Keys follow the ARIA tree pattern: up and down
    move, right opens or enters a folder, left closes it or goes to the parent, Enter opens.
+   Every row of the file list (tree, matches, Changed) has its path as hover text, so a name
+   the rail cuts short with an ellipsis can still be read whole.
    Which folders are open is kept per working tree in `<git dir>/postil/folders.json`
    (`GET`/`PUT /api/folders`, a `PUT` naming its project's root), so the tree opens as it was
    left; like `layout.json`, a file that cannot be read counts as none open. Rows carry
