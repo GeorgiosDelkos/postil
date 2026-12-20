@@ -6,6 +6,7 @@ import {
   HOLD_MS,
   actOnSecondClick,
   composingGate,
+  countText,
   forgetArmed,
   isComposing,
   keepFocus,
@@ -501,4 +502,10 @@ test("keepFocus by look finds a replaced control by its class and text, else the
   gone.focus();
   keepFocus(page.container, () => page.takeOut(gone), { otherwise: dialog });
   assert.equal(page.doc.activeElement, page.body, "only by look");
+});
+
+test("a count names its noun in the singular only for one", () => {
+  assert.equal(countText(1, "line"), "1 line");
+  assert.equal(countText(0, "line"), "0 lines");
+  assert.equal(countText(2, "line"), "2 lines");
 });
