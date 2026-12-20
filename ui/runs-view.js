@@ -1176,8 +1176,12 @@ export function runsView({
       appendStopButton(acts, liveRun);
       appendAttentionCards(sections, liveRun);
     }
-    // Discarded at its Plan Gate (or its thread ended since): nothing of it can run again.
-    const gone = ended && !canRetryPipeline(pipeline, record?.state ?? null);
+    // Discarded at its Plan Gate (or its thread ended since): nothing of it can run again. So
+    // is a finished lane whose thread was discarded before it opened a pull request: the issue
+    // reads as not started (timeline-model.js `isLaneDiscarded`).
+    const dropped =
+      pipeline.status === "completed" && record?.state === "discarded" && !record.pullRequest;
+    const gone = (ended && !canRetryPipeline(pipeline, record?.state ?? null)) || dropped;
     if (ended && !gone) acts.push(retryButton(pipeline));
     if (gone && pickStage) acts.push(newLaneButton(pipeline));
     if ((pipeline.kind === "issue" || pipeline.writablePr) && pipeline.implementRunId) {

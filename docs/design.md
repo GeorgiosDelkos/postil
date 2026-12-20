@@ -2322,7 +2322,8 @@ engineer turns on one by one.
   request of its own (at its Plan Gate, or after a Stop while it built, or once it finished)
   reads on the Hub as one not started: its Triage stage and the lane picker lead, its row
   waits at Triage, the stage it was discarded at says so ("Build discarded (Middle lane,
-  R7)"), and its last-run row says the lane was discarded. A lane whose thread opened a pull
+  R7)"), and its last-run row says the lane was discarded. Its pipeline's card says Discarded
+  with Start a new lane in its dock, finished or not. A lane whose thread opened a pull
   request keeps its stages, even once a merge from the page discarded its thread (#256,
   #269). The pipeline stays Stopped; the thread's state tells it apart
   (`threadState` on the Hub), so one discarded before this reads the same. Stopping a run of the

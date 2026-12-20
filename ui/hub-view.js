@@ -2809,10 +2809,12 @@ export function hubView({
         const suffix = linkedOpenPr.isDraft ? "open · draft" : "open";
         summaryText = `${laneLabel(pipe.lane)} Lane · PR #${linkedOpenPr.number} (${suffix})`;
       } else if (
-        (pipe.status === "failed" || pipe.status === "stopped") &&
-        !canRetryPipeline(pipe, threadState)
+        ((pipe.status === "failed" || pipe.status === "stopped") &&
+          !canRetryPipeline(pipe, threadState)) ||
+        (pipe.status === "completed" && (threadState === "discarded" || threadState === "applied"))
       ) {
-        // Discarded at its Plan Gate, or its thread ended since: the lanes below start it again.
+        // Discarded at its Plan Gate, or its thread ended since (once it finished too, with no
+        // pull request): the lanes below start it again.
         const ended = threadState === "applied" ? "Applied" : "Discarded";
         summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)} · ${ended}`;
       } else if (pipe.status === "completed" && item.kind === "issue" && threadState === "open") {
