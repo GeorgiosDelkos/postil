@@ -255,6 +255,14 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     } else {
         (Released::default(), None)
     };
+    // A request left to the engineer, or one the agent withdrew: the Hub says which runs wait
+    // ([`Runner::request_opened`]).
+    let opened = match (&event, &answer) {
+        (Event::Permission(request), None) => Some(request.number),
+        (Event::Question(question), None) => Some(question.number),
+        _ => None,
+    };
+    let withdrawn = matches!(event, Event::Withdrawn { .. });
     if let Some(run) = &run {
         // The agent names files in the worktree it works in.
         let root = root_path.as_path();
@@ -284,6 +292,11 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         }
         if ends_turn && let Some(thread) = &thread {
             runner.forget_deleted_ask(run, thread);
+        }
+        if let Some(number) = opened {
+            runner.request_opened(id, run, number);
+        } else if withdrawn {
+            runner.request_closed(id);
         }
     }
     // Dropped outside the lock: dropping an agent waits for its process to be reaped.

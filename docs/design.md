@@ -816,6 +816,15 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   hidden or not, as the dock of Code and Map says what waits, and does not for a run's chunk. A
   pipeline another Postil process runs tells this one nothing: while the Hub shows one
   (`runsElsewhere` on its item's pipeline) the page reads the Hub again every 1.5 s.
+- **A pipeline that waits for the engineer** is said so by the Hub in every watched
+  repository, not only the open one, whose runs the page reads: while a live run of its thread,
+  in the open project or one kept in the background, has a permission request nobody answered
+  or a question open, its item's pipeline carries `waiting` (the run, `permission` or
+  `question`, the tool call or the question's words, the agent and the run's start;
+  `HubPipelineWaiting`). The page puts such an item of another repository under You with
+  Answer, says what is asked, and leads to that repository with "Switch to <repo>", where its
+  run is answered (issue #270). A request left open, answered or withdrawn tells the Hub too, a
+  pipeline's thread only. A pipeline another Postil process runs says nothing of it.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
   running), a starting agent's too. A run cut short this way ends as failed ("stopped: Postil
   closed the project while it ran"). Not every way out goes through that, and a run such a

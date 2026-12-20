@@ -1789,3 +1789,56 @@ fn a_ci_fix_that_ended_is_under_way_while_its_commits_wait_to_be_pushed() {
     .unwrap();
     assert!(!runner.ci_fix_under_way(12, Some(&head)));
 }
+
+/// A stage whose agent waits for the engineer's answer is said so in the Hub's summary of its
+/// pipeline, from the runner that holds it: also once its project is kept in the background
+/// and another one is open, where the page reads no run of it (issue #270).
+#[test]
+fn a_stage_waiting_for_an_answer_is_said_in_the_hub_from_a_background_project() {
+    let repo = TempRepo::new("lane-waits-hub");
+    let other = TempRepo::new("lane-waits-hub-other");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "cancel");
+    let id = start(&site, &issue("easy", 33, false));
+    let run = wait_for(&site, &nudges, "waiting");
+    let root = site_root(&repo.root);
+    let summary = |site: &Site| {
+        let mut items = vec![super::hub::sample_auto_issue(
+            &root,
+            33,
+            "Split the slot lock",
+        )];
+        site.attach_hub_pipelines(&mut items);
+        let pipeline = items.remove(0).pipeline.expect("the issue's pipeline");
+        serde_json::to_value(pipeline).unwrap()
+    };
+    let open = summary(&site);
+    assert_eq!(open["id"], id);
+    assert_eq!(open["status"], "running");
+    assert_eq!(open["waiting"]["runId"], run["id"], "{open}");
+    assert_eq!(open["waiting"]["kind"], "question");
+    assert_eq!(
+        open["waiting"]["title"],
+        "Should divide(i32::MIN, -1) also return None?"
+    );
+    assert_eq!(open["waiting"]["agent"], "Fake");
+
+    let keep = serde_json::json!({ "path": other.root, "keepBackground": true }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/open", &keep);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let background = summary(&site);
+    assert_eq!(background["waiting"]["runId"], run["id"], "{background}");
+
+    // Answered, or stopped, it waits no more.
+    let runner = lock(&site.background_projects)
+        .values()
+        .next()
+        .map(|project| Arc::clone(&project.runner))
+        .unwrap();
+    runner.cancel(run["id"].as_str().unwrap()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while summary(&site).get("waiting").is_some() {
+        assert!(Instant::now() < deadline, "{}", summary(&site));
+        let _ = nudges.recv_timeout(Duration::from_millis(200)).ok();
+    }
+}

@@ -1468,9 +1468,42 @@ impl Runner {
 
     /// Compact summary projection of the best (active, else newest) pipeline per `(WorkKind, u64)`
     /// without cloning full `PipelineRun` bodies, plans, or diffs.
+    /// Each marked with what a run of its thread waits on the engineer for, if it does
+    /// ([`Runner::waiting_by_thread`]).
     pub(crate) fn best_hub_pipelines(&self) -> HashMap<(WorkKind, u64), crate::hub::PipelineBrief> {
-        let guard = lock(&self.pipelines);
-        crate::hub::index_best_pipeline_briefs(guard.values())
+        let mut best = {
+            let guard = lock(&self.pipelines);
+            crate::hub::index_best_pipeline_briefs(guard.values())
+        };
+        // Read with the pipelines' lock let go: the slots' is never taken under it here.
+        let waiting = self.waiting_by_thread();
+        if !waiting.is_empty() {
+            for brief in best.values_mut() {
+                brief.wait_from(&waiting);
+            }
+        }
+        best
+    }
+
+    /// The request each thread's live run waits on the engineer for, by thread id: only the
+    /// threads with one.
+    pub(crate) fn waiting_by_thread(&self) -> HashMap<String, crate::hub::HubPipelineWaiting> {
+        self.slots()
+            .by_thread
+            .iter()
+            .filter_map(|(thread, slot)| {
+                let state = slot.run.as_ref()?.state();
+                let open = state.open_request()?;
+                let waiting = crate::hub::HubPipelineWaiting {
+                    run_id: state.header.id.clone(),
+                    kind: open.kind,
+                    title: open.title,
+                    agent: state.header.agent.clone(),
+                    started_at: state.started_at(),
+                };
+                Some((thread.clone(), waiting))
+            })
+            .collect()
     }
 
     /// Returns the root thread id if `run_id` is any stage of a pipeline (so `thread_of`
@@ -1679,6 +1712,27 @@ impl Runner {
     pub(super) fn pipeline_changed(&self) {
         (self.notify)();
         (self.hub_notify)();
+    }
+
+    /// Run `run` of thread `thread_id` asks the engineer request `number`, which nobody
+    /// answered for them: the Hub says so of a pipeline's thread ([`Runner::best_hub_pipelines`]),
+    /// whichever repository is open.
+    pub(super) fn request_opened(self: &Arc<Self>, thread_id: &str, run: &Arc<Run>, number: usize) {
+        let open = run
+            .state()
+            .open_request()
+            .is_some_and(|open| open.number == number);
+        if open && lock(&self.pipelines).contains_key(thread_id) {
+            (self.hub_notify)();
+        }
+    }
+
+    /// A request of a run of thread `thread_id` was answered or withdrawn: the Hub no longer
+    /// says that its pipeline waits, if it was one's.
+    pub(super) fn request_closed(&self, thread_id: &str) {
+        if lock(&self.pipelines).contains_key(thread_id) {
+            (self.hub_notify)();
+        }
     }
 
     /// Marks every `Running` pipeline this process runs as `Stopped` when the project or app

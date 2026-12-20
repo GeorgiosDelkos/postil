@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use events::{EventStore, HubEvent, HubEventKind, standing_event, standing_events};
 pub(crate) use pipelines::{
-    HubPipelineSummary, PipelineBrief, attach_pipelines_with_repos, index_best_pipeline_briefs,
-    local_open_pr_for_issue,
+    HubPipelineSummary, HubPipelineWaiting, PipelineBrief, attach_pipelines_with_repos,
+    index_best_pipeline_briefs, local_open_pr_for_issue,
 };
 use triage::re_score_item;
 pub(crate) use triage::{decision_label_match, evaluate_issue, evaluate_pr};

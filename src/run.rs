@@ -79,7 +79,7 @@ use events::{
     ends_merge_tool_call, is_destructive_tool_call, is_github_write_tool_call, is_merge_tool_call,
     permission_kinds,
 };
-pub(crate) use log::sanitize_denied_label;
+pub(crate) use log::{RequestKind, sanitize_denied_label};
 pub(crate) use pull::OpenedPullRequest;
 use resume::ReopenFrom;
 #[cfg(test)]
@@ -2493,8 +2493,12 @@ impl Runner {
         };
         agent.answer_question(request, &reply)?;
         run.record(Entry::Reply { request, content });
+        let thread = slots.live_slot(id).map(|slot| slot.thread.id.clone());
         drop(slots);
         (self.notify)();
+        if let Some(thread) = thread {
+            self.request_closed(&thread);
+        }
         Ok(())
     }
 
@@ -2522,8 +2526,12 @@ impl Runner {
             request,
             option: Some(option.to_owned()),
         });
+        let thread = slots.live_slot(id).map(|slot| slot.thread.id.clone());
         drop(slots);
         (self.notify)();
+        if let Some(thread) = thread {
+            self.request_closed(&thread);
+        }
         Ok(())
     }
 

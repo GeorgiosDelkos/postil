@@ -126,6 +126,12 @@ function runAttentionReason(run) {
     if (perm) return `Permission needed: ${truncateText(perm.title || "tool call", 60)}`;
     const q = openQuestion(items);
     if (q) return `Question: ${truncateText(q.message || "waiting for answer", 60)}`;
+  } else if (run.waitingFor) {
+    // Another repository's run, of which the Hub says only what it waits for.
+    const { kind, title } = run.waitingFor;
+    return kind === "question"
+      ? `Question: ${truncateText(title || "waiting for answer", 60)}`
+      : `Permission needed: ${truncateText(title || "tool call", 60)}`;
   } else if (run.status === "waiting" || run.needsAttention) {
     return "Waiting for your response";
   }

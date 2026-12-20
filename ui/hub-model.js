@@ -200,6 +200,22 @@ function resolvePipelineRuns(pipeline, runById, childrenByParent, fullRuns, allR
   return { liveRun, latestRun, postFixReview, ownedIds, workAt };
 }
 
+// The run of another repository's pipeline that waits for the engineer's answer, as the Hub
+// says of it (`waiting`, src/hub/pipelines.rs): the page reads no run of that repository, and
+// would show the pipeline as at work. Null when none waits.
+export function waitingRunOf(pipeline) {
+  const waiting = pipeline?.waiting;
+  if (!waiting?.runId) return null;
+  return {
+    id: waiting.runId,
+    status: "waiting",
+    needsAttention: true,
+    agent: waiting.agent ?? null,
+    startedAt: waiting.startedAt ?? null,
+    waitingFor: { kind: waiting.kind, title: waiting.title ?? "" },
+  };
+}
+
 function planMatchesOpenIssue(plan, openIssuesByRepoNum) {
   if (!plan?.repoPath) return null;
   const candidates = [];
@@ -472,7 +488,7 @@ export function buildUnifiedHubModel({
       const thread = isActiveRepo && pipeline?.id ? (threads?.[pipeline.id] ?? null) : null;
       const runInfo = isActiveRepo
         ? resolvePipelineRuns(localPipeline, runById, childrenByParent, fullRuns, allRuns)
-        : { liveRun: null, latestRun: null, postFixReview: null, workAt: 0 };
+        : { liveRun: waitingRunOf(pipeline), latestRun: null, postFixReview: null, workAt: 0 };
 
       const unified = {
         id: unifiedItemId(kind, repo.path, hubItem.number),
