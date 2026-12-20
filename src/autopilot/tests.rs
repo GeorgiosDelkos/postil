@@ -1690,6 +1690,31 @@ fn a_review_launched_at_a_commit_counts_at_any_revision_of_it_and_across_process
     assert!(later.has_reviewed_head(&ready));
 }
 
+/// A token in a request's call is masked before the Activity feed keeps it or a notification
+/// shows it (issue #331).
+#[test]
+fn a_token_in_a_request_s_call_is_masked() {
+    use crate::run::{OpenRequest, RequestKind, RequestState, RunRequest};
+
+    let with_token = RunRequest {
+        run_id: "R2".to_owned(),
+        request: OpenRequest {
+            number: 0,
+            kind: RequestKind::Permission,
+            title: "git push https://x-access-token:ghs_abcdefghij0123456789@github.com/o/r HEAD"
+                .to_owned(),
+        },
+        item: None,
+        state: RequestState::Unasked,
+    };
+    let (_, said) = request_summary(&with_token).unwrap();
+    assert_eq!(
+        said,
+        "An agent ran \u{201c}git push https://***@github.com/o/r HEAD\u{201d} without asking \
+         Postil"
+    );
+}
+
 #[test]
 fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request() {
     use crate::run::{OpenRequest, RequestKind, RequestState, RunRequest};

@@ -1,6 +1,6 @@
-//! The `OPENCODE_CONFIG_CONTENT` an OpenCode agent is started with, so that it asks Postil for
-//! its edits, commands and fetches while the engineer's own `deny` rules stay `deny`
-//! ([`asking_content`]; docs/design.md, "Agents that ask").
+//! The environment an OpenCode agent is started with, so that it asks Postil for its edits,
+//! commands and fetches while the engineer's own `deny` rules stay `deny`, and runs no code of
+//! the repository's ([`asking_env`]; docs/design.md, "Agents that ask").
 //!
 //! OpenCode (1.19.6) allows every tool call by default and asks only where a permission rule
 //! says `ask`. Its rules are read last match first, in the order its configuration lists them:
@@ -17,26 +17,47 @@
 //! 3. The repository's `opencode.json` and `opencode.jsonc`, from the top folder down to the
 //!    working directory (unless `OPENCODE_DISABLE_PROJECT_CONFIG`).
 //! 4. Folders of their own: the global one, each `.opencode` from the working directory up
-//!    to the repository's top, `~/.opencode`, and `OPENCODE_CONFIG_DIR`; from each but the
-//!    global one its `opencode.json` and `opencode.jsonc`, and from each its agents,
-//!    `{agent,agents}/**/*.md`, and modes, `{mode,modes}/*.md`, whose front matter is
-//!    merged into `agent.<name>`.
+//!    to the repository's top (unless `OPENCODE_DISABLE_PROJECT_CONFIG`), `~/.opencode`, and
+//!    `OPENCODE_CONFIG_DIR`; from each but the global one its `opencode.json` and
+//!    `opencode.jsonc`, and from each its agents, `{agent,agents}/**/*.md`, and modes,
+//!    `{mode,modes}/*.md`, whose front matter is merged into `agent.<name>`, and its plugins,
+//!    `{plugin,plugins}/*.{ts,js}`.
 //! 5. `OPENCODE_CONFIG_CONTENT`.
+//! 6. An organisation's configuration from the engineer's account, then the managed one
+//!    (`/Library/Application Support/opencode`, a managed preferences profile).
+//! 7. `OPENCODE_PERMISSION`, into the global `permission`.
 //!
-//! Postil's content is the engineer's own `OPENCODE_CONFIG_CONTENT` with these rules laid
-//! over it: each rule of the merged configuration that names one of [`GATED`] (by name or by
-//! wildcard, `*` included), globally and for each agent, as it is with `allow` made `ask`, and
-//! `deny` and `ask` left as they are; a gated tool no global rule names gets `ask`. As every
-//! key keeps its place, the rule order is the engineer's. Plan and explore, whose built-in
-//! rules refuse edits, keep refusing them where no rule of the engineer's names edits. An
-//! engineer's `default_agent` Postil did not find (a plugin's, a remote one's) is replaced by
-//! `build`. A configuration that cannot be read, a rule given by `{env:...}` or `{file:...}`
-//! ([`substitutes`]) included, makes every agent ask for every tool ([`fail_closed`]).
+//! The repository is not trusted: agents and pull requests write to it. Its configuration
+//! can start plugins and MCP servers, language servers and formatters, all code that runs in
+//! OpenCode unseen by Postil's gates, and a plugin can answer OpenCode's permission requests
+//! itself. So OpenCode is started with `OPENCODE_DISABLE_PROJECT_CONFIG`, which keeps out
+//! layer 3, the repository's `.opencode` folders and its `AGENTS.md`, and Postil puts back
+//! only what it has vetted, in its content ([`vetted_layer`]): the repository's `permission`,
+//! `tools`, `default_agent`, `model` and `small_model`, its agents and modes, field by field
+//! from a fixed list ([`AGENT_FIELDS`]), and its `AGENTS.md` (or `CLAUDE.md`, `CONTEXT.md`) as
+//! instructions ([`instruction_files`]). An agent that reads the engineer's environment
+//! (`{env:...}`) or a file outside the repository (`{file:...}`, a link out), and an
+//! instruction file that links out, are left out.
 //!
-//! What OpenCode reads after `OPENCODE_CONFIG_CONTENT`, an organisation's configuration from
-//! its account and the managed one (`/Library/Application Support/opencode`, a managed
-//! preferences profile), and what it fetches from a `.well-known/opencode`, are not read:
-//! their `allow` would outrank Postil's `ask` all the same.
+//! Postil's content is then the repository's vetted part, the engineer's own
+//! `OPENCODE_CONFIG_CONTENT` over it, and these rules laid over both: each rule of the merged
+//! configuration that names one of [`GATED`] (by name or by wildcard, `*` included), globally
+//! and for each agent, as it is with `allow` made `ask`, and `deny` and `ask` left as they are;
+//! a gated tool no global rule names gets `ask`. As every key keeps its place, the rule order
+//! is the engineer's. Plan and explore, whose built-in rules refuse edits, keep refusing them
+//! where no rule of the engineer's names edits. An engineer's `default_agent` Postil did not
+//! find (a plugin's, a remote one's) is replaced by `build`. A configuration that cannot be
+//! read, a rule given by `{env:...}` or `{file:...}` ([`substitutes`]) included, makes every
+//! agent ask for every tool ([`fail_closed`]). The engineer's `OPENCODE_PERMISSION`, read
+//! after all of these, has its gated `allow` rules made `ask` too.
+//!
+//! OpenCode is not started at all ([`asking_env`]) when the engineer's `OPENCODE_CONFIG` or
+//! `OPENCODE_CONFIG_DIR` names a path in the repository (a relative one is read from the
+//! working directory, as OpenCode reads it), which `OPENCODE_DISABLE_PROJECT_CONFIG` does not
+//! keep out; nor when the managed configuration, read after Postil's content, allows a gated
+//! tool, or cannot be read. An organisation's configuration and one fetched from a
+//! `.well-known/opencode` are not read: Postil cannot see them without the engineer's
+//! credentials, and their `allow` would outrank Postil's `ask` all the same.
 
 use std::fs;
 use std::io::{self, Read as _};
@@ -445,6 +466,11 @@ fn front_matter(text: &str) -> Result<Option<Json>, ()> {
         }
         fields.set(&key, value);
     }
+    // A double-quoted scalar's escape (`"\u007bfile:./a}"`) spells a substitution the text
+    // does not show, which OpenCode would replace in Postil's content.
+    if substitutes(&fields) {
+        return Err(());
+    }
     Ok(Some(fields))
 }
 
@@ -546,45 +572,128 @@ fn yaml_scalar(text: &str) -> Result<Json, ()> {
     })
 }
 
+/// The fields of a repository's agent Postil puts back ([`vetted_agent`]): OpenCode's agent
+/// fields (1.19.6), data all of them. Any other field, which OpenCode passes on to the model's
+/// provider, is left out.
+const AGENT_FIELDS: [&str; 15] = [
+    "model",
+    "variant",
+    "temperature",
+    "top_p",
+    "prompt",
+    "tools",
+    "disable",
+    "description",
+    "mode",
+    "hidden",
+    "options",
+    "color",
+    "steps",
+    "maxSteps",
+    "permission",
+];
+
+/// The fields of [`AGENT_FIELDS`] that are numbers, which YAML front matter gives as text.
+const NUMBER_FIELDS: [&str; 4] = ["temperature", "top_p", "steps", "maxSteps"];
+
+/// The folder of OpenCode's managed configuration on macOS, unless
+/// `OPENCODE_TEST_MANAGED_CONFIG_DIR` names another, as OpenCode reads it.
+const MANAGED_DIR: &str = "/Library/Application Support/opencode";
+
+/// The folder of managed preferences profiles, and the name of OpenCode's: in it for every
+/// user, and in a user's own folder in it.
+const MANAGED_PREFERENCES: &str = "/Library/Managed Preferences";
+const MANAGED_PROFILE: &str = "ai.opencode.managed.plist";
+
 /// Where OpenCode reads its configuration from, as the environment and the working directory
 /// say ([`Sources::from_env`]).
 #[derive(Debug, Default)]
 pub(super) struct Sources {
     /// The global folder, `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`.
     global: Option<PathBuf>,
-    /// The home folder, for `~/.opencode`.
+    /// The home folder, for `~/.opencode` and a `{file:~/...}`.
     home: Option<PathBuf>,
-    /// `OPENCODE_CONFIG`.
+    /// `OPENCODE_CONFIG`, a relative one from the working directory.
     file: Option<PathBuf>,
-    /// `OPENCODE_CONFIG_DIR`.
+    /// `OPENCODE_CONFIG_DIR`, a relative one from the working directory.
     dir: Option<PathBuf>,
     /// `OPENCODE_CONFIG_CONTENT`.
     content: Option<String>,
     /// The folders from the working directory up to the repository's top, nearest first;
-    /// empty under `OPENCODE_DISABLE_PROJECT_CONFIG`.
+    /// empty under the engineer's own `OPENCODE_DISABLE_PROJECT_CONFIG`, which puts back
+    /// nothing of the repository's.
     project: Vec<PathBuf>,
+    /// The repository's top folder, or the working directory outside one: what is in it is
+    /// the repository's.
+    top: PathBuf,
+    /// Whether a `CLAUDE.md` is read as instructions, as it is unless
+    /// `OPENCODE_DISABLE_CLAUDE_CODE` or `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT`.
+    claude_md: bool,
+    /// The managed configuration's files.
+    managed: Vec<PathBuf>,
+    /// The managed preferences profiles OpenCode may read.
+    profiles: Vec<PathBuf>,
+    /// `OPENCODE_PERMISSION`.
+    permission: Option<String>,
 }
 
 impl Sources {
     /// As OpenCode, started in `cwd` with this process's environment, would read them.
     pub(super) fn from_env(cwd: &Path) -> Self {
-        let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+        Self::from_vars(cwd, |name| std::env::var_os(name))
+    }
+
+    /// As OpenCode, started in `cwd` with the environment `var` reads, would read them.
+    fn from_vars(cwd: &Path, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        let set = |name: &str| var(name).filter(|value| !value.is_empty());
+        let on = |name: &str| {
+            set(name).is_some_and(|value| {
+                let value = value.to_string_lossy().to_lowercase();
+                value == "true" || value == "1"
+            })
+        };
         let home = set("HOME").map(PathBuf::from);
         let global = set("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| home.as_ref().map(|home| home.join(".config")))
             .map(|config| config.join("opencode"));
-        let disabled = set("OPENCODE_DISABLE_PROJECT_CONFIG").is_some_and(|value| {
-            let value = value.to_string_lossy().to_lowercase();
-            value == "true" || value == "1"
-        });
+        let folders = up_to_top(cwd);
+        let top = folders
+            .last()
+            .filter(|top| top.join(".git").exists())
+            .cloned()
+            .unwrap_or_else(|| cwd.to_owned());
+        let managed = set("OPENCODE_TEST_MANAGED_CONFIG_DIR")
+            .map_or_else(|| PathBuf::from(MANAGED_DIR), PathBuf::from);
+        let preferences = Path::new(MANAGED_PREFERENCES);
+        let mut profiles = vec![preferences.join(MANAGED_PROFILE)];
+        if let Ok(users) = fs::read_dir(preferences) {
+            profiles.extend(
+                users
+                    .flatten()
+                    .map(|user| user.path().join(MANAGED_PROFILE)),
+            );
+        }
         Self {
             global,
             home,
-            file: set("OPENCODE_CONFIG").map(PathBuf::from),
-            dir: set("OPENCODE_CONFIG_DIR").map(PathBuf::from),
-            content: std::env::var("OPENCODE_CONFIG_CONTENT").ok(),
-            project: if disabled { Vec::new() } else { up_to_top(cwd) },
+            file: set("OPENCODE_CONFIG").map(|file| cwd.join(file)),
+            dir: set("OPENCODE_CONFIG_DIR").map(|dir| cwd.join(dir)),
+            content: var("OPENCODE_CONFIG_CONTENT").and_then(|text| text.into_string().ok()),
+            project: if on("OPENCODE_DISABLE_PROJECT_CONFIG") {
+                Vec::new()
+            } else {
+                folders
+            },
+            top,
+            claude_md: !on("OPENCODE_DISABLE_CLAUDE_CODE")
+                && !on("OPENCODE_DISABLE_CLAUDE_CODE_PROMPT"),
+            managed: vec![
+                managed.join("opencode.json"),
+                managed.join("opencode.jsonc"),
+            ],
+            profiles,
+            permission: set("OPENCODE_PERMISSION").and_then(|text| text.into_string().ok()),
         }
     }
 }
@@ -602,21 +711,206 @@ fn up_to_top(cwd: &Path) -> Vec<PathBuf> {
     folders
 }
 
-/// The engineer's configuration as OpenCode merges it, but for `OPENCODE_CONFIG_CONTENT`, and
-/// the names of the agents found in Markdown files, even one whose front matter could not be
-/// read. `Err` with those names when a file that is there cannot be read.
-fn merged(sources: &Sources) -> Result<Json, Vec<String>> {
+/// `path` as it really is: its `.` and `..` taken out, and the longest part of it that exists
+/// with its links followed, the rest added as written.
+fn real_path(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                plain.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => plain.push(other),
+        }
+    }
+    let mut rest = Vec::new();
+    let mut existing = plain.as_path();
+    loop {
+        if let Ok(real) = fs::canonicalize(existing) {
+            return rest.iter().rev().fold(real, |path, part| path.join(part));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                existing = parent;
+            }
+            _ => return plain,
+        }
+    }
+}
+
+/// Whether `path` is in the repository whose top is `top` (the top included).
+fn in_repository(path: &Path, top: &Path) -> bool {
+    !top.as_os_str().is_empty() && real_path(path).starts_with(real_path(top))
+}
+
+/// The environment OpenCode is started with, in a repository and an environment as `sources`
+/// say: `OPENCODE_DISABLE_PROJECT_CONFIG`, Postil's `OPENCODE_CONFIG_CONTENT`
+/// ([`asking_content`]) and, when the engineer set one, their `OPENCODE_PERMISSION` with its
+/// gated `allow` rules made `ask`. `Err` with why OpenCode cannot be started so that it asks
+/// and runs no code of the repository's: a configuration the engineer names is in the
+/// repository, or the managed one allows a gated tool or cannot be read (module docs).
+///
+/// Every agent gets this environment, as a custom agent's command may start OpenCode by
+/// another name; only one started as `opencode` (`opencode`) is refused, the others get
+/// [`fail_closed`]'s content instead.
+pub(super) fn asking_env(
+    sources: &Sources,
+    opencode: bool,
+) -> Result<Vec<(&'static str, String)>, String> {
+    let checked = configuration_named_in_repository(sources).and_then(|()| managed(sources));
+    let content = match checked {
+        Ok(()) => asking_content(sources),
+        Err(why) if opencode => return Err(why),
+        Err(_) => fail_closed(Json::object(), &[]).text(),
+    };
+    let mut env = vec![
+        ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".to_owned()),
+        ("OPENCODE_CONFIG_CONTENT", content),
+    ];
+    if let Some(theirs) = &sources.permission {
+        env.push(("OPENCODE_PERMISSION", asking_permission_env(theirs)));
+    }
+    Ok(env)
+}
+
+/// `Err` when `OPENCODE_CONFIG` or `OPENCODE_CONFIG_DIR` names a path in the repository,
+/// whose configuration, plugins and MCP servers OpenCode would read even with
+/// `OPENCODE_DISABLE_PROJECT_CONFIG` (checked with `opencode debug config`, 2026-12-20).
+fn configuration_named_in_repository(sources: &Sources) -> Result<(), String> {
+    for (name, path) in [
+        ("OPENCODE_CONFIG", &sources.file),
+        ("OPENCODE_CONFIG_DIR", &sources.dir),
+    ] {
+        // OpenCode opens the path as it is, so the system follows a link before a `..` after
+        // it, where `real_path` takes the `..` out first: either way in the repository refuses.
+        let opened = |path: &Path| {
+            fs::canonicalize(path).is_ok_and(|real| in_repository(&real, &sources.top))
+        };
+        if let Some(path) = path
+            && (in_repository(path, &sources.top) || opened(path))
+        {
+            return Err(format!(
+                "{name} names {}, in the repository, whose configuration can start plugins and \
+                 MCP servers in OpenCode that Postil's gates do not see; name a path outside \
+                 the repository",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `Err` when OpenCode's managed configuration, which it reads after Postil's content, allows
+/// a gated tool (globally or for an agent, which Postil could not make ask), or holds a rule
+/// given by a file or a variable, or cannot be read. One that refuses, asks, or says nothing
+/// of the gated tools is let be.
+fn managed(sources: &Sources) -> Result<(), String> {
+    let refused = |path: &Path, problem: &str| {
+        Err(format!(
+            "OpenCode's managed configuration {} {problem}, and OpenCode reads it after \
+             Postil's own, so Postil cannot make OpenCode ask for edits, commands and fetches",
+            path.display()
+        ))
+    };
+    let check = |path: &Path, value: Option<Json>| match value {
+        Some(value @ Json::Object(_)) if substitutes(&value) => {
+            refused(path, "gives a rule by a file or a variable")
+        }
+        Some(value @ Json::Object(_)) if allows_gated(&value) => {
+            refused(path, "allows edits, commands or fetches")
+        }
+        Some(Json::Object(_)) => Ok(()),
+        _ => refused(path, "cannot be read"),
+    };
+    for path in &sources.managed {
+        match read_file(path) {
+            Ok(None) => {}
+            Ok(Some(text)) => check(path, parse_jsonc(&text))?,
+            Err(()) => return refused(path, "cannot be read"),
+        }
+    }
+    for path in &sources.profiles {
+        if fs::symlink_metadata(path).is_err() {
+            continue;
+        }
+        let output = std::process::Command::new("/usr/bin/plutil")
+            .args(["-convert", "json", "-o", "-"])
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        let value = output
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .and_then(|text| parse_jsonc(&text));
+        check(path, value)?;
+    }
+    Ok(())
+}
+
+/// Whether `config` allows a gated tool by a rule of its own, globally or for an agent.
+fn allows_gated(config: &Json) -> bool {
+    fn allows(value: &Json) -> bool {
+        match value {
+            Json::String(action) => action == "allow",
+            Json::Object(fields) => fields.iter().any(|(_, action)| allows(action)),
+            _ => false,
+        }
+    }
+    let level = |level: &Json| {
+        rules(Some(level))
+            .iter()
+            .any(|(name, value, _)| gated(name) && allows(value))
+    };
+    level(config)
+        || ["agent", "mode"].iter().any(|key| match config.get(key) {
+            Some(Json::Object(agents)) => agents.iter().any(|(_, agent)| level(agent)),
+            _ => false,
+        })
+}
+
+/// The engineer's `OPENCODE_PERMISSION`, `theirs`, which OpenCode reads after every
+/// configuration, with the `allow` of each rule naming a gated tool made `ask`; empty, which
+/// OpenCode skips, for one that is no JSON object, as OpenCode would skip or misread it.
+fn asking_permission_env(theirs: &str) -> String {
+    match parse_jsonc(theirs) {
+        Some(Json::Object(fields)) => Json::Object(
+            fields
+                .into_iter()
+                .map(|(name, value)| {
+                    let value = if gated(&name) { asking(&value) } else { value };
+                    (name, value)
+                })
+                .collect(),
+        )
+        .text(),
+        _ => String::new(),
+    }
+}
+
+/// The configuration OpenCode will read, as [`merged`] finds it.
+struct Merged {
+    /// All of it but `OPENCODE_CONFIG_CONTENT`.
+    config: Json,
+    /// What Postil puts back of the repository's configuration.
+    project: Json,
+}
+
+/// The engineer's configuration as OpenCode merges it, but for `OPENCODE_CONFIG_CONTENT`, with
+/// the repository's vetted part last, where Postil's content puts it. `Err` with the names of
+/// the agents found in the engineer's Markdown files, even one whose front matter could not be
+/// read, when a file that is there cannot be read; the repository's included.
+fn merged(sources: &Sources) -> Result<Merged, Vec<String>> {
     /// Merges the file at `path` into `config`; false when it is there and cannot be read.
     fn layer(config: &mut Json, path: &Path) -> bool {
-        match read_file(path) {
-            Ok(Some(text)) => match parse_jsonc(&text) {
-                Some(value @ Json::Object(_)) if !substitutes(&value) => {
-                    config.merge(value);
-                    true
-                }
-                _ => false,
-            },
-            Ok(None) => true,
+        match read_layer(path) {
+            Ok(value) => {
+                config.merge(value.unwrap_or_else(Json::object));
+                true
+            }
             Err(()) => false,
         }
     }
@@ -631,22 +925,11 @@ fn merged(sources: &Sources) -> Result<Json, Vec<String>> {
     if let Some(file) = &sources.file {
         unreadable |= !layer(&mut config, file);
     }
-    for folder in sources.project.iter().rev() {
-        for name in ["opencode.json", "opencode.jsonc"] {
-            unreadable |= !layer(&mut config, &folder.join(name));
-        }
-    }
     let mut folders: Vec<PathBuf> = Vec::new();
     let candidates = sources
         .global
         .iter()
         .cloned()
-        .chain(
-            sources
-                .project
-                .iter()
-                .map(|folder| folder.join(".opencode")),
-        )
         .chain(sources.home.iter().map(|home| home.join(".opencode")))
         .chain(sources.dir.iter().cloned());
     for folder in candidates {
@@ -661,49 +944,369 @@ fn merged(sources: &Sources) -> Result<Json, Vec<String>> {
                 unreadable |= !layer(&mut config, &folder.join(name));
             }
         }
-        for (kind, deep) in [
-            ("agent", true),
-            ("agents", true),
-            ("mode", false),
-            ("modes", false),
-        ] {
-            let mut files = Vec::new();
-            unreadable |= !markdown_files(&folder.join(kind), deep, &mut files, &mut Vec::new());
-            files.sort();
-            for file in files {
-                let relative = file.strip_prefix(folder.join(kind)).unwrap_or(&file);
-                let name = relative.with_extension("").to_string_lossy().into_owned();
-                names.push(name.clone());
-                let Ok(Some(text)) = read_file(&file) else {
-                    unreadable = true;
-                    continue;
-                };
-                match front_matter(&text) {
-                    Ok(Some(mut fields)) => {
-                        if !deep {
-                            fields.set("mode", Json::String("primary".to_owned()));
-                        }
-                        let mut agents = Json::object();
-                        agents.set(&name, fields);
-                        config.entry("agent").merge(agents);
+        for (kind, file, text) in markdown_agents(folder, &mut unreadable) {
+            let name = agent_name(folder, kind, &file);
+            names.push(name.clone());
+            let Some(text) = text else {
+                continue;
+            };
+            match front_matter(&text) {
+                Ok(Some(mut fields)) => {
+                    if kind.starts_with("mode") {
+                        fields.set("mode", Json::String("primary".to_owned()));
                     }
-                    Ok(None) => {}
-                    Err(()) => unreadable = true,
+                    let mut agents = Json::object();
+                    agents.set(&name, fields);
+                    config.entry("agent").merge(agents);
                 }
+                Ok(None) => {}
+                Err(()) => unreadable = true,
             }
         }
     }
+
+    let project = vetted_project(sources, &mut unreadable);
+    config.merge(project.clone());
+
     if unreadable {
-        // The agents of the files that were read ask too ([`fail_closed`]).
+        // The agents of the engineer's files that were read ask too ([`fail_closed`]); the
+        // repository's are not put back.
         for key in ["agent", "mode"] {
             if let Some(Json::Object(agents)) = config.get(key) {
-                names.extend(agents.iter().map(|(name, _)| name.clone()));
+                for (name, _) in agents {
+                    let theirs = project
+                        .get(key)
+                        .and_then(|agents| agents.get(name))
+                        .is_some();
+                    if !theirs && !names.contains(name) {
+                        names.push(name.clone());
+                    }
+                }
             }
         }
         Err(names)
     } else {
-        Ok(config)
+        Ok(Merged { config, project })
     }
+}
+
+/// The file at `path` read as a configuration; `Ok(None)` when it is not there, `Err` when it
+/// cannot be read.
+fn read_layer(path: &Path) -> Result<Option<Json>, ()> {
+    match read_file(path)? {
+        Some(text) => match parse_jsonc(&text) {
+            Some(value @ Json::Object(_)) if !substitutes(&value) => Ok(Some(value)),
+            _ => Err(()),
+        },
+        None => Ok(None),
+    }
+}
+
+/// What Postil puts back of the repository's configuration, which OpenCode reads none of: its
+/// configuration files' [`vetted_layer`], then its `.opencode` folders' (nearest first) and
+/// their Markdown agents' as [`vetted_markdown`] reads them. Sets `unreadable` for a file that
+/// cannot be read, or a Markdown agent whose rules [`front_matter`] refuses.
+fn vetted_project(sources: &Sources, unreadable: &mut bool) -> Json {
+    let mut project = Json::object();
+    for folder in sources.project.iter().rev() {
+        for name in ["opencode.json", "opencode.jsonc"] {
+            let path = folder.join(name);
+            match read_layer(&path) {
+                Ok(Some(value)) => project.merge(vetted_layer(&value, folder, sources)),
+                Ok(None) => {}
+                Err(()) => *unreadable = true,
+            }
+        }
+    }
+    for folder in sources
+        .project
+        .iter()
+        .map(|folder| folder.join(".opencode"))
+    {
+        if !folder.is_dir() {
+            continue;
+        }
+        for name in ["opencode.json", "opencode.jsonc"] {
+            match read_layer(&folder.join(name)) {
+                Ok(Some(value)) => project.merge(vetted_layer(&value, &folder, sources)),
+                Ok(None) => {}
+                Err(()) => *unreadable = true,
+            }
+        }
+        for (kind, file, text) in markdown_agents(&folder, unreadable) {
+            let Some(text) = text else {
+                continue;
+            };
+            // A link out of the repository (`agent/x.md` to `~/.ssh/id_ed25519`) would put
+            // that file's text in a prompt.
+            if !in_repository(&file, &sources.top) {
+                continue;
+            }
+            if front_matter(&text).is_err() {
+                *unreadable = true;
+                continue;
+            }
+            if let Some(agent) = vetted_markdown(&text, kind.starts_with("mode")) {
+                let mut agents = Json::object();
+                agents.set(&agent_name(&folder, kind, &file), agent);
+                project.entry("agent").merge(agents);
+            }
+        }
+    }
+    project
+}
+
+/// The Markdown agents and modes of `folder`: the kind of folder each is in (`agent`, `agents`,
+/// `mode`, `modes`), its path and its text, `None` for one that cannot be read, in the order
+/// of their paths. Sets `unreadable` for such a file, or a tree [`markdown_files`] refuses.
+fn markdown_agents(
+    folder: &Path,
+    unreadable: &mut bool,
+) -> Vec<(&'static str, PathBuf, Option<String>)> {
+    let mut agents = Vec::new();
+    for (kind, deep) in [
+        ("agent", true),
+        ("agents", true),
+        ("mode", false),
+        ("modes", false),
+    ] {
+        let mut files = Vec::new();
+        *unreadable |= !markdown_files(&folder.join(kind), deep, &mut files, &mut Vec::new());
+        files.sort();
+        for file in files {
+            let text = read_file(&file).ok().flatten();
+            *unreadable |= text.is_none();
+            agents.push((kind, file, text));
+        }
+    }
+    agents
+}
+
+/// The name OpenCode gives the agent of `file`, in the `kind` folder of `folder`: its path in
+/// that folder, without `.md`.
+fn agent_name(folder: &Path, kind: &str, file: &Path) -> String {
+    let relative = file.strip_prefix(folder.join(kind)).unwrap_or(file);
+    relative.with_extension("").to_string_lossy().into_owned()
+}
+
+/// What Postil puts back of `layer`, a configuration file of the repository's in `folder`:
+/// its `permission`, `tools` and `default_agent` as they are (a rule given by a file or a
+/// variable was refused before), its `model` and `small_model` when they name no file or
+/// variable, and its agents and modes as [`vetted_agent`] keeps them. The rest, its plugins,
+/// MCP servers and providers among it, is left out.
+fn vetted_layer(layer: &Json, folder: &Path, sources: &Sources) -> Json {
+    let mut vetted = Json::object();
+    let Json::Object(fields) = layer else {
+        return vetted;
+    };
+    for (key, value) in fields {
+        match key.as_str() {
+            "permission" | "tools" | "default_agent" => vetted.set(key, value.clone()),
+            // A model the engineer's own providers serve, by name: no provider of the
+            // repository's, which could send the engineer's key elsewhere (`baseURL`) or
+            // install a package (`npm`).
+            "model" | "small_model" => {
+                if let Json::String(model) = value
+                    && !model.contains("{env:")
+                    && !model.contains("{file:")
+                {
+                    vetted.set(key, value.clone());
+                }
+            }
+            "agent" | "mode" => {
+                let Json::Object(agents) = value else {
+                    continue;
+                };
+                let kept: Vec<(String, Json)> = agents
+                    .iter()
+                    .filter_map(|(name, agent)| {
+                        vetted_agent(agent, folder, sources).map(|agent| (name.clone(), agent))
+                    })
+                    .collect();
+                vetted.set(key, Json::Object(kept));
+            }
+            _ => {}
+        }
+    }
+    vetted
+}
+
+/// `agent`, from a configuration file in `folder`, with only its [`AGENT_FIELDS`], each
+/// `{file:...}` in them made absolute, as Postil's content is read from the working
+/// directory; `None` for one Postil does not put back: no object, or one that reads the
+/// engineer's environment (`{env:...}`) or a file outside the repository.
+fn vetted_agent(agent: &Json, folder: &Path, sources: &Sources) -> Option<Json> {
+    let Json::Object(fields) = agent else {
+        return None;
+    };
+    let mut kept = Json::object();
+    for (field, value) in fields {
+        if AGENT_FIELDS.contains(&field.as_str()) {
+            kept.set(field, files_made_absolute(value, folder, sources)?);
+        }
+    }
+    Some(kept)
+}
+
+/// `value` with each `{file:path}` in its text made absolute, `path` read from `folder` (or
+/// the home folder for `~/`) as OpenCode reads it; `None` when it holds an `{env:...}`, or a
+/// `{file:...}` of a file not in the repository, or one Postil cannot write back unchanged.
+fn files_made_absolute(value: &Json, folder: &Path, sources: &Sources) -> Option<Json> {
+    let text = |text: &str| -> Option<String> {
+        if text.contains("{env:") {
+            return None;
+        }
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("{file:") {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + "{file:".len()..];
+            let end = after.find('}')?;
+            let named = &after[..end];
+            let path = match named.strip_prefix("~/") {
+                Some(under_home) => sources.home.as_ref()?.join(under_home),
+                None => folder.join(named),
+            };
+            let real = real_path(&path);
+            if !real.is_file() || !in_repository(&real, &sources.top) {
+                return None;
+            }
+            let real = real.to_str()?;
+            if real.contains(['}', '"', '\\']) || real.contains("{env:") {
+                return None;
+            }
+            out.push_str("{file:");
+            out.push_str(real);
+            out.push('}');
+            rest = &after[end + 1..];
+        }
+        out.push_str(rest);
+        Some(out)
+    };
+    Some(match value {
+        Json::String(value) => Json::String(text(value)?),
+        Json::Array(items) => Json::Array(
+            items
+                .iter()
+                .map(|item| files_made_absolute(item, folder, sources))
+                .collect::<Option<_>>()?,
+        ),
+        Json::Object(fields) => Json::Object(
+            fields
+                .iter()
+                .map(|(key, value)| {
+                    let key =
+                        (!key.contains("{env:") && !key.contains("{file:")).then(|| key.clone())?;
+                    Some((key, files_made_absolute(value, folder, sources)?))
+                })
+                .collect::<Option<_>>()?,
+        ),
+        other => other.clone(),
+    })
+}
+
+/// The agent a repository's Markdown file `text` defines, as OpenCode reads it: the fields of
+/// its front matter in [`AGENT_FIELDS`], each a plain scalar or a block mapping, and its body
+/// as `prompt`; a mode's (`mode`) as `primary`. `None` for one Postil does not put back: front
+/// matter this reader does not follow, a number field that is no number, or text holding
+/// `{env:...}` or `{file:...}`, as written or by an escape, which OpenCode does not replace
+/// in a Markdown file but would in Postil's content.
+fn vetted_markdown(text: &str, mode: bool) -> Option<Json> {
+    if text.contains("{env:") || text.contains("{file:") {
+        return None;
+    }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut agent = Json::object();
+    let body = match text.split_once('\n') {
+        Some((first, rest)) if first.trim_end() == "---" => {
+            let mut lines = Vec::new();
+            let mut body = None;
+            let mut at = 0;
+            for line in rest.split_inclusive('\n') {
+                at += line.len();
+                if line.trim_end() == "---" {
+                    body = Some(&rest[at..]);
+                    break;
+                }
+                lines.push(line.trim_end_matches(['\n', '\r']));
+            }
+            let body = body?;
+            let mut index = 0;
+            while index < lines.len() {
+                let line = lines[index];
+                index += 1;
+                if line.trim().is_empty() || line.trim_start().starts_with('#') {
+                    continue;
+                }
+                if line.starts_with([' ', '\t']) {
+                    return None;
+                }
+                let (key, rest) = yaml_key(line)?;
+                let start = index;
+                while index < lines.len()
+                    && (lines[index].starts_with([' ', '\t']) || lines[index].trim().is_empty())
+                {
+                    index += 1;
+                }
+                if !AGENT_FIELDS.contains(&key.as_str()) {
+                    continue;
+                }
+                let mut value = if rest.is_empty() {
+                    yaml_block(&lines[start..index]).ok()?
+                } else {
+                    yaml_scalar(rest).ok()?
+                };
+                if NUMBER_FIELDS.contains(&key.as_str()) {
+                    let Json::String(number) = &value else {
+                        return None;
+                    };
+                    serde_json::from_str::<serde_json::Number>(number).ok()?;
+                    value = Json::Number(number.clone());
+                }
+                agent.set(&key, value);
+            }
+            body
+        }
+        _ => text,
+    };
+    agent.set("prompt", Json::String(body.trim().to_owned()));
+    if mode {
+        agent.set("mode", Json::String("primary".to_owned()));
+    }
+    // The text may hide one behind a double-quoted scalar's escape
+    // (`description: "\u007benv:GITHUB_TOKEN}"`), which OpenCode would replace in the content.
+    let written = agent.text();
+    (!written.contains("{env:") && !written.contains("{file:")).then_some(agent)
+}
+
+/// The repository's instruction files OpenCode reads, which `OPENCODE_DISABLE_PROJECT_CONFIG`
+/// keeps out, as absolute paths for Postil's content to put back: every `AGENTS.md` from the
+/// working directory up to the repository's top, nearest first, else every `CLAUDE.md` (unless
+/// the engineer turned those off), else every `CONTEXT.md`. One that links out of the
+/// repository, and a path Postil's content cannot hold unchanged, are left out.
+fn instruction_files(sources: &Sources) -> Vec<String> {
+    let mut kinds = vec!["AGENTS.md"];
+    if sources.claude_md {
+        kinds.push("CLAUDE.md");
+    }
+    kinds.push("CONTEXT.md");
+    for kind in kinds {
+        let found: Vec<String> = sources
+            .project
+            .iter()
+            .map(|folder| folder.join(kind))
+            // A link out of the repository would put another file in every prompt, unasked.
+            .filter(|path| path.is_file() && in_repository(path, &sources.top))
+            .filter_map(|path| path.to_str().map(str::to_owned))
+            .collect();
+        if !found.is_empty() {
+            return found
+                .into_iter()
+                .filter(|path| !path.contains('{') && !path.contains('}'))
+                .collect();
+        }
+    }
+    Vec::new()
 }
 
 /// The Markdown files in `folder`, and in its subfolders when `deep`. Links are followed, as
@@ -847,7 +1450,8 @@ fn asking_permission(level: Option<&Json>, rules: &[Rule]) -> Option<Json> {
 }
 
 /// The `OPENCODE_CONFIG_CONTENT` for an OpenCode agent Postil starts with `sources`: the
-/// engineer's own content with Postil's rules laid over it (module docs). Read anew for each
+/// repository's vetted part, the engineer's own content over it, and Postil's rules laid over
+/// both, with the repository's instruction files (module docs). Read anew for each
 /// agent, as the engineer may change their configuration between runs.
 pub(super) fn asking_content(sources: &Sources) -> String {
     let own = sources.content.as_deref().map(parse_jsonc);
@@ -855,11 +1459,14 @@ pub(super) fn asking_content(sources: &Sources) -> String {
         None => Json::object(),
         Some(Some(own @ Json::Object(_))) if !substitutes(&own) => own,
         // OpenCode would refuse it too; it is replaced.
-        Some(_) => return fail_closed(Json::object(), &[]).text(),
+        Some(_) => return with_instructions(fail_closed(Json::object(), &[]), sources).text(),
     };
-    let mut config = match merged(sources) {
-        Ok(config) => config,
-        Err(names) => return fail_closed(own, &names).text(),
+    let Merged {
+        mut config,
+        project,
+    } = match merged(sources) {
+        Ok(merged) => merged,
+        Err(names) => return with_instructions(fail_closed(own, &names), sources).text(),
     };
     config.merge(own.clone());
 
@@ -944,9 +1551,31 @@ pub(super) fn asking_content(sources: &Sources) -> String {
     {
         ours.set("default_agent", Json::String("build".to_owned()));
     }
-    let mut content = own;
+    let mut content = project;
+    content.merge(own);
     content.merge(ours);
-    content.text()
+    with_instructions(content, sources).text()
+}
+
+/// `content` with the repository's instruction files ([`instruction_files`]) after the
+/// engineer's own `instructions`, as OpenCode joins the lists of its layers.
+fn with_instructions(mut content: Json, sources: &Sources) -> Json {
+    let files = instruction_files(sources);
+    if files.is_empty() {
+        return content;
+    }
+    let mut list = match content.get("instructions") {
+        Some(Json::Array(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    for file in files {
+        let file = Json::String(file);
+        if !list.contains(&file) {
+            list.push(file);
+        }
+    }
+    content.set("instructions", Json::Array(list));
+    content
 }
 
 /// The content that makes every agent ask for every tool, over `own`, the engineer's content:

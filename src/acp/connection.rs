@@ -807,8 +807,9 @@ impl Agent {
             return Err(Error::TurnRunning);
         }
         // The mode is set again before each prompt, a kept agent's next one too, as the agent
-        // may have left it between turns: the line goes out before the prompt, so the agent
-        // reads it first, and a reply that refuses stops the turn ([`Guard`]).
+        // may have left it between turns, and the prompt is held until the agent confirms
+        // it: one that refuses, or does not answer, is never prompted, and its turn fails
+        // ([`Guard`], [`State::held_prompt`]).
         if let Some(guard) = state.guard.as_mut() {
             if let Some(why) = &guard.refused {
                 return Err(Error::AgentProtocol(why.clone()));
@@ -826,6 +827,22 @@ impl Agent {
         state.cancelling = false;
         state.last_written = Written::Other;
         state.turn = Some(id);
+        if state
+            .guard
+            .as_ref()
+            .is_some_and(|guard| guard.restoring.is_some())
+        {
+            state.held_prompt = Some(line);
+            // Started under the lock, so the watch cannot miss the reply.
+            if self.watch_mode_reply(id).is_err() {
+                state.held_prompt = None;
+                state.turn = None;
+                return Err(Error::AgentProtocol(
+                    "the watch on its permission mode could not be started".to_owned(),
+                ));
+            }
+            return Ok(());
+        }
         // Enqueue onto the non-blocking unbounded outbox BEFORE releasing `state` so a
         // concurrent `cancel()` can never push `session/cancel` ahead of `session/prompt`.
         if self
@@ -842,6 +859,37 @@ impl Agent {
             return Err(self.process.exited());
         }
         Ok(())
+    }
+
+    /// Watches the prompt of turn `id`, held for the agent's reply to its mode
+    /// ([`State::held_prompt`]): when no reply came within [`MODE_REPLY_LIMIT`], the agent is
+    /// prompted no more and is stopped, and its turn then fails, saying why (`Reader::run`).
+    fn watch_mode_reply(&self, id: u64) -> std::io::Result<()> {
+        let shared = Arc::clone(&self.process.shared);
+        let stopper = Stopper {
+            group: Arc::clone(&self.process.group),
+        };
+        spawn_thread("acp-mode-reply", move || {
+            let held = |state: &mut State| state.turn == Some(id) && state.held_prompt.is_some();
+            let state = lock(&shared.state);
+            let (mut state, _) = shared
+                .mode_settled
+                .wait_timeout_while(state, MODE_REPLY_LIMIT, held)
+                .unwrap_or_else(PoisonError::into_inner);
+            if !held(&mut state) {
+                return;
+            }
+            let Some(wanted) = state.guard.as_ref().map(|guard| guard.mode.wanted) else {
+                return;
+            };
+            state.refuse_mode(format!(
+                "it did not answer the request to set its permission mode to {wanted} within \
+                 {} s",
+                MODE_REPLY_LIMIT.as_secs()
+            ));
+            drop(state);
+            stopper.stop();
+        })
     }
 
     /// Asks the agent to stop the turn, and answers every open request `cancelled` (a
@@ -870,6 +918,11 @@ impl Agent {
             return Ok(Vec::new());
         }
         state.cancelling = true;
+        // The agent has not seen the prompt: its turn ends as cancelled once its mode's reply
+        // comes (`Reader::mode_put_back`), and nothing is sent.
+        if state.held_prompt.is_some() {
+            return Ok(Vec::new());
+        }
         let open = std::mem::take(&mut state.requests);
         // Enqueue `session/cancel` followed by all cancelled replies onto the non-blocking
         // unbounded outbox BEFORE releasing `state`, preserving ACP cancel-then-reply order and
@@ -957,6 +1010,16 @@ enum Kind {
 }
 
 /// The answer that closes `open` because its turn is being cancelled.
+/// Why a turn whose prompt was held for the agent's reply to its mode failed unsent: `why`,
+/// the agent's refusal or silence ([`State::held_prompt`]).
+fn unprompted(why: Option<&str>) -> String {
+    format!(
+        "Postil did not send the prompt, as the agent did not go back to the permission mode \
+         that asks: {}",
+        why.unwrap_or("it was stopped")
+    )
+}
+
 fn cancelled(open: &Open) -> String {
     match open.kind {
         Kind::Permission { .. } => {
@@ -1157,6 +1220,9 @@ struct Shared {
     state: Mutex<State>,
     /// Signalled when `available_commands` is populated or the agent exits (`gone = true`).
     commands_ready: Condvar,
+    /// Signalled when a prompt held for the mode's reply is sent, or its turn ends
+    /// ([`State::held_prompt`]).
+    mode_settled: Condvar,
     /// The end of standard error, written by the stderr thread.
     stderr: Mutex<Vec<u8>>,
 }
@@ -1224,6 +1290,11 @@ struct State {
     /// The permission mode the session is kept in, once the start set it
     /// ([`Process::guard`]): put back whenever the agent says it left it.
     guard: Option<Guard>,
+    /// The prompt of the running turn, while it waits for the agent to answer the request
+    /// that set its mode again ([`Agent::prompt`]): sent once the agent confirms the mode
+    /// (`Reader::mode_put_back`), never when it refuses, or does not answer within
+    /// [`MODE_REPLY_LIMIT`].
+    held_prompt: Option<String>,
 }
 
 /// The permission mode a session is kept in, so that its agent keeps asking for its tool
@@ -1245,6 +1316,16 @@ struct Guard {
     /// Why the agent is prompted no more: it refused to go back to the mode that asks.
     refused: Option<String>,
 }
+
+/// The longest the agent's reply to the mode Postil sets before each prompt is waited for
+/// ([`Agent::prompt`]): past it the agent, which may be in a mode that does not ask, is
+/// stopped and its turn fails. Arbitrary: Claude's adapter answers in milliseconds; shorter in
+/// tests, whose fake agent answers at once or never.
+const MODE_REPLY_LIMIT: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(30)
+};
 
 /// The most times a session's mode is put back in one turn: an agent that leaves it again each
 /// time would otherwise be asked for ever. Arbitrary: a model leaves a mode once or twice a
@@ -1354,29 +1435,35 @@ impl State {
     }
 }
 
-/// The environment that makes an agent started in `cwd` ask for its tool calls whatever the
-/// engineer's own settings say ([`Process::spawn`]; docs/design.md, "Agents that ask"). Each
-/// variable is read by one agent and ignored by the others.
-fn asking_env(cwd: &Path) -> [(&'static str, String); 2] {
-    [
-        // Grok (1.0.116) takes Auto permission mode from the engineer's own settings (a
-        // Claude `defaultMode` of "auto" is enough), and then decides each tool call by its
-        // own classifier and never sends `session/request_permission`, so none of Postil's
-        // gates sees it (issue #272). With Auto off it moves its sessions to ask mode once its
-        // remote settings arrive, which a reopened session needs a hand with
-        // ([`Starting::regate_grok`]).
-        ("GROK_AUTO_PERMISSION_MODE", "false".to_owned()),
-        // OpenCode (1.19.6) allows every tool call by default, and asks only where a
-        // permission rule of its configuration says `ask`: the engineer's configuration is
-        // read, and its rules for edits, commands and fetches laid over it with `allow` made
-        // `ask` and `deny` kept ([`opencode::asking_content`]; checked 2026-12-20 with
-        // `opencode debug agent`, and `echo hi > probe.txt` then sent
-        // `session/request_permission`).
-        (
-            "OPENCODE_CONFIG_CONTENT",
-            opencode::asking_content(&opencode::Sources::from_env(cwd)),
-        ),
-    ]
+/// The environment that makes `program`, an agent started in `cwd`, ask for its tool calls
+/// whatever the engineer's own settings say, and run no code of the repository's
+/// ([`Process::spawn`]; docs/design.md, "Agents that ask"). Each variable is read by one agent
+/// and ignored by the others.
+///
+/// # Errors
+///
+/// [`Error::AgentProtocol`] for OpenCode where it cannot be made to ask, or to keep the
+/// repository's code out ([`opencode::asking_env`]).
+fn asking_env(cwd: &Path, program: &str) -> Result<Vec<(&'static str, String)>> {
+    let opencode = Path::new(program).file_name() == Some(OsStr::new("opencode"));
+    // OpenCode (1.19.6) allows every tool call by default, and asks only where a permission
+    // rule of its configuration says `ask`: the engineer's configuration is read, and its
+    // rules for edits, commands and fetches laid over it with `allow` made `ask` and `deny`
+    // kept; the repository's configuration, which can start plugins and MCP servers, is kept
+    // out, and only its vetted part put back ([`opencode::asking_env`]; checked 2026-12-20
+    // with `opencode debug config` and `opencode debug agent`, and `echo hi > probe.txt` then
+    // sent `session/request_permission`).
+    let mut env =
+        opencode::asking_env(&opencode::Sources::from_env(cwd), opencode).map_err(|why| {
+            Error::AgentProtocol(format!("OpenCode is not started in this repository: {why}"))
+        })?;
+    // Grok (1.0.116) takes Auto permission mode from the engineer's own settings (a Claude
+    // `defaultMode` of "auto" is enough), and then decides each tool call by its own
+    // classifier and never sends `session/request_permission`, so none of Postil's gates sees
+    // it (issue #272). With Auto off it moves its sessions to ask mode once its remote
+    // settings arrive, which a reopened session needs a hand with ([`Starting::regate_grok`]).
+    env.push(("GROK_AUTO_PERMISSION_MODE", "false".to_owned()));
+    Ok(env)
 }
 
 /// Where a blocked caller receives its reply: the `result` as the agent wrote it, read into
@@ -1437,7 +1524,7 @@ impl Process {
             // path its program was found on.
             .env("PATH", launch.search_path)
             // Made to ask for its tool calls, whatever the engineer's own settings say.
-            .envs(asking_env(launch.cwd))
+            .envs(asking_env(launch.cwd, program)?)
             // Its git works in the worktree it starts in: these, inherited from a terminal a
             // script or a hook left them set in, would point it at another repository or
             // index, as for Postil's own git (`repo::git_command`).
@@ -1901,8 +1988,15 @@ impl<F: FnMut(Event)> Reader<F> {
         self.shared.commands_ready.notify_all();
         // A timeout or a gone sender both mean: stop waiting for the agent's last words.
         stderr_closed.recv_timeout(STDERR_GRACE).ok();
-        let closed = {
+        let (closed, unprompted_why) = {
             let mut state = lock(&self.shared.state);
+            // A prompt held for the mode's reply that never came: the watch stopped the agent
+            // (`Agent::watch_mode_reply`), and its turn fails saying why, before the exit.
+            let held = state.turn.is_some() && state.held_prompt.take().is_some();
+            let unprompted_why = held
+                .then(|| state.guard.as_ref().and_then(|guard| guard.refused.clone()))
+                .flatten();
+            self.shared.mode_settled.notify_all();
             // Dropped after the wait, so a blocked caller's "exited" error carries the agent's
             // last words. Dropping the waiters wakes every blocked caller with "exited".
             state.waiters.clear();
@@ -1910,8 +2004,11 @@ impl<F: FnMut(Event)> Reader<F> {
             // still running.
             state.turn = None;
             state.requests.clear();
-            state.closed
+            (state.closed, unprompted_why)
         };
+        if !closed && let Some(why) = unprompted_why {
+            (self.on_event)(Event::TurnEnded(TurnEnd::Failed(unprompted(Some(&why)))));
+        }
         if !closed {
             let stderr = tail_text(&lock(&self.shared.stderr));
             (self.on_event)(Event::Exited { stderr });
@@ -2294,8 +2391,11 @@ impl<F: FnMut(Event)> Reader<F> {
     /// The agent answered the request that put its session's mode back
     /// ([`State::keep_asking`]) with `result` or `error`. A refusal, or a reply whose mode
     /// select is on another mode, has the agent prompted no more and its turn stopped
-    /// ([`Self::stop_for_mode`]).
+    /// ([`Self::stop_for_mode`]). A confirmation sends the prompt held for it
+    /// ([`State::held_prompt`]), or ends its turn as cancelled when the app cancelled it
+    /// meanwhile.
     fn mode_put_back(&mut self, result: Option<&RawValue>, error: Option<RpcError>) {
+        let mut cancelled = false;
         let refused = {
             let mut state = lock(&self.shared.state);
             let Some(guard) = state.guard.as_mut() else {
@@ -2320,11 +2420,42 @@ impl<F: FnMut(Event)> Reader<F> {
                 None => {
                     guard.mode.current = Some(wanted.to_owned());
                     // It may have said it left the mode again while the reply was on its way.
-                    state.keep_asking(&self.outbox, false)
+                    let refused = state.keep_asking(&self.outbox, false);
+                    // Not once the watch gave up on the reply and stops the agent.
+                    let settled = state
+                        .guard
+                        .as_ref()
+                        .is_some_and(|guard| guard.restoring.is_none() && guard.refused.is_none());
+                    if refused.is_none()
+                        && settled
+                        && let Some(line) = state.held_prompt.take()
+                    {
+                        self.shared.mode_settled.notify_all();
+                        if state.cancelling {
+                            state.turn = None;
+                            state.cancelling = false;
+                            cancelled = true;
+                        } else {
+                            // Under the lock, as `Agent::prompt` sends it, so no cancel goes
+                            // ahead of it.
+                            drop(self.outbox.send(Outgoing {
+                                line,
+                                kind: Line::Prompt,
+                            }));
+                        }
+                    }
+                    refused
                 }
                 Some(problem) => state.refuse_mode(problem),
             }
         };
+        if cancelled {
+            self.emit(Event::TurnEnded(TurnEnd::Stopped {
+                reason: StopReason::Cancelled,
+                usage: None,
+                cost: None,
+            }));
+        }
         if refused.is_some() {
             self.stop_for_mode();
         }
@@ -2332,11 +2463,22 @@ impl<F: FnMut(Event)> Reader<F> {
 
     /// Stops the turn of an agent that would no longer ask ([`Guard`]), as [`Agent::cancel`]
     /// does: `session/cancel`, and each open request answered as cancelled and told the run
-    /// as withdrawn. The turn then ends failed, saying why. Nothing between turns: the next
-    /// prompt is refused.
+    /// as withdrawn. The turn then ends failed, saying why. A turn whose prompt was held for
+    /// the mode's reply ([`State::held_prompt`]) ends failed at once, the prompt unsent.
+    /// Nothing between turns: the next prompt is refused.
     fn stop_for_mode(&mut self) {
         let open = {
             let mut state = lock(&self.shared.state);
+            if state.turn.is_some() && state.held_prompt.take().is_some() {
+                state.turn = None;
+                state.cancelling = false;
+                self.shared.mode_settled.notify_all();
+                let why = state.guard.as_ref().and_then(|guard| guard.refused.clone());
+                drop(state);
+                return self.emit(Event::TurnEnded(TurnEnd::Failed(unprompted(
+                    why.as_deref(),
+                ))));
+            }
             if state.turn.is_none() || state.cancelling {
                 return;
             }

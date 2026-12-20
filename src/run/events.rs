@@ -290,7 +290,9 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
                 || runner.is_pipeline(id),
                 || super::conflicts::merging_in(&root_path),
             )
-            .map(|call| (tool_call, call))
+            // Masked before it is kept or shown: a command can hold a token, which the run's
+            // warning, the Activity feed, the events file and a notification would spread.
+            .map(|call| (tool_call, crate::redact::tokens(&call)))
         });
     if let Some(run) = &run {
         // The agent names files in the worktree it works in.
