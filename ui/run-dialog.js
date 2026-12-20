@@ -116,6 +116,9 @@ export function runDialog({
   // Tracks the Force-stop grace deadline for a cancelling run so the Stop button flips to
   // "Force stop" on time without redrawing on every remaining millisecond.
   let forceState = null;
+  // The thread record last read for the thread shown, `{ root, record }`: drawn while the
+  // store reads it again (`drawDetail`).
+  let lastRecord = null;
   function clearForceTimer() {
     if (forceState?.timer != null) clearTimeout(forceState.timer);
     forceState = null;
@@ -155,6 +158,7 @@ export function runDialog({
     streamed = [];
     tab.root = null;
     pick.root = null;
+    lastRecord = null;
   });
   // Escape and the close button keep a follow-up being written, as quitting does: the box
   // says why, and Clear or Send lets the dialog go.
@@ -258,8 +262,14 @@ export function runDialog({
       const root = thread[0] ?? view;
       const notes = root.notes.map((id) => noteLine(id, root));
       const review = root.review ? null : reviewOf(root.id, store.knownViews());
-      // A reviewer's run belongs to the thread of the run it reviews, shown there.
-      const record = root.review ? null : store.thread(root.id);
+      // A reviewer's run belongs to the thread of the run it reviews, shown there. The store
+      // reads the record again when a run starts or ends (run-store.js, `forgetThreads`):
+      // meanwhile the one last read stays drawn, its buttons off (`rereading`), rather than
+      // its line and buttons going and coming back and moving what is under the pointer.
+      let record = root.review ? null : store.thread(root.id);
+      const rereading = record === undefined && lastRecord?.root === root.id;
+      if (rereading) record = lastRecord.record;
+      else if (record !== undefined) lastRecord = { root: root.id, record };
       // Another thread opens on its Conversation.
       if (tab.root !== root.id) {
         tab.root = root.id;
@@ -271,6 +281,7 @@ export function runDialog({
         reviewers(),
         reviewerChoices(),
         record ?? null,
+        rereading,
         tab.key,
         pick.root === root.id
           ? [pick.open, Boolean(pick.starting && pick.startingRoot === root.id), [...pick.picked]]
@@ -292,7 +303,7 @@ export function runDialog({
         // An analysis read since, or deleted, changes the Change map button.
         changeMapState(),
       ];
-      draw = () => runDetail(root, stepsOf(root), notes, review, thread, record);
+      draw = () => runDetail(root, stepsOf(root), notes, review, thread, record, rereading);
     } else if (detail.kind === "finding") {
       const review = reviewOf(view.id, store.knownViews());
       const finding = review?.findings.find((item) => item.id === detail.finding);
@@ -392,7 +403,7 @@ export function runDialog({
   // thread stands (the summary), the box to ask for more, and one bar of what can be done
   // with its work; then tabs for what came of each turn, its review, its steps, its checks,
   // and what it was given. `record` is the thread's branch and state (`store.thread`).
-  function runDetail(view, steps, notes, review, thread, record) {
+  function runDetail(view, steps, notes, review, thread, record, rereading = false) {
     const latest = thread.at(-1) ?? view;
     const body = el("div", "note-dialog-body run-detail-body");
     // A reviewer's run says which run it reviews, and leads back to it.
@@ -440,7 +451,7 @@ export function runDialog({
     } else if (!view.review && !view.analysis && !view.remember) {
       body.append(followUpBox(view, latest));
     }
-    body.append(...actionBar(view, latest, record, review));
+    body.append(...actionBar(view, latest, record, review, rereading));
 
     const tabs = detailTabs(view, thread, notes, review, latest);
     if (!tabs.some((each) => each.key === tab.key)) tab.key = "conversation";
@@ -683,7 +694,7 @@ export function runDialog({
   // the ones that decide at the end, Apply last (docs/design.md, "Ending a thread"); under
   // it, the picker of reviewers when it is open, and a line that says where the work is and
   // what Apply and the pull request do with it.
-  function actionBar(view, latest, record, review) {
+  function actionBar(view, latest, record, review, rereading = false) {
     const bar = el("div", "run-actions");
     const start = el("span", "run-actions-group");
     const end = el("span", "run-actions-group run-actions-end");
@@ -724,7 +735,7 @@ export function runDialog({
       );
       if (pick.open) parts.push(reviewPicker(options));
     }
-    const line = record ? threadLine(view, record, latest, end) : null;
+    const line = record ? threadLine(view, record, latest, end, rereading) : null;
     if (line) parts.push(line);
     bar.append(start, end);
     return bar.textContent || line ? parts : [];
@@ -735,7 +746,7 @@ export function runDialog({
   // Apply. Apply writes the changes into the working tree, uncommitted; Discard, on a second
   // click, drops them. Either frees the thread's worktree. An evicted thread, whose worktree
   // was freed for disk space, ends the same way from its branch.
-  function threadLine(root, record, latest, end) {
+  function threadLine(root, record, latest, end, rereading = false) {
     const line = el("div", "run-thread-line");
     const branch = () => el("code", "run-thread-branch", record.branch);
     if (readsOnly(root, record)) {
@@ -743,8 +754,10 @@ export function runDialog({
         line.append("Ended.");
         return line;
       }
-      end.append(discardButton(root, isLive(store.byId(latest.id) ?? latest)));
+      const discard = discardButton(root, rereading || isLive(store.byId(latest.id) ?? latest));
+      end.append(discard);
       line.append("It only read: no file changed.");
+      if (rereading) saysRereading(line, [discard]);
       return line;
     }
     // Where it started: no commit to apply, nor for a pull request, which the server refuses.
@@ -761,7 +774,10 @@ export function runDialog({
     }
     // Any in-progress pull request work holds the thread, as a run does.
     const work = record.pullRequestWork;
-    const busy = isLive(store.byId(latest.id) ?? latest) || Boolean(work && work.kind !== "failed");
+    const busy =
+      rereading ||
+      isLive(store.byId(latest.id) ?? latest) ||
+      Boolean(work && work.kind !== "failed");
     const pull = record.pullRequest;
     // With nothing to write, Apply is not what to do next: Discard ends the thread. It stays
     // at hand, as in the Runs view, for a commit the engineer made in the worktree, which the
@@ -775,7 +791,9 @@ export function runDialog({
     // Both wait for the answer, so neither asks again, nor the other, while one is asked.
     const discard = discardButton(root, busy, [apply]);
     apply.addEventListener("click", () => endWith(root, "apply", [apply, discard]));
-    end.append(pullRequestButton(root, record, busy), discard, apply);
+    const pullRequest = pullRequestButton(root, record, busy);
+    end.append(pullRequest, discard, apply);
+    if (rereading) saysRereading(line, [pullRequest, discard, apply]);
 
     // The branch alone; what the buttons do is their hover text, and where it is, its own.
     const on = branch();
@@ -799,6 +817,17 @@ export function runDialog({
     if (work?.kind === "failed") notes.push(work.error);
     for (const note of notes) line.append(el("div", "muted", note));
     return line;
+  }
+
+  // While the thread's record is read again, its `line` is the one read last, and its `buttons`
+  // are off: they say why on hover, in words that keep the line's height. A read that fails
+  // is told by a toast and asked again (run-store.js, `thread`), so they stay off until one
+  // comes back.
+  function saysRereading(line, buttons) {
+    line.setAttribute("aria-busy", "true");
+    for (const button of buttons) {
+      if (button.tagName === "BUTTON") button.title = "Reading the thread again…";
+    }
   }
 
   // Open pull request, which pushes the thread's branch and opens a draft with `gh`; that goes

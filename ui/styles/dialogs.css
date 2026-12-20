@@ -32,6 +32,14 @@
   width: min(var(--sheet-wide), 100vw - 32px);
 }
 
+/* A sheet as high as what is in it stands at a fixed top and grows downwards, as the palette
+   does: centred, it would move by half of each change in its height, and a run that ends with
+   its dialog open would move its tabs and buttons under the pointer (#318). The top is where
+   the tallest one stands centred, so it never runs past the window's foot. */
+.note-dialog {
+  margin: max(24px, (100vh - 800px) / 2) auto auto;
+}
+
 .settings[open],
 .note-dialog[open],
 .wizard[open] {

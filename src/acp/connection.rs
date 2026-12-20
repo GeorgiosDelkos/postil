@@ -17,15 +17,16 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::acp::wire::{
-    self, AvailableCommand, CancelParams, CancelRequestParams, ClientCapabilities,
+    self, AskingMode, AvailableCommand, CancelParams, CancelRequestParams, ClientCapabilities,
     CloseSessionParams, ContentBlock, ElicitationCapabilities, ElicitationParams, ElicitationReply,
-    Empty, FsCapabilities, Incoming, InitializeParams, InitializeResult, McpServer, ModelConfig,
-    ModelOption, NewSessionParams, NewSessionResult, Notification, Outcome, PermissionOption,
-    PermissionOutcome, PermissionParams, PermissionResult, PromptParams, PromptResult, PromptUsage,
-    ReopenSessionParams, ReopenSessionResult, Request, Response, RpcError, SessionCapabilities,
-    SessionUpdate, SetConfigOptionParams, SetConfigOptionResult, StopReason, ToolCallUpdate,
-    UpdateParams, UsageCost,
+    Empty, FsCapabilities, Incoming, InitializeParams, InitializeResult, McpServer, ModeSetter,
+    ModelConfig, ModelOption, NewSessionParams, NewSessionResult, Notification, Outcome,
+    PermissionOption, PermissionOutcome, PermissionParams, PermissionResult, PromptParams,
+    PromptResult, PromptUsage, ReopenSessionParams, ReopenSessionResult, Request, Response,
+    RpcError, SessionCapabilities, SessionUpdate, SetConfigOptionParams, SetConfigOptionResult,
+    SetModeParams, StopReason, ToolCallUpdate, UpdateParams, UsageCost,
 };
+use crate::acp::{grok, opencode};
 use crate::agents;
 use crate::child;
 use crate::error::{Error, Result};
@@ -148,6 +149,10 @@ pub(crate) struct Starting {
     /// Whether the run only reads: the permission mode its session is set to says so
     /// ([`wire::asking_mode`]).
     read_only: bool,
+    /// Grok's store of sessions (`$GROK_HOME/sessions`, `~/.grok/sessions` by default), where
+    /// the empty session of a regate is deleted ([`Starting::regate_grok`]); `None` with no home
+    /// to find it in.
+    grok_sessions: Option<PathBuf>,
 }
 
 /// An agent whose session [`Starting::open_session`] opened.
@@ -259,6 +264,7 @@ impl Agent {
             mcp_servers: launch.mcp_servers.to_vec(),
             timeout: launch.timeout,
             read_only: launch.read_only,
+            grok_sessions: grok::sessions_dir(),
         })
     }
 }
@@ -274,6 +280,14 @@ fn cwd_text(cwd: &Path) -> Result<&str> {
 }
 
 impl Starting {
+    /// Has the empty session of a regate deleted from the Grok store in `sessions` instead,
+    /// for a test's own folder.
+    #[cfg(test)]
+    pub(crate) fn with_grok_sessions(mut self, sessions: PathBuf) -> Self {
+        self.grok_sessions = Some(sessions);
+        self
+    }
+
     /// The handle that stops this agent from another thread.
     pub(crate) fn stopper(&self) -> Stopper {
         Stopper {
@@ -359,16 +373,11 @@ impl Starting {
                     )?),
                     (Some(wanted), None) => Some(wanted.to_owned()),
                 };
-                set_asking_mode(
-                    &self.process,
-                    session,
-                    &reply.config_options,
-                    self.read_only,
-                    self.timeout,
-                )?;
-                Ok((model, model_config))
+                let asking =
+                    set_asking_mode(&self.process, session, &reply, self.read_only, self.timeout)?;
+                Ok((model, model_config, asking))
             });
-        let (model, model_config) = match reopened {
+        let (model, model_config, asking) = match reopened {
             Ok(reopened) => reopened,
             Err(error @ (Error::AgentExited { .. } | Error::AgentSilent { .. })) => {
                 return Err(error);
@@ -378,8 +387,9 @@ impl Starting {
                 return self.open_new(model, capabilities, grok, Reopened::Refused(why));
             }
         };
+        self.process.guard(session, asking);
         if grok {
-            self.regate_grok(cwd, capabilities.close)?;
+            self.regate_grok(cwd, session, capabilities)?;
         }
         let agent = Agent {
             process: self.process,
@@ -429,13 +439,14 @@ impl Starting {
                 self.timeout,
             )?),
         };
-        set_asking_mode(
+        let asking = set_asking_mode(
             &process,
             &reply.session_id,
-            &reply.config_options,
+            &reply,
             self.read_only,
             self.timeout,
         )?;
+        process.guard(&reply.session_id, asking);
         if grok {
             process.await_settings(settings_before, GROK_SETTINGS_LIMIT)?;
         }
@@ -467,7 +478,11 @@ impl Starting {
     ///
     /// So a second session is opened beside it, with no MCP servers, and closed when the
     /// agent offers `session/close`, and its settings are waited for
-    /// ([`Process::await_settings`]).
+    /// ([`Process::await_settings`]). Then that second session, which Grok keeps in its store
+    /// (about 32 KB in `~/.grok/sessions` each time, issue #316), is deleted: with
+    /// `session/delete` when Grok offers it (1.0.116 does not), else from the store itself
+    /// once Grok closed it, only while it is still empty and only by the id Grok gave it
+    /// ([`grok`]); never when that id is `session`'s, the reopened one.
     ///
     /// # Errors
     ///
@@ -475,7 +490,12 @@ impl Starting {
     /// [`Process::await_settings`] when its settings never come (offline, or remote settings
     /// turned off): the reopened session would still be in Auto, so the start fails rather
     /// than run with Postil's gates blind.
-    fn regate_grok(&self, cwd: &str, close: bool) -> Result<()> {
+    fn regate_grok(
+        &self,
+        cwd: &str,
+        session: &str,
+        capabilities: SessionCapabilities,
+    ) -> Result<()> {
         let before = self.process.state().settings_updates;
         let params = NewSessionParams {
             cwd,
@@ -484,24 +504,44 @@ impl Starting {
         let reply =
             self.process
                 .call::<_, NewSessionResult>("session/new", &params, self.timeout)?;
-        if close {
-            let params = CloseSessionParams {
-                session_id: &reply.session_id,
-            };
-            drop(
-                self.process
-                    .call::<_, Option<Value>>("session/close", &params, self.timeout),
-            );
+        let params = CloseSessionParams {
+            session_id: &reply.session_id,
+        };
+        let closed = capabilities.close
+            && self
+                .process
+                .call::<_, Option<Value>>("session/close", &params, self.timeout)
+                .is_ok();
+        self.process.await_settings(before, GROK_SETTINGS_LIMIT)?;
+        // Once the regate is done: the second session served only it, and holds no prompt. An
+        // id that is the reopened session's own is never deleted, and a session Grok still
+        // holds open is not taken from under it in the store.
+        if reply.session_id == session {
+            return Ok(());
         }
-        self.process.await_settings(before, GROK_SETTINGS_LIMIT)
+        let deleted = capabilities.delete
+            && self
+                .process
+                .call::<_, Option<Value>>("session/delete", &params, self.timeout)
+                .is_ok();
+        if !deleted
+            && closed
+            && let Some(sessions) = &self.grok_sessions
+        {
+            drop(grok::remove_empty_session(sessions, &reply.session_id));
+        }
+        Ok(())
     }
 }
 
-/// Sets session `session`, whose `configOptions` are `options`, to the permission mode in
-/// which its agent asks before it changes anything ([`wire::asking_mode`]), so that Postil's
-/// gates answer each such tool call: an agent left in a mode of the engineer's own (Claude's
-/// `auto` or `bypassPermissions`, Codex's `full-access`) decides them itself and never asks
-/// (issue #305). Nothing is sent when the session is in that mode already, or offers none.
+/// Sets session `session`, which `reply` opened, to the permission mode in which its agent
+/// asks before it changes anything ([`wire::asking_mode`]), so that Postil's gates answer each
+/// such tool call: an agent left in a mode of the engineer's own (Claude's `auto` or
+/// `bypassPermissions`, Codex's `full-access`) decides them itself and never asks (issue
+/// #305). The mode select of its `configOptions` is set where it has one, else its `modes`
+/// with `session/set_mode`, as an adapter older than `configOptions` offers them. Nothing is
+/// sent when the session is in that mode already. Returns the mode the session is now kept in
+/// ([`Process::guard`]), `None` when it offers none Postil knows.
 ///
 /// # Errors
 ///
@@ -511,28 +551,58 @@ impl Starting {
 fn set_asking_mode(
     process: &Process,
     session: &str,
-    options: &[Value],
+    reply: &NewSessionResult,
     read_only: bool,
     timeout: Duration,
-) -> Result<()> {
-    let Some((config_id, value)) = wire::asking_mode(options, read_only) else {
-        return Ok(());
+) -> Result<Option<AskingMode>> {
+    let Some(mut asking) =
+        wire::asking_mode(&reply.config_options, reply.modes.as_ref(), read_only)
+    else {
+        return Ok(None);
     };
-    let params = SetConfigOptionParams {
-        session_id: session,
-        config_id: &config_id,
-        value,
-    };
-    let reply: SetConfigOptionResult =
-        process.call("session/set_config_option", &params, timeout)?;
-    // Claude's adapter answers with the mode Claude Code says is in effect, which need not be
-    // the one asked for (claude-agent-acp 0.118.1, `SessionModes::namedMode`).
-    match wire::mode_config(&reply.config_options).and_then(|(_, current, _)| current) {
-        Some(current) if current != value => Err(Error::AgentProtocol(format!(
-            "its permission mode is {current} after Postil set it to {value}, so it would \
+    if !asking.drifted() {
+        return Ok(Some(asking));
+    }
+    let value = asking.wanted;
+    match &asking.setter {
+        ModeSetter::Config(config_id) => {
+            let params = SetConfigOptionParams {
+                session_id: session,
+                config_id,
+                value,
+            };
+            let reply: SetConfigOptionResult =
+                process.call("session/set_config_option", &params, timeout)?;
+            if let Some(problem) = mode_refused(&reply.config_options, value) {
+                return Err(Error::AgentProtocol(problem));
+            }
+        }
+        ModeSetter::SetMode => {
+            let params = SetModeParams {
+                session_id: session,
+                mode_id: value,
+            };
+            // Its reply holds nothing: the mode is taken as set, and a later
+            // `current_mode_update` that says otherwise is put back (`Reader::mode_reported`).
+            process.call::<_, Option<Value>>("session/set_mode", &params, timeout)?;
+        }
+    }
+    asking.current = Some(value.to_owned());
+    Ok(Some(asking))
+}
+
+/// Why a reply to `session/set_config_option` that set the mode to `wanted`, whose
+/// `configOptions` are `options`, leaves the agent deciding its own tool calls: its mode
+/// select is on another mode. `None` when it is on `wanted`, or the reply does not say.
+/// Claude's adapter answers with the mode Claude Code says is in effect, which need not be the
+/// one asked for (claude-agent-acp 0.118.1, `SessionModes::namedMode`).
+fn mode_refused(options: &[Value], wanted: &str) -> Option<String> {
+    match wire::mode_config(options).and_then(|(_, current, _)| current) {
+        Some(current) if current != wanted => Some(format!(
+            "its permission mode is {current} after Postil set it to {wanted}, so it would \
              decide its own tool calls and Postil's gates would see none of them"
-        ))),
-        _ => Ok(()),
+        )),
+        _ => None,
     }
 }
 
@@ -704,9 +774,17 @@ impl Agent {
     }
 
     /// Whether the agent is still there: false once the reader has seen its output end, or
-    /// the writer could not write to it. A kept agent that is not alive is started again.
+    /// the writer could not write to it, or it refused to keep its permission mode. A kept
+    /// agent that is not alive is started again.
     pub(crate) fn is_alive(&self) -> bool {
-        !self.process.state().gone
+        let state = self.process.state();
+        // One that refused to keep asking is prompted no more ([`Guard`]): a new one is
+        // started, and set to ask as it starts.
+        !state.gone
+            && state
+                .guard
+                .as_ref()
+                .is_none_or(|guard| guard.refused.is_none())
     }
 
     /// Sends a prompt and returns at once. The turn's progress arrives as [`Event`]s and its
@@ -727,6 +805,18 @@ impl Agent {
         };
         if state.turn.is_some() {
             return Err(Error::TurnRunning);
+        }
+        // The mode is set again before each prompt, a kept agent's next one too, as the agent
+        // may have left it between turns: the line goes out before the prompt, so the agent
+        // reads it first, and a reply that refuses stops the turn ([`Guard`]).
+        if let Some(guard) = state.guard.as_mut() {
+            if let Some(why) = &guard.refused {
+                return Err(Error::AgentProtocol(why.clone()));
+            }
+            guard.restores = 0;
+        }
+        if let Some(why) = state.keep_asking(&self.process.outbox, true) {
+            return Err(Error::AgentProtocol(why));
         }
         let params = PromptParams {
             session_id: &self.session,
@@ -1131,6 +1221,108 @@ struct State {
     /// Counts the `_x.ai/settings/update` notifications Grok sent, one each time its remote
     /// settings arrive ([`Starting::regate_grok`]).
     settings_updates: u64,
+    /// The permission mode the session is kept in, once the start set it
+    /// ([`Process::guard`]): put back whenever the agent says it left it.
+    guard: Option<Guard>,
+}
+
+/// The permission mode a session is kept in, so that its agent keeps asking for its tool
+/// calls after the start set it ([`set_asking_mode`]): an agent may leave it during a session
+/// (Claude's `ExitPlanMode`, a mode the model picks, a kept agent's next turn), and then
+/// decide its own calls, unseen by Postil's gates. Each mode the agent reports
+/// (`current_mode_update`, `config_option_update`) is followed, and one that does not ask is
+/// set back at once (`Reader::mode_reported`), as it is before each prompt
+/// ([`Agent::prompt`]). An agent that refuses has its turn stopped and fails it, and is
+/// prompted no more (`Reader::mode_put_back`).
+#[derive(Debug)]
+struct Guard {
+    session: String,
+    mode: AskingMode,
+    /// The id of the request putting the mode back, while it is unanswered.
+    restoring: Option<u64>,
+    /// How many times the mode was put back since the last prompt, up to [`MODE_RESTORES`].
+    restores: u32,
+    /// Why the agent is prompted no more: it refused to go back to the mode that asks.
+    refused: Option<String>,
+}
+
+/// The most times a session's mode is put back in one turn: an agent that leaves it again each
+/// time would otherwise be asked for ever. Arbitrary: a model leaves a mode once or twice a
+/// turn at most.
+const MODE_RESTORES: u32 = 3;
+
+impl State {
+    /// Puts the session's mode back to the one that asks when the agent said it left it, or
+    /// sets it again whatever the agent said when `always` (before a prompt: an agent may
+    /// change its mode without a word, and ACP has no way to ask it which mode it is in), and no
+    /// request to do so is unanswered: the request goes out with `outbox`, and its reply is
+    /// read by the reader (`Reader::mode_put_back`). Past [`MODE_RESTORES`] in a turn, the
+    /// agent is refused instead, and so is one that is gone. Returns why the agent is to be
+    /// prompted no more, when it is newly so.
+    fn keep_asking(&mut self, outbox: &Sender<Outgoing>, always: bool) -> Option<String> {
+        let guard = self.guard.as_ref()?;
+        if guard.refused.is_some() || guard.restoring.is_some() || !(always || guard.mode.drifted())
+        {
+            return None;
+        }
+        if !always && guard.restores >= MODE_RESTORES {
+            let why = format!(
+                "it left the permission mode {} more than {MODE_RESTORES} times in one turn, \
+                 where it would decide its own tool calls and Postil's gates would see none of \
+                 them",
+                guard.mode.wanted
+            );
+            return self.refuse_mode(why);
+        }
+        let Some(id) = self.new_id() else {
+            return self.refuse_mode("it exited before its permission mode was put back".into());
+        };
+        let guard = self.guard.as_mut().expect("checked above");
+        let line = match &guard.mode.setter {
+            ModeSetter::Config(config_id) => request(
+                id,
+                "session/set_config_option",
+                &SetConfigOptionParams {
+                    session_id: &guard.session,
+                    config_id,
+                    value: guard.mode.wanted,
+                },
+            ),
+            ModeSetter::SetMode => request(
+                id,
+                "session/set_mode",
+                &SetModeParams {
+                    session_id: &guard.session,
+                    mode_id: guard.mode.wanted,
+                },
+            ),
+        };
+        guard.restoring = Some(id);
+        if !always {
+            guard.restores += 1;
+        }
+        if outbox
+            .send(Outgoing {
+                line,
+                kind: Line::Request,
+            })
+            .is_err()
+        {
+            return self.refuse_mode("it exited before its permission mode was put back".into());
+        }
+        None
+    }
+
+    /// Notes that the agent is prompted no more, for `why`; returns it, the first time only.
+    fn refuse_mode(&mut self, why: String) -> Option<String> {
+        let guard = self.guard.as_mut()?;
+        guard.restoring = None;
+        if guard.refused.is_some() {
+            return None;
+        }
+        guard.refused = Some(why.clone());
+        Some(why)
+    }
 }
 
 impl State {
@@ -1162,10 +1354,10 @@ impl State {
     }
 }
 
-/// The environment that makes an agent ask for its tool calls whatever the engineer's own
-/// settings say ([`Process::spawn`]; docs/design.md, "Agents that ask"). Each variable is
-/// read by one agent and ignored by the others.
-fn asking_env() -> [(&'static str, String); 2] {
+/// The environment that makes an agent started in `cwd` ask for its tool calls whatever the
+/// engineer's own settings say ([`Process::spawn`]; docs/design.md, "Agents that ask"). Each
+/// variable is read by one agent and ignored by the others.
+fn asking_env(cwd: &Path) -> [(&'static str, String); 2] {
     [
         // Grok (1.0.116) takes Auto permission mode from the engineer's own settings (a
         // Claude `defaultMode` of "auto" is enough), and then decides each tool call by its
@@ -1175,70 +1367,16 @@ fn asking_env() -> [(&'static str, String); 2] {
         // ([`Starting::regate_grok`]).
         ("GROK_AUTO_PERMISSION_MODE", "false".to_owned()),
         // OpenCode (1.19.6) allows every tool call by default, and asks only where a
-        // permission rule of its configuration says `ask`: these, laid over the engineer's
-        // configuration (`opencode debug config` shows them merged), make it ask for its
-        // edits, commands and fetches (checked 2026-12-20: `echo hi > probe.txt` then sent
+        // permission rule of its configuration says `ask`: the engineer's configuration is
+        // read, and its rules for edits, commands and fetches laid over it with `allow` made
+        // `ask` and `deny` kept ([`opencode::asking_content`]; checked 2026-12-20 with
+        // `opencode debug agent`, and `echo hi > probe.txt` then sent
         // `session/request_permission`).
         (
             "OPENCODE_CONFIG_CONTENT",
-            opencode_config(std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref()),
+            opencode::asking_content(&opencode::Sources::from_env(cwd)),
         ),
     ]
-}
-
-/// The tools OpenCode is made to ask for ([`opencode_config`]).
-const OPENCODE_PERMISSION: [&str; 3] = ["edit", "bash", "webfetch"];
-
-/// OpenCode's own agents (1.19.6), and which of [`OPENCODE_PERMISSION`] each is made to ask
-/// for. OpenCode reads its rules last match first, and an agent's own rules come after the
-/// global ones: an `allow` an agent was given in a configuration file, the engineer's or the
-/// repository's (`opencode.json`, `.opencode/agent/build.md`), would outrank the global `ask`
-/// (checked 2026-12-20 with `opencode debug agent`). Plan and explore keep their own rule for
-/// edits, which refuses them.
-const OPENCODE_AGENTS: [(&str, &[&str]); 4] = [
-    ("build", &OPENCODE_PERMISSION),
-    ("general", &OPENCODE_PERMISSION),
-    ("plan", &["bash", "webfetch"]),
-    ("explore", &["bash", "webfetch"]),
-];
-
-/// `OPENCODE_CONFIG_CONTENT` for an agent Postil starts, over `own`, the engineer's when that
-/// is a JSON object: theirs keeps every other setting, and [`OPENCODE_PERMISSION`] are set to
-/// `ask`, globally and for each of [`OPENCODE_AGENTS`], replacing their rules for those
-/// tools. OpenCode lays this variable over its configuration files, the repository's too.
-fn opencode_config(own: Option<&str>) -> String {
-    /// `value`'s field `key`, made an object when it is none.
-    fn object<'a>(value: &'a mut Value, key: &str) -> &'a mut serde_json::Map<String, Value> {
-        let map = value.as_object_mut().expect("an object");
-        let field = map
-            .entry(key)
-            .or_insert_with(|| Value::Object(serde_json::Map::new()));
-        if !field.is_object() {
-            *field = Value::Object(serde_json::Map::new());
-        }
-        field.as_object_mut().expect("an object")
-    }
-    fn ask(rules: &mut serde_json::Map<String, Value>, tools: &[&str]) {
-        for tool in tools {
-            rules.insert((*tool).to_owned(), Value::from("ask"));
-        }
-    }
-    let mut config = own
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-    ask(object(&mut config, "permission"), &OPENCODE_PERMISSION);
-    for (name, tools) in OPENCODE_AGENTS {
-        let agents = object(&mut config, "agent");
-        let agent = agents
-            .entry(name)
-            .or_insert_with(|| Value::Object(serde_json::Map::new()));
-        if !agent.is_object() {
-            *agent = Value::Object(serde_json::Map::new());
-        }
-        ask(object(agent, "permission"), tools);
-    }
-    config.to_string()
 }
 
 /// Where a blocked caller receives its reply: the `result` as the agent wrote it, read into
@@ -1249,9 +1387,12 @@ type Caller = SyncSender<std::result::Result<Option<Box<RawValue>>, RpcError>>;
 enum Addressee {
     /// A caller blocked in [`Process::call`].
     Caller(Caller),
-    /// The turn, which the reply ends, with the requests that were still open and whether
-    /// the app had asked to cancel it.
-    Turn(BTreeMap<usize, Open>, bool),
+    /// The turn, which the reply ends, with the requests that were still open, whether the
+    /// app had asked to cancel it, and why it fails when the agent refused to keep asking
+    /// ([`Guard`]).
+    Turn(BTreeMap<usize, Open>, bool, Option<String>),
+    /// The request that put the session's mode back ([`State::keep_asking`]).
+    Restore,
 }
 
 impl State {
@@ -1296,7 +1437,7 @@ impl Process {
             // path its program was found on.
             .env("PATH", launch.search_path)
             // Made to ask for its tool calls, whatever the engineer's own settings say.
-            .envs(asking_env())
+            .envs(asking_env(launch.cwd))
             // Its git works in the worktree it starts in: these, inherited from a terminal a
             // script or a hook left them set in, would point it at another repository or
             // index, as for Postil's own git (`repo::git_command`).
@@ -1394,6 +1535,18 @@ impl Process {
 
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.shared.state)
+    }
+
+    /// Keeps session `session` in `asking`, the permission mode [`set_asking_mode`] set it to
+    /// ([`Guard`]); `None`, an agent that offers no such mode, keeps nothing.
+    fn guard(&self, session: &str, asking: Option<AskingMode>) {
+        self.state().guard = asking.map(|mode| Guard {
+            session: session.to_owned(),
+            mode,
+            restoring: None,
+            restores: 0,
+            refused: None,
+        });
     }
 
     /// Sends a request and waits up to `timeout` for its reply.
@@ -1823,9 +1976,13 @@ impl<F: FnMut(Event)> Reader<F> {
     /// only be its.
     fn lone_turn(&self) -> Option<u64> {
         let state = lock(&self.shared.state);
-        state
-            .turn
-            .filter(|_| state.waiters.is_empty() && state.last_written == Written::Prompt)
+        let restoring = state
+            .guard
+            .as_ref()
+            .is_some_and(|guard| guard.restoring.is_some());
+        state.turn.filter(|_| {
+            state.waiters.is_empty() && !restoring && state.last_written == Written::Prompt
+        })
     }
 
     /// A reply to one of the app's requests.
@@ -1839,10 +1996,19 @@ impl<F: FnMut(Event)> Reader<F> {
                 state.turn = None;
                 let cancelling = std::mem::take(&mut state.cancelling);
                 state.turn_ended();
+                let refused = state.guard.as_ref().and_then(|guard| guard.refused.clone());
                 Some(Addressee::Turn(
                     std::mem::take(&mut state.requests),
                     cancelling,
+                    refused,
                 ))
+            } else if let Some(guard) = state
+                .guard
+                .as_mut()
+                .filter(|guard| guard.restoring == Some(id))
+            {
+                guard.restoring = None;
+                Some(Addressee::Restore)
             } else {
                 state.waiters.remove(&id).map(Addressee::Caller)
             }
@@ -1856,13 +2022,23 @@ impl<F: FnMut(Event)> Reader<F> {
                 };
                 drop(sender.send(outcome));
             }
-            Some(Addressee::Turn(open, cancelling)) => {
+            Some(Addressee::Restore) => self.mode_put_back(result.as_deref(), error),
+            Some(Addressee::Turn(open, cancelling, refused)) => {
                 // A request still open when its turn ended is answered as a cancel, which
                 // ACP asks of a request its sender gave up on.
                 for open in open.values() {
                     drop(self.outbox.send(cancelled(open).into()));
                 }
+                // Stopped by Postil, as the agent would no longer ask ([`Guard`]): a failure,
+                // whatever it answered, which drops the kept agent.
+                let refused = refused.map(|why| {
+                    TurnEnd::Failed(format!(
+                        "Postil stopped the agent, as it left the permission mode that asks: \
+                         {why}"
+                    ))
+                });
                 let end = match (result, error) {
+                    _ if refused.is_some() => refused.expect("checked"),
                     // Cancelled as asked, though ACP wants `stopReason: cancelled` and some
                     // agents answer a cancelled prompt with an error ("Request cancelled"):
                     // a stop, not a failure that would drop the kept agent.
@@ -2045,9 +2221,19 @@ impl<F: FnMut(Event)> Reader<F> {
         match read::<UpdateParams>(params) {
             Ok(UpdateParams {
                 update: SessionUpdate::Other,
+                ..
             }) => {}
             Ok(UpdateParams {
+                session_id,
+                update: SessionUpdate::CurrentModeUpdate { current_mode_id },
+            }) => self.mode_reported(session_id.as_deref(), current_mode_id, None),
+            Ok(UpdateParams {
+                session_id,
+                update: SessionUpdate::ConfigOptionUpdate { config_options },
+            }) => self.mode_reported(session_id.as_deref(), None, Some(&config_options)),
+            Ok(UpdateParams {
                 update: SessionUpdate::AvailableCommandsUpdate { available_commands },
+                ..
             }) => {
                 lock(&self.shared.state).available_commands = Some(available_commands);
                 self.shared.commands_ready.notify_all();
@@ -2066,6 +2252,116 @@ impl<F: FnMut(Event)> Reader<F> {
                     ))),
                 }
             }
+        }
+    }
+
+    /// The agent said session `session` (`None`: it did not say which) is now in mode `mode`,
+    /// or has settings `options`: followed for the session Postil keeps asking, and a mode
+    /// that does not ask is put back at once ([`State::keep_asking`]), between turns too.
+    fn mode_reported(
+        &mut self,
+        session: Option<&str>,
+        mode: Option<String>,
+        options: Option<&[Value]>,
+    ) {
+        let refused = {
+            let mut state = lock(&self.shared.state);
+            let Some(guard) = state.guard.as_mut() else {
+                return;
+            };
+            if session.is_some_and(|session| session != guard.session) {
+                return;
+            }
+            let reported = match (options, &guard.mode.setter) {
+                (None, _) => mode,
+                (Some(options), ModeSetter::Config(id)) => wire::mode_config(options)
+                    .filter(|(select, _, _)| select == id)
+                    .and_then(|(_, current, _)| current),
+                // Its settings hold no mode: its modes say it.
+                (Some(_), ModeSetter::SetMode) => None,
+            };
+            let Some(reported) = reported else {
+                return;
+            };
+            guard.mode.current = Some(reported);
+            state.keep_asking(&self.outbox, false)
+        };
+        if refused.is_some() {
+            self.stop_for_mode();
+        }
+    }
+
+    /// The agent answered the request that put its session's mode back
+    /// ([`State::keep_asking`]) with `result` or `error`. A refusal, or a reply whose mode
+    /// select is on another mode, has the agent prompted no more and its turn stopped
+    /// ([`Self::stop_for_mode`]).
+    fn mode_put_back(&mut self, result: Option<&RawValue>, error: Option<RpcError>) {
+        let refused = {
+            let mut state = lock(&self.shared.state);
+            let Some(guard) = state.guard.as_mut() else {
+                return;
+            };
+            let wanted = guard.mode.wanted;
+            let problem = match (error, &guard.mode.setter) {
+                (Some(error), _) => Some(format!(
+                    "it refused to go back to the permission mode {wanted}: {} ({})",
+                    error.message, error.code
+                )),
+                (None, ModeSetter::Config(_)) => match read::<SetConfigOptionResult>(result) {
+                    Ok(reply) => mode_refused(&reply.config_options, wanted),
+                    Err(error) => Some(format!(
+                        "its reply to putting back the permission mode {wanted} cannot be \
+                         read: {error}"
+                    )),
+                },
+                (None, ModeSetter::SetMode) => None,
+            };
+            match problem {
+                None => {
+                    guard.mode.current = Some(wanted.to_owned());
+                    // It may have said it left the mode again while the reply was on its way.
+                    state.keep_asking(&self.outbox, false)
+                }
+                Some(problem) => state.refuse_mode(problem),
+            }
+        };
+        if refused.is_some() {
+            self.stop_for_mode();
+        }
+    }
+
+    /// Stops the turn of an agent that would no longer ask ([`Guard`]), as [`Agent::cancel`]
+    /// does: `session/cancel`, and each open request answered as cancelled and told the run
+    /// as withdrawn. The turn then ends failed, saying why. Nothing between turns: the next
+    /// prompt is refused.
+    fn stop_for_mode(&mut self) {
+        let open = {
+            let mut state = lock(&self.shared.state);
+            if state.turn.is_none() || state.cancelling {
+                return;
+            }
+            let Some(session) = state.guard.as_ref().map(|guard| guard.session.clone()) else {
+                return;
+            };
+            state.cancelling = true;
+            let open = std::mem::take(&mut state.requests);
+            let params = CancelParams {
+                session_id: &session,
+            };
+            drop(self.outbox.send(Outgoing {
+                line: notification("session/cancel", &params),
+                kind: Line::Unanswered,
+            }));
+            for request in open.values() {
+                drop(self.outbox.send(Outgoing {
+                    line: cancelled(request),
+                    kind: Line::Reply,
+                }));
+            }
+            open
+        };
+        for number in open.into_keys() {
+            self.emit(Event::Withdrawn { number });
         }
     }
 

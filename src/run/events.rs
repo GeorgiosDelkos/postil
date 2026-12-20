@@ -279,7 +279,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         _ => None,
     };
     // A call the agent ran without asking, which a gate would have refused: said in the run
-    // once it is logged.
+    // once it is logged, and in Activity and a notification.
     let unasked = run
         .as_ref()
         .and_then(|run| run.state().watch_call(&event))
@@ -290,7 +290,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
                 || runner.is_pipeline(id),
                 || super::conflicts::merging_in(&root_path),
             )
-            .map(|call| Entry::Unasked { tool_call, call })
+            .map(|call| (tool_call, call))
         });
     if let Some(run) = &run {
         // The agent names files in the worktree it works in.
@@ -319,8 +319,13 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         if let Some(ids) = run.record_event(event, before_end, answer, root) {
             runner.mark_sent(run, &ids);
         }
-        if let Some(unasked) = unasked {
-            run.record(unasked);
+        if let Some((tool_call, call)) = unasked {
+            run.record(Entry::Unasked {
+                tool_call,
+                call: call.clone(),
+            });
+            // Nobody may be watching the run: the engineer is told at once.
+            runner.ran_unasked(id, run, &call);
         }
         if ends_turn && let Some(thread) = &thread {
             runner.forget_deleted_ask(run, thread);
