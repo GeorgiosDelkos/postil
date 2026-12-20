@@ -2597,6 +2597,9 @@ impl Runner {
         else {
             return Err(Error::NoSuchRequest);
         };
+        // Marked before it is sent: the agent may end its turn on it at once
+        // (`RunState::stopped_on_refusal`).
+        run.state().answered_by_engineer.insert(request);
         // The agent checks the option against what it offered; only an accepted answer is
         // logged, so a refused one can be made again.
         agent.answer_permission(request, option)?;

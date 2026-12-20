@@ -689,14 +689,16 @@ no answer. The note (`go_on_prompt`) says the call was refused, that it will be 
 in any form, and to finish the task without it; the gate is not lifted, and the refused call
 is not retried for the agent. A run's agent is asked at most three times
 (`GO_ON_LIMIT`): one that still stops ends its run as stopped, and a pipeline's stage then
-says which refusal it stopped on. A Stop of the engineer's is never answered this way.
+says which refusal it stopped on. A Stop of the engineer's is never answered this way, nor a
+rejection the engineer chose on the page, nor a turn that went on past the refusal (a word, or
+another call) before it ended, nor one that ends with a request still left to the engineer.
 
 The hippius-mem allowlist is not widened for Grok. Grok's MCP permission requests carry no
 arguments (`rawInput`), so a `taste` call cannot be told from one that appends, sets or
 accepts team taste, and an MCP tool can do anything its server lets it: a `taste` call that
 shows no reading `action` stays refused, and the agent goes on without it.
 
-Grok (1.0.116) asks only in its ask mode. In Auto mode,Grok (1.0.116) asks only in its ask mode. In Auto mode, which it takes from the engineer's own
+Grok (1.0.116) asks only in its ask mode. In Auto mode, which it takes from the engineer's own
 settings (a Claude `defaultMode` of `"auto"` in `~/.claude/settings.json` is enough), its own
 classifier decides each tool call: it tells `_x.ai/session_notification` `pending_interaction`
 and `interaction_resolved`, and never sends `session/request_permission`, so no gate of

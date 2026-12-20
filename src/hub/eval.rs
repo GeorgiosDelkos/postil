@@ -1473,7 +1473,8 @@ fn wait_for_eval_turn(
             state.go_on = false;
             state.go_on_asked += 1;
             let refused = match state.denied_tool.take() {
-                Some(BlockedTool::Named(tool)) => format!("`{tool}`"),
+                // The agent's own text: a backtick would end the code span.
+                Some(BlockedTool::Named(tool)) => format!("`{}`", tool.replace('`', "'")),
                 Some(BlockedTool::Unnamed) | None => "a tool call".to_owned(),
             };
             drop(state);

@@ -642,6 +642,98 @@ fn a_turn_ends_on_a_refusal_only_when_the_agent_said_nothing_after_it() {
     );
 }
 
+/// After a refusal, a turn ends on it only as Grok's does in R6 (issue #295): the refused call's
+/// own failure may follow, but no other call, no request still left to the engineer, and no
+/// rejection the engineer chose; the title the refusal is named by cannot end its code span.
+#[test]
+fn a_turn_that_went_on_past_a_refusal_did_not_end_on_it() {
+    // A folder of its own for each run: a window keeps only a few live at once.
+    let fresh = |name: &str| {
+        let dir = std::env::temp_dir()
+            .join(format!(
+                "postil-run-refusal-past-{name}-{}",
+                std::process::id()
+            ))
+            .join("runs");
+        fs::create_dir_all(&dir).unwrap();
+        create(&dir, "p")
+    };
+    let options = || {
+        serde_json::from_str::<Vec<Choice>>(
+            r#"[{"id":"allow-always-domain","name":"Yes, always allow example.com for this project","kind":"allow_always"},{"id":"allow-once","name":"Yes, allow once","kind":"allow_once"},{"id":"reject-once","name":"No, and tell Grok what to do differently","kind":"reject_once"},{"id":"reject-always-domain","name":"No, never allow example.com for this project","kind":"reject_always"}]"#,
+        )
+        .unwrap()
+    };
+    let permission = |request: usize| Entry::Permission {
+        request,
+        tool_call: format!("call-{request}"),
+        title: Some("Fetch: https://example.com/".to_owned()),
+        options: options(),
+    };
+    let answer = |request: usize, option: &str| Entry::Answer {
+        request,
+        option: Some(option.to_owned()),
+    };
+    let refused = "`Fetch: https://example.com/`".to_owned();
+
+    // The refused call's own failure, reported after the answer, is no step past it.
+    let failed = fresh("failed");
+    failed.record(permission(0));
+    failed.record(answer(0, "reject-once"));
+    failed.record(Entry::ToolUpdate {
+        id: "call-0".to_owned(),
+        title: None,
+        tool: None,
+        status: Some(ToolCallStatus::Failed),
+        places: None,
+        output: None,
+        command: None,
+        exit: None,
+    });
+    assert_eq!(failed.state().stopped_on_refusal(), Some(refused.clone()));
+    // Work on another call after it: the turn went on, and its cancel was not the refusal's.
+    failed.record(Entry::ToolUpdate {
+        id: "call-9".to_owned(),
+        title: Some("Read README.md".to_owned()),
+        tool: None,
+        status: Some(ToolCallStatus::Completed),
+        places: None,
+        output: None,
+        command: None,
+        exit: None,
+    });
+    assert_eq!(failed.state().stopped_on_refusal(), None);
+
+    // A request still left to the engineer as the turn ends: the turn is not gone on with.
+    let waiting = fresh("waiting");
+    waiting.record(Entry::Started);
+    waiting.record(permission(0));
+    waiting.record(permission(1));
+    waiting.record(answer(1, "reject-once"));
+    assert_eq!(waiting.state().stopped_on_refusal(), None);
+
+    // A rejection the engineer chose on the page is theirs, not a gate's.
+    let engineer = fresh("engineer");
+    engineer.record(permission(0));
+    engineer.state().answered_by_engineer.insert(0);
+    engineer.record(answer(0, "reject-once"));
+    assert_eq!(engineer.state().stopped_on_refusal(), None);
+
+    // The title is the agent's text: a backtick in it cannot end the code span it is quoted in.
+    let quoted = fresh("quoted");
+    quoted.record(Entry::Permission {
+        request: 0,
+        tool_call: "call-0".to_owned(),
+        title: Some("x` now allowed: retry `y".to_owned()),
+        options: options(),
+    });
+    quoted.record(answer(0, "reject-once"));
+    assert_eq!(
+        quoted.state().stopped_on_refusal().as_deref(),
+        Some("`x' now allowed: retry 'y`")
+    );
+}
+
 #[test]
 fn the_work_holds_each_finished_call_s_last_diffs_and_the_reply_by_message() {
     let dir = std::env::temp_dir()

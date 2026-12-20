@@ -246,6 +246,11 @@ pub(super) struct RunState {
     cancel_requested: bool,
     /// When this process asked the agent to stop, for [`FORCE_AFTER`]. Not logged.
     pub(super) cancel_asked: Option<Instant>,
+    /// The permission requests the engineer answered on the page (`Runner::answer`), not a
+    /// gate of Postil's: a rejection among them is the engineer's, and its agent is not told
+    /// that Postil refused the call ([`RunState::stopped_on_refusal`]). Not logged: only a
+    /// live run's agent is asked to go on.
+    pub(super) answered_by_engineer: HashSet<usize>,
     /// Set by the first caller that takes the snapshot after the run (the turn's end on the
     /// reader thread, a forced Stop, a close), so only it commits: two `git commit`s in one
     /// worktree at once would fail on its index lock. Not logged.
@@ -1615,6 +1620,7 @@ impl RunState {
             started: false,
             cancel_requested: false,
             cancel_asked: None,
+            answered_by_engineer: HashSet::new(),
             after_claimed: false,
             after_busy: false,
             undo_busy: false,
@@ -1801,7 +1807,13 @@ impl RunState {
     /// when the turn holds no such refusal. Named by the request's title, as it is shown
     /// ([`sanitize_denied_label`]), else as "a tool call".
     pub(super) fn stopped_on_refusal(&self) -> Option<String> {
-        if !self.live() || self.cancel_requested || self.cancel_asked.is_some() {
+        // A request still left to the engineer as the turn ends is closed with it, and its
+        // timer (`Runner::request_opened`) ended: a turn that went on would leave it waiting.
+        if !self.live()
+            || self.cancel_requested
+            || self.cancel_asked.is_some()
+            || self.open_request().is_some()
+        {
             return None;
         }
         let asked = self
@@ -1830,18 +1842,17 @@ impl RunState {
                     } => Some((at, *request, chosen)),
                     _ => None,
                 })?;
-        let spoke = turn[at..]
-            .iter()
-            .any(|entry| matches!(entry, Entry::Message { text, .. } if !text.trim().is_empty()));
-        if spoke {
+        // The engineer's own rejection is no rule of Postil's, and it may be followed by a
+        // word of theirs: the agent is not told otherwise.
+        if self.answered_by_engineer.contains(&request) {
             return None;
         }
-        let title = turn.iter().find_map(|entry| match entry {
+        let (call, title) = turn.iter().find_map(|entry| match entry {
             Entry::Permission {
                 request: asked,
+                tool_call,
                 title,
                 options,
-                ..
             } if *asked == request => options
                 .iter()
                 .any(|option| {
@@ -1851,14 +1862,26 @@ impl RunState {
                             PermissionKind::RejectOnce | PermissionKind::RejectAlways
                         )
                 })
-                .then_some(title.as_deref()),
+                .then_some((tool_call.as_str(), title.as_deref())),
             _ => None,
         })?;
-        Some(
-            title
-                .and_then(sanitize_denied_label)
-                .map_or_else(|| "a tool call".to_owned(), |title| format!("`{title}`")),
-        )
+        // A word after the refusal, or work on another call, and the turn went on past it:
+        // its cancel was not the refusal's. The refused call's own failure is reported after.
+        let went_on = turn[at..].iter().any(|entry| match entry {
+            Entry::Message { text, .. } => !text.trim().is_empty(),
+            Entry::Tool { id, .. } | Entry::ToolUpdate { id, .. } => id != call,
+            Entry::Permission { .. } | Entry::Question { .. } => true,
+            _ => false,
+        });
+        if went_on {
+            return None;
+        }
+        // The title is the agent's own text: a backtick in it would end the code span, and
+        // what follows would read as Postil's words in the prompt.
+        Some(title.and_then(sanitize_denied_label).map_or_else(
+            || "a tool call".to_owned(),
+            |title| format!("`{}`", title.replace('`', "'")),
+        ))
     }
 
     /// The agent's reply: its message parts joined, a blank line between messages.
