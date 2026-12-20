@@ -2768,6 +2768,62 @@ test("a call an agent ran without asking is a red unread entry in Activity", asy
   );
 });
 
+test("an alert quoting a long command is cut inside its Activity row, and the item and age stay in sight", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const command = `git push https://x-access-token:${"a".repeat(40)}@github.com/o/r.git HEAD:refs/heads/x`;
+  const event = {
+    id: "E10",
+    timestamp: Math.floor(Date.now() / 1000),
+    repoPath: "/r",
+    repoName: "r",
+    kind: "issue",
+    number: 50,
+    title: "Fake-agent unasked probe",
+    url: "https://github.com/o/r/issues/50",
+    revision: "1",
+    priority: "P3",
+    eventKind: "agentUnasked",
+    summary: `An agent ran \u201c${command.slice(0, 80)}\u2026\u201d without asking Postil`,
+    read: false,
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: "/r", name: "r", selected: true, exists: true, lastSynced: 1 }],
+        events: [event],
+        unreadEvents: 1,
+      },
+    });
+  });
+  await openHubView(page);
+  await page.locator(".hub-activity-btn").click();
+  const row = page.locator("#hub-events .hub-event-row");
+  await row.waitFor();
+  const laid = await row.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const [, text, say, age] = node.children;
+    const of = (part) => part.getBoundingClientRect();
+    return {
+      inside: [text, say, age].every((part) => of(part).right <= box.right + 0.5),
+      textWidth: of(text).width,
+      ageWidth: of(age).width,
+      ageText: age.textContent,
+      cut: say.scrollWidth > say.clientWidth,
+      whole: say.title,
+    };
+  });
+  assert.equal(laid.inside, true, "nothing runs past the row");
+  assert.ok(laid.textWidth > 80, `the item keeps room: ${laid.textWidth}`);
+  assert.ok(laid.ageWidth > 0, "the age is in sight");
+  assert.equal(laid.ageText, "just now");
+  assert.equal(laid.cut, true, "the summary is cut");
+  assert.equal(laid.whole, event.summary, "and given whole on hover");
+});
+
 test("a pull request marked ready stays ready when a reply from before its sync comes back, and a mode chosen keeps the focus", async (t) => {
   const { page } = await openProject(t, "plain");
   const pr = {

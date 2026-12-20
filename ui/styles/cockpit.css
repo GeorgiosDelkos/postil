@@ -1361,6 +1361,17 @@ button.sheet-row:hover {
   font-size: var(--fs-sm);
 }
 
+/* An Activity summary can quote a long command (#339): it shrinks and is cut, up to a cap that
+   leaves the item's name room beside it, and the age after it keeps its width. */
+.sheet-row-say.hub-event-say {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sheet-dot {
   width: 8px;
   height: 8px;

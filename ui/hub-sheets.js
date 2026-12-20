@@ -419,10 +419,18 @@ export function fillEvents(sheet, { events, openEvent, markAllRead }) {
     const title = `${event.repoName} #${event.number} · ${event.title}`;
     const text = el("span", "sheet-row-text", title);
     text.title = title;
+    // A summary may quote an agent's command at length (#339): it is cut inside the row, so
+    // the item and the age stay in sight, and given whole on hover.
+    const say = el(
+      "span",
+      `sheet-row-say hub-event-say${alert ? " tone-fail" : ""}`,
+      event.summary,
+    );
+    say.title = event.summary;
     row.append(
       dot(event.read ? "rest" : alert ? "fail" : "work"),
       text,
-      el("span", `sheet-row-say${alert ? " tone-fail" : ""}`, event.summary),
+      say,
       el("span", "sheet-row-say num", formatAge(event.timestamp ?? event.createdAt)),
     );
     row.addEventListener("click", () => {

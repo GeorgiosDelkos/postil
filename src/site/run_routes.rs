@@ -23,9 +23,10 @@ use crate::run::{Ending, Runner};
 
 impl Site {
     /// The replies to `/api/thread` and the routes under it, as [`Site::respond`] gives them:
-    /// a thread's record, and ending it. The record and the merge take `?repo=`, for a
-    /// repository the Hub follows that is not open (issue #311, [`Site::runner_in`]); the rest
-    /// are the open project's.
+    /// a thread's record, and ending it. The record, the merge and the routes whose body is the
+    /// thread alone ([`Site::on_thread`]) take `?repo=`, for a repository the Hub follows that
+    /// is not open (issues #311, #345); the rest are the open project's, and
+    /// [`Site::respond`] refuses them another repository.
     pub(super) fn respond_thread(
         &self,
         path: &str,
@@ -46,21 +47,21 @@ impl Site {
             },
             "/api/thread/apply" => on(method, &Method::POST, "POST", || self.apply_thread(body)),
             "/api/thread/discard" => on(method, &Method::POST, "POST", || {
-                self.on_thread(body, |runner, thread| {
+                self.on_thread(query, body, |runner, thread| {
                     runner.end_thread(thread, Ending::Discard).map(drop)
                 })
             }),
             "/api/thread/pr" => on(method, &Method::POST, "POST", || {
-                self.on_thread(body, Runner::open_pull_request)
+                self.on_thread(query, body, Runner::open_pull_request)
             }),
             "/api/thread/pr/state" => on(method, &Method::POST, "POST", || {
-                self.on_thread(body, Runner::check_pull_request)
+                self.on_thread(query, body, Runner::check_pull_request)
             }),
             "/api/thread/pr/push" => on(method, &Method::POST, "POST", || {
-                self.on_thread(body, Runner::push_pull_request)
+                self.on_thread(query, body, Runner::push_pull_request)
             }),
             "/api/thread/pr/ready" => on(method, &Method::POST, "POST", || {
-                self.on_thread(body, Runner::ready_pull_request)
+                self.on_thread(query, body, Runner::ready_pull_request)
             }),
             "/api/thread/pr/merge" => on(method, &Method::POST, "POST", || {
                 self.merge_pull_request(query, body)
@@ -72,7 +73,7 @@ impl Site {
                 self.resolve_pull_request_conflicts(body)
             }),
             "/api/thread/take-back-merge" => on(method, &Method::POST, "POST", || {
-                self.on_thread(body, |runner, thread| {
+                self.on_thread(query, body, |runner, thread| {
                     runner.take_back_conflict_merge(thread)
                 })
             }),
@@ -114,7 +115,9 @@ impl Site {
             "/api/run/contexts" => on(method, &Method::GET, "GET", || {
                 Ok(to_json(&self.runner()?.contexts()))
             }),
-            "/api/run/cancel" => on(method, &Method::POST, "POST", || self.cancel_run(body)),
+            "/api/run/cancel" => on(method, &Method::POST, "POST", || {
+                self.cancel_run(query, body)
+            }),
             "/api/run/permission" => on(method, &Method::POST, "POST", || {
                 self.answer_permission(query, body)
             }),
@@ -216,10 +219,23 @@ impl Site {
         }
     }
 
-    /// The reply to `POST /api/run/cancel`: stops the run in the body, and answers `{}`.
-    fn cancel_run(&self, body: &[u8]) -> Result<Vec<u8>> {
+    /// The reply to `POST /api/run/cancel`: stops the run in the body, and answers `{}`. With
+    /// `?repo=<path>`, in that repository's live runner, open or in the background, so the Hub
+    /// stops another repository's run in place (issue #340). Only a repository
+    /// [`Site::watched_repo`] accepts is reached, and a Stop never makes a runner: with none
+    /// live there, nothing of it is under way.
+    fn cancel_run(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let request: CancelRun = parse_body(body, Error::BadRequest)?;
-        self.runner()?.cancel(&request.run)?;
+        let runner = match super::http::query_param(query, "repo")? {
+            Some(path) => {
+                let repo = self.watched_repo(&path)?;
+                self.live_runner_at(repo.root()).ok_or_else(|| {
+                    Error::BadRequest(format!("{} is not under way in this window", request.run))
+                })?
+            }
+            None => self.runner()?,
+        };
+        runner.cancel(&request.run)?;
         Ok(b"{}".to_vec())
     }
 
@@ -363,12 +379,36 @@ impl Site {
     }
 
     /// The reply to the `POST` routes under `/api/thread` whose body is the thread alone
-    /// (`discard`, `pr`, `pr/state`, `pr/push`, `pr/ready`): does `act` on that thread with the
-    /// open project's runner, and answers `{}`. A pull request's work is only started, and goes
-    /// on after the reply: `GET /api/thread` shows it.
-    fn on_thread(&self, body: &[u8], act: fn(&Arc<Runner>, &str) -> Result<()>) -> Result<Vec<u8>> {
+    /// (`discard`, `pr`, `pr/state`, `pr/push`, `pr/ready`, `take-back-merge`): does `act` on
+    /// that thread with the open project's runner, or with `?repo=<path>` that repository's,
+    /// and answers `{}`. A pull request's work is only started, and goes on after the reply:
+    /// `GET /api/thread` shows it.
+    ///
+    /// With `?repo=`, only a repository [`Site::watched_repo`] accepts is reached, and only its
+    /// live runner, open or in the background, as a Stop reaches it: none is made, so a discard
+    /// never starts a runner as a side effect, and a repository with none live holds no thread
+    /// this window could end (issue #345).
+    fn on_thread(
+        &self,
+        query: &str,
+        body: &[u8],
+        act: fn(&Arc<Runner>, &str) -> Result<()>,
+    ) -> Result<Vec<u8>> {
         let request: ThreadBody = parse_body(body, Error::BadRequest)?;
-        act(&self.runner()?, &request.thread)?;
+        let runner = match super::http::query_param(query, "repo")? {
+            Some(path) => {
+                let repo = self.watched_repo(&path)?;
+                self.live_runner_at(repo.root()).ok_or_else(|| {
+                    Error::BadRequest(format!(
+                        "thread {} is not open in this window: {} has no runner here",
+                        request.thread,
+                        repo.root().display()
+                    ))
+                })?
+            }
+            None => self.runner()?,
+        };
+        act(&runner, &request.thread)?;
         Ok(b"{}".to_vec())
     }
 
