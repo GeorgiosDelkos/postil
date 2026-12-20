@@ -1168,6 +1168,58 @@ fn a_save_keeps_each_pull_request_s_newest_review_not_yet_posted() {
     assert_eq!(saved.len(), MAX_FINISHED_PIPELINES + 2);
 }
 
+/// A version 1 file, whose decisions hold their options as strings, is read as it is and
+/// saved as the version this build writes, its options then objects; an older Postil, which
+/// reads only version 1, refuses that file rather than reading it as broken.
+#[test]
+fn a_version_1_file_with_string_options_is_read_and_saved_as_version_2() {
+    let dir = TempDir::new("pipeline-v1");
+    let file = dir.path().join("postil/pipelines.json");
+    let mut asked = sample("R1", WorkKind::Issue, PipelineStatus::NeedsDecision, &HARD);
+    asked.decision = Some(crate::lane::DecisionRequest {
+        reason: "Pick".to_owned(),
+        questions: Vec::new(),
+        options: Vec::new(),
+    });
+    let mut json = serde_json::json!({ "version": 1, "pipelines": [asked] });
+    json["pipelines"][0]["decision"]["options"] = serde_json::json!(["400", "422"]);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, json.to_string()).unwrap();
+
+    let read = read_pipelines_summary(&file);
+    assert_eq!(read.len(), 1);
+    let options: Vec<&str> = read[0]
+        .decision
+        .as_ref()
+        .unwrap()
+        .options
+        .iter()
+        .map(|o| o.option.as_str())
+        .collect();
+    assert_eq!(options, vec!["400", "422"]);
+
+    let mut map = load_pipelines(&file);
+    assert_eq!(
+        map.len(),
+        1,
+        "a version 1 file is read, not left as unreadable"
+    );
+    save_pipelines(&file, &mut map);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["version"], PIPELINES_VERSION, "{saved}");
+    assert_eq!(
+        saved["pipelines"][0]["decision"]["options"],
+        serde_json::json!([{"option": "400"}, {"option": "422"}]),
+        "{saved}"
+    );
+    const { assert!(PIPELINES_VERSION > 1) };
+    assert!(matches!(
+        crate::files::load_versioned::<serde_json::Value>(&file, 1),
+        Stored::Newer
+    ));
+}
+
 #[test]
 fn a_file_from_a_newer_postil_is_neither_read_nor_written_over() {
     let dir = TempDir::new("pipeline-newer");

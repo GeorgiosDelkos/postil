@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::{self, AgentChoice};
 use crate::autopilot::AutopilotRule;
 use crate::error::{Error, Result, error_chain};
-use crate::files::{self, Stored, load_versioned};
+use crate::files::{self, Stored};
 use crate::github::closing::{Markup, defuse};
 use crate::github::{self, PrReviewComment, PrReviewVerdict};
 use crate::lane::{
@@ -40,7 +40,15 @@ use crate::sync::lock;
 use crate::thread::Mode;
 use crate::usage::now_secs;
 
-const PIPELINES_VERSION: u32 = 1;
+/// The version of `pipelines.json` this build writes. 2 saves each option of a decision as an
+/// object, `{option, tradeoffs}` ([`lane::DecisionOption`]), where 1 saved a string, which an
+/// older Postil cannot read: it then refuses the file as a newer Postil's, rather than reading
+/// it as broken and saving over it.
+const PIPELINES_VERSION: u32 = 2;
+
+/// Older versions of `pipelines.json` this build reads as they are
+/// ([`store::load_pipelines_file`]).
+const PIPELINES_VERSIONS_READ: [u32; 1] = [1];
 
 /// How many finished (completed, failed or stopped) pipelines `pipelines.json` keeps, the newest;
 /// older ones are dropped as it is saved, with their diff files, so the file every state change
@@ -1417,8 +1425,7 @@ impl Runner {
             return Some(p);
         }
         let file = self.repo.pipelines_file();
-        let Stored::Current(stored) = load_versioned::<PipelinesFile>(&file, PIPELINES_VERSION)
-        else {
+        let Stored::Current(stored) = store::load_pipelines_file::<PipelinesFile>(&file) else {
             return None;
         };
         stored.pipelines.into_iter().find(|p| p.id == id)
@@ -2954,8 +2961,7 @@ impl Runner {
         }
         let file = self.repo.pipelines_file();
         let _guard = files::lock(&pipelines_lock_file(&file)).ok();
-        let Stored::Current(stored) = load_versioned::<PipelinesFile>(&file, PIPELINES_VERSION)
-        else {
+        let Stored::Current(stored) = store::load_pipelines_file::<PipelinesFile>(&file) else {
             return None;
         };
         let mut theirs = stored.pipelines.into_iter().find(|p| p.id == id)?;
@@ -3025,8 +3031,7 @@ impl Runner {
     /// Merges any pipelines on disk that another window created or updated into `map` (called
     /// under `pipelines.lock` before deletion checks).
     fn refresh_pipelines_from_disk(file: &Path, map: &mut HashMap<String, PipelineRun>) {
-        let Stored::Current(stored) = load_versioned::<PipelinesFile>(file, PIPELINES_VERSION)
-        else {
+        let Stored::Current(stored) = store::load_pipelines_file::<PipelinesFile>(file) else {
             return;
         };
         let ours = std::process::id();

@@ -1020,6 +1020,30 @@ fn parse_decision_request_reads_labels_descriptions_and_mixed_options() {
     );
 }
 
+/// An option's other fields are its tradeoffs when it names none (`pros` and `cons`), and
+/// tradeoffs written as an object keep their text.
+#[test]
+fn parse_decision_request_keeps_pros_cons_and_object_tradeoffs() {
+    let reply = r#"```json
+{
+  "needsDecision": true,
+  "reason": "r",
+  "options": [
+    {"option": "A", "pros": "cheap", "cons": "slow"},
+    {"name": "B", "tradeoffs": {"pros": "fast", "cons": ["costly", "new"]}}
+  ]
+}
+```"#;
+    let req = parse_decision_request(reply).expect("decision request parsed");
+    assert_eq!(
+        req.options,
+        vec![
+            traded("A", "cons: slow; pros: cheap"),
+            traded("B", "cons: costly; new; pros: fast"),
+        ]
+    );
+}
+
 /// A decision that gives questions but no reason still reaches the engineer; one whose
 /// block is not JSON, or says nothing, is told apart from a reply that asks nothing.
 #[test]
@@ -1046,13 +1070,26 @@ fn decision_escalation_tells_an_unreadable_block_from_none() {
     );
     assert_eq!(parse_decision_request(broken), None);
 
-    // A decision block that reads, before a last block that does not.
+    // A decision block that reads, before a last block that is not JSON at all: that last
+    // block is passed over by no reader, so the earlier one (a draft or a quoted example, it
+    // may be) does not ask, which would put the turn's edits back; it reads as unreadable.
     let then_broken = "```json\n{\"needsDecision\": true, \"reason\": \"x\"}\n```\n\n\
                        ```json\n{\"steps\": [],}\n```";
-    assert!(matches!(
-        decision_escalation(then_broken),
-        Some(Escalation::Asked(_))
-    ));
+    let Some(Escalation::Unreadable(why)) = decision_escalation(then_broken) else {
+        panic!("a decision before a broken last block does not ask");
+    };
+    assert!(
+        why.starts_with("the reply's last ```json block does not parse: "),
+        "{why}"
+    );
+    assert_eq!(parse_decision_request(then_broken), None);
+    // One set to false there asks nothing at all.
+    assert_eq!(
+        decision_escalation(
+            "```json\n{\"needsDecision\": false}\n```\n\n```json\n{\"steps\": [],}\n```"
+        ),
+        None
+    );
 
     let empty = "```json\n{\"needsDecision\": true}\n```";
     assert!(matches!(
@@ -1095,9 +1132,45 @@ fn decision_prompt_names_each_field_s_type() {
          brief tradeoffs"
     ));
     let example = &DECISION_BLOCK[DECISION_BLOCK.find("{\"needsDecision\"").unwrap()..];
-    let example = example.trim_end_matches('.').replace("...", "x");
-    let parsed: serde_json::Value = serde_json::from_str(&example).unwrap();
+    let example = example.trim_end_matches('.');
+    let parsed: serde_json::Value = serde_json::from_str(example).unwrap();
     assert!(parsed["options"][0]["tradeoffs"].is_string(), "{parsed}");
+    // The example, fenced as the prompt asks, reads as a decision.
+    let fenced = format!("```json\n{example}\n```");
+    assert!(parse_decision_request(&fenced).is_some(), "{fenced}");
+
+    // The three prompts that may end in a decision all give this one wording.
+    for rules in [follow_up_rules(false), follow_up_rules(true)] {
+        assert!(rules.contains(DECISION_BLOCK), "{rules}");
+    }
+    let task = TaskContext {
+        kind: WorkKind::PullRequest,
+        number: 7,
+        title: "t".to_owned(),
+        body: "b".to_owned(),
+        url: String::new(),
+        labels: Vec::new(),
+        base_branch: Some("main".to_owned()),
+        head_branch: Some("fix".to_owned()),
+        diff: None,
+        evaluation: None,
+    };
+    for resolve_conflicts in [false, true] {
+        let inputs = ImplementInputs {
+            lane: Lane::Easy,
+            plan: None,
+            accepted_proposals: &[],
+            extra_instructions: None,
+            ci_context: None,
+            with_team_memory_hint: false,
+            resolve_conflicts,
+            conflict_base_oid: None,
+            writes_pull_request: false,
+        };
+        let prompt = issue_implement_prompt(&task, &MemoryBlock::default(), &inputs);
+        assert!(prompt.contains(DECISION_BLOCK), "{prompt}");
+        assert!(!prompt.contains("array of viable options"), "{prompt}");
+    }
 }
 
 #[test]

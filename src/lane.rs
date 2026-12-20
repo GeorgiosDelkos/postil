@@ -1116,9 +1116,6 @@ pub(crate) fn pull_request_ask_of_judge() -> String {
     )
 }
 
-/// What a pipeline's implementer is told of GitHub: nothing there is its to change, and what
-/// it finds beside its task goes in its reply. The permission gate refuses the commands
-/// named when the agent asks for them (`is_github_write_tool_call` in `run/events.rs`).
 /// How an implementer that stops for the engineer's decision writes it, which
 /// [`parse_decision_request`] reads. Each option is one object with its tradeoffs beside it, so
 /// that an agent that has tradeoffs to tell has one place to put them.
@@ -1130,6 +1127,9 @@ const DECISION_BLOCK: &str = "one JSON object in a code block fenced as json wit
      \"reason\": \"...\", \"questions\": [\"...\"], \"options\": [{\"option\": \"...\", \
      \"tradeoffs\": \"...\"}]}.";
 
+/// What a pipeline's implementer is told of GitHub: nothing there is its to change, and what
+/// it finds beside its task goes in its reply. The permission gate refuses the commands
+/// named when the agent asks for them (`is_github_write_tool_call` in `run/events.rs`).
 const GITHUB_LEFT_ALONE: &str = "Leave GitHub alone: open, close, edit or comment on no issue \
      or pull request, change no label, make no release, start or rerun no workflow, and push \
      nothing (no `gh issue create`, `gh pr create`, `gh pr comment`, `gh release create`, \
@@ -1490,20 +1490,24 @@ pub(crate) fn parse_decision_request(reply: &str) -> Option<DecisionRequest> {
 /// has no `needsDecision` block, or one set to false. Options are read as strings or as objects
 /// with an option (or label, title, name) and tradeoffs (or description, details); questions as
 /// strings or objects with a question (or text).
+///
+/// Only a block [`crate::review::last_json_block`] finds is `Asked`: a `needsDecision` block it
+/// passes over (one before a last block that is not JSON at all, which may be a draft or a
+/// quoted example) is `Unreadable`, never `Asked`, since a turn that asks has its edits put back
+/// (`run/events.rs`).
 pub(crate) fn decision_escalation(reply: &str) -> Option<Escalation> {
     let raw = match crate::review::last_json_block::<JsonObject<RawDecisionRequest>>(reply) {
         Ok(JsonObject(raw)) => raw,
-        Err(_) => match decision_block(reply)? {
-            Ok(raw) => raw,
-            Err(why) => return Some(Escalation::Unreadable(why)),
-        },
+        Err(last) => {
+            let why = match decision_block(reply)? {
+                Ok(raw) if !asks_decision(&raw) => return None,
+                Ok(_) => last,
+                Err(why) => why,
+            };
+            return Some(Escalation::Unreadable(why));
+        }
     };
-    let asks = match &raw.needs_decision {
-        serde_json::Value::Bool(asks) => *asks,
-        serde_json::Value::String(text) => text.trim().eq_ignore_ascii_case("true"),
-        _ => false,
-    };
-    if !asks {
+    if !asks_decision(&raw) {
         return None;
     }
     let questions = decision_items(&raw.questions, &["question", "text"], &[]);
@@ -1528,6 +1532,15 @@ pub(crate) fn decision_escalation(reply: &str) -> Option<Escalation> {
         questions: questions.into_iter().map(|item| item.option).collect(),
         options,
     }))
+}
+
+/// Whether a `needsDecision` block asks: `true`, or the string `"true"`.
+fn asks_decision(raw: &RawDecisionRequest) -> bool {
+    match &raw.needs_decision {
+        serde_json::Value::Bool(asks) => *asks,
+        serde_json::Value::String(text) => text.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    }
 }
 
 /// The `needsDecision` block of `reply`, read on its own when the reply's JSON blocks could
@@ -1555,13 +1568,14 @@ fn decision_block(reply: &str) -> Option<std::result::Result<RawDecisionRequest,
 }
 
 /// The entries of a list an escalation gives, each a string or an object: its text is under
-/// the first of `names` the object has, and its tradeoffs under the first of `notes`. An
-/// object with neither is kept as its own text values, `key: value`, so no part of what the
-/// agent wrote is dropped. A lone string or object is read as a list of one.
+/// the first of `names` the object has, and its tradeoffs under the first of `notes`, or else
+/// are its other fields (`pros` and `cons`, say). An object with no name is kept as its own
+/// text values, `key: value`, so what the agent wrote is not dropped. A lone string or object
+/// is read as a list of one.
 fn decision_items(
     value: &serde_json::Value,
-    names: &[&str],
-    notes: &[&str],
+    names: &[&'static str],
+    notes: &[&'static str],
 ) -> Vec<DecisionOption> {
     let items = match value {
         serde_json::Value::Array(items) => items.as_slice(),
@@ -1577,19 +1591,26 @@ fn decision_items(
                     tradeoffs: None,
                 });
             };
-            let first = |keys: &[&str]| {
-                keys.iter()
-                    .find_map(|key| fields.get(*key).and_then(decision_text))
+            let first = |keys: &[&'static str]| {
+                keys.iter().find_map(|&key| {
+                    let text = fields.get(key).and_then(decision_text)?;
+                    Some((key, text))
+                })
             };
-            let tradeoffs = first(notes);
-            let option = first(names).or_else(|| {
+            // The text values of the fields but those of `skip`, as `key: value`.
+            let rest = |skip: &[&str]| {
                 let rest: Vec<String> = fields
                     .iter()
-                    .filter(|(key, _)| !notes.contains(&key.as_str()))
+                    .filter(|(key, _)| !skip.contains(&key.as_str()))
                     .filter_map(|(key, value)| decision_text(value).map(|v| format!("{key}: {v}")))
                     .collect();
                 (!rest.is_empty()).then(|| rest.join("; "))
-            });
+            };
+            let named = first(names);
+            let tradeoffs = first(notes)
+                .map(|(_, text)| text)
+                .or_else(|| named.as_ref().and_then(|(key, _)| rest(&[key])));
+            let option = named.map(|(_, text)| text).or_else(|| rest(notes));
             match (option, tradeoffs) {
                 (Some(option), tradeoffs) => Some(DecisionOption { option, tradeoffs }),
                 (None, Some(option)) => Some(DecisionOption {
@@ -1603,7 +1624,8 @@ fn decision_items(
 }
 
 /// A value of an escalation as trimmed text: a string, a number or a boolean as written, a
-/// list of strings joined. `None` when that is empty or the value is an object.
+/// list's entries joined, an object's as `key: value` (tradeoffs written as `{pros, cons}`,
+/// say). `None` when that is empty.
 fn decision_text(value: &serde_json::Value) -> Option<String> {
     let text = match value {
         serde_json::Value::String(text) => text.trim().to_owned(),
@@ -1614,7 +1636,12 @@ fn decision_text(value: &serde_json::Value) -> Option<String> {
             .filter_map(decision_text)
             .collect::<Vec<_>>()
             .join("; "),
-        serde_json::Value::Null | serde_json::Value::Object(_) => String::new(),
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .filter_map(|(key, value)| decision_text(value).map(|text| format!("{key}: {text}")))
+            .collect::<Vec<_>>()
+            .join("; "),
+        serde_json::Value::Null => String::new(),
     };
     (!text.is_empty()).then_some(text)
 }
