@@ -47,7 +47,8 @@ enum Batch<'a> {
     Changes,
     /// An issue as it stands once the evaluation it waited for since `since` was applied:
     /// the lane and priority it gave may match a rule the issue's event did not
-    /// (`catch_up.rs`). Only launched, never queued.
+    /// (`catch_up.rs`). A launch is taken up as an event's: launched, or queued while
+    /// Autopilot is paused or has no room.
     Evaluated { since: u64 },
     /// Items as they stand, considered for `rules` since `since`, when Autopilot, or each of
     /// them, was turned on (`catch_up.rs`). Only launched, never queued.
@@ -253,6 +254,16 @@ impl Site {
                     // its event would.
                     if matches!(batch, Batch::Evaluated { .. })
                         && matches!(matched, RuleMatch::Skip { .. })
+                    {
+                        changed |= self.take_up(item, matched, &settings, &mut room);
+                        continue;
+                    }
+                    // What the evaluation makes a rule launch is launched, or queued, as its
+                    // event's launch would be: an event awaited it, so it is no backlog, and
+                    // what waits for Resume or a free slot must show in the sheet and outlast
+                    // a restart.
+                    if matches!(batch, Batch::Evaluated { .. })
+                        && matches!(matched, RuleMatch::Launch(_))
                     {
                         changed |= self.take_up(item, matched, &settings, &mut room);
                         continue;

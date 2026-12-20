@@ -2183,10 +2183,12 @@ engineer turns on one by one.
   most 256 such issues are awaited at once): the background evaluator evaluates every stale
   issue in turn, whether Autopilot is on or not, and taking each up would catch up on the
   backlog unasked. Such an issue is considered as it stands, an entry of the rule at its
-  revision, or a skip it recorded at any, being nothing new; it is launched, never queued,
-  and nothing is recorded of a wait: what has no room, or waits, and an issue whose
-  evaluation landed while a launch held Autopilot's lock (the evaluation's thread does not
-  wait for it), is looked at again at the scheduler's ticks, for 15 minutes at most. The
+  revision, or a skip it recorded at any, being nothing new. Its launch is taken up as its
+  event's would be: launched, or, while Autopilot is paused or has no room, queued and
+  recorded, so that it shows in the sheet, outlasts a restart and launches at Resume or once
+  a slot frees up. What else waits is not recorded: it, and an issue whose evaluation landed
+  while a launch held Autopilot's lock (the evaluation's thread does not wait for it), is
+  looked at again at the scheduler's ticks, for 15 minutes at most. The
   evaluation tells a duplicate by the other issues' titles, not their bodies,
   and only among the newest 50; what it misses is built.
 
