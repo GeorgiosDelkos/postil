@@ -8091,6 +8091,30 @@ test("a lane opens its item at the stage that waits, the stages step by click an
   await page.locator("#toggle-hub").click();
   await hub.locator(".hub-home").waitFor({ state: "visible" });
 
+  // Activity closed with Escape gives the focus to the page, not back to the bell: Space then
+  // opens the next lane, as after Usage or Settings, and not Activity again (#260).
+  const bell = page.locator(".hub-activity-btn");
+  const events = page.locator("#hub-events");
+  await bell.focus();
+  await page.keyboard.press("Enter");
+  await events.waitFor();
+  // WebKit gives the focus back to the button that opened a modal dialog as it closes, before
+  // its `close` event: done here too, so that the test holds whether or not the engine did.
+  await page.evaluate(() => {
+    const giveBack = (event) => {
+      if (event.target.id === "hub-events") document.querySelector(".hub-activity-btn").focus();
+    };
+    window.addEventListener("close", giveBack, { capture: true, once: true });
+  });
+  await page.keyboard.press("Escape");
+  await events.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+  await page.keyboard.press("Space");
+  await hub.locator(".item-title").waitFor();
+  assert.equal(await events.isVisible(), false);
+  await page.locator("#toggle-hub").click();
+  await hub.locator(".hub-home").waitFor({ state: "visible" });
+
   // The open notes' lane shows the notes inline, and
   // drilling into a note keeps its breadcrumb visible and survives live run updates.
   await openLane(page, "open-notes");

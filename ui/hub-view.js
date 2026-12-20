@@ -1530,10 +1530,21 @@ export function hubView({
 
   // ---- The sheets and the bell ---------------------------------------------------------------
 
+  // A sheet that closes hands the focus to the page, as Usage and Settings do, not back to the
+  // button that opened it: Space is the Hub's key for the next lane, and a bell that kept the
+  // focus would take it and open Activity again. The dialog gave the focus back before its
+  // `close` event, so it is let go only where it was given back: a sheet whose row moved the
+  // focus on keeps it there.
+  let sheetOpener = null;
+  const letFocusGo = () => {
+    const opener = sheetOpener;
+    sheetOpener = null;
+    if (opener && document.activeElement === opener) opener.blur();
+  };
   const sheets = {
-    repos: sheet({ dialogEl: reposDialogEl, title: "Repositories" }),
-    autopilot: sheet({ dialogEl: autopilotDialogEl, title: "Autopilot" }),
-    events: sheet({ dialogEl: eventsDialogEl, title: "Activity" }),
+    repos: sheet({ dialogEl: reposDialogEl, title: "Repositories", onClose: letFocusGo }),
+    autopilot: sheet({ dialogEl: autopilotDialogEl, title: "Autopilot", onClose: letFocusGo }),
+    events: sheet({ dialogEl: eventsDialogEl, title: "Activity", onClose: letFocusGo }),
   };
 
   const bell = iconButton("bell", "Activity", () => {
@@ -1555,6 +1566,7 @@ export function hubView({
 
   function openSheet(name) {
     fillSheet(name);
+    if (!sheets[name].isOpen()) sheetOpener = document.activeElement;
     sheets[name].open();
   }
 

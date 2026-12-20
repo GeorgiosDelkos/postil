@@ -180,7 +180,9 @@ Rules for this app:
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
   anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
-  activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`).
+  activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`). A sheet that closes leaves
+  the focus with the page, as Usage and Settings do, not on the button that opened it: Space
+  then opens the next lane that waits, where a focused bell would open Activity again.
 - **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by
   dragging the divider in the gap beside them, or with the arrow keys on a focused divider;
   a double-click resets one. The rail holds the file list and its filter, in Code only;
