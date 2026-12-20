@@ -215,8 +215,14 @@ Rules for this app:
   or failed on GitHub, shows in the stage itself, a refusal until the thread is pushed, marked
   ready or moves on. With commits to push, conflicts or work out of date, Merge… opens the
   work, whose dock deals with them. With no such work, Merge is not offered and Merge on
-  GitHub leads. An item of another repository offers to switch to it: the thread's merge acts
-  in the open project's runner only. The item gone once merged, the focus goes to the Hub's
+  GitHub leads. An item of another repository merges in place too (issue #311): the thread
+  that opened its pull request, known from its pipeline's summary (its thread open or evicted,
+  its pull request open: `mergesElsewhere`, `elsewhereMergeId`), is merged with
+  `POST /api/thread/pr/merge?repo=<path>` in that repository's runner, which refuses it as it
+  refuses the open project's (commits not pushed, the pull request not open, work under way,
+  its head moved since the last push: `--match-head-commit`), and the stage reads the thread
+  with `GET /api/thread?id=…&repo=` while the merge is under way. With commits to push there,
+  Switch to it stays the way. The item gone once merged, the focus goes to the Hub's
   home. The Merge stage's line follows the same rule: "Regular merge commit" where Merge is
   offered, "Merge it on GitHub" where it is not.
 - **Passing checks let a pull request be merged, not reviewed.** A ready pull request whose
@@ -684,6 +690,28 @@ otherwise sends its questions (`AskUserQuestion`) as permission requests, which 
 would wave through unanswered (checked in claude-agent-acp at 130fbbc, `src/v1/acp-agent.ts`).
 How Grok asks a question is not checked yet.
 
+An agent that ends its turn as cancelled on one of those refusals, saying nothing after it,
+is told so and asked to go on, in the same session (`ask_to_go_on`, `src/run/events.rs`;
+logged as `goOnAsked`; Hub evaluations do the same in `src/hub/eval.rs`). Grok (1.0.116) ends
+its whole turn on any rejected permission request (issue #295): its own documentation says
+rejecting a permission card "ends the turn and refuses the call", and every rejecting option
+it offers does, `reject_once` ("No, and tell Grok what to do differently") included. Its
+`reject_always` options would also save a deny rule into the engineer's Grok settings for the
+project, and its MCP requests offer `reject_once` alone. So an ask, a reviewer or a Plan
+Judge on Grok stopped at its first try at a fetch, a command or an MCP tool that writes, with
+no answer. The note (`go_on_prompt`) says the call was refused, that it will be refused again
+in any form, and to finish the task without it; the gate is not lifted, and the refused call
+is not retried for the agent. A run's agent is asked at most three times
+(`GO_ON_LIMIT`): one that still stops ends its run as stopped, and a pipeline's stage then
+says which refusal it stopped on. A Stop of the engineer's is never answered this way, nor a
+rejection the engineer chose on the page, nor a turn that went on past the refusal (a word, or
+another call) before it ended, nor one that ends with a request still left to the engineer.
+
+The hippius-mem allowlist is not widened for Grok. Grok's MCP permission requests carry no
+arguments (`rawInput`), so a `taste` call cannot be told from one that appends, sets or
+accepts team taste, and an MCP tool can do anything its server lets it: a `taste` call that
+shows no reading `action` stays refused, and the agent goes on without it.
+
 Grok (1.0.116) asks only in its ask mode. In Auto mode, which it takes from the engineer's own
 settings (a Claude `defaultMode` of `"auto"` in `~/.claude/settings.json` is enough), its own
 classifier decides each tool call: it tells `_x.ai/session_notification` `pending_interaction`
@@ -998,13 +1026,15 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   is that process's).
 - **A route that names a repository** (`?repo=<path>` on `/api/run` (GET), `/api/run/permission`,
   `/api/run/question`, `/api/pipelines`, `/api/lane/start`, `/api/lane/resolve-conflicts`,
-  `/api/lane/retry`, `/api/lane/gate/approve` and `/gate/revise`, and the body's `repo` of
+  `/api/lane/retry`, `/api/lane/gate/approve` and `/gate/revise`, `/api/thread` (GET) and
+  `/api/thread/pr/merge`, and the body's `repo` of
   `/api/lane/gate/discard`) reaches only the open project or a repository the Hub follows, by
   the path given and by its root: any other folder, a subdirectory of a followed repository
   included, is refused with 403 (`Error::NotWatched`) before any runner is made. A start, a
   retry, a gate or a read of its pipelines (the plan sheet's) makes the repository's
-  background runner when none is live, as a gate waits in the pipelines file across a restart;
-  an answer or a run's read never does, as no run of it can wait then. What Postil answers itself or refuses
+  background runner when none is live, as a gate waits in the pipelines file across a restart,
+  and so does a merge, which a runner does; an answer or a run's read never does, as no run of
+  it can wait then, nor a thread's read, which reads the threads file when no runner is live. What Postil answers itself or refuses
   (`auto_answer`, a read-only stage's edits, a pipeline's merge and push) is the runner's, and
   holds whoever answers.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
@@ -2513,7 +2543,8 @@ engineer turns on one by one.
   lane shows on the Hub under Agents, under its repository's head, and what waits in it under
   You, as for Autopilot's. That runner's limits on agents and worktrees apply, and Autopilot
   counts the run among every live runner's. A plan of the Planning Mode already ran in its
-  repository's runner without a switch. What still opens the repository: following a run's stream and
+  repository's runner without a switch, and a pull request is merged from its Merge stage in
+  place (issue #311). What still opens the repository: following a run's stream and
   its thread's page (the diff, Open PR, Push, a `needsDecision` escalation's answer), which
   read the open project's runs and threads; and anything of a pipeline another Postil
   process runs, whose runner no route of this one can reach. A project

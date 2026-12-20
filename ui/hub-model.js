@@ -335,6 +335,16 @@ export function opensHere(pipeline, thread) {
   return Boolean(thread.pullRequest) && ["open", "evicted"].includes(thread.state);
 }
 
+// Whether `pipeline`, of a repository that is not open (its `HubPipelineSummary`, as the Hub
+// reads no thread there), can merge the pull request its thread opened, in place (issue #311):
+// a pipeline of this Postil, not run by another, its thread open or evicted and that pull
+// request open. The server refuses all the same what it finds otherwise.
+export function mergesElsewhere(pipeline) {
+  if (!pipeline?.id || pipeline.runsElsewhere) return false;
+  const works = ["open", "evicted"].includes(pipeline.threadState);
+  return works && pipeline.pullRequest?.state === "open";
+}
+
 // Whether the open project, `open` (`api/repo`'s reply), is off the Hub that lists `repos`
 // (`api/hub`'s), so that the page says why its issues are not there: opening it did not list
 // it, having no remote on GitHub, or being the last project, reopened at start after it was
@@ -565,6 +575,13 @@ export function buildUnifiedHubModel({
         if (parentPrNum === primaryPr.number && opensHere(parent.pipeline, parent.thread)) {
           primaryPr.openedBy = parent.pipeline;
           if (!primaryPr.pipeline?.writablePr) primaryPr.prThread = parent.thread;
+        } else if (
+          !isActiveRepo &&
+          parentPrNum === primaryPr.number &&
+          mergesElsewhere(parent.pipeline)
+        ) {
+          // In a repository not open, no thread is read: its pipeline's summary says the same.
+          primaryPr.openedBy = parent.pipeline;
         }
         parent.linkedPrItem = primaryPr.hubItem;
         parent.prReviewPipeline = primaryPr.pipeline;

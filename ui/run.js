@@ -321,6 +321,14 @@ function foldMore(base, entries) {
           text: `The agent ended its turn with no report (${entry.problem}), so Postil asked it for one.`,
         });
         break;
+      case "goOnAsked":
+        // The agent ended its turn on a call Postil refused, and Postil asked it to go on
+        // without it (src/run/events.rs, `ask_to_go_on`): the run goes on with that turn.
+        items.push({
+          type: "notice",
+          text: `The agent stopped when Postil refused ${entry.refused}, so Postil asked it to go on without it.`,
+        });
+        break;
       case "failed":
         items.push({ type: "error", text: entry.error });
         break;
