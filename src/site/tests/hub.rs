@@ -4860,10 +4860,11 @@ fn an_evaluation_no_event_awaited_takes_nothing_up() {
     assert!(!site.catch_up_autopilot(), "nothing left");
 }
 
-/// An evaluated issue an event awaited, with no room for its launch, is not queued: it is
-/// launched at a later tick, once there is room.
+/// An evaluated issue an event awaited, with no room for its launch, is queued as its
+/// event's launch would be: the sheet counts it, nothing is left in memory to lose at a
+/// restart, and the queue launches it once a slot frees up.
 #[test]
-fn an_awaited_evaluation_with_no_room_is_launched_later_unqueued() {
+fn an_awaited_evaluation_with_no_room_is_queued_and_launched_later() {
     let repo = TempRepo::new("autopilot-evaluated-no-room");
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
@@ -4894,13 +4895,15 @@ fn an_awaited_evaluation_with_no_room_is_launched_later_unqueued() {
         .expect("still open");
     site.consider_evaluated_issue(&evaluated);
     let view = get_json(&site, AUTOPILOT);
-    assert_eq!(said_of(&site, 24), [], "{view}");
-    assert_eq!(view["pendingCount"], 0, "{view}");
-    assert!(site.catch_up_autopilot(), "left for a later tick");
+    let outcomes: Vec<String> = said_of(&site, 24).into_iter().map(|(o, _)| o).collect();
+    assert_eq!(outcomes, ["deferredConcurrency"], "{view}");
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(view["pending"][0]["number"], 24, "{view}");
+    assert!(!site.catch_up_autopilot(), "nothing left in memory");
 
     let runner = site.runner_for_repo(&repo.root).unwrap();
     wait_until_completed(&runner, 23);
-    assert!(!site.catch_up_autopilot());
+    site.drain_pending_autopilot();
     assert_eq!(launches_of(&site, 24), 1, "{}", get_json(&site, AUTOPILOT));
     wait_until_completed(&runner, 24);
 }
