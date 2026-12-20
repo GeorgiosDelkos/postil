@@ -39,7 +39,8 @@ edits in isolated worktrees.
    dropped on the window opens too. A folder outside any repository gets an offer to make it one (`git init`). One
    window shows one project; opening another replaces it, and the project name in the top bar
    leads back to the projects. The file list comes from `git ls-files` plus untracked
-   files that are not ignored.
+   files that are not ignored; the tree also keeps each file deleted and not yet committed,
+   whether only on the disk or staged (`git rm`, a rename's source), with its `D`.
 2. **Read.** A file tree on the left, a fuzzy finder on `Cmd-P`, one code pane with syntax colors.
    Diff in the dock shows every uncommitted change against `HEAD` (against nothing before the first
    commit), new files included unless git cannot read them all, which the view then says, in the
@@ -524,7 +525,10 @@ The app runs the `git` binary. No libgit2, no gitoxide.
   (the mode marks submodules and the tag skip-worktree entries; the list leaves out both a
   submodule and a skip-worktree file that is not on disk)
   and `--others --exclude-standard` for the untracked ones. Callers that ask at the same time
-  share one pair of calls (`Repo::files`).
+  share one pair of calls (`Repo::files`). `GET /api/repo` adds to it each path `git status`
+  has as deleted that the index no longer holds (a `git rm`, a rename's source:
+  `repo::with_staged_deletions`), so the tree shows a staged deletion as it shows one only on
+  the disk; `Repo::files` itself, which the map and the definitions read, leaves them out.
 - Snapshot before a run: `git add -A` and `git write-tree` against a temporary index file
   (`GIT_INDEX_FILE`). This captures the whole working tree, untracked files included, as one tree
   hash, and touches neither the real index nor the working tree.
