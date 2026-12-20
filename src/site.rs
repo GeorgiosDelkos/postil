@@ -1416,6 +1416,7 @@ impl Site {
             (branch, memory_repo, files_and_status)
         });
         let (files, file_status) = files_and_status?;
+        let files = crate::repo::with_staged_deletions(files, &file_status);
         let info = RepoInfo {
             name: repo.name(),
             root: repo.root().to_string_lossy().into_owned(),

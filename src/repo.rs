@@ -364,6 +364,26 @@ impl<T> Drop for Leader<'_, T> {
 /// What [`Repo::files_and_statuses`] gives: the files, and each changed one's status code.
 type FilesAndStatuses = (Vec<String>, HashMap<String, String>);
 
+/// `files`, sorted, with each path `statuses` has as deleted that it lacks: a file removed with
+/// `git rm` and a rename's source, which the index no longer holds, so the file tree shows
+/// them with their `D` as it shows a file deleted only on the disk. The common case, where
+/// every deleted path is already listed, adds nothing and sorts nothing.
+pub(crate) fn with_staged_deletions(
+    mut files: Vec<String>,
+    statuses: &HashMap<String, String>,
+) -> Vec<String> {
+    let gone: Vec<String> = statuses
+        .iter()
+        .filter(|(path, code)| *code == "D" && files.binary_search(path).is_err())
+        .map(|(path, _)| path.clone())
+        .collect();
+    if !gone.is_empty() {
+        files.extend(gone);
+        files.sort_unstable();
+    }
+    files
+}
+
 /// Cached stamps for [`Repo::snapshot`]: real index, snapshot index, and all known ignore files.
 #[derive(Debug, PartialEq, Eq)]
 struct SnapshotStamps {

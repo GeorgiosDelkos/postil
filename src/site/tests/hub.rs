@@ -575,6 +575,7 @@ fn pr_draft_comments_keep_their_commit_and_a_newer_postil_s_are_left_alone() {
 fn search_working_diff_and_file_status_routes_work() {
     let repo = TempRepo::new("search-and-working-diff");
     repo.write("src/demo.rs", "fn needle_target() {}\nfn other() {}\n");
+    repo.write("gone.txt", "removed with git rm\n");
     let (site, _nudges) = run_site(&repo, "echo");
 
     // Modify tracked file & add untracked file.
@@ -584,10 +585,20 @@ fn search_working_diff_and_file_status_routes_work() {
     )
     .unwrap();
     std::fs::write(repo.root.join("notes.txt"), "untracked\n").unwrap();
+    repo.git(&["rm", "--quiet", "gone.txt"]);
 
     let info = get_json(&site, "postil://localhost/api/repo");
     assert_eq!(info["fileStatus"]["src/demo.rs"], "M");
     assert_eq!(info["fileStatus"]["notes.txt"], "?");
+    // A staged deletion stays in the tree's files, as one only on the disk does.
+    assert_eq!(info["fileStatus"]["gone.txt"], "D");
+    assert!(
+        info["files"]
+            .as_array()
+            .unwrap()
+            .contains(&"gone.txt".into()),
+        "{info}"
+    );
 
     let search = get_json(&site, "postil://localhost/api/search?q=needle_target");
     let matches = search["matches"].as_array().unwrap();
