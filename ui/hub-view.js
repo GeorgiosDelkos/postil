@@ -3703,6 +3703,10 @@ export function hubView({
     selectWorkKey(key, opts) {
       selectWorkKeyInternal(key, opts);
     },
+    // Shows stage `id` of the item on screen.
+    pickStage(id) {
+      if (ui.selectedId) selectStageForItem(ui.selectedId, id);
+    },
     // The Hub changed on the server: it is read again, shown or not.
     changed: refreshInBackground,
     findPrItem,

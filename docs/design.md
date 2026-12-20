@@ -2279,9 +2279,14 @@ engineer turns on one by one.
   a repository this window holds no project for is only stopped in its file; its thread is
   discarded from that project. A pipeline whose thread ended so, or was discarded or applied
   since, has no worktree for a stage to run in: its Retry is refused, saying to start a new
-  lane, and not offered (its card says Discarded). An issue whose plan was discarded reads on
-  the Hub as one not started: its Triage stage and the lane picker lead, and its last-run row
-  says the lane was discarded. The pipeline stays Stopped; the thread's state tells it apart
+  lane, and not offered: its card says Discarded, and its dock's Start a new lane shows the
+  item's Triage, where the lane picker is. An issue whose lane was discarded without a pull
+  request of its own (at its Plan Gate, or after a Stop while it built, or once it finished)
+  reads on the Hub as one not started: its Triage stage and the lane picker lead, its row
+  waits at Triage, the stage it was discarded at says so ("Build discarded (Middle lane,
+  R7)"), and its last-run row says the lane was discarded. A lane whose thread opened a pull
+  request keeps its stages, even once a merge from the page discarded its thread (#256,
+  #269). The pipeline stays Stopped; the thread's state tells it apart
   (`threadState` on the Hub), so one discarded before this reads the same. Stopping a run of the
   pipeline's thread stops the pipeline, but not one waiting at its gate: the run stopped then is
   a follow-up the engineer asked. A pull request's review is of its head as fetched

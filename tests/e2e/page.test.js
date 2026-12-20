@@ -566,6 +566,118 @@ test("a stage of the row leaves a stage pill's run, whose dock leads to the item
   await shown("open_pr").waitFor();
 });
 
+test("an issue whose lane was discarded while it built reads as not started, its lane picker in reach (#269)", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const hubItem = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "issue",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "middle",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  const issues = [
+    { ...hubItem, number: 12, title: "Round the fees", url: "https://github.com/o/r/issues/12" },
+    { ...hubItem, number: 11, title: "Publish the fees", url: "https://github.com/o/r/issues/11" },
+  ];
+  const implementer = (runId, status) => ({
+    kind: "implement",
+    label: "Implementer",
+    agent: "Fake",
+    status,
+    runId,
+    index: 0,
+  });
+  // Stopped while its Implementer ran, then discarded: its thread is gone.
+  const discarded = {
+    id: "R70",
+    lane: "middle",
+    kind: "issue",
+    number: 12,
+    title: "Round the fees",
+    humanGate: false,
+    useMemory: false,
+    status: "stopped",
+    currentStage: 0,
+    implementRunId: "R71",
+    stages: [implementer("R71", "failed")],
+    findings: [],
+    createdAt: 2,
+  };
+  const other = {
+    id: "R90",
+    lane: "easy",
+    kind: "issue",
+    number: 11,
+    title: "Publish the fees",
+    humanGate: false,
+    useMemory: false,
+    status: "failed",
+    currentStage: 0,
+    stages: [implementer("R91", "failed")],
+    findings: [],
+    createdAt: 1,
+  };
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: issues,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [discarded, other] }));
+  await page.route(/api\/thread\?id=R70/, (route) =>
+    route.fulfill({ json: { id: "R70", state: "discarded", mode: "work", branch: "postil/r70" } }),
+  );
+  await page.route(/api\/run\?id=R\d+$/, (route) => route.fulfill({ status: 404, body: "gone" }));
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  const shown = (id) => hub.locator(`.spine-stage[data-stage-id="${id}"][aria-current="step"]`);
+  await openLane(page, `issue:${repo.root}::12`);
+
+  // It opens where a lane starts, the lane picker leading in its dock.
+  await shown("triage").waitFor();
+  const start = hub.locator(".hub-stage-workbench .dock-main", { hasText: "Implement · Middle" });
+  await start.waitFor();
+  assert.equal(await hub.locator(".dock-main", { hasText: "Publish the fees" }).count(), 0);
+  assert.match(await stageOf(page, "implement").getAttribute("title"), /^Build discarded/);
+
+  // Its Build stage says it was discarded, and its dock starts a new lane from Triage.
+  await stageOf(page, "implement").click();
+  await shown("implement").waitFor();
+  const view = hub.locator(".hub-stage-wb-embedded");
+  await view.getByText("Start a new lane for").waitFor();
+  const again = view.locator(".dock-main", { hasText: "Start a new lane" });
+  await again.waitFor();
+  assert.equal(await view.locator(".dock-main", { hasText: "Publish the fees" }).count(), 0);
+  await again.click();
+  await shown("triage").waitFor();
+  await start.waitFor();
+});
+
 test("the note dialog keeps its scroll and its two-click Delete while its run streams (JS2)", async (t) => {
   const { page, api } = await openProject(t);
   // Long enough that the dialog's body scrolls.

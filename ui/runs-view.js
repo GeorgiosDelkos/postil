@@ -203,6 +203,8 @@ export function runsView({
   onError,
   onListChange = () => {},
   onWorkDeleted = null,
+  // Shows stage `id` of the Hub's item on screen (its Triage holds the lane picker), or null.
+  pickStage = null,
 }) {
   const ui = {
     // The Hub's element the detail is mounted in, null while the Hub shows something else.
@@ -970,6 +972,19 @@ export function runsView({
     return button;
   }
 
+  // Leads to the lane picker of the item whose pipeline `pipeline` can no longer run: a new lane
+  // is what works on it again.
+  function newLaneButton(pipeline) {
+    const button = pill("Start a new lane", () => pickStage("triage"), {
+      main: true,
+      tone: "cyan",
+      icon: "bolt",
+      key: `new-lane:${pipeline.id}`,
+    });
+    button.classList.add("dock-main");
+    return button;
+  }
+
   function activeLiveRunForPipeline(pipeline) {
     for (const st of [...(pipeline.stages ?? [])].reverse()) {
       if (!st.runId) continue;
@@ -1164,6 +1179,7 @@ export function runsView({
     // Discarded at its Plan Gate (or its thread ended since): nothing of it can run again.
     const gone = ended && !canRetryPipeline(pipeline, record?.state ?? null);
     if (ended && !gone) acts.push(retryButton(pipeline));
+    if (gone && pickStage) acts.push(newLaneButton(pipeline));
     if ((pipeline.kind === "issue" || pipeline.writablePr) && pipeline.implementRunId) {
       const toId = pipelineChangesToId(pipeline, followUpTurns, postFixReview);
       tools.push(changesTool(pipeline.implementRunId, toId, `diff:${pipeline.id}`));

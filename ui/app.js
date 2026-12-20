@@ -1125,6 +1125,7 @@ const runsMain = runsView({
   onError: showError,
   onListChange: () => inbox?.render(),
   onWorkDeleted: () => hub.changed(),
+  pickStage: (id) => hub.pickStage(id),
 });
 
 // Draws again the embedded workbench, Code Mode's Work Tree, and the Hub badge after runs,
