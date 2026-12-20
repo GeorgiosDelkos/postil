@@ -148,22 +148,61 @@ export function unquote(text) {
 }
 
 // Where each of `notes` shows in `file`'s hunks: a map from the new-side line a note's lines
-// end on to the notes there. A note whose lines are not in any hunk is left out: the changes
-// view shows only the changed lines and their context. A file or folder note has no line to
-// show beside, and is left out too.
-export function notesByLine(file, notes) {
-  const shown = shownLines(file);
+// end on to the notes there. A note's lines are the working tree's, which is the diff's old
+// side for a run's changes not yet applied and its new side for an applied thread's or for
+// the working tree's own diff: `side`, "old" or "new", says which to try first. The side
+// whose line has the text the note's snippet ends with wins; with neither, `side`. An old-side
+// line shows at its new-side line, a removed one at the first line after it on the new side
+// (its replacement), or with none at the last before it. A note whose line is not in any hunk
+// is left out: the changes view shows only the changed lines and their context. A file or
+// folder note has no line to show beside, and is left out too.
+export function notesByLine(file, notes, side = "old") {
   const placed = new Map();
   for (const note of notes) {
-    if (!onLines(note) || note.path !== file.path || !shown.has(note.lines.end)) continue;
-    let list = placed.get(note.lines.end);
+    if (!onLines(note) || note.path !== file.path) continue;
+    const line = noteLine(file, note, side);
+    if (line === null) continue;
+    let list = placed.get(line);
     if (!list) {
       list = [];
-      placed.set(note.lines.end, list);
+      placed.set(line, list);
     }
     list.push(note);
   }
   return placed;
+}
+
+// The new-side line `note` shows at in `file` (`notesByLine`), or null.
+function noteLine(file, note, side) {
+  const end = note.lines.end;
+  const last = typeof note.snippet === "string" ? lineOnly(note.snippet.split("\n").at(-1)) : null;
+  const sides = side === "new" ? ["new", "old"] : ["old", "new"];
+  const found = new Map(sides.map((name) => [name, sideLine(file, name, end)]));
+  const matching = sides.find((name) => {
+    const at = found.get(name);
+    return at && last !== null && lineOnly(at.hunk.lines[at.index].text) === last;
+  });
+  const at = found.get(matching ?? side);
+  if (!at) return null;
+  const { lines } = at.hunk;
+  if (lines[at.index].new !== null) return lines[at.index].new;
+  const after = lines.slice(at.index).find((line) => line.new !== null);
+  const before = lines.slice(0, at.index).findLast((line) => line.new !== null);
+  return (after ?? before)?.new ?? null;
+}
+
+// Where line `number` of `side` is in `file`'s hunks: `{ hunk, index }`, or null.
+function sideLine(file, side, number) {
+  for (const hunk of file.hunks) {
+    const index = hunk.lines.findIndex((line) => line[side] === number);
+    if (index >= 0) return { hunk, index };
+  }
+  return null;
+}
+
+// A line's text without the `\r` of a CRLF ending.
+function lineOnly(text) {
+  return text.endsWith("\r") ? text.slice(0, -1) : text;
 }
 
 // The author's report's steps (src/report.rs) laid over `files`, for the walkthrough

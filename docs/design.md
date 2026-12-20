@@ -990,7 +990,11 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
   stopped, the reply's `cutShort` says so, the file being read is listed without its hunks,
   and the view says the files after it are not listed.
 - **The view** shows each file with its hunks and line numbers on both sides, and each note
-  beside the changed line its lines end on. A click on a line number of the new side opens
+  beside the changed line its lines end on. A note's lines are the working tree's: the
+  diff's old side until the thread is applied, so a note shows beside its old-side line's
+  new-side counterpart, or after the lines that replaced it when the run removed it; the
+  side whose line holds the note's last snippet line wins, which places an applied thread's
+  notes on the new side. A click on a line number of the new side opens
   that file at that line with the composer: the next note goes on the change itself, and a
   follow-up sends it. A file draws its first 400 lines, and the rest on a click. Esc, the
   header's esc, or opening a file gives the pane back.
