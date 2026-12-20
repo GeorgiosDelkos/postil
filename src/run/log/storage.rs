@@ -440,6 +440,8 @@ pub(super) fn entry_of(
         | SessionUpdate::AgentThoughtChunk { .. }
         | SessionUpdate::UsageUpdate { .. }
         | SessionUpdate::AvailableCommandsUpdate { .. }
+        | SessionUpdate::CurrentModeUpdate { .. }
+        | SessionUpdate::ConfigOptionUpdate { .. }
         | SessionUpdate::Other => return None,
     };
     Some(entry)

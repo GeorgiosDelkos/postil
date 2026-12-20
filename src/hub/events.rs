@@ -12,9 +12,12 @@ use crate::hub::{HubItem, Priority};
 use crate::lane::WorkKind;
 
 /// Version 2 added the events of a run that waits for the engineer ([`HubEventKind::AgentWaits`],
-/// [`HubEventKind::AgentStopped`]), which an older Postil cannot read; a file of version 1
-/// reads as it is.
-const EVENTS_VERSION: u32 = 2;
+/// [`HubEventKind::AgentStopped`]), and version 3 that of an agent that ran a gated call
+/// unasked ([`HubEventKind::AgentUnasked`]): an older Postil cannot read an event kind it does
+/// not know, and would set aside the whole file as unreadable and start a new one, so each
+/// new kind raises the version, and an older Postil then leaves the file alone. A file of
+/// version 1 or 2 has the same shape, with fewer kinds, and reads as it is.
+const EVENTS_VERSION: u32 = 3;
 const MAX_EVENTS: usize = 200;
 
 /// Specific state transition observed for a monitored issue or pull request.
@@ -38,6 +41,10 @@ pub(crate) enum HubEventKind {
     AgentWaits,
     /// That agent's stage was stopped as nobody answered it in time.
     AgentStopped,
+    /// An agent of a run ran a merge, a push, a GitHub write or a command that destroys work
+    /// without asking Postil, where a gate of Postil's would have refused it
+    /// (`run/events.rs`, `unasked_warning`). Raised by Postil, as [`Self::AgentWaits`] is.
+    AgentUnasked,
 }
 
 impl HubEventKind {
@@ -49,7 +56,8 @@ impl HubEventKind {
             | Self::PrChangesRequested
             | Self::PrConflicting
             | Self::AgentWaits
-            | Self::AgentStopped => true,
+            | Self::AgentStopped
+            | Self::AgentUnasked => true,
             Self::IssueOpened | Self::PrOpened | Self::PrReadyForReview => {
                 matches!(priority, Priority::P0 | Priority::P1)
             }
@@ -79,6 +87,7 @@ impl HubEventKind {
             Self::PrClosedOrMerged => "PR closed or merged",
             Self::AgentWaits => "An agent waits for your answer",
             Self::AgentStopped => "Stopped: nobody answered its agent",
+            Self::AgentUnasked => "An agent ran a gated action without asking",
         }
     }
 }
@@ -248,10 +257,10 @@ pub(crate) fn save_events_file(file: &Path, events: Vec<HubEvent>, removed_repos
     drop(held);
 }
 
-/// The events in `file`: one of version 1 has the same shape, with fewer kinds.
+/// The events in `file`: one of version 1 or 2 has the same shape, with fewer kinds.
 fn load_events(file: &Path) -> Stored<EventsFile> {
     load_versioned_migrating(file, EVENTS_VERSION, |stored, raw| {
-        (stored == 1)
+        matches!(stored, 1 | 2)
             .then(|| serde_json::from_value::<EventsFile>(raw).ok())
             .flatten()
     })
@@ -528,10 +537,11 @@ mod tests {
         item
     }
 
-    /// A feed written before Postil raised events of its own (version 1) reads as it was, and
-    /// is saved as version 2, which an older Postil leaves alone.
+    /// A feed written before Postil raised events of its own (version 1), or before it raised
+    /// one for an unasked call (version 2), reads as it was, and is saved as version 3, which
+    /// an older Postil leaves alone.
     #[test]
-    fn a_feed_of_version_1_reads_and_is_saved_as_version_2() {
+    fn an_older_feed_reads_and_is_saved_as_version_3() {
         let dir = crate::testing::TempDir::new("hub-events-v1");
         let file = dir.path().join("hub-events.json");
         let mut seq = 0;
@@ -542,23 +552,25 @@ mod tests {
             &mut seq,
         );
         event.read = true;
-        let v1 = serde_json::json!({ "version": 1, "events": [event] });
-        std::fs::write(&file, v1.to_string()).unwrap();
-        let store = EventStore::load(&file);
-        assert_eq!(store.all(), [event.clone()]);
+        for version in [1, 2] {
+            let older = serde_json::json!({ "version": version, "events": [event] });
+            std::fs::write(&file, older.to_string()).unwrap();
+            let store = EventStore::load(&file);
+            assert_eq!(store.all(), [event.clone()], "version {version}");
+        }
 
-        let waits = make_event(
+        let unasked = make_event(
             &make_issue(1, "Old", "t1"),
-            HubEventKind::AgentWaits,
+            HubEventKind::AgentUnasked,
             10,
             &mut seq,
         );
-        save_events_file(&file, vec![waits.clone()], &[]);
+        save_events_file(&file, vec![unasked.clone()], &[]);
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(saved["version"], 2);
-        assert_eq!(saved["events"][0]["eventKind"], "agentWaits");
-        assert_eq!(EventStore::load(&file).all(), [waits, event]);
+        assert_eq!(saved["version"], 3);
+        assert_eq!(saved["events"][0]["eventKind"], "agentUnasked");
+        assert_eq!(EventStore::load(&file).all(), [unasked, event]);
     }
 
     #[test]

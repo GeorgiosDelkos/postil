@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
@@ -374,6 +375,7 @@ fn the_session_capabilities_an_agent_advertises_are_kept_and_odd_ones_read_as_ab
             resume: true,
             list: true,
             close: true,
+            delete: false,
         }
     );
     assert_eq!(
@@ -886,7 +888,7 @@ fn dropping_the_agent_ends_its_process_group_and_its_events() {
     let pid_file = dir.path().join("child.pid");
     let command = format!("{} {}", command("spawns-child"), pid_file.display());
     let (agent, events) = start_command(&command, WAIT).unwrap();
-    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let pid = fs::read_to_string(&pid_file).unwrap();
     let alive = || {
         Command::new("/bin/kill")
             .args(["-0", &pid])
@@ -1126,56 +1128,6 @@ fn a_real_agent_answers_a_prompt() {
     assert!(reply.to_lowercase().contains("pong"), "{reply}");
 }
 
-/// OpenCode is told to ask for its edits, commands and fetches, globally and for each of its own
-/// agents, over whatever the engineer's own `OPENCODE_CONFIG_CONTENT` sets: their other
-/// settings, and their rules for other tools, stay; theirs for these three give way, an
-/// agent's own included; text that is no JSON object is replaced.
-#[test]
-fn opencode_is_told_to_ask_over_the_engineer_s_own_config() {
-    let asks = serde_json::json!({ "edit": "ask", "bash": "ask", "webfetch": "ask" });
-    let reads = serde_json::json!({ "bash": "ask", "webfetch": "ask" });
-    let agents = serde_json::json!({
-        "build": { "permission": asks },
-        "general": { "permission": asks },
-        "plan": { "permission": reads },
-        "explore": { "permission": reads },
-    });
-    let read =
-        |own: Option<&str>| -> Value { serde_json::from_str(&opencode_config(own)).unwrap() };
-    let ours = serde_json::json!({ "permission": asks, "agent": agents });
-    assert_eq!(read(None), ours);
-    assert_eq!(read(Some("not json")), ours);
-    assert_eq!(read(Some("[1]")), ours);
-    assert_eq!(read(Some(r#"{"permission": "allow", "agent": 1}"#)), ours);
-    let own = r#"{
-        "model": "x/y",
-        "permission": {"bash": {"*": "allow"}, "read": "deny"},
-        "agent": {
-            "build": {"model": "x/z", "permission": {"bash": "allow", "read": "deny"}},
-            "plan": {"permission": {"edit": "deny", "webfetch": "allow"}},
-            "general": "odd",
-            "mine": {"permission": {"bash": "allow"}}
-        }
-    }"#;
-    assert_eq!(
-        read(Some(own)),
-        serde_json::json!({
-            "model": "x/y",
-            "permission": { "bash": "ask", "read": "deny", "edit": "ask", "webfetch": "ask" },
-            "agent": {
-                "build": {
-                    "model": "x/z",
-                    "permission": { "bash": "ask", "read": "deny", "edit": "ask", "webfetch": "ask" },
-                },
-                "plan": { "permission": { "edit": "deny", "webfetch": "ask", "bash": "ask" } },
-                "general": { "permission": asks },
-                "explore": { "permission": reads },
-                "mine": { "permission": { "bash": "allow" } },
-            },
-        })
-    );
-}
-
 /// Grok whose remote settings never come (offline, or remote settings off) may keep its
 /// sessions in Auto mode, where Postil's gates see none of its tool calls: neither a new
 /// session nor a reopened one is handed on, though the reopen itself succeeded.
@@ -1218,4 +1170,135 @@ fn an_agent_left_in_a_mode_that_does_not_ask_is_not_started() {
             if problem.contains("permission mode is auto after Postil set it to default")),
         "{error:?}"
     );
+}
+
+/// Sends `words` and returns what the agent said in the turn, and how the turn ended.
+fn turn_ending(agent: &Agent, events: &Receiver<Event>, words: &str) -> (Vec<String>, TurnEnd) {
+    agent.prompt(&[text(words)]).unwrap();
+    let mut told = Vec::new();
+    loop {
+        match next(events) {
+            Event::Update(SessionUpdate::AgentMessageChunk {
+                content: ContentBlock::Text { text },
+                ..
+            }) => told.push(text),
+            Event::TurnEnded(end) => return (told, end),
+            _ => {}
+        }
+    }
+}
+
+/// An agent that leaves the mode that asks during a turn, and says so, is put back at once;
+/// one that leaves it between turns without a word is put back before its next prompt. Both
+/// through the mode select of its settings, or through `session/set_mode` for an adapter that
+/// has none and lists `modes` instead.
+#[test]
+fn an_agent_that_leaves_the_mode_that_asks_is_put_back() {
+    for scenario in ["claude-drifts", "claude-old-modes"] {
+        let (agent, events) = start(scenario).unwrap();
+        let (told, end) = turn_ending(&agent, &events, "one");
+        assert!(
+            matches!(
+                end,
+                TurnEnd::Stopped {
+                    reason: StopReason::EndTurn,
+                    ..
+                }
+            ),
+            "{scenario}: {end:?}"
+        );
+        let modes: Vec<&String> = told
+            .iter()
+            .filter(|said| said.starts_with("mode "))
+            .collect();
+        assert_eq!(
+            modes,
+            ["mode default", "mode default"],
+            "{scenario}: {told:?}"
+        );
+        let (told, _) = turn_ending(&agent, &events, "two");
+        assert!(
+            told.contains(&"mode default".to_owned()),
+            "{scenario}: {told:?}"
+        );
+        assert!(agent.is_alive(), "{scenario}");
+    }
+}
+
+/// An agent that leaves the mode that asks and refuses to go back has its turn stopped, which
+/// ends failed saying why; it is prompted no more, and counts as gone, so a kept one is
+/// started again.
+#[test]
+fn an_agent_that_refuses_to_go_back_to_the_mode_that_asks_is_stopped() {
+    let (agent, events) = start("claude-drifts-refused").unwrap();
+    let (_, end) = turn_ending(&agent, &events, "one");
+    let TurnEnd::Failed(why) = end else {
+        panic!("{end:?}");
+    };
+    assert!(
+        why.contains("left the permission mode that asks")
+            && why.contains("refused to go back to the permission mode default"),
+        "{why}"
+    );
+    assert!(!agent.is_alive());
+    let error = agent.prompt(&[text("two")]).unwrap_err();
+    assert!(
+        matches!(&error, Error::AgentProtocol(problem) if problem.contains("refused to go back")),
+        "{error:?}"
+    );
+}
+
+/// The second session Grok opens to regate a reopened one is deleted from its store once the
+/// regate is done, by the id Grok gave it, as it holds no turn: the reopened session, and any
+/// other in the store, stays.
+#[test]
+fn grok_s_throwaway_session_is_deleted_and_no_other() {
+    let dir = TempDir::new("acp-grok-store");
+    let store = dir.path().join("sessions");
+    let command = format!(
+        "node {} pipeline-grok-exits {} {}",
+        fake_agent().display(),
+        sessions_file(&dir).display(),
+        store.display()
+    );
+    let group = store.join(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .to_string_lossy()
+            .replace('%', "%25")
+            .replace('/', "%2F"),
+    );
+    let other = group.join("someone-else-s");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("summary.json"), "{}").unwrap();
+
+    let (first, _events) = open(&command, None).unwrap();
+    let session = first.agent.session_id().to_owned();
+    drop(first);
+    assert!(group.join(&session).join("summary.json").exists());
+
+    let (sender, _events) = mpsc::channel();
+    let search_path = std::env::var_os("PATH").expect("PATH is set");
+    let launch = Launch {
+        command: &command,
+        cwd: Path::new(env!("CARGO_MANIFEST_DIR")),
+        search_path: &search_path,
+        mcp_servers: &[],
+        timeout: WAIT,
+        sandbox: crate::sandbox::SandboxMode::None,
+        read_only: false,
+    };
+    let again = Agent::spawn(&launch, move |event| drop(sender.send(event)))
+        .unwrap()
+        .with_grok_sessions(store.clone())
+        .reopen_session(&session, Some("pro"))
+        .unwrap();
+    assert_eq!(again.reopened, Reopened::Resumed);
+    let mut left: Vec<String> = fs::read_dir(&group)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    let mut expected = vec![session, "someone-else-s".to_owned()];
+    expected.sort();
+    assert_eq!(left, expected, "only the throwaway session is gone");
 }

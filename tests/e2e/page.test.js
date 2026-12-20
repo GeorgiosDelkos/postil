@@ -2707,6 +2707,51 @@ test("the launches Autopilot queued while paused are counted on its button and l
   assert.equal(await sheet.locator(".sheet-none").count(), 0, "not said to have done nothing");
 });
 
+test("a call an agent ran without asking is a red unread entry in Activity", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const event = {
+    id: "E9",
+    timestamp: 1,
+    repoPath: "/r",
+    repoName: "r",
+    kind: "issue",
+    number: 61,
+    title: "Fix the fee note",
+    url: "https://github.com/o/r/issues/61",
+    revision: "1",
+    priority: "P3",
+    eventKind: "agentUnasked",
+    summary: "An agent ran \u201cgit push origin HEAD\u201d without asking Postil",
+    read: false,
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: "/r", name: "r", selected: true, exists: true, lastSynced: 1 }],
+        events: [event],
+        unreadEvents: 1,
+      },
+    });
+  });
+  await openHubView(page);
+  await page.locator(".hub-activity-btn").click();
+  const row = page.locator("#hub-events .hub-event-row");
+  await row.waitFor();
+  assert.deepEqual(
+    await row.evaluate((node) => [
+      node.classList.contains("is-read"),
+      node.querySelector(".sheet-dot").classList.contains("tone-fail"),
+      node.querySelector(".sheet-row-say").classList.contains("tone-fail"),
+      node.querySelector(".sheet-row-say").textContent,
+    ]),
+    [false, true, true, event.summary],
+  );
+});
+
 test("a pull request marked ready stays ready when a reply from before its sync comes back, and a mode chosen keeps the focus", async (t) => {
   const { page } = await openProject(t, "plain");
   const pr = {
@@ -2750,10 +2795,11 @@ test("a pull request marked ready stays ready when a reply from before its sync 
     read: false,
   };
   // Every reply is the snapshot from before the sync that reads the pull request back.
+  let updatedAt = pr.updatedAt;
   const stale = (hub) => ({
     ...hub,
     repos: [{ path: "/r", name: "r", selected: true, exists: true, lastSynced: 1 }],
-    items: [pr],
+    items: [{ ...pr, updatedAt }],
     events: [event],
     unreadEvents: 1,
   });
@@ -2783,6 +2829,13 @@ test("a pull request marked ready stays ready when a reply from before its sync 
   await ready.click();
   await hub.locator(".mark-ready.is-armed .mark-ready-ask", { hasText: "click again" }).waitFor();
   assert.equal(marked, 0);
+  // The pull request changes on GitHub before the second click, and the dock is drawn again:
+  // drawn anew, the button still asks (issue #323).
+  await ready.evaluate((node) => (node.dataset.first = "1"));
+  updatedAt = "2026-01-02T00:00:00Z";
+  await page.evaluate(() => window.postil.hubChanged());
+  await hub.locator(".mark-ready:not([data-first])").waitFor();
+  assert.equal(await hub.locator(".mark-ready.is-armed").count(), 1, "still asks");
   // The second click answers the question once there was time to read it.
   await page.waitForTimeout(450);
   await ready.click();
@@ -2874,6 +2927,58 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
   await page.keyboard.press("ArrowLeft");
   await detail.locator('.detail-tab[aria-selected="true"]', { hasText: "Conversation" }).waitFor();
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.tab), "conversation");
+});
+
+test("a run's dialog holds its tabs and its thread's buttons still as its run ends (#318)", async (t) => {
+  const { page, api } = await openProject(t);
+  // A window tall enough that a centred dialog would move with its height.
+  await page.setViewportSize({ width: 1280, height: 1200 });
+  await startRun(page, api, [await addNote(api, "Rename two.")]);
+  const detail = await openRunDetail(page);
+  await detail.locator(".run-actions-end", { hasText: "Apply" }).waitFor();
+  // Steps is short: the dialog is less high than it may be, and its height changes as the
+  // run ends.
+  await showTab(detail, "Steps");
+  await waitForAnimations(detail);
+  // Where the tabs and the last of the thread's buttons are, on every frame from here on.
+  await page.evaluate(() => {
+    window.e2eWhere = [];
+    const top = (node) => (node ? Math.round(node.getBoundingClientRect().top) : null);
+    const look = () => {
+      const dialog = document.getElementById("run-detail");
+      if (!dialog.open) return;
+      const last = [...dialog.querySelectorAll(".run-actions-end > *")].at(-1);
+      window.e2eWhere.push({
+        dialog: top(dialog),
+        height: Math.round(dialog.getBoundingClientRect().height),
+        tabs: top(dialog.querySelector(".detail-tabs")),
+        last: last ? `${last.textContent.trim()} at ${top(last)}` : null,
+      });
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await api("api/run/cancel", { method: "POST", body: JSON.stringify({ run: "R1" }) });
+  await detail
+    .locator('.note-dialog-body > .run-summary .run-progress[aria-valuenow="100"]')
+    .waitFor();
+  await page.locator("#run-header .stop").waitFor({ state: "detached" });
+  // Its thread read again, the buttons are back on.
+  await page.waitForFunction(
+    () => !document.querySelector("#run-detail .run-actions-end > button:last-child")?.disabled,
+  );
+  const seen = await page.evaluate(() => window.e2eWhere);
+  const [first] = seen;
+  // It stands at its top, where the tallest dialog stands centred, not centred itself.
+  assert.ok(first.height < 800, `less high than it may be: ${first.height}`);
+  assert.equal(first.dialog, (1200 - 800) / 2);
+  assert.equal(first.last?.startsWith("Apply at "), true, JSON.stringify(first));
+  const moved = seen.filter(
+    (where) =>
+      where.dialog !== first.dialog || where.tabs !== first.tabs || where.last !== first.last,
+  );
+  assert.deepEqual(moved, [], `nothing moves from ${JSON.stringify(first)}`);
+  assert.ok(seen.length > 1, "seen on more than one frame");
 });
 
 test("a failed run's dialog says why in its summary, and Conversation that no reply came", async (t) => {
@@ -3136,9 +3241,8 @@ async function openWalkthrough(t) {
   await page.locator("#tab-run").click();
   const detail = await openRunDetail(page);
   // A run that ends while its dialog is open draws it again twice: ended, with the report's
-  // Checks tab, then once its thread is read again, with its branch line. The dialog stands
-  // centred, so each move its tabs and buttons, and a click before the second lands where
-  // they were: Checks is clicked once the dialog shows the run done and its branch.
+  // Checks tab, then once its thread is read again. Checks is clicked once the dialog shows
+  // the run done and its branch.
   await detail.locator(".note-dialog-where", { hasText: /^Done · / }).waitFor();
   await detail.locator(".run-detail-body .run-thread-line").waitFor();
   await showTab(detail, "Checks");

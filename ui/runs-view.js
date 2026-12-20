@@ -2735,6 +2735,7 @@ export function runsView({
                 main: next === "ready",
                 checksRan: checksRanOf(record),
                 key: `ready:${root.id}`,
+                armKey: `mark-ready:thread:${root.id}`,
                 disabled,
                 run: () =>
                   void runThreadPrAction(root.id, "api/thread/pr/ready", { thread: root.id }),

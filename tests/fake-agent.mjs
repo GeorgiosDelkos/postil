@@ -174,6 +174,18 @@ async function grokCalls(prefix, session) {
 // in Auto moves to ask mode, and it tells `_x.ai/settings/update` (Grok 1.0.116, 2026-12-20).
 // "grok-quiet" is Grok whose remote settings never arrive (offline, or remote settings off).
 const GROK = ["grok", "pipeline-grok", "pipeline-grok-exits", "grok-quiet"];
+// Where Grok keeps its sessions, when a test names one (`extra[1]`): each session Grok opens
+// is a folder there, grouped by its URL-encoded working directory, holding the files of a
+// session with no turn yet (Grok 1.0.116, `~/.grok/sessions`). Never Grok's real store.
+const grokStore = GROK.includes(scenario) ? extra[1] : undefined;
+const storeSession = (session) => {
+  if (grokStore === undefined) return;
+  const folder = join(grokStore, encodeURIComponent(process.cwd()), session);
+  mkdirSync(folder, { recursive: true });
+  for (const file of ["summary.json", "chat_history.jsonl", "system_prompt.txt"]) {
+    writeFileSync(join(folder, file), "{}\n");
+  }
+};
 const grokSessions = new Map();
 // Settles once the remote settings a `session/new` asked for arrived.
 let grokSettings = Promise.resolve();
@@ -200,14 +212,24 @@ const grokOpened = (session, fresh) => {
 // select, so the app cannot take it out of "auto". "pipeline-claude-auto-exits" reopens its
 // session in "auto", as a transcript last run in it would, one from before Postil set the
 // mode. "claude-mode-stuck" takes a mode and stays in "auto", as Claude Code may answer a
-// mode change with another mode than the one asked for.
+// mode change with another mode than the one asked for. "claude-drifts" leaves the mode it was
+// set to during its first turn, and says so (`current_mode_update`, `config_option_update`),
+// then again after that turn without a word; "claude-drifts-refused" does the same, but
+// refuses to go back once it left. "claude-old-modes" is an adapter older than
+// `configOptions`: its settings hold no mode select, and its `modes` are set with
+// `session/set_mode`; it drifts as "claude-drifts" does.
 const CLAUDE = [
   "pipeline-claude",
   "pipeline-claude-exits",
   "pipeline-claude-auto-exits",
   "pipeline-claude-unasked",
   "claude-mode-stuck",
+  "claude-drifts",
+  "claude-drifts-refused",
+  "claude-old-modes",
 ];
+// How many mode changes this process was asked for ("claude-drifts-refused").
+let modeSets = 0;
 const claudeModes = new Map();
 const CLAUDE_MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
 const modeOption = (current) => ({
@@ -219,7 +241,7 @@ const modeOption = (current) => ({
   options: CLAUDE_MODES.map((value) => ({ value, name: value })),
 });
 const claudeConfig = (session) =>
-  scenario === "pipeline-claude-unasked"
+  scenario === "pipeline-claude-unasked" || scenario === "claude-old-modes"
     ? configOptions(model ?? "m")
     : [...configOptions(model ?? "m"), modeOption(claudeModes.get(session) ?? "auto")];
 
@@ -957,6 +979,37 @@ async function prompt(id, params) {
           },
         },
       });
+    }
+    case "claude-drifts":
+    case "claude-drifts-refused":
+    case "claude-old-modes": {
+      const session = params.sessionId;
+      say(`mode ${claudeModes.get(session)}`);
+      if (prompts > 1) return send({ id, result: { stopReason: "end_turn" } });
+      // Leaves the mode that asks on its own, says so, and waits for the app to put it back,
+      // or to stop the turn.
+      claudeModes.set(session, "auto");
+      update({ sessionUpdate: "current_mode_update", currentModeId: "auto" });
+      if (scenario !== "claude-old-modes") {
+        update({ sessionUpdate: "config_option_update", configOptions: claudeConfig(session) });
+      }
+      const back = await Promise.race([
+        new Promise((resolve) => {
+          const deadline = Date.now() + 5000;
+          const check = () => {
+            if (claudeModes.get(session) !== "auto" || Date.now() > deadline) resolve("back");
+            else setTimeout(check, 10);
+          };
+          check();
+        }),
+        onCancel.then(() => "cancelled"),
+      ]);
+      if (back === "cancelled") return send({ id, result: { stopReason: "cancelled" } });
+      say(`mode ${claudeModes.get(session)}`);
+      send({ id, result: { stopReason: "end_turn" } });
+      // Leaves it again once the turn is over, without a word.
+      claudeModes.set(session, "bypassPermissions");
+      return undefined;
     }
     case "cancel": {
       // A question waits for the engineer, so the run is waiting when the cancel comes.
@@ -2071,7 +2124,10 @@ const handle = (line) => {
         // reopened one stays the process's.
         const opened = `S-${process.pid}-${sessions.length}`;
         if (sessionId === null) sessionId = opened;
-        if (GROK.includes(scenario)) grokOpened(opened, true);
+        if (GROK.includes(scenario)) {
+          grokOpened(opened, true);
+          storeSession(opened);
+        }
         if (CLAUDE.includes(scenario)) claudeModes.set(opened, "auto");
         saveSession();
         const config = CLAUDE.includes(scenario) ? claudeConfig(opened) : configOptions("m");
@@ -2080,9 +2136,18 @@ const handle = (line) => {
       if (GROK.includes(scenario)) grokOpened("S1", true);
       if (CLAUDE.includes(scenario)) {
         claudeModes.set("S1", "auto");
+        const modes =
+          scenario === "claude-old-modes"
+            ? {
+                modes: {
+                  currentModeId: "auto",
+                  availableModes: CLAUDE_MODES.map((mode) => ({ id: mode, name: mode })),
+                },
+              }
+            : {};
         return send({
           id: message.id,
-          result: { sessionId: "S1", configOptions: claudeConfig("S1") },
+          result: { sessionId: "S1", configOptions: claudeConfig("S1"), ...modes },
         });
       }
       // No `models`, as Claude's adapter sends none: the model in effect is read from the
@@ -2095,7 +2160,18 @@ const handle = (line) => {
       const { configId, value } = message.params;
       if (CLAUDE.includes(scenario) && configId === "mode") {
         const session = message.params.sessionId;
-        if (scenario === "pipeline-claude-unasked" || !CLAUDE_MODES.includes(value)) {
+        modeSets += 1;
+        // Once it left the mode it was set to, it will not go back.
+        const refused =
+          scenario === "claude-drifts-refused" &&
+          modeSets > 1 &&
+          claudeModes.get(session) === "auto";
+        if (
+          scenario === "pipeline-claude-unasked" ||
+          scenario === "claude-old-modes" ||
+          !CLAUDE_MODES.includes(value) ||
+          refused
+        ) {
           return send({ id: message.id, error: { code: -32602, message: `no mode ${value}` } });
         }
         if (scenario !== "claude-mode-stuck") claudeModes.set(session, value);
@@ -2114,6 +2190,13 @@ const handle = (line) => {
         return send({ id: message.id, result: { configOptions: config } });
       }
       return send({ id: message.id, result: { configOptions: configOptions(value) } });
+    }
+    case "session/set_mode": {
+      if (scenario !== "claude-old-modes" || !CLAUDE_MODES.includes(message.params.modeId)) {
+        return send({ id: message.id, error: { code: -32601, message: "no" } });
+      }
+      claudeModes.set(message.params.sessionId, message.params.modeId);
+      return send({ id: message.id, result: {} });
     }
     case "session/resume":
     case "session/load":

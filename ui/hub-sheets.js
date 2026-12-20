@@ -383,14 +383,16 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   sheet.foot.replaceChildren(...actions);
 }
 
-// Events the engineer must act on: drawn red. An agent that waits for their answer, or whose
-// stage was stopped as nobody answered it, is one (src/hub/events.rs).
+// Events the engineer must act on: drawn red. An agent that waits for their answer, whose
+// stage was stopped as nobody answered it, or that ran a merge, a push, a GitHub write or a
+// destructive command without asking Postil, is one (src/hub/events.rs).
 const ALERTS = new Set([
   "prCiFailed",
   "prConflicting",
   "prChangesRequested",
   "agentWaits",
   "agentStopped",
+  "agentUnasked",
 ]);
 
 // Whether Activity's `event` is drawn as one the engineer must act on.

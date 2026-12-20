@@ -1745,6 +1745,19 @@ fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request(
     // Closed, it is news of nothing.
     let closed = asked(RequestKind::Question, "Which one?", RequestState::Closed);
     assert_eq!(request_summary(&closed), None);
+    // A call the agent ran without asking is said by the call (issue #316).
+    let unasked = asked(
+        RequestKind::Permission,
+        "git push origin HEAD",
+        RequestState::Unasked,
+    );
+    assert_eq!(
+        request_summary(&unasked),
+        Some((
+            HubEventKind::AgentUnasked,
+            "An agent ran \u{201c}git push origin HEAD\u{201d} without asking Postil".to_owned()
+        ))
+    );
 
     // A run of no Hub item is told by a notification of its own, at any level but Off.
     assert_eq!(
@@ -1766,7 +1779,11 @@ fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request(
 
     // Urgent: told at high signal, and at no level when notifications are off.
     let pr = sample_pr("bob", &[], false);
-    for kind in [HubEventKind::AgentWaits, HubEventKind::AgentStopped] {
+    for kind in [
+        HubEventKind::AgentWaits,
+        HubEventKind::AgentStopped,
+        HubEventKind::AgentUnasked,
+    ] {
         let event = sample_event(&pr, kind);
         let one = std::slice::from_ref(&event);
         assert!(notification_for(one, NotificationLevel::HighSignal).is_some());
