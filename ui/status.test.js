@@ -751,6 +751,11 @@ test("a run's summary says how it stands, how far it got, and what came of it", 
     tone: "attention",
   });
 
+  // A failed run says why, from its log's `failed` entry; any other run has no failure.
+  const error = "the agent refused session/prompt: Internal error (-32603)";
+  assert.equal(runSummary(run("R1", "failed", [{ kind: "failed", error }])).failure, error);
+  assert.equal(finished.failure, null);
+
   // With no claimed check, the commands it ran are counted instead.
   const ran = runSummary(run("R1", "ended", [execute("c1", "ls", 0), ended("end_turn")]));
   assert.deepEqual(ran.facts.at(-1), { label: "Commands · 1 passed", tone: "done" });

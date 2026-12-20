@@ -179,6 +179,58 @@ test("a note shows at the changed line its lines end on, and only there", () => 
   );
 });
 
+test("a note on the working tree shows at its old-side line's new-side line", () => {
+  // A comment inserted above `return 0` moves old line 23 to new line 24.
+  const [file] = parsePatch(
+    [
+      "diff --git a/fees.py b/fees.py",
+      "--- a/fees.py",
+      "+++ b/fees.py",
+      "@@ -20,5 +20,6 @@",
+      " def fee(late):",
+      "     if late < GRACE_DAYS:",
+      "+        # within grace",
+      "         return 0",
+      "-    return late * DAILY_FEE_CENTS",
+      "+    return late * DAILY_FEE",
+      " ",
+      "",
+    ].join("\n"),
+  );
+  const note = (id, start, end, snippet) => ({
+    id,
+    path: "fees.py",
+    target: "lines",
+    lines: { start, end },
+    snippet,
+  });
+  const ids = (placed) => [...placed].map(([line, notes]) => [line, notes.map((n) => n.id)]);
+  const unapplied = [
+    note("N1", 21, 22, "    if late < GRACE_DAYS:\n        return 0"),
+    // Its end was replaced: it shows after the replacement.
+    note("N2", 22, 23, "        return 0\n    return late * DAILY_FEE_CENTS"),
+    // Not in a hunk on either side.
+    note("N3", 40, 40, "x"),
+  ];
+  assert.deepEqual(ids(notesByLine(file, unapplied)), [
+    [23, ["N1"]],
+    [24, ["N2"]],
+  ]);
+  // The working tree's own diff: its lines are the new side's.
+  assert.deepEqual(
+    ids(notesByLine(file, [note("N4", 22, 23, "        # within grace\n        return 0")], "new")),
+    [[23, ["N4"]]],
+  );
+  // An applied thread: the snippet matches the new side, not the old one tried first.
+  assert.deepEqual(ids(notesByLine(file, [note("N5", 24, 24, "    return late * DAILY_FEE")])), [
+    [24, ["N5"]],
+  ]);
+  // A CRLF line's `\r` is not part of its text.
+  assert.deepEqual(ids(notesByLine(file, [note("N6", 21, 21, "    if late < GRACE_DAYS:\r")])), [
+    [21, ["N6"]],
+  ]);
+});
+
 test("a hunk keeps its header's ranges, a count of 0 for a side with no lines", () => {
   const emptied = [
     "diff --git a/e.txt b/e.txt",

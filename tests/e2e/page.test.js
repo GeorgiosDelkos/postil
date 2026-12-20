@@ -1577,6 +1577,26 @@ test("a run's dialog leads with its summary, the box for a follow-up and its act
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.tab), "conversation");
 });
 
+test("a failed run's dialog says why in its summary, and Conversation that no reply came", async (t) => {
+  const { page, api } = await openProject(t, "refuse-first");
+  const note = await addNote(api, "Rename two.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await page.locator("#tab-run").click();
+  const detail = await openRunDetail(page);
+  const summary = detail.locator(".note-dialog-body > .run-summary");
+  await summary.locator(".run-summary-text", { hasText: "Failed" }).waitFor();
+  await summary
+    .locator(".run-notice", {
+      hasText: "the agent refused session/prompt: model overloaded (-32603)",
+    })
+    .waitFor();
+  await detail.locator('.detail-tab[aria-selected="true"]', { hasText: "Conversation" }).waitFor();
+  await detail
+    .locator(".detail-tab-panel .run-notice", { hasText: "No reply: the run failed." })
+    .waitFor();
+  assert.equal(await detail.getByText("No reply yet.").count(), 0);
+});
+
 test("Review's picker picks who reviews, and the review runs those", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);

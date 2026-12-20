@@ -1001,7 +1001,12 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
   stopped, the reply's `cutShort` says so, the file being read is listed without its hunks,
   and the view says the files after it are not listed.
 - **The view** shows each file with its hunks and line numbers on both sides, and each note
-  beside the changed line its lines end on. A click on a line number of the new side opens
+  beside the changed line its lines end on. A note's lines are the working tree's: the
+  diff's old side until the thread is applied, so a note shows beside its old-side line's
+  new-side counterpart, or, when the run removed it, beside the first new-side line after it
+  (the first that replaced it, if any), or the last before it at a hunk's end; the
+  side whose line holds the note's last snippet line wins, which places an applied thread's
+  notes on the new side. A click on a line number of the new side opens
   that file at that line with the composer: the next note goes on the change itself, and a
   follow-up sends it. A file draws its first 400 lines, and the rest on a click. Esc, the
   header's esc, or opening a file gives the pane back.
@@ -1501,7 +1506,8 @@ act on it.
 
 1. A summary (`summaryBox`, from `runSummary` in `ui/status.js`): the thread's latest status
    in words, a bar, and chips for its plan, its steps, its checks (passed, failed, not found
-   in the log, run before later edits) and its review, with the run's problem when it has one.
+   in the log, run before later edits) and its review, with the run's problem when it has one
+   and, for a failed run, why it failed (its log's `failed` entry, `runFailure`).
    The bar fills by the plan while the run goes on, runs on while there is no plan to measure
    by, and is full once it ended. A failed step is counted plainly: agents fail commands on
    their way, and only the run's status says whether the run failed.
@@ -1514,7 +1520,8 @@ act on it.
    pull request do with it.
 4. Tabs: Conversation (each turn, the latest first: what was asked and the reply), Review (its
    findings, then its reviewers), Steps, Checks, and Context (the plan, the notes, team
-   memory). A tab with nothing in it is left out.
+   memory). A failed turn with no reply says so there, not "No reply yet.", which reads as if
+   one may still come. A tab with nothing in it is left out.
 
 The Runs view's detail of a run is laid out the same way, its follow-up box under the pane's
 header so it stays in sight; a pipeline's detail leads with the same summary, its bar one

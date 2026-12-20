@@ -421,6 +421,12 @@ export function changesView({
     return items;
   }
 
+  // The diff's side the working tree's lines, and so the notes', are on: a run's changes
+  // start from the working tree, the working tree's own diff (`showRawDiff`) ends on it.
+  function workingSide() {
+    return shown.rawTitle ? "new" : "old";
+  }
+
   // Each file's notes and findings by line, cached per `(files, notes, findings)`.
   let cachedMarks = null;
   function marksOf(files) {
@@ -437,7 +443,10 @@ export function changesView({
     const value = new Map(
       files.map((file) => [
         file,
-        { notes: notesByLine(file, all), findings: findingsByLine(file, findings) },
+        {
+          notes: notesByLine(file, all, workingSide()),
+          findings: findingsByLine(file, findings),
+        },
       ]),
     );
     cachedMarks = { files, notes: all, findings, value };
