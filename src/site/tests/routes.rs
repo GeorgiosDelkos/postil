@@ -219,7 +219,11 @@ const ROUTES: &[(&str, &[Method], &str)] = &[
         &[Method::POST],
         "POST {\"paused\": true|false}",
     ),
-    ("/api/thread", &[Method::GET], "GET ?id=R1"),
+    (
+        "/api/thread",
+        &[Method::GET],
+        "GET ?id=R1, with ?repo=<path> for another repository",
+    ),
     ("/api/thread/apply", &[Method::POST], "POST"),
     ("/api/thread/discard", &[Method::POST], "POST"),
     ("/api/thread/pr", &[Method::POST], "POST"),

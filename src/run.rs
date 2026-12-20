@@ -80,7 +80,7 @@ use events::{
     permission_kinds,
 };
 pub(crate) use log::{OpenRequest, RequestKind, sanitize_denied_label};
-pub(crate) use pull::OpenedPullRequest;
+pub(crate) use pull::{OpenedPullRequest, ThreadView};
 use resume::ReopenFrom;
 #[cfg(test)]
 pub(crate) use room::{FLOOR, TestDisk};

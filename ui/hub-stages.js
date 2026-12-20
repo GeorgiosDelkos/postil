@@ -31,6 +31,7 @@ import {
   prMergeKey,
   summarizePostFixReview,
 } from "./timeline-model.js";
+import { mergesElsewhere } from "./hub-model.js";
 import { planTag } from "./plan-helpers.js";
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
@@ -495,6 +496,29 @@ export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = n
     if (item.kind === "pr") return prMergeKey(item, localPipelineIds);
   }
   return null;
+}
+
+// The thread that merges the pull request of item `item`, of a repository that is not open, in
+// place (issue #311), by its id, or null: as `availableEmbeddedKeyForStage` picks for the open
+// project, a writable pipeline of the pull request, else the issue's pipeline whose thread
+// opened it (`openedBy`), read from their summaries (`mergesElsewhere`). Only for the pull
+// request the stage shows: an issue's pipeline may have opened another one.
+export function elsewhereMergeId(item) {
+  if (!item || item.isActiveRepo) return null;
+  const prHub = item.kind === "pr" ? item.hubItem : item.linkedPrItem;
+  const writable = (pipe) => (pipe?.writablePr ? pipe : null);
+  const candidates =
+    item.kind === "pr"
+      ? [writable(item.pipeline), item.openedBy]
+      : item.kind === "issue"
+        ? [writable(item.prReviewPipeline), item.pipeline]
+        : [];
+  const pipe = candidates.find(
+    (each) =>
+      mergesElsewhere(each) &&
+      (!prHub || Number(prNumberOf(each.pullRequest.url)) === prHub.number),
+  );
+  return pipe?.id ?? null;
 }
 
 // Every builder below returns `{ nodes, acts }`: what the stage shows, and the dock's actions
@@ -1138,7 +1162,12 @@ export function buildWaitsElsewhereCard(item, onSwitchRepo, onAnswer = null) {
   const where = onAnswer
     ? `Answer it here, or switch to ${item.repoName}.`
     : `Switch to ${item.repoName} to answer it there.`;
-  head.title = `Run ${waiting?.runId ?? ""} of pipeline ${item.pipeline?.id ?? ""} waits for you. ${where}`;
+  // The pipeline is named by its first run: when that run is the one that asks, it is said
+  // once (#297, #311).
+  const runId = waiting?.runId ?? "";
+  const pipelineId = item.pipeline?.id ?? "";
+  const who = runId === pipelineId ? `Run ${runId}` : `Run ${runId} of pipeline ${pipelineId}`;
+  head.title = `${who} waits for you. ${where}`;
   const acts = [];
   if (onSwitchRepo) {
     acts.push(
@@ -1208,8 +1237,9 @@ export function buildPlanBridgeStage(
 // What must be right before a merge, a light each. `merge` is the work that merges the pull
 // request here, `{ id, record, failure, run }`: its thread, the thread's record (its pull
 // request work under way or failed), why the last merge asked from here was refused, and the
-// merge itself, the thread's own (runs-view.js, `mergeThread`). With it, Merge merges at its
-// second click, as the thread's does; without, Merge… opens the work.
+// merge itself, the thread's own (runs-view.js, `mergeThread`), or, in a repository that is
+// not open, the same merge sent to its runner (issue #311). With it, Merge merges at its second
+// click, as the thread's does; without, Merge… opens the work.
 export function buildMergeChecklistStage(
   item,
   {
@@ -1320,7 +1350,11 @@ export function buildMergeChecklistStage(
   const clear = !isDraft && !conflicts && !settling && failingChecks === 0 && pendingChecks === 0;
   // Nothing in the way that only the work's own dock deals with: Merge merges from here.
   const direct = Boolean(
-    canOpenEmbedded && merge?.run && !unpushed && !conflicts && commits !== "outdated",
+    (canOpenEmbedded || !item.isActiveRepo) &&
+    merge?.run &&
+    !unpushed &&
+    !conflicts &&
+    commits !== "outdated",
   );
   const work = merge?.record?.pullRequestWork ?? null;
   const failed = merge?.failure || (work?.kind === "failed" ? `PR error: ${work.error}` : "");

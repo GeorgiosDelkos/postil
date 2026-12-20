@@ -8,6 +8,7 @@ import {
   buildPlanBridgeStage,
   buildWaitsElsewhereCard,
   buildPrReadiness,
+  elsewhereMergeId,
   buildReviewStage,
   CONFIRM_AFTER_MS,
   fixNoticeOf,
@@ -1372,6 +1373,9 @@ test("a run that waits in another repository is named once when it is its pipeli
   const parts = (built) => withClass(built.nodes[0], "hero-part").map((node) => node.textContent);
   assert.deepEqual(parts(card("R5")), ["·Question: Which?", "·R5"]);
   assert.deepEqual(parts(card("R7")), ["·Question: Which?", "·R7", "·R5"]);
+  // Its hover text names it once too (#311).
+  assert.match(card("R5").nodes[0].title, /^Run R5 waits for you\. /);
+  assert.match(card("R7").nodes[0].title, /^Run R7 of pipeline R5 waits for you\. /);
 });
 
 test("a run that waits in another repository is said, with the way there", () => {
@@ -1559,4 +1563,102 @@ test("a PR review of a pull request since merged or closed waits for no submissi
     assert.equal(summary.summaryText, `Easy Lane · PR #10 (${state})`);
     assert.equal(summary.readyForAction, false);
   }
+});
+
+// #311: a pull request of a repository that is not open is merged in place, from the thread of
+// this Postil that opened it, read from its pipeline's summary; "Switch to" is not offered.
+test("another repository's pull request is merged from its Merge stage, never by a switch", async () => {
+  const hubItem = {
+    kind: "pullRequest",
+    number: 23,
+    url: "https://github.com/o/api/pull/23",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
+  };
+  const summary = (extra = {}) => ({
+    id: "R7",
+    status: "completed",
+    stages: [],
+    threadState: "open",
+    pullRequest: { url: hubItem.url, state: "open", isDraft: false },
+    ...extra,
+  });
+  const issue = (pipeline) => ({
+    id: "issue:/api::22",
+    kind: "issue",
+    isActiveRepo: false,
+    repoName: "api",
+    hubItem: { kind: "issue", number: 22 },
+    linkedPrItem: hubItem,
+    pipeline,
+  });
+  // The issue's pipeline that opened the pull request merges it.
+  assert.equal(elsewhereMergeId(issue(summary())), "R7");
+  // Not one whose thread ended, whose pull request is not open, or that another Postil runs;
+  // nor in the open project, whose own threads merge (`availableEmbeddedKeyForStage`).
+  assert.equal(elsewhereMergeId(issue(summary({ threadState: "discarded" }))), null);
+  assert.equal(elsewhereMergeId(issue(summary({ threadState: undefined }))), null);
+  const merged = { url: hubItem.url, state: "merged", isDraft: false };
+  assert.equal(elsewhereMergeId(issue(summary({ pullRequest: merged }))), null);
+  assert.equal(elsewhereMergeId(issue(summary({ runsElsewhere: true }))), null);
+  assert.equal(elsewhereMergeId({ ...issue(summary()), isActiveRepo: true }), null);
+  // Nor one whose pull request is another than the one the stage shows.
+  const other = { url: "https://github.com/o/api/pull/24", state: "open", isDraft: false };
+  assert.equal(elsewhereMergeId(issue(summary({ pullRequest: other }))), null);
+  // A pull request's item merges by its writable pipeline, else by the issue's (`openedBy`); a
+  // read-only review has nothing to merge with.
+  const pr = (pipeline, openedBy = null) => ({
+    id: "pr:/api::23",
+    kind: "pr",
+    isActiveRepo: false,
+    repoName: "api",
+    hubItem,
+    pipeline,
+    openedBy,
+  });
+  assert.equal(elsewhereMergeId(pr(summary({ id: "R9", writablePr: true }))), "R9");
+  assert.equal(elsewhereMergeId(pr(summary({ id: "R9" }), summary())), "R7");
+  assert.equal(elsewhereMergeId(pr(summary({ id: "R9" }))), null);
+
+  const merges = [];
+  const build = (item, extra = {}) =>
+    buildMergeChecklistStage(item, {
+      canOpenEmbedded: false,
+      merge: { id: "R7", record: null, failure: "", run: () => merges.push("R7"), ...extra },
+      onSwitchRepo: () => assert.fail("no switch"),
+      onReview: () => {},
+      onMarkReady: () => {},
+    });
+  const mergeOf = (stage) => stage.acts.find((act) => act.textContent.endsWith("Merge"));
+  const button = withPage(() => {
+    const stage = build(issue(summary()));
+    assert.deepEqual(dockOf(stage.acts), ["Merge!"]);
+    return mergeOf(stage);
+  });
+  // As the open project's: armed at the first click, merged at a second one not too soon.
+  click(button);
+  assert.equal(button.lastChild.textContent, "Confirm merge");
+  await new Promise((done) => setTimeout(done, 450));
+  click(button);
+  assert.deepEqual(merges, ["R7"]);
+  withPage(() => {
+    // Under way there, it says so and waits; refused or failed there, it says why in place.
+    const busy = build(issue(summary()), { record: { pullRequestWork: { kind: "updating" } } });
+    assert.equal(mergeOf(busy).disabled, true);
+    const refused = build(issue(summary()), {
+      failure: "R7 has commits its pull request does not have",
+    });
+    assert.match(refused.nodes.map((node) => node.textContent).join(" "), /R7 has commits/);
+    // Commits not pushed are pushed from that repository's work: switching stays the way.
+    const unpushed = summary({
+      pullRequest: { ...summary().pullRequest, hasUnpushedCommits: true },
+    });
+    const pushFirst = buildMergeChecklistStage(issue(unpushed), {
+      canOpenEmbedded: false,
+      merge: { id: "R7", record: null, failure: "", run: () => {} },
+      onSwitchRepo: () => {},
+    });
+    assert.deepEqual(dockOf(pushFirst.acts), ["Switch to api"]);
+  });
 });
