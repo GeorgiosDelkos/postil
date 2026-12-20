@@ -46,6 +46,8 @@
 //! gets no number either.
 
 mod connection;
+mod grok;
+mod opencode;
 mod wire;
 
 pub(crate) use crate::acp::connection::{
