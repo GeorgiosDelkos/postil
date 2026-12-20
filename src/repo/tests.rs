@@ -1854,3 +1854,74 @@ fn a_commit_s_message_closes_no_issue() {
         )
     );
 }
+
+#[test]
+fn the_tree_lists_staged_deletions_and_rename_sources_as_it_lists_unstaged_ones() {
+    let dir = TempDir::new("repo-staged-deletions");
+    let root = dir.path();
+    init_repo(root);
+    for dir in ["web", "tests", "scripts"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    for file in [
+        "web/types.ts",
+        "tests/__init__.py",
+        "scripts/seed.sh",
+        "kept.txt",
+        "uncached.txt",
+    ] {
+        fs::write(root.join(file), "text\n").unwrap();
+    }
+    git(root, &["add", "--all"]).unwrap();
+    git(root, &["commit", "--quiet", "--message", "c"]).unwrap();
+    let head = git(root, &["rev-parse", "HEAD"]).unwrap();
+    let gitlink = format!("160000,{},vendor/sub", head.trim());
+    git(root, &["update-index", "--add", "--cacheinfo", &gitlink]).unwrap();
+    git(root, &["commit", "--quiet", "--message", "sub"]).unwrap();
+
+    fs::remove_file(root.join("web/types.ts")).unwrap();
+    git(root, &["rm", "--quiet", "tests/__init__.py"]).unwrap();
+    git(root, &["mv", "scripts/seed.sh", "scripts/seed-renamed.sh"]).unwrap();
+    // Out of the index but still on the disk: untracked, and listed once.
+    git(root, &["rm", "--quiet", "--cached", "uncached.txt"]).unwrap();
+    git(root, &["rm", "--quiet", "--cached", "vendor/sub"]).unwrap();
+
+    let (files, statuses) = Repo::open(root).unwrap().files_and_statuses().unwrap();
+    let files = with_staged_deletions(files, &statuses);
+    assert_eq!(
+        files,
+        [
+            "kept.txt",
+            "scripts/seed-renamed.sh",
+            "scripts/seed.sh",
+            "tests/__init__.py",
+            "uncached.txt",
+            "web/types.ts",
+        ],
+        "{statuses:?}"
+    );
+    for deleted in ["scripts/seed.sh", "tests/__init__.py", "web/types.ts"] {
+        assert_eq!(statuses[deleted], "D", "{deleted}");
+    }
+}
+
+#[test]
+fn staged_deletions_join_the_files_in_order_and_only_once() {
+    let files = |paths: &[&str]| {
+        paths
+            .iter()
+            .map(|&path| path.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let statuses: HashMap<String, String> = [("b", "D"), ("d", "D"), ("c", "M"), ("e", "?")]
+        .into_iter()
+        .map(|(path, code)| (path.to_owned(), code.to_owned()))
+        .collect();
+    assert_eq!(
+        with_staged_deletions(files(&["a", "b", "c", "e"]), &statuses),
+        ["a", "b", "c", "d", "e"]
+    );
+    // Every deleted path already listed: the list as it was.
+    let listed = files(&["b", "c", "d", "e"]);
+    assert_eq!(with_staged_deletions(listed.clone(), &statuses), listed);
+}
