@@ -698,12 +698,62 @@
   white-space: nowrap;
 }
 
+.line-tag.is-repo {
+  color: var(--repo);
+}
+
 .line-repo {
   display: inline-block;
   max-width: 72px;
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: bottom;
+}
+
+/* A repository's colour names it, never a state: flat, and it never glows. */
+.repo-hue-1 {
+  --repo: var(--repo-1);
+}
+
+.repo-hue-2 {
+  --repo: var(--repo-2);
+}
+
+.repo-hue-3 {
+  --repo: var(--repo-3);
+}
+
+.repo-hue-4 {
+  --repo: var(--repo-4);
+}
+
+.repo-hue-5 {
+  --repo: var(--repo-5);
+}
+
+/* A repository's lanes inside a group stand under its name, a step in from the group's head, by
+   a short stripe in its colour where the group's light stands. */
+.line-repo-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  margin: 0;
+  overflow: hidden;
+  color: var(--repo);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.line-repo-group::before {
+  content: "";
+  flex: none;
+  width: 3px;
+  height: 12px;
+  margin: 0 11px 0 14px;
+  border-radius: 2px;
+  background: var(--repo);
 }
 
 .line-track {

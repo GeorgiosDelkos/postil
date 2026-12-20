@@ -79,6 +79,7 @@ import {
 } from "./runs-overview.js";
 import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
 import { laneOf, laneTag, lanesOf, plainTitle } from "./line-model.js";
+import { byRepository } from "./line-groups.js";
 import { lineView } from "./line-view.js";
 import { sheet } from "./sheet.js";
 import { spineView } from "./spine-view.js";
@@ -1787,8 +1788,14 @@ export function hubView({
     }
     // What the tree left out of `done` for being older than the latest few.
     ui.doneCount = finished.length + Math.max(0, (tree?.doneCount ?? 0) - done.length);
-    return writingLanes().concat(lanesOf(model, { done: finished, runById, nowMs }));
+    const lanes = writingLanes().concat(lanesOf(model, { done: finished, runById, nowMs }));
+    // In the order the timeline draws them, so Space steps through them as they stand.
+    return manyRepos() ? byRepository(lanes, openRepoName()) : lanes;
   }
+
+  const manyRepos = () => (ui.data?.repos ?? []).filter((repo) => repo.selected).length > 1;
+  const openRepoName = () =>
+    ui.data?.repos?.find((repo) => repo.path === getActiveRepoPath?.())?.name ?? "";
 
   // How it is with the timeline when nothing on it waits: only GitHub read without an error
   // says that all is clear. `act` is what helps, or null.
@@ -1848,7 +1855,9 @@ export function hubView({
     dom.line.render(ui.lanes, {
       rangeId: ui.rangeId,
       onlyMine: ui.onlyMine,
-      manyRepos: (ui.data?.repos ?? []).filter((repo) => repo.selected).length > 1,
+      manyRepos: manyRepos(),
+      openRepo: openRepoName(),
+      repos: (ui.data?.repos ?? []).filter((repo) => repo.selected).map((repo) => repo.name),
       calm: calmNode(),
       doneCount: ui.doneCount,
     });
