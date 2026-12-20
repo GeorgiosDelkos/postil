@@ -256,7 +256,16 @@ export function reviewStanding({
   if (prItem?.reviewDecision === "CHANGES_REQUESTED") {
     mark("github", posted?.fixSuppressesChangesRequested ? "stale" : "open", 0, "changes");
   }
-  if (lane.some(laneReviewed)) mark("lane", "lane");
+  if (lane.some(laneReviewed)) {
+    mark("lane", "lane");
+    // Who reviewed in the lane: the agents of its review stages that completed.
+    const reviewers = lane
+      .flatMap((pipeline) => pipeline?.stages ?? [])
+      .filter((st) => st.kind === "reviewPropose" && st.status === "completed")
+      .map((st) => st.agent)
+      .filter(Boolean);
+    marks.at(-1).by = [...new Set(reviewers)];
+  }
   for (const state of ["open", "done", "stale", "lane"]) {
     const found = marks.find((each) => each.state === state);
     if (found) return found;
