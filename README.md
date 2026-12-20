@@ -245,7 +245,7 @@ JSON, so a script or an agent can read and write them too.
 | `~/.config/postil/hub-events.json`     | The Hub's event feed                           |
 | `~/.config/postil/plans.json`          | Hub Planning Mode sessions and drafts          |
 | `~/.config/postil/autopilot-history.json` | What Autopilot did, and why (last 200)      |
-| `~/.config/postil/autopilot-state.json` | Autopilot's pending queue and dedup keys      |
+| `~/.config/postil/autopilot-state.json` | Autopilot's pause, pending queue, dedup keys  |
 
 `<git dir>` is the repository's `.git` directory, or the worktree's own git directory for a
 linked worktree, so each worktree keeps its own notes. `~/.config` is `$XDG_CONFIG_HOME` when

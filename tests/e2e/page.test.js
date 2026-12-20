@@ -1664,6 +1664,10 @@ test("the launches Autopilot queued while paused are counted on its button and l
   await button.click();
   const sheet = page.locator("#hub-autopilot");
   await sheet.getByRole("heading", { name: "Autopilot is paused" }).waitFor();
+  assert.equal(
+    await sheet.locator(".hub-ap-paused-note").textContent(),
+    "Paused in every Postil window, and after a restart too, until Resume: nothing new starts. What it started goes on to its end.",
+  );
   assert.match(
     await sheet.locator(".hub-ap-queue-note").textContent(),
     /^1 launch waits for Resume\. Resumed, it starts within the limits, each checked first against its item as it then stands, and dropped if it no longer applies\. Turned off, it waits until Autopilot is on again\.$/,

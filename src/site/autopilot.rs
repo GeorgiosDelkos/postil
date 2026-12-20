@@ -381,6 +381,19 @@ impl Site {
         }
     }
 
+    /// Ends a saved pause when a change of the settings, from `before` to `after`, turns
+    /// Autopilot off: off already starts nothing, and turned on again it runs, as its sheet's
+    /// Turn on says, not paused by a pause nobody could see or end while it was off.
+    pub(super) fn end_pause_at_turn_off(
+        &self,
+        before: &crate::settings::AutopilotSettings,
+        after: &crate::settings::AutopilotSettings,
+    ) {
+        if before.enabled && !after.enabled && self.autopilot.is_paused() {
+            self.autopilot.set_paused(false);
+        }
+    }
+
     /// Retries the queued Autopilot plans: those deferred for a slot or the quota
     /// (`DeferredConcurrency` / `DeferredQuota`), now that one may have freed up, and those a
     /// rule matched while Autopilot was paused. Nothing is retried while it is off or paused.

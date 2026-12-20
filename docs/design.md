@@ -2216,10 +2216,28 @@ engineer turns on one by one.
   launched within the limits. Events that come while Autopilot is off are not acted on, then.
   Resuming wakes the scheduler, and the
   request that resumes never waits for a launch under way. Once the window closes, nothing
-  more is launched, and a sync that ends then neither fetches CI logs nor notifies. The pause
-  state is per-window, while queued pending launches, bounded deduplication keys (up to 5,000),
-  and per-item launch counts persist in `<config dir>/autopilot-state.json` so restarts and the
-  200-entry UI history cap never drop queued work or re-trigger already-launched items.
+  more is launched, and a sync that ends then neither fetches CI logs nor notifies. Queued
+  pending launches, bounded deduplication keys (up to 5,000), and per-item launch counts
+  persist in `<config dir>/autopilot-state.json` so restarts and the 200-entry UI history cap
+  never drop queued work or re-trigger already-launched items.
+
+  The pause is saved there too (`paused`, issue #285; chosen by the owner on 2026-12-20), under
+  the same lock, so it holds in every window and after a restart until someone presses Resume
+  in any window: each check of it reads the file again when it changed, as the queue is, so a
+  window launches nothing, from an event, the queue or a catch-up, while another paused it. A
+  write of the queue keeps the pause the file holds; only a pause or a resume changes it. The
+  file went to version 2 with it: a Postil of version 1, which refuses a field it does not
+  know, leaves a file of 2 alone as newer (keeping no queue of its own and not knowing the
+  pause) instead of setting it aside as unreadable and writing over it; a file of version 1
+  reads as one not paused.
+
+  Turning Autopilot off ends a pause (`Site::end_pause_at_turn_off`, at a save or reset of the
+  settings that turns it off, from the sheet or Settings), so turned on again it runs. Off
+  already starts nothing and stops the steps a pause still takes, so a pause under it adds
+  nothing; and the off sheet shows no pause and no Resume, so a pause kept through off would
+  come back after Turn on as a hold nobody saw set, the opposite of what Turn on says. The
+  queue is kept through it and launches once Autopilot is on again, as before. A save that
+  leaves Autopilot on keeps the pause.
 - **Catching up.** What came while Autopilot was off raised events nobody acted on. So when
   a save in this window turns Autopilot on, it considers the open issues and pull requests
   of each watched repository once, as they stand, as if each had just been opened (an
@@ -2280,7 +2298,9 @@ engineer turns on one by one.
   under a line that says what becomes of them (`autopilotQueueSays`, issue #275): resumed,
   or once Autopilot is turned on again, they start within the limits, each checked first
   against its item as it then stands and dropped if it no longer applies; turned off, they
-  are kept, not dropped, and wait until it is on again.
+  are kept, not dropped, and wait until it is on again. Paused, the sheet says over them that the
+  pause holds in every window and after a restart, until Resume (`autopilotPausedSays`); another
+  window's pause shows here at the next load of the Hub (focus, a poll).
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
   kept in the background: opened without a window of its own, with no symbol index. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too

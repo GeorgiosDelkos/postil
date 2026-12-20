@@ -1151,6 +1151,57 @@ fn an_event_while_autopilot_is_paused_is_queued_and_launched_once_resumed() {
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 5);
 }
 
+/// A pause is saved: another window, as the app started again does, finds Autopilot paused
+/// and launches nothing it queued until it is resumed, in either window.
+#[test]
+fn a_pause_holds_in_another_window_and_after_a_restart_until_resumed() {
+    let repo = TempRepo::new("autopilot-pause-saved");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 7, "Fix the typo");
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    pause_autopilot(&site, true);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-7", &issue)],
+        std::slice::from_ref(&issue),
+    );
+
+    let other = another_window(&repo);
+    other.hub.seed_snapshot(&path, vec![issue.clone()]);
+    let view = get_json(&other, AUTOPILOT);
+    assert_eq!(view["paused"], true, "{view}");
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert!(!other.drain_pending_autopilot(), "paused: nothing retried");
+    assert_eq!(launches_of(&other, 7), 0);
+
+    // Resumed in the other window, the first finds it running and launches what waited.
+    pause_autopilot(&other, false);
+    assert_eq!(get_json(&site, AUTOPILOT)["paused"], false);
+    site.drain_pending_autopilot();
+    assert_eq!(launches_of(&site, 7), 1, "{}", get_json(&site, AUTOPILOT));
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 7);
+}
+
+/// A save that leaves Autopilot on keeps its pause; one that turns it off ends the pause, in
+/// every window, so turned on again it runs.
+#[test]
+fn turning_autopilot_off_ends_its_pause() {
+    let repo = TempRepo::new("autopilot-pause-off");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    pause_autopilot(&site, true);
+    set_autopilot(&site, |ap| ap["syncIntervalSecs"] = serde_json::json!(300));
+    assert_eq!(get_json(&site, AUTOPILOT)["paused"], true);
+
+    turn_autopilot(&site, false);
+    assert_eq!(get_json(&site, AUTOPILOT)["paused"], false);
+    assert_eq!(get_json(&another_window(&repo), AUTOPILOT)["paused"], false);
+    turn_autopilot(&site, true);
+    assert_eq!(get_json(&site, AUTOPILOT)["paused"], false);
+}
+
 /// Turned off while paused, Autopilot keeps what it queued, as its sheet says, and launches it
 /// once it is on again, checked again as any queued plan is.
 #[test]
@@ -4267,7 +4318,7 @@ fn the_rules_chosen_while_off_are_the_ones_the_turn_on_catches_up() {
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 25);
 }
 
-/// A pause leaves the catch-up to the resume.
+/// A pause leaves the catch-up to the resume, a pause from another window too.
 #[test]
 fn a_paused_autopilot_catches_up_once_resumed() {
     let repo = TempRepo::new("autopilot-catch-up-paused");
@@ -4278,7 +4329,7 @@ fn a_paused_autopilot_catches_up_once_resumed() {
     let path = repo.root.to_string_lossy().into_owned();
     site.hub
         .seed_snapshot(&path, vec![sample_auto_issue(&path, 24, "Fix the typo")]);
-    pause_autopilot(&site, true);
+    pause_autopilot(&another_window(&repo), true);
     turn_autopilot(&site, true);
     assert!(site.catch_up_autopilot(), "left for the resume");
     assert_eq!(entries_of(&site), 0);

@@ -2361,6 +2361,7 @@ impl Site {
         saved?;
         // What it turned on considers every watched item as it stands, at the scheduler's tick
         // this wakes.
+        self.end_pause_at_turn_off(before.autopilot(), settings.autopilot());
         self.start_autopilot_catch_up(before.autopilot(), settings.autopilot());
         self.hub.wake_scheduler();
         Ok(self.settings())
@@ -2372,9 +2373,11 @@ impl Site {
         let _saving = lock(&self.settings_lock);
         let request: ResetSettings = parse_body(body, Error::InvalidSettings)?;
         let file = self.settings_file.as_deref().ok_or(Error::NoHome)?;
+        let before = self.current_settings();
         let reset = settings::reset(file, &request.revision);
         self.invalidate_settings_cache();
         reset?;
+        self.end_pause_at_turn_off(before.autopilot(), self.current_settings().autopilot());
         // The defaults may change Autopilot's schedule, as a save may.
         self.hub.wake_scheduler();
         Ok(self.settings())
