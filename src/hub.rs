@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use events::{EventStore, HubEvent, HubEventKind, standing_event, standing_events};
 pub(crate) use pipelines::{
-    HubPipelineSummary, PipelineBrief, attach_pipelines_with_repos, index_best_pipeline_briefs,
-    local_open_pr_for_issue,
+    HubPipelineSummary, HubPipelineWaiting, PipelineBrief, attach_pipelines_with_repos,
+    index_best_pipeline_briefs, local_open_pr_for_issue,
 };
 use triage::re_score_item;
 pub(crate) use triage::{decision_label_match, evaluate_issue, evaluate_pr};
@@ -1292,33 +1292,74 @@ impl HubManager {
     /// a pipeline. Nothing is raised for a repository that is not selected or was never
     /// synced, as a sync raises none for it either.
     fn raise_here(&self, repo_path: &str, number: u64, event_kind: HubEventKind) {
+        let Some((event, items)) =
+            self.add_event(repo_path, (WorkKind::PullRequest, number), event_kind, None)
+        else {
+            return;
+        };
+        let Some(listener) = lock(&self.on_events).clone() else {
+            return;
+        };
+        drop(
+            std::thread::Builder::new()
+                .name("hub-raise".to_owned())
+                .spawn(move || listener(&[event], &items)),
+        );
+    }
+
+    /// Raises `event_kind`, said as `summary`, for the issue or pull request `item` of
+    /// `repo_path`: a run of its pipeline waits for the engineer, or was stopped as nobody
+    /// answered it. Unread, it counts in the Activity bell; it goes to no listener, as it is
+    /// no change on GitHub for Autopilot to act on. Returns it, for the caller's desktop
+    /// notification, or `None` when the Hub does not show the item (as [`Self::raise_here`]).
+    pub(crate) fn raise_for_engineer(
+        &self,
+        repo_path: &str,
+        item: (WorkKind, u64),
+        event_kind: HubEventKind,
+        summary: String,
+    ) -> Option<HubEvent> {
+        self.add_event(repo_path, item, event_kind, Some(summary))
+            .map(|(event, _)| event)
+    }
+
+    /// Adds `event_kind` of `item` (its kind and number) of `repo_path` as the snapshot holds
+    /// it to the events feed, saves the feed and tells the pages. An event Postil raises for a
+    /// change of its own on GitHub (`summary` `None`) is read already, as the engineer made it
+    /// and is not to be told of it (nor is a desktop notification sent for it); one said in
+    /// words of its own is for the engineer to read. Returns it with the repository's items;
+    /// `None`, with nothing added, for a repository that is not selected or was never synced,
+    /// as a sync raises nothing for it either, and for an item the snapshot does not hold.
+    fn add_event(
+        &self,
+        repo_path: &str,
+        (kind, number): (WorkKind, u64),
+        event_kind: HubEventKind,
+        summary: Option<String>,
+    ) -> Option<(HubEvent, Vec<HubItem>)> {
         let canonical = canonical_or_raw(repo_path);
         let writing_events = lock(&self.events_writes);
         let (event, items, to_save) = {
             let mut inner = lock(&self.inner);
-            let Some(key) = inner.state_key(&canonical, repo_path).map(str::to_owned) else {
-                return;
-            };
+            let key = inner.state_key(&canonical, repo_path)?.to_owned();
             if !inner.repos.iter().any(|r| r.selected && r.path == key) {
-                return;
+                return None;
             }
-            let Some(state) = inner.by_path.get(&key) else {
-                return;
-            };
+            let state = inner.by_path.get(&key)?;
             if !state.has_synced_once || state.unwatched {
-                return;
+                return None;
             }
-            let Some(item) = state
+            let item = state
                 .items
                 .iter()
-                .find(|i| i.kind == WorkKind::PullRequest && i.number == number)
-            else {
-                return;
-            };
+                .find(|i| i.kind == kind && i.number == number)?;
             let items = state.items.clone();
             let mut seq = inner.event_seq;
             let mut event = events::make_event(item, event_kind, now_secs(), &mut seq);
-            event.read = true;
+            match summary {
+                Some(summary) => event.summary = summary,
+                None => event.read = true,
+            }
             inner.event_seq = seq;
             inner.events.push_many(vec![event.clone()]);
             (event, items, inner.events.snapshot())
@@ -1330,14 +1371,7 @@ impl HubManager {
         }
         drop(writing_events);
         (self.notify)();
-        let Some(listener) = lock(&self.on_events).clone() else {
-            return;
-        };
-        drop(
-            std::thread::Builder::new()
-                .name("hub-raise".to_owned())
-                .spawn(move || listener(&[event], &items)),
-        );
+        Some((event, items))
     }
 
     /// Applies `change` to the first item of `repo_path` that `find` matches, caches the items

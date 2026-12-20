@@ -1620,3 +1620,76 @@ fn a_review_launched_at_a_commit_counts_at_any_revision_of_it_and_across_process
     let later = AutopilotManager::new(Some(dir.path().join("autopilot.json")));
     assert!(later.has_reviewed_head(&ready));
 }
+
+#[test]
+fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request() {
+    use crate::run::{OpenRequest, RequestKind, RunRequest};
+    use std::time::Duration;
+
+    let asked = |kind, title: &str, stopped_after| RunRequest {
+        run_id: "R2".to_owned(),
+        request: OpenRequest {
+            number: 0,
+            kind,
+            title: title.to_owned(),
+        },
+        item: Some((WorkKind::Issue, 7)),
+        stopped_after,
+    };
+    let question = asked(RequestKind::Question, "Return 400\nor 422?", None);
+    assert_eq!(
+        request_summary(&question),
+        (
+            HubEventKind::AgentWaits,
+            "An agent asks you: \u{201c}Return 400 or 422?\u{201d}".to_owned()
+        )
+    );
+    let permission = asked(RequestKind::Permission, &"é".repeat(100), None);
+    let (_, said) = request_summary(&permission);
+    assert_eq!(
+        said,
+        format!(
+            "An agent asks you to allow \u{201c}{}…\u{201d}",
+            "é".repeat(80)
+        )
+    );
+    let stopped = asked(
+        RequestKind::Question,
+        "Which one?",
+        Some(Duration::from_mins(30)),
+    );
+    assert_eq!(
+        request_summary(&stopped),
+        (
+            HubEventKind::AgentStopped,
+            "Stopped: nobody answered \u{201c}Which one?\u{201d} within 30 min".to_owned()
+        )
+    );
+
+    // A run of no Hub item is told by a notification of its own, at any level but Off.
+    assert_eq!(
+        request_notification(
+            "postil",
+            "R2",
+            "An agent asks you",
+            NotificationLevel::HighSignal
+        ),
+        Some((
+            "Postil · postil".to_owned(),
+            "An agent asks you (R2)".to_owned()
+        ))
+    );
+    assert_eq!(
+        request_notification("postil", "R2", "An agent asks you", NotificationLevel::Off),
+        None
+    );
+
+    // Urgent: told at high signal, and at no level when notifications are off.
+    let pr = sample_pr("bob", &[], false);
+    for kind in [HubEventKind::AgentWaits, HubEventKind::AgentStopped] {
+        let event = sample_event(&pr, kind);
+        let one = std::slice::from_ref(&event);
+        assert!(notification_for(one, NotificationLevel::HighSignal).is_some());
+        assert_eq!(notification_for(one, NotificationLevel::Off), None);
+    }
+}

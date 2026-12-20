@@ -6,7 +6,7 @@
 //! arguments to `calls` beside it and a new pull request's body to `body`, fails while a
 //! `fail` file is there, and gives a pull request's head from `head` and `branch`.
 
-use super::hub::{enable_autopilot, sample_auto_issue, sample_opened_event};
+use super::hub::{enable_autopilot, sample_auto_issue, sample_opened_event, turn_autopilot};
 use super::pipeline::{issue, pipeline, start, thread_record, wait_for_pipeline};
 use super::pull::{ask, settled};
 use super::*;
@@ -400,6 +400,44 @@ fn an_issue_autopilot_builds_ends_as_a_draft_pull_request_opened_once() {
         "{stored}"
     );
     assert!(stored.contains(r#""state": "done""#), "{stored}");
+}
+
+/// Autopilot turned off while a pipeline it launched runs takes no further step (owner's
+/// choice, issue #276): the pipeline finishes, and its draft pull request is not opened on
+/// GitHub but left for the engineer, who opens it as for their own pipeline.
+#[test]
+fn autopilot_turned_off_while_its_pipeline_runs_opens_no_pull_request() {
+    let (repo, site, nudges, gh, _bare) = published("finish-autopilot-off", "pipeline-pr");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let item = sample_auto_issue(&path, 5, "Fix the typo");
+    site.hub.seed_snapshot(&path, vec![item.clone()]);
+    let event = sample_opened_event("ev-off", &item);
+    site.process_autopilot_events(&[event], &[item]);
+    turn_autopilot(&site, false);
+
+    let done = stepped(&site, 5);
+    assert_eq!(done["status"], "completed", "{done}");
+    let why = "Autopilot was turned off";
+    assert_eq!(
+        done["autopilotEnd"],
+        serde_json::json!({ "state": "left", "why": why })
+    );
+    let id = done["id"].as_str().unwrap();
+    assert_eq!(opened(&gh), 0, "{}", calls(&gh));
+    assert!(thread_record(&repo, id)["pullRequest"].is_null());
+    assert_eq!(
+        history(&site)[0],
+        (
+            "skippedPullRequest".to_owned(),
+            format!("Left for you to open the draft pull request: {why}")
+        )
+    );
+
+    assert_eq!(ask(&site, "pr", id).0, StatusCode::OK);
+    let record = settled(&site, &nudges, id);
+    assert!(!record["pullRequest"].is_null(), "{record}");
+    assert_eq!(opened(&gh), 1);
 }
 
 /// With no text of the agent's, Autopilot opens nothing: the work waits at Open PR as an

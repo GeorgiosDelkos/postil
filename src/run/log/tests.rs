@@ -1023,3 +1023,75 @@ fn a_kept_session_s_context_fill_shows_until_the_agent_reports_and_stays_out_of_
     usage.record_update(Some(90), Some(100), None);
     assert_eq!(usage.context().map(|fill| fill.used), Some(90));
 }
+
+/// A live run's open requests are those it asked and nobody answered, the first asked first,
+/// each in its words; while the run waits on none, or once it ended, it has none open.
+#[test]
+fn a_run_s_open_requests_are_its_unanswered_ones_while_it_waits() {
+    let temp = crate::testing::TempDir::new("run-open-requests");
+    let run = create(&runs_in(&temp), "p");
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let started = run.state().started_at();
+    assert!(started.abs_diff(before) <= 5, "{started} {before}");
+    run.record(Entry::Started);
+    assert_eq!(run.state().open_request(), None);
+    run.record(Entry::Permission {
+        request: 0,
+        tool_call: "t0".to_owned(),
+        title: None,
+        options: Vec::new(),
+    });
+    run.record(Entry::Question {
+        request: 1,
+        message: "Which one?".to_owned(),
+        fields: serde_json::json!({}),
+        tool_call: None,
+    });
+    let permission = OpenRequest {
+        number: 0,
+        kind: RequestKind::Permission,
+        title: "a tool call".to_owned(),
+    };
+    let question = OpenRequest {
+        number: 1,
+        kind: RequestKind::Question,
+        title: "Which one?".to_owned(),
+    };
+    assert_eq!(run.state().open_request(), Some(permission.clone()));
+    assert_eq!(run.state().open_request_numbered(1), Some(question.clone()));
+    assert_eq!(run.state().open_request_numbered(2), None);
+
+    run.record(Entry::Answer {
+        request: 0,
+        option: Some("allow".to_owned()),
+    });
+    assert_eq!(run.state().open_request(), Some(question));
+    assert_eq!(run.state().open_request_numbered(0), None);
+    run.record(Entry::Reply {
+        request: 1,
+        content: None,
+    });
+    assert_eq!(run.state().open_request(), None);
+
+    run.record(Entry::Permission {
+        request: 2,
+        tool_call: "t2".to_owned(),
+        title: Some("Run cargo test".to_owned()),
+        options: Vec::new(),
+    });
+    assert_eq!(
+        run.state().open_request().map(|open| open.title),
+        Some("Run cargo test".to_owned())
+    );
+    run.record(Entry::Ended {
+        reason: StopReason::Cancelled,
+    });
+    assert_eq!(
+        run.state().open_request(),
+        None,
+        "an ended run waits on nothing"
+    );
+}

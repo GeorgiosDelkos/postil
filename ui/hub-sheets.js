@@ -211,6 +211,12 @@ function autopilotRow(sheet, entry, openItem) {
   return row;
 }
 
+// What Turn off does to the pipelines Autopilot launched (issue #276, the owner's choice): one
+// under way runs on to its end, as the engineer's own does, and Autopilot takes no step of it.
+export const AUTOPILOT_OFF_SAYS =
+  "Launches nothing more, and takes no further step: a pipeline it launched runs on to its " +
+  "end, then its draft pull request or push is left for you to do";
+
 // What turning Autopilot on would take up, said while it is off: the rules are chosen before,
 // as its catch-up looks at what is open under the rules on as it is turned on. `rules` is the
 // settings' own part, or null before they are read.
@@ -342,11 +348,13 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   sheet.body.replaceChildren(...rows);
   const actions = [pill("Rules", openRules, { key: "ap-rules", icon: "sliders" })];
   if (ap?.enabled) {
+    const off = pill("Turn off", () => change({ enabled: false, paused: false }), {
+      key: "ap-off",
+      disabled: busy,
+    });
+    off.title = AUTOPILOT_OFF_SAYS;
     actions.push(
-      pill("Turn off", () => change({ enabled: false, paused: false }), {
-        key: "ap-off",
-        disabled: busy,
-      }),
+      off,
       pill(ap.paused ? "Resume" : "Pause", () => change({ paused: !ap.paused }), {
         main: true,
         key: "ap-pause",
@@ -365,7 +373,20 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   sheet.foot.replaceChildren(...actions);
 }
 
-const ALERTS = new Set(["prCiFailed", "prConflicting", "prChangesRequested"]);
+// Events the engineer must act on: drawn red. An agent that waits for their answer, or whose
+// stage was stopped as nobody answered it, is one (src/hub/events.rs).
+const ALERTS = new Set([
+  "prCiFailed",
+  "prConflicting",
+  "prChangesRequested",
+  "agentWaits",
+  "agentStopped",
+]);
+
+// Whether Activity's `event` is drawn as one the engineer must act on.
+export function eventIsAlert(event) {
+  return ALERTS.has(event.eventKind) || event.priority === "P0";
+}
 
 export function fillEvents(sheet, { events, openEvent, markAllRead }) {
   const unread = events.filter((event) => !event.read);
@@ -373,7 +394,7 @@ export function fillEvents(sheet, { events, openEvent, markAllRead }) {
   const rows = shown.map((event) => {
     const row = el("button", `sheet-row hub-event-row${event.read ? " is-read" : ""}`);
     row.type = "button";
-    const alert = ALERTS.has(event.eventKind) || event.priority === "P0";
+    const alert = eventIsAlert(event);
     const title = `${event.repoName} #${event.number} · ${event.title}`;
     const text = el("span", "sheet-row-text", title);
     text.title = title;

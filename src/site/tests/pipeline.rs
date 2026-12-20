@@ -6,7 +6,7 @@
 //! `fail` file is there; `pr view` gives the head in `head`, its branch in `branch`, and
 //! whether it is a fork's as `fork` says.
 
-use super::runs::kinds;
+use super::runs::{first_of_kind, kinds};
 use super::*;
 
 const PIPELINES: &str = "postil://localhost/api/pipelines";
@@ -1788,4 +1788,285 @@ fn a_ci_fix_that_ended_is_under_way_while_its_commits_wait_to_be_pushed() {
     })
     .unwrap();
     assert!(!runner.ci_fix_under_way(12, Some(&head)));
+}
+
+/// A stage whose agent waits for the engineer's answer is said so in the Hub's summary of its
+/// pipeline, from the runner that holds it: also once its project is kept in the background
+/// and another one is open, where the page reads no run of it (issue #270).
+#[test]
+fn a_stage_waiting_for_an_answer_is_said_in_the_hub_from_a_background_project() {
+    let repo = TempRepo::new("lane-waits-hub");
+    let other = TempRepo::new("lane-waits-hub-other");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "cancel");
+    let id = start(&site, &issue("easy", 33, false));
+    let run = wait_for(&site, &nudges, "waiting");
+    let root = site_root(&repo.root);
+    let summary = |site: &Site| {
+        let mut items = vec![super::hub::sample_auto_issue(
+            &root,
+            33,
+            "Split the slot lock",
+        )];
+        site.attach_hub_pipelines(&mut items);
+        let pipeline = items.remove(0).pipeline.expect("the issue's pipeline");
+        serde_json::to_value(pipeline).unwrap()
+    };
+    let open = summary(&site);
+    assert_eq!(open["id"], id);
+    assert_eq!(open["status"], "running");
+    assert_eq!(open["waiting"]["runId"], run["id"], "{open}");
+    assert_eq!(open["waiting"]["kind"], "question");
+    assert_eq!(
+        open["waiting"]["title"],
+        "Should divide(i32::MIN, -1) also return None?"
+    );
+    assert_eq!(open["waiting"]["agent"], "Fake");
+
+    let keep = serde_json::json!({ "path": other.root, "keepBackground": true }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/open", &keep);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let background = summary(&site);
+    assert_eq!(background["waiting"]["runId"], run["id"], "{background}");
+
+    // Answered, or stopped, it waits no more.
+    let runner = lock(&site.background_projects)
+        .values()
+        .next()
+        .map(|project| Arc::clone(&project.runner))
+        .unwrap();
+    runner.cancel(run["id"].as_str().unwrap()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while summary(&site).get("waiting").is_some() {
+        assert!(Instant::now() < deadline, "{}", summary(&site));
+        let _ = nudges.recv_timeout(Duration::from_millis(200)).ok();
+    }
+}
+
+/// The requests the runner of `site`'s open project tells of from now on, as they are told.
+fn told_requests(site: &Site) -> Arc<Mutex<Vec<crate::run::RunRequest>>> {
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&told);
+    site.runner()
+        .unwrap()
+        .set_request_callback(Arc::new(move |_, request| {
+            lock(&kept).push(request.clone());
+        }));
+    told
+}
+
+/// A stage whose agent asks the engineer is told of at once, and stopped once nobody answered
+/// within the wait (shortened here): its pipeline fails saying so, which frees its slot, the
+/// request is answered "cancelled", and Retry runs the stage again (issue #271).
+#[test]
+fn a_stage_nobody_answers_is_told_of_and_stopped_after_the_wait_and_can_be_retried() {
+    let repo = TempRepo::new("lane-unanswered");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "cancel");
+    let told = told_requests(&site);
+    site.runner()
+        .unwrap()
+        .set_answer_wait(Duration::from_millis(300));
+    let id = start(&site, &issue("easy", 33, false));
+    let first = wait_for(&site, &nudges, "waiting");
+
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let error = failed["stages"][0]["error"].as_str().unwrap();
+    assert!(
+        error.starts_with(
+            "needs you: nobody answered its agent's question \u{201c}Should divide(i32::MIN, \
+             -1) also return None?\u{201d} within 0 s"
+        ),
+        "{error}"
+    );
+    assert!(error.ends_with("Retry runs it again"), "{error}");
+    let ended = wait_for(&site, &nudges, "ended");
+    assert_eq!(ended["id"], first["id"]);
+    let log = fs::read_to_string(repo.root.join(format!(
+        ".git/postil/runs/{}.jsonl",
+        first["id"].as_str().unwrap()
+    )))
+    .unwrap();
+    assert!(log.contains("question cancel"), "{log}");
+    assert!(!site.runner().unwrap().busy(), "its place is free");
+    assert_eq!(
+        site.runner().unwrap().running_pipeline_count(),
+        0,
+        "nor does it hold an Autopilot slot"
+    );
+    assert_eq!(
+        pipeline(&site, &id)["status"],
+        "failed",
+        "a Stop said nothing"
+    );
+
+    {
+        let told = lock(&told);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0].run_id, first["id"].as_str().unwrap());
+        assert_eq!(told[0].item, Some((WorkKind::Issue, 33)));
+        assert_eq!(told[0].request.kind, crate::run::RequestKind::Question);
+        assert_eq!(told[0].stopped_after, None);
+        assert_eq!(told[1].request, told[0].request);
+        assert_eq!(told[1].stopped_after, Some(Duration::from_millis(300)));
+    }
+
+    // Retried, the stage runs again and waits anew; answered in time, it is not stopped once
+    // the wait is over. The agent then runs on until it is stopped.
+    let retry = serde_json::json!({ "pipeline": id }).to_string();
+    let (status, body) = post(&site, LANE_RETRY, &retry);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let second = wait_for(&site, &nudges, "waiting");
+    assert_ne!(second["id"], first["id"]);
+    assert_eq!(pipeline(&site, &id)["status"], "running");
+    let request = first_of_kind(&second, "question")["request"].clone();
+    let content = serde_json::json!({ "question_0": "Yes" });
+    let answer = serde_json::json!({ "run": second["id"], "request": request, "content": content })
+        .to_string();
+    let (status, body) = post(&site, &format!("{RUN}/question"), &answer);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(
+        pipeline(&site, &id)["status"],
+        "running",
+        "answered in time"
+    );
+    assert_eq!(get_json(&site, RUN)["status"], "running");
+    assert_eq!(lock(&told).len(), 3, "told of the second question only");
+    let (status, body) = stop(&site);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for(&site, &nudges, "ended");
+    assert_eq!(pipeline(&site, &id)["status"], "stopped");
+}
+
+/// A stage stopped as nobody answered whose agent does not stop when asked is killed as a
+/// second Stop does, so it keeps neither its place among the repository's agents nor its
+/// thread from Retry (issue #271).
+#[test]
+fn a_stage_nobody_answers_whose_agent_ignores_the_stop_is_killed() {
+    let repo = TempRepo::new("lane-unanswered-hang");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "ask-hang");
+    site.runner()
+        .unwrap()
+        .set_answer_wait(Duration::from_millis(200));
+    let id = start(&site, &issue("easy", 33, false));
+    let first = wait_for(&site, &nudges, "waiting");
+    wait_for_pipeline(&site, &nudges, &id, "failed");
+    let killed = wait_for(&site, &nudges, "failed");
+    assert_eq!(killed["id"], first["id"]);
+    let end = killed["entries"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        end["error"], "stopped: the agent did not stop when asked, so Postil ended it",
+        "{end}"
+    );
+    assert!(!site.runner().unwrap().busy(), "its place is free");
+    let stage = &pipeline(&site, &id)["stages"][0];
+    assert!(
+        stage["error"].as_str().unwrap().starts_with("needs you:"),
+        "{stage}"
+    );
+}
+
+/// A run the engineer started themselves is told of as it asks, and waits for their answer
+/// for as long as it takes: they watch it (issue #271).
+#[test]
+fn a_run_of_the_engineer_s_own_is_told_of_and_never_stopped_for_its_question() {
+    let repo = TempRepo::new("run-unanswered-own");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "ask");
+    let told = told_requests(&site);
+    site.runner()
+        .unwrap()
+        .set_answer_wait(Duration::from_millis(50));
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    let waiting = wait_for(&site, &nudges, "waiting");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(get_json(&site, RUN)["status"], "waiting");
+    let told = lock(&told).clone();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].run_id, waiting["id"].as_str().unwrap());
+    assert_eq!(told[0].item, None);
+    assert_eq!(told[0].stopped_after, None);
+    let (status, body) = stop(&site);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for(&site, &nudges, "ended");
+}
+
+/// A request of an item's pipeline is an unread Activity entry of that item, in the words of
+/// the request; one of no item the Hub shows adds nothing to the feed (issue #271).
+#[test]
+fn a_request_of_a_pipeline_s_item_is_an_unread_activity_entry() {
+    let repo = TempRepo::new("lane-request-activity");
+    let (site, _nudges) = run_site(&repo, "plain");
+    let root = site_root(&repo.root);
+    site.hub.seed_snapshot(
+        &root,
+        vec![super::hub::sample_auto_issue(&root, 33, "Split")],
+    );
+    let request = |item| crate::run::RunRequest {
+        run_id: "R2".to_owned(),
+        request: crate::run::OpenRequest {
+            number: 0,
+            kind: crate::run::RequestKind::Question,
+            title: "Which one?".to_owned(),
+        },
+        item,
+        stopped_after: None,
+    };
+    site.on_run_request(Path::new(&root), &request(None));
+    site.on_run_request(Path::new(&root), &request(Some((WorkKind::Issue, 34))));
+    assert_eq!(site.hub.view().events, []);
+    site.on_run_request(Path::new(&root), &request(Some((WorkKind::Issue, 33))));
+    let events = site.hub.view().events;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].event_kind, crate::hub::HubEventKind::AgentWaits);
+    assert_eq!(events[0].number, 33);
+    assert!(!events[0].read);
+    assert_eq!(
+        events[0].summary,
+        "An agent asks you: \u{201c}Which one?\u{201d}"
+    );
+}
+
+/// An answer to a pipeline's stage that waited is a change of the Hub's: its pipeline waits
+/// no more (issue #270).
+#[test]
+fn an_answer_to_a_waiting_stage_nudges_the_hub() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let repo = TempRepo::new("lane-answer-nudges-hub");
+    repo.write("a.txt", "a\n");
+    let (sender, nudges) = mpsc::channel();
+    let hubs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hubs);
+    let signals = Signals {
+        hub: Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+        ..run_nudges(sender)
+    };
+    let site = agent_site(&repo, "cancel", signals);
+    start(&site, &issue("easy", 33, false));
+    let waiting = wait_for(&site, &nudges, "waiting");
+    let request = first_of_kind(&waiting, "question")["request"].clone();
+    // Its asking nudged the Hub too: counted from once that was told.
+    std::thread::sleep(Duration::from_millis(300));
+    let before = hubs.load(Ordering::SeqCst);
+    let body = serde_json::json!({ "run": waiting["id"], "request": request, "content": {} });
+    let (status, body) = post(&site, &format!("{RUN}/question"), &body.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        hubs.load(Ordering::SeqCst) > before,
+        "the answer nudged the Hub"
+    );
+    let (status, body) = stop(&site);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for(&site, &nudges, "ended");
 }

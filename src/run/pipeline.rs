@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +29,9 @@ use crate::notes::Prompt;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
 use crate::run::events::checked_run_number;
 use crate::run::log::{Origin, Run, read_header, run_numbers};
-use crate::run::{Content, Conversation, NewRun, Place, Runner};
+use crate::run::{
+    Content, Conversation, NewRun, OpenRequest, Place, RequestKind, RunRequest, Runner,
+};
 use crate::settings::{CapabilityTier, Settings, TeamMemory};
 use crate::skills;
 use crate::standards;
@@ -73,6 +76,34 @@ impl PipelineStatus {
             Self::Failed => "failed",
             Self::Stopped => "stopped",
         }
+    }
+}
+
+/// How long a pipeline's stage waits for the engineer's answer to a request its agent left to
+/// them before it is stopped ([`Runner::time_out_request`]), decided by the owner on
+/// 2026-12-20 (issue #271): long enough to come back to the desk, short enough that Autopilot
+/// does not stall for hours on a question nobody sees.
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_mins(30);
+
+/// What a stage stopped as nobody answered `request` within `waited` says.
+fn unanswered(request: &OpenRequest, waited: Duration) -> String {
+    let asked = match request.kind {
+        RequestKind::Permission => "request to allow",
+        RequestKind::Question => "question",
+    };
+    format!(
+        "needs you: nobody answered its agent's {asked} \u{201c}{}\u{201d} within {}, so the \
+         stage was stopped and the request cancelled. Retry runs it again",
+        request.title,
+        wait_words(waited)
+    )
+}
+
+/// `wait` in words: minutes, or seconds when under one.
+pub(crate) fn wait_words(wait: Duration) -> String {
+    match wait.as_secs() {
+        secs @ 0..60 => format!("{secs} s"),
+        secs => format!("{} min", secs / 60),
     }
 }
 
@@ -1468,9 +1499,42 @@ impl Runner {
 
     /// Compact summary projection of the best (active, else newest) pipeline per `(WorkKind, u64)`
     /// without cloning full `PipelineRun` bodies, plans, or diffs.
+    /// Each marked with what a run of its thread waits on the engineer for, if it does
+    /// ([`Runner::waiting_by_thread`]).
     pub(crate) fn best_hub_pipelines(&self) -> HashMap<(WorkKind, u64), crate::hub::PipelineBrief> {
-        let guard = lock(&self.pipelines);
-        crate::hub::index_best_pipeline_briefs(guard.values())
+        let mut best = {
+            let guard = lock(&self.pipelines);
+            crate::hub::index_best_pipeline_briefs(guard.values())
+        };
+        // Read with the pipelines' lock let go: the slots' is never taken under it here.
+        let waiting = self.waiting_by_thread();
+        if !waiting.is_empty() {
+            for brief in best.values_mut() {
+                brief.wait_from(&waiting);
+            }
+        }
+        best
+    }
+
+    /// The request each thread's live run waits on the engineer for, by thread id: only the
+    /// threads with one.
+    pub(crate) fn waiting_by_thread(&self) -> HashMap<String, crate::hub::HubPipelineWaiting> {
+        self.slots()
+            .by_thread
+            .iter()
+            .filter_map(|(thread, slot)| {
+                let state = slot.run.as_ref()?.state();
+                let open = state.open_request()?;
+                let waiting = crate::hub::HubPipelineWaiting {
+                    run_id: state.header.id.clone(),
+                    kind: open.kind,
+                    title: open.title,
+                    agent: state.header.agent.clone(),
+                    started_at: state.started_at(),
+                };
+                Some((thread.clone(), waiting))
+            })
+            .collect()
     }
 
     /// Returns the root thread id if `run_id` is any stage of a pipeline (so `thread_of`
@@ -1679,6 +1743,134 @@ impl Runner {
     pub(super) fn pipeline_changed(&self) {
         (self.notify)();
         (self.hub_notify)();
+    }
+
+    /// Run `run` of thread `thread_id` asks the engineer request `number`, which nobody
+    /// answered for them. The Hub says so of a pipeline's thread
+    /// ([`Runner::best_hub_pipelines`]), whichever repository is open, and the request callback
+    /// is told, which notifies the engineer. A pipeline's stage that is still waiting for it
+    /// after [`ANSWER_WAIT`] is stopped ([`Runner::time_out_request`]): nobody may be watching
+    /// a pipeline, Autopilot's least of all. A run of the engineer's own, which they started
+    /// and watch, and their own turn in a pipeline's thread, wait for as long as it takes.
+    pub(super) fn request_opened(self: &Arc<Self>, thread_id: &str, run: &Arc<Run>, number: usize) {
+        let (run_id, request) = {
+            let state = run.state();
+            let Some(request) = state.open_request_numbered(number) else {
+                return;
+            };
+            (state.header.id.clone(), request)
+        };
+        let item = lock(&self.pipelines)
+            .get(thread_id)
+            .map(|pipeline| (pipeline.kind, pipeline.number));
+        if item.is_some() {
+            (self.hub_notify)();
+        }
+        self.tell_request(&RunRequest {
+            run_id: run_id.clone(),
+            request,
+            item,
+            stopped_after: None,
+        });
+        if !self.is_running_stage(thread_id, &run_id) {
+            return;
+        }
+        let wait = *lock(&self.answer_wait);
+        let runner = Arc::downgrade(self);
+        let thread = thread_id.to_owned();
+        let timer = std::thread::Builder::new()
+            .name("answer-wait".to_owned())
+            .spawn(move || {
+                std::thread::sleep(wait);
+                let stopped = runner
+                    .upgrade()
+                    .is_some_and(|runner| runner.time_out_request(&thread, &run_id, number, wait));
+                if !stopped {
+                    return;
+                }
+                // An agent that does not stop when asked would keep its place among the
+                // repository's agents, and the thread's lock that Retry needs, with nobody
+                // there to press Stop again: the second Stop, which kills it, is made here.
+                std::thread::sleep(crate::run::FORCE_AFTER);
+                if let Some(runner) = runner.upgrade()
+                    && runner.slots().live_slot(&run_id).is_some()
+                {
+                    drop(runner.cancel(&run_id));
+                }
+            });
+        // No thread: the stage waits for as long as it takes, as before.
+        drop(timer);
+    }
+
+    /// Stops the stage of thread `thread_id`'s pipeline that run `run_id` is, when its request
+    /// `number` is still open after `waited` and the pipeline is still on that stage: the
+    /// stage fails saying nobody answered, which frees its Autopilot slot and Retry runs it
+    /// again, and the run is stopped as a Stop does, which answers its open requests
+    /// "cancelled" and frees its place among the repository's agents. The request callback
+    /// is told. Nothing when it was answered, withdrawn or stopped meanwhile. Returns whether
+    /// the stage was stopped.
+    pub(super) fn time_out_request(
+        self: &Arc<Self>,
+        thread_id: &str,
+        run_id: &str,
+        number: usize,
+        waited: Duration,
+    ) -> bool {
+        let Some(request) = self.slots().live_slot(run_id).and_then(|slot| {
+            let state = slot.run.as_ref()?.state();
+            state.open_request_numbered(number)
+        }) else {
+            return false;
+        };
+        let item = {
+            let mut map = lock(&self.pipelines);
+            let Some(pipeline) = map.get_mut(thread_id) else {
+                return false;
+            };
+            let current = pipeline.current_stage;
+            let on_it = pipeline.status == PipelineStatus::Running
+                && pipeline
+                    .stages
+                    .get(current)
+                    .is_some_and(|stage| stage.run_id.as_deref() == Some(run_id));
+            if !on_it {
+                return false;
+            }
+            pipeline.status = PipelineStatus::Failed;
+            let stage = &mut pipeline.stages[current];
+            stage.status = StageStatus::Failed;
+            stage.error = Some(unanswered(&request, waited));
+            let item = (pipeline.kind, pipeline.number);
+            self.persist_pipelines(&mut map);
+            item
+        };
+        self.pipeline_changed();
+        // The pipeline failed first: a Stop of its running stage would say the engineer
+        // stopped it.
+        drop(self.cancel(run_id));
+        self.tell_request(&RunRequest {
+            run_id: run_id.to_owned(),
+            request,
+            item: Some(item),
+            stopped_after: Some(waited),
+        });
+        true
+    }
+
+    /// Tells the request callback of `request`, if one is wired.
+    fn tell_request(&self, request: &RunRequest) {
+        let told = lock(&self.request_callback).clone();
+        if let Some(tell) = told {
+            tell(self.repo.root(), request);
+        }
+    }
+
+    /// A request of a run of thread `thread_id` was answered or withdrawn: the Hub no longer
+    /// says that its pipeline waits, if it was one's.
+    pub(super) fn request_closed(&self, thread_id: &str) {
+        if lock(&self.pipelines).contains_key(thread_id) {
+            (self.hub_notify)();
+        }
     }
 
     /// Marks every `Running` pipeline this process runs as `Stopped` when the project or app
@@ -3156,7 +3348,10 @@ impl Runner {
     /// the thread that ended the turn; `git push` and `gh` on the pull request thread. What
     /// came of it is kept with the pipeline ([`AutopilotEnd`]) and told to Autopilot's
     /// history; nothing is tried a second time. Nothing for a pipeline with no such step, or
-    /// one whose step is not marked under way (its end did not ask for it).
+    /// one whose step is not marked under way (its end did not ask for it). Autopilot turned
+    /// off since the launch takes no further step (owner's choice, issue #276): the pipeline
+    /// finished its stage, and its pull request is the engineer's to open or push, as for
+    /// their own pipeline.
     fn take_autopilot_step(self: &Arc<Self>, id: &str) {
         let Some(pipeline) = self.pipeline(id) else {
             return;
@@ -3165,6 +3360,12 @@ impl Runner {
             return;
         };
         if pipeline.autopilot_end != Some(AutopilotEnd::UnderWay) {
+            return;
+        }
+        let check = lock(&self.autopilot_on).clone();
+        if check.is_some_and(|on| !on()) {
+            let why = "Autopilot was turned off".to_owned();
+            self.end_autopilot_step(id, AutopilotEnd::Left { why });
             return;
         }
         if let Some(why) = self.left_to_the_engineer(&pipeline, step) {

@@ -6,6 +6,7 @@ import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
   buildPlanBridgeStage,
+  buildWaitsElsewhereCard,
   buildPrReadiness,
   buildReviewStage,
   CONFIRM_AFTER_MS,
@@ -1252,4 +1253,27 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
   assert.equal(resolveEmbeddedTarget(here, plan)?.key, "pipeline:R40");
   assert.deepEqual(planGateOf(here, new Set(["R40"])), { pipe: here.pipeline, here: true });
   assert.equal(planGateOf(here, new Set()), null);
+});
+
+test("a run that waits in another repository is said, with the way there", () => {
+  const item = {
+    repoName: "other",
+    pipeline: {
+      id: "R1",
+      waiting: { runId: "R2", kind: "question", title: "400 or 422?", agent: "Fake" },
+    },
+  };
+  withPage(() => {
+    let switched = 0;
+    const card = buildWaitsElsewhereCard(item, () => (switched += 1));
+    assert.match(card.nodes[0].textContent, /Waits for your answer in other/);
+    assert.match(card.nodes[0].textContent, /Question: 400 or 422\?/);
+    assert.deepEqual(dockOf(card.acts), ["Switch to other!"]);
+    click(card.acts[0]);
+    assert.equal(switched, 1);
+    const permission = { ...item.pipeline.waiting, kind: "permission", title: "Edit a.rs" };
+    const asked = buildWaitsElsewhereCard({ ...item, pipeline: { id: "R1", waiting: permission } });
+    assert.match(asked.nodes[0].textContent, /Permission needed: Edit a.rs/);
+    assert.deepEqual(asked.acts, []);
+  });
 });

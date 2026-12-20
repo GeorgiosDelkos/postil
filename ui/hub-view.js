@@ -21,6 +21,7 @@ import {
   buildPrReadiness,
   buildReviewStage,
   buildStageFallbackCard,
+  buildWaitsElsewhereCard,
   effectiveStagePr,
   fixNoticeOf,
   hasDualPlanModes,
@@ -2159,6 +2160,7 @@ export function hubView({
       selected.pipeline?.status ?? null,
       selected.pipeline?.currentStage ?? null,
       (selected.pipeline?.stages ?? []).map((s) => [s.status, s.runId ?? null]),
+      selected.pipeline?.waiting ?? null,
       selected.prReviewPipeline?.id ?? null,
       selected.prReviewPipeline?.status ?? null,
       selected.prReviewPipeline?.currentStage ?? null,
@@ -2370,6 +2372,17 @@ export function hubView({
 
     const pipe = selected.pipeline ?? item.pipeline ?? null;
     const activePipe = isPipelineActive(pipe);
+
+    // A run of another repository's pipeline waits for an answer, which only that
+    // repository's page can give (issue #270).
+    if (!selected.isActiveRepo && pipe?.waiting && stage?.state === "attention") {
+      show(
+        buildWaitsElsewhereCard({ ...selected, pipeline: pipe }, () =>
+          goToPipeline(selected.repoPath, pipe.id, pipe.waiting.runId),
+        ),
+      );
+      return;
+    }
     const lane = ui.chosenLane ?? item.recommendedLane;
     const prioMeta = PRIORITY_META[item.priority] ?? PRIORITY_META.P2;
     const tone = prioMeta.tone;
