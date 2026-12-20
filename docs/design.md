@@ -131,7 +131,16 @@ Rules for this app:
   ring per agent with what is left of its quota, the activity bell, Usage and Settings. The
   timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
   four groups: You, Agents, Up next and Done. Left of the Now line is when each stage ran, right of
-  it the stages to come. A lane opens into the item: its stages in one row
+  it the stages to come. State comes first, then the repository (asked for by the owner on
+  2026-12-20, #278): with more than one repository, a group's lanes stand together by
+  repository under a small head with its name (`ui/line-groups.js`), the open project's first
+  and the others by name, so a repository keeps its place while its lanes change state; inside
+  one, the lanes keep their order, and a lane that came from another stays under it. A
+  repository has a colour of its own, from its name alone (`--repo-1` to `--repo-5`): a muted,
+  cool hue on its head's stripe and on the name in its lanes' tags, never amber, sage, green or
+  red, and it does not glow, for glow is state's. With one repository there are no heads, and
+  a group draws no head for a repository it holds no lane of. The heads are not focus stops,
+  and Space steps through the lanes in the order they are drawn. A lane opens into the item: its stages in one row
   (`ui/spine-view.js`) over the chosen stage's content. An issue whose lane pipeline was just
   started, or is opened from it, shows the stage that pipeline is at: Plan while it plans or
   waits at its Plan Gate, else Implement (`issueStageOfPipeline`).

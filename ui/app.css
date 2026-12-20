@@ -65,6 +65,13 @@
   --map: #d9a0c9;
   --map-wash: rgb(217 160 201 / 10%);
   --map-border: rgb(217 160 201 / 34%);
+  /* A repository's colour on the timeline (line-groups.js): muted, cool hues that name it and
+     never a state, so none is amber, sage, green or red, and none glows. */
+  --repo-1: #7fb3c8;
+  --repo-2: #8ea6d4;
+  --repo-3: #a99fdb;
+  --repo-4: #c39ccb;
+  --repo-5: #cf9cb6;
   --attention: #e59956;
   --attention-border: rgb(229 153 86 / 36%);
 
@@ -186,6 +193,11 @@
     --map: #8f3770;
     --map-wash: rgb(143 55 112 / 8%);
     --map-border: rgb(143 55 112 / 28%);
+    --repo-1: #2d6880;
+    --repo-2: #3b5a96;
+    --repo-3: #5a4fa0;
+    --repo-4: #7b4688;
+    --repo-5: #8e3f6b;
     --attention: #a64611;
     --attention-border: rgb(166 70 17 / 28%);
 

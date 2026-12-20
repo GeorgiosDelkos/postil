@@ -1287,6 +1287,149 @@ test("a pull request stands under the issue it is for, a line dropping into it w
   assert.equal(fade.width, fade.seamHeight, "and as thick");
 });
 
+// The timeline of the Hub read as `repos` with an open issue per [repository name, number], and
+// what each of its groups holds: its head, then a repository's head or a lane, in order.
+async function timelineByRepository(t, repos, issues) {
+  const { page } = await openProject(t, "plain");
+  const hour = (ago) => new Date(Date.now() - ago * 3_600_000).toISOString();
+  const items = issues.map(([name, number]) => ({
+    repoPath: `/${name}`,
+    repoName: name,
+    kind: "issue",
+    number,
+    title: `Issue ${number} of ${name}`,
+    url: `https://github.com/o/${name}/issues/${number}`,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: hour(number),
+    updatedAt: hour(number),
+  }));
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: repos.map((name) => ({
+          path: `/${name}`,
+          name,
+          selected: true,
+          exists: true,
+          lastSynced: 1,
+        })),
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await openHubView(page);
+  const lanes = page.locator("#hub .line-lanes");
+  await lanes
+    .locator(".line-lane")
+    .nth(issues.length - 1)
+    .waitFor();
+  const drawn = await lanes.evaluate((host) =>
+    [...host.children].map((node) => {
+      if (node.classList.contains("line-repo-group")) {
+        return {
+          repo: node.textContent,
+          hue: [...node.classList].find((name) => name.startsWith("repo-hue-")),
+          color: getComputedStyle(node).color,
+          focusable: node.tabIndex >= 0,
+        };
+      }
+      if (node.classList.contains("line-lane")) {
+        const tag = node.querySelector(".line-repo");
+        return {
+          lane: node.dataset.unifiedId,
+          tag: tag?.textContent ?? null,
+          hue: tag && [...tag.classList].find((name) => name.startsWith("repo-hue-")),
+          color: tag && getComputedStyle(tag).color,
+        };
+      }
+      return node.classList.contains("line-group") ? { group: node.firstChild.textContent } : null;
+    }),
+  );
+  return { page, drawn };
+}
+
+test("with two repositories a group's lanes stand by repository, each under its head in its colour", async (t) => {
+  const { page, drawn: all } = await timelineByRepository(
+    t,
+    ["web", "api"],
+    [
+      ["web", 1],
+      ["api", 2],
+      ["web", 3],
+      ["api", 4],
+    ],
+  );
+  const drawn = all.filter(Boolean);
+  assert.deepEqual(
+    drawn.filter((node) => node.group !== undefined),
+    [{ group: "Up next" }],
+    JSON.stringify(all),
+  );
+  // Neither is the open project, so by name: each head, then that repository's lanes.
+  const shape = drawn.slice(1).map((node) => (node.repo ? `head ${node.repo}` : node.tag));
+  assert.deepEqual(shape, ["head api", "api", "api", "head web", "web", "web"]);
+  assert.deepEqual(
+    drawn
+      .filter((node) => node.lane)
+      .map((node) => node.lane)
+      .toSorted(),
+    ["issue:/api::2", "issue:/api::4", "issue:/web::1", "issue:/web::3"],
+  );
+  const heads = drawn.filter((node) => node.repo !== undefined);
+  assert.ok(
+    heads.every((head) => !head.focusable),
+    "a repository's head is no focus stop",
+  );
+  // Its lanes' tags are in the colour of its head, which is not the other's.
+  for (const head of heads) {
+    for (const lane of drawn.filter((node) => node.tag === head.repo)) {
+      assert.equal(lane.hue, head.hue);
+      assert.equal(lane.color, head.color);
+    }
+  }
+  if (heads[0].hue !== heads[1].hue) assert.notEqual(heads[0].color, heads[1].color);
+  // Another range draws the same heads again.
+  await page.locator("#hub .line-ruler .segment", { hasText: "1w" }).click();
+  await page.locator('#hub .line-ruler .segment[aria-pressed="true"]', { hasText: "1w" }).waitFor();
+  assert.equal(await page.locator("#hub .line-repo-group").count(), 2);
+});
+
+test("with one repository a group's lanes have no repository head", async (t) => {
+  const { drawn } = await timelineByRepository(
+    t,
+    ["web"],
+    [
+      ["web", 1],
+      ["web", 2],
+    ],
+  );
+  const lanes = drawn.filter((node) => node?.lane);
+  assert.equal(lanes.length, 2);
+  assert.deepEqual(
+    drawn.filter((node) => node?.repo !== undefined),
+    [],
+  );
+  assert.ok(lanes.every((node) => node.tag === null));
+});
+
 test("what Autopilot did is said in words, with the rule and the reason, and a row opens its item", async (t) => {
   const { page } = await openProject(t, "plain");
   const issue = {

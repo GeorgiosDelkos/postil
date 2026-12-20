@@ -1,9 +1,12 @@
 // Draws the timeline (line-model.js): a ruler, one 48 px lane per open item in the groups You,
-// Agents, Up next and Done, and the Now line every lane's head sits on. A lane that came from
-// another stands under it, and a line drops into it from the other's where it began. The lanes are
-// drawn again only when what they show changed; a running clock alone is written in place.
+// Agents, Up next and Done, and the Now line every lane's head sits on. With more than one
+// repository, a group's lanes stand together by repository under a small head
+// (line-groups.js). A lane that came from another stands under it, and a line drops into it
+// from the other's where it began. The lanes are drawn again only when what they show changed;
+// a running clock alone is written in place.
 
 import { agentLogoIcon, el, keepFocus, uiIcon } from "./dom.js";
+import { byRepository, repoHue, repoOf, repoSections } from "./line-groups.js";
 import {
   LINE_GROUPS,
   LINE_RANGES,
@@ -263,7 +266,8 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
   }
 
   // `rise` is how many lanes above the one this lane came from, `parent`, stands; 0 for none.
-  function laneNode(lane, nowSecs, manyRepos, rise = 0, parent = null) {
+  // `repo` names the lane's repository on its tag, when there is more than one; else "".
+  function laneNode(lane, nowSecs, repo, rise = 0, parent = null) {
     const kind = KIND[lane.kind] ?? KIND.thread;
     const node = el("div", `line-lane group-${lane.group}`);
     if (rise > 0) {
@@ -301,23 +305,34 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       if (!button || button === title) onOpen(lane);
     });
     const tag = el("span", "line-tag num", laneTag(lane));
-    if (manyRepos && lane.repoName) {
-      tag.prepend(el("span", "line-repo", lane.repoName), " ");
-    }
+    if (repo) tag.prepend(el("span", `line-repo repo-hue-${repoHue(repo)}`, repo), " ");
     who.append(icon, title, tag);
     node.append(who, trackNode(lane, nowSecs, ui.range, rise), actNode(lane, nowSecs));
     return node;
   }
 
+  // A repository's head inside a group: its name in its colour, no focus stop.
+  function repoHead({ repo, hue }) {
+    const head = el("h3", `line-repo-group repo-hue-${hue}`, repo);
+    head.dataset.repo = repo;
+    return head;
+  }
+
   // `calm` is the node that stands where what waits would, when nothing does.
-  // `doneCount` is how many are finished, of which `lanes` may hold the latest alone.
-  function render(lanes, { rangeId, onlyMine = false, manyRepos = false, calm, doneCount = 0 }) {
+  // `doneCount` is how many are finished, of which `lanes` may hold the latest alone. `openRepo`
+  // is the open project's name: its lanes stand first in a group, and finished lanes are its.
+  function render(
+    given,
+    { rangeId, onlyMine = false, manyRepos = false, openRepo = "", calm, doneCount = 0 },
+  ) {
+    const lanes = manyRepos ? byRepository(given, openRepo) : given;
     const nowMs = Date.now();
     const range = rangeOf(rangeId);
     const digest = JSON.stringify([
       range.id,
       onlyMine,
       manyRepos,
+      openRepo,
       doneCount,
       Math.floor(nowMs / 60_000),
       calm.dataset.digest,
@@ -346,14 +361,21 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       const count = el("span", "num", more ? `${own} of ${doneCount}` : `${own}`);
       if (more) count.title = `The latest ${own}`;
       head.append(count);
-      const rows = mine.map((lane, at) => {
-        const above = lane.from
-          ? mine.findLastIndex((each, i) => i < at && each.id === lane.from)
-          : -1;
-        if (above < 0) return laneNode(lane, nowMs / 1000, manyRepos);
-        return laneNode(lane, nowMs / 1000, manyRepos, at - above, mine[above]);
-      });
-      parts.push(head, ...rows);
+      parts.push(head);
+      // A repository's lanes under its head; a piece of work is never split between two.
+      const sections = manyRepos ? repoSections(mine, openRepo) : [{ repo: "", lanes: mine }];
+      for (const section of sections) {
+        if (section.repo) parts.push(repoHead(section));
+        const rows = section.lanes.map((lane, at) => {
+          const repo = manyRepos ? repoOf(lane, openRepo) : "";
+          const above = lane.from
+            ? section.lanes.findLastIndex((each, i) => i < at && each.id === lane.from)
+            : -1;
+          if (above < 0) return laneNode(lane, nowMs / 1000, repo);
+          return laneNode(lane, nowMs / 1000, repo, at - above, section.lanes[above]);
+        });
+        parts.push(...rows);
+      }
     }
     const scroll = lanesEl.scrollTop;
     keepFocus(lanesEl, () => lanesEl.replaceChildren(...parts));
