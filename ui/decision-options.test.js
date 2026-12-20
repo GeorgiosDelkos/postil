@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { decisionChoices } from "./decision-options.js";
+
+test("an option keeps the tradeoffs the implementer gave", () => {
+  const decision = {
+    options: [
+      { option: "One shared token from an env var", tradeoffs: "Smallest server change" },
+      { option: "Per-member tokens file" },
+    ],
+  };
+  assert.deepEqual(decisionChoices(decision), [
+    { option: "One shared token from an env var", tradeoffs: "Smallest server change" },
+    { option: "Per-member tokens file", tradeoffs: null },
+  ]);
+});
+
+test("a decision saved with plain string options still lists them", () => {
+  assert.deepEqual(decisionChoices({ options: ["400", " 422 "] }), [
+    { option: "400", tradeoffs: null },
+    { option: "422", tradeoffs: null },
+  ]);
+});
+
+test("blank or malformed options are left out", () => {
+  const decision = { options: ["  ", null, { tradeoffs: "x" }, { option: "A", tradeoffs: " " }] };
+  assert.deepEqual(decisionChoices(decision), [{ option: "A", tradeoffs: null }]);
+  assert.deepEqual(decisionChoices(null), []);
+  assert.deepEqual(decisionChoices({}), []);
+});

@@ -1251,6 +1251,55 @@ fn an_implementer_that_changes_no_file_fails_its_stage() {
     assert_eq!(thread["tip"], thread["fork"], "{thread}");
 }
 
+/// An implementer that stops for a decision with its options written as objects, as real
+/// Claude wrote them (issue #291), moves the pipeline to `needsDecision` with each option's
+/// tradeoffs, not to a failure for the commit it rightly did not make.
+#[test]
+fn an_implementer_whose_options_are_objects_asks_for_a_decision() {
+    let repo = TempRepo::new("lane-impl-decides");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-decides");
+    let id = start(&site, &issue("easy", 64, false));
+    let asked = wait_for_pipeline(&site, &nudges, &id, "needsDecision");
+    assert!(asked["stages"][0]["error"].is_null(), "{asked}");
+    let decision = &asked["decision"];
+    assert_eq!(
+        decision["questions"],
+        serde_json::json!(["Where should valid tokens live?"]),
+        "{asked}"
+    );
+    assert_eq!(
+        decision["options"],
+        serde_json::json!([
+            {"option": "One shared token from an env var", "tradeoffs": "Smallest server change"},
+            {"option": "Per-member tokens file", "tradeoffs": "Revocable per member"},
+        ]),
+        "{asked}"
+    );
+}
+
+/// An implementer that stops for a decision in a block Postil cannot read fails its stage
+/// saying so, and quoting its reply, not as an implementer that left no commit.
+#[test]
+fn an_implementer_whose_decision_block_does_not_parse_fails_saying_so() {
+    let repo = TempRepo::new("lane-impl-decides-badly");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-decides-unreadable");
+    let id = start(&site, &issue("easy", 65, false));
+    let failed = wait_for_pipeline(&site, &nudges, &id, "failed");
+    let error = failed["stages"][0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with(
+            "the implementer asked for your decision in a block Postil cannot read — Retry \
+             runs it again; its needsDecision block does not parse: "
+        ),
+        "{failed}"
+    );
+    // The fake agent's reply begins with its prompt, so the quote is checked, not its words.
+    assert!(error.contains("; its reply begins: "), "{failed}");
+    assert!(!error.contains("left no commit"), "{failed}");
+}
+
 /// A file written beside the worktree is in no commit of the thread: an implementer whose
 /// only change is there implemented nothing a pull request would hold.
 #[test]
