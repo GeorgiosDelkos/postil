@@ -71,7 +71,11 @@ import { laneOf, laneTag, lanesOf, plainTitle } from "./line-model.js";
 import { lineView } from "./line-view.js";
 import { sheet } from "./sheet.js";
 import { spineView } from "./spine-view.js";
-import { resolveInspectedStage, summarizePostFixReview } from "./timeline-model.js";
+import {
+  issueStageOfPipeline,
+  resolveInspectedStage,
+  summarizePostFixReview,
+} from "./timeline-model.js";
 
 const POLL_SYNC_MS = 1000;
 // How often the Hub looks again while only Autopilot launches wait to start.
@@ -3216,9 +3220,7 @@ export function hubView({
               ? pipe.writablePr
                 ? "fix"
                 : "review_ci"
-              : pipe.status === "awaitingGate"
-                ? "plan"
-                : "implement";
+              : issueStageOfPipeline(pipe);
           onJumpToStage(targetStage);
         } else {
           goToActive(item, pipe);
@@ -3440,7 +3442,7 @@ export function hubView({
             targetStageId =
               item.pipeline.writablePr && prViewTab !== "review" ? "fix" : "review_ci";
           } else {
-            targetStageId = item.pipeline.status === "awaitingGate" ? "plan" : "implement";
+            targetStageId = issueStageOfPipeline(item.pipeline);
           }
           break;
         }

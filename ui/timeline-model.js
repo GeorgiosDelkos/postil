@@ -311,6 +311,13 @@ function effectiveThreadState(thread, pipeline) {
   return thread?.state ?? pipeline?.threadState ?? null;
 }
 
+// The stage of an issue's timeline that its lane pipeline `pipeline` is at, for the page to open
+// on it: Plan while it plans, waits at its Plan Gate, or stopped there, else Implement. A Hard
+// lane that has just started runs its planner, not its build.
+export function issueStageOfPipeline(pipeline) {
+  return isPlanningPhase(pipeline) ? "plan" : "implement";
+}
+
 // Picks the stage that should be auto-opened in the Right Action Workbench when an item is
 // selected: failed > attention > active > first non-skipped upcoming after a done stage >
 // last done > stages[0].
