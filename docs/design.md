@@ -1019,6 +1019,14 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
   Walkthrough order instead, with each hunk's rating and the review's findings beside their
   lines; the 400-line limit is then per step (`docs/review-assist.md`, "Guided walkthrough and
   risk"). A thread of several runs keeps the order above.
+- **Following the thread** (issue #262). A view that shows a thread up to its latest turn
+  follows it (`threadTip` and `followTip` in `ui/status.js`): a follow-up of the thread brings
+  the view to the new turn, "Changes in R7" becoming "Changes in R7 to R8", compared with the
+  files as they are now while the turn goes on, and the turn's end reads it again from its
+  snapshot, keeping the order, the place scrolled to and the files ticked Viewed that read the
+  same. It leaves the focus where it is. A range that ends before the thread's latest turn,
+  asked for on purpose, stands, and a view with a note being written in it, even one with no
+  text yet, is left as it is until the note is saved or discarded.
 
 ### Worktrees
 
@@ -1515,7 +1523,11 @@ act on it.
    and, for a failed run, why it failed (its log's `failed` entry, `runFailure`).
    The bar fills by the plan while the run goes on, runs on while there is no plan to measure
    by, and is full once it ended. A failed step is counted plainly: agents fail commands on
-   their way, and only the run's status says whether the run failed.
+   their way, and only the run's status says whether the run failed. Its steps are the whole
+   thread's, counted as the Steps tab counts them (`isStep`), and in a thread of several turns
+   the chip says so, "5 steps in 2 turns", so it never reads "1 step" beside "Steps 5" (issue
+   #263); its plan, checks and status are the latest turn's. A run's card in the Runs view
+   counts its own tools, as its steps card beside it does.
 2. The box for a follow-up, the most used action after reading.
 3. One bar of actions: Changes and Change map at its start, which only show; Review, the pull
    request, Discard and Apply at its end, Apply last. Review is split: its ▾ opens a picker of
@@ -1523,7 +1535,10 @@ act on it.
    offered; the last ticked judges and fixes (`POST /api/run/review` takes them as
    `reviewers`). Under the bar a line says in words where the work is and what Apply and the
    pull request do with it.
-4. Tabs: Conversation (each turn, the latest first: what was asked and the reply), Review (its
+4. Tabs: Conversation (each turn, the latest first: what was asked and the reply; in a thread
+   of several turns each is headed, a follow-up "You · R2" and the turn the thread started
+   from by its notes, "Notes N1 N3 · R1", each with its place and first line, or its prompt
+   (`turnLabel`), and each reply names its run, "Claude's reply · R1"), Review (its
    findings, then its reviewers), Steps, Checks, and Context (the plan, the notes, team
    memory). A failed turn with no reply says so there, not "No reply yet.", which reads as if
    one may still come. A tab with nothing in it is left out.

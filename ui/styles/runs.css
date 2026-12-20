@@ -536,6 +536,14 @@
   border-top: 1px solid var(--border);
 }
 
+/* The notes the thread's first turn sent, one line each, a long one cut at the width. */
+.run-turn-notes > div {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* A thread's branch, and Apply and Discard beside it. */
 .run-thread-branch {
   min-width: 0;

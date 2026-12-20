@@ -29,6 +29,9 @@ import {
   runOf,
   threadKey,
   threadOf,
+  threadTip,
+  followTip,
+  turnLabel,
 } from "./status.js";
 
 const open = (id, path = "a.rs") => ({ id, path, state: { kind: "open" } });
@@ -97,6 +100,39 @@ test("a thread is its run of notes and the follow-ups after it, in order", () =>
     "a follow-up under way shows on its notes",
   );
   assert.equal(runOf(sent("N2", "R1"), new Map(), [live]), null);
+});
+
+test("the changes view follows its thread to the latest turn, and once more as it ends", () => {
+  const follow = (id, of, status = "ended") => ({
+    ...run(id, status),
+    followUp: { of, text: "more" },
+  });
+  const r7 = run("R7", "ended");
+  assert.deepEqual(threadTip("R7", "R7", [r7]), { from: "R7", to: "R7", settled: true });
+  assert.equal(threadTip("R7", "R7", [r7, follow("R8", "R7")]), null, "an earlier turn alone");
+  assert.equal(threadTip("R9", "R9", [r7]), null, "a run not read");
+  const followed = threadTip("R7", "R7", [r7]);
+  assert.equal(followTip(followed, [r7]), null, "nothing new");
+  // A follow-up starts: the view goes to it, and once more as it ends.
+  const live = followTip(followed, [r7, follow("R8", "R7", "running")]);
+  assert.deepEqual(live, { from: "R7", to: "R8", settled: false });
+  assert.equal(followTip(live, [r7, follow("R8", "R7", "running")]), null, "still under way");
+  assert.deepEqual(followTip(live, [r7, follow("R8", "R7")]), {
+    from: "R7",
+    to: "R8",
+    settled: true,
+  });
+  // A follow-up that started and ended between two reads goes straight to its end.
+  assert.deepEqual(followTip(followed, [r7, follow("R8", "R7")]), {
+    from: "R7",
+    to: "R8",
+    settled: true,
+  });
+  // A review of the thread is no turn of it.
+  const review = { ...run("R8", "running"), review: { of: "R7", reviewer: 1, reviewers: 1 } };
+  assert.equal(followTip(followed, [r7, review]), null);
+  // A range whose end the thread no longer holds (the cache let it go) stands.
+  assert.equal(followTip({ from: "R7", to: "R6", settled: true }, [r7]), null);
 });
 
 test("a note's status follows its run", () => {
@@ -774,6 +810,45 @@ test("a run's summary says how it stands, how far it got, and what came of it", 
     findings: [],
   });
   assert.deepEqual(reviewing.facts, [{ label: "Review under way", tone: "busy" }]);
+});
+
+test("a thread's summary counts the steps of every turn, as Steps does, and says in how many", () => {
+  const first = run("R1", "ended", [
+    tool("t1", "read", "a.rs"),
+    tool("t2", "edit", "a.rs"),
+    { kind: "message", text: "Done.", message: null },
+    ended("end_turn"),
+  ]);
+  const second = {
+    ...run("R2", "ended", [tool("t3", "read", "b.rs"), ended("end_turn")]),
+    followUp: { of: "R1", text: "More." },
+  };
+  assert.deepEqual(runSummary(second, null, [second]).facts, [{ label: "1 step", tone: "idle" }]);
+  assert.deepEqual(runSummary(second, null, [first, second]).facts, [
+    { label: "3 steps in 2 turns", tone: "idle" },
+  ]);
+  // A request still open shows above the tabs, not as a step; one answered is a step.
+  const asked = { kind: "permission", request: 1, title: "Edit a.rs", options: [] };
+  const waiting = run("R3", "waiting", [asked]);
+  assert.deepEqual(runSummary(waiting, null, [waiting]).facts, []);
+  const answered = run("R3", "running", [asked, { kind: "answer", request: 1, option: "once" }]);
+  assert.deepEqual(runSummary(answered, null, [answered]).facts, [
+    { label: "1 step", tone: "idle" },
+  ]);
+  // The Runs view counts a run's tools, as its steps card does: not a request, nor a failure.
+  assert.deepEqual(runSummary(answered).facts, []);
+  const broke = run("R4", "failed", [{ kind: "failed", error: "It broke." }]);
+  assert.deepEqual(runSummary(broke, null, [broke]).facts, [{ label: "1 step", tone: "idle" }]);
+  assert.deepEqual(runSummary(broke).facts, []);
+  assert.deepEqual(runSummary(second).facts, [{ label: "1 step", tone: "idle" }], "tools alone");
+});
+
+test("each turn of a thread of several says who asked it, and in which run", () => {
+  assert.equal(turnLabel({ id: "R2", followUp: { of: "R1", text: "More." } }), "You · R2");
+  assert.equal(turnLabel({ id: "R1", notes: ["N1", "N3"] }), "Notes N1 N3 · R1");
+  assert.equal(turnLabel({ id: "R1", notes: ["N1"] }), "Note N1 · R1");
+  assert.equal(turnLabel({ id: "R1", notes: [], prompt: "Do it." }), "Prompt · R1");
+  assert.equal(turnLabel({ id: "R1", notes: [] }), null);
 });
 
 test("a pipeline's summary has a segment per stage and names the stage under way", () => {
