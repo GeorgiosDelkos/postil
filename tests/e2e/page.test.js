@@ -1741,6 +1741,125 @@ test("with two repositories a group's lanes stand by repository, each under its 
   assert.equal(await page.locator("#hub .line-repo-group").count(), 2);
 });
 
+// #321: with two repositories, Space and the dock's Next go first to a run that waits for the
+// engineer's answer, in whichever repository, and only then to what is broken, while the
+// timeline still draws by repository, "api" before "web". The keyboard focus goes with them.
+test("with two repositories, Space and Next go to web's answer before api's failure", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const hour = (ago) => new Date(Date.now() - ago * 3_600_000).toISOString();
+  const startedAt = Date.now() - 60_000;
+  const issue = (name, number, pipeline) => ({
+    repoPath: `/${name}`,
+    repoName: name,
+    kind: "issue",
+    number,
+    title: `Issue ${number} of ${name}`,
+    url: `https://github.com/o/${name}/issues/${number}`,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: hour(number),
+    updatedAt: hour(number),
+    pipeline,
+  });
+  const pipeline = (id, runId, status, extra = {}) => ({
+    id,
+    lane: "easy",
+    status,
+    currentStage: 0,
+    stages: [
+      {
+        index: 0,
+        kind: "implement",
+        label: "Implementer",
+        agent: "Fake",
+        status,
+        runId,
+        startedAt,
+      },
+    ],
+    activeRunId: status === "running" ? runId : null,
+    createdAt: startedAt,
+    prReviewSubmitted: false,
+    writablePr: false,
+    ...extra,
+  });
+  const asks = { runId: "R12", kind: "question", title: "Which port?", agent: "Fake", startedAt };
+  const items = [
+    issue("api", 8, pipeline("R7", "R8", "failed")),
+    issue("web", 11, pipeline("R11", "R12", "running", { waiting: asks })),
+  ];
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: ["api", "web"].map((name) => ({
+          path: `/${name}`,
+          name,
+          selected: true,
+          exists: true,
+          lastSynced: 1,
+        })),
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route(/\/api\/run\?id=R\d+/, (route) => route.fulfill({ status: 404, body: "gone" }));
+
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  const web = "issue:/web::11";
+  const api = "issue:/api::8";
+  await laneOf(page, web).waitFor();
+  await laneOf(page, api).waitFor();
+  // The timeline keeps its order: You, then api before web by name.
+  const drawn = await hub
+    .locator(".line-lane")
+    .evaluateAll((lanes) => lanes.map((lane) => lane.dataset.unifiedId));
+  assert.deepEqual(drawn, [api, web]);
+  assert.match(await laneOf(page, web).locator(".line-ask").textContent(), /Answer/);
+  assert.match(await laneOf(page, api).locator(".line-ask").getAttribute("class"), /tone-fail/);
+
+  // The dock's Next leads to web's answer.
+  const next = hub.locator(".hub-home .dock-main");
+  await next.filter({ hasText: "Answer" }).waitFor();
+  assert.match(await next.textContent(), /#11/);
+
+  // So does Space, and the focus goes with it, onto the item's title.
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Space");
+  const title = hub.locator(".item-title", { hasText: "Issue 11 of web" });
+  await title.waitFor();
+  await page.waitForFunction(() => document.activeElement?.classList.contains("item-title"));
+  assert.match(await page.evaluate(() => document.activeElement.textContent), /Issue 11 of web/);
+
+  // Space again goes on to api's failure.
+  await page.keyboard.press("Space");
+  await hub.locator(".item-title", { hasText: "Issue 8 of api" }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.textContent?.includes("Issue 8 of api"));
+
+  // Back on the timeline, a click of Next opens web's first as well.
+  await page.keyboard.press("Escape");
+  await hub.locator(".hub-home").waitFor({ state: "visible" });
+  await next.filter({ hasText: "Answer" }).click();
+  await title.waitFor();
+});
+
 // #301, #302: with two repositories, work on the one that is not open never switches to it. A
 // lane of its issue starts in its background runner (the route names it), the Hub stays on the
 // item, and a signal offers Open; a permission its run waits on is answered over the Hub, by

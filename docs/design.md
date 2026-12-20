@@ -144,11 +144,19 @@ Rules for this app:
   repository's head a lane's tag is its number alone (the lane's label still names the
   repository for a reader); a lane under another repository's work names its own. With one
   repository there are no heads, and a group draws no head for a repository it holds no lane
-  of. The heads are `h3`s under the group's `h2`, not focus stops, and Space steps through the
-  lanes in the order they are drawn, so in You the open project's come before a broken lane of
-  another. Inside a repository, You puts a run that waits for an answer first (its agent stands
-  still until it has one), then broken lanes, then the rest by priority and by how long they
-  waited; the dock's Next follows that order (#310). A lane opens into the item: its stages in one row
+  of. The heads are `h3`s under the group's `h2`, not focus stops. Inside a repository, You
+  puts a run that waits for an answer first (its agent stands still until it has one), then
+  broken lanes, then the rest by priority and by how long they waited (#310). Space and the
+  dock's Next (in the Hub, in Code and on the Map, and from a sheet's opener that leaves Space
+  to the Hub) step through You in one order of their own, across repositories: first a lane
+  that waits for the engineer's answer (a run's question or permission, a Plan Gate, read from
+  the run and the pipeline, not from the button's word: a decision a stopped review asks for
+  also says Answer) in any repository, then broken lanes, then the rest, and among equals as
+  drawn, so the open project's come first (#321; `nextLanes` in `ui/line-model.js`). A
+  waiting agent holds a slot and times out after 30 minutes, and a gate holds its repository,
+  while a broken lane waits harmlessly; the timeline keeps its grouping by state, then
+  repository. The keyboard focus goes with the lane opened, to the
+  item's title. A lane opens into the item: its stages in one row
   (`ui/spine-view.js`) over the chosen stage's content. An issue whose lane pipeline was just
   started, or is opened from it, shows the stage that pipeline is at: Plan while it plans or
   waits at its Plan Gate, else Implement (`issueStageOfPipeline`). A lane's button says what

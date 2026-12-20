@@ -203,6 +203,21 @@ function askOf(item, stage, run) {
   return ASK[stage.id] ?? "Look";
 }
 
+// True while the item's agent stands still until the engineer answers, at the stage its lane
+// shows: a run's question or permission request, or a Plan Gate (the issue's plan, or a fix's
+// of the pull request). Read from the run and the pipeline, not from the button's word, which
+// also says "Answer" for a decision a stopped review asks for (#321).
+function awaitsAnswerAt(item, stage, run) {
+  if (run?.status === "waiting") return true;
+  if (stage.state === "failed") return false;
+  if (stage.id === "plan") return item.pipeline?.status === "awaitingGate";
+  return (
+    stage.id === "review_ci" &&
+    stage.next === "respond" &&
+    item.prReviewPipeline?.status === "awaitingGate"
+  );
+}
+
 // The lane of unified item `item` (hub-model.js), whose `timeline` is built.
 export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
   const now = nowMs / 1000;
@@ -257,6 +272,7 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
     stageTitle: stage.title ?? "",
     why,
     ask: group === "you" ? askOf(item, stage, item.liveRun) : "Open",
+    awaitsAnswer: group === "you" && awaitsAnswerAt(item, stage, item.liveRun),
     agent: live?.agent || item.liveRun?.agent || past.at(-1)?.agent || "",
     past,
     born,
@@ -307,23 +323,39 @@ export function doneLaneOf(node, runById = new Map()) {
   };
 }
 
-// The lanes in the order they are drawn and stepped through: what waits for the engineer first
-// (a run that waits for an answer, as an agent stands still until it has one, then broken
-// before waiting, then by priority, then by how long), the agents' work by when it began, what
-// could start by priority, and what is done by when it ended, newest first. The dock's next
-// lane is the first of these that waits, so it follows the You group as drawn.
+// The lanes in the order they are drawn: what waits for the engineer first (what waits for an
+// answer, as `waitsForAnswer` reads it, then broken before waiting, then by priority, then by
+// how long), the agents' work by when it began, what could start by priority, and what is done
+// by when it ended, newest first. Space and Next step through `nextLanes` instead, which puts
+// every repository's answers first.
 export function orderLanes(lanes) {
   const rank = new Map(LINE_GROUPS.map((group, index) => [group.id, index]));
-  const answers = (lane) => lane.ask === "Answer";
   const compare = (a, b) => {
     if (a.group !== b.group) return rank.get(a.group) - rank.get(b.group);
     if (a.group === "done") return (b.ended ?? 0) - (a.ended ?? 0);
     if (a.group === "work") return (a.liveFrom ?? 0) - (b.liveFrom ?? 0);
-    if (answers(a) !== answers(b)) return answers(a) ? -1 : 1;
+    if (waitsForAnswer(a) !== waitsForAnswer(b)) return waitsForAnswer(a) ? -1 : 1;
     if (a.tone !== b.tone) return a.tone === "fail" ? -1 : 1;
     return b.score - a.score || (a.since ?? Infinity) - (b.since ?? Infinity);
   };
   return lanes.toSorted(compare);
+}
+
+// True for a lane whose agent stands still until the engineer answers: a run's question or
+// permission request, or a Plan Gate (`awaitsAnswer`, set by laneOf). Such a run holds a slot
+// and times out, and a gate holds its repository, while a broken lane waits harmlessly.
+export function waitsForAnswer(lane) {
+  return lane.group === "you" && lane.awaitsAnswer === true;
+}
+
+// The lanes that wait for the engineer in the order Space and the dock's Next step through
+// them (#321): what waits for an answer, in any repository, then the broken, then the rest.
+// `lanes` come as drawn (by group, then repository: line-groups.js byRepository), and that
+// order breaks ties, so the open project's still come first among equals. The timeline itself
+// keeps its order.
+export function nextLanes(lanes) {
+  const tier = (lane) => (waitsForAnswer(lane) ? 0 : lane.tone === "fail" ? 1 : 2);
+  return lanes.filter((lane) => lane.group === "you").toSorted((a, b) => tier(a) - tier(b));
 }
 
 // A lane for where another's work came from, which the Hub's model folds into that other: the
