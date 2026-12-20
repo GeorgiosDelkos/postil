@@ -919,7 +919,7 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
 | `GET /api/runs` | `{runs, live}`: the ids of the runs on disk, newest first, and this window's runs under way, oldest first, each `{id, thread}`. |
 | `POST /api/run/permission` `{run, request, option}` | Answers run `run`'s permission request with an option the agent offered (one with no allow option, which Postil does not answer itself). |
 | `POST /api/run/question` `{run, request, content}` | Answers run `run`'s question with the form's values, or skips it (`content` `null`). |
-| `POST /api/run/cancel` `{run}` | Cancels run `run`; open permission requests are answered `cancelled`. |
+| `POST /api/run/cancel` `{run}` | Cancels run `run`; open permission requests are answered `cancelled`. With `?repo=<path>`, in that repository's live runner, only one the Hub follows or the open project (403 otherwise); it never makes a runner (issue #340). |
 | `POST /api/run/ask` `{note}` | Asks the question `note` (a new note, as `POST /api/notes` takes one) of the settings' agent, read-only, in a new thread that only reads; saves it as an ask, sent in that run, only once the run has its place, and answers every note. |
 | `GET /api/run/uncommitted?file=<path>` | The engineer's changes since the last commit, which a new thread does not see, and whether the file is among them, as the preview says for its notes. |
 
@@ -2651,8 +2651,12 @@ engineer turns on one by one.
   You, as for Autopilot's. That runner's limits on agents and worktrees apply, and Autopilot
   counts the run among every live runner's. A plan of the Planning Mode already ran in its
   repository's runner without a switch, and a pull request is merged from its Merge stage in
-  place (issue #311). What still opens the repository: following a run's stream and
-  its thread's page (the diff, Open PR, Push, a `needsDecision` escalation's answer), which
+  place (issue #311). A run of it is stopped in place too (issue #340): the item's Plan or
+  Implement stage while its pipeline runs, and the sheet that answers what waits there, have
+  Stop, which asks once more as Discard and Merge do (`confirmOf.runStop`) and sends
+  `POST /api/run/cancel?repo=<path>`; "Stopping R9 in api" says it was asked. A pipeline
+  another Postil process runs has no Stop here. What still opens the repository: following a
+  run's stream and its thread's page (the diff, Open PR, Push, a `needsDecision` escalation's answer), which
   read the open project's runs and threads; and anything of a pipeline another Postil
   process runs, whose runner no route of this one can reach. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too

@@ -10,7 +10,7 @@
 // shows, and is discarded here as there (issue #308): deciding in place is never deciding on
 // less.
 
-import { holdButton, pill } from "./cockpit-parts.js";
+import { confirmPill, holdButton, pill } from "./cockpit-parts.js";
 import { permissionCard } from "./dialog-parts.js";
 import { el, isComposing } from "./dom.js";
 import { confirmOf } from "./confirm-keys.js";
@@ -181,6 +181,22 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       `Answered ${runId} in ${target?.repoName}`,
     );
 
+  // Stops run `runId` there, as its Stop does in the open project (issue #340).
+  const stopRun = (runId) =>
+    send("api/run/cancel", { run: runId }, `Stopping ${runId} in ${target?.repoName}`);
+
+  // The Stop of live run `run`, asking once more: nothing brings back what its agent was doing.
+  function stopButton(run) {
+    if (!isLive(run) || !target) return [];
+    const stop = confirmPill("Stop", () => void stopRun(run.id), {
+      ...confirmOf.runStop(target.repoPath, run.id),
+      key: `hub-answer-stop:${run.id}`,
+      icon: "close",
+    });
+    stop.classList.add("hub-answer-stop");
+    return [stop];
+  }
+
   // Puts the focus on `node` when asked to, or when a redraw took it away from the sheet.
   function focusOn(node, asked) {
     const active = document.activeElement;
@@ -202,12 +218,12 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     if (asking) parts.push(asking.form);
     if (parts.length === 0) {
       say("Nothing waits for an answer here any more.");
-      foot();
+      foot(stopButton(run));
       focusOn(null, focus);
       return;
     }
     panel.body.replaceChildren(...parts);
-    foot();
+    foot(stopButton(run));
     const first =
       panel.body.querySelector("button.primary") ??
       panel.body.querySelector("input, textarea, select, button");

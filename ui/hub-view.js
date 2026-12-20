@@ -20,6 +20,7 @@ import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
   buildPlanBridgeStage,
+  buildRunsElsewhereCard,
   buildPrReadiness,
   buildReviewStage,
   buildStageFallbackCard,
@@ -358,6 +359,21 @@ export function hubView({
   async function retryElsewhere(item, pipe) {
     try {
       await startInRepo(item.repoPath, "api/lane/retry", { pipeline: pipe.id });
+    } catch (error) {
+      onError(String(error?.message ?? error));
+    }
+  }
+
+  // Stops run `runId` of another repository's pipeline in its runner, the open project left
+  // as it is (issue #340); the Hub reads itself again once it has.
+  async function stopElsewhere(item, runId) {
+    try {
+      await fetchText(repoRoute("api/run/cancel", item.repoPath), {
+        method: "POST",
+        body: JSON.stringify({ run: runId }),
+      });
+      onNotice?.(`Stopping ${runId} in ${item.repoName}`);
+      refreshInBackground();
     } catch (error) {
       onError(String(error?.message ?? error));
     }
@@ -2471,6 +2487,7 @@ export function hubView({
 
     const pipe = selected.pipeline ?? item.pipeline ?? null;
     const activePipe = isPipelineActive(pipe);
+    const stopHere = (runId) => void stopElsewhere(selected, runId);
 
     // A run of another repository's pipeline waits for an answer, which only that
     // repository's page can give (issue #270).
@@ -2486,6 +2503,7 @@ export function hubView({
             pipelineId: pipe.id,
             runId: pipe.waiting.runId,
           }),
+          stopHere,
         ),
       );
       return;
@@ -2514,6 +2532,7 @@ export function hubView({
                   pipelineId: pipe.id,
                 })
               : null,
+          onStop: stopHere,
         }),
       );
       return;
@@ -2523,15 +2542,14 @@ export function hubView({
     if (stage?.id === "implement") {
       if (pipe && !selected.isActiveRepo) {
         show(
-          buildStageFallbackCard({
-            icon: "bolt",
-            title: `It runs in ${selected.repoName}`,
-            hint: `Pipeline ${pipe.id}, ${laneLabel(pipe.lane)} Lane. Switch to that repository to follow it and answer it.`,
-            primaryLabel: `Switch to ${selected.repoName}`,
-            onPrimary: () => onSwitchRepoPipeline(pipe),
-            secondaryLabel: "Triage",
-            onSecondary: () => jumpToStage("triage"),
-          }),
+          buildRunsElsewhereCard(
+            { ...selected, pipeline: pipe },
+            {
+              onSwitchRepo: () => onSwitchRepoPipeline(pipe),
+              onStop: stopHere,
+              onTriage: () => jumpToStage("triage"),
+            },
+          ),
         );
         return;
       }

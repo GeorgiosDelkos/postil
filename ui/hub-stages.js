@@ -1123,7 +1123,7 @@ const CHECK_ICON = {
 // past its plan or has none, as an Easy lane's, and nothing there waits to be approved. A plan
 // at its gate is read and approved here, over the Hub, with `onReviewGate` (issue #302);
 // switching to the repository stays possible, never needed.
-function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null) {
+function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null, onStop = null) {
   const id = item.pipeline.id;
   const atGate = waits && item.pipeline.status === "awaitingGate" && onReviewGate;
   if (atGate) {
@@ -1137,7 +1137,7 @@ function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null
       onSecondary: onSwitchRepo,
     });
   }
-  return buildStageFallbackCard({
+  const card = buildStageFallbackCard({
     title: waits ? `The plan waits in ${item.repoName}` : `It runs in ${item.repoName}`,
     hint: waits
       ? `Pipeline ${id} drafts its plan there. Switch to it to follow it.`
@@ -1145,13 +1145,62 @@ function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null
     primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
     onPrimary: onSwitchRepo,
   });
+  return withStop(card, item, onStop);
+}
+
+// The run of `item`'s pipeline, of another repository, that its Stop stops there (issue
+// #340): the one that waits for the engineer, else the one at work while the pipeline runs in
+// this process. Null when nothing of it runs here: another Postil process's runner no route
+// of this one reaches.
+export function runToStopOf(item) {
+  const pipe = item?.pipeline;
+  if (item?.isActiveRepo || !pipe?.id || pipe.runsElsewhere) return null;
+  if (pipe.waiting?.runId) return pipe.waiting.runId;
+  return pipe.status === "running" ? (pipe.activeRunId ?? null) : null;
+}
+
+// Stop of run `runId` of `item`'s repository, asking once more, as Stop does in the open
+// project's run (`onStop(runId)`, issue #340).
+function stopPill(item, runId, onStop) {
+  return confirmPill("Stop", () => onStop(runId), {
+    ...confirmOf.runStop(item.repoPath, runId),
+    key: `stop-elsewhere:${runId}`,
+    icon: "close",
+  });
+}
+
+// `card` with the Stop of `item`'s run (`runToStopOf`) first in its dock, when there is one and
+// `onStop` stops it.
+function withStop(card, item, onStop) {
+  const runId = onStop ? runToStopOf(item) : null;
+  if (runId) card.acts.unshift(stopPill(item, runId, onStop));
+  return card;
+}
+
+// The Implement stage of an issue whose pipeline runs in another repository: what runs there,
+// stopped in place (`onStop`, issue #340) or followed by switching there.
+export function buildRunsElsewhereCard(
+  item,
+  { onSwitchRepo = null, onStop = null, onTriage = null },
+) {
+  const pipe = item.pipeline;
+  const card = buildStageFallbackCard({
+    icon: "bolt",
+    title: `It runs in ${item.repoName}`,
+    hint: `Pipeline ${pipe.id}, ${laneLabel(pipe.lane)} Lane. Stop it here, or switch to that repository to follow it.`,
+    primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
+    onPrimary: onSwitchRepo,
+    secondaryLabel: onTriage ? "Triage" : null,
+    onSecondary: onTriage,
+  });
+  return withStop(card, item, onStop);
 }
 
 // The stage of `item`, whose pipeline runs in another repository, where a run of it waits for
 // the engineer's answer (`pipeline.waiting`, src/hub/pipelines.rs; issue #270). `onAnswer`
 // opens the request over the Hub, answered there in the runner that holds the run (issue
 // #302); switching to the repository stays, as the second way.
-export function buildWaitsElsewhereCard(item, onSwitchRepo, onAnswer = null) {
+export function buildWaitsElsewhereCard(item, onSwitchRepo, onAnswer = null, onStop = null) {
   const waiting = item.pipeline?.waiting;
   const asks = waiting?.kind === "question" ? "Question" : "Permission needed";
   // The run that asks, then its pipeline, named by its first run: once when that is it (#297).
@@ -1181,7 +1230,7 @@ export function buildWaitsElsewhereCard(item, onSwitchRepo, onAnswer = null) {
     );
   }
   if (onAnswer) acts.push(mainPill("Answer", "alertCircle", onAnswer, "cyan"));
-  return { nodes: [head], acts };
+  return withStop({ nodes: [head], acts }, item, onStop);
 }
 
 // An attached plan to open, a Plan Gate in another repository, or the offer to make a plan.
@@ -1196,10 +1245,11 @@ export function buildPlanBridgeStage(
     onPlanIssue,
     onSwitchRepo,
     onReviewGate = null,
+    onStop = null,
   },
 ) {
   const plan = item.plan;
-  if (gateElsewhere) return planElsewhereCard(item, onSwitchRepo, true, onReviewGate);
+  if (gateElsewhere) return planElsewhereCard(item, onSwitchRepo, true, onReviewGate, onStop);
   if (plan) {
     const count = (n, word) => (n > 0 ? `${n} ${word}${n === 1 ? "" : "s"}` : null);
     const said = stage?.id === "judge" ? plan.judge?.summary : plan.document?.goal;
@@ -1224,7 +1274,7 @@ export function buildPlanBridgeStage(
     return { nodes, acts };
   }
   if (item.pipeline && !item.isActiveRepo) {
-    return planElsewhereCard(item, onSwitchRepo, Boolean(planGateOf(item)), onReviewGate);
+    return planElsewhereCard(item, onSwitchRepo, Boolean(planGateOf(item)), onReviewGate, onStop);
   }
   const canPlan = !hasOpenPr && item.hubItem && onPlanIssue;
   return buildStageFallbackCard({

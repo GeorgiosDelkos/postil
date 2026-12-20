@@ -42,6 +42,11 @@ const BUTTONS = {
     lasting: true,
     namesRepo: true,
   },
+  "Stop of another repository's run": {
+    make: (repo, thing) => confirmOf.runStop(repo, thing),
+    lasting: true,
+    namesRepo: true,
+  },
   "Work view's Delete": { make: (repo, thing) => confirmOf.workDelete(thing), lasting: true },
   "Hub's finished lane delete": {
     make: (repo, thing) => confirmOf.laneClear(thing),

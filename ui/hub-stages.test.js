@@ -6,6 +6,7 @@ import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
   buildPlanBridgeStage,
+  buildRunsElsewhereCard,
   buildWaitsElsewhereCard,
   buildPrReadiness,
   elsewhereMergeId,
@@ -26,6 +27,7 @@ import {
   planGateOf,
   prArrivals,
   resolveEmbeddedTarget,
+  runToStopOf,
   reviewEmbedsBuild,
   reviewStageActs,
   reviewStageOf,
@@ -1411,6 +1413,53 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
   assert.equal(resolveEmbeddedTarget(here, plan)?.key, "pipeline:R40");
   assert.deepEqual(planGateOf(here, new Set(["R40"])), { pipe: here.pipeline, here: true });
   assert.equal(planGateOf(here, new Set()), null);
+});
+
+// #340: what runs in another repository is stopped in place, asking once more.
+test("a run of another repository is stopped from its item, after a second click", (t) => {
+  const running = { id: "R30", lane: "easy", status: "running", activeRunId: "R31" };
+  const item = { kind: "issue", repoName: "other", repoPath: "/other", pipeline: running };
+  assert.equal(runToStopOf(item), "R31");
+  const waiting = { runId: "R32", kind: "question", title: "Which?" };
+  assert.equal(runToStopOf({ ...item, pipeline: { ...running, waiting } }), "R32");
+  assert.equal(runToStopOf({ ...item, isActiveRepo: true }), null);
+  assert.equal(runToStopOf({ ...item, pipeline: { ...running, runsElsewhere: true } }), null);
+  assert.equal(runToStopOf({ ...item, pipeline: { ...running, status: "awaitingGate" } }), null);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  forgetArmed();
+  withPage(() => {
+    const stopped = [];
+    const card = buildRunsElsewhereCard(item, {
+      onSwitchRepo: () => {},
+      onStop: (runId) => stopped.push(runId),
+      onTriage: () => {},
+    });
+    assert.match(card.nodes[0].textContent, /It runs in other/);
+    assert.deepEqual(dockOf(card.acts), ["Stop", "Triage", "Switch to other!"]);
+    click(card.acts[0]);
+    assert.deepEqual(stopped, [], "the first click only asks");
+    t.mock.timers.tick(CONFIRM_AFTER_MS);
+    click(card.acts[0]);
+    assert.deepEqual(stopped, ["R31"]);
+    // Nothing to stop once it ended there, or without a way to.
+    const idle = buildRunsElsewhereCard(
+      { ...item, pipeline: { ...running, status: "stopped" } },
+      {
+        onStop: () => {},
+      },
+    );
+    assert.deepEqual(dockOf(idle.acts), []);
+    assert.deepEqual(dockOf(buildRunsElsewhereCard(item, {}).acts), []);
+    // A run that waits there is stopped as well as answered.
+    const asks = buildWaitsElsewhereCard(
+      { ...item, pipeline: { ...running, waiting } },
+      null,
+      () => {},
+      (runId) => stopped.push(runId),
+    );
+    assert.deepEqual(dockOf(asks.acts), ["Stop", "Answer!"]);
+  });
+  forgetArmed();
 });
 
 // #297: a pipeline is named by its first run, which is often the run that asks: "R5 · R5".
