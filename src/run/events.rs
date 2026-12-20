@@ -265,6 +265,20 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         Event::Withdrawn { number } => Some(*number),
         _ => None,
     };
+    // A call the agent ran without asking, which a gate would have refused: said in the run
+    // once it is logged.
+    let unasked = run
+        .as_ref()
+        .and_then(|run| run.state().watch_call(&event))
+        .and_then(|(tool_call, call)| {
+            unasked_warning(
+                &call,
+                read_only,
+                || runner.is_pipeline(id),
+                || super::conflicts::merging_in(&root_path),
+            )
+            .map(|call| Entry::Unasked { tool_call, call })
+        });
     if let Some(run) = &run {
         // The agent names files in the worktree it works in.
         let root = root_path.as_path();
@@ -291,6 +305,9 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         let before_end = pull_text.into_iter().chain(before_end).collect();
         if let Some(ids) = run.record_event(event, before_end, answer, root) {
             runner.mark_sent(run, &ids);
+        }
+        if let Some(unasked) = unasked {
+            run.record(unasked);
         }
         if ends_turn && let Some(thread) = &thread {
             runner.forget_deleted_ask(run, thread);
@@ -426,6 +443,59 @@ fn decide(slot: &mut Slot, run: &Run, stage: &Stage, undone: Option<String>) -> 
         slot.chain = None;
     }
     goes
+}
+
+/// What a run says of `call`, a tool call that completed without its agent asking Postil
+/// (`RunState::watch_call`): its command, else its title, when a gate of Postil's would have
+/// refused it in this run, else `None`. The gates refuse a merge in a pipeline's run, beside a
+/// merge of Postil's or in a run that only reads; a push or a GitHub write in a pipeline's run
+/// or one that only reads; what ends a merge of Postil's beside it; and what destroys work
+/// anywhere. Only those are said: what else an agent runs unasked (its reads, its own list of
+/// safe commands) is no gate's to refuse in a run that may write, and a run that only reads
+/// undoes its edits as it ends. `in_pipeline` and `merging` are asked only for a call that
+/// merges, pushes, writes to GitHub or would end a merge.
+///
+/// A defence in depth: an agent is started so that it asks (`acp/connection.rs`,
+/// `set_asking_mode`, `Process::spawn`), and an agent that still runs such a call without
+/// asking (a rule or a grant of the engineer's own, a mode Postil cannot change) is said in
+/// its run, though the call has run.
+fn unasked_warning(
+    call: &super::log::SeenCall,
+    read_only: bool,
+    in_pipeline: impl FnOnce() -> bool,
+    merging: impl FnOnce() -> bool,
+) -> Option<String> {
+    // A call with a command is read as that command: its title may be the tool's own name
+    // (Grok's `run_terminal_command`), which would read as a GitHub MCP tool that runs
+    // something.
+    let input = call
+        .command
+        .as_ref()
+        .map(|command| serde_json::json!({ "command": command }));
+    let (kind, title) = match &call.command {
+        Some(command) => (Some(ToolKind::Execute), Some(command.as_str())),
+        None => (call.kind, call.title.as_deref()),
+    };
+    let input = input.as_ref();
+    let merge = is_merge_tool_call(kind, title, input);
+    let write = is_github_write_tool_call(kind, title, input);
+    let ends_merge = ends_merge_tool_call(kind, title, input);
+    let refused = if merge || write || ends_merge {
+        let in_pipeline = in_pipeline();
+        let merging = merging();
+        is_destructive_tool_call(kind, title, input, in_pipeline)
+            || (merge && (in_pipeline || merging || read_only))
+            || (write && (in_pipeline || read_only))
+            || (ends_merge && merging)
+    } else {
+        is_destructive_tool_call(kind, title, input, false)
+    };
+    refused.then(|| {
+        call.command
+            .clone()
+            .or_else(|| call.title.clone())
+            .unwrap_or_default()
+    })
 }
 
 /// What a run's place forbids its agent's tool calls, beyond what a run that only reads is.

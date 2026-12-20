@@ -279,6 +279,9 @@ pub(super) struct RunState {
     /// kind (Claude's adapter names it only on the call, Grok only on an update), and only an
     /// execute call's command is kept ([`entry_of`]).
     kinds: HashMap<String, ToolKind>,
+    /// What was seen of each tool call, by call id: whether the agent asked for it, and what
+    /// it ran ([`RunState::watch_call`]). Only of this process's own run.
+    calls: HashMap<String, SeenCall>,
     /// Each tool call's output as last recorded, by call id: see
     /// [`RunState::without_repeated_output`]. Only of this process's own run.
     outputs: HashMap<String, Recorded>,
@@ -400,6 +403,21 @@ pub(super) struct FollowUp {
     pub(super) text: String,
 }
 
+/// What a run saw of one tool call ([`RunState::watch_call`]).
+#[derive(Debug, Clone, Default)]
+pub(super) struct SeenCall {
+    /// Its kind, as last reported.
+    pub(super) kind: Option<ToolKind>,
+    /// Its title, as last reported.
+    pub(super) title: Option<String>,
+    /// Its command line, as an execute call's input last gave it (`storage::command_of`).
+    pub(super) command: Option<String>,
+    /// Whether the agent asked permission for it.
+    asked: bool,
+    /// Whether it was returned as unasked already.
+    told: bool,
+}
+
 /// One thing that happened in a run: a line of its log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -481,6 +499,11 @@ pub(crate) enum Entry {
     },
     /// The agent sent something the app could not read; the run goes on.
     Unreadable { problem: String },
+    /// Tool call `tool_call` ran, as `call` says (its command, else its title), without the
+    /// agent asking Postil first, and a gate of Postil's would have refused it here (a merge,
+    /// a push, a GitHub write, a command that destroys work): the agent's own permission
+    /// mode, or a rule of its own, let it through (`run/events.rs`, `unasked_warning`).
+    Unasked { tool_call: String, call: String },
     /// Why a follow-up's earlier conversation could not be reopened: its prompt went to a new
     /// agent told the thread so far (`run/resume.rs`), not the words alone the header holds.
     SessionNotice { notice: String },
@@ -1569,11 +1592,56 @@ impl RunState {
             requested: BTreeSet::new(),
             answered: BTreeSet::new(),
             kinds: HashMap::new(),
+            calls: HashMap::new(),
             outputs: HashMap::new(),
             problem: None,
             memory_notice: None,
             session_notice: None,
         }
+    }
+
+    /// Follows the tool calls `event` reports, and returns the one it ends, as completed, when
+    /// the agent never asked permission for it: the call's id and what was seen of it, once
+    /// per call. A request comes before its call runs, so a call that completed unasked was
+    /// let through by the agent itself.
+    pub(super) fn watch_call(&mut self, event: &Event) -> Option<(String, SeenCall)> {
+        let (id, kind, title, input, status) = match event {
+            Event::Permission(request) => {
+                let id = request.tool_call.tool_call_id.clone();
+                self.calls.entry(id).or_default().asked = true;
+                return None;
+            }
+            Event::Update(SessionUpdate::ToolCall(call)) => (
+                &call.tool_call_id,
+                Some(call.kind),
+                Some(&call.title),
+                call.raw_input.as_ref(),
+                Some(call.status),
+            ),
+            Event::Update(SessionUpdate::ToolCallUpdate(update)) => (
+                &update.tool_call_id,
+                update.kind,
+                update.title.as_ref(),
+                update.raw_input.as_ref(),
+                update.status,
+            ),
+            _ => return None,
+        };
+        let seen = self.calls.entry(id.clone()).or_default();
+        if kind.is_some() {
+            seen.kind = kind;
+        }
+        if let Some(title) = title {
+            seen.title = Some(title.clone());
+        }
+        if let Some(command) = input.and_then(storage::command_of) {
+            seen.command = Some(command);
+        }
+        if status != Some(ToolCallStatus::Completed) || seen.asked || seen.told {
+            return None;
+        }
+        seen.told = true;
+        Some((id.clone(), seen.clone()))
     }
 
     /// Last reported [`ToolKind`] for `call_id`, if any.
@@ -1747,6 +1815,7 @@ impl RunState {
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
                 | Entry::Unreadable { .. }
+                | Entry::Unasked { .. }
                 | Entry::ReportAsked { .. }
                 | Entry::Failed { .. } => last = None,
                 Entry::Started
@@ -2162,6 +2231,7 @@ impl RunState {
             | Entry::ToolUpdate { tool: None, .. }
             | Entry::Plan { .. }
             | Entry::Unreadable { .. }
+            | Entry::Unasked { .. }
             | Entry::Findings { .. }
             | Entry::Report { .. }
             | Entry::NoReport { .. }

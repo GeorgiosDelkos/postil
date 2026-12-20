@@ -17,14 +17,14 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::acp::wire::{
-    self, AvailableCommand, CancelParams, CancelRequestParams, ClientCapabilities, ContentBlock,
-    ElicitationCapabilities, ElicitationParams, ElicitationReply, Empty, FsCapabilities, Incoming,
-    InitializeParams, InitializeResult, McpServer, ModelConfig, ModelOption, NewSessionParams,
-    NewSessionResult, Notification, Outcome, PermissionOption, PermissionOutcome, PermissionParams,
-    PermissionResult, PromptParams, PromptResult, PromptUsage, ReopenSessionParams,
-    ReopenSessionResult, Request, Response, RpcError, SessionCapabilities, SessionUpdate,
-    SetConfigOptionParams, SetConfigOptionResult, StopReason, ToolCallUpdate, UpdateParams,
-    UsageCost,
+    self, AvailableCommand, CancelParams, CancelRequestParams, ClientCapabilities,
+    CloseSessionParams, ContentBlock, ElicitationCapabilities, ElicitationParams, ElicitationReply,
+    Empty, FsCapabilities, Incoming, InitializeParams, InitializeResult, McpServer, ModelConfig,
+    ModelOption, NewSessionParams, NewSessionResult, Notification, Outcome, PermissionOption,
+    PermissionOutcome, PermissionParams, PermissionResult, PromptParams, PromptResult, PromptUsage,
+    ReopenSessionParams, ReopenSessionResult, Request, Response, RpcError, SessionCapabilities,
+    SessionUpdate, SetConfigOptionParams, SetConfigOptionResult, StopReason, ToolCallUpdate,
+    UpdateParams, UsageCost,
 };
 use crate::agents;
 use crate::child;
@@ -145,6 +145,9 @@ pub(crate) struct Starting {
     cwd: PathBuf,
     mcp_servers: Vec<McpServer>,
     timeout: Duration,
+    /// Whether the run only reads: the permission mode its session is set to says so
+    /// ([`wire::asking_mode`]).
+    read_only: bool,
 }
 
 /// An agent whose session [`Starting::open_session`] opened.
@@ -172,6 +175,16 @@ pub(crate) enum Reopened {
     /// opened in its place.
     Refused(String),
 }
+
+/// The longest Grok's remote settings are waited for after a `session/new`, as it takes its
+/// sessions out of Auto permission mode when they arrive ([`Process::await_settings`]). Grok
+/// read them in 0.2 to 0.4 s on 2026-12-20; arbitrary beyond that, and shorter in tests, whose
+/// fake Grok sends them at once.
+const GROK_SETTINGS_LIMIT: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(10)
+};
 
 /// How long an agent that reopened a session with `session/load` must have sent no session
 /// update before the session counts as replayed: Antigravity sends some of its replay after
@@ -245,6 +258,7 @@ impl Agent {
             cwd: launch.cwd.to_owned(),
             mcp_servers: launch.mcp_servers.to_vec(),
             timeout: launch.timeout,
+            read_only: launch.read_only,
         })
     }
 }
@@ -286,8 +300,8 @@ impl Starting {
     /// `model` is given and the agent offers no model choice, and [`Error::ModelNotOffered`]
     /// when it does not offer `model`.
     pub(crate) fn open_session(self, model: Option<&str>) -> Result<Opened> {
-        let session_capabilities = initialize(&self.process, self.timeout)?;
-        self.open_new(model, session_capabilities, Reopened::New)
+        let (session_capabilities, grok) = initialize(&self.process, self.timeout)?;
+        self.open_new(model, session_capabilities, grok, Reopened::New)
     }
 
     /// Introduces the app (`initialize`) and reopens session `session`, one an agent of the
@@ -309,14 +323,14 @@ impl Starting {
     /// As [`Starting::open_session`]: an agent that exits or falls silent while it reopens
     /// the session fails here, as no new session can be asked of it.
     pub(crate) fn reopen_session(self, session: &str, model: Option<&str>) -> Result<Opened> {
-        let capabilities = initialize(&self.process, self.timeout)?;
+        let (capabilities, grok) = initialize(&self.process, self.timeout)?;
         let method = if capabilities.resume {
             "session/resume"
         } else if capabilities.load {
             "session/load"
         } else {
             let why = "the agent offers neither session/resume nor session/load".to_owned();
-            return self.open_new(model, capabilities, Reopened::Refused(why));
+            return self.open_new(model, capabilities, grok, Reopened::Refused(why));
         };
         let cwd = cwd_text(&self.cwd)?;
         let params = ReopenSessionParams {
@@ -345,6 +359,13 @@ impl Starting {
                     )?),
                     (Some(wanted), None) => Some(wanted.to_owned()),
                 };
+                set_asking_mode(
+                    &self.process,
+                    session,
+                    &reply.config_options,
+                    self.read_only,
+                    self.timeout,
+                )?;
                 Ok((model, model_config))
             });
         let (model, model_config) = match reopened {
@@ -354,9 +375,12 @@ impl Starting {
             }
             Err(error) => {
                 let why = format!("{method} failed: {error}");
-                return self.open_new(model, capabilities, Reopened::Refused(why));
+                return self.open_new(model, capabilities, grok, Reopened::Refused(why));
             }
         };
+        if grok {
+            self.regate_grok(cwd, capabilities.close)?;
+        }
         let agent = Agent {
             process: self.process,
             session: session.to_owned(),
@@ -376,14 +400,19 @@ impl Starting {
     }
 
     /// Opens a new session (`session/new`) on an agent `initialize` answered with
-    /// `session_capabilities`, and sets `model`; `reopened` says why it is a new one.
+    /// `session_capabilities`, and sets `model`; `reopened` says why it is a new one. Grok's
+    /// (`grok`) is not handed on before its remote settings took it out of Auto mode
+    /// ([`Process::await_settings`]): a first prompt sent sooner could have its tool calls
+    /// decided by Grok's classifier, unseen by Postil's gates.
     fn open_new(
         self,
         model: Option<&str>,
         session_capabilities: SessionCapabilities,
+        grok: bool,
         reopened: Reopened,
     ) -> Result<Opened> {
         let process = self.process;
+        let settings_before = process.state().settings_updates;
         let cwd = cwd_text(&self.cwd)?;
         let NewSession {
             reply,
@@ -400,6 +429,16 @@ impl Starting {
                 self.timeout,
             )?),
         };
+        set_asking_mode(
+            &process,
+            &reply.session_id,
+            &reply.config_options,
+            self.read_only,
+            self.timeout,
+        )?;
+        if grok {
+            process.await_settings(settings_before, GROK_SETTINGS_LIMIT)?;
+        }
         let agent = Agent {
             process,
             session: reply.session_id,
@@ -415,12 +454,95 @@ impl Starting {
     }
 }
 
-/// Introduces the app (`initialize`) and returns the session methods the agent offers.
+impl Starting {
+    /// Takes a session Grok reopened out of Auto permission mode. Grok (1.0.116) seeds Auto
+    /// from the engineer's own settings (a Claude `defaultMode` of `"auto"` is enough) in
+    /// every session it opens, and reads `GROK_AUTO_PERMISSION_MODE=false`
+    /// ([`Process::spawn`]) only when its remote settings arrive, which a `session/new` asks
+    /// for and a `session/resume` or `session/load` does not: then it moves every session of
+    /// the process in Auto to ask mode, and tells `_x.ai/settings/update`. A reopened session
+    /// therefore stayed in Auto, and its classifier, not Postil's gates, decided each tool call
+    /// of a follow-up (issue #304; checked 2026-12-20 with a plain ACP client and Grok's debug
+    /// log: "auto permission mode seeded", with no "Turned Auto off" after a resume).
+    ///
+    /// So a second session is opened beside it, with no MCP servers, and closed when the
+    /// agent offers `session/close`, and its settings are waited for
+    /// ([`Process::await_settings`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Process::call`] when Grok refuses the second session, and as
+    /// [`Process::await_settings`] when its settings never come (offline, or remote settings
+    /// turned off): the reopened session would still be in Auto, so the start fails rather
+    /// than run with Postil's gates blind.
+    fn regate_grok(&self, cwd: &str, close: bool) -> Result<()> {
+        let before = self.process.state().settings_updates;
+        let params = NewSessionParams {
+            cwd,
+            mcp_servers: &[],
+        };
+        let reply =
+            self.process
+                .call::<_, NewSessionResult>("session/new", &params, self.timeout)?;
+        if close {
+            let params = CloseSessionParams {
+                session_id: &reply.session_id,
+            };
+            drop(
+                self.process
+                    .call::<_, Option<Value>>("session/close", &params, self.timeout),
+            );
+        }
+        self.process.await_settings(before, GROK_SETTINGS_LIMIT)
+    }
+}
+
+/// Sets session `session`, whose `configOptions` are `options`, to the permission mode in
+/// which its agent asks before it changes anything ([`wire::asking_mode`]), so that Postil's
+/// gates answer each such tool call: an agent left in a mode of the engineer's own (Claude's
+/// `auto` or `bypassPermissions`, Codex's `full-access`) decides them itself and never asks
+/// (issue #305). Nothing is sent when the session is in that mode already, or offers none.
+///
+/// # Errors
+///
+/// As [`Process::call`]: an agent that refuses the mode it offered fails the start, rather
+/// than run with its gates open; so does [`Error::AgentProtocol`] when its reply says the
+/// session is on another mode.
+fn set_asking_mode(
+    process: &Process,
+    session: &str,
+    options: &[Value],
+    read_only: bool,
+    timeout: Duration,
+) -> Result<()> {
+    let Some((config_id, value)) = wire::asking_mode(options, read_only) else {
+        return Ok(());
+    };
+    let params = SetConfigOptionParams {
+        session_id: session,
+        config_id: &config_id,
+        value,
+    };
+    let reply: SetConfigOptionResult =
+        process.call("session/set_config_option", &params, timeout)?;
+    // Claude's adapter answers with the mode Claude Code says is in effect, which need not be
+    // the one asked for (claude-agent-acp 0.118.1, `SessionModes::namedMode`).
+    match wire::mode_config(&reply.config_options).and_then(|(_, current, _)| current) {
+        Some(current) if current != value => Err(Error::AgentProtocol(format!(
+            "its permission mode is {current} after Postil set it to {value}, so it would \
+             decide its own tool calls and Postil's gates would see none of them"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Introduces the app (`initialize`) and returns the session methods the agent offers, and
+/// whether it is Grok's ([`InitializeResult::grok`]).
 ///
 /// # Errors
 ///
 /// As [`Process::call`], and [`Error::AgentProtocol`] when the agent speaks another version.
-fn initialize(process: &Process, timeout: Duration) -> Result<SessionCapabilities> {
+fn initialize(process: &Process, timeout: Duration) -> Result<(SessionCapabilities, bool)> {
     let initialize = InitializeParams {
         protocol_version: wire::PROTOCOL_VERSION,
         client_capabilities: ClientCapabilities {
@@ -442,7 +564,7 @@ fn initialize(process: &Process, timeout: Duration) -> Result<SessionCapabilitie
             wire::PROTOCOL_VERSION
         )));
     }
-    Ok(reply.session_capabilities)
+    Ok((reply.session_capabilities, reply.grok))
 }
 
 /// A session [`new_session`] opened: the agent's reply, and why the session has none of the
@@ -1006,6 +1128,9 @@ struct State {
     /// Counts the session updates the agent sent, passed on or not: a reopened session's
     /// replay is waited out by it ([`Process::wait_replay_out`]).
     updates: u64,
+    /// Counts the `_x.ai/settings/update` notifications Grok sent, one each time its remote
+    /// settings arrive ([`Starting::regate_grok`]).
+    settings_updates: u64,
 }
 
 impl State {
@@ -1035,6 +1160,85 @@ impl State {
         self.read_through = self.prompt_line;
         self.last_written = Written::Other;
     }
+}
+
+/// The environment that makes an agent ask for its tool calls whatever the engineer's own
+/// settings say ([`Process::spawn`]; docs/design.md, "Agents that ask"). Each variable is
+/// read by one agent and ignored by the others.
+fn asking_env() -> [(&'static str, String); 2] {
+    [
+        // Grok (1.0.116) takes Auto permission mode from the engineer's own settings (a
+        // Claude `defaultMode` of "auto" is enough), and then decides each tool call by its
+        // own classifier and never sends `session/request_permission`, so none of Postil's
+        // gates sees it (issue #272). With Auto off it moves its sessions to ask mode once its
+        // remote settings arrive, which a reopened session needs a hand with
+        // ([`Starting::regate_grok`]).
+        ("GROK_AUTO_PERMISSION_MODE", "false".to_owned()),
+        // OpenCode (1.19.6) allows every tool call by default, and asks only where a
+        // permission rule of its configuration says `ask`: these, laid over the engineer's
+        // configuration (`opencode debug config` shows them merged), make it ask for its
+        // edits, commands and fetches (checked 2026-12-20: `echo hi > probe.txt` then sent
+        // `session/request_permission`).
+        (
+            "OPENCODE_CONFIG_CONTENT",
+            opencode_config(std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref()),
+        ),
+    ]
+}
+
+/// The tools OpenCode is made to ask for ([`opencode_config`]).
+const OPENCODE_PERMISSION: [&str; 3] = ["edit", "bash", "webfetch"];
+
+/// OpenCode's own agents (1.19.6), and which of [`OPENCODE_PERMISSION`] each is made to ask
+/// for. OpenCode reads its rules last match first, and an agent's own rules come after the
+/// global ones: an `allow` an agent was given in a configuration file, the engineer's or the
+/// repository's (`opencode.json`, `.opencode/agent/build.md`), would outrank the global `ask`
+/// (checked 2026-12-20 with `opencode debug agent`). Plan and explore keep their own rule for
+/// edits, which refuses them.
+const OPENCODE_AGENTS: [(&str, &[&str]); 4] = [
+    ("build", &OPENCODE_PERMISSION),
+    ("general", &OPENCODE_PERMISSION),
+    ("plan", &["bash", "webfetch"]),
+    ("explore", &["bash", "webfetch"]),
+];
+
+/// `OPENCODE_CONFIG_CONTENT` for an agent Postil starts, over `own`, the engineer's when that
+/// is a JSON object: theirs keeps every other setting, and [`OPENCODE_PERMISSION`] are set to
+/// `ask`, globally and for each of [`OPENCODE_AGENTS`], replacing their rules for those
+/// tools. OpenCode lays this variable over its configuration files, the repository's too.
+fn opencode_config(own: Option<&str>) -> String {
+    /// `value`'s field `key`, made an object when it is none.
+    fn object<'a>(value: &'a mut Value, key: &str) -> &'a mut serde_json::Map<String, Value> {
+        let map = value.as_object_mut().expect("an object");
+        let field = map
+            .entry(key)
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !field.is_object() {
+            *field = Value::Object(serde_json::Map::new());
+        }
+        field.as_object_mut().expect("an object")
+    }
+    fn ask(rules: &mut serde_json::Map<String, Value>, tools: &[&str]) {
+        for tool in tools {
+            rules.insert((*tool).to_owned(), Value::from("ask"));
+        }
+    }
+    let mut config = own
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+    ask(object(&mut config, "permission"), &OPENCODE_PERMISSION);
+    for (name, tools) in OPENCODE_AGENTS {
+        let agents = object(&mut config, "agent");
+        let agent = agents
+            .entry(name)
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !agent.is_object() {
+            *agent = Value::Object(serde_json::Map::new());
+        }
+        ask(object(agent, "permission"), tools);
+    }
+    config.to_string()
 }
 
 /// Where a blocked caller receives its reply: the `result` as the agent wrote it, read into
@@ -1091,12 +1295,8 @@ impl Process {
             // The agent starts programs of its own by name (`npx` runs `node`), so it gets the
             // path its program was found on.
             .env("PATH", launch.search_path)
-            // Grok (1.0.116) takes Auto permission mode from the engineer's own settings (a
-            // Claude `defaultMode` of "auto" is enough), and then decides each tool call by
-            // its own classifier and never sends `session/request_permission`, so none of
-            // Postil's gates sees it (issue #272). With Auto off it starts in ask mode, as
-            // `grok agent` does by default, and asks. Other agents do not read the variable.
-            .env("GROK_AUTO_PERMISSION_MODE", "false")
+            // Made to ask for its tool calls, whatever the engineer's own settings say.
+            .envs(asking_env())
             // Its git works in the worktree it starts in: these, inherited from a terminal a
             // script or a hook left them set in, would point it at another repository or
             // index, as for Postil's own git (`repo::git_command`).
@@ -1244,6 +1444,41 @@ impl Process {
             }
             seen = state.updates;
         }
+    }
+
+    /// Waits until Grok has sent an `_x.ai/settings/update` past the `before`th, up to `limit`.
+    /// Grok sends one each time its remote settings arrive, whether or not they change its
+    /// permission mode (seen 2026-12-20 with and without `GROK_AUTO_PERMISSION_MODE`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::AgentExited`] when the agent is gone first, and [`Error::AgentProtocol`] when no
+    /// settings came in time: its sessions may still be in Auto mode, where it decides its own
+    /// tool calls and Postil's gates see none of them (docs/design.md, "Agents that ask").
+    fn await_settings(&self, before: u64, limit: Duration) -> Result<()> {
+        let deadline = Instant::now() + limit;
+        loop {
+            {
+                let state = self.state();
+                if state.settings_updates > before {
+                    return Ok(());
+                }
+                if state.gone {
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::AgentProtocol(format!(
+                    "Grok's remote settings did not arrive within {} s, so it may still be in \
+                     Auto permission mode, where it decides its own tool calls and Postil's \
+                     gates see none of them; check that Grok is online and that its remote \
+                     settings (features.remote_fetch) are on",
+                    limit.as_secs()
+                )));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Err(self.exited())
     }
 
     fn send_line(&self, line: String, kind: Line) -> Result<()> {
@@ -1798,6 +2033,10 @@ impl<F: FnMut(Event)> Reader<F> {
         // `_auth/...`); only session updates and withdrawn requests change what the app shows.
         if method == "$/cancel_request" {
             return self.withdraw(params);
+        }
+        if method == "_x.ai/settings/update" {
+            lock(&self.shared.state).settings_updates += 1;
+            return;
         }
         if method != "session/update" {
             return;

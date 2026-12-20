@@ -621,7 +621,8 @@ since 2026-07-20 and changes how a turn ends; the app does not negotiate it.
 | app to agent | `initialize` | Version and capabilities. The app advertises `fs` and `terminal` as false, and form questions (`elicitation.form`). From the reply it keeps which session methods the agent offers (`agentCapabilities.loadSession`, and `sessionCapabilities.resume`, `list` and `close`), read as "not offered" when absent or in a shape the schema does not give. The pinned schema has no `session/fork`. |
 | app to agent | `session/resume`, `session/load` | Reopen a thread's kept session in a new process of its agent, for a follow-up (section "Follow-ups"): `session/resume` when offered, else `session/load`, with the session's `cwd` and the `mcpServers` a new session would get. `session/load` replays the conversation as `session/update`s, before its reply and, for Antigravity, after it: they are dropped as updates between turns, and the prompt waits until none came for 200 ms (3 s at most). A refusal, or a reply that cannot be read, opens a new session in the same process; an agent that exits or falls silent is replaced by a new process. |
 | app to agent | `session/new` | `cwd` is the run's worktree. `mcpServers` holds hippius-mem in the stdio form when team memory is on and Ready, else it is empty; an agent that refuses the server is asked once more with none (docs/review-assist.md, "Agents get it"). The reply's model id (the model select's current value, else `models.currentModelId`, else Grok's `_meta`) is kept for the usage ledger. |
-| app to agent | `session/set_config_option` | Sets the session's model, when Settings names one the agent offers, before any prompt. |
+| app to agent | `session/set_config_option` | Sets the session's model, when Settings names one the agent offers, before any prompt. Then sets its permission mode to the one that asks, when its mode select offers one and is on another (`wire::asking_mode`; "Agents that ask", below), on a new session and a reopened one alike. |
+| app to agent | `session/new`, `session/close` | Grok only, after it reopened a session: a second session beside it, closed at once, so that Grok reads its settings again and takes the reopened session out of Auto mode ("Agents that ask", below). Grok's empty second session stays in its store (`~/.grok/sessions`), with no prompt. |
 | app to agent | `session/prompt` | The notes. The response's `stopReason` ends the turn; its token counts (`usage`, or Grok's `_meta.usage`) and per-turn cost (Grok's `_meta.usage.costUsdTicks`) go to the usage ledger. |
 | app to agent | `session/cancel` | `Esc`. Every pending permission request is answered `cancelled`, every open question `cancel`. |
 | agent to app | `session/update` | Shown only during a turn: ACP sends a turn's updates before its reply, and one between turns belongs to no run. `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, and `usage_update` (context fill and the session's cumulative cost, for the usage ledger, never shown in the run panel). Other kinds, and kinds or enum values newer than the pinned schema, are ignored or read as "other". |
@@ -655,7 +656,8 @@ How the app reads what an agent writes, beyond the schema:
   One update logs 1 MiB of output at most, each item cut at 64 KiB; the items past it are
   left out and counted.
 
-The app does not set a mode (`session/set_mode`): the agent's default applies. Requests the
+The app sets no mode with `session/set_mode`; where an agent's mode select decides when it
+asks, the app sets that select (`session/set_config_option`, above). Requests the
 app does not serve (`fs/*`, `terminal/*`, anything newer) are answered "method not found",
 and notifications it does not know (Grok's `_x.ai/...`, Claude's `_auth/...`) are ignored.
 `src/acp/wire.rs` names the schema commit the types were written from.
@@ -685,7 +687,9 @@ model listing alike (`src/acp/connection.rs`, `Process::spawn`; the other agents
 it, and an engineer's own value of it is replaced), and Grok then asks for its commands, its
 fetches (`web_fetch`, kind `fetch`) and, as its own documentation says, its edits, which the
 gates answer as any agent's (checked 2026-12-20 with a plain ACP client: `echo hi >
-probe.txt`, `git merge` and `web_fetch` each sent a request). In a run that may write, that
+probe.txt`, `git merge` and `web_fetch` each sent a request). That holds for a new session
+only: a session Grok reopens for a follow-up stays in Auto unless a new one is opened beside
+it (issue #304, "Agents that ask" below). In a run that may write, that
 answer is allow, so Grok's own classifier no longer stands between it and a command, as no
 classifier stands for any other agent there. What Grok runs without asking in any mode still
 passes unseen: its read-only tools (`read_file`, `list_dir`, `grep`, and its web search, which
@@ -707,6 +711,66 @@ it started with and the flag has no effect there (`agents::launch_args`, from
 command that asks for `--leader` fails to start, as Grok refuses it with `--no-leader`. A
 command of another shape, `grok` behind a wrapper (`env grok …`, a script of another name),
 is started as it is, with web search on. A run that may write keeps web search.
+
+#### Agents that ask
+
+Postil's gates (a run that only reads, the merge guard, the GitHub-write guard, the guards of
+a merge Postil started and of commands that destroy work) see only the tool calls an agent
+asks permission for. An agent in a permission mode of its own that decides its calls itself
+(Claude's `auto` or `bypassPermissions`, Grok's Auto, Codex's `full-access`) asks for none,
+and then nothing but the prompt and the agent's own judgment stands between a pipeline and a
+`git push`. Each agent the app starts is therefore made to ask, on its first turn and on every
+follow-up, whether the thread kept its agent or reopened its session in a new process. What
+controls each, and how it was checked on 2026-12-20:
+
+| Agent | What decides when it asks | What Postil does | Checked |
+|---|---|---|---|
+| Claude (claude-agent-acp 0.118.1) | The session's mode (`configOptions` select `mode`, also `modes`): a new session starts in the engineer's `permissions.defaultMode`, and with none set in `auto` wherever the catalog offers it; a resumed or loaded one in the mode its transcript was last in. An explicit mode would win, but a client cannot pass one (`_meta.claudeCode.options.permissionMode` is ignored; the unstable `configOptions` of `session/new` are set after the start as `session/set_config_option` sets them, and one refused is skipped without a word). | Sets the mode select to `default` (Manual, "Always ask before making changes") after `session/new`, `session/resume` and `session/load`. A refusal, or a reply whose mode select is still on another mode (the adapter answers with the mode Claude Code says is in effect), fails the start. | The adapter's source (`dist/session-mode.js`, `resolveInitialPermissionMode`; `dist/v1/acp-agent.js`, `createSession`); with `defaultMode: "auto"` a session reported `currentModeId: "auto"`, and after the set a Bash `echo hi > probe.txt` sent `session/request_permission` (issue #305). |
+| Grok (1.0.116) | Auto mode, seeded in every session from the engineer's settings (a Claude `defaultMode` of `"auto"` is enough); `GROK_AUTO_PERMISSION_MODE=false` takes a session out of it only when Grok's remote settings arrive, which `session/new` asks for and `session/resume` and `session/load` do not. | Sets the variable for every agent (`Process::spawn`), and after a reopen opens a second session beside the reopened one and closes it (`Starting::regate_grok`). After either `session/new` it waits up to 10 s for `_x.ai/settings/update`, which Grok sends each time its remote settings arrive, with or without the variable, before any prompt; when none comes, the start fails, as Grok's sessions may still be in Auto (`Process::await_settings`). | Grok's debug log ("auto permission mode seeded", "Turned Auto off: its gate reads off target_sessions=2" only with the second session) and a plain ACP client: a resumed session ran `echo hi > probe.txt` by its classifier's verdict Allow, with `_meta.autoMode: false` too; with the second session it sent `session/request_permission` (issue #304). |
+| Codex (codex-acp) | The session's mode select: `read-only`, `auto` (its Default: "Approval is required to access the internet or edit other files") and `full-access` (asks nothing), from the engineer's own Codex configuration. | Sets it to `read-only` in a run that only reads, else to `auto` when it is on `full-access`. | The modes codex-acp reported for `session/new` without a sign-in; not run end to end, as Codex is not installed here. |
+| Antigravity (agy acp) | The session's mode select: `default` ("Ask before edits and commands, per your permission settings"), `accept-edits`, `auto`, `plan`. | Sets it to `default` when it is on another. | The modes agy reported for `session/new`; it was on `default` already here. |
+| OpenCode (1.19.6) | The permission rules of its configuration: by default every tool is allowed (`"*": "allow"`); its mode select (`build`, `plan`) chooses an agent, not when it asks. | Starts it with `OPENCODE_CONFIG_CONTENT` laid over the engineer's own: `permission` `edit`, `bash` and `webfetch` set to `ask`, and the same for each of its own agents (`agent.build.permission`, `general`; `bash` and `webfetch` for `plan` and `explore`, whose own rule refuses edits). OpenCode reads its rules last match first, and an agent's after the global ones, so an `allow` given to an agent in a configuration file, the engineer's or the repository's (`opencode.json`, `.opencode/agent/build.md`), would otherwise outrank the global `ask`; the variable is laid over every such file. | `opencode debug config` and `opencode debug agent build` showed the rules merged over the defaults and over a repository's `allow` for `build`; with them, a free model's `echo hi > probe.txt` sent `session/request_permission`. |
+
+A custom agent is treated by what it reports: a mode select that offers `default`, or Codex's
+three modes, is set as above; a reply whose `_meta` says `grokShell: true` gets Grok's second
+session; the two environment variables reach every agent.
+
+What still passes unseen, as the gates see only what an agent asks for:
+
+- Every agent's own read-only tools (file reads, searches, listings, todo lists), which run
+  without asking in any mode. In a run that may write that is what Postil would allow anyway;
+  in a run that only reads, edits are undone as its turn ends (`undo_read_only`).
+- Claude: an `allow` rule of the engineer's own settings (`permissions.allow`, such as
+  `Bash(git push:*)`) and a `PreToolUse` hook that allows; Claude Code applies them before it
+  would ask, in `default` too. Postil does not drop the engineer's settings
+  (`settingSources`), which would also drop their environment, model and other rules. The
+  mode is set as a session opens and not watched after: Claude Code changes it during a
+  session only when asked to (`ExitPlanMode`, whose approval Postil answers with the option
+  that returns to `default`, "Yes, manually approve edits"), or to leave `auto` where it is
+  turned off.
+- Grok: its read-only tools and list of read-only shell commands, bare `mkdir` and `touch`, its
+  web search (off in a run that only reads), an `allow` rule or "always allow" grant of the
+  engineer's own (a Claude `defaultMode` of `"bypassPermissions"` is an `allow` rule for every
+  tool, as Grok's own documentation says), always-approve turned on there, and Auto mode
+  pinned in a requirements file. Grok whose remote settings never arrive (offline,
+  `features.remote_fetch` off) cannot be started: its sessions may stay in Auto.
+- Codex: in `auto`, commands it runs inside the workspace in its sandbox (a `git merge` there)
+  run without asking; it asks for the network (`git push`, `gh`) and for writes outside the
+  workspace. An engineer's own approval rules apply as Codex reads them.
+- Antigravity: what the engineer's own permission settings allow in `default`.
+- OpenCode: tools other than edits, commands and fetches (MCP tools, subagents, web search),
+  and an agent of the engineer's or the repository's own (`.opencode/agent/*.md`), whose
+  `allow` outranks the global rules, used as the default (`default_agent`) or as a subagent.
+  Their own `deny` for edits, commands or fetches gives way to `ask`, as does the `plan`
+  agent's for edits, and Postil's gates then decide.
+
+As a defence in depth, Postil follows each tool call's updates and notes whether its agent
+asked for it (`RunState::watch_call`). A call that completed without a request, and that a
+gate of this run would have refused (a merge, a push or a GitHub write in a pipeline's run or
+one that only reads, a merge beside one of Postil's, a command that destroys work), is logged
+as an `unasked` entry after it (`run/events.rs`, `unasked_warning`), and the run shows "The
+agent ran … without asking Postil, so Postil could not refuse it." The call has run by then;
+nothing is undone, and no Activity entry is raised.
 
 ### The prompt
 
@@ -1706,11 +1770,11 @@ Mac. Antigravity runs through its CLI, `agy`, which replaced the older `gemini` 
 
 | Name | Found by | Command | ACP support |
 |---|---|---|---|
-| Claude | `claude` | `npx -y @agentclientprotocol/claude-agent-acp` | Adapter around Claude Code. |
-| Codex | `codex` | `npx -y @zed-industries/codex-acp` | Adapter. |
-| Antigravity | `agy` | `agy acp` | Native (`initialize` and `session/new` checked 2026-11-26, agy 1.5.18). |
-| Grok | `grok` | `grok agent stdio` | Native (checked 2026-11-22). Started with `GROK_AUTO_PERMISSION_MODE=false`, so it asks for its tool calls, and, in a run that only reads, with `--disable-web-search` and `--no-leader` ("ACP integration"). |
-| OpenCode | `opencode` | `opencode acp` | Native. |
+| Claude | `claude` | `npx -y @agentclientprotocol/claude-agent-acp` | Adapter around Claude Code. Each session is set to the `default` mode, so it asks ("Agents that ask"). |
+| Codex | `codex` | `npx -y @zed-industries/codex-acp` | Adapter. A session on `full-access` is set to `auto`, one that only reads to `read-only`. |
+| Antigravity | `agy` | `agy acp` | Native (`initialize` and `session/new` checked 2026-11-26, agy 1.5.18). Each session is set to the `default` mode. |
+| Grok | `grok` | `grok agent stdio` | Native (checked 2026-11-22). Started with `GROK_AUTO_PERMISSION_MODE=false`, and a reopened session gets a second session beside it, so it asks for its tool calls, and, in a run that only reads, with `--disable-web-search` and `--no-leader` ("ACP integration", "Agents that ask"). |
+| OpenCode | `opencode` | `opencode acp` | Native. Started with `OPENCODE_CONFIG_CONTENT` rules that make it ask for edits, commands and fetches. |
 
 Cursor's CLI (`cursor-agent`) had no ACP mode on 2026-11-22, so it is not in the catalog.
 
@@ -2159,8 +2223,9 @@ engineer turns on one by one.
   search`). The answer to a permission request is one of the options the agent offered, so a
   refusal carries no words of its own: the prompt is where the agent is told why. The gate
   sees only what an agent asks permission for, as the command it shows: an agent whose own
-  permission mode runs commands without asking (Grok is started so that it asks: "ACP
-  integration"), a script file that calls `gh`, `curl` with a
+  permission mode runs commands without asking (each catalog agent is started so that it
+  asks, and one that still runs a merge, push or GitHub write unasked is said in its run: "ACP
+  integration", "Agents that ask"), a script file that calls `gh`, `curl` with a
   token of its own, a command built from a shell variable (`$GH issue create`), or an MCP
   tool under another name passes unseen, and the prompt is then the only guard. A thread of
   the engineer's own is not a pipeline's, and keeps `gh` and `git push`; Postil's own `gh`

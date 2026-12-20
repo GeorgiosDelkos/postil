@@ -1125,3 +1125,97 @@ fn a_real_agent_answers_a_prompt() {
     );
     assert!(reply.to_lowercase().contains("pong"), "{reply}");
 }
+
+/// OpenCode is told to ask for its edits, commands and fetches, globally and for each of its own
+/// agents, over whatever the engineer's own `OPENCODE_CONFIG_CONTENT` sets: their other
+/// settings, and their rules for other tools, stay; theirs for these three give way, an
+/// agent's own included; text that is no JSON object is replaced.
+#[test]
+fn opencode_is_told_to_ask_over_the_engineer_s_own_config() {
+    let asks = serde_json::json!({ "edit": "ask", "bash": "ask", "webfetch": "ask" });
+    let reads = serde_json::json!({ "bash": "ask", "webfetch": "ask" });
+    let agents = serde_json::json!({
+        "build": { "permission": asks },
+        "general": { "permission": asks },
+        "plan": { "permission": reads },
+        "explore": { "permission": reads },
+    });
+    let read =
+        |own: Option<&str>| -> Value { serde_json::from_str(&opencode_config(own)).unwrap() };
+    let ours = serde_json::json!({ "permission": asks, "agent": agents });
+    assert_eq!(read(None), ours);
+    assert_eq!(read(Some("not json")), ours);
+    assert_eq!(read(Some("[1]")), ours);
+    assert_eq!(read(Some(r#"{"permission": "allow", "agent": 1}"#)), ours);
+    let own = r#"{
+        "model": "x/y",
+        "permission": {"bash": {"*": "allow"}, "read": "deny"},
+        "agent": {
+            "build": {"model": "x/z", "permission": {"bash": "allow", "read": "deny"}},
+            "plan": {"permission": {"edit": "deny", "webfetch": "allow"}},
+            "general": "odd",
+            "mine": {"permission": {"bash": "allow"}}
+        }
+    }"#;
+    assert_eq!(
+        read(Some(own)),
+        serde_json::json!({
+            "model": "x/y",
+            "permission": { "bash": "ask", "read": "deny", "edit": "ask", "webfetch": "ask" },
+            "agent": {
+                "build": {
+                    "model": "x/z",
+                    "permission": { "bash": "ask", "read": "deny", "edit": "ask", "webfetch": "ask" },
+                },
+                "plan": { "permission": { "edit": "deny", "webfetch": "ask", "bash": "ask" } },
+                "general": { "permission": asks },
+                "explore": { "permission": reads },
+                "mine": { "permission": { "bash": "allow" } },
+            },
+        })
+    );
+}
+
+/// Grok whose remote settings never come (offline, or remote settings off) may keep its
+/// sessions in Auto mode, where Postil's gates see none of its tool calls: neither a new
+/// session nor a reopened one is handed on, though the reopen itself succeeded.
+#[test]
+fn grok_whose_settings_never_come_is_not_started() {
+    let dir = TempDir::new("acp-grok-quiet");
+    let with = |scenario: &str| {
+        format!(
+            "node {} {scenario} {}",
+            fake_agent().display(),
+            sessions_file(&dir).display()
+        )
+    };
+    let quiet = |error: Error| {
+        assert!(
+            matches!(&error, Error::AgentProtocol(problem)
+            if problem.contains("remote settings did not arrive")),
+            "{error:?}"
+        );
+    };
+    quiet(open(&with("grok-quiet"), None).map(|_| ()).unwrap_err());
+
+    let (first, _events) = open(&with("pipeline-grok-exits"), None).unwrap();
+    let session = first.agent.session_id().to_owned();
+    drop(first);
+    quiet(
+        open(&with("grok-quiet"), Some(&session))
+            .map(|_| ())
+            .unwrap_err(),
+    );
+}
+
+/// An agent whose reply to the mode Postil set names another mode still in effect is not
+/// handed on: it would decide its own tool calls.
+#[test]
+fn an_agent_left_in_a_mode_that_does_not_ask_is_not_started() {
+    let error = start("claude-mode-stuck").map(|_| ()).unwrap_err();
+    assert!(
+        matches!(&error, Error::AgentProtocol(problem)
+            if problem.contains("permission mode is auto after Postil set it to default")),
+        "{error:?}"
+    );
+}

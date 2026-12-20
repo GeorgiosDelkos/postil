@@ -227,6 +227,18 @@ test("Postil's ask for a missing report is a row, and the next turn's words a me
   assert.equal(items[2].text, "Done.");
 });
 
+test("a call the agent ran without asking is a notice after its step", () => {
+  const { items } = foldRun([
+    tool("t1", { title: "git push origin HEAD" }),
+    { kind: "unasked", toolCall: "t1", call: "git push origin HEAD" },
+  ]);
+  assert.deepEqual(
+    items.map((item) => item.type),
+    ["tool", "notice"],
+  );
+  assert.match(items[1].text, /ran git push origin HEAD without asking Postil/);
+});
+
 const options = [
   { id: "once", name: "Allow", kind: "allow_once" },
   { id: "always", name: "Always", kind: "allow_always" },
