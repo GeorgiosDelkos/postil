@@ -1649,7 +1649,8 @@ export function runsView({
         }
         void postGate("api/lane/gate/discard", { repo: root, pipeline: pipeline.id }).then(gone);
       },
-      { key: `gate-discard:${pipeline.id}`, disabled: ui.gateBusy },
+      // A double click is not two: nothing brings a discarded plan back.
+      { key: `gate-discard:${pipeline.id}`, disabled: ui.gateBusy, confirmAfter: CONFIRM_AFTER_MS },
     );
     const approve = pill(
       ui.gateBusy ? "Working…" : "Approve",

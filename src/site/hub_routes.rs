@@ -724,7 +724,7 @@ impl Site {
         let repo = self.watched_repo(repo_path)?;
         let root = repo.root();
         if let Some(runner) = self.live_runner_at(root) {
-            runner.discard_pipeline(&request.pipeline)?;
+            runner.discard_pipeline_gate(&request.pipeline)?;
         } else {
             // Not under `open_lock`: the file's lock can be another window's for a while,
             // and every project opened here would wait behind it.

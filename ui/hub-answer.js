@@ -12,7 +12,7 @@
 
 import { holdButton, pill } from "./cockpit-parts.js";
 import { permissionCard } from "./dialog-parts.js";
-import { el, isComposing } from "./dom.js";
+import { CONFIRM_AFTER_MS, el, isComposing } from "./dom.js";
 import { repoRoute } from "./hub.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
 import { keptQuestion } from "./question-form.js";
@@ -225,16 +225,19 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     const plan = pipe.plan;
     const judge = pipe.planJudge;
     const parts = [];
-    if (plan?.summary) parts.push(markdownView(plan.summary, "hub-prose"));
-    if (plan?.approach) parts.push(markdownView(plan.approach, "hub-prose md-soft"));
-    if (!plan)
-      parts.push(markdownView(pipe.planReply || "No structured plan captured.", "hub-prose"));
+    // The files a plan names are its repository's, not the open project's, which the code
+    // pane shows: none is made a link to open.
+    const md = (text, className) => markdownView(text, className, { files: false });
+    const inline = (node, text) => fillInlineMarkdown(node, text, { files: false });
+    if (plan?.summary) parts.push(md(plan.summary, "hub-prose"));
+    if (plan?.approach) parts.push(md(plan.approach, "hub-prose md-soft"));
+    if (!plan) parts.push(md(pipe.planReply || "No structured plan captured.", "hub-prose"));
     if (plan?.steps?.length) {
       const list = el("ol", "plan-steps hub-answer-steps");
       for (const step of plan.steps) {
         const row = el("li");
         if (step.path) row.append(el("code", "plan-path", step.path), " — ");
-        row.append(fillInlineMarkdown(el("span"), step.change ?? ""));
+        row.append(inline(el("span"), step.change ?? ""));
         list.append(row);
       }
       parts.push(list);
@@ -243,12 +246,12 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     for (const [heading, items] of planLists(plan)) {
       parts.push(el("h4", "hub-answer-head", heading));
       const list = el("ul", "plan-steps");
-      for (const item of items) list.append(fillInlineMarkdown(el("li"), String(item)));
+      for (const item of items) list.append(inline(el("li"), String(item)));
       parts.push(list);
     }
     if (judge?.verdict || judge?.critique) {
       parts.push(el("h4", "hub-answer-head", `Judge${judge.verdict ? `: ${judge.verdict}` : ""}`));
-      if (judge.critique) parts.push(markdownView(judge.critique, "hub-prose md-soft"));
+      if (judge.critique) parts.push(md(judge.critique, "hub-prose md-soft"));
     }
     const checked = new Set(pipe.acceptedProposals ?? []);
     const proposals = judge?.proposals ?? [];
@@ -266,7 +269,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
         });
         const text = el("span", "hub-answer-proposal-text");
         text.append(el("strong", "", prop.title ?? prop.id));
-        if (prop.detail) text.append(markdownView(prop.detail, "md-small md-soft"));
+        if (prop.detail) text.append(md(prop.detail, "md-small md-soft"));
         label.append(box, text);
         group.append(label);
       }
@@ -287,7 +290,8 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     parts.push(sayLabel, field);
     panel.body.replaceChildren(...parts);
 
-    const { pipelineId, repoName } = target;
+    // Taken as drawn: an answer goes to the plan this sheet shows.
+    const { pipelineId, repoName, repoPath } = target;
     const revise = pill("Ask for another plan", () => {
       const feedback = field.value.trim();
       if (!feedback) {
@@ -319,11 +323,12 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       () =>
         void send(
           "api/lane/gate/discard",
-          { repo: target.repoPath, pipeline: pipelineId },
+          { repo: repoPath, pipeline: pipelineId },
           `Discarded the plan of ${pipelineId} in ${repoName}`,
           { addressed: false },
         ),
-      { key: `hub-answer-discard:${pipelineId}` },
+      // A double click is not two, as at the open project's gate.
+      { key: `hub-answer-discard:${pipelineId}`, confirmAfter: CONFIRM_AFTER_MS },
     );
     foot([discard, revise, approve]);
     focusOn(approve, focus);
