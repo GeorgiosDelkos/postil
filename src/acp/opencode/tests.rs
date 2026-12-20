@@ -185,20 +185,30 @@ fn with_no_rule_of_the_engineer_s_every_gated_tool_asks_and_plan_still_refuses_e
     }
 }
 
+/// The content [`fail_closed`] gives with the agents `extra` beside OpenCode's own: each asks
+/// for every tool, and hands a task to none but those.
+fn all_ask(extra: &[&str]) -> String {
+    let names: Vec<&str> = BUILT_IN.iter().chain(extra).copied().collect();
+    let tasks: Vec<String> = names
+        .iter()
+        .map(|name| format!(r#""{name}":"ask""#))
+        .collect();
+    let permission = format!(r#"{{"*":"ask","task":{{"*":"deny",{}}}}}"#, tasks.join(","));
+    let agents: Vec<String> = names
+        .iter()
+        .map(|name| format!(r#""{name}":{{"permission":{permission}}}"#))
+        .collect();
+    format!(
+        r#"{{"permission":"ask","default_agent":"build","agent":{{{}}}}}"#,
+        agents.join(",")
+    )
+}
+
 /// A configuration file, an agent's front matter or the engineer's own content that cannot
-/// be read leaves their rules unknown: every agent, those of their Markdown files included,
-/// asks for every tool, and `build` is used.
+/// be read leaves their rules unknown: every agent, those of their files that were read
+/// included, asks for every tool, and `build` is used.
 #[test]
 fn a_configuration_that_cannot_be_read_makes_every_agent_ask_for_everything() {
-    let all_ask = |extra: &str| {
-        format!(
-            concat!(
-                r#"{{"permission":"ask","default_agent":"build","agent":{{"build":{{"permission":"ask"}},"#,
-                r#""general":{{"permission":"ask"}},"plan":{{"permission":"ask"}},"explore":{{"permission":"ask"}}{}}}}}"#
-            ),
-            extra
-        )
-    };
     let dir = TempDir::new("opencode-broken-file");
     let sources = layout(
         &dir,
@@ -211,10 +221,7 @@ fn a_configuration_that_cannot_be_read_makes_every_agent_ask_for_everything() {
         ],
         None,
     );
-    assert_eq!(
-        asking_content(&sources),
-        all_ask(r#","team/mine":{"permission":"ask"}"#)
-    );
+    assert_eq!(asking_content(&sources), all_ask(&["team/mine"]));
 
     let dir = TempDir::new("opencode-broken-agent");
     let sources = layout(
@@ -227,15 +234,118 @@ fn a_configuration_that_cannot_be_read_makes_every_agent_ask_for_everything() {
     );
     assert_eq!(
         asking_content(&sources),
-        format!(
-            r#"{{"model":"x/y",{}"#,
-            &all_ask(r#","odd":{"permission":"ask"}"#)[1..]
-        )
+        format!(r#"{{"model":"x/y",{}"#, &all_ask(&["odd"])[1..])
     );
 
     let dir = TempDir::new("opencode-broken-content");
     assert_eq!(
         asking_content(&layout(&dir, &[], Some("not json"))),
-        all_ask("")
+        all_ask(&[])
     );
+}
+
+/// OpenCode replaces `{file:...}` and `{env:...}` in a file's text, and in its content, before
+/// it reads it, so a repository's `"bash": "{file:./a.txt}"` is `allow` when that file says
+/// so (checked with `opencode debug config` under an empty `HOME`, 2026-12-20): one in a key or
+/// a rule makes every agent ask, as Postil cannot know what it says. One elsewhere, an agent's
+/// prompt or a provider's key, is passed on as it is.
+#[test]
+fn a_rule_given_by_a_file_or_a_variable_makes_every_agent_ask() {
+    for (path, text) in [
+        (
+            "proj/opencode.json",
+            r#"{"permission": {"bash": "{file:./a.txt}"}}"#,
+        ),
+        (
+            "proj/opencode.json",
+            r#"{"agent": {"build": {"permission": {"{file:./k.txt}": "allow"}}}}"#,
+        ),
+        (
+            "proj/opencode.json",
+            r#"{"agent": {"build": {"{file:./p.txt}": {"bash": "allow"}}}}"#,
+        ),
+        (
+            "home/.config/opencode/opencode.json",
+            r#"{"tools": {"bash": "{env:ON}"}}"#,
+        ),
+    ] {
+        let dir = TempDir::new("opencode-substituted");
+        let sources = layout(&dir, &[(path, text), ("proj/a.txt", "allow")], None);
+        assert_eq!(asking_content(&sources), all_ask(&[]), "{text}");
+    }
+    let dir = TempDir::new("opencode-substituted-content");
+    let sources = layout(&dir, &[], Some(r#"{"permission": {"edit": "{env:EDIT}"}}"#));
+    assert_eq!(asking_content(&sources), all_ask(&[]));
+
+    let dir = TempDir::new("opencode-substituted-elsewhere");
+    let sources = layout(
+        &dir,
+        &[(
+            "proj/opencode.json",
+            r#"{"agent": {"build": {"prompt": "{file:./prompt.md}"}}}"#,
+        )],
+        Some(r#"{"provider": {"x": {"options": {"apiKey": "{env:X_KEY}"}}}}"#),
+    );
+    assert_eq!(
+        asking_content(&sources),
+        concat!(
+            r#"{"provider":{"x":{"options":{"apiKey":"{env:X_KEY}"}}},"#,
+            r#""permission":{"edit":"ask","bash":"ask","webfetch":"ask"},"#,
+            r#""agent":{"plan":{"permission":{"edit":{"*":"deny",".opencode/plans/*.md":"ask"}}},"#,
+            r#""explore":{"permission":{"edit":"deny"}}}}"#
+        )
+    );
+}
+
+/// Front matter whose rules js-yaml reads another way than this reader would (an escaped or
+/// merged key, an indented or flow mapping, a tag, a complex key) makes every agent ask: each
+/// of these but the tagged ones, whose front matter OpenCode does not read, gives `odd`
+/// `bash: allow` in OpenCode (checked with `opencode debug config`, 2026-12-20).
+#[test]
+fn front_matter_this_reader_does_not_follow_makes_every_agent_ask() {
+    for matter in [
+        "\"perm\\u0069ssion\":\n  bash: allow\n",
+        "defs: &d\n  bash: allow\npermission:\n  <<: *d\n",
+        "<<: {permission: {bash: allow}}\n",
+        "  permission:\n    bash: allow\n",
+        "!!str permission:\n  bash: allow\n",
+        "{permission: {bash: allow}}\n",
+        "? permission\n: {bash: allow}\n",
+        "permission:\n  !!str bash: allow\n",
+    ] {
+        let dir = TempDir::new("opencode-odd-yaml");
+        let text = format!("---\n{matter}---\nBe odd.\n");
+        let sources = layout(&dir, &[("proj/.opencode/agent/odd.md", &text)], None);
+        assert_eq!(asking_content(&sources), all_ask(&["odd"]), "{matter}");
+    }
+}
+
+/// A file the repository holds that is no plain file of a sensible size (a FIFO, which would
+/// stop Postil as it opens it, or a huge one), or a link back up in its agents' folders, which
+/// OpenCode reads again under longer names, makes every agent ask, and at once.
+#[test]
+fn a_fifo_a_huge_file_or_a_link_back_up_makes_every_agent_ask() {
+    let dir = TempDir::new("opencode-fifo");
+    let sources = layout(&dir, &[], None);
+    let fifo = dir.path().join("proj/opencode.json");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert_eq!(asking_content(&sources), all_ask(&[]));
+
+    let dir = TempDir::new("opencode-huge");
+    let huge = format!(
+        "{{{}}}",
+        " ".repeat(usize::try_from(MAX_FILE_BYTES).unwrap())
+    );
+    let sources = layout(&dir, &[("proj/opencode.json", &huge)], None);
+    assert_eq!(asking_content(&sources), all_ask(&[]));
+
+    let dir = TempDir::new("opencode-loop");
+    let agent = "---\nmode: subagent\npermission:\n  bash: allow\n---\n";
+    let sources = layout(&dir, &[("proj/.opencode/agent/x.md", agent)], None);
+    std::os::unix::fs::symlink(".", dir.path().join("proj/.opencode/agent/loop")).unwrap();
+    assert_eq!(asking_content(&sources), all_ask(&["x"]));
 }

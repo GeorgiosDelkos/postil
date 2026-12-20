@@ -389,7 +389,7 @@ impl Starting {
         };
         self.process.guard(session, asking);
         if grok {
-            self.regate_grok(cwd, capabilities)?;
+            self.regate_grok(cwd, session, capabilities)?;
         }
         let agent = Agent {
             process: self.process,
@@ -480,8 +480,9 @@ impl Starting {
     /// agent offers `session/close`, and its settings are waited for
     /// ([`Process::await_settings`]). Then that second session, which Grok keeps in its store
     /// (about 32 KB in `~/.grok/sessions` each time, issue #316), is deleted: with
-    /// `session/delete` when Grok offers it (1.0.116 does not), else from the store itself,
-    /// only while it is still empty and only by the id Grok gave it ([`grok`]).
+    /// `session/delete` when Grok offers it (1.0.116 does not), else from the store itself
+    /// once Grok closed it, only while it is still empty and only by the id Grok gave it
+    /// ([`grok`]); never when that id is `session`'s, the reopened one.
     ///
     /// # Errors
     ///
@@ -489,7 +490,12 @@ impl Starting {
     /// [`Process::await_settings`] when its settings never come (offline, or remote settings
     /// turned off): the reopened session would still be in Auto, so the start fails rather
     /// than run with Postil's gates blind.
-    fn regate_grok(&self, cwd: &str, capabilities: SessionCapabilities) -> Result<()> {
+    fn regate_grok(
+        &self,
+        cwd: &str,
+        session: &str,
+        capabilities: SessionCapabilities,
+    ) -> Result<()> {
         let before = self.process.state().settings_updates;
         let params = NewSessionParams {
             cwd,
@@ -501,20 +507,27 @@ impl Starting {
         let params = CloseSessionParams {
             session_id: &reply.session_id,
         };
-        if capabilities.close {
-            drop(
-                self.process
-                    .call::<_, Option<Value>>("session/close", &params, self.timeout),
-            );
-        }
+        let closed = capabilities.close
+            && self
+                .process
+                .call::<_, Option<Value>>("session/close", &params, self.timeout)
+                .is_ok();
         self.process.await_settings(before, GROK_SETTINGS_LIMIT)?;
-        // Once the regate is done: the second session served only it, and holds no prompt.
+        // Once the regate is done: the second session served only it, and holds no prompt. An
+        // id that is the reopened session's own is never deleted, and a session Grok still
+        // holds open is not taken from under it in the store.
+        if reply.session_id == session {
+            return Ok(());
+        }
         let deleted = capabilities.delete
             && self
                 .process
                 .call::<_, Option<Value>>("session/delete", &params, self.timeout)
                 .is_ok();
-        if !deleted && let Some(sessions) = &self.grok_sessions {
+        if !deleted
+            && closed
+            && let Some(sessions) = &self.grok_sessions
+        {
             drop(grok::remove_empty_session(sessions, &reply.session_id));
         }
         Ok(())

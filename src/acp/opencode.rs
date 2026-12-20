@@ -30,8 +30,8 @@
 //! key keeps its place, the rule order is the engineer's. Plan and explore, whose built-in
 //! rules refuse edits, keep refusing them where no rule of the engineer's names edits. An
 //! engineer's `default_agent` Postil did not find (a plugin's, a remote one's) is replaced by
-//! `build`. A configuration that cannot be read makes every agent ask for every tool
-//! ([`fail_closed`]).
+//! `build`. A configuration that cannot be read, a rule given by `{env:...}` or `{file:...}`
+//! ([`substitutes`]) included, makes every agent ask for every tool ([`fail_closed`]).
 //!
 //! What OpenCode reads after `OPENCODE_CONFIG_CONTENT`, an organisation's configuration from
 //! its account and the managed one (`/Library/Application Support/opencode`, a managed
@@ -39,7 +39,8 @@
 //! their `allow` would outrank Postil's `ask` all the same.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 /// The tools Postil's gates decide, which OpenCode is made to ask for: its edits (`write`,
@@ -48,6 +49,76 @@ const GATED: [&str; 3] = ["edit", "bash", "webfetch"];
 
 /// OpenCode's own agents (1.19.6).
 const BUILT_IN: [&str; 4] = ["build", "general", "plan", "explore"];
+
+/// The largest configuration file or agent file read: a larger one, which the repository may
+/// hold (or link to `/dev/zero`), is taken as one that cannot be read. Arbitrary: such files
+/// hold a few kilobytes.
+const MAX_FILE_BYTES: u64 = 1 << 20;
+
+/// The most agent files read from the folders of [`merged`], past which the configuration is
+/// taken as one that cannot be read: a repository's links can make a folder's tree endless.
+const MAX_AGENT_FILES: usize = 1000;
+
+/// The text of the configuration or agent file at `path`, as OpenCode reads it, links
+/// followed; `Ok(None)` when there is none. `Err` for anything but a regular file of UTF-8 up
+/// to [`MAX_FILE_BYTES`]: opened without waiting, so that a FIFO the repository holds cannot
+/// stop Postil.
+fn read_file(path: &Path) -> Result<Option<String>, ()> {
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(crate::standards::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err(());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ())?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(());
+    }
+    String::from_utf8(bytes).map(Some).map_err(|_| ())
+}
+
+/// Whether `layer`, a configuration as written, gives a rule by way of `{env:...}` or
+/// `{file:...}`, which OpenCode replaces in a file's text, and in `OPENCODE_CONFIG_CONTENT`,
+/// before it reads it (`"bash": "{file:./a.txt}"` is `allow` when that file says so): in a
+/// key of the configuration or of an agent, an agent's name, or a `permission`, `tools`,
+/// `mode` or `default_agent`. Such a layer is taken as one that cannot be read.
+fn substitutes(layer: &Json) -> bool {
+    fn has(text: &str) -> bool {
+        text.contains("{env:") || text.contains("{file:")
+    }
+    fn any(value: &Json) -> bool {
+        match value {
+            Json::String(text) => has(text),
+            Json::Array(items) => items.iter().any(any),
+            Json::Object(fields) => fields.iter().any(|(key, value)| has(key) || any(value)),
+            _ => false,
+        }
+    }
+    fn level(level: &Json, keys: &[&str]) -> bool {
+        let Json::Object(fields) = level else {
+            return false;
+        };
+        fields
+            .iter()
+            .any(|(key, value)| has(key) || (keys.contains(&key.as_str()) && any(value)))
+    }
+    level(layer, &["permission", "tools", "default_agent"])
+        || ["agent", "mode"].iter().any(|key| match layer.get(key) {
+            Some(Json::Object(agents)) => agents
+                .iter()
+                .any(|(name, agent)| has(name) || level(agent, &["permission", "tools", "mode"])),
+            _ => false,
+        })
+}
 
 /// A JSON value that keeps its object's keys in their order, which a rule list's order is
 /// (`serde_json`'s objects are sorted).
@@ -332,18 +403,24 @@ fn front_matter(text: &str) -> Result<Option<Json>, ()> {
     }
     let mut fields = Json::object();
     let mut index = 0;
+    let mut keyed = false;
     while index < body.len() {
         let line = body[index];
         index += 1;
-        if line.trim().is_empty()
-            || line.trim_start().starts_with('#')
-            || line.starts_with([' ', '\t'])
-        {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
-        let Some((key, rest)) = yaml_key(line) else {
+        if line.starts_with([' ', '\t']) {
+            // A mapping indented as a whole, which js-yaml reads all the same.
+            if !keyed {
+                return Err(());
+            }
             continue;
-        };
+        }
+        // A line that is no plain `key:` (a flow mapping, a tag, a merge key) may give a field
+        // of those three another way.
+        let (key, rest) = yaml_key(line).ok_or(())?;
+        keyed = true;
         let wanted = matches!(key.as_str(), "permission" | "tools" | "mode");
         let start = index;
         while index < body.len()
@@ -371,14 +448,22 @@ fn front_matter(text: &str) -> Result<Option<Json>, ()> {
     Ok(Some(fields))
 }
 
-/// A YAML mapping's `key: rest` line, `rest` trimmed; `None` for a line that is none.
+/// A YAML mapping's `key: rest` line, `rest` trimmed; `None` for a line that is none, or whose
+/// key js-yaml could read as another: one with an escape, YAML's merge key `<<`, or one that
+/// starts with an indicator (a tag, an anchor or alias, a complex key, a flow collection).
 fn yaml_key(line: &str) -> Option<(String, &str)> {
     let line = line.trim_start();
     let first = line.chars().next()?;
     let (key, rest) = if first == '"' || first == '\'' {
         let end = line[1..].find(first)? + 1;
         let rest = line[end + 1..].trim_start().strip_prefix(':')?;
-        (line[1..end].to_owned(), rest)
+        let key = &line[1..end];
+        if key.contains('\\') {
+            return None;
+        }
+        (key.to_owned(), rest)
+    } else if "-?:,[]{}#&*!|>%@`".contains(first) {
+        return None;
     } else {
         let colon = line
             .match_indices(':')
@@ -386,7 +471,7 @@ fn yaml_key(line: &str) -> Option<(String, &str)> {
             .0;
         (line[..colon].trim_end().to_owned(), &line[colon + 1..])
     };
-    Some((key, strip_comment(rest).trim()))
+    (key != "<<").then(|| (key, strip_comment(rest).trim()))
 }
 
 /// `text` without a trailing ` # comment`.
@@ -523,15 +608,16 @@ fn up_to_top(cwd: &Path) -> Vec<PathBuf> {
 fn merged(sources: &Sources) -> Result<Json, Vec<String>> {
     /// Merges the file at `path` into `config`; false when it is there and cannot be read.
     fn layer(config: &mut Json, path: &Path) -> bool {
-        match fs::read_to_string(path) {
-            Ok(text) => match parse_jsonc(&text) {
-                Some(value @ Json::Object(_)) => {
+        match read_file(path) {
+            Ok(Some(text)) => match parse_jsonc(&text) {
+                Some(value @ Json::Object(_)) if !substitutes(&value) => {
                     config.merge(value);
                     true
                 }
                 _ => false,
             },
-            Err(error) => error.kind() == io::ErrorKind::NotFound,
+            Ok(None) => true,
+            Err(()) => false,
         }
     }
     let mut config = Json::object();
@@ -582,13 +668,13 @@ fn merged(sources: &Sources) -> Result<Json, Vec<String>> {
             ("modes", false),
         ] {
             let mut files = Vec::new();
-            markdown_files(&folder.join(kind), deep, &mut files);
+            unreadable |= !markdown_files(&folder.join(kind), deep, &mut files, &mut Vec::new());
             files.sort();
             for file in files {
                 let relative = file.strip_prefix(folder.join(kind)).unwrap_or(&file);
                 let name = relative.with_extension("").to_string_lossy().into_owned();
                 names.push(name.clone());
-                let Ok(text) = fs::read_to_string(&file) else {
+                let Ok(Some(text)) = read_file(&file) else {
                     unreadable = true;
                     continue;
                 };
@@ -607,25 +693,53 @@ fn merged(sources: &Sources) -> Result<Json, Vec<String>> {
             }
         }
     }
-    if unreadable { Err(names) } else { Ok(config) }
+    if unreadable {
+        // The agents of the files that were read ask too ([`fail_closed`]).
+        for key in ["agent", "mode"] {
+            if let Some(Json::Object(agents)) = config.get(key) {
+                names.extend(agents.iter().map(|(name, _)| name.clone()));
+            }
+        }
+        Err(names)
+    } else {
+        Ok(config)
+    }
 }
 
 /// The Markdown files in `folder`, and in its subfolders when `deep`. Links are followed, as
-/// OpenCode's scan follows them.
-fn markdown_files(folder: &Path, deep: bool, files: &mut Vec<PathBuf>) {
+/// OpenCode's scan follows them. False for a folder met twice (`seen`, as it really is), as
+/// OpenCode reads the agents of a link back up again under longer names, up to a depth of its
+/// own, which Postil would miss; and false past [`MAX_AGENT_FILES`].
+fn markdown_files(
+    folder: &Path,
+    deep: bool,
+    files: &mut Vec<PathBuf>,
+    seen: &mut Vec<PathBuf>,
+) -> bool {
+    let Ok(real) = fs::canonicalize(folder) else {
+        return true;
+    };
+    if seen.contains(&real) {
+        return false;
+    }
+    seen.push(real);
     let Ok(entries) = fs::read_dir(folder) else {
-        return;
+        return true;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            if deep {
-                markdown_files(&path, deep, files);
+            if deep && !markdown_files(&path, deep, files, seen) {
+                return false;
             }
         } else if path.extension().is_some_and(|extension| extension == "md") {
             files.push(path);
         }
+        if files.len() + seen.len() > MAX_AGENT_FILES {
+            return false;
+        }
     }
+    true
 }
 
 /// Whether OpenCode's permission name `pattern` (`*` any run of characters, `?` one) covers
@@ -739,7 +853,7 @@ pub(super) fn asking_content(sources: &Sources) -> String {
     let own = sources.content.as_deref().map(parse_jsonc);
     let own = match own {
         None => Json::object(),
-        Some(Some(own @ Json::Object(_))) => own,
+        Some(Some(own @ Json::Object(_))) if !substitutes(&own) => own,
         // OpenCode would refuse it too; it is replaced.
         Some(_) => return fail_closed(Json::object(), &[]).text(),
     };
@@ -837,8 +951,10 @@ pub(super) fn asking_content(sources: &Sources) -> String {
 
 /// The content that makes every agent ask for every tool, over `own`, the engineer's content:
 /// for a configuration Postil could not read, whose rules it cannot keep. `names` are the
-/// agents found in Markdown files; each, and OpenCode's own, asks, and `build` is the agent
-/// used.
+/// agents found in the files that were read and in Markdown files; each, and OpenCode's own,
+/// asks, and `build` is the agent used. An agent defined where Postil could not read keeps
+/// its own rules, which come after these: none may hand a task to one but those named, each
+/// by a name with no wildcard, as a wildcard would name it too.
 fn fail_closed(own: Json, names: &[String]) -> Json {
     let mut ours = Json::object();
     ours.set("permission", Json::String("ask".to_owned()));
@@ -848,10 +964,20 @@ fn fail_closed(own: Json, names: &[String]) -> Json {
         agents.extend(fields.iter().map(|(name, _)| name.as_str()));
     }
     agents.extend(names.iter().map(String::as_str));
+    let mut tasks = Json::object();
+    tasks.set("*", Json::String("deny".to_owned()));
+    for name in &agents {
+        if !name.contains(['*', '?', '{']) {
+            tasks.set(name, Json::String("ask".to_owned()));
+        }
+    }
+    let mut permission = Json::object();
+    permission.set("*", Json::String("ask".to_owned()));
+    permission.set("task", tasks);
     for name in agents {
         ours.entry("agent")
             .entry(name)
-            .set("permission", Json::String("ask".to_owned()));
+            .set("permission", permission.clone());
     }
     let mut content = own;
     content.merge(ours);
