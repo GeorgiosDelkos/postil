@@ -2046,6 +2046,161 @@ test("with two repositories, the one not open starts its lane and is answered in
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
 });
 
+// #311: with two repositories, a pull request of the one not open is merged from its Merge
+// stage in place: the merge goes to that repository's runner by its path and the thread's id,
+// a refusal there is said in the stage, no switch is offered or made, and the open project
+// stays.
+test("with two repositories, the one not open merges its pull request in place, never opened", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const hubItem = {
+    repoPath: "/api",
+    repoName: "api",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    isDraft: false,
+    checks: [],
+    additions: 0,
+    deletions: 0,
+    changedFiles: 0,
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  const pull = {
+    ...hubItem,
+    kind: "pullRequest",
+    number: 23,
+    title: "Round the fees once",
+    url: "https://github.com/o/api/pull/23",
+    headRef: "postil/R57",
+    baseRef: "main",
+    linkedIssues: [22],
+    mergeable: "MERGEABLE",
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS", workflowName: "ci" }],
+  };
+  // The issue's pipeline, whose thread opened the pull request, as the Hub sums it up there.
+  const issue = {
+    ...hubItem,
+    kind: "issue",
+    number: 22,
+    title: "Fees are rounded twice",
+    url: "https://github.com/o/api/issues/22",
+    linkedPr: { number: 23 },
+    pipeline: {
+      id: "R57",
+      lane: "easy",
+      status: "completed",
+      currentStage: 0,
+      stages: [
+        {
+          index: 0,
+          kind: "implement",
+          label: "Implementer",
+          agent: "Fake",
+          status: "completed",
+          runId: "R57",
+        },
+      ],
+      activeRunId: null,
+      createdAt: 1,
+      prReviewSubmitted: false,
+      writablePr: false,
+      threadState: "open",
+      pullRequest: { url: pull.url, state: "open", isDraft: false },
+    },
+  };
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items: [issue, pull],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const opens = [];
+  await page.route(/\/api\/(open|init)$/, (route) => {
+    opens.push(route.request().postData());
+    return route.fulfill({ status: 500, body: "no switch here" });
+  });
+  const merges = [];
+  const reads = [];
+  let refuse = true;
+  await page.route(/\/api\/thread\/pr\/merge/, (route) => {
+    const url = new URL(route.request().url());
+    merges.push({ repo: url.searchParams.get("repo"), body: route.request().postData() });
+    if (refuse) {
+      refuse = false;
+      return route.fulfill({ status: 400, body: "R57 has commits its pull request does not have" });
+    }
+    return route.fulfill({ json: {} });
+  });
+  await page.route(/\/api\/thread\?id=R57/, (route) => {
+    reads.push(new URL(route.request().url()).searchParams.get("repo"));
+    // Merged and retired there: no record left.
+    return route.fulfill({ json: null });
+  });
+
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await openLane(page, "pr:/api::23");
+  await stageOf(page, "merge").click();
+  await hub.locator('.spine-stage[data-stage-id="merge"][aria-current="step"]').waitFor();
+  const dock = hub.locator(".hub-stage-workbench > .dock .dock-acts");
+  const mergeBtn = dock.locator("button", { hasText: "Merge" });
+  await mergeBtn.waitFor();
+  assert.equal(await dock.getByText("Switch to api").count(), 0, "no switch offered");
+  assert.equal(await dock.getByText("Merge…").count(), 0);
+  const twice = async () => {
+    await mergeBtn.click();
+    assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
+    await page.waitForTimeout(450);
+    await mergeBtn.click();
+  };
+
+  // Refused there: said in place.
+  await twice();
+  const stage = hub.locator(".hub-stage-workbench");
+  const refusal = stage.locator(".merge-failed", { hasText: "commits its pull request" });
+  await refusal.waitFor();
+  assert.equal(merges.length, 1);
+
+  // Asked again, it merges, addressed to that repository by its path and the thread's id.
+  await twice();
+  await refusal.waitFor({ state: "detached" });
+  const deadline = Date.now() + WAIT;
+  while ((merges.length < 2 || reads.length === 0) && Date.now() < deadline) {
+    await page.waitForTimeout(50);
+  }
+  assert.equal(merges.length, 2);
+  for (const merge of merges) {
+    assert.equal(merge.repo, "/api");
+    assert.deepEqual(JSON.parse(merge.body), { thread: "R57", method: "merge", cleanup: true });
+  }
+  assert.ok(reads.length > 0 && reads.every((name) => name === "/api"), JSON.stringify(reads));
+  assert.deepEqual(opens, [], "merged without opening its repository");
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name);
+  assert.ok(await hub.isVisible(), "still on the Hub");
+});
+
 // #308: with two repositories, the plan of the one not open is read over the Hub as whole as
 // at the open project's gate (its invariants, risks and tests), discarded there as there, and
 // a sheet whose plan was decided elsewhere while it was open says so and offers nothing more.

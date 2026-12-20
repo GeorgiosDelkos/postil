@@ -16,6 +16,7 @@ const LANE_APPROVE: &str = "postil://localhost/api/lane/gate/approve";
 const LANE_REVISE: &str = "postil://localhost/api/lane/gate/revise";
 const LANE_DISCARD: &str = "postil://localhost/api/lane/gate/discard";
 const LANE_RETRY: &str = "postil://localhost/api/lane/retry";
+const THREAD: &str = "postil://localhost/api/thread";
 const SUBMIT_REVIEW: &str = "postil://localhost/api/pr/submit-review";
 
 const FAKE_GH: &str = r#"#!/bin/sh
@@ -2068,7 +2069,7 @@ fn a_stage_waiting_for_an_answer_is_said_in_the_hub_from_a_background_project() 
 }
 
 /// `uri` with `?repo=<root>` (or `&repo=` after a query), percent-encoded.
-fn in_repo(uri: &str, root: &Path) -> String {
+pub(super) fn in_repo(uri: &str, root: &Path) -> String {
     let joiner = if uri.contains('?') { '&' } else { '?' };
     let repo = super::projects::percent_encode_query(&root.to_string_lossy());
     format!("{uri}{joiner}repo={repo}")
@@ -2273,6 +2274,7 @@ fn a_route_naming_a_repository_neither_open_nor_followed_is_refused() {
     let question = serde_json::json!({ "run": "R1", "request": 0, "content": null }).to_string();
     let gate = serde_json::json!({ "pipeline": "R1" }).to_string();
     let revise = serde_json::json!({ "pipeline": "R1", "feedback": "x" }).to_string();
+    let merge = serde_json::json!({ "thread": "R1", "cleanup": true }).to_string();
 
     let mut refused = vec![
         stranger.root.clone(),
@@ -2297,11 +2299,16 @@ fn a_route_naming_a_repository_neither_open_nor_followed_is_refused() {
             (LANE_RETRY.to_owned(), gate.as_str()),
             (format!("{RUN}/permission"), answer.as_str()),
             (format!("{RUN}/question"), question.as_str()),
+            (format!("{THREAD}/pr/merge"), merge.as_str()),
         ] {
             let (status, reply) = post(&site, &in_repo(&uri, &path), body);
             assert_eq!(status, StatusCode::FORBIDDEN, "{uri} {path:?}: {reply}");
         }
-        for uri in [PIPELINES.to_owned(), format!("{RUN}?id=R1")] {
+        for uri in [
+            PIPELINES.to_owned(),
+            format!("{RUN}?id=R1"),
+            format!("{THREAD}?id=R1"),
+        ] {
             let (status, reply) = get(&site, &in_repo(&uri, &path));
             assert_eq!(status, StatusCode::FORBIDDEN, "{uri} {path:?}: {reply}");
         }
