@@ -165,10 +165,14 @@ function foldMore(base, entries) {
   // A part joins the item before it when both are of one type and one message: the agent's
   // message id when it sends one, else parts in a row are one message. A part with the id of
   // an earlier message joins that one across the steps between them, when it carries on
-  // mid-sentence: the calls of agents that run in the background land there.
+  // mid-sentence: the calls of agents that run in the background land there. A notice that
+  // the agent sent something unreadable is no step between parts: the message goes on across
+  // it, as `messages` in src/run/log.rs folds it (Grok sends one mid-reply, issue #293).
   const append = (type, text, message) => {
-    const last = items.at(-1);
-    let open = last?.type === type && last.message === message ? items.length - 1 : undefined;
+    let before = items.length - 1;
+    while (items[before]?.aside) before -= 1;
+    const last = items[before];
+    let open = last?.type === type && last.message === message ? before : undefined;
     if (open === undefined && message) {
       const earlier = messages.get(message);
       if (earlier !== undefined && carriesOn(items[earlier].text, text)) open = earlier;
@@ -298,6 +302,7 @@ function foldMore(base, entries) {
         items.push({
           type: "notice",
           text: `The agent sent something Postil could not read: ${entry.problem}`,
+          aside: true,
         });
         break;
       case "unasked":
