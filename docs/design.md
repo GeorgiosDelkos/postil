@@ -149,11 +149,13 @@ Rules for this app:
   broken lanes, then the rest by priority and by how long they waited (#310). Space and the
   dock's Next (in the Hub, in Code and on the Map, and from a sheet's opener that leaves Space
   to the Hub) step through You in one order of their own, across repositories: first a lane
-  that waits for the engineer's answer (a question, a permission, a Plan Gate) in any
-  repository, then broken lanes, then the rest, and among equals as drawn, so the open
-  project's come first (#321; `nextLanes` in `ui/line-model.js`). A waiting agent holds a slot
-  and times out after 30 minutes, while a broken lane waits harmlessly; the timeline keeps its
-  grouping by state, then repository. The keyboard focus goes with the lane opened, to the
+  that waits for the engineer's answer (a run's question or permission, a Plan Gate, read from
+  the run and the pipeline, not from the button's word: a decision a stopped review asks for
+  also says Answer) in any repository, then broken lanes, then the rest, and among equals as
+  drawn, so the open project's come first (#321; `nextLanes` in `ui/line-model.js`). A
+  waiting agent holds a slot and times out after 30 minutes, and a gate holds its repository,
+  while a broken lane waits harmlessly; the timeline keeps its grouping by state, then
+  repository. The keyboard focus goes with the lane opened, to the
   item's title. A lane opens into the item: its stages in one row
   (`ui/spine-view.js`) over the chosen stage's content. An issue whose lane pipeline was just
   started, or is opened from it, shows the stage that pipeline is at: Plan while it plans or

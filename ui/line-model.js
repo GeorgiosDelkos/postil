@@ -203,6 +203,21 @@ function askOf(item, stage, run) {
   return ASK[stage.id] ?? "Look";
 }
 
+// True while the item's agent stands still until the engineer answers, at the stage its lane
+// shows: a run's question or permission request, or a Plan Gate (the issue's plan, or a fix's
+// of the pull request). Read from the run and the pipeline, not from the button's word, which
+// also says "Answer" for a decision a stopped review asks for (#321).
+function awaitsAnswerAt(item, stage, run) {
+  if (run?.status === "waiting") return true;
+  if (stage.state === "failed") return false;
+  if (stage.id === "plan") return item.pipeline?.status === "awaitingGate";
+  return (
+    stage.id === "review_ci" &&
+    stage.next === "respond" &&
+    item.prReviewPipeline?.status === "awaitingGate"
+  );
+}
+
 // The lane of unified item `item` (hub-model.js), whose `timeline` is built.
 export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
   const now = nowMs / 1000;
@@ -257,6 +272,7 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
     stageTitle: stage.title ?? "",
     why,
     ask: group === "you" ? askOf(item, stage, item.liveRun) : "Open",
+    awaitsAnswer: group === "you" && awaitsAnswerAt(item, stage, item.liveRun),
     agent: live?.agent || item.liveRun?.agent || past.at(-1)?.agent || "",
     past,
     born,
@@ -327,10 +343,10 @@ export function orderLanes(lanes) {
 }
 
 // True for a lane whose agent stands still until the engineer answers: a run's question or
-// permission request ("Answer"), or a Plan Gate ("Approve"). Such a run holds a slot and times
-// out, while a broken lane waits harmlessly.
+// permission request, or a Plan Gate (`awaitsAnswer`, set by laneOf). Such a run holds a slot
+// and times out, and a gate holds its repository, while a broken lane waits harmlessly.
 export function waitsForAnswer(lane) {
-  return lane.group === "you" && (lane.ask === "Answer" || lane.ask === ASK.plan);
+  return lane.group === "you" && lane.awaitsAnswer === true;
 }
 
 // The lanes that wait for the engineer in the order Space and the dock's Next step through

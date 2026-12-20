@@ -422,6 +422,7 @@ const bare = (id, repoName, ask, tone = "you", group = "you") => ({
   id,
   repoName,
   ask,
+  awaitsAnswer: ask === "Answer",
   tone,
   group,
 });
@@ -457,7 +458,30 @@ test("a Plan Gate and a permission wait for an answer as a question does", () =>
   );
   const broken = laneOf(item(4, [stage("review_ci", "failed")]), { nowMs });
   const looks = laneOf(item(2, [stage("implement", "attention")]), { nowMs });
-  assert.deepEqual(nextLanes([broken, looks, gate, asking]).map(laneTag), ["#3", "#5", "#4", "#2"]);
+  // A fix's Plan Gate at the pull request's Review stage, too.
+  const fixGate = laneOf(
+    item(6, [stage("review_ci", "attention", { next: "respond" })], {
+      prReviewPipeline: { id: "R6", status: "awaitingGate" },
+    }),
+    { nowMs },
+  );
+  assert.deepEqual(nextLanes([broken, looks, gate, asking, fixGate]).map(laneTag), [
+    "#3",
+    "#5",
+    "#6",
+    "#4",
+    "#2",
+  ]);
+});
+
+test("a decision a stopped review asks for says Answer but waits no more than a broken lane", () => {
+  // No run of it stands still: the button's word is not what puts a lane first.
+  const decision = laneOf(item(3, [stage("review_ci", "attention", { next: "respond" })]), {
+    nowMs,
+  });
+  assert.equal(decision.ask, "Answer");
+  const broken = laneOf(item(4, [stage("review_ci", "failed")]), { nowMs });
+  assert.deepEqual(nextLanes([decision, broken]).map(laneTag), ["#4", "#3"]);
 });
 
 test("among equals the open project's lanes come first, and nothing else is stepped to", () => {
