@@ -1385,10 +1385,11 @@ export function runsView({
         judgeCard.append(critiqueEl);
       }
       if (pipeline.planJudge.proposals?.length) {
-        const ul = el("ul", "plan-steps");
+        // Numbered, not by the judge's ids, "P1", "P2", which read as priorities (#297).
+        const ul = el("ol", "plan-steps");
         for (const prop of pipeline.planJudge.proposals) {
           const li = el("li");
-          li.append(el("strong", "", `${prop.id} · ${prop.title} (${prop.priority})`));
+          li.append(el("strong", "", `${prop.title} (${prop.priority})`));
           if (prop.detail) {
             const detailEl = el("div", "hub-prose");
             fillMarkdown(detailEl, prop.detail);

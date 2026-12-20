@@ -296,10 +296,9 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     title.title = `${lane.title}\n${lane.why}`;
     title.dataset.focusKey = `lane:${lane.id}`;
     const came = parent ? `, from ${named(parent)}` : "";
-    title.setAttribute(
-      "aria-label",
-      `${kind.label} ${named(lane)}${came}: ${lane.title}. ${lane.why}`,
-    );
+    // A plan's tag names it a plan already (`planTag`).
+    const what = lane.kind === "plan" ? "" : `${kind.label} `;
+    title.setAttribute("aria-label", `${what}${named(lane)}${came}: ${lane.title}. ${lane.why}`);
     // The whole lane opens it, its track too; its buttons say their own.
     node.addEventListener("click", (event) => {
       const button = event.target.closest("button");

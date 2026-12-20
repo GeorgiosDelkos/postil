@@ -235,15 +235,22 @@ function planMatchesOpenIssue(plan, openIssuesByRepoNum) {
   return null;
 }
 
-// Whether the issues `plan` was published as are all closed, as far as `repo` (an entry of the
-// model's repositories) tells: the plan went where its issue did, and is not to start again.
-// Not known while its repository was last read before, or just after, it was published, nor when
-// the list is as long as one read gives and may lack an open one.
+// Whether the issue `plan` was made for, or those it was published as, are all closed, as far
+// as `repo` (an entry of the model's repositories) tells: the plan went where its issue did, and
+// is not to start again; the server retires it so too (src/plans.rs,
+// `retire_for_closed_issues`), though the page may read its plans only after the Hub said the
+// issue closed. Not known while the repository was never read, nor when the list is as long as
+// one read gives and may lack an open one. An issue it was published as may also not be listed
+// yet just after.
 function planIsOver(plan, repo) {
-  if (!plan.publishedIssues?.length || selectedUnpublishedSubIssues(plan).length > 0) return false;
   const read = repo?.selected ? (repo.lastSynced ?? 0) : 0;
+  const listed = () => repo.rawItems.filter((item) => item.kind === "issue").length < ISSUES_READ;
+  // Its issue was open before the plan was made: not listed by a read since, it closed
+  // (#297). A read from before the plan may predate the issue itself.
+  if (plan.sourceIssue?.number != null) return read > (plan.createdAt ?? Infinity) && listed();
+  if (!plan.publishedIssues?.length || selectedUnpublishedSubIssues(plan).length > 0) return false;
   if (read <= (plan.updatedAt ?? 0) + PUBLISHED_GRACE_SECS) return false;
-  return repo.rawItems.filter((item) => item.kind === "issue").length < ISSUES_READ;
+  return listed();
 }
 
 function itemMatchesQuery(item, needle) {

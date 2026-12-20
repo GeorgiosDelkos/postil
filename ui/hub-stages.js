@@ -31,6 +31,7 @@ import {
   prMergeKey,
   summarizePostFixReview,
 } from "./timeline-model.js";
+import { planTag } from "./plan-helpers.js";
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
 // `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.
@@ -1125,12 +1126,14 @@ function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null
 export function buildWaitsElsewhereCard(item, onSwitchRepo, onAnswer = null) {
   const waiting = item.pipeline?.waiting;
   const asks = waiting?.kind === "question" ? "Question" : "Permission needed";
+  // The run that asks, then its pipeline, named by its first run: once when that is it (#297).
+  const names = new Set([waiting?.runId, item.pipeline?.id]);
   const head = hero({
     tone: "you",
     icon: "alertCircle",
     agent: waiting?.agent || null,
     title: `Waits for your answer in ${item.repoName}`,
-    sub: [`${asks}: ${waiting?.title || "see the run"}`, waiting?.runId, item.pipeline?.id],
+    sub: [`${asks}: ${waiting?.title || "see the run"}`, ...names],
   });
   const where = onAnswer
     ? `Answer it here, or switch to ${item.repoName}.`
@@ -1172,7 +1175,7 @@ export function buildPlanBridgeStage(
       icon: "plan",
       title: plan.title || item.title,
       sub: [
-        plan.id,
+        planTag(plan.id),
         stage?.headline || plan.status || "Draft",
         count(plan.document?.steps?.length ?? 0, "step"),
         count(plan.subIssues?.length ?? 0, "sub-issue"),

@@ -8,6 +8,7 @@ import {
   parseLinesList,
   parseStepsList,
   planDocumentToMarkdown,
+  planTag,
   primaryPublishedIssue,
   selectedUnpublishedSubIssues,
 } from "./plan-helpers.js";
@@ -91,4 +92,10 @@ test("isPlanReadyToPublish requires a complete document and no active run", () =
     }),
     true,
   );
+});
+
+// #297: a plan's id, `P<n>`, has the shape of a priority tier: it is never shown alone.
+test("a plan is named as a plan, not by an id that reads as a priority", () => {
+  assert.equal(planTag("P2"), "Plan P2");
+  assert.equal(planTag(null), "Plan");
 });

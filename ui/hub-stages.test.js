@@ -1360,6 +1360,20 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
   assert.equal(planGateOf(here, new Set()), null);
 });
 
+// #297: a pipeline is named by its first run, which is often the run that asks: "R5 · R5".
+test("a run that waits in another repository is named once when it is its pipeline's first", () => {
+  const card = (runId) =>
+    withPage(() =>
+      buildWaitsElsewhereCard({
+        repoName: "other",
+        pipeline: { id: "R5", waiting: { runId, kind: "question", title: "Which?" } },
+      }),
+    );
+  const parts = (built) => withClass(built.nodes[0], "hero-part").map((node) => node.textContent);
+  assert.deepEqual(parts(card("R5")), ["·Question: Which?", "·R5"]);
+  assert.deepEqual(parts(card("R7")), ["·Question: Which?", "·R7", "·R5"]);
+});
+
 test("a run that waits in another repository is said, with the way there", () => {
   const item = {
     repoName: "other",
