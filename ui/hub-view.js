@@ -7,7 +7,13 @@ import { openCloseIssueModal } from "./hub-dialogs.js";
 import { openNewSheet } from "./new-sheet.js";
 import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
 import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
-import { fillAutopilot, fillEvents, fillRepos } from "./hub-sheets.js";
+import {
+  autopilotDockLabel,
+  autopilotWaiting,
+  fillAutopilot,
+  fillEvents,
+  fillRepos,
+} from "./hub-sheets.js";
 import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
@@ -1881,8 +1887,9 @@ export function hubView({
   function renderHomeDock(dom) {
     const ap = ui.autopilot;
     const apState = !ap?.enabled ? "off" : ap.paused ? "paused" : "active";
-    const apCount = (ap?.activeCount ?? 0) + (ap?.pendingCount ?? 0);
-    const digest = JSON.stringify([ui.onlyMine, apState, apCount, nextKey()]);
+    const label = autopilotDockLabel(ap);
+    const waiting = autopilotWaiting(ap);
+    const digest = JSON.stringify([ui.onlyMine, apState, label, waiting, nextKey()]);
     if (digest === dom.homeDock.dataset.digest) return;
     dom.homeDock.dataset.digest = digest;
 
@@ -1901,10 +1908,8 @@ export function hubView({
     auto.classList.add("hub-autopilot-btn");
     auto.dataset.focusKey = "dock-auto";
     auto.dataset.state = apState;
-    const label =
-      apState === "active" && apCount > 0
-        ? `Autopilot: ${apCount} in hand`
-        : `Autopilot: ${apState}`;
+    // What waits in the queue is counted on the button, as it starts on no click of it.
+    if (waiting > 0) auto.append(el("span", "dock-count num", String(waiting)));
     auto.title = label;
     auto.setAttribute("aria-label", label);
     tools.append(add, mine, auto);
