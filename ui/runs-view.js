@@ -46,6 +46,7 @@ import {
 } from "./run.js";
 import {
   autopilotStepNote,
+  canRetryPipeline,
   checkTone,
   pipelineStatusLabel,
   prNumberOf,
@@ -990,6 +991,8 @@ export function runsView({
     };
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
+      // A thread discarded since takes Retry away.
+      runs.thread(pipeline.id)?.state ?? null,
       ready && [ready.standing, ready.next, ready.checksRan],
       prLiveRunKey(liveRun),
       busy,
@@ -1001,7 +1004,7 @@ export function runsView({
 
     const acts = [];
     if (liveRun) appendStopButton(acts, liveRun);
-    if (pipeline.status === "failed" || pipeline.status === "stopped") {
+    if (canRetryPipeline(pipeline, runs.thread(pipeline.id)?.state ?? null)) {
       acts.push(retryButton(pipeline));
     }
     const tools = [];
@@ -1152,7 +1155,9 @@ export function runsView({
       appendStopButton(acts, liveRun);
       appendAttentionCards(sections, liveRun);
     }
-    if (ended) acts.push(retryButton(pipeline));
+    // Discarded at its Plan Gate (or its thread ended since): nothing of it can run again.
+    const gone = ended && !canRetryPipeline(pipeline, record?.state ?? null);
+    if (ended && !gone) acts.push(retryButton(pipeline));
     if ((pipeline.kind === "issue" || pipeline.writablePr) && pipeline.implementRunId) {
       const toId = pipelineChangesToId(pipeline, followUpTurns, postFixReview);
       tools.push(changesTool(pipeline.implementRunId, toId, `diff:${pipeline.id}`));
@@ -1214,6 +1219,13 @@ export function runsView({
     } else if (liveRun) {
       const who = [stage?.runId === liveRun.id ? stage.label : null, liveRun.agent];
       head = runHero(liveRun, { who: who.filter(Boolean).join(" · "), said: thread?.info });
+    } else if (gone) {
+      head = hero({
+        tone: "rest",
+        icon: "trash",
+        title: record?.state === "applied" ? "Applied" : "Discarded",
+        sub: [`Start a new lane for ${kindWord} to work on it again`],
+      });
     } else if (failed || ended) {
       head = hero({
         tone: failed && !stopped ? "fail" : "rest",

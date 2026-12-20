@@ -1185,3 +1185,67 @@ test("plan stages are told by kind, never by a lane's label", () => {
     "Waiting for approved plan",
   );
 });
+
+test("a plan discarded at its Plan Gate leaves the issue to start afresh (#256)", () => {
+  const stopped = {
+    id: "R6",
+    lane: "hard",
+    kind: "issue",
+    number: 42,
+    status: "stopped",
+    currentStage: 1,
+    stages: [
+      { kind: "plan", label: "Architect / Planner", status: "completed" },
+      { kind: "planJudge", label: "Plan Judge & Proposals", status: "completed" },
+      { kind: "implement", label: "Implementer", status: "pending" },
+    ],
+    plan: { summary: "Draft plan", steps: [] },
+  };
+  // From another repository: the Hub's summary carries the thread's state.
+  for (const item of [
+    issueItem({ pipeline: { ...stopped, threadState: "discarded" } }),
+    issueItem({ pipeline: stopped, thread: { id: "R6", state: "discarded" } }),
+  ]) {
+    const discarded = buildItemTimeline(item);
+    assert.equal(discarded.defaultStageId, "triage");
+    assert.equal(discarded.needsAttention, false);
+    assert.equal(discarded.stages[0].actionHint, "Pick Lane & Launch →");
+    assert.equal(discarded.stages[1].state, "upcoming");
+    assert.equal(discarded.stages[1].headline, "Plan discarded (Hard lane, R6)");
+    assert.notEqual(discarded.stages[1].actionHint, "Retry Stage →");
+    for (const stage of discarded.stages.slice(2)) assert.equal(stage.state, "upcoming");
+  }
+
+  // A pull request another opened for the issue leaves it discarded too: no Retry, the pull
+  // request leads.
+  const linked = buildItemTimeline(
+    issueItem({
+      pipeline: stopped,
+      thread: { id: "R6", state: "discarded" },
+      hubItem: { ...issueItem().hubItem, linkedPr: { number: 9, state: "open" } },
+    }),
+  );
+  assert.equal(linked.stages[1].headline, "Plan discarded (Hard lane, R6)");
+  assert.notEqual(linked.stages[1].state, "attention");
+
+  // Only stopped, its thread still there: Retry works, so it leads.
+  const onlyStopped = buildItemTimeline(
+    issueItem({ pipeline: stopped, thread: { id: "R6", state: "open" } }),
+  );
+  assert.equal(onlyStopped.stages[1].headline, "Planning stopped");
+  assert.equal(onlyStopped.stages[1].actionHint, "Retry Stage →");
+
+  // Stopped while it built, its thread discarded since: no Retry to offer.
+  const built = buildItemTimeline(
+    issueItem({
+      pipeline: {
+        ...stopped,
+        currentStage: 2,
+        stages: stopped.stages.map((st, idx) => (idx === 2 ? { ...st, status: "failed" } : st)),
+      },
+      thread: { id: "R6", state: "discarded" },
+    }),
+  );
+  assert.equal(built.stages[2].headline, "Worktree discarded");
+  assert.equal(built.stages[2].actionHint, "Delete or Relaunch →");
+});

@@ -12,11 +12,9 @@ import {
   iconKind,
   isLive,
   openQuestion,
-  statusLine,
-  statusWord,
   stopKey,
 } from "./run.js";
-import { checksOf, collectRunThreads, runWork } from "./runs-overview.js";
+import { checksOf, collectRunThreads, runCardLine, runWork } from "./runs-overview.js";
 
 // The Run tab's light for a run's tone; a run that ended well or was stopped has none.
 const DOT_CLASSES = { attention: "", busy: "live", failed: "is-critical" };
@@ -116,10 +114,11 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
     for (const { id, root: view, latest } of shown) {
       const checks = view ? checksOf(latest) : null;
       const work = view ? runWork(view, pipelines()) : "";
+      const line = view ? runCardLine(latest, pipelines()) : null;
       const sig = view
-        ? JSON.stringify([latest.id, latest.status, view.agent, work, statusWord(latest), checks])
+        ? JSON.stringify([latest.id, latest.status, view.agent, work, line, checks])
         : (store.failure(id) ?? "loading");
-      wanted.push([`run:${id}`, sig, () => runCard(id, view, latest, checks, work)]);
+      wanted.push([`run:${id}`, sig, () => runCard(id, view, latest, checks, work, line)]);
     }
 
     const next = new Map();
@@ -158,9 +157,10 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
   }
 
   // A run's card: its status, id, agent and notes, in one line. The status is its thread's
-  // latest run's, `latest`: the run itself, or its last follow-up. `checks` is `latest`'s
-  // worst claimed check (`checksOf`), or null, and `work` what it is of (`runWork`).
-  function runCard(id, view, latest, checks, work) {
+  // latest run's, `latest`: the run itself, or its last follow-up, as its lane tells it
+  // (`line`, `runCardLine`). `checks` is `latest`'s worst claimed check (`checksOf`), or null,
+  // and `work` what it is of (`runWork`).
+  function runCard(id, view, latest, checks, work, line) {
     const button = el("button", "run-card run-entry");
     button.type = "button";
     if (!view) {
@@ -173,7 +173,8 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       return button;
     }
     const more = latest.id === view.id ? "" : `+${latest.id}`;
-    button.append(statusIcon(iconKind(latest)), el("span", "run-id", view.id));
+    const icon = line.tone === "failed" ? "failed" : iconKind(latest);
+    button.append(statusIcon(icon), el("span", "run-id", view.id));
     const logo = agentLogoIcon(view.agent);
     if (logo) button.append(logo);
     button.append(
@@ -185,10 +186,10 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       button.append(mark);
     }
     button.append(
-      el("span", `run-entry-status tone-${statusLine(latest).tone}`, statusWord(latest)),
+      el("span", `run-entry-status tone-${line.tone}`, line.word),
       el("span", "run-chevron", "›"),
     );
-    button.title = `${latest.id} · ${view.agent} · ${statusLine(latest).text}`;
+    button.title = `${latest.id} · ${view.agent} · ${line.text}`;
     button.addEventListener("click", () => dialog.open({ kind: "run", id }));
     return button;
   }
@@ -196,7 +197,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
   // The Run tab's light and hover text: which agent ran last and how it stands.
   function renderStatus() {
     const run = store.run();
-    const { text, tone } = run ? statusLine(run) : { text: "", tone: "idle" };
+    const { text, tone } = run ? runCardLine(run, pipelines()) : { text: "", tone: "idle" };
     tabEl.title = run ? `Run (${run.agent}: ${text})` : "Run";
     dotEl.hidden = !(tone in DOT_CLASSES);
     dotEl.className = `top-dot ${DOT_CLASSES[tone] ?? ""}`.trimEnd();
@@ -215,9 +216,9 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       return;
     }
     const key = stopKey(run);
-    const { text, tone } = statusLine(run);
-    const wordText = statusWord(run);
-    const icon = iconKind(run);
+    // As its card says it: Failed for a run that ended its turn while its stage failed.
+    const { text, tone, word: wordText } = runCardLine(run, pipelines());
+    const icon = tone === "failed" ? "failed" : iconKind(run);
     const titleSig = `${run.id}|${wordText}|${tone}|${icon}`;
     if (!header || header.key !== key) {
       clearInterval(clock);

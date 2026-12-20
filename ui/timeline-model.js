@@ -311,6 +311,20 @@ function effectiveThreadState(thread, pipeline) {
   return thread?.state ?? pipeline?.threadState ?? null;
 }
 
+// Whether `pipeline`, which opened no pull request (`ownPr`), was discarded while it planned:
+// Discard at its Plan Gate stops it and discards its thread, so no stage of it can run again.
+// The issue then reads as one this lane never started, the lane picker leading (or the pull
+// request another opened for it). Read from the thread's state, so a pipeline discarded before
+// it was told apart reads the same.
+function isPlanDiscarded(pipeline, threadState, ownPr) {
+  return (
+    !ownPr &&
+    threadState === "discarded" &&
+    (pipeline?.status === "stopped" || pipeline?.status === "failed") &&
+    isPlanningPhase(pipeline)
+  );
+}
+
 // Picks the stage that should be auto-opened in the Right Action Workbench when an item is
 // selected: failed > attention > active > first non-skipped upcoming after a done stage >
 // last done > stages[0].
@@ -594,6 +608,15 @@ function buildIssueImplementStage(item, pipeline, thread, liveRun, hasPr, postFi
   } else if (inPlanPhase) {
     state = "upcoming";
     headline = "Waiting for approved plan";
+  } else if (
+    !hasPr &&
+    threadState === "discarded" &&
+    (pipeline.status === "failed" || pipeline.status === "stopped")
+  ) {
+    // Its thread is gone, so a Retry would be refused: only a new lane works on it again.
+    state = "attention";
+    headline = "Worktree discarded";
+    actionHint = "Delete or Relaunch →";
   } else if (pipeline.status === "failed") {
     const failed = stages.find((st) => st.status === "failed") ?? currentStage;
     state = "failed";
@@ -1303,7 +1326,7 @@ function buildMergeStage({
   };
 }
 
-function buildIssueTimeline(item, nowMs) {
+function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
   const hubItem = item.hubItem ?? null;
   const prItem = item.linkedPrItem ?? null;
   const pipeline = item.pipeline ?? null;
@@ -1315,6 +1338,13 @@ function buildIssueTimeline(item, nowMs) {
   const pr = effectivePullRequest(thread, pipeline);
   const hasPr = Boolean(prItem || pr || hubItem?.linkedPr);
   const threadState = effectiveThreadState(thread, pipeline);
+  const discardedPlan = isPlanDiscarded(pipeline, threadState, Boolean(pr));
+  // A plan discarded leaves nothing of its lane to go on with: the issue reads as not started.
+  if (discardedPlan) {
+    return buildIssueTimeline({ ...item, pipeline: null, thread: null, liveRun: null }, nowMs, {
+      discarded: pipeline,
+    });
+  }
   const skippedByLocalEnd = !hasPr && (threadState === "applied" || threadState === "discarded");
 
   const triage = buildIssueTriageStage(
@@ -1324,6 +1354,9 @@ function buildIssueTimeline(item, nowMs) {
     nowMs,
   );
   const plan = buildIssuePlanStage(item, pipeline, planSession, liveRun, nowMs);
+  if (discarded && plan.state === "upcoming") {
+    plan.headline = `Plan discarded (${laneLabel(discarded.lane)} lane, ${discarded.id})`;
+  }
   const implement = buildIssueImplementStage(
     item,
     pipeline,
