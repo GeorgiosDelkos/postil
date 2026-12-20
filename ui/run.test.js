@@ -213,6 +213,55 @@ test("the latest plan wins, and errors and unreadable messages are rows", () => 
   assert.match(items[0].text, /not JSON/);
 });
 
+// Grok's plan in R12 (issue #293): Grok answered a request of its own mid-reply, and its
+// message parts carry no message id. The notice is drawn after the message, which goes on
+// across it, so the reply's ```json block stays whole (src/run/log.rs, `messages`).
+test("an unreadable notice mid-message does not split the message", () => {
+  const entries = [
+    { kind: "message", text: '```json\n{"test": "assert late_fee(date(2026, 1,' },
+    {
+      kind: "unreadable",
+      problem: 'a reply to no request of Postil\'s (id "skills-reload")',
+    },
+    { kind: "message", text: ' 1), None, date(2026, 1, 8)) == 0"}\n```' },
+    { kind: "thought", text: "Done." },
+    { kind: "unreadable", problem: "bad" },
+    { kind: "thought", text: " Now." },
+  ];
+  const { items } = foldRun(entries);
+  assert.deepEqual(
+    items.map((item) => item.type),
+    ["message", "notice", "thought", "notice"],
+  );
+  assert.equal(
+    items[0].text,
+    '```json\n{"test": "assert late_fee(date(2026, 1, 1), None, date(2026, 1, 8)) == 0"}\n```',
+  );
+  assert.equal(items[2].text, "Done. Now.");
+  // Folded as the run grows, the same.
+  const grown = foldRun(entries.slice(0, 2));
+  assert.equal(grown.items[0].text, '```json\n{"test": "assert late_fee(date(2026, 1,');
+  assert.deepEqual(foldRun(entries.slice()).items, items);
+});
+
+// As `messages` in src/run/log.rs folds it: a notice between two messages with ids of their own
+// leaves them two, and one at the start or the end changes nothing.
+test("an unreadable notice keeps messages with their own ids apart", () => {
+  const { items } = foldRun([
+    { kind: "unreadable", problem: "odd" },
+    { kind: "message", text: "First.", message: "m1" },
+    { kind: "unreadable", problem: "odd" },
+    { kind: "message", text: "Second.", message: "m2" },
+    { kind: "unreadable", problem: "odd" },
+    { kind: "message", text: " Still second.", message: "m2" },
+    { kind: "unreadable", problem: "odd" },
+  ]);
+  assert.deepEqual(
+    items.map((item) => (item.type === "message" ? item.text : item.type)),
+    ["notice", "First.", "notice", "Second. Still second.", "notice", "notice"],
+  );
+});
+
 test("Postil's ask for a missing report is a row, and the next turn's words a message of their own", () => {
   const { items } = foldRun([
     { kind: "message", text: "Only one review still runs." },

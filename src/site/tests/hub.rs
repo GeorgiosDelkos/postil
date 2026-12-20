@@ -4860,10 +4860,11 @@ fn an_evaluation_no_event_awaited_takes_nothing_up() {
     assert!(!site.catch_up_autopilot(), "nothing left");
 }
 
-/// An evaluated issue an event awaited, with no room for its launch, is not queued: it is
-/// launched at a later tick, once there is room.
+/// An evaluated issue an event awaited, with no room for its launch, is queued as its
+/// event's launch would be: the sheet counts it, nothing is left in memory to lose at a
+/// restart, and the queue launches it once a slot frees up.
 #[test]
-fn an_awaited_evaluation_with_no_room_is_launched_later_unqueued() {
+fn an_awaited_evaluation_with_no_room_is_queued_and_launched_later() {
     let repo = TempRepo::new("autopilot-evaluated-no-room");
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
@@ -4894,15 +4895,72 @@ fn an_awaited_evaluation_with_no_room_is_launched_later_unqueued() {
         .expect("still open");
     site.consider_evaluated_issue(&evaluated);
     let view = get_json(&site, AUTOPILOT);
-    assert_eq!(said_of(&site, 24), [], "{view}");
-    assert_eq!(view["pendingCount"], 0, "{view}");
-    assert!(site.catch_up_autopilot(), "left for a later tick");
+    let outcomes: Vec<String> = said_of(&site, 24).into_iter().map(|(o, _)| o).collect();
+    assert_eq!(outcomes, ["deferredConcurrency"], "{view}");
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(view["pending"][0]["number"], 24, "{view}");
+    assert!(!site.catch_up_autopilot(), "nothing left in memory");
 
     let runner = site.runner_for_repo(&repo.root).unwrap();
     wait_until_completed(&runner, 23);
-    assert!(!site.catch_up_autopilot());
+    site.drain_pending_autopilot();
     assert_eq!(launches_of(&site, 24), 1, "{}", get_json(&site, AUTOPILOT));
     wait_until_completed(&runner, 24);
+}
+
+/// An evaluated issue an event awaited, whose evaluation lands while Autopilot is paused, is
+/// queued as its event's launch would be: the sheet counts it, nothing is left in memory to
+/// lose, another window (as the app started again) finds it queued, and Resume launches it.
+#[test]
+fn an_awaited_evaluation_while_paused_is_queued_and_launched_once_resumed() {
+    let repo = TempRepo::new("autopilot-evaluated-paused");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    assert!(!site.catch_up_autopilot(), "nothing watched yet");
+    let path = repo.root.to_string_lossy().into_owned();
+    let mut issue = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
+    issue.labels = vec!["postil:auto".to_owned()];
+    issue.recommended_lane = crate::lane::Lane::Middle;
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    pause_autopilot(&site, true);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-24", &issue)],
+        std::slice::from_ref(&issue),
+    );
+    assert_eq!(
+        get_json(&site, AUTOPILOT)["pendingCount"],
+        0,
+        "not easy yet"
+    );
+
+    site.hub
+        .set_ai_evaluation(&path, WorkKind::Issue, 24, easy_evaluation(&issue));
+    let evaluated = site
+        .hub
+        .find_item(&path, WorkKind::Issue, 24)
+        .expect("still open");
+    site.consider_evaluated_issue(&evaluated);
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(view["pending"][0]["number"], 24, "{view}");
+    assert_eq!(launches_of(&site, 24), 0, "paused: nothing launched");
+    assert!(!site.catch_up_autopilot(), "nothing left in memory");
+
+    let other = another_window(&repo);
+    other.hub.seed_snapshot(&path, vec![evaluated]);
+    let view = get_json(&other, AUTOPILOT);
+    assert_eq!(view["paused"], true, "{view}");
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    pause_autopilot(&other, false);
+    other.drain_pending_autopilot();
+    assert_eq!(
+        launches_of(&other, 24),
+        1,
+        "{}",
+        get_json(&other, AUTOPILOT)
+    );
+    wait_until_completed(&other.runner_for_repo(&repo.root).unwrap(), 24);
 }
 
 /// What a catch-up finds waiting on is given up once the catch-up has looked at it for as

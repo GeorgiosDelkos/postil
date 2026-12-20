@@ -1892,9 +1892,10 @@ impl RunState {
     /// A part with the id of an earlier message joins that one across the steps between them,
     /// when it carries on mid-sentence ([`carries_on`]): the calls of agents that run in the
     /// background land in the middle of a sentence.
-    /// A step drawn is a thought, a request, an unreadable message, a failure, Postil's ask
-    /// for a missing report, or a tool call the run has not seen before; a repeated report of
-    /// a known call changes its step in place. Without this, an agent with no message ids
+    /// A step drawn is a thought, a request, a failure, Postil's ask for a missing report, or
+    /// a tool call the run has not seen before; a repeated report of a known call changes its
+    /// step in place. A notice that the agent sent something unreadable is drawn after the
+    /// message it landed in, which goes on across it. Without this, an agent with no message ids
     /// would run a report's fence on from the text before a tool call, and no block would
     /// start a line; and the block the report keeps would not be found in the page's text.
     pub(super) fn reply(&self) -> String {
@@ -1939,12 +1940,15 @@ impl RunState {
                 Entry::Thought { .. }
                 | Entry::Permission { .. }
                 | Entry::Question { .. }
-                | Entry::Unreadable { .. }
                 | Entry::Unasked { .. }
                 | Entry::ReportAsked { .. }
                 | Entry::GoOnAsked { .. }
                 | Entry::Failed { .. } => last = None,
-                Entry::Started
+                // Something the agent sent that Postil could not read is no part of its
+                // reply: Grok answers a request of its own ("skills-reload") mid-message, with
+                // no message ids to join the parts again across it (issue #293).
+                Entry::Unreadable { .. }
+                | Entry::Started
                 | Entry::SessionNotice { .. }
                 | Entry::Plan { .. }
                 | Entry::Answer { .. }

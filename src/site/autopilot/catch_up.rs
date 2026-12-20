@@ -4,10 +4,12 @@
 //! whose evaluation an event of it waited for, once it is applied, as the lane and priority
 //! it gave may match a rule the event did not.
 //!
-//! Neither queues nor records a wait: what has no room, or waits, is left for the scheduler's
-//! next tick, so that a backlog never pushes out of the queue a plan an event made, nor fills
-//! the history with deferrals. What still waits [`GIVE_UP_SECS`] after it was first looked at
-//! is given up.
+//! A catch-up neither queues nor records a wait: what has no room, or waits, is left for the
+//! scheduler's next tick, so that a backlog never pushes out of the queue a plan an event
+//! made, nor fills the history with deferrals. An evaluated issue's launch is taken up as its
+//! event's would be (launched, or queued while Autopilot is paused or has no room); what else
+//! of it waits is left for the next tick too. What still waits [`GIVE_UP_SECS`] after it was
+//! first looked at is given up.
 
 use std::collections::{HashMap, HashSet};
 
@@ -244,10 +246,11 @@ impl Site {
     /// to be built, whose triage first gave it the middle lane, is built once its evaluation
     /// finds it easy). The evaluation of an issue no event awaited, which the background
     /// evaluator makes of each issue in turn, takes up nothing: that would catch up on the
-    /// backlog unasked. What is taken up is launched, never queued: what has no room, or
-    /// waits, and an issue that came while a launch held Autopilot's lock (this runs on the
-    /// evaluation's thread, which must not wait for it), are left for the scheduler's next
-    /// tick.
+    /// backlog unasked. A launch is launched, or queued while Autopilot is paused or has no
+    /// room, as its event's would be, so that it shows in the sheet, outlasts a restart and
+    /// launches at Resume or once a slot frees up; what waits otherwise, and an issue that
+    /// came while a launch held Autopilot's lock (this runs on the evaluation's thread, which
+    /// must not wait for it), are left for the scheduler's next tick.
     pub(in crate::site) fn consider_evaluated_issue(&self, item: &HubItem) {
         let now = now_secs();
         let awaited = lock(&self.autopilot_catch_up)
