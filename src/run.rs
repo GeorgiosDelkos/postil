@@ -194,8 +194,8 @@ pub(crate) enum PrChange<'a> {
 pub(crate) type AutopilotOnCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Told, with the repository's root, that a run there asks the engineer something nobody
-/// answered for them, or that its pipeline's stage was stopped as nobody answered in time
-/// ([`Runner::request_opened`]).
+/// answered for them, that the request was closed, or that its pipeline's stage was stopped
+/// as nobody answered in time ([`Runner::request_opened`], [`Runner::request_closed`]).
 pub(crate) type RunRequestCallback = Arc<dyn Fn(&Path, &RunRequest) + Send + Sync>;
 
 /// A request of a run left to the engineer.
@@ -205,9 +205,18 @@ pub(crate) struct RunRequest {
     pub(crate) request: OpenRequest,
     /// The issue or pull request of the pipeline whose thread the run is in, if it is one's.
     pub(crate) item: Option<(crate::lane::WorkKind, u64)>,
-    /// Set once its stage was stopped, nobody having answered within this long; `None` as it
-    /// is asked.
-    pub(crate) stopped_after: Option<Duration>,
+    pub(crate) state: RequestState,
+}
+
+/// Where a [`RunRequest`] the request callback is told of stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestState {
+    /// It was just asked.
+    Asked,
+    /// It no longer waits for the engineer: answered, withdrawn, or ended with its turn.
+    Closed,
+    /// Its stage was stopped, nobody having answered within this long.
+    Unanswered(Duration),
 }
 
 /// Callback invoked once GitHub took a change of a thread's pull request, so that the Hub shows
@@ -386,6 +395,12 @@ pub(crate) struct Runner {
     /// Told of each request a run leaves to the engineer, and of a stage stopped as nobody
     /// answered it ([`Runner::request_opened`]).
     request_callback: Mutex<Option<RunRequestCallback>>,
+    /// The requests the request callback was told of as asked and not yet as closed, by run
+    /// id and request number ([`Runner::request_opened`]).
+    asked: Mutex<HashMap<(String, usize), pipeline::Asked>>,
+    /// How many answer-wait timers are under way, which tests count.
+    #[cfg(test)]
+    answer_timers: Arc<std::sync::atomic::AtomicUsize>,
     /// How long a pipeline's stage waits for the engineer's answer before it is stopped
     /// ([`pipeline::ANSWER_WAIT`]; shorter in tests).
     answer_wait: Mutex<Duration>,
@@ -481,6 +496,9 @@ impl Runner {
             autopilot_ended_callback: Mutex::new(None),
             autopilot_on: Mutex::new(None),
             request_callback: Mutex::new(None),
+            asked: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            answer_timers: Arc::default(),
             answer_wait: Mutex::new(pipeline::ANSWER_WAIT),
             pr_changed_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
@@ -541,8 +559,8 @@ impl Runner {
         *lock(&self.autopilot_on) = Some(check);
     }
 
-    /// Wires the callback told of each request a run leaves to the engineer, and of a stage
-    /// stopped as nobody answered it ([`Runner::request_opened`]).
+    /// Wires the callback told of each request a run leaves to the engineer, of its closing,
+    /// and of a stage stopped as nobody answered it ([`Runner::request_opened`]).
     pub(crate) fn set_request_callback(&self, cb: RunRequestCallback) {
         *lock(&self.request_callback) = Some(cb);
     }
@@ -552,6 +570,12 @@ impl Runner {
     #[cfg(test)]
     pub(crate) fn set_answer_wait(&self, wait: Duration) {
         *lock(&self.answer_wait) = wait;
+    }
+
+    /// How many answer-wait timers are under way ([`Runner::request_opened`]).
+    #[cfg(test)]
+    pub(crate) fn answer_timers(&self) -> usize {
+        self.answer_timers.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Wires a Site-level callback invoked after a thread's PR is pushed to or marked ready.
@@ -2494,6 +2518,8 @@ impl Runner {
             }
         }
         drop(slots);
+        // A stopped run's requests wait for nobody any more, answered `cancelled` or not.
+        self.request_closed(&thread.id, id, None);
         self.stop_running_pipeline(&thread.id);
         // Dropping the agent kills it and waits for its process to be reaped.
         drop(released);
@@ -2549,7 +2575,7 @@ impl Runner {
         drop(slots);
         (self.notify)();
         if let Some(thread) = thread {
-            self.request_closed(&thread);
+            self.request_closed(&thread, id, Some(request));
         }
         Ok(())
     }
@@ -2582,7 +2608,7 @@ impl Runner {
         drop(slots);
         (self.notify)();
         if let Some(thread) = thread {
-            self.request_closed(&thread);
+            self.request_closed(&thread, id, Some(request));
         }
         Ok(())
     }

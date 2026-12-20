@@ -1623,10 +1623,10 @@ fn a_review_launched_at_a_commit_counts_at_any_revision_of_it_and_across_process
 
 #[test]
 fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request() {
-    use crate::run::{OpenRequest, RequestKind, RunRequest};
+    use crate::run::{OpenRequest, RequestKind, RequestState, RunRequest};
     use std::time::Duration;
 
-    let asked = |kind, title: &str, stopped_after| RunRequest {
+    let asked = |kind, title: &str, state| RunRequest {
         run_id: "R2".to_owned(),
         request: OpenRequest {
             number: 0,
@@ -1634,18 +1634,26 @@ fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request(
             title: title.to_owned(),
         },
         item: Some((WorkKind::Issue, 7)),
-        stopped_after,
+        state,
     };
-    let question = asked(RequestKind::Question, "Return 400\nor 422?", None);
+    let question = asked(
+        RequestKind::Question,
+        "Return 400\nor 422?",
+        RequestState::Asked,
+    );
     assert_eq!(
         request_summary(&question),
-        (
+        Some((
             HubEventKind::AgentWaits,
             "An agent asks you: \u{201c}Return 400 or 422?\u{201d}".to_owned()
-        )
+        ))
     );
-    let permission = asked(RequestKind::Permission, &"é".repeat(100), None);
-    let (_, said) = request_summary(&permission);
+    let permission = asked(
+        RequestKind::Permission,
+        &"é".repeat(100),
+        RequestState::Asked,
+    );
+    let (_, said) = request_summary(&permission).unwrap();
     assert_eq!(
         said,
         format!(
@@ -1656,15 +1664,18 @@ fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request(
     let stopped = asked(
         RequestKind::Question,
         "Which one?",
-        Some(Duration::from_mins(30)),
+        RequestState::Unanswered(Duration::from_mins(30)),
     );
     assert_eq!(
         request_summary(&stopped),
-        (
+        Some((
             HubEventKind::AgentStopped,
             "Stopped: nobody answered \u{201c}Which one?\u{201d} within 30 min".to_owned()
-        )
+        ))
     );
+    // Closed, it is news of nothing.
+    let closed = asked(RequestKind::Question, "Which one?", RequestState::Closed);
+    assert_eq!(request_summary(&closed), None);
 
     // A run of no Hub item is told by a notification of its own, at any level but Off.
     assert_eq!(

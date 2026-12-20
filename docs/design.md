@@ -2370,7 +2370,12 @@ engineer turns on one by one.
   The Activity feed and a notification say so (`agentStopped`). Only a pipeline's running
   stage is stopped, whoever started the pipeline, as nobody may be watching one: a run of the
   engineer's own, and their own turn in a pipeline's thread, wait for their answer for as long
-  as it takes, as they started it and watch it. The events feed is version 2 from then on; a
+  as it takes, as they started it and watch it. A request answered or withdrawn, or closed as
+  its turn ends or its run is stopped, waits for nobody any more (issue #286): its `agentWaits`
+  entry is marked read and stays in the feed, and its stage's timer, a thread that waits on a
+  channel the request's closing drops, ends then rather than once the 30 minutes are over. Which
+  entry is a request's is kept in memory only (`HubManager::raise_for_engineer`), as a run's
+  requests close with the process that runs it. The events feed is version 2 from then on; a
   file of version 1 reads as it is, and an older Postil leaves a file of version 2 alone,
   showing an empty Activity feed and saving none over it.
 - **The Plan Judge's verdict.** It reads `approve` or `revise`, and anything else fails the

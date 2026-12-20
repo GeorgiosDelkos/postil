@@ -1203,18 +1203,23 @@ impl Site {
     /// (`Runner::request_opened`): an unread entry of the Activity feed for a pipeline's item
     /// the Hub shows, and a desktop notification at once, which a request counts as urgent
     /// for (any notification setting but Off). A run of no such item is told by the
-    /// notification alone.
+    /// notification alone. A request closed waits for the engineer no more: its entry is
+    /// marked read, and kept.
     fn on_run_request(&self, repo_root: &Path, request: &crate::run::RunRequest) {
+        let root = repo_root.to_string_lossy();
+        // Even as the project or app closes, which stops its runs: the entry is read then.
+        let Some((kind, summary)) = crate::autopilot::request_summary(request) else {
+            self.hub
+                .close_request(&root, &request.run_id, request.request.number);
+            return;
+        };
         if self.is_closing() {
             return;
         }
         let level = self.current_settings().autopilot().notifications;
-        let (kind, summary) = crate::autopilot::request_summary(request);
-        let root = repo_root.to_string_lossy();
-        let raised = request.item.and_then(|item| {
-            self.hub
-                .raise_for_engineer(&root, item, kind, summary.clone())
-        });
+        let raised = self
+            .hub
+            .raise_for_engineer(&root, request, kind, summary.clone());
         if let Some(event) = raised {
             crate::autopilot::notify_events(&[event], level);
         } else {
