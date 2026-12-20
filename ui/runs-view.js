@@ -2450,7 +2450,9 @@ export function runsView({
     redrawDetail();
   }
 
-  async function busyWhile(threadId, act) {
+  // Runs `act` for thread `threadId`, one at a time; what it throws goes to `fail`, by default
+  // the page's error.
+  async function busyWhile(threadId, act, fail = onError) {
     const st = prExtrasFor(threadId);
     if (st.actionBusy) return;
     st.actionBusy = true;
@@ -2458,23 +2460,34 @@ export function runsView({
     try {
       await act();
     } catch (error) {
-      onError(String(error?.message ?? error));
+      fail(String(error?.message ?? error));
     } finally {
       st.actionBusy = false;
       redrawDetail();
     }
   }
 
-  function runThreadPrAction(threadId, route, payload, sent) {
-    return busyWhile(threadId, async () => {
-      await runs.post(route, payload);
-      sent?.();
-      if (route === "api/thread/pr/merge" || route === "api/thread/pr/state") {
-        runs.markListStale?.();
-      }
-      runs.refreshThread(threadId);
-      await Promise.all([runs.sync(), pipelineGate.sync()]);
-    });
+  function runThreadPrAction(threadId, route, payload, sent, fail = onError) {
+    return busyWhile(
+      threadId,
+      async () => {
+        await runs.post(route, payload);
+        sent?.();
+        if (route === "api/thread/pr/merge" || route === "api/thread/pr/state") {
+          runs.markListStale?.();
+        }
+        runs.refreshThread(threadId);
+        await Promise.all([runs.sync(), pipelineGate.sync()]);
+      },
+      fail,
+    );
+  }
+
+  // Merges the pull request of thread `threadId` with a merge commit and cleans the thread up:
+  // its own Merge, and the Merge of the Hub item's Merge stage. A refusal goes to `fail`.
+  function mergeThreadPr(threadId, fail = onError) {
+    const payload = { thread: threadId, method: "merge", cleanup: true };
+    return runThreadPrAction(threadId, "api/thread/pr/merge", payload, null, fail);
   }
 
   function applyThreadWithConflictRecovery(threadId, { threeWay = false } = {}) {
@@ -2720,22 +2733,13 @@ export function runsView({
             : null,
         merge: outdated
           ? null
-          : confirmPill(
-              "Merge",
-              () =>
-                void runThreadPrAction(root.id, "api/thread/pr/merge", {
-                  thread: root.id,
-                  method: "merge",
-                  cleanup: true,
-                }),
-              {
-                key: `merge:${root.id}`,
-                main: next === "merge" && !held,
-                tone: next === "merge" && !held ? "cyan" : null,
-                disabled,
-                icon: "gitMerge",
-              },
-            ),
+          : confirmPill("Merge", () => void mergeThreadPr(root.id), {
+              key: `merge:${root.id}`,
+              main: next === "merge" && !held,
+              tone: next === "merge" && !held ? "cyan" : null,
+              disabled,
+              icon: "gitMerge",
+            }),
       };
       for (const [id, button] of Object.entries(buttons)) {
         if (button && id !== next && !(id === "ready" && unreviewed)) more.push(button);
@@ -3177,6 +3181,8 @@ export function runsView({
     startReview: (id) => runs.startReview(id),
     // Marks the draft pull request of thread `id` ready.
     markThreadReady: (id) => runThreadPrAction(id, "api/thread/pr/ready", { thread: id }),
+    // Merges the pull request of thread `id`, as its own Merge does; a refusal goes to `fail`.
+    mergeThread: mergeThreadPr,
     // Shows what pipeline `id` changed, from its first commit to its last.
     showChangesOf(id) {
       const pipeline = pipelineGate.pipelines().find((each) => each.id === id);

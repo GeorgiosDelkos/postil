@@ -187,9 +187,16 @@ Rules for this app:
 - **A pull request is merged from the work that opened it.** Its Merge stage's work side is a
   writable pipeline of its own, else the issue's pipeline whose thread opened it, while that
   thread is open or evicted (`openedBy`, `opensHere`, `prMergeKey`), else a thread of its own
-  that still works and is not a read-only review's. With none, Merge… is not offered and Merge
-  on GitHub leads. The Merge stage's line follows the same rule: "Regular merge commit" where
-  Merge… is offered, "Merge it on GitHub" where it is not.
+  that still works and is not a read-only review's. Its Merge merges at once, at its second
+  click within five seconds as every Merge does, through that thread's own merge
+  (`mergeThread`): one action, not a way to the work and then to its thread. It leads only
+  when the pull request is ready, its checks pass and its Review stage says the merge is next;
+  otherwise it stays at hand, and a draft's is disabled until it is marked ready. Why a
+  merge was refused, or failed on GitHub, shows in the stage itself. With commits to push,
+  conflicts or work out of date, Merge… opens the work, whose dock deals with them. With no
+  such work, Merge is not offered and Merge on GitHub leads. The Merge stage's line follows
+  the same rule: "Regular merge commit" where Merge is offered, "Merge it on GitHub" where it
+  is not.
 - **Passing checks let a pull request be merged, not reviewed.** A ready pull request whose
   checks pass waits for its merge, but its Review step is done only once it was reviewed (here,
   posted, approved on GitHub, or fixed after a posted review); else the step stays to come and

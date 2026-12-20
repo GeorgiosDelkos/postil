@@ -241,6 +241,8 @@ export function hubView({
     planSubModeByItem: new Map(),
     reviewSubModeByItem: new Map(),
     mergeSubModeByItem: new Map(),
+    // Why the last merge asked from an item's Merge stage was refused, by item ID.
+    mergeRefusedByItem: new Map(),
     // Whether each issue had a pull request when last drawn (`prArrivals`).
     hadPrByItem: new Map(),
     // The item whose review was asked for and has not started yet.
@@ -747,6 +749,7 @@ export function hubView({
       ui.planSubModeByItem,
       ui.reviewSubModeByItem,
       ui.mergeSubModeByItem,
+      ui.mergeRefusedByItem,
     ]) {
       for (const id of map.keys()) {
         if (!model.byId.has(id)) map.delete(id);
@@ -2208,6 +2211,9 @@ export function hubView({
       reviewStandingOf(selected),
       reviewSayOf(selected),
       ui.reviewStarting,
+      // The Merge stage says in place why its merge was refused, or is under way or failed.
+      ui.mergeRefusedByItem.get(selected.id) ?? null,
+      activeStage?.id === "merge" ? threadOfKey(availEmbedKey)?.pullRequestWork : null,
       // Hangs on another item: the issue it repeats, which may close.
       item ? duplicateNote(item, ui.data?.items) : null,
     ]).concat(
@@ -2594,13 +2600,12 @@ export function hubView({
 
     // Merge stage (Merge Readiness Checklist)
     if (stage?.id === "merge") {
-      const canEmbedMerge = Boolean(
-        availableEmbeddedKeyForStage(selected, stage, { localPipelineIds }),
-      );
+      const mergeKey = availableEmbeddedKeyForStage(selected, stage, { localPipelineIds });
       show(
         buildMergeChecklistStage(selected, {
           launching: ui.launching,
-          canOpenEmbedded: canEmbedMerge,
+          canOpenEmbedded: Boolean(mergeKey),
+          merge: stageMerge(selected, mergeKey),
           onMarkReady: markHubPrReady,
           onReview: () => jumpToStage("review_ci"),
           onFixConflicts: (prHub) => {
@@ -2640,6 +2645,39 @@ export function hubView({
       ],
       acts: [...readiness.acts, ...launchActs(item, pipe, activePipe, lane, options)],
     });
+  }
+
+  // The merge of item `selected`'s pull request from its Merge stage, by the work of runs key
+  // `key` (`availableEmbeddedKeyForStage`): the thread's own merge (runs-view.js,
+  // `mergeThread`), its refusal kept to be shown in place. Null with no such work.
+  function stageMerge(selected, key) {
+    const id = threadIdOfKey(key);
+    const runsMain = getRunsMain?.() ?? null;
+    if (!id || !runsMain?.mergeThread) return null;
+    const refused = (message) => {
+      ui.mergeRefusedByItem.set(selected.id, message);
+      render();
+    };
+    return {
+      id,
+      record: threadOfKey(key),
+      failure: ui.mergeRefusedByItem.get(selected.id) ?? "",
+      run: () => {
+        if (ui.mergeRefusedByItem.delete(selected.id)) render();
+        return runsMain.mergeThread(id, refused);
+      },
+    };
+  }
+
+  // The thread of runs key `key` (`pipeline:R1` or `thread:R1`, a pipeline's thread being its
+  // first run), by its id, and its record as the runs store last read it.
+  function threadIdOfKey(key) {
+    return /^(?:pipeline|thread):(.+)$/.exec(key ?? "")?.[1] ?? null;
+  }
+
+  function threadOfKey(key) {
+    const id = threadIdOfKey(key);
+    return id ? ((getThreads?.() ?? {})[id] ?? null) : null;
   }
 
   // What the Review stage `stage` of issue `selected` can do (`buildReviewStage`). The thread

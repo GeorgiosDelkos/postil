@@ -7789,16 +7789,20 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await view.locator(".runs-more-btn").click();
   await view.locator('button[data-focus-key="apply-local:R80"]', { hasText: "Apply" }).waitFor();
 
-  // Pushed open PR opens its Merge stage, mounts Merge controls, merges with merge commit, and
-  // retires from the timeline with no ghost lane.
+  // Pushed open PR opens its Merge stage, whose Merge merges with merge commit at its second
+  // click, and retires from the timeline with no ghost lane.
   await openLane(page, { hasText: "Lifecycle PR ready to merge" });
   await stageOf(page, "merge").click();
-  await page.locator("#hub").getByRole("button", { name: "Merge…" }).click();
-  const mergeBtn = view.locator('button.is-main[data-focus-key="merge:R81"]');
+  // With no check run and no review, nothing says the merge is next: Merge is at hand, not
+  // leading, as the thread's own Merge while its checks are not clear.
+  const dock = page.locator("#hub .hub-stage-workbench > .dock .dock-acts");
+  const mergeBtn = dock.locator('button[data-focus-key="merge-stage:R81"]');
   await mergeBtn.waitFor();
-  assert.equal(await view.locator(".autopilot-step").count(), 0);
+  assert.equal(await dock.locator(".dock-main").count(), 0);
+  assert.equal(await page.locator("#hub").getByRole("button", { name: "Merge…" }).count(), 0);
   await mergeBtn.click();
   assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
+  await page.waitForTimeout(450);
   await mergeBtn.click();
   await page.evaluate(() => window.postil.runChanged());
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
@@ -8109,7 +8113,13 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   await page.route(/api\/thread\?id=R9[56]/, (route) =>
     route.fulfill({ json: threads[new URL(route.request().url()).searchParams.get("id")] }),
   );
+  // The first merge is refused, as the server refuses one with commits not pushed yet.
+  let refuse = true;
   await page.route("**/api/thread/pr/merge", (route) => {
+    if (refuse) {
+      refuse = false;
+      return route.fulfill({ status: 400, body: "R95 has commits its pull request does not have" });
+    }
     merged.push(JSON.parse(route.request().postData()).thread);
     return route.fulfill({ json: { ok: true } });
   });
@@ -8122,24 +8132,34 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   await stageOf(page, "merge").click();
   await hub.locator('.spine-stage[data-stage-id="merge"][aria-current="step"]').waitFor();
 
-  // One main action: Merge…, to the work that opened the pull request. GitHub is a link by it.
+  // One main action: Merge, by the work that opened the pull request, which merges it from its
+  // thread at the second click. GitHub is a link by it.
   const dock = hub.locator(".hub-stage-workbench > .dock .dock-acts");
-  await dock.locator(".dock-main", { hasText: "Merge…" }).waitFor();
+  const mergeBtn = dock.locator("button.dock-main", { hasText: "Merge" });
+  await mergeBtn.waitFor();
   assert.equal(await dock.locator(".dock-main").count(), 1);
   assert.equal(await dock.getByText("Merge on GitHub").count(), 0);
+  assert.equal(await dock.getByText("Merge…").count(), 0);
+  const twice = async () => {
+    await mergeBtn.click();
+    assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
+    await page.waitForTimeout(450);
+    await mergeBtn.click();
+  };
 
-  // It opens the build's own work, which merges it from its thread.
-  await dock.locator(".dock-main", { hasText: "Merge…" }).click();
-  const view = hub.locator(".hub-stage-wb-embedded");
-  const mergeBtn = view.locator('button.is-main[data-focus-key="merge:R95"]');
-  await mergeBtn.waitFor();
-  assert.equal(await view.getByText("Nothing left here").count(), 0);
-  await mergeBtn.click();
-  await page.waitForTimeout(450);
-  await mergeBtn.click();
+  // Refused: the stage says why, in place, and nothing was merged.
+  await twice();
+  const stage = hub.locator(".hub-stage-workbench");
+  const refusal = stage.locator(".merge-failed", { hasText: "commits its pull request" });
+  await refusal.waitFor();
+  assert.deepEqual(merged, []);
+
+  // Asked again, it merges by the build's thread, not the review's; the refusal is gone.
+  await twice();
   const deadline = Date.now() + WAIT;
   while (merged.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
   assert.deepEqual(merged, ["R95"]);
+  await refusal.waitFor({ state: "detached" });
 });
 
 test("a draft its thread opened, marked ready elsewhere than in the thread, is merged from the thread's work once the Hub reads it ready", async (t) => {

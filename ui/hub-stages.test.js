@@ -293,9 +293,110 @@ test("the Merge stage leads with one way to merge: the work's, or GitHub's when 
       onOpenEmbeddedControls: () => {},
     });
     assert.deepEqual(dockOf(merging.acts), ["Merge…!"]);
+    // With the work's merge at hand, Merge merges from here: no way to the work first.
+    const direct = buildMergeChecklistStage(pr, {
+      canOpenEmbedded: true,
+      merge: { id: "R57", record: null, failure: "", run: () => {} },
+      onOpenEmbeddedControls: () => {},
+    });
+    assert.deepEqual(dockOf(direct.acts), ["Merge!"]);
     // The work cannot be shown here: GitHub's merge leads, not a Merge… that goes nowhere.
     const nowhere = buildMergeChecklistStage(pr, { canOpenEmbedded: false });
     assert.deepEqual(dockOf(nowhere.acts), ["Merge on GitHub!"]);
+  });
+});
+
+test("the Merge stage's Merge merges at its second click, holds back as the thread's does, and says in place why it did not", async () => {
+  const hubItem = {
+    kind: "pullRequest",
+    number: 23,
+    url: "https://github.com/o/r/pull/23",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
+  };
+  const pr = (hub = hubItem, extra = {}) => ({
+    id: "pr:/repo::23",
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem: hub,
+    prThread: {
+      id: "R57",
+      state: "open",
+      pullRequest: { url: hub.url, state: "open", isDraft: hub.isDraft, lastPushed: "a" },
+    },
+    ...extra,
+  });
+  const merges = [];
+  const merge = (extra = {}) => ({
+    id: "R57",
+    record: null,
+    failure: "",
+    run: () => merges.push("R57"),
+    ...extra,
+  });
+  const build = (item, given = merge()) =>
+    buildMergeChecklistStage(item, {
+      canOpenEmbedded: true,
+      merge: given,
+      onMarkReady: () => {},
+      onReview: () => {},
+      onOpenEmbeddedControls: () => {},
+    });
+  const mergeOf = (stage) => stage.acts.find((act) => act.textContent.endsWith("Merge"));
+  const banners = (stage) => stage.nodes.flatMap((node) => withClass(node, "hub-banner"));
+  // One click arms it ("Confirm merge"); the second, once it may be, merges.
+  const button = withPage(() => mergeOf(build(pr())));
+  assert.equal(button.dataset.focusKey, "dock-main");
+  click(button);
+  assert.deepEqual(merges, []);
+  assert.equal(button.lastChild.textContent, "Confirm merge");
+  await new Promise((done) => setTimeout(done, 450));
+  click(button);
+  assert.deepEqual(merges, ["R57"]);
+
+  withPage(() => {
+    // Failing checks: at hand, not leading, as the thread's Merge while its checks fail.
+    const failing = { name: "unit", status: "COMPLETED", conclusion: "FAILURE" };
+    const red = build(pr({ ...hubItem, checks: [failing] }));
+    assert.deepEqual(dockOf(red.acts), ["Merge"]);
+    assert.equal(mergeOf(red).disabled, false);
+    // Checks still running: the same.
+    const running = { name: "unit", status: "IN_PROGRESS", conclusion: null };
+    assert.deepEqual(dockOf(build(pr({ ...hubItem, checks: [running] })).acts), ["Merge"]);
+
+    // A draft is marked ready first: Merge waits, disabled, and Mark ready stands by it.
+    const draft = build(pr({ ...hubItem, isDraft: true, reviewDecision: "APPROVED" }));
+    assert.deepEqual(dockOf(draft.acts), ["Merge", "Mark ready!"]);
+    assert.equal(mergeOf(draft).disabled, true);
+
+    // Commits to push, or conflicts: the work's dock deals with them, as before.
+    const conflicting = build(pr({ ...hubItem, mergeable: "CONFLICTING" }));
+    assert.equal(mergeOf(conflicting), undefined);
+    assert.deepEqual(dockOf(conflicting.acts), ["Merge or push!"]);
+
+    // A refusal from here, and a merge GitHub refused, are said in the stage itself.
+    const refused = build(
+      pr(),
+      merge({ failure: "R57 has commits its pull request does not have" }),
+    );
+    assert.deepEqual(
+      banners(refused).map((node) => node.textContent),
+      ["R57 has commits its pull request does not have"],
+    );
+    const record = { pullRequestWork: { kind: "failed", error: "required checks failed" } };
+    const failed = build(pr(), merge({ record }));
+    assert.deepEqual(
+      banners(failed).map((node) => node.textContent),
+      ["PR error: required checks failed"],
+    );
+    // While it merges, it says so, and Merge waits.
+    const merging = build(pr(), merge({ record: { pullRequestWork: { kind: "updating" } } }));
+    assert.deepEqual(
+      banners(merging).map((node) => node.textContent),
+      ["Updating the pull request on GitHub…"],
+    );
+    assert.equal(mergeOf(merging).disabled, true);
   });
 });
 
