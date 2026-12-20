@@ -149,7 +149,14 @@ Rules for this app:
   another. A lane opens into the item: its stages in one row
   (`ui/spine-view.js`) over the chosen stage's content. An issue whose lane pipeline was just
   started, or is opened from it, shows the stage that pipeline is at: Plan while it plans or
-  waits at its Plan Gate, else Implement (`issueStageOfPipeline`).
+  waits at its Plan Gate, else Implement (`issueStageOfPipeline`). A lane's button says what
+  its state line asks for: at the Review stage, the step the stage gives as next (Push, Mark
+  ready, Fix, Submit, Answer, Look, Review), not the stage's name (#297). A plan is named
+  "Plan P2" wherever it stands by issues (`planTag`): its id alone reads as a priority tier,
+  and a Plan Judge's proposals are a numbered list, not their P-ids. A plan made for an issue
+  leaves the timeline once a read of its repository made after the plan no longer lists the
+  issue, as the server retires it (`planIsOver`); never while a planner is at it, the
+  repository was never read, or the list may be cut at 100.
 - **An item is one column of 880 px, and says its state first.** A card on top has a light in
   the state's colour and the state in a few words; under it stand the run's steps as beads, the
   pull request's checks as lamps, or the lanes as cards. Everything longer (the plan's text, the

@@ -60,9 +60,20 @@ const ASK = {
   notes: "Send",
 };
 
-// What the button of a lane at its Review stage says for the step the stage names next; any
-// other step is a review.
-const REVIEW_ASK = { push: "Push", ready: "Mark ready", fix: "Fix", submit: "Submit" };
+// What the button of a lane at its Review stage says for the step the stage names next
+// (timeline-model.js, `next`), whatever its state: a review that failed is run again, not
+// fixed. A step not named here ("work", "wait", "merge", none) says what the stage's state
+// does.
+const REVIEW_ASK = {
+  respond: "Answer",
+  push: "Push",
+  review: "Review",
+  fix: "Fix",
+  submit: "Submit",
+  "fix-ci": "Fix",
+  checks: "Look",
+  ready: "Mark ready",
+};
 
 export function rangeOf(id) {
   return LINE_RANGES.find((range) => range.id === id) ?? LINE_RANGES[1];
@@ -179,6 +190,10 @@ function askOf(item, stage, run) {
   // the button says the same, so a reviewed draft asks to be marked ready, not reviewed again.
   // Commits GitHub does not have are pushed before anything is reviewed or fixed again.
   if (stage.id === "review_ci" && Object.hasOwn(REVIEW_ASK, stage.next ?? "")) {
+    // A fix's Plan Gate is approved, as a plan's is.
+    if (stage.next === "respond" && item.prReviewPipeline?.status === "awaitingGate") {
+      return ASK.plan;
+    }
     return REVIEW_ASK[stage.next];
   }
   if (stage.state === "failed") return stage.id === "review_ci" ? "Fix" : "Look";

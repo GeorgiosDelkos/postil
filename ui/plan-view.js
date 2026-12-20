@@ -476,7 +476,7 @@ export function planView({
       syncActiveBadge();
       syncPoll();
       render();
-      onNotice?.(`Deleted ${plan.id}.`);
+      onNotice?.(`Deleted ${planTag(plan.id)}.`);
     } catch (error) {
       onError?.(String(error?.message ?? error));
     }

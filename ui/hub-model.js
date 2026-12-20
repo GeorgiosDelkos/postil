@@ -245,8 +245,9 @@ function planMatchesOpenIssue(plan, openIssuesByRepoNum) {
 function planIsOver(plan, repo) {
   const read = repo?.selected ? (repo.lastSynced ?? 0) : 0;
   const listed = () => repo.rawItems.filter((item) => item.kind === "issue").length < ISSUES_READ;
-  // Its issue was open before the plan was made: not listed now, it closed (#297).
-  if (plan.sourceIssue?.number != null) return read > 0 && listed();
+  // Its issue was open before the plan was made: not listed by a read since, it closed
+  // (#297). A read from before the plan may predate the issue itself.
+  if (plan.sourceIssue?.number != null) return read > (plan.createdAt ?? Infinity) && listed();
   if (!plan.publishedIssues?.length || selectedUnpublishedSubIssues(plan).length > 0) return false;
   if (read <= (plan.updatedAt ?? 0) + PUBLISHED_GRACE_SECS) return false;
   return listed();

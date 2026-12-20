@@ -30,6 +30,7 @@ import {
   prMergeKey,
   summarizePostFixReview,
 } from "./timeline-model.js";
+import { planTag } from "./plan-helpers.js";
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
 // `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.
@@ -1139,7 +1140,7 @@ export function buildPlanBridgeStage(
       icon: "plan",
       title: plan.title || item.title,
       sub: [
-        plan.id,
+        planTag(plan.id),
         stage?.headline || plan.status || "Draft",
         count(plan.document?.steps?.length ?? 0, "step"),
         count(plan.subIssues?.length ?? 0, "sub-issue"),

@@ -368,6 +368,18 @@ test("a lane whose pull request waits for a push asks for it", () => {
   assert.equal(waits({ next: "ready" }), "Mark ready");
   assert.equal(waits({ next: "fix" }), "Fix");
   assert.equal(waits({ next: "submit" }), "Submit");
+  // Every step the stage names, whatever its state: a review that failed is run again, a
+  // decision answered, a fix's gate approved, checks that ask for action looked at.
+  const failed = (extra) => laneOf(item(7, [stage("review_ci", "failed", extra)]), { nowMs }).ask;
+  assert.equal(failed({ next: "review" }), "Review");
+  assert.equal(failed({ next: "fix-ci" }), "Fix");
+  assert.equal(failed({}), "Fix");
+  assert.equal(waits({ next: "respond" }), "Answer");
+  assert.equal(waits({ next: "checks" }), "Look");
+  const gated = item(7, [stage("review_ci", "attention", { next: "respond" })], {
+    prReviewPipeline: { id: "R9", status: "awaitingGate" },
+  });
+  assert.equal(laneOf(gated, { nowMs }).ask, "Approve");
   // Another stage that says push is not the pull request's.
   assert.equal(
     laneOf(item(7, [stage("merge", "attention", { next: "push" })]), { nowMs }).ask,

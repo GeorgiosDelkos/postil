@@ -535,6 +535,7 @@ test("a plan made for an issue leaves with it once the issue is read as closed",
     status: "ready",
     sourceIssue: { number: 2, title: "Page 2 skips a book", role: "source" },
     document: { goal: "Fix it", steps: [{ change: "Start at (N - 1) * per_page" }] },
+    createdAt: 1000,
     updatedAt: 5000,
   };
   const issue = (number) => ({ kind: "issue", repoPath: "/r", number, title: "t" });
@@ -552,6 +553,9 @@ test("a plan made for an issue leaves with it once the issue is read as closed",
   // Closed, even read before the plan last changed: it went with its issue.
   assert.deepEqual(shown([]), [0, null]);
   assert.deepEqual(shown([], null), [1, null], "never read");
+  // Read before the plan was made, the list may predate its issue.
+  assert.deepEqual(shown([], 900), [1, null], "read before the plan");
+  assert.deepEqual(shown([], 2000, { createdAt: undefined }), [1, null], "made when, unknown");
   assert.deepEqual(shown([], 2000, { activeRunId: "R1" }), [1, null], "a planner is at it");
   const many = Array.from({ length: 100 }, (_, index) => issue(index + 100));
   assert.deepEqual(shown(many), [1, null], "the list may be cut");
