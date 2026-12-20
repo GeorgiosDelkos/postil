@@ -2624,7 +2624,12 @@ async function openWalkthrough(t) {
   await api("api/run", { method: "POST", body: JSON.stringify({ notes }) });
   await page.locator("#tab-run").click();
   const detail = await openRunDetail(page);
-  // The report's check is listed once the page holds the run's report.
+  // A run that ends while its dialog is open draws it again twice: ended, with the report's
+  // Checks tab, then once its thread is read again, with its branch line. The dialog stands
+  // centred, so each move its tabs and buttons, and a click before the second lands where
+  // they were: Checks is clicked once the dialog shows the run done and its branch.
+  await detail.locator(".note-dialog-where", { hasText: /^Done · / }).waitFor();
+  await detail.locator(".run-detail-body .run-thread-line").waitFor();
   await showTab(detail, "Checks");
   await detail.locator(".run-check").filter({ hasText: "cargo test" }).waitFor();
   await detail.getByRole("button", { name: "Changes" }).click();
@@ -7907,6 +7912,13 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
   // The discarded thread leaves, and the timeline comes back by itself.
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
 
+  // Once a run is deleted, nothing asks for its log: the notes sent in it still name it.
+  const askedGone = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (response.status() === 404 && url.pathname.endsWith("/api/run")) askedGone.push(url.search);
+  });
+
   // Per-item two-click Delete on R1 from the Hub workbench header.
   await openLane(page, "thread:R1");
   const deleteBtn = view.locator('.runs-delete-btn[data-delete-work-id="R1"]');
@@ -7931,6 +7943,7 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
 
   const after = await api("api/runs");
   assert.deepEqual(after.runs, []);
+  assert.deepEqual(askedGone, [], "a deleted run's log was asked for");
 });
 
 test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Open PRs group, and merges with merge commit", async (t) => {

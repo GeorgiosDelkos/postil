@@ -308,14 +308,18 @@ export function doneLaneOf(node, runById = new Map()) {
 }
 
 // The lanes in the order they are drawn and stepped through: what waits for the engineer first
-// (broken before waiting, then by priority, then by how long), the agents' work by when it
-// began, what could start by priority, and what is done by when it ended, newest first.
+// (a run that waits for an answer, as an agent stands still until it has one, then broken
+// before waiting, then by priority, then by how long), the agents' work by when it began, what
+// could start by priority, and what is done by when it ended, newest first. The dock's next
+// lane is the first of these that waits, so it follows the You group as drawn.
 export function orderLanes(lanes) {
   const rank = new Map(LINE_GROUPS.map((group, index) => [group.id, index]));
+  const answers = (lane) => lane.ask === "Answer";
   const compare = (a, b) => {
     if (a.group !== b.group) return rank.get(a.group) - rank.get(b.group);
     if (a.group === "done") return (b.ended ?? 0) - (a.ended ?? 0);
     if (a.group === "work") return (a.liveFrom ?? 0) - (b.liveFrom ?? 0);
+    if (answers(a) !== answers(b)) return answers(a) ? -1 : 1;
     if (a.tone !== b.tone) return a.tone === "fail" ? -1 : 1;
     return b.score - a.score || (a.since ?? Infinity) - (b.since ?? Infinity);
   };
