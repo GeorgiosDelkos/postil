@@ -1811,6 +1811,10 @@ pub(crate) fn request_summary(request: &crate::run::RunRequest) -> Option<(HubEv
     let title = shortened(&request.request.title, 80);
     match (request.state, request.request.kind) {
         (RequestState::Closed, _) => None,
+        (RequestState::Unasked, _) => Some((
+            HubEventKind::AgentUnasked,
+            format!("An agent ran \u{201c}{title}\u{201d} without asking Postil"),
+        )),
         (RequestState::Unanswered(waited), _) => Some((
             HubEventKind::AgentStopped,
             format!(

@@ -2631,6 +2631,51 @@ test("the launches Autopilot queued while paused are counted on its button and l
   assert.equal(await sheet.locator(".sheet-none").count(), 0, "not said to have done nothing");
 });
 
+test("a call an agent ran without asking is a red unread entry in Activity", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const event = {
+    id: "E9",
+    timestamp: 1,
+    repoPath: "/r",
+    repoName: "r",
+    kind: "issue",
+    number: 61,
+    title: "Fix the fee note",
+    url: "https://github.com/o/r/issues/61",
+    revision: "1",
+    priority: "P3",
+    eventKind: "agentUnasked",
+    summary: "An agent ran \u201cgit push origin HEAD\u201d without asking Postil",
+    read: false,
+  };
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: "/r", name: "r", selected: true, exists: true, lastSynced: 1 }],
+        events: [event],
+        unreadEvents: 1,
+      },
+    });
+  });
+  await openHubView(page);
+  await page.locator(".hub-activity-btn").click();
+  const row = page.locator("#hub-events .hub-event-row");
+  await row.waitFor();
+  assert.deepEqual(
+    await row.evaluate((node) => [
+      node.classList.contains("is-read"),
+      node.querySelector(".sheet-dot").classList.contains("tone-fail"),
+      node.querySelector(".sheet-row-say").classList.contains("tone-fail"),
+      node.querySelector(".sheet-row-say").textContent,
+    ]),
+    [false, true, true, event.summary],
+  );
+});
+
 test("a pull request marked ready stays ready when a reply from before its sync comes back, and a mode chosen keeps the focus", async (t) => {
   const { page } = await openProject(t, "plain");
   const pr = {

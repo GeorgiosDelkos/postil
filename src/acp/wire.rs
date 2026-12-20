@@ -212,7 +212,7 @@ where
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "four independent flags of the protocol, not states of one thing"
+    reason = "independent flags of the protocol, not states of one thing"
 )]
 pub(crate) struct SessionCapabilities {
     /// `session/load`: reopens a session and replays its whole history as `session/update`
@@ -225,6 +225,10 @@ pub(crate) struct SessionCapabilities {
     pub(crate) list: bool,
     /// `session/close` (`agentCapabilities.sessionCapabilities.close`).
     pub(crate) close: bool,
+    /// `session/delete` (`agentCapabilities.sessionCapabilities.delete`): no agent offered it
+    /// on 2026-12-20, Grok 1.0.116 included, but a Grok that does has its throwaway sessions
+    /// deleted with it (`Starting::regate_grok`).
+    pub(crate) delete: bool,
 }
 
 /// Reads [`SessionCapabilities`] out of `agentCapabilities`, whatever it holds. A capability
@@ -257,6 +261,7 @@ where
         resume: offers("resume"),
         list: offers("list"),
         close: offers("close"),
+        delete: offers("delete"),
     })
 }
 
@@ -292,6 +297,8 @@ pub(crate) struct ReopenSessionParams<'a> {
 pub(crate) struct ReopenSessionResult {
     #[serde(default)]
     models: Option<SessionModels>,
+    #[serde(default)]
+    modes: Option<Value>,
     #[serde(default, rename = "_meta")]
     meta: Option<Value>,
     #[serde(default, deserialize_with = "null_as_default")]
@@ -305,6 +312,7 @@ impl ReopenSessionResult {
         NewSessionResult {
             session_id: session.to_owned(),
             models: self.models,
+            modes: self.modes,
             meta: self.meta,
             config_options: self.config_options,
         }
@@ -338,6 +346,11 @@ pub(crate) struct NewSessionResult {
     pub(crate) session_id: String,
     #[serde(default)]
     pub(crate) models: Option<SessionModels>,
+    /// The session's modes as the schema's stable `SessionModeState` gives them
+    /// (`currentModeId`, `availableModes`), of any shape: read by [`asking_mode`] only where
+    /// `configOptions` hold no mode select, as an older adapter's reply does.
+    #[serde(default)]
+    pub(crate) modes: Option<Value>,
     /// Extra metadata an agent attaches to `session/new` (Grok places its model info here).
     #[serde(default, rename = "_meta")]
     pub(crate) meta: Option<Value>,
@@ -460,12 +473,55 @@ pub(crate) fn mode_config(options: &[Value]) -> Option<(String, Option<String>, 
     Some((id, current, values))
 }
 
-/// The permission mode a session is set to so that its agent asks before it changes
-/// anything, and Postil's gates see each such tool call (`run/events.rs`, `auto_answer`):
-/// `Some((id, value))` when `options`, the session's `configOptions`, hold a mode select
-/// ([`mode_config`]) that offers one and is on another; `None` when it is on it already, or
-/// offers none Postil knows. Read from each agent's own descriptions of its modes on
-/// 2026-12-20:
+/// The modes a session's `modes` (the schema's `SessionModeState`) offer: its current mode,
+/// and the ids of the modes it offers. `None` when it holds no list of modes.
+pub(crate) fn session_modes(modes: &Value) -> Option<(Option<String>, Vec<String>)> {
+    let available = modes.get("availableModes")?.as_array()?;
+    let current = modes
+        .get("currentModeId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let ids = available
+        .iter()
+        .filter_map(|mode| mode.get("id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    Some((current, ids))
+}
+
+/// How a session's permission mode is set ([`AskingMode`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ModeSetter {
+    /// `session/set_config_option` on the mode select of this id.
+    Config(String),
+    /// `session/set_mode`, for an agent whose `configOptions` hold no mode select but whose
+    /// reply lists `modes`, as an adapter older than `configOptions` does.
+    SetMode,
+}
+
+/// The permission mode a session is kept in so that its agent asks before it changes
+/// anything ([`asking_mode`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AskingMode {
+    pub(crate) setter: ModeSetter,
+    /// The mode that asks.
+    pub(crate) wanted: &'static str,
+    /// The mode the session is on, as the agent last said.
+    pub(crate) current: Option<String>,
+}
+
+impl AskingMode {
+    /// Whether the session is on another mode than the one that asks, as far as the agent
+    /// said.
+    pub(crate) fn drifted(&self) -> bool {
+        self.current.as_deref() != Some(self.wanted)
+    }
+}
+
+/// The one of `values`, the modes a session offers, in which its agent asks before it changes
+/// anything, and Postil's gates see each such tool call (`run/events.rs`, `auto_answer`);
+/// `None` when it offers none Postil knows. Read from each agent's own descriptions of its
+/// modes on 2026-12-20:
 ///
 /// - `default`, where it is offered: Claude's adapter ("Manual: Always ask before making
 ///   changes", claude-agent-acp 0.118.1, which otherwise starts in `auto`, the mode of the
@@ -476,19 +532,49 @@ pub(crate) fn mode_config(options: &[Value]) -> Option<(String, Option<String>, 
 ///   else `auto`, its own default ("Approval is required to access the internet or edit
 ///   other files"), in place of the engineer's `full-access`, which asks nothing.
 ///
-/// OpenCode's mode select chooses an agent (`build`, `plan`), not when it asks, and Grok has
-/// none: they are made to ask otherwise (`Process::spawn`, `Starting::reopen_session`).
-pub(crate) fn asking_mode(options: &[Value], read_only: bool) -> Option<(String, &'static str)> {
-    let (id, current, values) = mode_config(options)?;
+/// OpenCode's modes choose an agent (`build`, `plan`), not when it asks, and Grok has none:
+/// they are made to ask otherwise (`Process::spawn`, `Starting::reopen_session`).
+fn asking_value(values: &[String], read_only: bool) -> Option<&'static str> {
     let offers = |value: &str| values.iter().any(|offered| offered == value);
-    let wanted = if offers("default") {
-        "default"
+    if offers("default") {
+        Some("default")
     } else if offers("read-only") && offers("auto") && offers("full-access") {
-        if read_only { "read-only" } else { "auto" }
+        Some(if read_only { "read-only" } else { "auto" })
     } else {
-        return None;
-    };
-    (current.as_deref() != Some(wanted)).then_some((id, wanted))
+        None
+    }
+}
+
+/// The permission mode a session is kept in ([`asking_value`]), and how it is set: by the mode
+/// select among `options`, the session's `configOptions` ([`mode_config`]), or, when they
+/// hold none, by `session/set_mode` from `modes` ([`session_modes`]). `None` when neither
+/// offers a mode Postil knows.
+pub(crate) fn asking_mode(
+    options: &[Value],
+    modes: Option<&Value>,
+    read_only: bool,
+) -> Option<AskingMode> {
+    if let Some((id, current, values)) = mode_config(options) {
+        return Some(AskingMode {
+            setter: ModeSetter::Config(id),
+            wanted: asking_value(&values, read_only)?,
+            current,
+        });
+    }
+    let (current, ids) = session_modes(modes?)?;
+    Some(AskingMode {
+        setter: ModeSetter::SetMode,
+        wanted: asking_value(&ids, read_only)?,
+        current,
+    })
+}
+
+/// `session/set_mode` params.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SetModeParams<'a> {
+    pub(crate) session_id: &'a str,
+    pub(crate) mode_id: &'a str,
 }
 
 /// `session/close` params.
@@ -746,7 +832,12 @@ pub(crate) enum ContentBlock {
 
 /// `session/update` params.
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct UpdateParams {
+    /// The session the update is of: a mode change is followed only for the session Postil
+    /// keeps asking ([`AskingMode`]).
+    #[serde(default, deserialize_with = "lenient")]
+    pub(crate) session_id: Option<String>,
     pub(crate) update: SessionUpdate,
 }
 
@@ -787,8 +878,23 @@ pub(crate) enum SessionUpdate {
         #[serde(default, deserialize_with = "null_as_default")]
         available_commands: Vec<AvailableCommand>,
     },
-    /// The echo of the prompt, mode changes, and kinds added after the pinned schema:
-    /// none of them changes what the run panel shows.
+    /// The session's mode changed (`currentModeId`), on the agent's own move or the
+    /// client's. Followed by the connection, which puts back a mode that does not ask
+    /// ([`AskingMode`]); never shown.
+    #[serde(rename_all = "camelCase")]
+    CurrentModeUpdate {
+        #[serde(default, deserialize_with = "lenient")]
+        current_mode_id: Option<String>,
+    },
+    /// The session's settings changed: all of them, as `configOptions`. Followed as
+    /// [`SessionUpdate::CurrentModeUpdate`] is; never shown.
+    #[serde(rename_all = "camelCase")]
+    ConfigOptionUpdate {
+        #[serde(default, deserialize_with = "null_as_default")]
+        config_options: Vec<Value>,
+    },
+    /// The echo of the prompt, and kinds added after the pinned schema: none of them changes
+    /// what the run panel shows.
     #[serde(other)]
     Other,
 }
@@ -1057,7 +1163,15 @@ mod tests {
         ];
         let agy = ["default", "accept-edits", "auto", "plan"];
         let codex = ["read-only", "auto", "full-access"];
-        let asks = |options: &[Value], read_only| asking_mode(options, read_only);
+        // The mode to set, as `(select id, value)`, where the session is on another.
+        let asks = |options: &[Value], read_only| {
+            asking_mode(options, None, read_only)
+                .filter(AskingMode::drifted)
+                .map(|asking| match asking.setter {
+                    ModeSetter::Config(id) => (id, asking.wanted),
+                    ModeSetter::SetMode => panic!("the select is there"),
+                })
+        };
         let mode = |value: &'static str| Some(("mode".to_owned(), value));
         for current in ["auto", "bypassPermissions", "acceptEdits", "plan"] {
             let options = [model.clone(), select("mode", "mode", current, &claude)];
@@ -1103,6 +1217,90 @@ mod tests {
         assert_eq!(asks(&[], false), None);
     }
 
+    /// An agent whose settings hold no mode select is set by its `modes`, as an adapter older
+    /// than `configOptions` lists them, with the same choice of mode; a mode select, where
+    /// there is one, wins, and so does its silence on a mode Postil does not know.
+    #[test]
+    fn an_older_adapter_s_modes_are_used_where_its_settings_hold_no_mode() {
+        let modes = |current: &str, ids: &[&str]| {
+            serde_json::json!({
+                "currentModeId": current,
+                "availableModes": ids.iter().map(|id| serde_json::json!({ "id": id, "name": id })).collect::<Vec<_>>(),
+            })
+        };
+        let claude = modes(
+            "bypassPermissions",
+            &["default", "acceptEdits", "bypassPermissions"],
+        );
+        assert_eq!(
+            asking_mode(&[], Some(&claude), false),
+            Some(AskingMode {
+                setter: ModeSetter::SetMode,
+                wanted: "default",
+                current: Some("bypassPermissions".to_owned()),
+            })
+        );
+        let codex = modes("full-access", &["read-only", "auto", "full-access"]);
+        let read_only = asking_mode(&[], Some(&codex), true).unwrap();
+        assert_eq!(read_only.wanted, "read-only");
+        assert!(read_only.drifted());
+        let on_it = asking_mode(&[], Some(&modes("default", &["default"])), false).unwrap();
+        assert!(!on_it.drifted());
+        assert_eq!(
+            asking_mode(&[], Some(&modes("build", &["build", "plan"])), false),
+            None
+        );
+        assert_eq!(
+            asking_mode(&[], Some(&serde_json::json!({"currentModeId": "x"})), false),
+            None
+        );
+        assert_eq!(
+            asking_mode(&[], Some(&serde_json::json!("auto")), false),
+            None
+        );
+        let select = serde_json::json!({
+            "id": "mode", "category": "mode", "type": "select", "currentValue": "build",
+            "options": [{ "value": "build", "name": "Build" }, { "value": "plan", "name": "Plan" }],
+        });
+        assert_eq!(asking_mode(&[select], Some(&claude), false), None);
+    }
+
+    /// The mode an agent reports during a session is read from either update, of the session
+    /// it names, and one that says nothing readable says no mode rather than failing.
+    #[test]
+    fn mode_updates_are_read_with_their_session() {
+        let read = |text: &str| -> UpdateParams { serde_json::from_str(text).unwrap() };
+        let mode = read(
+            r#"{"sessionId": "S1", "update": {"sessionUpdate": "current_mode_update", "currentModeId": "auto"}}"#,
+        );
+        assert_eq!(mode.session_id.as_deref(), Some("S1"));
+        assert_eq!(
+            mode.update,
+            SessionUpdate::CurrentModeUpdate {
+                current_mode_id: Some("auto".to_owned())
+            }
+        );
+        let odd =
+            read(r#"{"update": {"sessionUpdate": "current_mode_update", "currentModeId": 3}}"#);
+        assert_eq!(odd.session_id, None);
+        assert_eq!(
+            odd.update,
+            SessionUpdate::CurrentModeUpdate {
+                current_mode_id: None
+            }
+        );
+        let options = read(
+            r#"{"sessionId": "S1", "update": {"sessionUpdate": "config_option_update", "configOptions": [{"id": "mode", "type": "select", "currentValue": "auto", "options": []}]}}"#,
+        );
+        let SessionUpdate::ConfigOptionUpdate { config_options } = options.update else {
+            panic!("{:?}", options.update);
+        };
+        assert_eq!(
+            mode_config(&config_options).and_then(|(_, current, _)| current),
+            Some("auto".to_owned())
+        );
+    }
+
     /// A capability counts only as the schema spells it; any other shape is "not supported",
     /// and none of them makes the reply unreadable.
     #[test]
@@ -1123,7 +1321,15 @@ mod tests {
             resume: true,
             list: true,
             close: true,
+            delete: false,
         };
+        assert_eq!(
+            read(serde_json::json!({"sessionCapabilities": {"delete": {}}})),
+            SessionCapabilities {
+                delete: true,
+                ..none
+            }
+        );
 
         // As Grok 1.0.112 answered on 2026-12-18, with the fields the app does not read.
         assert_eq!(
