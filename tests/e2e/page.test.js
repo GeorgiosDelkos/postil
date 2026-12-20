@@ -6563,6 +6563,12 @@ test("Hub and Reader modes remember their last view and support collapsible righ
 
 test("the projects screen greets by name, shows the project's light, and leads back to it", async (t) => {
   const { page } = await openProject(t, "plain");
+  // Where the bar, the pill and the right-hand buttons stand in the project.
+  const edges = () =>
+    Promise.all(
+      [".top-bar", "#repo-name", "#open-settings"].map((at) => page.locator(at).boundingBox()),
+    );
+  const inProject = await edges();
   const quotes = ["Calm water reflects clearly.", "Small steps go far."];
   await page.route(/api\/welcome\/quote/, (route) =>
     route.fulfill({
@@ -6595,11 +6601,13 @@ test("the projects screen greets by name, shows the project's light, and leads b
   assert.ok(title.x + title.width <= boxes[0].left, "the greeting on the left page");
   assert.equal(await tiles.first().locator(".project-number").innerText(), "1");
   assert.equal(await tiles.last().locator(".project-number").innerText(), "");
-  assert.equal((await page.locator(".top-bar").boundingBox()).height, 56);
+  assert.deepEqual(await edges(), inProject);
+  assert.equal(inProject[0].height, 56);
 
   // Its tile, its number, and Code in the bar, all lead back.
   await tiles.first().click();
   await welcome.waitFor({ state: "hidden" });
+  assert.deepEqual(await edges(), inProject);
   await page.locator("#repo-name").click();
   await welcome.waitFor({ state: "visible" });
   await page.keyboard.press("ArrowDown");

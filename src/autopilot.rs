@@ -1311,7 +1311,7 @@ pub(crate) fn evaluate_event(
                 lane,
                 writable_pr: false,
                 human_gate: false,
-                reason: format!("{} on PR #{}", event.summary, item.number),
+                reason: review_reason(event, item.number),
             }))
         }
         HubEventKind::PrCiFailed
@@ -1323,6 +1323,21 @@ pub(crate) fn evaluate_event(
             evaluate_issue_event(item, settings, ignored, current_user)
         }
         _ => None,
+    }
+}
+
+/// Why the review rule took up pull request `number` on `event`, as the history says it. An
+/// event said in words of its own, such as a catch-up's "Open when Autopilot was turned on",
+/// follows the number rather than having " on PR #N" appended to it.
+fn review_reason(event: &HubEvent, number: u64) -> String {
+    if event.summary != event.event_kind.summary() {
+        return format!("PR #{number}: {}", event.summary);
+    }
+    match event.event_kind {
+        HubEventKind::PrOpened => format!("PR #{number} opened"),
+        HubEventKind::PrReadyForReview => format!("PR #{number} marked ready for review"),
+        HubEventKind::PrUpdated => format!("New commits pushed to PR #{number}"),
+        _ => format!("PR #{number}: {}", event.summary),
     }
 }
 

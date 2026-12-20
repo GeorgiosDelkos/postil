@@ -150,6 +150,40 @@ fn auto_review_pr_skips_drafts_and_ignored_labels() {
 }
 
 #[test]
+fn review_reasons_read_as_sentences() {
+    let settings = AutopilotSettings {
+        enabled: true,
+        auto_review_prs: true,
+        ..Default::default()
+    };
+    let ready = sample_pr("bob", &[], false);
+    let reason = |event: &HubEvent| match evaluate_event(event, &ready, &settings, None, false) {
+        Some(RuleMatch::Launch(plan)) => plan.reason,
+        other => panic!("expected a review, got {other:?}"),
+    };
+    for (kind, said) in [
+        (HubEventKind::PrOpened, "PR #42 opened"),
+        (
+            HubEventKind::PrReadyForReview,
+            "PR #42 marked ready for review",
+        ),
+        (HubEventKind::PrUpdated, "New commits pushed to PR #42"),
+    ] {
+        assert_eq!(reason(&sample_event(&ready, kind)), said);
+    }
+    // A catch-up's event, in words of its own: no "turned on on PR #42".
+    let standing = hub::standing_event(
+        &ready,
+        HubEventKind::PrOpened,
+        "Open when Autopilot was turned on",
+    );
+    assert_eq!(
+        reason(&standing),
+        "PR #42: Open when Autopilot was turned on"
+    );
+}
+
+#[test]
 fn auto_fix_ci_only_triggers_for_current_user() {
     let settings = AutopilotSettings {
         enabled: true,

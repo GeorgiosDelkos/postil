@@ -2639,6 +2639,12 @@ body.welcome-mode {
   padding: 0;
 }
 
+/* The page runs to the window's edges, but the bar keeps the inset it has in every other view,
+   so opening the projects moves no edge. */
+body.welcome-mode > .top-bar {
+  margin-inline: var(--gap);
+}
+
 body.welcome-mode > .left-rail,
 body.welcome-mode > .pane,
 body.welcome-mode > .hub {
