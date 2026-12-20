@@ -687,6 +687,86 @@ test("an issue whose lane was discarded while it built reads as not started, its
   }
 });
 
+test("another repository's finished PR review reads as waiting to be submitted, not Discarded (#294)", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  // A read-only review's thread ends once its run does: the Hub sends it as discarded.
+  const review = {
+    id: "R7",
+    lane: "easy",
+    status: "completed",
+    currentStage: 0,
+    stages: [],
+    createdAt: 1,
+    writablePr: false,
+    prReviewSubmitted: false,
+    threadState: "discarded",
+  };
+  const pull = {
+    repoPath: "/api",
+    repoName: "api",
+    kind: "pullRequest",
+    number: 10,
+    title: "Require an API token",
+    url: "https://github.com/o/api/pull/10",
+    isDraft: true,
+    headRef: "token",
+    baseRef: "main",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    pipeline: review,
+  };
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items: [pull],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const hub = page.locator("#hub");
+  const lastRun = hub.locator(".row-line", { hasText: "Easy Lane" });
+  for (const [submitted, said] of [
+    [false, "Easy Lane · Completed — Ready to Submit Review"],
+    [true, "Easy Lane · Review Submitted"],
+  ]) {
+    review.prReviewSubmitted = submitted;
+    await page.reload();
+    await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+    await openHubView(page);
+    await openLane(page, "pr:/api::10");
+    await stageOf(page, "triage").click();
+    await hub.locator('.spine-stage[data-stage-id="triage"][aria-current="step"]').waitFor();
+    await lastRun.filter({ hasText: said }).waitFor();
+    assert.doesNotMatch(await lastRun.innerText(), /Discarded/);
+    const act = lastRun.locator("button");
+    assert.equal((await act.innerText()).trim(), submitted ? "Open Pipeline" : "Review & Submit");
+  }
+});
+
 test("the note dialog keeps its scroll and its two-click Delete while its run streams (JS2)", async (t) => {
   const { page, api } = await openProject(t);
   // Long enough that the dialog's body scrolls.

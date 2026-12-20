@@ -15,6 +15,7 @@ import {
   hasUnpushedStageCommits,
   stageCommitsState,
   itemHasPr,
+  lastRunSummary,
   markReadyAsk,
   markReadyPill,
   markReadyTitle,
@@ -1276,4 +1277,68 @@ test("a run that waits in another repository is said, with the way there", () =>
     assert.match(asked.nodes[0].textContent, /Permission needed: Edit a.rs/);
     assert.deepEqual(asked.acts, []);
   });
+});
+
+// Issue #294: a read-only PR review's thread ends once its run does, so the Hub sends
+// `threadState: "discarded"` for a review that waits to be submitted.
+const prReviewItem = (pipeline) => ({
+  kind: "pullRequest",
+  number: 10,
+  repoPath: "/repos/api",
+  pipeline,
+});
+const finishedReview = (extra = {}) => ({
+  id: "R7",
+  lane: "easy",
+  status: "completed",
+  writablePr: false,
+  prReviewSubmitted: false,
+  threadState: "discarded",
+  ...extra,
+});
+
+test("a finished PR review that waits to be submitted never reads Discarded", () => {
+  const pipe = finishedReview();
+  // Another repository open: no timeline item, only what the Hub sends.
+  const elsewhere = lastRunSummary(prReviewItem(pipe), pipe, null);
+  assert.equal(elsewhere.summaryText, "Easy Lane · Completed — Ready to Submit Review");
+  assert.equal(elsewhere.readyForAction, true);
+
+  // Its own repository open, the PR read from its thread: the PR row, never Discarded.
+  const selected = {
+    kind: "pr",
+    thread: { state: "discarded" },
+    prThread: {
+      pullRequest: { url: "https://github.com/o/api/pull/10", state: "open", isDraft: true },
+    },
+  };
+  const here = lastRunSummary(prReviewItem(pipe), pipe, selected);
+  assert.equal(here.summaryText, "Easy Lane · PR #10 (open · draft)");
+  assert.equal(here.readyForAction, true);
+});
+
+test("a submitted PR review reads Review Submitted, not Discarded", () => {
+  const pipe = finishedReview({ prReviewSubmitted: true });
+  const summary = lastRunSummary(prReviewItem(pipe), pipe, null);
+  assert.equal(summary.summaryText, "Easy Lane · Review Submitted");
+  assert.equal(summary.readyForAction, false);
+});
+
+test("a finished lane whose thread was discarded or applied still says so", () => {
+  const issue = { kind: "issue", number: 4, repoPath: "/repos/api" };
+  const discarded = { id: "R2", lane: "middle", status: "completed", threadState: "discarded" };
+  assert.equal(
+    lastRunSummary(issue, discarded, null).summaryText,
+    "Middle Lane · Completed · Discarded",
+  );
+  const applied = { ...discarded, threadState: "applied" };
+  assert.equal(
+    lastRunSummary(issue, applied, null).summaryText,
+    "Middle Lane · Completed · Applied",
+  );
+
+  // A fix to a pull request (writable) whose thread was discarded is discarded.
+  const fix = { ...discarded, writablePr: true };
+  const pr = prReviewItem(fix);
+  assert.equal(lastRunSummary(pr, fix, null).summaryText, "Middle Lane · Completed · Discarded");
 });
