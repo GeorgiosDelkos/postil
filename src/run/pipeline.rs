@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,8 @@ use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
 use crate::run::events::checked_run_number;
 use crate::run::log::{Origin, Run, read_header, run_numbers};
 use crate::run::{
-    Content, Conversation, NewRun, OpenRequest, Place, RequestKind, RunRequest, Runner,
+    Content, Conversation, NewRun, OpenRequest, Place, RequestKind, RequestState, RunRequest,
+    Runner,
 };
 use crate::settings::{CapabilityTier, Settings, TeamMemory};
 use crate::skills;
@@ -105,6 +106,33 @@ pub(crate) fn wait_words(wait: Duration) -> String {
         secs @ 0..60 => format!("{secs} s"),
         secs => format!("{} min", secs / 60),
     }
+}
+
+/// Counts an answer-wait timer as under way while it lives, which tests read.
+#[cfg(test)]
+struct TimerCount(Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(test)]
+impl TimerCount {
+    fn new(count: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(Arc::clone(count))
+    }
+}
+
+#[cfg(test)]
+impl Drop for TimerCount {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A request the request callback was told of as asked ([`Runner::request_opened`]).
+pub(super) struct Asked {
+    request: OpenRequest,
+    item: Option<(WorkKind, u64)>,
+    /// Dropped as the request closes, which wakes its stage's timer, if it has one.
+    _wake: Option<mpsc::Sender<()>>,
 }
 
 /// Execution status of an individual stage inside a pipeline.
@@ -1748,10 +1776,11 @@ impl Runner {
     /// Run `run` of thread `thread_id` asks the engineer request `number`, which nobody
     /// answered for them. The Hub says so of a pipeline's thread
     /// ([`Runner::best_hub_pipelines`]), whichever repository is open, and the request callback
-    /// is told, which notifies the engineer. A pipeline's stage that is still waiting for it
-    /// after [`ANSWER_WAIT`] is stopped ([`Runner::time_out_request`]): nobody may be watching
-    /// a pipeline, Autopilot's least of all. A run of the engineer's own, which they started
-    /// and watch, and their own turn in a pipeline's thread, wait for as long as it takes.
+    /// is told, which notifies the engineer; it is told again once the request is closed
+    /// ([`Runner::request_closed`]). A pipeline's stage that is still waiting for it after
+    /// [`ANSWER_WAIT`] is stopped ([`Runner::time_out_request`]): nobody may be watching a
+    /// pipeline, Autopilot's least of all. A run of the engineer's own, which they started and
+    /// watch, and their own turn in a pipeline's thread, wait for as long as it takes.
     pub(super) fn request_opened(self: &Arc<Self>, thread_id: &str, run: &Arc<Run>, number: usize) {
         let (run_id, request) = {
             let state = run.state();
@@ -1763,25 +1792,63 @@ impl Runner {
         let item = lock(&self.pipelines)
             .get(thread_id)
             .map(|pipeline| (pipeline.kind, pipeline.number));
+        // The stage's timer waits on this channel: closing the request drops its sender
+        // ([`Runner::request_closed`]), which wakes the timer at once to end, so no thread
+        // sleeps out the wait of a request answered long before.
+        let (wake, woken) = if self.is_running_stage(thread_id, &run_id) {
+            let (wake, woken) = mpsc::channel();
+            (Some(wake), Some(woken))
+        } else {
+            (None, None)
+        };
+        let key = (run_id.clone(), number);
+        lock(&self.asked).insert(
+            key.clone(),
+            Asked {
+                request: request.clone(),
+                item,
+                _wake: wake,
+            },
+        );
+        // Answered or withdrawn before it was kept, its closing found nothing to tell of.
+        if run.state().open_request_numbered(number).is_none() {
+            lock(&self.asked).remove(&key);
+            return;
+        }
         if item.is_some() {
             (self.hub_notify)();
         }
-        self.tell_request(&RunRequest {
+        let mut told = RunRequest {
             run_id: run_id.clone(),
             request,
             item,
-            stopped_after: None,
-        });
-        if !self.is_running_stage(thread_id, &run_id) {
+            state: RequestState::Asked,
+        };
+        self.tell_request(&told);
+        // Closed while it was told of, its closing may have come before what it was told
+        // made (its Activity entry): it is told again, now that it is there.
+        if !lock(&self.asked).contains_key(&key) {
+            told.state = RequestState::Closed;
+            self.tell_request(&told);
             return;
         }
+        let Some(woken) = woken else {
+            return;
+        };
         let wait = *lock(&self.answer_wait);
         let runner = Arc::downgrade(self);
         let thread = thread_id.to_owned();
+        #[cfg(test)]
+        let counted = TimerCount::new(&self.answer_timers);
         let timer = std::thread::Builder::new()
             .name("answer-wait".to_owned())
             .spawn(move || {
-                std::thread::sleep(wait);
+                #[cfg(test)]
+                let _counted = counted;
+                // Closed, or the runner gone, the sender is dropped: nothing more to do.
+                if woken.recv_timeout(wait) != Err(mpsc::RecvTimeoutError::Timeout) {
+                    return;
+                }
                 let stopped = runner
                     .upgrade()
                     .is_some_and(|runner| runner.time_out_request(&thread, &run_id, number, wait));
@@ -1852,7 +1919,7 @@ impl Runner {
             run_id: run_id.to_owned(),
             request,
             item: Some(item),
-            stopped_after: Some(waited),
+            state: RequestState::Unanswered(waited),
         });
         true
     }
@@ -1865,11 +1932,49 @@ impl Runner {
         }
     }
 
-    /// A request of a run of thread `thread_id` was answered or withdrawn: the Hub no longer
-    /// says that its pipeline waits, if it was one's.
-    pub(super) fn request_closed(&self, thread_id: &str) {
+    /// Request `number` of run `run_id` of thread `thread_id` was answered or withdrawn, or
+    /// all of that run's (`None`) closed with its turn or a Stop (closing the project closes
+    /// them all, [`Runner::close_all_requests`]): each the request callback was told of as
+    /// asked is told of as closed, which marks its Activity entry read, its stage's timer
+    /// ends, and the Hub no longer says that its pipeline waits, if it was one's.
+    pub(super) fn request_closed(&self, thread_id: &str, run_id: &str, number: Option<usize>) {
+        let closed: Vec<((String, usize), Asked)> = {
+            let mut asked = lock(&self.asked);
+            let keys: Vec<(String, usize)> = asked
+                .keys()
+                .filter(|(run, asked)| run == run_id && number.is_none_or(|n| n == *asked))
+                .cloned()
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| asked.remove_entry(&key))
+                .collect()
+        };
+        if closed.is_empty() {
+            return;
+        }
         if lock(&self.pipelines).contains_key(thread_id) {
             (self.hub_notify)();
+        }
+        self.tell_closed(closed);
+    }
+
+    /// Every request the request callback was told of as asked and not yet as closed is
+    /// told of as closed: the project or app closes, which ends their runs without a turn's
+    /// end or a Stop ([`Runner::close`]).
+    pub(super) fn close_all_requests(&self) {
+        let closed: Vec<((String, usize), Asked)> = lock(&self.asked).drain().collect();
+        self.tell_closed(closed);
+    }
+
+    /// Tells the request callback that each of `closed` is closed.
+    fn tell_closed(&self, closed: Vec<((String, usize), Asked)>) {
+        for ((run_id, _), asked) in closed {
+            self.tell_request(&RunRequest {
+                run_id,
+                request: asked.request,
+                item: asked.item,
+                state: RequestState::Closed,
+            });
         }
     }
 

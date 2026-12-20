@@ -3066,6 +3066,20 @@ fn a_repository_is_watched_once_a_sync_of_it_landed_here() {
     assert_eq!(fake.hub.watched_repos(), []);
 }
 
+/// Request `number` of run `run_id` of `item`'s pipeline, as it is asked.
+fn asked(run_id: &str, number: usize, item: (WorkKind, u64)) -> crate::run::RunRequest {
+    crate::run::RunRequest {
+        run_id: run_id.to_owned(),
+        request: crate::run::OpenRequest {
+            number,
+            kind: crate::run::RequestKind::Question,
+            title: "Which one?".to_owned(),
+        },
+        item: Some(item),
+        state: crate::run::RequestState::Asked,
+    }
+}
+
 /// A run of an item's pipeline that waits for the engineer is news for them: an unread entry
 /// of the feed, in its own words, that goes to no listener (Autopilot acts on GitHub's changes
 /// only). An item the Hub does not show raises nothing (issue #271).
@@ -3077,7 +3091,7 @@ fn a_run_waiting_for_the_engineer_raises_an_unread_event_for_its_item() {
         .hub
         .raise_for_engineer(
             &fake.repo,
-            (WorkKind::PullRequest, 5),
+            &asked("R2", 0, (WorkKind::PullRequest, 5)),
             HubEventKind::AgentWaits,
             said.clone(),
         )
@@ -3095,9 +3109,64 @@ fn a_run_waiting_for_the_engineer_raises_an_unread_event_for_its_item() {
     );
     let absent = fake.hub.raise_for_engineer(
         &fake.repo,
-        (WorkKind::Issue, 5),
+        &asked("R2", 1, (WorkKind::Issue, 5)),
         HubEventKind::AgentWaits,
         said,
     );
     assert_eq!(absent, None, "no issue 5 in the snapshot");
+}
+
+/// The entry of a request that waits is marked read once the request closes, and stays in
+/// the feed; one of a stage stopped as nobody answered stays unread (issue #286).
+#[test]
+fn a_closed_request_marks_its_waiting_entry_read_and_keeps_it() {
+    let fake = watching_a_draft("hub-agent-waits-closed");
+    let item = (WorkKind::PullRequest, 5);
+    let waits = |run: &str, number| {
+        fake.hub
+            .raise_for_engineer(
+                &fake.repo,
+                &asked(run, number, item),
+                HubEventKind::AgentWaits,
+                "An agent asks you".to_owned(),
+            )
+            .expect("the pull request is in the snapshot")
+    };
+    let first = waits("R2", 0);
+    let second = waits("R2", 1);
+    let other = waits("R3", 0);
+    let read = |id: &str| {
+        lock(&fake.hub.inner)
+            .events
+            .all()
+            .into_iter()
+            .find(|event| event.id == id)
+            .expect("kept in the feed")
+            .read
+    };
+
+    fake.hub.close_request(&fake.repo, "R2", 1);
+    assert!(read(&second.id));
+    assert!(!read(&first.id), "another request of the run waits still");
+    assert!(!read(&other.id), "a request of another run waits still");
+    assert_eq!(lock(&fake.hub.inner).events.unread_count(), 2);
+
+    // Closed again, or one never raised, it changes nothing.
+    fake.hub.close_request(&fake.repo, "R2", 1);
+    fake.hub.close_request(&fake.repo, "R9", 0);
+    assert_eq!(lock(&fake.hub.inner).events.unread_count(), 2);
+
+    let stopped = fake
+        .hub
+        .raise_for_engineer(
+            &fake.repo,
+            &asked("R2", 0, item),
+            HubEventKind::AgentStopped,
+            "Stopped".to_owned(),
+        )
+        .unwrap();
+    fake.hub.close_request(&fake.repo, "R2", 0);
+    assert!(read(&first.id));
+    assert!(!read(&stopped.id), "the stop is news to read");
+    assert_eq!(lock(&fake.hub.inner).events.all().len(), 4);
 }

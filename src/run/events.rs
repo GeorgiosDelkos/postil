@@ -262,7 +262,10 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         (Event::Question(question), None) => Some(question.number),
         _ => None,
     };
-    let withdrawn = matches!(event, Event::Withdrawn { .. });
+    let withdrawn = match &event {
+        Event::Withdrawn { number } => Some(*number),
+        _ => None,
+    };
     if let Some(run) = &run {
         // The agent names files in the worktree it works in.
         let root = root_path.as_path();
@@ -295,8 +298,13 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         }
         if let Some(number) = opened {
             runner.request_opened(id, run, number);
-        } else if withdrawn {
-            runner.request_closed(id);
+        } else if let Some(number) = withdrawn {
+            let run_id = run.state().header.id.clone();
+            runner.request_closed(id, &run_id, Some(number));
+        } else if ends_turn {
+            // A request still open as its turn ends waits for nobody any more.
+            let run_id = run.state().header.id.clone();
+            runner.request_closed(id, &run_id, None);
         }
     }
     // Dropped outside the lock: dropping an agent waits for its process to be reaped.

@@ -1804,25 +1804,28 @@ pub(crate) fn notify_events(events: &[HubEvent], level: NotificationLevel) {
     }
 }
 
-/// What the Activity feed and the notification say of `request`, and as which event.
-pub(crate) fn request_summary(request: &crate::run::RunRequest) -> (HubEventKind, String) {
+/// What the Activity feed and the notification say of `request`, and as which event; `None`
+/// for one closed, which is news of nothing.
+pub(crate) fn request_summary(request: &crate::run::RunRequest) -> Option<(HubEventKind, String)> {
+    use crate::run::{RequestKind, RequestState};
     let title = shortened(&request.request.title, 80);
-    match (request.stopped_after, request.request.kind) {
-        (Some(waited), _) => (
+    match (request.state, request.request.kind) {
+        (RequestState::Closed, _) => None,
+        (RequestState::Unanswered(waited), _) => Some((
             HubEventKind::AgentStopped,
             format!(
                 "Stopped: nobody answered \u{201c}{title}\u{201d} within {}",
                 crate::run::pipeline::wait_words(waited)
             ),
-        ),
-        (None, crate::run::RequestKind::Question) => (
+        )),
+        (RequestState::Asked, RequestKind::Question) => Some((
             HubEventKind::AgentWaits,
             format!("An agent asks you: \u{201c}{title}\u{201d}"),
-        ),
-        (None, crate::run::RequestKind::Permission) => (
+        )),
+        (RequestState::Asked, RequestKind::Permission) => Some((
             HubEventKind::AgentWaits,
             format!("An agent asks you to allow \u{201c}{title}\u{201d}"),
-        ),
+        )),
     }
 }
 

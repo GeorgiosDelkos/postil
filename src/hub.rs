@@ -855,6 +855,11 @@ struct Inner {
     seen: Option<crate::repo::FileStamp>,
     events: EventStore,
     event_seq: u64,
+    /// The id of the entry of each request a run waits for the engineer's answer to, by its
+    /// repository path, run id and number, until the request closes
+    /// ([`HubManager::raise_for_engineer`]). Only in memory: a run's requests close with
+    /// this process.
+    waits: HashMap<(String, String, usize), String>,
     /// How the scheduler last said to sync ([`HubManager::sync_due`]); `None` until it has,
     /// when Autopilot is taken as off.
     pace: Option<SyncPace>,
@@ -1022,6 +1027,7 @@ impl HubManager {
                 // clock did since (`ev-<time>-<seq>`).
                 event_seq: events.highest_seq(),
                 events,
+                waits: HashMap::new(),
                 pace: None,
             })),
             on_events: Arc::new(Mutex::new(None)),
@@ -1307,20 +1313,42 @@ impl HubManager {
         );
     }
 
-    /// Raises `event_kind`, said as `summary`, for the issue or pull request `item` of
-    /// `repo_path`: a run of its pipeline waits for the engineer, or was stopped as nobody
-    /// answered it. Unread, it counts in the Activity bell; it goes to no listener, as it is
+    /// Raises `event_kind`, said as `summary`, for the issue or pull request of `request`'s
+    /// pipeline in `repo_path`: its run waits for the engineer's answer to it, or was stopped
+    /// as nobody answered it. Unread, it counts in the Activity bell, until the request
+    /// closes for one that waits ([`Self::close_request`]); it goes to no listener, as it is
     /// no change on GitHub for Autopilot to act on. Returns it, for the caller's desktop
-    /// notification, or `None` when the Hub does not show the item (as [`Self::raise_here`]).
+    /// notification, or `None` for a run of no pipeline's item, or when the Hub does not show
+    /// the item (as [`Self::raise_here`]).
     pub(crate) fn raise_for_engineer(
         &self,
         repo_path: &str,
-        item: (WorkKind, u64),
+        request: &crate::run::RunRequest,
         event_kind: HubEventKind,
         summary: String,
     ) -> Option<HubEvent> {
-        self.add_event(repo_path, item, event_kind, Some(summary))
-            .map(|(event, _)| event)
+        let item = request.item?;
+        let (event, _) = self.add_event(repo_path, item, event_kind, Some(summary))?;
+        if event_kind == HubEventKind::AgentWaits {
+            let key = (
+                repo_path.to_owned(),
+                request.run_id.clone(),
+                request.request.number,
+            );
+            lock(&self.inner).waits.insert(key, event.id.clone());
+        }
+        Some(event)
+    }
+
+    /// Request `number` of run `run_id` of `repo_path` was answered, withdrawn or stopped: the
+    /// entry that said it waits ([`Self::raise_for_engineer`]) is marked read, and stays in
+    /// the feed.
+    pub(crate) fn close_request(&self, repo_path: &str, run_id: &str, number: usize) {
+        let key = (repo_path.to_owned(), run_id.to_owned(), number);
+        let raised = lock(&self.inner).waits.remove(&key);
+        if let Some(id) = raised {
+            self.mark_events_read(Some(&id));
+        }
     }
 
     /// Adds `event_kind` of `item` (its kind and number) of `repo_path` as the snapshot holds
