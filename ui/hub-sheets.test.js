@@ -41,6 +41,7 @@ test("what Autopilot did is said in plain words, never by the server's names", (
     skippedForkPr: "Skipped: from a fork",
     skippedNeedsDecision: "Skipped: needs your decision",
     skippedConflictingPr: "Skipped: has conflicts",
+    skippedBlocked: "Skipped: blocked",
     droppedPending: "No longer needed",
     openedPullRequest: "Opened a draft pull request",
     pushedFix: "Pushed the fix",

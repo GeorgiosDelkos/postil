@@ -5,7 +5,7 @@
 // from the other's where it began. The lanes are drawn again only when what they show changed;
 // a running clock alone is written in place.
 
-import { agentLogoIcon, el, keepFocus, uiIcon } from "./dom.js";
+import { agentLogoIcon, el, keepFocus, uiIcon, webUrl } from "./dom.js";
 import { byRepository, repoHues, repoOf, repoSections } from "./line-groups.js";
 import {
   LINE_GROUPS,
@@ -144,6 +144,11 @@ function trackNode(lane, nowSecs, range, rise = 0) {
   head.title = lane.why;
   head.append(uiIcon(headIconName(lane)));
   track.append(head);
+  // What blocks an issue stands where its next stages would (#296): it does not go on before.
+  if (lane.blocked) {
+    track.append(blockedNode(lane.blocked));
+    return track;
+  }
   lane.next.forEach((stage, index) => {
     const step = el("span", "line-next");
     step.style.setProperty("--at", String(index + 1));
@@ -152,6 +157,21 @@ function trackNode(lane, nowSecs, range, rise = 0) {
     track.append(step);
   });
   return track;
+}
+
+// "Blocked by api#4", a link to the blocking issue's page when there is one. Its click opens
+// that page alone, not the lane too.
+function blockedNode(blocked) {
+  const href = webUrl(blocked.url);
+  const node = el(href ? "a" : "span", "line-blocked");
+  if (href) {
+    node.href = href;
+    node.rel = "noopener noreferrer";
+    node.addEventListener("click", (event) => event.stopPropagation());
+  }
+  node.title = blocked.title;
+  node.append(uiIcon("alertCircle"), el("span", "line-blocked-text", blocked.text));
+  return node;
 }
 
 export function lineView({ host, onOpen, onClear, onStop, onRange }) {

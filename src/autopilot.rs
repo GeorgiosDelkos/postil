@@ -74,6 +74,9 @@ pub(crate) enum AutopilotOutcome {
     SkippedNeedsDecision,
     /// Skipped because the PR has merge conflicts that require human resolution.
     SkippedConflictingPr,
+    /// Skipped because the issue is blocked ([`HubItem::is_blocked`]): it is taken up once a
+    /// sync finds it ready, which raises an update.
+    SkippedBlocked,
     /// A deferred plan let go of before it launched: its item is gone or no longer calls for
     /// it, or its repository is no longer monitored.
     DroppedPending,
@@ -243,7 +246,8 @@ pub(crate) struct PendingAutopilot {
 ///   one under way is not settled, and its failure on the same commit raises no new event).
 /// - A review: the same commit, not turned back into a draft unless Postil opened it
 ///   (`opened_here`, [`reviews_pull_request`]). A new commit plans its own.
-/// - An issue's plan or implementation: the rule still picks the issue (its label, priority).
+/// - An issue's plan or implementation: the rule still picks the issue (its label, priority),
+///   and nothing blocks it since.
 ///
 /// An item that gained a label from the ignore list is passed over, as a new event would be,
 /// and so is one whose rule was turned off since.
@@ -277,10 +281,12 @@ pub(crate) fn pending_still_applies(
         AutopilotRule::ImplementEasyIssue => {
             hub::decision_label_match(&now.labels).is_none()
                 && matches_implement_label(now, settings).is_some()
+                && !now.is_blocked()
         }
         AutopilotRule::PlanIssue => {
             settings.auto_plan_high_priority_issues
                 && matches!(now.priority, Priority::P0 | Priority::P1)
+                && !now.is_blocked()
         }
     }
 }
@@ -1510,6 +1516,9 @@ fn evaluate_issue_event(
     ignored: Option<String>,
     current_user: Option<&str>,
 ) -> Option<RuleMatch> {
+    if item.is_blocked() {
+        return blocked_skip(item, settings);
+    }
     // Check decision labels on any issue carrying the auto-implement label *before* requiring
     // `Lane::Easy`, since triage downgrades decision-labeled issues out of `Easy`: recording
     // `SkippedNeedsDecision` makes the skip visible in the audit trail.
@@ -1586,6 +1595,37 @@ fn evaluate_issue_event(
     }
 
     None
+}
+
+/// What a rule that would take up `item`, a blocked issue, records of it: the issue waits, and
+/// the sync that finds it ready raises the update that takes it up. Nothing for an issue no
+/// rule would take up.
+fn blocked_skip(item: &HubItem, settings: &AutopilotSettings) -> Option<RuleMatch> {
+    let rule = if has_implement_label(item, settings).is_some() {
+        AutopilotRule::ImplementEasyIssue
+    } else if settings.auto_plan_high_priority_issues
+        && matches!(item.priority, Priority::P0 | Priority::P1)
+    {
+        AutopilotRule::PlanIssue
+    } else {
+        return None;
+    };
+    let by = item
+        .blocked_by
+        .iter()
+        .find(|blocker| blocker.source != hub::BlockerSource::Label)
+        .map_or_else(
+            || "its `blocked` label".to_owned(),
+            |blocker| blocker.reference.clone(),
+        );
+    Some(RuleMatch::Skip {
+        rule,
+        outcome: AutopilotOutcome::SkippedBlocked,
+        detail: format!(
+            "Issue #{} is blocked by {by}: left until it is ready",
+            item.number
+        ),
+    })
 }
 
 fn is_conflicting_pr(item: &HubItem) -> bool {

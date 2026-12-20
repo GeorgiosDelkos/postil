@@ -1,6 +1,7 @@
 //! Multi-repo Agentic Developer Hub: monitored repositories (`hub.json`), background GitHub
 //! issue/PR sync, `hippius-mem` recall enrichment, and cached priority/lane triage.
 
+pub(crate) mod blocked;
 pub(crate) mod eval;
 pub(crate) mod events;
 mod pipelines;
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use blocked::{BlockerSource, IssueBlocker};
 pub(crate) use events::{EventStore, HubEvent, HubEventKind, standing_event, standing_events};
 pub(crate) use pipelines::{
     HubPipelineSummary, HubPipelineWaiting, PipelineBrief, attach_pipelines_with_repos,
@@ -173,6 +175,12 @@ pub(crate) struct HubItem {
     /// in the cache, so a restart before `gh` lists it does not count it either.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) created_here: bool,
+    /// What holds this issue back, as the last full fetch found it ([`blocked::mark_blocked`]):
+    /// its `blocked` label, the open issues its body says it is blocked by or depends on, and
+    /// those GitHub's issue dependencies say block it. Empty for one that is ready, and for a
+    /// pull request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) blocked_by: Vec<IssueBlocker>,
     /// Active or most recent lane pipeline working on this item (populated dynamically on view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline: Option<HubPipelineSummary>,
@@ -211,6 +219,12 @@ pub(crate) struct HubItem {
 }
 
 impl HubItem {
+    /// Whether this is an issue something holds back ([`Self::blocked_by`]): Up next does not
+    /// recommend starting it, and Autopilot leaves it.
+    pub(crate) fn is_blocked(&self) -> bool {
+        self.kind == WorkKind::Issue && !self.blocked_by.is_empty()
+    }
+
     /// Applies a completed background AI evaluation onto this item's priority, score, and lane,
     /// enforcing deterministic triage safety rails (decision labels, P0/P1 items, and large PRs
     /// are never downgraded to Easy Lane).
@@ -502,6 +516,9 @@ pub(crate) const PENDING_RETRY: Duration = Duration::from_secs(30);
 
 /// The longest backoff after a failed sync, in seconds.
 const MAX_BACKOFF_SECS: u64 = 900;
+
+/// The sync interval before the scheduler has said one ([`SyncPace`]): the settings' default.
+const DEFAULT_SYNC_INTERVAL_SECS: u64 = 600;
 
 /// The longest a repository goes without a full issue and pull request fetch, whatever the
 /// events `ETag` says: GitHub's events feed carries no check run or status events and can lag.
@@ -916,6 +933,9 @@ pub(crate) struct HubManager {
     /// How long a sync waits for another window's sync of the same repository
     /// ([`cache::hold_fetch`]): [`cache::FETCH_WAIT`], shorter in tests.
     fetch_wait: Duration,
+    /// What queries found of the issues that issues' bodies name, for every repository's
+    /// sync, kept for the sync interval ([`blocked::BlockerCache`]).
+    blockers: Arc<Mutex<blocked::BlockerCache>>,
 }
 
 /// The most repositories that sync at once ([`HubManager::sync_slots`]).
@@ -1038,6 +1058,7 @@ impl HubManager {
             cache_writes: Arc::new(Mutex::new(())),
             events_writes: Arc::new(Mutex::new(())),
             fetch_wait: cache::FETCH_WAIT,
+            blockers: Arc::new(Mutex::new(blocked::BlockerCache::default())),
         }
     }
 
@@ -3062,18 +3083,13 @@ impl HubManager {
         // highest-priority items instead of spawning 50+ CLI subprocesses at once.
         let mut items = Vec::with_capacity(issues.len() + prs.len());
         for issue in issues {
-            items.push(evaluate_issue(
-                path,
-                &repo_name,
-                issue,
-                Vec::new(),
-                &components,
-            ));
+            items.push(evaluate_issue(path, &repo_name, issue, vec![], &components));
         }
         // A pull request's CI excerpt is given back as the items land (`carry_sync_state`).
         for pr in prs {
             items.push(evaluate_pr(path, &repo_name, pr, Vec::new(), &components));
         }
+        self.mark_blocked((&gh, &search_path), &repo, &mut items, &prev_by_key);
 
         // Cap recalls per sync (not only on cold sync) so large repos spread hippius-mem lookups
         // across cycles instead of spawning 100+ CLI subprocesses on the second sync.
@@ -3108,6 +3124,33 @@ impl HubManager {
             etag: new_etag,
             adopted: None,
         })
+    }
+
+    /// Marks what blocks each issue of `items`, `repo`'s, with one GraphQL query through `gh`,
+    /// found on `search_path` ([`blocked::mark_blocked`]): what was found of a named issue is
+    /// kept for the sync interval, for every repository's fetch.
+    fn mark_blocked(
+        &self,
+        (gh, search_path): (&Path, &std::ffi::OsStr),
+        repo: &Repo,
+        items: &mut [HubItem],
+        prev_by_key: &HashMap<(WorkKind, u64), HubItem>,
+    ) {
+        let interval_secs = lock(&self.inner)
+            .pace
+            .map_or(DEFAULT_SYNC_INTERVAL_SECS, |pace| pace.interval_secs);
+        blocked::mark_blocked(
+            items,
+            prev_by_key,
+            blocked::Asking {
+                ask: |host: &str, query: &str| {
+                    github::graphql(gh, repo.root(), search_path, host, query).ok()
+                },
+                cache: &self.blockers,
+                keep_secs: interval_secs,
+                now: now_secs(),
+            },
+        );
     }
 
     fn recall_batch(

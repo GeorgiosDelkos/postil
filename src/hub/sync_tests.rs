@@ -15,6 +15,7 @@ dir=$(dirname "$0")
 echo "$*" >> "$dir/calls"
 case "$1 $2" in
 "api -i") key=api ;;
+"api graphql") key=graphql ;;
 "issue list") key=issues ;;
 "pr list") key=prs ;;
 "issue create") key=create; cat > "$dir/create.body" ;;
@@ -92,6 +93,13 @@ impl Fake {
             drop(sender.send(events.to_vec()));
         }));
         let repo = repo.root().to_string_lossy().into_owned();
+        // GitHub reads the repository's issue dependencies, and none blocks an issue: one
+        // not read would hold every new issue as blocked.
+        fs::write(
+            dir.path().join("bin/graphql.out"),
+            r#"{"data":{"own":{"issues":{"nodes":[]}}}}"#,
+        )
+        .unwrap();
         Self {
             dir,
             repo,
@@ -174,7 +182,7 @@ fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
     // No item yet tells the repository's host, which `gh api` needs: no check, no etag.
     assert_eq!(first.events_etag, None);
     assert!(
-        !fake.calls().iter().any(|call| call.starts_with("api")),
+        !fake.calls().iter().any(|call| call.starts_with("api -i")),
         "{:?}",
         fake.calls()
     );
@@ -203,7 +211,7 @@ fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
     assert_eq!(
         fake.calls()
             .iter()
-            .filter(|call| call.starts_with("api"))
+            .filter(|call| call.starts_with("api -i"))
             .collect::<Vec<_>>(),
         ["api -i repos/{owner}/{repo}/events?per_page=1 --hostname github.com"]
     );
@@ -228,19 +236,28 @@ fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
             .filter(|call| call.starts_with("issue list"))
             .count()
     };
+    let queries = || {
+        fake.calls()
+            .iter()
+            .filter(|call| call.starts_with("api graphql"))
+            .count()
+    };
     let before = lists();
+    let asked = queries();
     let third = fake.sync(false);
     assert_eq!(lists(), before, "a 304 skips the lists");
+    assert_eq!(queries(), asked, "and the blockers' query");
     assert_eq!(third.items.len(), 2);
 
     // Forced, the lists are fetched whatever the events say; the check still sends its
     // etag, so an unchanged feed costs no rate limit.
     fake.sync(true);
     assert_eq!(lists(), before + 1);
+    assert_eq!(queries(), asked + 1, "one blockers' query a full fetch");
     let last_check = fake
         .calls()
         .into_iter()
-        .rfind(|call| call.starts_with("api"))
+        .rfind(|call| call.starts_with("api -i"))
         .unwrap();
     assert!(
         last_check.contains("If-None-Match: W/\"2\""),
@@ -3169,4 +3186,63 @@ fn a_closed_request_marks_its_waiting_entry_read_and_keeps_it() {
     assert!(read(&first.id));
     assert!(!read(&stopped.id), "the stop is news to read");
     assert_eq!(lock(&fake.hub.inner).events.all().len(), 4);
+}
+
+/// The fake's GraphQL reply for o/web, whose #6 says "Blocked on api#4": api#4 is `state`.
+fn blockers_reply(state: &str) -> String {
+    format!(
+        r#"{{"data":{{"own":{{"issues":{{"nodes":[{{"number":6,"blockedBy":{{"nodes":[]}}}}]}}}},"r0":{{"i4":{{"state":"{state}"}}}}}}}}"#
+    )
+}
+
+#[test]
+fn a_blocked_issue_is_held_until_its_blocker_closes_and_then_said_ready() {
+    let fake = Fake::new("hub-blocked");
+    fake.answer(
+        "issues",
+        r#"[{"number":6,"title":"Due dates","url":"https://github.com/o/web/issues/6","body":"**Blocked on o/api#4**: no due date yet","updatedAt":"2026-12-01T00:00:00Z"}]"#,
+        "",
+        0,
+    );
+    fake.answer("prs", "[]", "", 0);
+    fake.answer("graphql", &blockers_reply("OPEN"), "", 0);
+    let first = fake.sync(true);
+    assert_eq!(first.error, None);
+    let blockers = &first.items[0].blocked_by;
+    assert_eq!(blockers.len(), 1, "{blockers:?}");
+    assert_eq!(blockers[0].reference, "api#4");
+    assert_eq!(
+        blockers[0].url.as_deref(),
+        Some("https://github.com/o/api/issues/4")
+    );
+    let asked = fake
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("api graphql"))
+        .collect::<Vec<_>>();
+    assert_eq!(asked.len(), 1, "one query for the repository");
+    assert!(asked[0].contains("--hostname github.com"), "{}", asked[0]);
+    // The cache keeps what blocks it, as the next start shows it.
+    let cached = load_repo_cache(&Repo::open(Path::new(&fake.repo)).unwrap()).unwrap();
+    assert_eq!(cached.items[0].blocked_by, *blockers);
+
+    // GitHub not answering keeps it blocked: a failure is never read as ready.
+    fake.answer("graphql", "", "error connecting to api.github.com", 1);
+    lock(&fake.hub.blockers).forget();
+    let offline = fake.sync(true);
+    assert_eq!(offline.items[0].blocked_by, *blockers);
+    assert!(fake.events.try_recv().is_err(), "nothing changed");
+
+    // Its blocker closed: the next full fetch past the sync interval finds it ready, and says so.
+    fake.answer("graphql", &blockers_reply("CLOSED"), "", 0);
+    lock(&fake.hub.blockers).forget();
+    let ready = fake.sync(true);
+    assert_eq!(ready.items[0].blocked_by, []);
+    let events = fake
+        .events
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].event_kind, HubEventKind::IssueUpdated);
+    assert_eq!(events[0].summary, "Ready: api#4 closed");
 }

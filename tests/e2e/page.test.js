@@ -2062,6 +2062,98 @@ test("with two repositories, the one not open starts its lane and is answered in
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
 });
 
+// #296: postil-playground-web#6 is blocked on postil-playground-api#4. Up next says so, linked
+// to the blocking issue, after what is ready to start; its item recommends nothing, and still
+// starts on "Start anyway".
+test("a blocked issue says what blocks it, linked, and starts only anyway", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const hour = (ago) => new Date(Date.now() - ago * 3_600_000).toISOString();
+  const api4 = "https://github.com/GeorgiosDelkos/postil-playground-api/issues/4";
+  const issue = (number, title, extra = {}) => ({
+    repoPath: "/web",
+    repoName: "web",
+    kind: "issue",
+    number,
+    title,
+    url: `https://github.com/GeorgiosDelkos/postil-playground-web/issues/${number}`,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: number === 6 ? 80 : 10,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: hour(number),
+    updatedAt: hour(number),
+    ...extra,
+  });
+  const blockedBy = [{ source: "reference", reference: "postil-playground-api#4", url: api4 }];
+  const items = [
+    issue(6, "Show each loan's due date", { blockedBy, labels: ["blocked"] }),
+    issue(2, "Round the fees once"),
+  ];
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/web", name: "web", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const started = [];
+  await page.route(/\/api\/lane\/start/, (route) => {
+    started.push(JSON.parse(route.request().postData()).number);
+    return route.fulfill({ json: { id: "R20", lane: "easy", number: 6, kind: "issue" } });
+  });
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  const link = laneOf(page, "issue:/web::6").locator("a.line-blocked");
+  await link.waitFor();
+  assert.equal(await link.textContent(), "Blocked by postil-playground-api#4");
+  assert.equal(await link.getAttribute("href"), api4);
+  assert.match(await link.getAttribute("title"), /postil-playground-api#4/);
+  assert.equal(await laneOf(page, "issue:/web::2").locator(".line-blocked").count(), 0);
+  // The ready one first, though the blocked one ranks higher.
+  const order = await hub
+    .locator(".line-lane")
+    .evaluateAll((lanes) => lanes.map((lane) => lane.dataset.unifiedId));
+  assert.ok(order.indexOf("issue:/web::2") < order.indexOf("issue:/web::6"), JSON.stringify(order));
+
+  await openLane(page, "issue:/web::6");
+  const dock = hub.locator(".hub-stage-workbench > .dock");
+  const blocked = dock.locator("a.hub-blocked");
+  await blocked.waitFor();
+  assert.equal(await blocked.getAttribute("href"), api4);
+  assert.equal(await blocked.textContent(), "Blocked by postil-playground-api#4");
+  const anyway = dock.locator("button.pill", { hasText: "Start anyway · Easy" });
+  await anyway.waitFor();
+  assert.equal(await dock.locator(".dock-main", { hasText: /Implement|Start/ }).count(), 0);
+  await anyway.click();
+  await page.locator("#toast").getByText("Started Easy lane for web #6").waitFor();
+  assert.deepEqual(started, [6]);
+
+  // A ready issue is recommended as ever.
+  await openLane(page, "issue:/web::2");
+  await dock.locator(".dock-main", { hasText: "Implement · Easy" }).waitFor();
+  assert.equal(await dock.locator(".hub-blocked").count(), 0);
+});
+
 // #311: with two repositories, a pull request of the one not open is merged from its Merge
 // stage in place: the merge goes to that repository's runner by its path and the thread's id,
 // a refusal there is said in the stage, no switch is offered or made, and the open project

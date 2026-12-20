@@ -754,6 +754,55 @@ pub(crate) fn list_prs(program: &Path, dir: &Path, search_path: &OsStr) -> Resul
     })
 }
 
+/// Runs GraphQL `query` on `host` (`gh api graphql`) from `dir`, and gives GitHub's reply: its
+/// `data`, and its `errors` when part of the query failed. `gh` exits with an error then too
+/// (a repository not found, or not readable), and what it printed is the reply all the same.
+///
+/// # Errors
+///
+/// [`Error::GitHub`] when `gh` could not run, or printed no reply (not signed in, offline).
+pub(crate) fn graphql(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    host: &str,
+    query: &str,
+) -> Result<Value> {
+    let query_arg = format!("query={query}");
+    let args = [
+        "api",
+        "graphql",
+        "--hostname",
+        host,
+        "-f",
+        query_arg.as_str(),
+    ];
+    let exit = run_exit(
+        program,
+        dir,
+        search_path,
+        &args,
+        None,
+        Keep::Head(max_output()),
+    )?;
+    let reply = (!exit.cut)
+        .then(|| serde_json::from_slice::<Value>(&exit.stdout).ok())
+        .flatten()
+        .filter(|reply| reply.get("data").is_some() || reply.get("errors").is_some());
+    reply.ok_or_else(|| {
+        let stderr = String::from_utf8_lossy(&exit.stderr);
+        let said = message_end(stderr.trim());
+        Error::GitHub {
+            command: "gh api graphql".to_owned(),
+            message: if said.is_empty() {
+                "it printed no reply".to_owned()
+            } else {
+                said.into_owned()
+            },
+        }
+    })
+}
+
 /// Reads the unified diff of pull request `number` via `gh pr diff`.
 ///
 /// # Errors
@@ -1478,38 +1527,7 @@ fn run_keeping(
         command: format!("gh {}", args[..args.len().min(2)].join(" ")),
         message,
     };
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(dir)
-        // Strip inherited git repository overrides so `gh`'s internal git lookups target `dir`.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE")
-        // Credential helpers and `git`, which gh runs, are found by the login shell's PATH.
-        .env("PATH", search_path)
-        // Never a question on a terminal there is none of: gh fails and says why instead.
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("NO_COLOR", "1");
-    // A gh that closed its output is waited for, not killed: it may still be finishing.
-    let limits = child::Limits {
-        timeout: GH_TIMEOUT,
-        stdout: keep,
-        stderr: Some(Keep::Head(max_output())),
-        end_group: false,
-    };
-    let exit = match child::run(&mut command, input.map(str::as_bytes), &limits, None) {
-        child::Outcome::Exited(exit) => exit,
-        child::Outcome::NotStarted(error) => return Err(failed(error.to_string())),
-        child::Outcome::TimedOut => {
-            return Err(failed(format!(
-                "timed out after {} s",
-                GH_TIMEOUT.as_secs()
-            )));
-        }
-    };
+    let exit = run_exit(program, dir, search_path, args, input, keep)?;
     let Some(status) = exit.status else {
         return Err(failed("could not wait for it to exit".to_owned()));
     };
@@ -1536,6 +1554,56 @@ fn run_keeping(
         )));
     }
     Ok(stdout)
+}
+
+/// Runs `gh` as [`run_keeping`] does, and gives how it exited, whatever its status: an error
+/// only when it could not start or did not end within `GH_TIMEOUT`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`run`'s five, and what to keep of a long output"
+)]
+fn run_exit(
+    program: &Path,
+    dir: &Path,
+    search_path: &OsStr,
+    args: &[&str],
+    input: Option<&str>,
+    keep: Keep,
+) -> Result<child::Exit> {
+    let failed = |message: String| Error::GitHub {
+        command: format!("gh {}", args[..args.len().min(2)].join(" ")),
+        message,
+    };
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(dir)
+        // Strip inherited git repository overrides so `gh`'s internal git lookups target `dir`.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        // Credential helpers and `git`, which gh runs, are found by the login shell's PATH.
+        .env("PATH", search_path)
+        // Never a question on a terminal there is none of: gh fails and says why instead.
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("NO_COLOR", "1");
+    // A gh that closed its output is waited for, not killed: it may still be finishing.
+    let limits = child::Limits {
+        timeout: GH_TIMEOUT,
+        stdout: keep,
+        stderr: Some(Keep::Head(max_output())),
+        end_group: false,
+    };
+    match child::run(&mut command, input.map(str::as_bytes), &limits, None) {
+        child::Outcome::Exited(exit) => Ok(exit),
+        child::Outcome::NotStarted(error) => Err(failed(error.to_string())),
+        child::Outcome::TimedOut => Err(failed(format!(
+            "timed out after {} s",
+            GH_TIMEOUT.as_secs()
+        ))),
+    }
 }
 
 /// The most of a failed command's output an error message holds.
