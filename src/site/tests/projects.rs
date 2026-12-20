@@ -393,6 +393,73 @@ fn the_last_project_reopens_only_when_the_settings_ask_and_it_still_opens() {
     );
 }
 
+/// Opening a project the Hub does not list lists it, selected, in `hub.json`, so the page,
+/// reloading into it, shows its issues: from the page, or named on the command line. The
+/// last project reopened at start is not, so one the engineer removed stays off the Hub
+/// until they open it again; nor is one the Hub cannot sync, or one a benchmark opens.
+#[test]
+fn opening_a_project_lists_it_on_the_hub_but_reopening_the_last_at_start_does_not() {
+    let github = TempRepo::new("hub-open-github");
+    github.git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
+    let local = TempRepo::new("hub-open-local");
+    let site = github.empty_site();
+    let key = site_root(&github.root);
+    let saved = || fs::read_to_string(github.config().join("hub.json")).unwrap_or_default();
+    let listed = |site: &Site| site.hub.is_monitored(&key);
+    let recent = github.config().join("recent.json");
+    recent::record(&recent, Path::new(&key)).unwrap();
+    let raw: RawSettings =
+        serde_json::from_value(serde_json::json!({ "reopenLastProject": true })).unwrap();
+    let reopen = Settings::try_from(raw).unwrap();
+
+    open_at_start(&site, None, &reopen).unwrap();
+    assert_eq!(get_json(&site, "postil://localhost/api/repo")["root"], key);
+    assert!(!listed(&site), "the last project, reopened by itself");
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/open",
+        &open_request(&local.root),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !site.hub.is_monitored(&site_root(&local.root)),
+        "no GitHub remote"
+    );
+
+    let (status, body) = post(
+        &site,
+        "postil://localhost/api/open",
+        &open_request(&github.root),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(listed(&site));
+    let hub = get_json(&site, "postil://localhost/api/hub");
+    assert!(hub.to_string().contains(&key), "{hub}");
+    assert!(saved().contains(&key), "{}", saved());
+
+    site.hub.remove_repo(&key);
+    open_at_start(&site, None, &reopen).unwrap();
+    assert!(!listed(&site), "removed, and not opened again");
+    open_at_start(&site, Some(&github.root), &reopen).unwrap();
+    assert!(listed(&site), "named on the command line");
+
+    let bench = Site::new(
+        Some(&local.config()),
+        None,
+        Some("a.rs"),
+        no_agents(),
+        quiet(),
+    );
+    let (status, body) = post(
+        &bench,
+        "postil://localhost/api/open",
+        &open_request(&github.root),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!listed(&bench), "a benchmark changes no list");
+}
+
 /// A full pool of real projects gives up one with nothing under way, and none that has a
 /// pipeline waiting at its Plan Gate: closed, the gate could not be answered here, and would
 /// no longer own its item in this process.

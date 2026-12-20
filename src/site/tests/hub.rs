@@ -1087,6 +1087,26 @@ fn a_retry_of_the_queue_does_not_wait_for_a_launch_under_way() {
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
     assert_eq!(view["entries"], serde_json::json!([]), "nothing launched");
+    // The page lists what waits, and what it would do.
+    let queued = &view["pending"][0];
+    assert_eq!(queued["number"], 5, "{view}");
+    assert_eq!(queued["kind"], "issue", "{view}");
+    assert_eq!(queued["title"], "Fix the typo", "{view}");
+    assert_eq!(queued["rule"], "implementEasyIssue", "{view}");
+    assert_eq!(
+        queued["url"], "https://github.com/org/bg-b/issues/5",
+        "{view}"
+    );
+    assert!(
+        queued["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("postil:auto")),
+        "{view}"
+    );
+    assert!(
+        queued["queuedAt"].as_u64().is_some_and(|at| at > 0),
+        "{view}"
+    );
     drop(launching);
 
     site.drain_pending_autopilot();
@@ -1126,8 +1146,47 @@ fn an_event_while_autopilot_is_paused_is_queued_and_launched_once_resumed() {
     site.drain_pending_autopilot();
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 0, "{view}");
+    assert_eq!(view["pending"], serde_json::json!([]), "{view}");
     assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 5);
+}
+
+/// Turned off while paused, Autopilot keeps what it queued, as its sheet says, and launches it
+/// once it is on again, checked again as any queued plan is.
+#[test]
+fn a_launch_queued_while_paused_waits_through_a_turn_off() {
+    let repo = TempRepo::new("autopilot-paused-off");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 6, "Fix the typo");
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    pause_autopilot(&site, true);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-6", &issue)],
+        std::slice::from_ref(&issue),
+    );
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+
+    // The sheet's Turn off: off, and no longer paused.
+    turn_autopilot(&site, false);
+    pause_autopilot(&site, false);
+    assert!(!site.drain_pending_autopilot(), "off: nothing launched");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pending"][0]["number"], 6, "{view}");
+
+    // Turned on, the catch-up passes over what waits in the queue, which launches once: not
+    // once for the queue and again for the catch-up.
+    turn_autopilot(&site, true);
+    site.catch_up_autopilot();
+    assert_eq!(launches_of(&site, 6), 0, "{}", get_json(&site, AUTOPILOT));
+    site.drain_pending_autopilot();
+    site.catch_up_autopilot();
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 0, "{view}");
+    assert_eq!(launches_of(&site, 6), 1, "{view}");
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 6);
 }
 
 #[test]
@@ -4174,6 +4233,38 @@ fn a_rule_switched_on_catches_up_alone() {
     });
     assert!(!site.catch_up_autopilot(), "idle");
     assert_eq!(launches_of(&site, 25), 0);
+}
+
+/// The rules chosen while Autopilot is off start nothing; turned on, it catches up under the
+/// rules as they were left, not as they were before.
+#[test]
+fn the_rules_chosen_while_off_are_the_ones_the_turn_on_catches_up() {
+    let repo = TempRepo::new("autopilot-catch-up-rules-off");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    turn_autopilot(&site, false);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 24, "Fix the typo in the fee note");
+    let mut other = sample_auto_issue(&path, 25, "Fix the typo in the tooltip");
+    other.labels = vec!["typo".to_owned(), "postil:build".to_owned()];
+    site.hub.seed_snapshot(&path, vec![issue, other]);
+
+    set_autopilot(&site, |ap| {
+        ap["autoImplementLabel"] = serde_json::json!("postil:build");
+    });
+    assert!(!site.catch_up_autopilot(), "off: nothing to catch up");
+    assert_eq!(entries_of(&site), 0);
+
+    turn_autopilot(&site, true);
+    assert!(!site.catch_up_autopilot());
+    assert_eq!(launches_of(&site, 25), 1, "{}", get_json(&site, AUTOPILOT));
+    assert_eq!(
+        launches_of(&site, 24),
+        0,
+        "the label it had before is not taken up"
+    );
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 25);
 }
 
 /// A pause leaves the catch-up to the resume.

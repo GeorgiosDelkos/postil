@@ -817,6 +817,7 @@ const hub = hubView({
   },
   findPlanForIssue: (repoPath, number) => plan.findForIssue(repoPath, number),
   getActiveRepoPath: () => (state.projectOpen ? (state.repo?.root ?? null) : null),
+  getActiveRepo: () => (state.projectOpen ? (state.repo ?? null) : null),
   getPipelines: () => pipelineGate.pipelines(),
   getThreads: () => runs.knownThreads(),
   getRuns: () => runs.knownViews(),
