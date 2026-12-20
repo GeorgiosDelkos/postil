@@ -1480,6 +1480,60 @@ test("Autopilot's rules are chosen while it is off, and its sheet says what turn
   );
 });
 
+test("the launches Autopilot queued while paused are counted on its button and listed in its sheet", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const now = Math.floor(Date.now() / 1000);
+  const queued = {
+    repoPath: "/r",
+    repoName: "playground",
+    kind: "issue",
+    number: 14,
+    title: "Fix the typo in the fee note",
+    url: "https://github.com/o/playground/issues/14",
+    rule: "implementEasyIssue",
+    reason: "Easy issue #14 carries `autopilot`",
+    queuedAt: now - 120,
+  };
+  await page.route("**/api/autopilot", (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        paused: true,
+        activeCount: 0,
+        pendingCount: 1,
+        pending: [queued],
+        entries: [],
+      },
+    }),
+  );
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  const button = hub.locator('.hub-autopilot-btn[title="Autopilot: paused · 1 waiting"]');
+  await button.waitFor();
+  assert.equal(await button.locator(".dock-count").textContent(), "1");
+  await button.click();
+  const sheet = page.locator("#hub-autopilot");
+  await sheet.getByRole("heading", { name: "Autopilot is paused" }).waitFor();
+  assert.match(
+    await sheet.locator(".hub-ap-queue-note").textContent(),
+    /^1 launch waits for Resume\. Resumed, it starts within the limits, each checked first against its item as it then stands, and dropped if it no longer applies\. Turned off, it waits until Autopilot is on again\.$/,
+  );
+  const row = sheet.locator(".hub-ap-queued");
+  assert.deepEqual(
+    await row.evaluate((node) => [
+      node.querySelector(".hub-ap-title").textContent,
+      node.querySelector(".hub-ap-why").textContent,
+      node.querySelector(".hub-ap-outcome").textContent,
+    ]),
+    [
+      "playground #14 · Fix the typo in the fee note",
+      "Build labelled issues · Easy issue #14 carries autopilot",
+      "Waiting: paused",
+    ],
+  );
+  assert.equal(await sheet.locator(".sheet-none").count(), 0, "not said to have done nothing");
+});
+
 test("a pull request marked ready stays ready when a reply from before its sync comes back, and a mode chosen keeps the focus", async (t) => {
   const { page } = await openProject(t, "plain");
   const pr = {

@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  autopilotDockLabel,
   autopilotIdle,
+  autopilotQueueSays,
   autopilotOutcome,
   autopilotReasonIsMarkdown,
   autopilotRule,
@@ -102,5 +104,51 @@ test("off, the Autopilot sheet says what turning it on would take up", () => {
     autopilotTurnOnSays(some),
     "Turned on, it first takes up what is open now under: Review pull requests, " +
       "Fix my failing checks, Build labelled issues (postil:auto). Change them under Rules first.",
+  );
+});
+
+test("the Autopilot button counts what waits in the queue, paused or off too", () => {
+  const queued = {
+    repoName: "playground",
+    number: 13,
+    rule: "implementEasyIssue",
+    reason: "Easy issue #13 carries `autopilot`",
+  };
+  assert.equal(autopilotDockLabel(null), "Autopilot: off");
+  assert.equal(
+    autopilotDockLabel({ enabled: true, activeCount: 0, pendingCount: 0 }),
+    "Autopilot: active",
+  );
+  assert.equal(
+    autopilotDockLabel({ enabled: true, activeCount: 1, pendingCount: 1, pending: [queued] }),
+    "Autopilot: 2 in hand",
+  );
+  assert.equal(
+    autopilotDockLabel({ enabled: true, paused: true, pendingCount: 1, pending: [queued] }),
+    "Autopilot: paused · 1 waiting",
+  );
+  assert.equal(
+    autopilotDockLabel({ enabled: true, paused: true, pendingCount: 0 }),
+    "Autopilot: paused",
+  );
+  assert.equal(
+    autopilotDockLabel({ enabled: false, pendingCount: 2 }),
+    "Autopilot: off · 2 waiting",
+  );
+});
+
+test("the Autopilot sheet says what becomes of the launches that wait", () => {
+  assert.equal(autopilotQueueSays(null), null);
+  assert.equal(autopilotQueueSays({ enabled: true, paused: true, pendingCount: 0 }), null);
+  const paused = autopilotQueueSays({ enabled: true, paused: true, pendingCount: 1 });
+  assert.match(paused, /^1 launch waits for Resume\. Resumed, it starts within the limits/);
+  assert.match(paused, /Turned off, it waits until Autopilot is on again\.$/);
+  assert.match(
+    autopilotQueueSays({ enabled: false, pendingCount: 2 }),
+    /^2 launches wait for Autopilot to be turned on\. Then they start/,
+  );
+  assert.match(
+    autopilotQueueSays({ enabled: true, paused: false, pendingCount: 1 }),
+    /^1 launch waits to start, tried again until it can/,
   );
 });

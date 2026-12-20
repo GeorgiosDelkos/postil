@@ -1087,6 +1087,26 @@ fn a_retry_of_the_queue_does_not_wait_for_a_launch_under_way() {
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
     assert_eq!(view["entries"], serde_json::json!([]), "nothing launched");
+    // The page lists what waits, and what it would do.
+    let queued = &view["pending"][0];
+    assert_eq!(queued["number"], 5, "{view}");
+    assert_eq!(queued["kind"], "issue", "{view}");
+    assert_eq!(queued["title"], "Fix the typo", "{view}");
+    assert_eq!(queued["rule"], "implementEasyIssue", "{view}");
+    assert_eq!(
+        queued["url"], "https://github.com/org/bg-b/issues/5",
+        "{view}"
+    );
+    assert!(
+        queued["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("postil:auto")),
+        "{view}"
+    );
+    assert!(
+        queued["queuedAt"].as_u64().is_some_and(|at| at > 0),
+        "{view}"
+    );
     drop(launching);
 
     site.drain_pending_autopilot();
@@ -1126,8 +1146,42 @@ fn an_event_while_autopilot_is_paused_is_queued_and_launched_once_resumed() {
     site.drain_pending_autopilot();
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 0, "{view}");
+    assert_eq!(view["pending"], serde_json::json!([]), "{view}");
     assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 5);
+}
+
+/// Turned off while paused, Autopilot keeps what it queued, as its sheet says, and launches it
+/// once it is on again, checked again as any queued plan is.
+#[test]
+fn a_launch_queued_while_paused_waits_through_a_turn_off() {
+    let repo = TempRepo::new("autopilot-paused-off");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 6, "Fix the typo");
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    pause_autopilot(&site, true);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-6", &issue)],
+        std::slice::from_ref(&issue),
+    );
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+
+    // The sheet's Turn off: off, and no longer paused.
+    turn_autopilot(&site, false);
+    pause_autopilot(&site, false);
+    assert!(!site.drain_pending_autopilot(), "off: nothing launched");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pending"][0]["number"], 6, "{view}");
+
+    turn_autopilot(&site, true);
+    site.drain_pending_autopilot();
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 0, "{view}");
+    assert_eq!(launches_of(&site, 6), 1, "{view}");
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 6);
 }
 
 #[test]

@@ -228,6 +228,88 @@ export function autopilotTurnOnSays(rules) {
     : `Turned on, it first takes up what is open now under: ${on.join(", ")}. Change them under Rules first.`;
 }
 
+// The launches that wait in Autopilot's queue, as `api/autopilot` lists them; an older server
+// gives only their count.
+function queuedOf(ap) {
+  return Array.isArray(ap?.pending) ? ap.pending : [];
+}
+
+function queuedCount(ap) {
+  return Math.max(ap?.pendingCount ?? 0, queuedOf(ap).length);
+}
+
+// What the dock's Autopilot button says: its state and, running, the pipelines in hand, or
+// what waits in its queue while it is paused or off.
+export function autopilotDockLabel(ap) {
+  const state = !ap?.enabled ? "off" : ap.paused ? "paused" : "active";
+  const waiting = queuedCount(ap);
+  if (state === "active") {
+    const inHand = (ap?.activeCount ?? 0) + waiting;
+    return inHand > 0 ? `Autopilot: ${inHand} in hand` : "Autopilot: active";
+  }
+  return waiting > 0 ? `Autopilot: ${state} · ${waiting} waiting` : `Autopilot: ${state}`;
+}
+
+// What becomes of the queued launches, said over their list: they start once Autopilot runs
+// again, each checked first against its item as it then stands.
+export function autopilotQueueSays(ap) {
+  const waiting = queuedCount(ap);
+  if (!ap || waiting === 0) return null;
+  const launches = waiting === 1 ? "1 launch waits" : `${waiting} launches wait`;
+  const checked =
+    "each checked first against its item as it then stands, and dropped if it no longer applies";
+  if (!ap.enabled) {
+    return `${launches} for Autopilot to be turned on. Then ${waiting === 1 ? "it starts" : "they start"}, ${checked}.`;
+  }
+  if (ap.paused) {
+    return `${launches} for Resume. Resumed, ${waiting === 1 ? "it starts" : "they start"} within the limits, ${checked}. Turned off, ${waiting === 1 ? "it waits" : "they wait"} until Autopilot is on again.`;
+  }
+  // Running, what waits is tried again for room, quota, its checks or its evaluation; the
+  // history says what each waits for.
+  return `${launches} to start, tried again until ${waiting === 1 ? "it can" : "they can"}, ${checked}.`;
+}
+
+// One launch that waits in the queue: the item, then the rule and why it would launch, then
+// what it waits for and since when. The row opens its item.
+function queuedRow(sheet, ap, queued, openItem) {
+  const item = [queued.repoName, queued.number ? `#${queued.number}` : ""]
+    .filter(Boolean)
+    .join(" ");
+  const rule = autopilotRule(queued.rule);
+  const title = [item, queued.title].filter(Boolean).join(" · ") || rule;
+  const row = el("button", "sheet-row hub-ap-entry hub-ap-queued");
+  row.type = "button";
+  row.dataset.focusKey = `ap-queued:${queued.repoPath ?? ""}:${queued.number ?? ""}:${queued.rule ?? ""}`;
+  const text = el("span", "hub-ap-text");
+  const name = el("span", "hub-ap-title", title);
+  name.title = title;
+  const why = el("span", "hub-ap-why");
+  why.title = [rule, queued.reason].filter(Boolean).join(" · ");
+  if (rule) why.append(el("span", "hub-ap-rule", rule));
+  if (rule && queued.reason) why.append(" · ");
+  if (queued.reason) {
+    why.append(
+      fillInlineMarkdown(el("span", "hub-ap-detail"), queued.reason, {
+        files: false,
+        links: false,
+      }),
+    );
+  }
+  text.append(name, why);
+  const waits = !ap.enabled ? "Waiting: off" : ap.paused ? "Waiting: paused" : "Waiting to start";
+  row.append(
+    dot("you"),
+    text,
+    el("span", "sheet-row-say hub-ap-outcome tone-you", waits),
+    el("span", "sheet-row-say num", formatAge(queued.queuedAt ?? "")),
+  );
+  row.addEventListener("click", () => {
+    sheet.close();
+    openItem(queued);
+  });
+  return row;
+}
+
 // `ap` is `api/autopilot`'s state, or null before it is read; `rules` the settings' own part;
 // `openItem` opens the issue or pull request an entry is about.
 export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openItem }) {
@@ -238,15 +320,24 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
       : ap.paused
         ? "Autopilot is paused"
         : "Autopilot is on";
+  // What turning it on would take up, then what waits in the queue and what becomes of it,
+  // over the history of what was done.
+  const rows = [];
+  const turnOn = ap && !ap.enabled ? autopilotTurnOnSays(rules) : null;
+  if (turnOn) rows.push(el("p", "hub-ap-note", turnOn));
+  const queue = autopilotQueueSays(ap);
+  if (queue) {
+    rows.push(el("p", "hub-ap-note hub-ap-queue-note", queue));
+    rows.push(...queuedOf(ap).map((queued) => queuedRow(sheet, ap, queued, openItem)));
+  }
   const entries = (ap?.entries ?? [])
     .slice(0, 12)
     .map((entry) => autopilotRow(sheet, entry, openItem));
-  if (entries.length === 0) {
-    entries.push(el("p", "sheet-none", autopilotIdle(ap, rules)));
+  rows.push(...entries);
+  if (entries.length === 0 && !queue) {
+    rows.push(el("p", "sheet-none", autopilotIdle(ap, rules)));
   }
-  const note = ap && !ap.enabled ? autopilotTurnOnSays(rules) : null;
-  if (note) entries.unshift(el("p", "hub-ap-note", note));
-  sheet.body.replaceChildren(...entries);
+  sheet.body.replaceChildren(...rows);
   const actions = [pill("Rules", openRules, { key: "ap-rules", icon: "sliders" })];
   if (ap?.enabled) {
     actions.push(

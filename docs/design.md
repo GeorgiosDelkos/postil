@@ -2232,7 +2232,15 @@ engineer turns on one by one.
   Markdown (a failure's as plain text, being an error's own words); then the outcome in
   plain words ("Started", "Waiting for a free slot", "Skipped: label") and its age. An
   outcome or rule of a newer server that the page has no words for is said by its name,
-  spaced out (`ui/hub-sheets.js`, `autopilotOutcome`).
+  spaced out (`ui/hub-sheets.js`, `autopilotOutcome`). The launches that wait in the queue
+  (`api/autopilot`'s `pending`, each with its item as it was queued, the rule, the plan's
+  reason and when it was queued) are counted at the button's corner and in its label, paused
+  or off too ("Autopilot: paused · 1 waiting", `autopilotDockLabel`), and listed over the
+  history, each a row that opens its item and says what it waits for ("Waiting: paused"),
+  under a line that says what becomes of them (`autopilotQueueSays`, issue #275): resumed,
+  or once Autopilot is turned on again, they start within the limits, each checked first
+  against its item as it then stands and dropped if it no longer applies; turned off, they
+  are kept, not dropped, and wait until it is on again.
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
   kept in the background: opened without a window of its own, with no symbol index. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too
