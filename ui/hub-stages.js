@@ -692,7 +692,8 @@ export function markReadyAsk(standing) {
 // to be read. The focus leaving it, or [`ARMED_FOR_MS`] passing, takes the question back.
 // `armKey` names the pull request (`markReadyArmKey`): a redraw between the two clicks draws
 // it still asking, so the second click answers rather than asks again (dom.js,
-// `actOnSecondClick`).
+// `actOnSecondClick`). Only while it asks the same: a review that ends between the clicks
+// asks anew, and the second click must not answer a question that was never read.
 // Both wordings lie in the button, one over the other (cockpit.css, `.mark-ready-text`), so
 // it keeps its width. Its `key` is the same whether it leads or not, so that the focus a
 // redraw gives back by key never lands on it from another main button. `checksRan` is whether
@@ -730,7 +731,7 @@ export function markReadyPill({
   );
   const disarm = () => button.classList.remove("is-armed");
   actOnSecondClick(button, {
-    armKey,
+    armKey: armKey === null ? null : `${armKey}?${markReadyAsk(standing)}`,
     confirmAfter: CONFIRM_AFTER_MS,
     hold: false,
     clock,

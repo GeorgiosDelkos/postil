@@ -1002,9 +1002,9 @@ test("Mark ready drawn again between its two clicks still asks, and its second c
     let now = 0;
     const ran = [];
     const pr = { repoPath: "/r", number: 7 };
-    const make = (armKey = markReadyArmKey(pr)) =>
+    const make = (armKey = markReadyArmKey(pr), standing = { state: "none" }) =>
       markReadyPill({
-        standing: { state: "none" },
+        standing,
         armKey,
         run: () => ran.push(armKey),
         clock: () => now,
@@ -1028,6 +1028,14 @@ test("Mark ready drawn again between its two clicks still asks, and its second c
     // Another pull request's Mark ready is not armed by this one's click.
     click(make());
     assert.ok(!make(markReadyArmKey({ repoPath: "/r", number: 8 })).names.has("is-armed"));
+    // Nor is the same number in another repository.
+    assert.ok(!make(markReadyArmKey({ repoPath: "/s", number: 7 })).names.has("is-armed"));
+    // A review that ends between the clicks asks anew: the question shown was never read.
+    const asksAnew = make(markReadyArmKey(pr), { state: "open", findings: 2 });
+    assert.ok(!asksAnew.names.has("is-armed"), "another question is asked anew");
+    now += CONFIRM_AFTER_MS;
+    click(asksAnew);
+    assert.deepEqual(ran, [markReadyArmKey(pr)], "its first click only asks");
     // Left past the time it asks for, the one drawn again asks once more.
     now += ARMED_FOR_MS;
     const late = make();
