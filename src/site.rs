@@ -891,6 +891,71 @@ impl Site {
         Ok(runner)
     }
 
+    /// The runner a page's request addressed to the repository at `path` goes to (issues #301,
+    /// #302): the open project's when `path` is it, else the background pool's, which `make`
+    /// makes when none is live, as Autopilot's starts do ([`Site::runner_for_repo`]). Starting
+    /// work there never switches the open project; an answer reaches whichever runner holds
+    /// the run. A run id is a runner's own, so the repository and the id together address a
+    /// run, and the same id in two repositories never meets.
+    ///
+    /// Only the open project and the repositories the Hub follows are reached: a page cannot
+    /// make or drive a runner in any folder it names.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotWatched`] for another repository, [`Error::NoSuchRequest`] when `make` is
+    /// false and no runner of the window's is live there (so no run of it waits), and as
+    /// [`Repo::open`] and [`Site::runner_for_repo`].
+    pub(crate) fn watched_runner(&self, path: &str, make: bool) -> Result<Arc<Runner>> {
+        let repo = self.watched_repo(path)?;
+        if make {
+            self.runner_for_repo(repo.root())
+        } else {
+            self.live_runner_at(repo.root()).ok_or(Error::NoSuchRequest)
+        }
+    }
+
+    /// The repository at `path` when it is the open project or one the Hub follows, by its
+    /// root: what [`Site::watched_runner`] may reach.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotWatched`] for any other folder, and as [`Repo::open`].
+    pub(crate) fn watched_repo(&self, path: &str) -> Result<Repo> {
+        let given = Path::new(path);
+        let open_root = self.repo().ok().map(|repo| repo.root().to_path_buf());
+        let same = |a: &Path, b: &Path| {
+            a == b
+                || a.canonicalize()
+                    .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+        };
+        let is_open = |root: &Path| open_root.as_deref().is_some_and(|open| same(open, root));
+        if !is_open(given) && !self.hub.holds_repo(path) {
+            return Err(Error::NotWatched {
+                path: given.to_path_buf(),
+            });
+        }
+        let repo = Repo::open(given)?;
+        // The root too, not only the folder given: a subdirectory is refused unless its
+        // repository's root is followed.
+        let root = repo.root();
+        if !is_open(root) && !self.hub.holds_repo(&root.to_string_lossy()) {
+            return Err(Error::NotWatched {
+                path: given.to_path_buf(),
+            });
+        }
+        Ok(repo)
+    }
+
+    /// The runner of the repository a request's `?repo=` names ([`Site::watched_runner`]), or
+    /// the open project's when it names none, as before there were background runners.
+    pub(crate) fn runner_in(&self, query: &str, make: bool) -> Result<Arc<Runner>> {
+        match query_param(query, "repo")? {
+            Some(path) => self.watched_runner(&path, make),
+            None => self.open_project(|project| Arc::clone(&project.runner)),
+        }
+    }
+
     /// Every live project's root and runner: the open one, then the background pool's. Read
     /// under both locks at once, as a switch moves a project between the two
     /// ([`Site::commit_open_project`]): read one after the other, a project switched meanwhile

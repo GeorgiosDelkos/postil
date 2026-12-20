@@ -275,7 +275,7 @@ fn init_inside_a_repository_opens_it_and_makes_no_repository_within() {
     assert_eq!(info["root"], site_root(&repo.root));
 }
 
-fn percent_encode_query(text: &str) -> String {
+pub(super) fn percent_encode_query(text: &str) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {

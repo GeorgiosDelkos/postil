@@ -1254,7 +1254,7 @@ function unreviewedSays(standing) {
   return `${found} ${found === 1 ? "finding" : "findings"} open`;
 }
 
-// `mergesHere`: Postil's Merge… is offered, as the work that opened the pull request can merge
+// `mergesHere`: Postil's Merge is offered, as the work that opened the pull request can merge
 // it; else it is merged on GitHub. An issue's own thread is that work when it holds the record.
 function buildMergeStage({
   prItem,
@@ -1300,7 +1300,7 @@ function buildMergeStage({
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`.trim();
     // Postil merges only what a thread of its own opened (docs/design.md, "A pull request is
-    // merged from the work that opened it"): the words follow the dock's Merge….
+    // merged from the work that opened it"): the words follow the dock's Merge.
     subline =
       (mergesHere ?? Boolean(pr))
         ? "Regular merge commit · deletes the local branch & retires item"
@@ -1504,7 +1504,7 @@ function buildPrTimeline(item, nowMs) {
     reviewCiNext: reviewCi.next,
     hasPr: true,
     skippedByLocalEnd: false,
-    // As the Merge stage's dock offers Merge… (hub-view.js, `availableEmbeddedKeyForStage`).
+    // As the Merge stage's dock offers Merge (hub-view.js, `availableEmbeddedKeyForStage`).
     mergesHere: Boolean(item.isActiveRepo && prMergeKey(item)),
   });
   stages.push(reviewCi, merge);

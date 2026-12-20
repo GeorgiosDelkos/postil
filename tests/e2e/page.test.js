@@ -1741,6 +1741,192 @@ test("with two repositories a group's lanes stand by repository, each under its 
   assert.equal(await page.locator("#hub .line-repo-group").count(), 2);
 });
 
+// #301, #302: with two repositories, work on the one that is not open never switches to it. A
+// lane of its issue starts in its background runner (the route names it), the Hub stays on the
+// item, and a signal offers Open; a permission its run waits on is answered over the Hub, by
+// the keyboard, the answer routed to that repository by name and run id.
+test("with two repositories, the one not open starts its lane and is answered in place, never opened", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const hour = (ago) => new Date(Date.now() - ago * 3_600_000).toISOString();
+  const startedAt = Date.now() - 60_000;
+  const issue = (number, title, extra = {}) => ({
+    repoPath: "/api",
+    repoName: "api",
+    kind: "issue",
+    number,
+    title,
+    url: `https://github.com/o/api/issues/${number}`,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: hour(number),
+    updatedAt: hour(number),
+    ...extra,
+  });
+  const waits = {
+    id: "R8",
+    lane: "easy",
+    status: "running",
+    currentStage: 0,
+    stages: [
+      {
+        index: 0,
+        kind: "implement",
+        label: "Implementer",
+        agent: "Fake",
+        status: "running",
+        runId: "R9",
+        startedAt,
+      },
+    ],
+    activeRunId: "R9",
+    createdAt: startedAt,
+    prReviewSubmitted: false,
+    writablePr: false,
+    waiting: { runId: "R9", kind: "permission", title: "Edit src/a.rs", agent: "Fake", startedAt },
+  };
+  const items = [
+    issue(5, "Round the fees once"),
+    issue(6, "Split the slot lock", { pipeline: waits }),
+  ];
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const opens = [];
+  await page.route(/\/api\/(open|init)$/, (route) => {
+    opens.push(route.request().postData());
+    return route.fulfill({ status: 500, body: "no switch here" });
+  });
+  const sent = [];
+  const keep = (route) => {
+    const url = new URL(route.request().url());
+    // The bridge serves each site under a prefix of its own: the route is what follows it.
+    const path = url.pathname.replace(/^.*?\/api\//, "/api/");
+    sent.push({ path, repo: url.searchParams.get("repo"), body: route.request().postData() });
+  };
+  await page.route(/\/api\/lane\/start/, (route) => {
+    keep(route);
+    return route.fulfill({ json: { id: "R20", lane: "easy", number: 5, kind: "issue" } });
+  });
+  let answered = false;
+  const run = () => ({
+    id: "R9",
+    agent: "Fake",
+    status: answered ? "running" : "waiting",
+    entries: [
+      {
+        kind: "permission",
+        request: 0,
+        title: "Edit src/a.rs",
+        options: [
+          { id: "allow", name: "Allow", kind: "allow_once" },
+          { id: "reject", name: "Reject", kind: "reject_once" },
+        ],
+      },
+      ...(answered ? [{ kind: "answer", request: 0, option: "allow" }] : []),
+    ],
+  });
+  const reads = [];
+  await page.route(/\/api\/run\?id=R9/, (route) => {
+    reads.push(new URL(route.request().url()).searchParams.get("repo"));
+    return route.fulfill({ json: run() });
+  });
+  await page.route(/\/api\/run\/permission/, (route) => {
+    keep(route);
+    answered = true;
+    return route.fulfill({ json: {} });
+  });
+  const until = async (what, check) => {
+    const deadline = Date.now() + 4000;
+    while (!check() && Date.now() < deadline) await page.waitForTimeout(50);
+    assert.ok(check(), what);
+  };
+
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await openLane(page, "issue:/api::5");
+  await hub.locator(".hub-stage-workbench .dock-main", { hasText: "Implement · Easy" }).click();
+  const toast = page.locator("#toast");
+  await toast.getByText("Started Easy lane for api #5 in the background").waitFor();
+  const open = toast.getByRole("button", { name: "Open" });
+  await open.waitFor();
+  await until("the lane started", () => sent.some((call) => call.path === "/api/lane/start"));
+  const start = sent.find((call) => call.path === "/api/lane/start");
+  assert.equal(start.repo, "/api", "addressed to its repository");
+  assert.equal(JSON.parse(start.body).number, 5);
+  assert.equal("repoPath" in JSON.parse(start.body), false);
+  // Nothing moved: the open project, the Hub, the item on screen.
+  assert.deepEqual(opens, []);
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name);
+  assert.ok(await hub.isVisible());
+  await hub.locator(".hub-item").waitFor();
+
+  // What waits there is answered over the Hub: the item's main button opens the sheet.
+  await openLane(page, "issue:/api::6");
+  const dock = hub.locator(".hub-stage-workbench > .dock");
+  const answer = dock.locator(".dock-main", { hasText: "Answer" });
+  await answer.waitFor();
+  assert.equal(await dock.locator(".pill", { hasText: "Switch to api" }).count(), 1);
+  await answer.focus();
+  await page.keyboard.press("Enter");
+  const sheet = page.locator("#hub-answer");
+  await sheet.locator(".permission-title", { hasText: "Edit src/a.rs" }).waitFor();
+  assert.ok(
+    reads.every((name) => name === "/api"),
+    JSON.stringify(reads),
+  );
+  assert.ok(
+    await page.evaluate(() => Boolean(document.activeElement?.closest("#hub-answer"))),
+    "the focus is in the sheet",
+  );
+  // Closed by the keyboard, it gives the focus back to the button that opened it.
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
+  await page.waitForFunction(() =>
+    document.activeElement?.matches("#hub .hub-stage-workbench > .dock .dock-main"),
+  );
+  assert.ok(await hub.isVisible(), "still on the Hub");
+
+  // Opened again, its key answers: `a` allows once.
+  await page.keyboard.press("Enter");
+  await sheet.locator(".permission-title", { hasText: "Edit src/a.rs" }).waitFor();
+  await page.keyboard.press("a");
+  await until("the answer was sent", () =>
+    sent.some((call) => call.path === "/api/run/permission"),
+  );
+  const sentAnswer = sent.find((call) => call.path === "/api/run/permission");
+  assert.equal(sentAnswer.repo, "/api");
+  assert.deepEqual(JSON.parse(sentAnswer.body), { run: "R9", request: 0, option: "allow" });
+  await sheet.waitFor({ state: "hidden" });
+  assert.deepEqual(opens, [], "answered without opening its repository");
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name);
+});
+
 test("with one repository a group's lanes have no repository head", async (t) => {
   const { drawn } = await timelineByRepository(
     t,
@@ -7869,20 +8055,30 @@ test("Work view shows lifecycle stepper, puts Open PR first for issues, uses Ope
   await view.locator(".runs-more-btn").click();
   await view.locator('button[data-focus-key="apply-local:R80"]', { hasText: "Apply" }).waitFor();
 
-  // Pushed open PR opens its Merge stage, mounts Merge controls, merges with merge commit, and
-  // retires from the timeline with no ghost lane.
+  // Pushed open PR opens its Merge stage, whose Merge merges with merge commit at its second
+  // click, and retires from the timeline with no ghost lane.
   await openLane(page, { hasText: "Lifecycle PR ready to merge" });
   await stageOf(page, "merge").click();
-  await page.locator("#hub").getByRole("button", { name: "Merge…" }).click();
-  const mergeBtn = view.locator('button.is-main[data-focus-key="merge:R81"]');
+  // With no check run and no review, nothing says the merge is next: Merge is at hand, not
+  // leading, as the thread's own Merge while its checks are not clear.
+  const dock = page.locator("#hub .hub-stage-workbench > .dock .dock-acts");
+  const mergeBtn = dock.locator('button[data-focus-key="merge-stage:R81"]');
   await mergeBtn.waitFor();
-  assert.equal(await view.locator(".autopilot-step").count(), 0);
+  assert.equal(await dock.locator(".dock-main").count(), 0);
+  assert.equal(await page.locator("#hub").getByRole("button", { name: "Merge…" }).count(), 0);
   await mergeBtn.click();
   assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
+  await page.waitForTimeout(450);
   await mergeBtn.click();
   await page.evaluate(() => window.postil.runChanged());
   await page.locator("#hub .hub-home").waitFor({ state: "visible" });
   await laneOf(page, "pr:").waitFor({ state: "detached" });
+  // The item left under the focus: it goes to the home, not to the page's body.
+  assert.ok(
+    await page.evaluate(() =>
+      document.querySelector("#hub .hub-home").contains(document.activeElement),
+    ),
+  );
   assert.equal(mergePayloads.length, 1);
   assert.deepEqual(mergePayloads[0], { thread: "R81", method: "merge", cleanup: true });
 });
@@ -8189,7 +8385,13 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   await page.route(/api\/thread\?id=R9[56]/, (route) =>
     route.fulfill({ json: threads[new URL(route.request().url()).searchParams.get("id")] }),
   );
+  // The first merge is refused, as the server refuses one with commits not pushed yet.
+  let refuse = true;
   await page.route("**/api/thread/pr/merge", (route) => {
+    if (refuse) {
+      refuse = false;
+      return route.fulfill({ status: 400, body: "R95 has commits its pull request does not have" });
+    }
     merged.push(JSON.parse(route.request().postData()).thread);
     return route.fulfill({ json: { ok: true } });
   });
@@ -8202,24 +8404,34 @@ test("a pull request an issue's pipeline built and a review read is merged from 
   await stageOf(page, "merge").click();
   await hub.locator('.spine-stage[data-stage-id="merge"][aria-current="step"]').waitFor();
 
-  // One main action: Merge…, to the work that opened the pull request. GitHub is a link by it.
+  // One main action: Merge, by the work that opened the pull request, which merges it from its
+  // thread at the second click. GitHub is a link by it.
   const dock = hub.locator(".hub-stage-workbench > .dock .dock-acts");
-  await dock.locator(".dock-main", { hasText: "Merge…" }).waitFor();
+  const mergeBtn = dock.locator("button.dock-main", { hasText: "Merge" });
+  await mergeBtn.waitFor();
   assert.equal(await dock.locator(".dock-main").count(), 1);
   assert.equal(await dock.getByText("Merge on GitHub").count(), 0);
+  assert.equal(await dock.getByText("Merge…").count(), 0);
+  const twice = async () => {
+    await mergeBtn.click();
+    assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
+    await page.waitForTimeout(450);
+    await mergeBtn.click();
+  };
 
-  // It opens the build's own work, which merges it from its thread.
-  await dock.locator(".dock-main", { hasText: "Merge…" }).click();
-  const view = hub.locator(".hub-stage-wb-embedded");
-  const mergeBtn = view.locator('button.is-main[data-focus-key="merge:R95"]');
-  await mergeBtn.waitFor();
-  assert.equal(await view.getByText("Nothing left here").count(), 0);
-  await mergeBtn.click();
-  await page.waitForTimeout(450);
-  await mergeBtn.click();
+  // Refused: the stage says why, in place, and nothing was merged.
+  await twice();
+  const stage = hub.locator(".hub-stage-workbench");
+  const refusal = stage.locator(".merge-failed", { hasText: "commits its pull request" });
+  await refusal.waitFor();
+  assert.deepEqual(merged, []);
+
+  // Asked again, it merges by the build's thread, not the review's; the refusal is gone.
+  await twice();
   const deadline = Date.now() + WAIT;
   while (merged.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
   assert.deepEqual(merged, ["R95"]);
+  await refusal.waitFor({ state: "detached" });
 });
 
 test("a draft its thread opened, marked ready elsewhere than in the thread, is merged from the thread's work once the Hub reads it ready", async (t) => {

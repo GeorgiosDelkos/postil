@@ -149,7 +149,14 @@ Rules for this app:
   another. A lane opens into the item: its stages in one row
   (`ui/spine-view.js`) over the chosen stage's content. An issue whose lane pipeline was just
   started, or is opened from it, shows the stage that pipeline is at: Plan while it plans or
-  waits at its Plan Gate, else Implement (`issueStageOfPipeline`).
+  waits at its Plan Gate, else Implement (`issueStageOfPipeline`). A lane's button says what
+  its state line asks for: at the Review stage, the step the stage gives as next (Push, Mark
+  ready, Fix, Submit, Answer, Look, Review), not the stage's name (#297). A plan is named
+  "Plan P2" wherever it stands by issues (`planTag`): its id alone reads as a priority tier,
+  and a Plan Judge's proposals are a numbered list, not their P-ids. A plan made for an issue
+  leaves the timeline once a read of its repository made after the plan no longer lists the
+  issue, as the server retires it (`planIsOver`); never while a planner is at it, the
+  repository was never read, or the list may be cut at 100.
 - **An item is one column of 880 px, and says its state first.** A card on top has a light in
   the state's colour and the state in a few words; under it stand the run's steps as beads, the
   pull request's checks as lamps, or the lanes as cards. Everything longer (the plan's text, the
@@ -187,9 +194,21 @@ Rules for this app:
 - **A pull request is merged from the work that opened it.** Its Merge stage's work side is a
   writable pipeline of its own, else the issue's pipeline whose thread opened it, while that
   thread is open or evicted (`openedBy`, `opensHere`, `prMergeKey`), else a thread of its own
-  that still works and is not a read-only review's. With none, Merge… is not offered and Merge
-  on GitHub leads. The Merge stage's line follows the same rule: "Regular merge commit" where
-  Merge… is offered, "Merge it on GitHub" where it is not.
+  that still works and is not a read-only review's. Its Merge merges at once, at its second
+  click within five seconds as every Merge does, through that thread's own merge
+  (`mergeThread`): one action, not a way to the work and then to its thread. As the thread's
+  Merge, it does not take a double click, or Enter held down, for the second click
+  (`CONFIRM_AFTER_MS`, `actOnSecondClick`), and the open project must still be the item's
+  repository when it merges: a run id is its repository's own. It leads only when the pull
+  request is ready, its checks pass and its Review stage says the merge is next; otherwise it
+  stays at hand, and a draft's is disabled until it is marked ready. Why a merge was refused,
+  or failed on GitHub, shows in the stage itself, a refusal until the thread is pushed, marked
+  ready or moves on. With commits to push, conflicts or work out of date, Merge… opens the
+  work, whose dock deals with them. With no such work, Merge is not offered and Merge on
+  GitHub leads. An item of another repository offers to switch to it: the thread's merge acts
+  in the open project's runner only. The item gone once merged, the focus goes to the Hub's
+  home. The Merge stage's line follows the same rule: "Regular merge commit" where Merge is
+  offered, "Merge it on GitHub" where it is not.
 - **Passing checks let a pull request be merged, not reviewed.** A ready pull request whose
   checks pass waits for its merge, but its Review step is done only once it was reviewed (here,
   posted, approved on GitHub, or fixed after a posted review); else the step stays to come and
@@ -394,6 +413,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/hints.js` | What a button does, beside it: the hover text, its place and its shortcut (tested with `node --test`). |
 | `ui/line-model.js`, `ui/line-view.js`, `ui/spine-view.js` | The timeline: which lanes there are and where their stages fall (tested with `node --test`), the lanes drawn, and the row of stages over an opened item. |
 | `ui/palette.js`, `ui/sheet.js`, `ui/hub-sheets.js` | Find or do anything (`Cmd-K`), the frame every sheet shares, and the repositories, Autopilot and activity sheets. |
+| `ui/hub-answer.js` | The sheet over the Hub that answers, in place, a permission request, a question or a plan at its gate of a repository that is not open (issue #302). |
 | `ui/cockpit-parts.js`, `ui/item-frame.js` | What an item's page is made of: the state card, lamps, beads, icons that open what is behind them, pills and buttons that are held to confirm; and the page's frame with its dock and the box to write in. |
 | `ui/plan-helpers.js`, `ui/plan-view.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
 | `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-turns.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
@@ -942,9 +962,34 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   or a question open, its item's pipeline carries `waiting` (the run, `permission` or
   `question`, the tool call or the question's words, the agent and the run's start;
   `HubPipelineWaiting`). The page puts such an item of another repository under You with
-  Answer, says what is asked, and leads to that repository with "Switch to <repo>", where its
-  run is answered (issue #270). A request left open, answered or withdrawn tells the Hub too, a
-  pipeline's thread only. A pipeline another Postil process runs says nothing of it.
+  Answer, and says what is asked (issue #270). **It is answered in place** (owner decision of
+  2026-12-20, issue #302): Answer opens a sheet over the Hub (`ui/hub-answer.js`) with the
+  same permission card, keys (`a`, `⇧a`, `r`) and question form as the open project's pages,
+  read from `GET /api/run?id=R9&repo=<path>` and answered with `POST /api/run/permission` or
+  `/api/run/question` and the same `?repo=`. The answer reaches whichever runner holds the run,
+  the open project's or one kept in the background (`Site::watched_runner`); a bare id goes to
+  the open project's runner, as before, so the same id in two repositories never meets. The
+  sheet takes the focus and gives it back, closed, to the button that opened it. Each read of
+  the Hub tells an open sheet what waits there now (`waitMark`): answered in another window,
+  timed out or asked anew, the sheet reads the run again and says nothing waits any more, or
+  draws the new request; a plan still at its gate is left as drawn, with what was typed for it.
+  The keys answer nothing while the focus is in a field (`input`, `textarea`, `select`,
+  `[contenteditable]`), as on the open project's pages. "Switch to
+  <repo>" stays at its foot and in the item's dock, never needed. A request left open,
+  answered or withdrawn tells the Hub too, a pipeline's thread only. A pipeline another
+  Postil process runs says nothing of it, and is still answered by switching there (its runner
+  is that process's).
+- **A route that names a repository** (`?repo=<path>` on `/api/run` (GET), `/api/run/permission`,
+  `/api/run/question`, `/api/pipelines`, `/api/lane/start`, `/api/lane/resolve-conflicts`,
+  `/api/lane/retry`, `/api/lane/gate/approve` and `/gate/revise`, and the body's `repo` of
+  `/api/lane/gate/discard`) reaches only the open project or a repository the Hub follows, by
+  the path given and by its root: any other folder, a subdirectory of a followed repository
+  included, is refused with 403 (`Error::NotWatched`) before any runner is made. A start, a
+  retry, a gate or a read of its pipelines (the plan sheet's) makes the repository's
+  background runner when none is live, as a gate waits in the pipelines file across a restart;
+  an answer or a run's read never does, as no run of it can wait then. What Postil answers itself or refuses
+  (`auto_answer`, a read-only stage's edits, a pipeline's merge and push) is the runner's, and
+  holds whoever answers.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
   running), a starting agent's too. A run cut short this way ends as failed ("stopped: Postil
   closed the project while it ran"). Not every way out goes through that, and a run such a
@@ -1791,8 +1836,12 @@ engineer turns on one by one.
   kind with its label (`HubPipelineStageSummary`), and the page tells plan, build and review
   stages apart by kind only, as lanes reword their labels. An issue whose pipeline waits at
   its Plan Gate (or drafts its plan) in a repository not open in this window has a Plan stage
-  that leads there ("The plan waits in …", Switch to it), before any Planning Mode plan
-  attached to the issue, which the Gate / Plan toggle still shows (`planGateOf`).
+  that says so ("The plan waits in …"), before any Planning Mode plan attached to the issue,
+  which the Gate / Plan toggle still shows (`planGateOf`). At the gate, "Read the plan" opens
+  the plan over the Hub (`ui/hub-answer.js`): its summary, steps and the judge's verdict, a
+  checkbox per proposal and the instructions' box, approved or sent back with
+  `/api/lane/gate/approve` or `/gate/revise` and `?repo=` (issue #302). One still drafting its
+  plan has nothing to approve yet, and offers Switch to it alone.
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. Only a selected repository has its items listed and is synced on the interval; an
   unselected one shows no items and is synced only by Sync all. Creating an issue from the
@@ -2433,7 +2482,22 @@ engineer turns on one by one.
   window's pause shows here at the next load of the Hub (its window focused, at most every 30
   seconds, or a poll).
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
-  kept in the background: opened without a window of its own, with no symbol index. A project
+  kept in the background: opened without a window of its own, with no symbol index. **Starting
+  work never moves the engineer** (owner decision of 2026-12-20, issue #301): a lane, a
+  conflict resolution or a retry the engineer starts from the Hub for another repository's
+  item is sent with `?repo=` and runs in that repository's background runner; the open
+  project, the view and the scroll stay as they are, and a signal says it started ("Started
+  Easy lane for api #5 in the background") with Open, which switches there to watch it: the
+  pipeline started, or the thread a conflict resolution asked (`startedWorkOf`). The signal
+  (`role="status"`) has Open and Dismiss in the tab order, stands 12 seconds, and does not go
+  while the focus is in it. The
+  lane shows on the Hub under Agents, under its repository's head, and what waits in it under
+  You, as for Autopilot's. That runner's limits on agents and worktrees apply, and Autopilot
+  counts the run among every live runner's. A plan of the Planning Mode already ran in its
+  repository's runner without a switch. What still opens the repository: following a run's stream and
+  its thread's page (the diff, Open PR, Push, a `needsDecision` escalation's answer), which
+  read the open project's runs and threads; and anything of a pipeline another Postil
+  process runs, whose runner no route of this one can reach. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too
   (`keepBackground` on `/api/open`), and opening it again takes it back, run and all. The
   background holds 8; past that, an idle one is closed to make room, and a busy one never is, as

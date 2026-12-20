@@ -3,6 +3,7 @@
 // stage shown needs, drawn here or by the Work and Plan views mounted in it. The dock at the
 // bottom holds the actions of what is on screen, the main one at its right end.
 
+import { answerSheet } from "./hub-answer.js";
 import { openCloseIssueModal } from "./hub-dialogs.js";
 import { openNewSheet } from "./new-sheet.js";
 import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
@@ -71,7 +72,7 @@ import {
   switchPrMode,
   syncRecommendedLane,
 } from "./hub.js";
-import { isPipelineActive, prNumberOf } from "./runs-overview.js";
+import { canRetryPipeline, isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
 import { laneOf, laneTag, lanesOf, plainTitle } from "./line-model.js";
 import { byRepository } from "./line-groups.js";
@@ -160,6 +161,8 @@ export function hubView({
   reposDialogEl,
   autopilotDialogEl,
   eventsDialogEl,
+  // The sheet that answers over the Hub what waits in another repository (issue #302).
+  answerDialogEl = null,
   // Where the top bar keeps the bell.
   activityEl,
   openMenu,
@@ -174,6 +177,9 @@ export function hubView({
   openPipeline,
   chooseFolderForHub,
   launchLane,
+  // `startInRepo(repoPath, route, body)`: work on a pipeline of another repository in its
+  // runner, the open project left as it is (issue #301), such as a retry.
+  startInRepo = null,
   onPlanIssue,
   findPlanForIssue,
   getActiveRepoPath = () => null,
@@ -235,6 +241,8 @@ export function hubView({
     planSubModeByItem: new Map(),
     reviewSubModeByItem: new Map(),
     mergeSubModeByItem: new Map(),
+    // Why the last merge asked from an item's Merge stage was refused, by item ID.
+    mergeRefusedByItem: new Map(),
     // Whether each issue had a pull request when last drawn (`prArrivals`).
     hadPrByItem: new Map(),
     // The item whose review was asked for and has not started yet.
@@ -319,6 +327,33 @@ export function hubView({
     void Promise.resolve(openPipeline({ repoPath, pipelineId, runId })).catch((error) =>
       onError(String(error?.message ?? error)),
     );
+  }
+
+  // Answers in place what waits in another repository (issue #302): a sheet over the Hub,
+  // whose answer goes to the runner that holds the run. Closed, it gives the focus back to
+  // the button that opened it, or to the item's main button drawn again in its place.
+  const answers = answerDialogEl
+    ? answerSheet({
+        dialogEl: answerDialogEl,
+        onSwitch: goToPipeline,
+        onAnswered: (text) => {
+          onNotice?.(text);
+          refreshInBackground();
+        },
+        onError: (text) => onError(text),
+        focusBack: () => hubEl.querySelector(".hub-stage-workbench > .dock .dock-main")?.focus(),
+      })
+    : null;
+  const answerElsewhere = (what) =>
+    answers ? (event) => void answers.open(what, event?.currentTarget ?? null) : null;
+
+  // Retries a failed or stopped pipeline of another repository in its runner (issue #301).
+  async function retryElsewhere(item, pipe) {
+    try {
+      await startInRepo(item.repoPath, "api/lane/retry", { pipeline: pipe.id });
+    } catch (error) {
+      onError(String(error?.message ?? error));
+    }
   }
 
   // An item's text for the draw's digest, kept per item object: a keystroke in the search
@@ -465,6 +500,8 @@ export function hubView({
     onItems?.(ui.data);
     onBadgeChange?.(ui.data?.items?.length ?? 0);
     drawBell((ui.data?.events ?? []).filter((event) => !event.read).length);
+    // What waits under an open answer sheet may have been answered elsewhere meanwhile.
+    answers?.sync(ui.data?.items ?? []);
   }
 
   async function markEventsRead(id = null) {
@@ -741,6 +778,7 @@ export function hubView({
       ui.planSubModeByItem,
       ui.reviewSubModeByItem,
       ui.mergeSubModeByItem,
+      ui.mergeRefusedByItem,
     ]) {
       for (const id of map.keys()) {
         if (!model.byId.has(id)) map.delete(id);
@@ -1493,6 +1531,13 @@ export function hubView({
     const minuteBucket = Math.floor(nowMs / 60_000);
     ui.lanes = currentLanes(model, nowMs);
     renderTopBar(dom);
+    // The item on screen went away under the focus, as one merged from its Merge stage leaves
+    // the Hub: the focus is not left on the page's body.
+    const focused = document.activeElement;
+    const orphaned =
+      !selected &&
+      !dom.itemView.hidden &&
+      (!focused || focused === document.body || dom.itemView.contains(focused));
     dom.home.hidden = Boolean(selected);
     dom.itemView.hidden = !selected;
     if (selected) {
@@ -1501,7 +1546,17 @@ export function hubView({
     } else {
       clearEmbeddedWork();
       renderHome(dom);
+      if (orphaned) focusHome(dom);
     }
+  }
+
+  // Gives the focus to the home's Next, else its first lane, else its New.
+  function focusHome(dom) {
+    const target =
+      dom.homeDock.querySelector(".dock-main:not(:disabled)") ??
+      dom.home.querySelector("[data-unified-id]") ??
+      dom.homeDock.querySelector('[data-focus-key="dock-new"]');
+    target?.focus({ preventScroll: true });
   }
 
   async function mutateAutopilot({ enabled = null, paused = null } = {}) {
@@ -2202,6 +2257,10 @@ export function hubView({
       reviewStandingOf(selected),
       reviewSayOf(selected),
       ui.reviewStarting,
+      // The Merge stage says in place why its merge was refused, or is under way or failed.
+      ui.mergeRefusedByItem.get(selected.id) ?? null,
+      activeStage?.id === "merge" ? threadOfKey(availEmbedKey)?.pullRequestWork : null,
+      activeStage?.id === "merge" ? mergeStandOf(threadOfKey(availEmbedKey)) : null,
       // Hangs on another item: the issue it repeats, which may close.
       item ? duplicateNote(item, ui.data?.items) : null,
     ]).concat(
@@ -2402,8 +2461,16 @@ export function hubView({
     // repository's page can give (issue #270).
     if (!selected.isActiveRepo && pipe?.waiting && stage?.state === "attention") {
       show(
-        buildWaitsElsewhereCard({ ...selected, pipeline: pipe }, () =>
-          goToPipeline(selected.repoPath, pipe.id, pipe.waiting.runId),
+        buildWaitsElsewhereCard(
+          { ...selected, pipeline: pipe },
+          () => goToPipeline(selected.repoPath, pipe.id, pipe.waiting.runId),
+          answerElsewhere({
+            kind: "request",
+            repoPath: selected.repoPath,
+            repoName: selected.repoName,
+            pipelineId: pipe.id,
+            runId: pipe.waiting.runId,
+          }),
         ),
       );
       return;
@@ -2423,6 +2490,15 @@ export function hubView({
           onOpenPlanSession: (planId) => onOpenPlanSession?.(planId),
           onPlanIssue: (hubIt) => onPlanIssue?.(hubIt),
           onSwitchRepo: () => onSwitchRepoPipeline(pipe),
+          onReviewGate:
+            pipe && !selected.isActiveRepo
+              ? answerElsewhere({
+                  kind: "gate",
+                  repoPath: selected.repoPath,
+                  repoName: selected.repoName,
+                  pipelineId: pipe.id,
+                })
+              : null,
         }),
       );
       return;
@@ -2588,13 +2664,12 @@ export function hubView({
 
     // Merge stage (Merge Readiness Checklist)
     if (stage?.id === "merge") {
-      const canEmbedMerge = Boolean(
-        availableEmbeddedKeyForStage(selected, stage, { localPipelineIds }),
-      );
+      const mergeKey = availableEmbeddedKeyForStage(selected, stage, { localPipelineIds });
       show(
         buildMergeChecklistStage(selected, {
           launching: ui.launching,
-          canOpenEmbedded: canEmbedMerge,
+          canOpenEmbedded: Boolean(mergeKey),
+          merge: stageMerge(selected, mergeKey),
           onMarkReady: markHubPrReady,
           onReview: () => jumpToStage("review_ci"),
           onFixConflicts: (prHub) => {
@@ -2634,6 +2709,63 @@ export function hubView({
       ],
       acts: [...readiness.acts, ...launchActs(item, pipe, activePipe, lane, options)],
     });
+  }
+
+  // The merge of item `selected`'s pull request from its Merge stage, by the work of runs key
+  // `key` (`availableEmbeddedKeyForStage`): the thread's own merge (runs-view.js,
+  // `mergeThread`), its refusal kept to be shown in place. Null with no such work.
+  // A refusal is told only while the thread stands as it did when it was refused: pushed,
+  // marked ready or moved on since, its reason may be gone.
+  function stageMerge(selected, key) {
+    const id = threadIdOfKey(key);
+    const runsMain = getRunsMain?.() ?? null;
+    if (!id || !runsMain?.mergeThread) return null;
+    const record = threadOfKey(key);
+    const refused = (message) => {
+      ui.mergeRefusedByItem.set(selected.id, { message, at: mergeStandOf(threadOfKey(key)) });
+      render();
+    };
+    const kept = ui.mergeRefusedByItem.get(selected.id);
+    if (kept && kept.at !== mergeStandOf(record)) ui.mergeRefusedByItem.delete(selected.id);
+    return {
+      id,
+      record,
+      failure: ui.mergeRefusedByItem.get(selected.id)?.message ?? "",
+      run: () => {
+        if (ui.mergeRefusedByItem.delete(selected.id)) render();
+        // A run id is its repository's own: another project opened since this was drawn
+        // could hold a thread of the same id, and its pull request is not this one.
+        const open = getActiveRepoPath?.() ?? null;
+        if (selected.repoPath && open && selected.repoPath !== open) {
+          refused(`${selected.repoName ?? "Its repository"} is no longer the open project`);
+          return Promise.resolve();
+        }
+        return runsMain.mergeThread(id, refused);
+      },
+    };
+  }
+
+  // What a merge refused for thread record `record` hangs on: its tip, what its pull request
+  // was last pushed at, and whether that is a draft or open.
+  function mergeStandOf(record) {
+    const pr = record?.pullRequest;
+    return JSON.stringify([
+      record?.tip ?? null,
+      pr?.lastPushed ?? null,
+      pr?.isDraft ?? null,
+      pr?.state ?? null,
+    ]);
+  }
+
+  // The thread of runs key `key` (`pipeline:R1` or `thread:R1`, a pipeline's thread being its
+  // first run), by its id, and its record as the runs store last read it.
+  function threadIdOfKey(key) {
+    return /^(?:pipeline|thread):(.+)$/.exec(key ?? "")?.[1] ?? null;
+  }
+
+  function threadOfKey(key) {
+    const id = threadIdOfKey(key);
+    return id ? ((getThreads?.() ?? {})[id] ?? null) : null;
   }
 
   // What the Review stage `stage` of issue `selected` can do (`buildReviewStage`). The thread
@@ -2795,7 +2927,7 @@ export function hubView({
     const row = (tone, text, detail, act) => {
       const line = el("div", `row-card row-line tone-${tone}`);
       const end = el("span", "row-end");
-      end.append(el("span", "num", detail), ...(act ? [act] : []));
+      end.append(el("span", "num", detail), ...[act ?? []].flat());
       line.append(uiIcon("bolt"), el("span", "row-name", text), end);
       return line;
     };
@@ -2829,11 +2961,27 @@ export function hubView({
           goToPipeline(item.repoPath, pipe.id, null);
         }
       };
+      // A failed or stopped pipeline of another repository is retried in its runner, the
+      // open project left as it is (issue #301).
+      const retryHere =
+        !isActiveRepo &&
+        startInRepo &&
+        (pipe.status === "failed" || pipe.status === "stopped") &&
+        canRetryPipeline(pipe, threadState);
+      const acts = [pill(btnLabel, view, { key: "last-run" })];
+      if (retryHere) {
+        acts.unshift(
+          pill("Retry", () => void retryElsewhere(item, pipe), {
+            key: "last-run-retry",
+            icon: "refresh",
+          }),
+        );
+      }
       return row(
         needsDecisionCallout ? "you" : (PIPE_TONE[pipe.status] ?? "rest"),
         summaryText,
         pipe.id,
-        pill(btnLabel, view, { key: "last-run" }),
+        acts,
       );
     }
     if (!pipe && item.kind === "issue" && item.linkedPr) {

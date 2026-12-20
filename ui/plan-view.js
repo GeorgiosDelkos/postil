@@ -24,6 +24,7 @@ import {
   parseLinesList,
   parseStepsList,
   planDocumentToMarkdown,
+  planTag,
   primaryPublishedIssue,
   selectedUnpublishedSubIssues,
 } from "./plan-helpers.js";
@@ -475,7 +476,7 @@ export function planView({
       syncActiveBadge();
       syncPoll();
       render();
-      onNotice?.(`Deleted ${plan.id}.`);
+      onNotice?.(`Deleted ${planTag(plan.id)}.`);
     } catch (error) {
       onError?.(String(error?.message ?? error));
     }
@@ -903,7 +904,7 @@ export function planView({
     const source = plan.sourceIssue;
     const steps = plan.document?.steps?.length ?? 0;
     const sub = [
-      plan.id,
+      planTag(plan.id),
       steps > 0 && `${steps} step${steps === 1 ? "" : "s"}`,
       source && sourceLink(source),
       ...(plan.labels ?? []).slice(0, 3),

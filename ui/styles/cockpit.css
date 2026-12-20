@@ -3372,6 +3372,11 @@ body:has(dialog:modal) .toast {
   overflow-wrap: anywhere;
 }
 
+/* What the signal offers to do, such as Open for work started in another repository. */
+.toast-action {
+  flex: none;
+}
+
 @keyframes signal-in {
   from {
     opacity: 0;

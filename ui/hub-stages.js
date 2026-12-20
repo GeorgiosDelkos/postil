@@ -3,8 +3,8 @@
 // PR Readiness & CI Checks, Plan summaries, Merge Readiness Checklists, upcoming/cross-repo
 // stage bridges, and deterministic embedded `runsView` routing.
 
-import { hero, lamps, pill } from "./cockpit-parts.js";
-import { ARMED_FOR_MS, el, uiIcon, webUrl } from "./dom.js";
+import { confirmPill, hero, lamps, pill } from "./cockpit-parts.js";
+import { ARMED_FOR_MS, CONFIRM_AFTER_MS, el, uiIcon, webUrl } from "./dom.js";
 import {
   checkBucket,
   checksRanOn,
@@ -22,6 +22,7 @@ import {
   isPipelineActive,
   pipelineStatusLabel,
   prNumberOf,
+  pullWorkText,
 } from "./runs-overview.js";
 import {
   buildItemTimeline,
@@ -30,6 +31,7 @@ import {
   prMergeKey,
   summarizePostFixReview,
 } from "./timeline-model.js";
+import { planTag } from "./plan-helpers.js";
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
 // `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.
@@ -614,9 +616,8 @@ export const MARK_READY_RAN_LABEL = "Mark ready";
 
 const markReadyLabel = (checksRan) => (checksRan ? MARK_READY_RAN_LABEL : MARK_READY_LABEL);
 
-// How long after the first click a second one does not yet confirm: a double click is one
-// gesture, made before the question could be read.
-export const CONFIRM_AFTER_MS = 400;
+// Mark ready waits as long as every Merge does before a second click confirms (dom.js).
+export { CONFIRM_AFTER_MS };
 
 const STANDING_SAYS = {
   none: {
@@ -742,6 +743,10 @@ export function markReadyPill({
     run();
   });
   button.addEventListener("blur", disarm);
+  // Enter held down clicks once: its repeats would answer the question as well.
+  button.addEventListener("keydown", (event) => {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  });
   return button;
 }
 
@@ -1085,15 +1090,29 @@ const CHECK_ICON = {
   skipped: "arrowRight",
 };
 
-// The Plan stage of an issue whose pipeline runs in another repository: it leads there.
+// The Plan stage of an issue whose pipeline runs in another repository.
 // `waits`: its plan waits at the gate or is drafted there (`planGateOf`); else the pipeline is
-// past its plan or has none, as an Easy lane's, and nothing there waits to be approved.
-function planElsewhereCard(item, onSwitchRepo, waits = true) {
+// past its plan or has none, as an Easy lane's, and nothing there waits to be approved. A plan
+// at its gate is read and approved here, over the Hub, with `onReviewGate` (issue #302);
+// switching to the repository stays possible, never needed.
+function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null) {
   const id = item.pipeline.id;
+  const atGate = waits && item.pipeline.status === "awaitingGate" && onReviewGate;
+  if (atGate) {
+    return buildStageFallbackCard({
+      icon: "plan",
+      title: `The plan waits in ${item.repoName}`,
+      hint: `Pipeline ${id} runs there. Read and approve the plan here, or switch to it.`,
+      primaryLabel: "Read the plan",
+      onPrimary: onReviewGate,
+      secondaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
+      onSecondary: onSwitchRepo,
+    });
+  }
   return buildStageFallbackCard({
     title: waits ? `The plan waits in ${item.repoName}` : `It runs in ${item.repoName}`,
     hint: waits
-      ? `Pipeline ${id} runs there. Switch to it to read and approve the plan.`
+      ? `Pipeline ${id} drafts its plan there. Switch to it to follow it.`
       : `Pipeline ${id} runs there, no plan of it waiting. Switch to it to follow it.`,
     primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
     onPrimary: onSwitchRepo,
@@ -1101,22 +1120,34 @@ function planElsewhereCard(item, onSwitchRepo, waits = true) {
 }
 
 // The stage of `item`, whose pipeline runs in another repository, where a run of it waits for
-// the engineer's answer (`pipeline.waiting`, src/hub/pipelines.rs): only that repository's page
-// can answer it, so the card says what is asked and leads there (issue #270).
-export function buildWaitsElsewhereCard(item, onSwitchRepo) {
+// the engineer's answer (`pipeline.waiting`, src/hub/pipelines.rs; issue #270). `onAnswer`
+// opens the request over the Hub, answered there in the runner that holds the run (issue
+// #302); switching to the repository stays, as the second way.
+export function buildWaitsElsewhereCard(item, onSwitchRepo, onAnswer = null) {
   const waiting = item.pipeline?.waiting;
   const asks = waiting?.kind === "question" ? "Question" : "Permission needed";
+  // The run that asks, then its pipeline, named by its first run: once when that is it (#297).
+  const names = new Set([waiting?.runId, item.pipeline?.id]);
   const head = hero({
     tone: "you",
     icon: "alertCircle",
     agent: waiting?.agent || null,
     title: `Waits for your answer in ${item.repoName}`,
-    sub: [`${asks}: ${waiting?.title || "see the run"}`, waiting?.runId, item.pipeline?.id],
+    sub: [`${asks}: ${waiting?.title || "see the run"}`, ...names],
   });
-  head.title = `Run ${waiting?.runId ?? ""} of pipeline ${item.pipeline?.id ?? ""} waits for you. Switch to ${item.repoName} to answer it there.`;
-  const acts = onSwitchRepo
-    ? [mainPill(`Switch to ${item.repoName}`, "arrowRight", onSwitchRepo, "cyan")]
-    : [];
+  const where = onAnswer
+    ? `Answer it here, or switch to ${item.repoName}.`
+    : `Switch to ${item.repoName} to answer it there.`;
+  head.title = `Run ${waiting?.runId ?? ""} of pipeline ${item.pipeline?.id ?? ""} waits for you. ${where}`;
+  const acts = [];
+  if (onSwitchRepo) {
+    acts.push(
+      onAnswer
+        ? pill(`Switch to ${item.repoName}`, onSwitchRepo, { icon: "arrowRight" })
+        : mainPill(`Switch to ${item.repoName}`, "arrowRight", onSwitchRepo, "cyan"),
+    );
+  }
+  if (onAnswer) acts.push(mainPill("Answer", "alertCircle", onAnswer, "cyan"));
   return { nodes: [head], acts };
 }
 
@@ -1125,10 +1156,17 @@ export function buildWaitsElsewhereCard(item, onSwitchRepo) {
 export function buildPlanBridgeStage(
   item,
   stage,
-  { hasOpenPr = false, gateElsewhere = false, onOpenPlanSession, onPlanIssue, onSwitchRepo },
+  {
+    hasOpenPr = false,
+    gateElsewhere = false,
+    onOpenPlanSession,
+    onPlanIssue,
+    onSwitchRepo,
+    onReviewGate = null,
+  },
 ) {
   const plan = item.plan;
-  if (gateElsewhere) return planElsewhereCard(item, onSwitchRepo);
+  if (gateElsewhere) return planElsewhereCard(item, onSwitchRepo, true, onReviewGate);
   if (plan) {
     const count = (n, word) => (n > 0 ? `${n} ${word}${n === 1 ? "" : "s"}` : null);
     const said = stage?.id === "judge" ? plan.judge?.summary : plan.document?.goal;
@@ -1137,7 +1175,7 @@ export function buildPlanBridgeStage(
       icon: "plan",
       title: plan.title || item.title,
       sub: [
-        plan.id,
+        planTag(plan.id),
         stage?.headline || plan.status || "Draft",
         count(plan.document?.steps?.length ?? 0, "step"),
         count(plan.subIssues?.length ?? 0, "sub-issue"),
@@ -1153,7 +1191,7 @@ export function buildPlanBridgeStage(
     return { nodes, acts };
   }
   if (item.pipeline && !item.isActiveRepo) {
-    return planElsewhereCard(item, onSwitchRepo, Boolean(planGateOf(item)));
+    return planElsewhereCard(item, onSwitchRepo, Boolean(planGateOf(item)), onReviewGate);
   }
   const canPlan = !hasOpenPr && item.hubItem && onPlanIssue;
   return buildStageFallbackCard({
@@ -1167,12 +1205,17 @@ export function buildPlanBridgeStage(
   });
 }
 
-// What must be right before a merge, a light each.
+// What must be right before a merge, a light each. `merge` is the work that merges the pull
+// request here, `{ id, record, failure, run }`: its thread, the thread's record (its pull
+// request work under way or failed), why the last merge asked from here was refused, and the
+// merge itself, the thread's own (runs-view.js, `mergeThread`). With it, Merge merges at its
+// second click, as the thread's does; without, Merge… opens the work.
 export function buildMergeChecklistStage(
   item,
   {
     launching = false,
     canOpenEmbedded = false,
+    merge = null,
     onMarkReady,
     // Goes to the Review stage: the main thing to do for a draft whose review is not done.
     onReview = null,
@@ -1274,7 +1317,33 @@ export function buildMergeChecklistStage(
           run: () => onMarkReady(prHub, ready),
         })
       : null;
-  if (canOpenEmbedded && onOpenEmbeddedControls) {
+  const clear = !isDraft && !conflicts && !settling && failingChecks === 0 && pendingChecks === 0;
+  // Nothing in the way that only the work's own dock deals with: Merge merges from here.
+  const direct = Boolean(
+    canOpenEmbedded && merge?.run && !unpushed && !conflicts && commits !== "outdated",
+  );
+  const work = merge?.record?.pullRequestWork ?? null;
+  const failed = merge?.failure || (work?.kind === "failed" ? `PR error: ${work.error}` : "");
+  if (direct) {
+    // As the thread's Merge: it leads once the pull request is ready, its checks pass and its
+    // Review stage says the merge is next; else it stays at hand, asking once more all the
+    // same. A draft is marked ready first, as GitHub merges none.
+    const reviewed = (reviewStage?.next ?? "merge") === "merge";
+    const lead = clear && reviewed && !reviewFirst;
+    const busy = Boolean(work && work.kind !== "failed");
+    const button = confirmPill("Merge", () => merge.run(), {
+      key: lead ? "dock-main" : `merge-stage:${merge.id}`,
+      armKey: `merge-stage:${merge.id}`,
+      confirmAfter: CONFIRM_AFTER_MS,
+      main: lead,
+      tone: lead ? "cyan" : null,
+      disabled: isDraft || busy || launching,
+      icon: "gitMerge",
+    });
+    if (lead) button.classList.add("dock-main");
+    if (isDraft) button.title = "A draft is marked ready before it is merged";
+    acts.push(button);
+  } else if (canOpenEmbedded && onOpenEmbeddedControls) {
     // The work's own dock merges or pushes: this one says which is next there.
     const next =
       commits === "outdated"
@@ -1299,9 +1368,13 @@ export function buildMergeChecklistStage(
     acts.push(reviewPill("Review", onReview, true, title));
   }
   const nodes = [lamps(items)];
+  // What the merge, or other pull request work of the thread, is doing or why it failed, in
+  // place: the thread's dock says the same.
+  const doing = pullWorkText(work);
+  if (doing) nodes.push(el("div", "hub-banner tone-info", doing));
+  if (failed) nodes.push(el("div", "hub-banner tone-error merge-failed", failed));
   const number = prHub?.number ?? fallbackPr?.number ?? null;
   const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
-  const clear = !isDraft && !conflicts && !settling && failingChecks === 0 && pendingChecks === 0;
   // In the repository open here, with no work to merge from, GitHub is the way to merge.
   const mergesHere = Boolean(canOpenEmbedded && onOpenEmbeddedControls);
   if (url && clear && (!prThread || (item.isActiveRepo && !mergesHere))) {

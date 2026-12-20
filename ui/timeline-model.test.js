@@ -1090,7 +1090,7 @@ test("a pull request merged on passing checks alone does not show its review as 
   assert.match(asked.headline, /^Changes requested · /);
 });
 
-// #247: a pull request's own Merge stage says Postil merges it where its dock offers Merge…,
+// #247: a pull request's own Merge stage says Postil merges it where its dock offers Merge,
 // from the issue's pipeline that opened it, and GitHub where nothing here can.
 test("a pull request's Merge stage says who merges it as its dock does", () => {
   const pr = (extra = {}) => ({

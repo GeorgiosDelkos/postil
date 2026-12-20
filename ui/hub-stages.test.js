@@ -294,9 +294,113 @@ test("the Merge stage leads with one way to merge: the work's, or GitHub's when 
       onOpenEmbeddedControls: () => {},
     });
     assert.deepEqual(dockOf(merging.acts), ["Merge…!"]);
+    // With the work's merge at hand, Merge merges from here: no way to the work first.
+    const direct = buildMergeChecklistStage(pr, {
+      canOpenEmbedded: true,
+      merge: { id: "R57", record: null, failure: "", run: () => {} },
+      onOpenEmbeddedControls: () => {},
+    });
+    assert.deepEqual(dockOf(direct.acts), ["Merge!"]);
     // The work cannot be shown here: GitHub's merge leads, not a Merge… that goes nowhere.
     const nowhere = buildMergeChecklistStage(pr, { canOpenEmbedded: false });
     assert.deepEqual(dockOf(nowhere.acts), ["Merge on GitHub!"]);
+  });
+});
+
+test("the Merge stage's Merge merges at its second click, holds back as the thread's does, and says in place why it did not", async () => {
+  const hubItem = {
+    kind: "pullRequest",
+    number: 23,
+    url: "https://github.com/o/r/pull/23",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
+  };
+  const pr = (hub = hubItem, extra = {}) => ({
+    id: "pr:/repo::23",
+    kind: "pr",
+    isActiveRepo: true,
+    hubItem: hub,
+    prThread: {
+      id: "R57",
+      state: "open",
+      pullRequest: { url: hub.url, state: "open", isDraft: hub.isDraft, lastPushed: "a" },
+    },
+    ...extra,
+  });
+  const merges = [];
+  const merge = (extra = {}) => ({
+    id: "R57",
+    record: null,
+    failure: "",
+    run: () => merges.push("R57"),
+    ...extra,
+  });
+  const build = (item, given = merge()) =>
+    buildMergeChecklistStage(item, {
+      canOpenEmbedded: true,
+      merge: given,
+      onMarkReady: () => {},
+      onReview: () => {},
+      onOpenEmbeddedControls: () => {},
+    });
+  const mergeOf = (stage) => stage.acts.find((act) => act.textContent.endsWith("Merge"));
+  const banners = (stage) => stage.nodes.flatMap((node) => withClass(node, "hub-banner"));
+  // One click arms it ("Confirm merge"); the second, once it may be, merges.
+  const button = withPage(() => mergeOf(build(pr())));
+  assert.equal(button.dataset.focusKey, "dock-main");
+  click(button);
+  assert.deepEqual(merges, []);
+  assert.equal(button.lastChild.textContent, "Confirm merge");
+  // A double click's second click is too soon: it merges nothing.
+  click(button);
+  assert.deepEqual(merges, []);
+  await new Promise((done) => setTimeout(done, 450));
+  click(button);
+  assert.deepEqual(merges, ["R57"]);
+
+  withPage(() => {
+    // Failing checks: at hand, not leading, as the thread's Merge while its checks fail.
+    const failing = { name: "unit", status: "COMPLETED", conclusion: "FAILURE" };
+    const red = build(pr({ ...hubItem, checks: [failing] }));
+    assert.deepEqual(dockOf(red.acts), ["Merge"]);
+    assert.equal(mergeOf(red).disabled, false);
+    // Checks still running: the same.
+    const running = { name: "unit", status: "IN_PROGRESS", conclusion: null };
+    assert.deepEqual(dockOf(build(pr({ ...hubItem, checks: [running] })).acts), ["Merge"]);
+
+    // A draft is marked ready first: Merge waits, disabled, and Mark ready stands by it.
+    const draft = build(pr({ ...hubItem, isDraft: true, reviewDecision: "APPROVED" }));
+    assert.deepEqual(dockOf(draft.acts), ["Merge", "Mark ready!"]);
+    assert.equal(mergeOf(draft).disabled, true);
+
+    // Commits to push, or conflicts: the work's dock deals with them, as before.
+    const conflicting = build(pr({ ...hubItem, mergeable: "CONFLICTING" }));
+    assert.equal(mergeOf(conflicting), undefined);
+    assert.deepEqual(dockOf(conflicting.acts), ["Merge or push!"]);
+
+    // A refusal from here, and a merge GitHub refused, are said in the stage itself.
+    const refused = build(
+      pr(),
+      merge({ failure: "R57 has commits its pull request does not have" }),
+    );
+    assert.deepEqual(
+      banners(refused).map((node) => node.textContent),
+      ["R57 has commits its pull request does not have"],
+    );
+    const record = { pullRequestWork: { kind: "failed", error: "required checks failed" } };
+    const failed = build(pr(), merge({ record }));
+    assert.deepEqual(
+      banners(failed).map((node) => node.textContent),
+      ["PR error: required checks failed"],
+    );
+    // While it merges, it says so, and Merge waits.
+    const merging = build(pr(), merge({ record: { pullRequestWork: { kind: "updating" } } }));
+    assert.deepEqual(
+      banners(merging).map((node) => node.textContent),
+      ["Updating the pull request on GitHub…"],
+    );
+    assert.equal(mergeOf(merging).disabled, true);
   });
 });
 
@@ -1256,6 +1360,20 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
   assert.equal(planGateOf(here, new Set()), null);
 });
 
+// #297: a pipeline is named by its first run, which is often the run that asks: "R5 · R5".
+test("a run that waits in another repository is named once when it is its pipeline's first", () => {
+  const card = (runId) =>
+    withPage(() =>
+      buildWaitsElsewhereCard({
+        repoName: "other",
+        pipeline: { id: "R5", waiting: { runId, kind: "question", title: "Which?" } },
+      }),
+    );
+  const parts = (built) => withClass(built.nodes[0], "hero-part").map((node) => node.textContent);
+  assert.deepEqual(parts(card("R5")), ["·Question: Which?", "·R5"]);
+  assert.deepEqual(parts(card("R7")), ["·Question: Which?", "·R7", "·R5"]);
+});
+
 test("a run that waits in another repository is said, with the way there", () => {
   const item = {
     repoName: "other",
@@ -1276,6 +1394,74 @@ test("a run that waits in another repository is said, with the way there", () =>
     const asked = buildWaitsElsewhereCard({ ...item, pipeline: { id: "R1", waiting: permission } });
     assert.match(asked.nodes[0].textContent, /Permission needed: Edit a.rs/);
     assert.deepEqual(asked.acts, []);
+  });
+});
+
+// #302: what waits in another repository is answered over the Hub; switching stays, second.
+test("a run that waits in another repository is answered in place, switching optional", () => {
+  const item = {
+    repoName: "other",
+    pipeline: {
+      id: "R1",
+      waiting: { runId: "R2", kind: "permission", title: "Edit a.rs", agent: "Fake" },
+    },
+  };
+  withPage(() => {
+    const pressed = [];
+    const card = buildWaitsElsewhereCard(
+      item,
+      () => pressed.push("switch"),
+      () => pressed.push("answer"),
+    );
+    assert.deepEqual(dockOf(card.acts), ["Switch to other", "Answer!"]);
+    assert.match(card.nodes[0].title, /Answer it here, or switch to other/);
+    click(card.acts[1]);
+    click(card.acts[0]);
+    assert.deepEqual(pressed, ["answer", "switch"]);
+  });
+
+  // A plan at its gate there is read and approved over the Hub too.
+  const gated = {
+    id: "issue:/other::7",
+    kind: "issue",
+    isActiveRepo: false,
+    repoName: "other",
+    number: 7,
+    plan: null,
+    pipeline: {
+      id: "R40",
+      status: "awaitingGate",
+      currentStage: 1,
+      stages: [{ kind: "plan" }, { kind: "planJudge" }, { kind: "implement" }],
+    },
+  };
+  withPage(() => {
+    const pressed = [];
+    const card = buildPlanBridgeStage(
+      gated,
+      { id: "plan" },
+      {
+        gateElsewhere: true,
+        onSwitchRepo: () => pressed.push("switch"),
+        onReviewGate: () => pressed.push("read"),
+      },
+    );
+    assert.match(card.nodes[0].textContent, /The plan waits in other/);
+    assert.deepEqual(dockOf(card.acts), ["Switch to other", "Read the plan!"]);
+    click(card.acts[1]);
+    assert.deepEqual(pressed, ["read"]);
+    // One still drafting its plan has nothing to approve yet: the way there alone.
+    const drafting = { ...gated, pipeline: { ...gated.pipeline, status: "running" } };
+    const draft = buildPlanBridgeStage(
+      drafting,
+      { id: "plan" },
+      {
+        gateElsewhere: true,
+        onSwitchRepo: () => {},
+        onReviewGate: () => assert.fail("nothing to approve yet"),
+      },
+    );
+    assert.deepEqual(dockOf(draft.acts), ["Switch to other!"]);
   });
 });
 
