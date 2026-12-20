@@ -244,6 +244,24 @@ test("an unreadable notice mid-message does not split the message", () => {
   assert.deepEqual(foldRun(entries.slice()).items, items);
 });
 
+// As `messages` in src/run/log.rs folds it: a notice between two messages with ids of their own
+// leaves them two, and one at the start or the end changes nothing.
+test("an unreadable notice keeps messages with their own ids apart", () => {
+  const { items } = foldRun([
+    { kind: "unreadable", problem: "odd" },
+    { kind: "message", text: "First.", message: "m1" },
+    { kind: "unreadable", problem: "odd" },
+    { kind: "message", text: "Second.", message: "m2" },
+    { kind: "unreadable", problem: "odd" },
+    { kind: "message", text: " Still second.", message: "m2" },
+    { kind: "unreadable", problem: "odd" },
+  ]);
+  assert.deepEqual(
+    items.map((item) => (item.type === "message" ? item.text : item.type)),
+    ["notice", "First.", "notice", "Second. Still second.", "notice", "notice"],
+  );
+});
+
 test("Postil's ask for a missing report is a row, and the next turn's words a message of their own", () => {
   const { items } = foldRun([
     { kind: "message", text: "Only one review still runs." },

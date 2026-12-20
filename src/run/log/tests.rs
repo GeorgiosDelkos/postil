@@ -599,6 +599,36 @@ fn an_unreadable_notice_mid_message_does_not_split_the_reply() {
     );
 }
 
+/// An unreadable notice between two messages with ids of their own leaves them two messages,
+/// and one at the start or the end of a run changes nothing, as `foldRun` in ui/run.js folds it.
+#[test]
+fn an_unreadable_notice_keeps_messages_with_their_own_ids_apart() {
+    let dir = std::env::temp_dir()
+        .join(format!("postil-run-unreadable-ids-{}", std::process::id()))
+        .join("runs");
+    fs::create_dir_all(&dir).unwrap();
+    let run = create(&dir, "p");
+    let message = |text: &str, id: &str| Entry::Message {
+        text: text.to_owned(),
+        message: Some(id.to_owned()),
+    };
+    let unreadable = || Entry::Unreadable {
+        problem: "odd".to_owned(),
+    };
+    for entry in [
+        unreadable(),
+        message("First.", "m1"),
+        unreadable(),
+        message("Second.", "m2"),
+        unreadable(),
+        message(" Still second.", "m2"),
+        unreadable(),
+    ] {
+        run.record(entry);
+    }
+    assert_eq!(run.state().reply(), "First.\n\nSecond. Still second.");
+}
+
 #[test]
 fn the_work_holds_each_finished_call_s_last_diffs_and_the_reply_by_message() {
     let dir = std::env::temp_dir()

@@ -633,7 +633,10 @@ impl Escaped {
         let mut added = Vec::new();
         let (mut in_string, mut escaping) = (false, false);
         for (at, c) in source.char_indices() {
-            if in_string && c < ' ' {
+            // One right after a backslash is left raw, so the block still fails: escaped, a
+            // backslash and a line break (a shell's continued line) would read as `\n`, two
+            // characters the agent never wrote.
+            if in_string && c < ' ' && !escaping {
                 let escape = match c {
                     '\n' => "\\n".to_owned(),
                     '\r' => "\\r".to_owned(),
@@ -1357,6 +1360,20 @@ mod tests {
         );
         assert!(
             last_json_block::<Probe>("```json\n{\"test\": \"a\nb\",}\n```")
+                .unwrap_err()
+                .contains("control character")
+        );
+        // A backslash before a raw line break is no escape JSON has: the block does not
+        // parse, rather than reading as a backslash and an `n`, even when an earlier line
+        // break in it is escaped.
+        assert!(
+            last_json_block::<Probe>("```json\n{\"test\": \"run\ncargo test \\\n --lib\"}\n```")
+                .unwrap_err()
+                .contains("control character")
+        );
+        // A control character outside any string still fails.
+        assert!(
+            last_json_block::<Probe>("```json\n{\"test\": \"a\nb\"\u{1}}\n```")
                 .unwrap_err()
                 .contains("control character")
         );
