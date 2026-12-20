@@ -22,11 +22,10 @@ import {
   buildReviewStage,
   buildStageFallbackCard,
   buildWaitsElsewhereCard,
-  effectiveStagePr,
   fixNoticeOf,
   hasDualPlanModes,
-  hasUnpushedStageCommits,
   itemHasPr,
+  lastRunSummary,
   planGateOf,
   prArrivals,
   resolveEmbeddedTarget,
@@ -72,12 +71,7 @@ import {
   switchPrMode,
   syncRecommendedLane,
 } from "./hub.js";
-import {
-  canRetryPipeline,
-  isPipelineActive,
-  pipelineStatusLabel,
-  prNumberOf,
-} from "./runs-overview.js";
+import { isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
 import { laneOf, laneTag, lanesOf, plainTitle } from "./line-model.js";
 import { byRepository } from "./line-groups.js";
@@ -2806,53 +2800,9 @@ export function hubView({
       return line;
     };
     if (pipe && !activePipe) {
-      const pr = effectiveStagePr(selected, pipe);
-      const threadState =
-        selected?.thread?.state ?? pipe.threadState ?? item.pipeline?.threadState ?? null;
-      const prSubmitted = Boolean(pipe.prReviewSubmitted ?? item.pipeline?.prReviewSubmitted);
-      const prNum = prNumberOf(pr?.url);
-      const linkedOpenPr = item.kind === "issue" && !pr ? (item.linkedPr ?? null) : null;
-      const readyWritablePr =
-        pipe.status === "completed" &&
-        item.kind === "pullRequest" &&
-        pipe.writablePr &&
-        threadState === "open" &&
-        pr?.state === "open" &&
-        hasUnpushedStageCommits(selected, pr);
-      let summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)}`;
-      if (pipe.status === "needsDecision") {
-        summaryText = `${laneLabel(pipe.lane)} Lane · Needs your decision`;
-      } else if (readyWritablePr) {
-        summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Review & Push`;
-      } else if (pr) {
-        const draftSuffix = pr.state === "open" && pr.isDraft ? " · draft" : "";
-        summaryText = `${laneLabel(pipe.lane)} Lane · ${prNum ? `PR #${prNum}` : "PR"} (${pr.state}${draftSuffix})`;
-      } else if (linkedOpenPr) {
-        const suffix = linkedOpenPr.isDraft ? "open · draft" : "open";
-        summaryText = `${laneLabel(pipe.lane)} Lane · PR #${linkedOpenPr.number} (${suffix})`;
-      } else if (
-        ((pipe.status === "failed" || pipe.status === "stopped") &&
-          !canRetryPipeline(pipe, threadState)) ||
-        (pipe.status === "completed" && (threadState === "discarded" || threadState === "applied"))
-      ) {
-        // Discarded at its Plan Gate, or its thread ended since (once it finished too, with no
-        // pull request): the lanes below start it again.
-        const ended = threadState === "applied" ? "Applied" : "Discarded";
-        summaryText = `${laneLabel(pipe.lane)} Lane · ${pipelineStatusLabel(pipe.status)} · ${ended}`;
-      } else if (pipe.status === "completed" && item.kind === "issue" && threadState === "open") {
-        summaryText = `${laneLabel(pipe.lane)} Lane · Completed — Ready to Open PR`;
-      } else if (pipe.status === "completed" && item.kind === "pullRequest" && !pipe.writablePr) {
-        summaryText = prSubmitted
-          ? `${laneLabel(pipe.lane)} Lane · Review Submitted`
-          : `${laneLabel(pipe.lane)} Lane · Completed — Ready to Submit Review`;
-      }
+      const { summaryText, pr, linkedOpenPr, threadState, readyWritablePr, readyForAction } =
+        lastRunSummary(item, pipe, selected);
       const needsDecisionCallout = pipe.status === "needsDecision";
-      const readyForAction =
-        needsDecisionCallout ||
-        readyWritablePr ||
-        (pipe.status === "completed" &&
-          ((item.kind === "issue" && !pr && !linkedOpenPr && threadState === "open") ||
-            (item.kind === "pullRequest" && !pipe.writablePr && !prSubmitted)));
       const btnLabel = needsDecisionCallout
         ? "Answer Decision"
         : readyWritablePr

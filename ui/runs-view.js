@@ -13,6 +13,7 @@ import {
   stepsCard,
   toneOf,
 } from "./cockpit-parts.js";
+import { decisionChoices } from "./decision-options.js";
 import { keepPick, permissionCard, reviewButton, reviewPicker, tabBar } from "./dialog-parts.js";
 import {
   agentLogoIcon,
@@ -1419,10 +1420,15 @@ export function runsView({
       for (const q of decision.questions) qList.append(el("li", "", q));
       card.append(qList);
     }
-    if (decision.options?.length) {
+    const choices = decisionChoices(decision);
+    if (choices.length) {
       card.append(el("div", "plan-verdict", "Options"));
       const oList = el("ul", "plan-steps");
-      for (const opt of decision.options) oList.append(el("li", "", opt));
+      for (const { option, tradeoffs } of choices) {
+        const li = el("li", "", option);
+        if (tradeoffs) li.append(el("div", "decision-tradeoffs", tradeoffs));
+        oList.append(li);
+      }
       card.append(oList);
     }
     decSec.append(card);

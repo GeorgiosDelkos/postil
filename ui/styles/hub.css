@@ -1517,6 +1517,12 @@ body.hub-mode > .divider {
   color: var(--accent);
 }
 
+/* What an option of an implementer's decision costs, under the option it names. */
+.decision-tradeoffs {
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
 .plan-verdict {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
