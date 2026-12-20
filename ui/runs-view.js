@@ -16,7 +16,6 @@ import {
 import { decisionChoices } from "./decision-options.js";
 import { keepPick, permissionCard, reviewButton, reviewPicker, tabBar } from "./dialog-parts.js";
 import {
-  CONFIRM_AFTER_MS,
   agentLogoIcon,
   el,
   focusUnlessTyping,
@@ -28,6 +27,7 @@ import {
   uiIcon,
   webUrl,
 } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown, fillMarkdown, markdownView } from "./markdown-view.js";
 import { shortPlace } from "./note-place.js";
 import { notesPanel } from "./notes-panel.js";
@@ -312,6 +312,7 @@ export function runsView({
   function makeDeleteActionButton(id, label) {
     const button = holdButton("trash", "Delete", () => void deleteWorkItem(id, label), {
       key: `delete:${id}`,
+      ...confirmOf.workDelete(id),
     });
     button.classList.add("runs-delete-btn");
     button.dataset.deleteWorkId = id;
@@ -1650,7 +1651,11 @@ export function runsView({
         void postGate("api/lane/gate/discard", { repo: root, pipeline: pipeline.id }).then(gone);
       },
       // A double click is not two: nothing brings a discarded plan back.
-      { key: `gate-discard:${pipeline.id}`, disabled: ui.gateBusy, confirmAfter: CONFIRM_AFTER_MS },
+      {
+        key: `gate-discard:${pipeline.id}`,
+        disabled: ui.gateBusy,
+        ...confirmOf.gateDiscard(null, pipeline.id, { plan: planner?.runId }),
+      },
     );
     const approve = pill(
       ui.gateBusy ? "Working…" : "Approve",
@@ -2618,6 +2623,7 @@ export function runsView({
     const cleanup = (label) =>
       confirmPill(label, () => void busyWhile(root.id, () => runs.endThread(root.id, "discard")), {
         key: `discard:${root.id}`,
+        ...confirmOf.threadDiscard(root.id, { tip: record.tip, readOnly: isReadOnly }),
         disabled,
         icon: "trash",
       });
@@ -2679,7 +2685,7 @@ export function runsView({
       const back = confirmPill(
         "Take the merge back",
         () => void runThreadPrAction(root.id, "api/thread/take-back-merge", { thread: root.id }),
-        { key: `take-back:${root.id}`, armKey: `take-back:${root.id}`, disabled, icon: "trash" },
+        { key: `take-back:${root.id}`, ...confirmOf.takeBack(root.id), disabled, icon: "trash" },
       );
       back.title =
         "Abort the merge: the branch goes back to where it was, and what was resolved is kept under a ref";
@@ -2735,7 +2741,7 @@ export function runsView({
                 main: next === "ready",
                 checksRan: checksRanOf(record),
                 key: `ready:${root.id}`,
-                armKey: `mark-ready:thread:${root.id}`,
+                armKey: confirmOf.threadMarkReady(root.id),
                 disabled,
                 run: () =>
                   void runThreadPrAction(root.id, "api/thread/pr/ready", { thread: root.id }),
@@ -2745,8 +2751,7 @@ export function runsView({
           ? null
           : confirmPill("Merge", () => void mergeThreadPr(root.id), {
               key: `merge:${root.id}`,
-              armKey: `merge:${root.id}`,
-              confirmAfter: CONFIRM_AFTER_MS,
+              ...confirmOf.threadMerge(root.id, { head: pr?.lastPushed }),
               main: next === "merge" && !held,
               tone: next === "merge" && !held ? "cyan" : null,
               disabled,

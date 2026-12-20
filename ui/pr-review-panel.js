@@ -6,6 +6,7 @@ import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-
 import { hero, iconButton, pill } from "./cockpit-parts.js";
 import { markReadyPill } from "./hub-stages.js";
 import { el, focusUnlessTyping, isComposing, postilCheckbox, showError, showToast } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { markdownView } from "./markdown-view.js";
 import { parsePatch } from "./patch.js";
 import {
@@ -1349,7 +1350,7 @@ export function prReviewPanel({
         main: dock.ready === "main",
         checksRan: Boolean(ready.checksRan),
         key: `pr-ready:${pr.id}`,
-        armKey: `mark-ready:review:${pr.id}`,
+        armKey: confirmOf.reviewMarkReady(pr.id),
         disabled: submitting,
         run: () => ready.markReady(readyBtnEl),
       });

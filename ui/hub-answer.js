@@ -12,7 +12,8 @@
 
 import { holdButton, pill } from "./cockpit-parts.js";
 import { permissionCard } from "./dialog-parts.js";
-import { CONFIRM_AFTER_MS, el, isComposing } from "./dom.js";
+import { el, isComposing } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { repoRoute } from "./hub.js";
 import { fillInlineMarkdown, markdownView } from "./markdown-view.js";
 import { keptQuestion } from "./question-form.js";
@@ -328,7 +329,12 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
           { addressed: false },
         ),
       // A double click is not two, as at the open project's gate.
-      { key: `hub-answer-discard:${pipelineId}`, confirmAfter: CONFIRM_AFTER_MS },
+      {
+        key: `hub-answer-discard:${pipelineId}`,
+        ...confirmOf.gateDiscard(repoPath, pipelineId, {
+          plan: pipe.stages?.find((stage) => stage.kind === "plan")?.runId,
+        }),
+      },
     );
     foot([discard, revise, approve]);
     focusOn(approve, focus);

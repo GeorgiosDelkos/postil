@@ -10,7 +10,8 @@ import {
   markdownView,
 } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
-import { actOnSecondClick, el, isComposing, statusIcon } from "./dom.js";
+import { actOnSecondClick, el, forgetArmed, isComposing, statusIcon } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { isMemoryId } from "./memory.js";
 import { findingMemoryLink } from "./memory-tab.js";
 import { fullPlace, onLines } from "./note-place.js";
@@ -101,6 +102,8 @@ export function noteDialog(
     editing = null;
     making = null;
     answerView = null;
+    // Opened again, its Delete note is drawn at rest.
+    forgetArmed();
   });
   // Escape and the close button keep a changed text being edited, as quitting does.
   dialogEl.addEventListener("cancel", (event) => {
@@ -623,6 +626,7 @@ export function noteDialog(
     const button = el("button", "button note-dialog-delete", "Delete note");
     button.type = "button";
     actOnSecondClick(button, {
+      ...confirmOf.noteDelete("dialog", note.id),
       arm: () => {
         button.textContent = "Click again to delete";
       },

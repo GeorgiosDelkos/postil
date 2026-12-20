@@ -1,7 +1,7 @@
 // A sheet: the one frame of the app's floating panels. A title and a close button at the top,
 // the content below, and what to do with it at the bottom. Escape and a click outside close it.
 
-import { closeButton, el } from "./dom.js";
+import { closeButton, el, forgetArmed } from "./dom.js";
 
 // `dialogEl` becomes the sheet. `onClose` runs however it closes.
 export function sheet({ dialogEl, title, small = false, onClose = null }) {
@@ -19,6 +19,8 @@ export function sheet({ dialogEl, title, small = false, onClose = null }) {
   dialogEl.addEventListener("click", (event) => {
     if (event.target === dialogEl) close();
   });
+  // Opened again, its buttons that act on a second click are drawn at rest.
+  dialogEl.addEventListener("close", forgetArmed);
   if (onClose) dialogEl.addEventListener("close", onClose);
   return {
     heading,
