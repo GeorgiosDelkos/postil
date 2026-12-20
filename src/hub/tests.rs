@@ -1192,3 +1192,66 @@ fn the_pace_is_the_autopilot_settings_interval_and_switch() {
         }
     );
 }
+
+#[test]
+fn a_host_is_github_s_when_it_names_github_or_is_an_enterprise_cloud_tenant() {
+    for host in [
+        "github.com",
+        "GitHub.com",
+        "github.corp.example",
+        "github-work",
+        "acme.ghe.com",
+    ] {
+        assert!(is_github_host(host), "{host}");
+    }
+    for host in [
+        "gitlab.com",
+        "bitbucket.org",
+        "codeberg.org",
+        "ghe.com.evil",
+        "git.corp",
+    ] {
+        assert!(!is_github_host(host), "{host}");
+    }
+}
+
+/// The other window removed the project this one opens: the file is read first, so it is
+/// listed again, under the lock, and the other window's list keeps it.
+#[test]
+fn a_project_opened_after_the_other_window_removed_it_is_listed_again() {
+    let dir = crate::testing::TempDir::new("hub-watch-two-windows");
+    let file = dir.path().join("hub.json");
+    let manager = || {
+        let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
+        HubManager::new(
+            Some(file.clone()),
+            scanner(),
+            crate::memory::Memory::new(scanner()),
+            Arc::new(|| {}),
+        )
+    };
+    let root = dir.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    let repo = Arc::new(Repo::init(&root).unwrap());
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["remote", "add", "origin", "https://github.com/o/r.git"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let key = repo.root().to_string_lossy().into_owned();
+    let (one, two) = (manager(), manager());
+
+    assert!(one.watch_opened(&repo));
+    two.remove_repo(&key);
+    assert!(one.watch_opened(&repo), "removed elsewhere");
+    two.follow_file();
+    assert!(two.is_monitored(&key));
+    assert!(
+        lock(&manager().inner)
+            .repos
+            .iter()
+            .any(|r| r.path == key && r.selected)
+    );
+}
