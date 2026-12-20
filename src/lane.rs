@@ -203,9 +203,14 @@ pub(crate) fn resolve_stages(
     settings: &Settings,
     lane: Lane,
     kind: WorkKind,
+    installed: Installed<'_>,
 ) -> Result<Vec<ResolvedStage>> {
-    resolve_review_stages(settings, lane, kind, &[])
+    resolve_review_stages(settings, lane, kind, &[], installed)
 }
+
+/// Whether an agent can start here ([`crate::agents::is_installed`]): a stage that looks past
+/// its tier for another agent takes only one that can.
+pub(crate) type Installed<'a> = &'a dyn Fn(&AgentChoice) -> bool;
 
 /// As [`resolve_stages`], for a review of a pull request that `authors`, agents run here,
 /// wrote: each stage of a pull request's lane checks the authors' work too, and prefers an
@@ -226,20 +231,36 @@ pub(crate) fn resolve_review_stages(
     lane: Lane,
     kind: WorkKind,
     authors: &[AgentChoice],
+    installed: Installed<'_>,
 ) -> Result<Vec<ResolvedStage>> {
     let authors = if kind == WorkKind::PullRequest {
         authors
     } else {
         &[]
     };
+    let tiered = [
+        CapabilityTier::Fast,
+        CapabilityTier::Standard,
+        CapabilityTier::Frontier,
+    ]
+    .into_iter()
+    .any(|tier| settings.has_tier(tier));
     let pick = |tier: CapabilityTier,
                 avoid: &[&AgentChoice]|
      -> Result<(AgentChoice, CapabilityTier, bool)> {
         let mut pool = tier_pool(settings, tier)?;
-        // A stage that checks another's work, or a pull request's authors', looks past the
-        // tiers for another agent when they hold only the one it checks: a second opinion.
-        if !authors.is_empty() || !avoid.is_empty() {
-            widen_past_authors(settings, &mut pool, authors, avoid.first().copied(), tier);
+        // A stage that checks a pull request's authors' work, or another stage's when no tier
+        // is set, looks further for an agent that is neither when its pool holds none: a
+        // second opinion. Tiers the engineer set are kept as they are.
+        if !authors.is_empty() || (!avoid.is_empty() && !tiered) {
+            widen_past_authors(
+                settings,
+                &mut pool,
+                authors,
+                avoid.first().copied(),
+                tier,
+                installed,
+            );
         }
         let avoid: Vec<&AgentChoice> = avoid.iter().copied().chain(authors).collect();
         let (index, diverse) = pick_from_pool(&pool, &avoid);
@@ -375,7 +396,9 @@ pub(crate) fn resolve_review_stages(
             )?;
             Ok(vec![plan, plan_judge, implement, rev1, rev2, judge])
         }
-        (Lane::Custom, kind) => resolve_review_stages(settings, Lane::Middle, kind, authors),
+        (Lane::Custom, kind) => {
+            resolve_review_stages(settings, Lane::Middle, kind, authors, installed)
+        }
         (Lane::Hard, WorkKind::PullRequest) => {
             let ctx = make(StageKind::Plan, CapabilityTier::Frontier, true, 0, &[])?;
             let rev1 = make(
@@ -490,13 +513,19 @@ fn tier_pool(
 /// the agents it may take instead when it holds none that is neither an author's nor
 /// `checked`'s: every tier's, in the order the stage falls back in, the default agent, the
 /// reviewers, and the other enabled agents with their own default model, each counted as
-/// `tier`. A pool with such an agent already is kept.
+/// `tier`, of those only the ones that can start (`installed`). A pool with such an agent
+/// already is kept.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a helper of `resolve_review_stages`, taking what its `pick` already holds"
+)]
 fn widen_past_authors(
     settings: &Settings,
     pool: &mut Vec<(AgentChoice, CapabilityTier)>,
     authors: &[AgentChoice],
     checked: Option<&AgentChoice>,
     tier: CapabilityTier,
+    installed: Installed<'_>,
 ) {
     let another = |choice: &AgentChoice| {
         authors
@@ -508,7 +537,7 @@ fn widen_past_authors(
         return;
     }
     let mut add = |choice: AgentChoice, from: CapabilityTier| {
-        if !pool.iter().any(|(kept, _)| *kept == choice) {
+        if installed(&choice) && !pool.iter().any(|(kept, _)| *kept == choice) {
             pool.push((choice, from));
         }
     };

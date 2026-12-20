@@ -220,6 +220,7 @@ impl Site {
         requested_agent: Option<&str>,
         requested_model: Option<&str>,
         judge_avoid_agent: Option<&str>,
+        installed: lane::Installed<'_>,
     ) -> Result<AgentChoice> {
         let req_agent = requested_agent.map(str::trim).filter(|s| !s.is_empty());
         let req_model = requested_model
@@ -231,7 +232,7 @@ impl Site {
         }
         // Prefer Hard Lane's Plan / PlanJudge tier resolution so planning gets Frontier models
         // and judging automatically picks a diverse 2nd model.
-        if let Ok(stages) = lane::resolve_stages(settings, Lane::Hard, WorkKind::Issue) {
+        if let Ok(stages) = lane::resolve_stages(settings, Lane::Hard, WorkKind::Issue, installed) {
             let target_kind = if judge_avoid_agent.is_some() {
                 StageKind::PlanJudge
             } else {
@@ -369,11 +370,15 @@ impl Site {
             .model
             .as_deref()
             .or_else(|| same_agent.then_some(plan.model.as_deref()).flatten());
+        let search_path = self.agents.wait();
+        let installed =
+            |choice: &crate::agents::AgentChoice| crate::agents::is_installed(choice, &search_path);
         let choice = Self::resolve_plan_agent(
             &settings,
             req_agent.or(plan.agent.as_deref()),
             model_hint,
             None,
+            &installed,
         )?;
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
 
@@ -454,11 +459,15 @@ impl Site {
             ));
         }
         let settings = self.current_settings();
+        let search_path = self.agents.wait();
+        let installed =
+            |choice: &crate::agents::AgentChoice| crate::agents::is_installed(choice, &search_path);
         let choice = Self::resolve_plan_agent(
             &settings,
             req.agent.as_deref(),
             req.model.as_deref(),
             plan.agent.as_deref(),
+            &installed,
         )?;
         let runner = self.runner_for_repo(Path::new(&plan.repo_path))?;
         let use_memory = settings.team_memory().resolve(self.memory.is_ready());

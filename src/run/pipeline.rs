@@ -1000,7 +1000,8 @@ fn stopped_before_launch(id: &str) -> Error {
 /// The stages a start of `request` runs: those of its lane, or of the lane a custom one is
 /// based on, for an issue's work when `writable_pr`; each with the agent and model the request
 /// names in its place, when it names any. A review of a pull request `authors` wrote prefers
-/// other agents ([`lane::resolve_review_stages`]); the agents a request names are run as named.
+/// other agents ([`lane::resolve_review_stages`]), of those only ones that can start from the
+/// search path `agents` found; the agents a request names are run as named.
 ///
 /// # Errors
 ///
@@ -1011,7 +1012,10 @@ fn stages_to_start(
     request: &StartPipelineRequest,
     writable_pr: bool,
     authors: &[AgentChoice],
+    agents: &crate::agents::Scanner,
 ) -> Result<Vec<ResolvedStage>> {
+    let search_path = agents.wait();
+    let installed = |choice: &AgentChoice| crate::agents::is_installed(choice, &search_path);
     let template_lane = match request.lane {
         Lane::Custom => match request.base_lane {
             Some(Lane::Custom) | None => Lane::Middle,
@@ -1024,7 +1028,8 @@ fn stages_to_start(
     } else {
         request.kind
     };
-    let mut resolved = lane::resolve_review_stages(settings, template_lane, stage_kind, authors)?;
+    let mut resolved =
+        lane::resolve_review_stages(settings, template_lane, stage_kind, authors, &installed)?;
     if request.conflicts_only {
         // The lane says which agent implements; its other stages are not run.
         resolved.retain(|stage| stage.kind == StageKind::Implement);
@@ -1779,7 +1784,7 @@ impl Runner {
         } else {
             Vec::new()
         };
-        let resolved = stages_to_start(settings, &request, writable_pr, &authors)?;
+        let resolved = stages_to_start(settings, &request, writable_pr, &authors, &self.agents)?;
         // Checked before `gh` is asked for the PR's diff: a request that cannot start is
         // refused as such, whether or not `gh` is there.
         if writable_pr

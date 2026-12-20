@@ -1848,13 +1848,17 @@ engineer turns on one by one.
   Hub, whose team shows "Written by Claude" beside the agents it picked
   (`/api/lanes/preview?number=&url=`), also for a custom team left as its base lane's;
   agents the engineer picks for a custom team are run as picked. A pull request Postil did
-  not open is reviewed as before. The review's thread and its stages name the agent of each.
+  not open has no authors to avoid; its stages only check each other (below). The review's thread and its stages name the agent of each.
 
-  **An issue's lane looks as far.** A stage of an issue's lane that checks another stage
-  (the plan's judge, a reviewer, the judge after the reviews) looks past its tier the same
-  way whenever its tier holds only the agent it checks, so with no tiers set the reviewer of
-  Claude's build is another enabled agent, and the judge after it Claude again. Only when no
-  other agent is enabled does an agent check its own work.
+  **With no tiers set, every lane looks as far.** When the engineer set no model tier, a
+  stage of any lane that checks another stage (the plan's judge, a reviewer, the judge after
+  the reviews) looks past the default agent the same way whenever it is the agent it
+  checks, so the reviewer of Claude's build is another enabled agent, and the judge after it
+  Claude again. Tiers the engineer set are kept as they are: there a stage takes another
+  model of the same agent rather than an agent no tier lists. Only agents that can start
+  here are taken (`agents::is_installed`), for a pull request's authors too: an agent left
+  enabled after it was removed is passed over. Only when no other agent can run does an
+  agent check its own work.
 
   **The fix comes before the review.** While the CI-fix rule is on, a review waits in the
   queue (`deferredCiFix`) as long as a fix of its pull request's failing checks is queued or

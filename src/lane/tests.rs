@@ -1,6 +1,9 @@
 use super::*;
 use crate::settings::RawSettings;
 
+/// Every agent can start: what a stage looks for past its tier is not narrowed.
+const ANY: Installed<'static> = &|_: &AgentChoice| true;
+
 fn settings_with_tiers() -> Settings {
     let raw: RawSettings = serde_json::from_value(serde_json::json!({
         "enabledAgents": ["Claude", "Codex", "Antigravity"],
@@ -69,7 +72,7 @@ fn a_stage_that_takes_another_tier_s_model_for_diversity_says_which_tier() {
     }))
     .unwrap();
     let settings = Settings::try_from(raw).unwrap();
-    let stages = resolve_stages(&settings, Lane::Hard, WorkKind::Issue).unwrap();
+    let stages = resolve_stages(&settings, Lane::Hard, WorkKind::Issue, ANY).unwrap();
     assert_eq!(stages[0].model.as_deref(), Some("opus-4.5"));
     assert_eq!(stages[0].tier, CapabilityTier::Frontier);
     // The judge prefers another agent to the same one again, and says where it came from.
@@ -82,7 +85,7 @@ fn a_stage_that_takes_another_tier_s_model_for_diversity_says_which_tier() {
 #[test]
 fn hard_lane_uses_distinct_frontier_models_for_plan_and_judge_and_two_reviews() {
     let settings = settings_with_tiers();
-    let stages = resolve_stages(&settings, Lane::Hard, WorkKind::Issue).unwrap();
+    let stages = resolve_stages(&settings, Lane::Hard, WorkKind::Issue, ANY).unwrap();
     assert_eq!(stages.len(), 6);
     assert_eq!(stages[0].kind, StageKind::Plan);
     assert_eq!(stages[0].agent, "Claude");
@@ -119,7 +122,7 @@ fn an_issue_lane_s_reviewer_is_another_enabled_agent_when_no_tier_lists_one() {
         Settings::try_from(raw).unwrap()
     };
     let two = settings(serde_json::json!(["Claude", "Antigravity"]));
-    let middle = resolve_stages(&two, Lane::Middle, WorkKind::Issue).unwrap();
+    let middle = resolve_stages(&two, Lane::Middle, WorkKind::Issue, ANY).unwrap();
     assert_eq!(middle[0].agent, "Claude");
     assert_eq!(middle[1].kind, StageKind::ReviewPropose);
     assert_eq!(
@@ -128,7 +131,7 @@ fn an_issue_lane_s_reviewer_is_another_enabled_agent_when_no_tier_lists_one() {
     );
     assert!(middle[1].diverse);
     assert_eq!(middle[2].agent, "Claude", "the judge is not the reviewer");
-    let hard = resolve_stages(&two, Lane::Hard, WorkKind::Issue).unwrap();
+    let hard = resolve_stages(&two, Lane::Hard, WorkKind::Issue, ANY).unwrap();
     assert_eq!(hard[1].kind, StageKind::PlanJudge);
     assert_eq!(
         hard[1].agent, "Antigravity",
@@ -136,27 +139,56 @@ fn an_issue_lane_s_reviewer_is_another_enabled_agent_when_no_tier_lists_one() {
     );
     assert_ne!(hard[3].agent, hard[2].agent);
 
+    // An enabled agent that cannot start is not taken.
+    let no_antigravity = |choice: &AgentChoice| choice.name != "Antigravity";
+    let missing = resolve_stages(&two, Lane::Middle, WorkKind::Issue, &no_antigravity).unwrap();
+    assert!(missing.iter().all(|stage| stage.agent == "Claude"));
+
     // With one agent enabled there is no other: it reviews its own work.
     let one = settings(serde_json::json!(["Claude"]));
-    let alone = resolve_stages(&one, Lane::Middle, WorkKind::Issue).unwrap();
+    let alone = resolve_stages(&one, Lane::Middle, WorkKind::Issue, ANY).unwrap();
     assert!(alone.iter().all(|stage| stage.agent == "Claude"));
     assert!(!alone[1].diverse);
 }
 
 #[test]
+fn tiers_the_engineer_set_are_kept_though_another_agent_is_enabled() {
+    let raw: RawSettings = serde_json::from_value(serde_json::json!({
+        "enabledAgents": ["Claude", "Codex"],
+        "agent": { "name": "Claude", "model": "sonnet-4.5" },
+        "modelTiers": {
+            "standard": [{ "name": "Claude", "model": "sonnet-4.5" }],
+            "frontier": [{ "name": "Claude", "model": "opus-4.5" }]
+        }
+    }))
+    .unwrap();
+    let settings = Settings::try_from(raw).unwrap();
+    let middle = resolve_stages(&settings, Lane::Middle, WorkKind::Issue, ANY).unwrap();
+    assert!(middle.iter().all(|stage| stage.agent == "Claude"));
+    assert_eq!(
+        middle[1].model.as_deref(),
+        Some("opus-4.5"),
+        "another model reviews"
+    );
+    // A pull request Postil did not open is reviewed as before.
+    let pr = resolve_stages(&settings, Lane::Hard, WorkKind::PullRequest, ANY).unwrap();
+    assert!(pr.iter().all(|stage| stage.agent == "Claude"));
+}
+
+#[test]
 fn easy_and_middle_lanes_resolve_expected_stage_counts() {
     let settings = settings_with_tiers();
-    let easy_issue = resolve_stages(&settings, Lane::Easy, WorkKind::Issue).unwrap();
+    let easy_issue = resolve_stages(&settings, Lane::Easy, WorkKind::Issue, ANY).unwrap();
     assert_eq!(easy_issue.len(), 1);
     assert_eq!(easy_issue[0].kind, StageKind::Implement);
     assert_eq!(easy_issue[0].model.as_deref(), Some("haiku-4.5"));
 
-    let middle_issue = resolve_stages(&settings, Lane::Middle, WorkKind::Issue).unwrap();
+    let middle_issue = resolve_stages(&settings, Lane::Middle, WorkKind::Issue, ANY).unwrap();
     assert_eq!(middle_issue.len(), 3);
     assert_eq!(middle_issue[1].kind, StageKind::ReviewPropose);
     assert!(middle_issue[1].diverse);
 
-    let middle_pr = resolve_stages(&settings, Lane::Middle, WorkKind::PullRequest).unwrap();
+    let middle_pr = resolve_stages(&settings, Lane::Middle, WorkKind::PullRequest, ANY).unwrap();
     assert_eq!(middle_pr.len(), 2);
     assert!(middle_pr.iter().all(|s| s.read_only));
     assert!(middle_pr[1].diverse);
@@ -1357,11 +1389,12 @@ fn a_review_of_a_pull_request_an_agent_wrote_prefers_another_agent() {
             lane,
             WorkKind::PullRequest,
             std::slice::from_ref(&claude),
+            ANY,
         )
         .unwrap()
     };
     // Unknown author: the tier's first, Claude.
-    let plain = resolve_stages(&settings, Lane::Middle, WorkKind::PullRequest).unwrap();
+    let plain = resolve_stages(&settings, Lane::Middle, WorkKind::PullRequest, ANY).unwrap();
     assert_eq!(plain[0].agent, "Claude");
 
     // The reviewer is Codex; the judge's tier holds only the reviewer's agent and the
@@ -1390,11 +1423,12 @@ fn a_review_of_a_pull_request_an_agent_wrote_prefers_another_agent() {
                 &settings,
                 Lane::Middle,
                 WorkKind::Issue,
-                std::slice::from_ref(&claude)
+                std::slice::from_ref(&claude),
+                ANY
             )
             .unwrap()
         ),
-        agents_of(&resolve_stages(&settings, Lane::Middle, WorkKind::Issue).unwrap())
+        agents_of(&resolve_stages(&settings, Lane::Middle, WorkKind::Issue, ANY).unwrap())
     );
 }
 
@@ -1419,6 +1453,7 @@ fn a_second_opinion_is_looked_for_past_a_tier_of_the_author_s_agent_only() {
         Lane::Easy,
         WorkKind::PullRequest,
         std::slice::from_ref(&claude),
+        ANY,
     )
     .unwrap();
     // Standard holds two of Claude's models and nothing else: Frontier's Codex reviews.
@@ -1438,6 +1473,7 @@ fn a_second_opinion_is_looked_for_past_a_tier_of_the_author_s_agent_only() {
         Lane::Middle,
         WorkKind::PullRequest,
         std::slice::from_ref(&claude),
+        ANY,
     )
     .unwrap();
     assert_eq!(stages[0].agent, "Codex");
@@ -1460,6 +1496,7 @@ fn the_author_s_agent_reviews_its_own_work_only_when_no_other_is_enabled() {
         Lane::Middle,
         WorkKind::PullRequest,
         std::slice::from_ref(&claude),
+        ANY,
     )
     .unwrap();
     assert!(stages.iter().all(|stage| stage.agent == "Claude"));
@@ -1490,6 +1527,7 @@ fn a_judge_looks_past_its_tier_for_an_agent_neither_the_reviewer_s_nor_the_autho
         Lane::Middle,
         WorkKind::PullRequest,
         std::slice::from_ref(&claude),
+        ANY,
     )
     .unwrap();
     assert_eq!(
@@ -1517,6 +1555,7 @@ fn a_judge_looks_past_its_tier_for_an_agent_neither_the_reviewer_s_nor_the_autho
         Lane::Middle,
         WorkKind::PullRequest,
         std::slice::from_ref(&claude),
+        ANY,
     )
     .unwrap();
     assert_eq!(
@@ -1543,6 +1582,6 @@ fn a_review_avoids_every_agent_that_wrote_the_pull_request() {
     let settings = Settings::try_from(raw).unwrap();
     let authors = [author("Claude", None), author("Codex", None)];
     let stages =
-        resolve_review_stages(&settings, Lane::Easy, WorkKind::PullRequest, &authors).unwrap();
+        resolve_review_stages(&settings, Lane::Easy, WorkKind::PullRequest, &authors, ANY).unwrap();
     assert_eq!(agents_of(&stages), [("Grok", None)]);
 }
