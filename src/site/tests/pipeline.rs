@@ -329,6 +329,8 @@ fn a_pipeline_s_change_in_the_background_nudges_the_hub_and_a_run_s_parts_do_not
         "a run is no change of the Hub"
     );
 
+    // Followed by the Hub, so the discard below may name it, as the Hub's names it.
+    site.hub.add_repo(&background.root, false).unwrap();
     let runner = site.runner_for_repo(&background.root).unwrap();
     let request = serde_json::from_value(issue("hard", 32, true)).unwrap();
     let id = runner
@@ -1916,6 +1918,275 @@ fn a_stage_waiting_for_an_answer_is_said_in_the_hub_from_a_background_project() 
         assert!(Instant::now() < deadline, "{}", summary(&site));
         let _ = nudges.recv_timeout(Duration::from_millis(200)).ok();
     }
+}
+
+/// `uri` with `?repo=<root>` (or `&repo=` after a query), percent-encoded.
+fn in_repo(uri: &str, root: &Path) -> String {
+    let joiner = if uri.contains('?') { '&' } else { '?' };
+    let repo = super::projects::percent_encode_query(&root.to_string_lossy());
+    format!("{uri}{joiner}repo={repo}")
+}
+
+/// The root of the open project.
+fn open_root(site: &Site) -> PathBuf {
+    site.repo().unwrap().root().to_path_buf()
+}
+
+/// A question asked in a repository kept in the background is read and answered there over
+/// the Hub, by its repository and the run's id, without opening it: the open project stays
+/// as it is, and the bare id, which the open project's runner does not hold, reaches no run
+/// (issue #302).
+#[test]
+fn an_answer_reaches_the_background_runner_that_holds_the_run_and_the_open_project_stays() {
+    let repo = TempRepo::new("lane-answer-in-place");
+    let other = TempRepo::new("lane-answer-in-place-other");
+    repo.write("a.txt", "a\n");
+    other.write("b.txt", "b\n");
+    other.commit();
+    let (site, nudges) = run_site(&repo, "cancel");
+    site.hub.add_repo(&repo.root, false).unwrap();
+    let id = start(&site, &issue("easy", 33, false));
+    let run = wait_for(&site, &nudges, "waiting");
+    let run_id = run["id"].as_str().unwrap().to_owned();
+    let request = first_of_kind(&run, "question")["request"].clone();
+
+    let keep = serde_json::json!({ "path": other.root, "keepBackground": true }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/open", &keep);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let opened = open_root(&site);
+    let root = PathBuf::from(site_root(&repo.root));
+
+    // Read where it runs, as the Hub's card reads it.
+    let seen = get_json(&site, &in_repo(&format!("{RUN}?id={run_id}"), &root));
+    assert_eq!(seen["status"], "waiting", "{seen}");
+    assert_eq!(first_of_kind(&seen, "question")["request"], request);
+
+    let content = serde_json::json!({ "question_0": "Yes" });
+    let answer =
+        serde_json::json!({ "run": run_id, "request": request, "content": content }).to_string();
+    // The open project's runner holds no such run: a bare id is no address across
+    // repositories.
+    let (status, body) = post(&site, &format!("{RUN}/question"), &answer);
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = post(
+        &site,
+        &in_repo(&format!("{RUN}/question"), &opened),
+        &answer,
+    );
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let (status, body) = post(&site, &in_repo(&format!("{RUN}/question"), &root), &answer);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(open_root(&site), opened, "the open project stays");
+    let answered = get_json(&site, &in_repo(&format!("{RUN}?id={run_id}"), &root));
+    assert!(kinds(&answered).contains(&"reply".to_owned()), "{answered}");
+    // Answered once: the same answer again is for a request no longer open.
+    let (status, body) = post(&site, &in_repo(&format!("{RUN}/question"), &root), &answer);
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let runner = site.live_runner_at(&root).unwrap();
+    runner.stop_pipeline(&id);
+    let deadline = Instant::now() + WAIT;
+    while runner.pipeline(&id).unwrap().status.is_active() {
+        assert!(Instant::now() < deadline, "{:?}", runner.pipeline(&id));
+        let _ = nudges.recv_timeout(Duration::from_millis(200)).ok();
+    }
+    site.shutdown();
+}
+
+/// A lane started from the Hub for a followed repository that is not open runs in that
+/// repository's background runner; the open project, its runner and its pipelines stay as
+/// they are (issue #301).
+#[test]
+fn a_lane_started_for_a_followed_repository_runs_in_the_background_without_a_switch() {
+    let repo = TempRepo::new("lane-start-background-open");
+    let other = TempRepo::new("lane-start-background-other");
+    repo.write("a.txt", "a\n");
+    other.write("b.txt", "b\n");
+    other.commit();
+    let (site, nudges) = run_site(&repo, "pipeline");
+    site.hub.add_repo(&other.root, false).unwrap();
+    let opened = open_root(&site);
+    let open_runner = site.runner().unwrap();
+    let root = PathBuf::from(site_root(&other.root));
+
+    let (status, body) = post(
+        &site,
+        &in_repo(LANE_START, &root),
+        &issue("easy", 51, false).to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = started["id"].as_str().unwrap().to_owned();
+
+    assert_eq!(open_root(&site), opened, "the open project stays");
+    assert!(Arc::ptr_eq(&open_runner, &site.runner().unwrap()));
+    assert!(
+        open_runner.pipeline(&id).is_none(),
+        "not the open project's"
+    );
+    let background = site.live_runner_at(&root).expect("a background runner");
+    assert!(!Arc::ptr_eq(&background, &open_runner));
+    assert_eq!(background.pipeline(&id).unwrap().number, 51);
+    let listed = get_json(&site, &in_repo(PIPELINES, &root));
+    assert!(
+        listed.as_array().unwrap().iter().any(|p| p["id"] == id),
+        "{listed}"
+    );
+    let deadline = Instant::now() + 3 * WAIT;
+    loop {
+        let status = background.pipeline(&id).unwrap().status;
+        if status == crate::run::pipeline::PipelineStatus::Completed {
+            break;
+        }
+        assert!(status.is_active(), "{:?}", background.pipeline(&id));
+        assert!(Instant::now() < deadline, "{:?}", background.pipeline(&id));
+        let _ = nudges.recv_timeout(Duration::from_millis(200)).ok();
+    }
+    site.shutdown();
+}
+
+/// A plan that waits at its gate in a followed repository that is not open is read, and
+/// approved, there: its runner goes on with the work, and the open project stays (issue #302).
+#[test]
+fn a_plan_gate_of_a_background_repository_is_approved_in_place() {
+    let repo = TempRepo::new("lane-gate-in-place-open");
+    let other = TempRepo::new("lane-gate-in-place-other");
+    repo.write("a.txt", "a\n");
+    other.write("b.txt", "b\n");
+    other.commit();
+    let (site, nudges) = run_site(&repo, "pipeline");
+    site.hub.add_repo(&other.root, false).unwrap();
+    let opened = open_root(&site);
+    let root = PathBuf::from(site_root(&other.root));
+    let (status, body) = post(
+        &site,
+        &in_repo(LANE_START, &root),
+        &issue("hard", 61, true).to_string(),
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let at_gate = |site: &Site| {
+        get_json(site, &in_repo(PIPELINES, &root))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let deadline = Instant::now() + 3 * WAIT;
+    while at_gate(&site)["status"] != "awaitingGate" {
+        assert!(Instant::now() < deadline, "{}", at_gate(&site));
+        let _ = nudges.recv_timeout(Duration::from_millis(200)).ok();
+    }
+    assert!(!at_gate(&site)["plan"].is_null(), "the plan to read");
+
+    let approve = serde_json::json!({ "pipeline": id, "acceptedProposals": [] }).to_string();
+    // Not the open project's gate.
+    let (status, body) = post(&site, LANE_APPROVE, &approve);
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = post(&site, &in_repo(LANE_APPROVE, &root), &approve);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(open_root(&site), opened, "the open project stays");
+    while at_gate(&site)["status"] != "completed" {
+        assert!(Instant::now() < deadline, "{}", at_gate(&site));
+        let _ = nudges.recv_timeout(Duration::from_millis(200)).ok();
+    }
+    site.shutdown();
+}
+
+/// A request that names a repository neither open nor followed by the Hub reaches no runner,
+/// makes none and starts nothing: a page cannot drive an agent in any folder it names. A
+/// subdirectory of a followed repository is no followed repository either.
+#[test]
+fn a_route_naming_a_repository_neither_open_nor_followed_is_refused() {
+    let repo = TempRepo::new("lane-unwatched-open");
+    let stranger = TempRepo::new("lane-unwatched-stranger");
+    let followed = TempRepo::new("lane-unwatched-followed");
+    repo.write("a.txt", "a\n");
+    stranger.write("b.txt", "b\n");
+    stranger.commit();
+    followed.write("src/c.txt", "c\n");
+    followed.commit();
+    let (site, _nudges) = run_site(&repo, "pipeline");
+    site.hub.add_repo(&followed.root, false).unwrap();
+    let opened = open_root(&site);
+    let followed_root = PathBuf::from(site_root(&followed.root));
+    // A linked worktree of the followed repository, inside it: a repository of its own.
+    followed.git(&["worktree", "add", "--quiet", "--detach", "linked"]);
+    // A link, inside the followed repository, to one the Hub does not follow.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&stranger.root, followed.root.join("to-stranger")).unwrap();
+    let start_body = issue("easy", 7, false).to_string();
+    let answer = serde_json::json!({ "run": "R1", "request": 0, "option": "allow" }).to_string();
+    let question = serde_json::json!({ "run": "R1", "request": 0, "content": null }).to_string();
+    let gate = serde_json::json!({ "pipeline": "R1" }).to_string();
+    let revise = serde_json::json!({ "pipeline": "R1", "feedback": "x" }).to_string();
+
+    let mut refused = vec![
+        stranger.root.clone(),
+        followed_root.join("src"),
+        PathBuf::from("/nowhere/at/all"),
+        // Out of the followed repository by `..`, into one it does not follow.
+        followed_root
+            .join("..")
+            .join(stranger.root.file_name().unwrap()),
+        followed_root.join("linked"),
+        PathBuf::new(),
+    ];
+    if cfg!(unix) {
+        refused.push(followed_root.join("to-stranger"));
+    }
+    for path in refused {
+        for (uri, body) in [
+            (LANE_START.to_owned(), start_body.as_str()),
+            (LANE_RESOLVE.to_owned(), start_body.as_str()),
+            (LANE_APPROVE.to_owned(), gate.as_str()),
+            (LANE_REVISE.to_owned(), revise.as_str()),
+            (LANE_RETRY.to_owned(), gate.as_str()),
+            (format!("{RUN}/permission"), answer.as_str()),
+            (format!("{RUN}/question"), question.as_str()),
+        ] {
+            let (status, reply) = post(&site, &in_repo(&uri, &path), body);
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri} {path:?}: {reply}");
+        }
+        for uri in [PIPELINES.to_owned(), format!("{RUN}?id=R1")] {
+            let (status, reply) = get(&site, &in_repo(&uri, &path));
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri} {path:?}: {reply}");
+        }
+        let discard = serde_json::json!({ "pipeline": "R1", "repo": path }).to_string();
+        let (status, reply) = post(&site, LANE_DISCARD, &discard);
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path:?}: {reply}");
+    }
+    assert!(
+        lock(&site.background_projects).is_empty(),
+        "no runner was made"
+    );
+    assert_eq!(open_root(&site), opened);
+    assert!(
+        !stranger.root.join(".git/postil/pipelines.json").exists(),
+        "nothing started there"
+    );
+
+    // The followed repository however it is written: with a trailing slash, or by `..` back
+    // into it. Each reaches the one runner of its root.
+    for path in [
+        format!("{}/", followed_root.display()),
+        format!("{}/src/..", followed_root.display()),
+    ] {
+        let (status, reply) = get(&site, &in_repo(PIPELINES, Path::new(&path)));
+        assert_eq!(status, StatusCode::OK, "{path}: {reply}");
+    }
+    assert_eq!(
+        lock(&site.background_projects).len(),
+        1,
+        "one runner of one root"
+    );
+    site.shutdown();
 }
 
 /// The requests the runner of `site`'s open project tells of from now on, as they are told.

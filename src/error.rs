@@ -411,6 +411,12 @@ pub enum Error {
     /// Another project was asked to be opened while the open one has a run or a review under
     /// way, without asking to stop it.
     RunInOpenProject,
+    /// A request addressed a repository that is neither the open project nor one the Hub
+    /// follows: only those have runners a page may reach (issues #301, #302).
+    NotWatched {
+        /// The repository as the request named it.
+        path: PathBuf,
+    },
     /// A permission request or question was answered that is not open: already answered,
     /// withdrawn by the agent, or cancelled.
     NoSuchRequest,
@@ -819,6 +825,12 @@ impl fmt::Display for Error {
                 "a run is under way in the open project (wait for it, stop it, or ask again \
                  with \"stop\": true to stop it and open this one)"
             ),
+            Self::NotWatched { path } => write!(
+                f,
+                "{} is neither the open project nor a repository the Hub follows (add it to \
+                 the Hub first)",
+                path.display()
+            ),
             Self::NoSuchRequest => write!(
                 f,
                 "that request is no longer open (it was answered, withdrawn or cancelled)"
@@ -973,6 +985,7 @@ impl std::error::Error for Error {
             | Self::NoGh
             | Self::GitHub { .. }
             | Self::RunInOpenProject
+            | Self::NotWatched { .. }
             | Self::NoSuchRequest
             | Self::NoSuchRun { .. }
             | Self::NoCommit

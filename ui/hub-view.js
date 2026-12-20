@@ -3,6 +3,7 @@
 // stage shown needs, drawn here or by the Work and Plan views mounted in it. The dock at the
 // bottom holds the actions of what is on screen, the main one at its right end.
 
+import { answerSheet } from "./hub-answer.js";
 import { openCloseIssueModal } from "./hub-dialogs.js";
 import { openNewSheet } from "./new-sheet.js";
 import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
@@ -71,7 +72,7 @@ import {
   switchPrMode,
   syncRecommendedLane,
 } from "./hub.js";
-import { isPipelineActive, prNumberOf } from "./runs-overview.js";
+import { canRetryPipeline, isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
 import { laneOf, laneTag, lanesOf, plainTitle } from "./line-model.js";
 import { byRepository } from "./line-groups.js";
@@ -160,6 +161,8 @@ export function hubView({
   reposDialogEl,
   autopilotDialogEl,
   eventsDialogEl,
+  // The sheet that answers over the Hub what waits in another repository (issue #302).
+  answerDialogEl = null,
   // Where the top bar keeps the bell.
   activityEl,
   openMenu,
@@ -174,6 +177,9 @@ export function hubView({
   openPipeline,
   chooseFolderForHub,
   launchLane,
+  // `startInRepo(repoPath, route, body)`: work on a pipeline of another repository in its
+  // runner, the open project left as it is (issue #301), such as a retry.
+  startInRepo = null,
   onPlanIssue,
   findPlanForIssue,
   getActiveRepoPath = () => null,
@@ -321,6 +327,33 @@ export function hubView({
     );
   }
 
+  // Answers in place what waits in another repository (issue #302): a sheet over the Hub,
+  // whose answer goes to the runner that holds the run. Closed, it gives the focus back to
+  // the button that opened it, or to the item's main button drawn again in its place.
+  const answers = answerDialogEl
+    ? answerSheet({
+        dialogEl: answerDialogEl,
+        onSwitch: goToPipeline,
+        onAnswered: (text) => {
+          onNotice?.(text);
+          refreshInBackground();
+        },
+        onError: (text) => onError(text),
+        focusBack: () => hubEl.querySelector(".hub-stage-workbench > .dock .dock-main")?.focus(),
+      })
+    : null;
+  const answerElsewhere = (what) =>
+    answers ? (event) => void answers.open(what, event?.currentTarget ?? null) : null;
+
+  // Retries a failed or stopped pipeline of another repository in its runner (issue #301).
+  async function retryElsewhere(item, pipe) {
+    try {
+      await startInRepo(item.repoPath, "api/lane/retry", { pipeline: pipe.id });
+    } catch (error) {
+      onError(String(error?.message ?? error));
+    }
+  }
+
   // An item's text for the draw's digest, kept per item object: a keystroke in the search
   // box draws the same objects again, and would otherwise serialize every body and check.
   const itemDigests = new WeakMap();
@@ -465,6 +498,8 @@ export function hubView({
     onItems?.(ui.data);
     onBadgeChange?.(ui.data?.items?.length ?? 0);
     drawBell((ui.data?.events ?? []).filter((event) => !event.read).length);
+    // What waits under an open answer sheet may have been answered elsewhere meanwhile.
+    answers?.sync(ui.data?.items ?? []);
   }
 
   async function markEventsRead(id = null) {
@@ -2402,8 +2437,16 @@ export function hubView({
     // repository's page can give (issue #270).
     if (!selected.isActiveRepo && pipe?.waiting && stage?.state === "attention") {
       show(
-        buildWaitsElsewhereCard({ ...selected, pipeline: pipe }, () =>
-          goToPipeline(selected.repoPath, pipe.id, pipe.waiting.runId),
+        buildWaitsElsewhereCard(
+          { ...selected, pipeline: pipe },
+          () => goToPipeline(selected.repoPath, pipe.id, pipe.waiting.runId),
+          answerElsewhere({
+            kind: "request",
+            repoPath: selected.repoPath,
+            repoName: selected.repoName,
+            pipelineId: pipe.id,
+            runId: pipe.waiting.runId,
+          }),
         ),
       );
       return;
@@ -2423,6 +2466,15 @@ export function hubView({
           onOpenPlanSession: (planId) => onOpenPlanSession?.(planId),
           onPlanIssue: (hubIt) => onPlanIssue?.(hubIt),
           onSwitchRepo: () => onSwitchRepoPipeline(pipe),
+          onReviewGate:
+            pipe && !selected.isActiveRepo
+              ? answerElsewhere({
+                  kind: "gate",
+                  repoPath: selected.repoPath,
+                  repoName: selected.repoName,
+                  pipelineId: pipe.id,
+                })
+              : null,
         }),
       );
       return;
@@ -2795,7 +2847,7 @@ export function hubView({
     const row = (tone, text, detail, act) => {
       const line = el("div", `row-card row-line tone-${tone}`);
       const end = el("span", "row-end");
-      end.append(el("span", "num", detail), ...(act ? [act] : []));
+      end.append(el("span", "num", detail), ...[act ?? []].flat());
       line.append(uiIcon("bolt"), el("span", "row-name", text), end);
       return line;
     };
@@ -2829,11 +2881,27 @@ export function hubView({
           goToPipeline(item.repoPath, pipe.id, null);
         }
       };
+      // A failed or stopped pipeline of another repository is retried in its runner, the
+      // open project left as it is (issue #301).
+      const retryHere =
+        !isActiveRepo &&
+        startInRepo &&
+        (pipe.status === "failed" || pipe.status === "stopped") &&
+        canRetryPipeline(pipe, threadState);
+      const acts = [pill(btnLabel, view, { key: "last-run" })];
+      if (retryHere) {
+        acts.unshift(
+          pill("Retry", () => void retryElsewhere(item, pipe), {
+            key: "last-run-retry",
+            icon: "refresh",
+          }),
+        );
+      }
       return row(
         needsDecisionCallout ? "you" : (PIPE_TONE[pipe.status] ?? "rest"),
         summaryText,
         pipe.id,
-        pill(btnLabel, view, { key: "last-run" }),
+        acts,
       );
     }
     if (!pipe && item.kind === "issue" && item.linkedPr) {

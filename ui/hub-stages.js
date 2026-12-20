@@ -1085,15 +1085,29 @@ const CHECK_ICON = {
   skipped: "arrowRight",
 };
 
-// The Plan stage of an issue whose pipeline runs in another repository: it leads there.
+// The Plan stage of an issue whose pipeline runs in another repository.
 // `waits`: its plan waits at the gate or is drafted there (`planGateOf`); else the pipeline is
-// past its plan or has none, as an Easy lane's, and nothing there waits to be approved.
-function planElsewhereCard(item, onSwitchRepo, waits = true) {
+// past its plan or has none, as an Easy lane's, and nothing there waits to be approved. A plan
+// at its gate is read and approved here, over the Hub, with `onReviewGate` (issue #302);
+// switching to the repository stays possible, never needed.
+function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null) {
   const id = item.pipeline.id;
+  const atGate = waits && item.pipeline.status === "awaitingGate" && onReviewGate;
+  if (atGate) {
+    return buildStageFallbackCard({
+      icon: "plan",
+      title: `The plan waits in ${item.repoName}`,
+      hint: `Pipeline ${id} runs there. Read and approve the plan here, or switch to it.`,
+      primaryLabel: "Read the plan",
+      onPrimary: onReviewGate,
+      secondaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
+      onSecondary: onSwitchRepo,
+    });
+  }
   return buildStageFallbackCard({
     title: waits ? `The plan waits in ${item.repoName}` : `It runs in ${item.repoName}`,
     hint: waits
-      ? `Pipeline ${id} runs there. Switch to it to read and approve the plan.`
+      ? `Pipeline ${id} drafts its plan there. Switch to it to follow it.`
       : `Pipeline ${id} runs there, no plan of it waiting. Switch to it to follow it.`,
     primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
     onPrimary: onSwitchRepo,
@@ -1101,9 +1115,10 @@ function planElsewhereCard(item, onSwitchRepo, waits = true) {
 }
 
 // The stage of `item`, whose pipeline runs in another repository, where a run of it waits for
-// the engineer's answer (`pipeline.waiting`, src/hub/pipelines.rs): only that repository's page
-// can answer it, so the card says what is asked and leads there (issue #270).
-export function buildWaitsElsewhereCard(item, onSwitchRepo) {
+// the engineer's answer (`pipeline.waiting`, src/hub/pipelines.rs; issue #270). `onAnswer`
+// opens the request over the Hub, answered there in the runner that holds the run (issue
+// #302); switching to the repository stays, as the second way.
+export function buildWaitsElsewhereCard(item, onSwitchRepo, onAnswer = null) {
   const waiting = item.pipeline?.waiting;
   const asks = waiting?.kind === "question" ? "Question" : "Permission needed";
   const head = hero({
@@ -1113,10 +1128,19 @@ export function buildWaitsElsewhereCard(item, onSwitchRepo) {
     title: `Waits for your answer in ${item.repoName}`,
     sub: [`${asks}: ${waiting?.title || "see the run"}`, waiting?.runId, item.pipeline?.id],
   });
-  head.title = `Run ${waiting?.runId ?? ""} of pipeline ${item.pipeline?.id ?? ""} waits for you. Switch to ${item.repoName} to answer it there.`;
-  const acts = onSwitchRepo
-    ? [mainPill(`Switch to ${item.repoName}`, "arrowRight", onSwitchRepo, "cyan")]
-    : [];
+  const where = onAnswer
+    ? `Answer it here, or switch to ${item.repoName}.`
+    : `Switch to ${item.repoName} to answer it there.`;
+  head.title = `Run ${waiting?.runId ?? ""} of pipeline ${item.pipeline?.id ?? ""} waits for you. ${where}`;
+  const acts = [];
+  if (onSwitchRepo) {
+    acts.push(
+      onAnswer
+        ? pill(`Switch to ${item.repoName}`, onSwitchRepo, { icon: "arrowRight" })
+        : mainPill(`Switch to ${item.repoName}`, "arrowRight", onSwitchRepo, "cyan"),
+    );
+  }
+  if (onAnswer) acts.push(mainPill("Answer", "alertCircle", onAnswer, "cyan"));
   return { nodes: [head], acts };
 }
 
@@ -1125,10 +1149,17 @@ export function buildWaitsElsewhereCard(item, onSwitchRepo) {
 export function buildPlanBridgeStage(
   item,
   stage,
-  { hasOpenPr = false, gateElsewhere = false, onOpenPlanSession, onPlanIssue, onSwitchRepo },
+  {
+    hasOpenPr = false,
+    gateElsewhere = false,
+    onOpenPlanSession,
+    onPlanIssue,
+    onSwitchRepo,
+    onReviewGate = null,
+  },
 ) {
   const plan = item.plan;
-  if (gateElsewhere) return planElsewhereCard(item, onSwitchRepo);
+  if (gateElsewhere) return planElsewhereCard(item, onSwitchRepo, true, onReviewGate);
   if (plan) {
     const count = (n, word) => (n > 0 ? `${n} ${word}${n === 1 ? "" : "s"}` : null);
     const said = stage?.id === "judge" ? plan.judge?.summary : plan.document?.goal;
@@ -1153,7 +1184,7 @@ export function buildPlanBridgeStage(
     return { nodes, acts };
   }
   if (item.pipeline && !item.isActiveRepo) {
-    return planElsewhereCard(item, onSwitchRepo, Boolean(planGateOf(item)));
+    return planElsewhereCard(item, onSwitchRepo, Boolean(planGateOf(item)), onReviewGate);
   }
   const canPlan = !hasOpenPr && item.hubItem && onPlanIssue;
   return buildStageFallbackCard({

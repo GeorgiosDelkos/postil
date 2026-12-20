@@ -834,6 +834,51 @@ export function laneRoute(payload) {
   return { path, body };
 }
 
+// `route` addressed to the repository at `repoPath` (`?repo=`, src/site.rs `watched_runner`):
+// the server acts in that repository's runner, open or in the background, so the open project
+// stays as it is (issues #301, #302). A run is addressed by its repository and its id
+// together: ids are each runner's own, and the same one names other runs elsewhere. Without
+// `repoPath`, the route as it is: the open project's.
+export function repoRoute(route, repoPath) {
+  if (!repoPath) return route;
+  const joiner = route.includes("?") ? "&" : "?";
+  return `${route}${joiner}repo=${encodeURIComponent(repoPath)}`;
+}
+
+// The name of the repository at `path`: its last part.
+export function repoNameOf(path) {
+  return (
+    String(path ?? "")
+      .split("/")
+      .filter(Boolean)
+      .pop() ?? ""
+  );
+}
+
+// What the confirmation says of work started in another repository's background runner
+// (issue #301), from the request's `body`, the route's `path` and the server's `answer`.
+export function backgroundStartSays(path, body, answer, repoName) {
+  const where = repoName ? `${repoName} #${body.number}` : `#${body.number}`;
+  if (path === "api/lane/resolve-conflicts") {
+    return `Merging the base branch into ${where} in the background`;
+  }
+  if (path === "api/lane/retry") return `Retrying ${answer?.id ?? body.pipeline} in ${repoName}`;
+  return `Started ${laneLabel(answer?.lane ?? body.lane)} lane for ${where} in the background`;
+}
+
+// Where work started in the background goes on, to open with Open: a start's or a retry's
+// pipeline (`{ pipelineId }`), a conflict resolution's thread when that thread was asked
+// (`{ threadId }`, a thread's id and no pipeline's), or the pipeline of its one stage; or null.
+export function startedWorkOf(path, answer) {
+  if (path === "api/lane/resolve-conflicts") {
+    const threadId = answer?.followUp?.thread ?? null;
+    if (threadId) return { pipelineId: null, threadId };
+    const pipelineId = answer?.pipeline?.id ?? null;
+    return pipelineId ? { pipelineId, threadId: null } : null;
+  }
+  return answer?.id ? { pipelineId: answer.id, threadId: null } : null;
+}
+
 // "1 file", "3 files".
 export function filesLabel(count) {
   return count === 1 ? "1 file" : `${count} files`;

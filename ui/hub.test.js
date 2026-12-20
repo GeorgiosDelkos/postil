@@ -13,6 +13,10 @@ import {
   keepMarkedReady,
   laneLabel,
   laneRoute,
+  repoNameOf,
+  repoRoute,
+  backgroundStartSays,
+  startedWorkOf,
   laneSummary,
   memoryBackendSummary,
   parseIssueLabels,
@@ -897,4 +901,48 @@ test("the team row says who wrote a pull request Postil opened, for its review o
   assert.equal(reviewAuthorNote(pr, "easy", "review", { stages: [], authors: [] }), null);
   assert.equal(reviewAuthorNote({ kind: "issue" }, "easy", "review", preview), null);
   assert.equal(reviewAuthorNote(pr, "easy", "review", null), null);
+});
+
+test("a route for another repository names it, so a run is addressed by repository and id", () => {
+  assert.equal(repoRoute("api/lane/start", null), "api/lane/start", "the open project's");
+  assert.equal(
+    repoRoute("api/lane/start", "/Users/me/work/web app"),
+    "api/lane/start?repo=%2FUsers%2Fme%2Fwork%2Fweb%20app",
+  );
+  // After a query of its own, as a run's read: the same id in two repositories is two runs.
+  assert.equal(repoRoute("api/run?id=R2", "/a"), "api/run?id=R2&repo=%2Fa");
+  assert.notEqual(repoRoute("api/run?id=R2", "/a"), repoRoute("api/run?id=R2", "/b"));
+  assert.equal(repoNameOf("/Users/me/api/"), "api");
+  assert.equal(repoNameOf(""), "");
+});
+
+test("work started in another repository is said, with the pipeline Open leads to", () => {
+  const start = { lane: "middle", kind: "issue", number: 7 };
+  assert.equal(
+    backgroundStartSays("api/lane/start", start, { id: "R3", lane: "middle" }, "api"),
+    "Started Middle lane for api #7 in the background",
+  );
+  assert.deepEqual(startedWorkOf("api/lane/start", { id: "R3" }), {
+    pipelineId: "R3",
+    threadId: null,
+  });
+  const pr = { kind: "pullRequest", number: 12 };
+  assert.equal(
+    backgroundStartSays("api/lane/resolve-conflicts", pr, {}, "web"),
+    "Merging the base branch into web #12 in the background",
+  );
+  // The thread asked is a thread, opened as one: no pipeline has its id.
+  assert.deepEqual(
+    startedWorkOf("api/lane/resolve-conflicts", { followUp: { thread: "R9", latestRun: "R11" } }),
+    { pipelineId: null, threadId: "R9" },
+  );
+  assert.deepEqual(startedWorkOf("api/lane/resolve-conflicts", { pipeline: { id: "R4" } }), {
+    pipelineId: "R4",
+    threadId: null,
+  });
+  assert.equal(startedWorkOf("api/lane/resolve-conflicts", {}), null);
+  assert.equal(
+    backgroundStartSays("api/lane/retry", { pipeline: "R5" }, { id: "R5" }, "api"),
+    "Retrying R5 in api",
+  );
 });

@@ -451,32 +451,36 @@ impl Site {
                 "GET ?lane=easy|middle|hard&kind=issue|pullRequest",
                 || self.lane_preview(query),
             ),
+            // Each of these takes `?repo=<path>` to act in that repository's runner, open or
+            // in the background, without switching the open project (issues #301, #302).
             "/api/pipelines" => on(method, &Method::GET, "GET", || {
-                Ok(self.runner()?.with_pipelines(|list| to_json(&list)))
+                Ok(self
+                    .runner_in(query, true)?
+                    .with_pipelines(|list| to_json(&list)))
             }),
             "/api/lane/start" => on(
                 method,
                 &Method::POST,
                 "POST {\"lane\": ..., \"kind\": ..., \"number\": ..., \"title\": ...}",
-                || self.start_lane(body),
+                || self.start_lane(query, body),
             ),
             "/api/lane/resolve-conflicts" => on(
                 method,
                 &Method::POST,
                 "POST {\"kind\": \"pullRequest\", \"number\": ..., \"title\": ...}",
-                || self.resolve_conflicts(body),
+                || self.resolve_conflicts(query, body),
             ),
             "/api/lane/gate/approve" => on(
                 method,
                 &Method::POST,
                 "POST {\"pipeline\": \"R1\", ...}",
-                || self.approve_lane_gate(body),
+                || self.approve_lane_gate(query, body),
             ),
             "/api/lane/gate/revise" => on(
                 method,
                 &Method::POST,
                 "POST {\"pipeline\": \"R1\", \"feedback\": ...}",
-                || self.revise_lane_gate(body),
+                || self.revise_lane_gate(query, body),
             ),
             "/api/lane/gate/discard" => on(
                 method,
@@ -485,7 +489,7 @@ impl Site {
                 || self.discard_lane_gate(body),
             ),
             "/api/lane/retry" => on(method, &Method::POST, "POST {\"pipeline\": \"R1\"}", || {
-                self.retry_lane(body)
+                self.retry_lane(query, body)
             }),
             "/api/work/delete" => on(method, &Method::POST, "POST {\"id\": \"R1\"}", || {
                 self.delete_work_item(body)
@@ -579,13 +583,17 @@ impl Site {
         })))
     }
 
-    fn start_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
+    /// The reply to `POST /api/lane/start`: starts the lane in the open project's runner or,
+    /// with `?repo=<path>`, in that repository's, made in the background when none is live
+    /// (issue #301). The open project stays as it is; that runner's limits on agents and
+    /// worktrees apply, and Autopilot counts the run among every live runner's.
+    fn start_lane(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
         let use_memory = settings.team_memory().resolve(self.memory.is_ready());
-        // One read for both, so the item is looked up in the repository whose runner starts it.
-        let (repo, runner) = self.repo_and_runner()?;
-        let repo_root = repo.root().to_string_lossy();
+        // The runner's own repository, so the item is looked up where it starts.
+        let runner = self.runner_in(query, true)?;
+        let repo_root = runner.repo().root().to_string_lossy().into_owned();
         if request.kind == WorkKind::Issue
             && let Some(pr) = self.open_pr_for_issue(&repo_root, request.number)
         {
@@ -610,12 +618,12 @@ impl Site {
     /// ([`crate::run::Runner::resolve_conflicts`]). Answers `{"followUp": {...}}` when the
     /// thread that holds the pull request was asked, and `{"pipeline": {...}}` when a run of
     /// one stage started for it.
-    fn resolve_conflicts(&self, body: &[u8]) -> Result<Vec<u8>> {
+    fn resolve_conflicts(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let mut request: StartPipelineRequest = parse_body(body, Error::BadRequest)?;
         let settings = self.current_settings();
         let use_memory = settings.team_memory().resolve(self.memory.is_ready());
-        let (repo, runner) = self.repo_and_runner()?;
-        let repo_root = repo.root().to_string_lossy();
+        let runner = self.runner_in(query, true)?;
+        let repo_root = runner.repo().root().to_string_lossy().into_owned();
         self.fill_start_request(&mut request, &repo_root, use_memory);
         if !use_memory {
             request.memories.clear();
@@ -678,15 +686,22 @@ impl Site {
         }
     }
 
-    fn approve_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
+    /// The reply to `POST /api/lane/gate/approve`, in the repository `?repo=` names when it
+    /// names one: a gate waits in its repository's runner, which a restart makes again
+    /// from the pipelines file, so it is made when none is live.
+    fn approve_lane_gate(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let request: ApproveGateRequest = parse_body(body, Error::BadRequest)?;
-        let pipeline = self.runner()?.approve_pipeline_gate(request)?;
+        let pipeline = self
+            .runner_in(query, true)?
+            .approve_pipeline_gate(request)?;
         Ok(to_json(&pipeline))
     }
 
-    fn revise_lane_gate(&self, body: &[u8]) -> Result<Vec<u8>> {
+    fn revise_lane_gate(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let request: ReviseGateRequest = parse_body(body, Error::BadRequest)?;
-        let pipeline = self.runner()?.revise_pipeline_gate(&request)?;
+        let pipeline = self
+            .runner_in(query, true)?
+            .revise_pipeline_gate(&request)?;
         Ok(to_json(&pipeline))
     }
 
@@ -704,8 +719,9 @@ impl Site {
             return Ok(to_json(&self.hub_view()));
         };
         // The repository's root first (subdirectories and symlinks resolved): a project of
-        // the window's at it has the runner whose discard this is.
-        let repo = Repo::open(Path::new(repo_path))?;
+        // the window's at it has the runner whose discard this is. Only the open project's
+        // or a followed repository's, as every route that names a repository.
+        let repo = self.watched_repo(repo_path)?;
         let root = repo.root();
         if let Some(runner) = self.live_runner_at(root) {
             runner.discard_pipeline(&request.pipeline)?;
@@ -949,13 +965,13 @@ impl Site {
 
     /// The reply to `POST /api/lane/retry`: starts the failed or stopped pipeline in the body
     /// again from the stage it ended at, and answers the pipeline.
-    fn retry_lane(&self, body: &[u8]) -> Result<Vec<u8>> {
+    fn retry_lane(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let request: RetryPipelineBody = parse_body(body, Error::BadRequest)?;
-        let (repo, runner) = self.repo_and_runner()?;
+        let runner = self.runner_in(query, true)?;
         if let Some(existing) = runner.pipeline(&request.pipeline)
             && existing.kind == WorkKind::Issue
             && let Some(pr) =
-                self.open_pr_for_issue(&repo.root().to_string_lossy(), existing.number)
+                self.open_pr_for_issue(&runner.repo().root().to_string_lossy(), existing.number)
         {
             return Err(Error::BadRequest(format!(
                 "issue #{} already has {} {}; review or update that PR instead of retrying \

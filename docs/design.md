@@ -394,6 +394,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/hints.js` | What a button does, beside it: the hover text, its place and its shortcut (tested with `node --test`). |
 | `ui/line-model.js`, `ui/line-view.js`, `ui/spine-view.js` | The timeline: which lanes there are and where their stages fall (tested with `node --test`), the lanes drawn, and the row of stages over an opened item. |
 | `ui/palette.js`, `ui/sheet.js`, `ui/hub-sheets.js` | Find or do anything (`Cmd-K`), the frame every sheet shares, and the repositories, Autopilot and activity sheets. |
+| `ui/hub-answer.js` | The sheet over the Hub that answers, in place, a permission request, a question or a plan at its gate of a repository that is not open (issue #302). |
 | `ui/cockpit-parts.js`, `ui/item-frame.js` | What an item's page is made of: the state card, lamps, beads, icons that open what is behind them, pills and buttons that are held to confirm; and the page's frame with its dock and the box to write in. |
 | `ui/plan-helpers.js`, `ui/plan-view.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
 | `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-turns.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
@@ -885,9 +886,34 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   or a question open, its item's pipeline carries `waiting` (the run, `permission` or
   `question`, the tool call or the question's words, the agent and the run's start;
   `HubPipelineWaiting`). The page puts such an item of another repository under You with
-  Answer, says what is asked, and leads to that repository with "Switch to <repo>", where its
-  run is answered (issue #270). A request left open, answered or withdrawn tells the Hub too, a
-  pipeline's thread only. A pipeline another Postil process runs says nothing of it.
+  Answer, and says what is asked (issue #270). **It is answered in place** (owner decision of
+  2026-12-20, issue #302): Answer opens a sheet over the Hub (`ui/hub-answer.js`) with the
+  same permission card, keys (`a`, `⇧a`, `r`) and question form as the open project's pages,
+  read from `GET /api/run?id=R9&repo=<path>` and answered with `POST /api/run/permission` or
+  `/api/run/question` and the same `?repo=`. The answer reaches whichever runner holds the run,
+  the open project's or one kept in the background (`Site::watched_runner`); a bare id goes to
+  the open project's runner, as before, so the same id in two repositories never meets. The
+  sheet takes the focus and gives it back, closed, to the button that opened it. Each read of
+  the Hub tells an open sheet what waits there now (`waitMark`): answered in another window,
+  timed out or asked anew, the sheet reads the run again and says nothing waits any more, or
+  draws the new request; a plan still at its gate is left as drawn, with what was typed for it.
+  The keys answer nothing while the focus is in a field (`input`, `textarea`, `select`,
+  `[contenteditable]`), as on the open project's pages. "Switch to
+  <repo>" stays at its foot and in the item's dock, never needed. A request left open,
+  answered or withdrawn tells the Hub too, a pipeline's thread only. A pipeline another
+  Postil process runs says nothing of it, and is still answered by switching there (its runner
+  is that process's).
+- **A route that names a repository** (`?repo=<path>` on `/api/run` (GET), `/api/run/permission`,
+  `/api/run/question`, `/api/pipelines`, `/api/lane/start`, `/api/lane/resolve-conflicts`,
+  `/api/lane/retry`, `/api/lane/gate/approve` and `/gate/revise`, and the body's `repo` of
+  `/api/lane/gate/discard`) reaches only the open project or a repository the Hub follows, by
+  the path given and by its root: any other folder, a subdirectory of a followed repository
+  included, is refused with 403 (`Error::NotWatched`) before any runner is made. A start, a
+  retry, a gate or a read of its pipelines (the plan sheet's) makes the repository's
+  background runner when none is live, as a gate waits in the pipelines file across a restart;
+  an answer or a run's read never does, as no run of it can wait then. What Postil answers itself or refuses
+  (`auto_answer`, a read-only stage's edits, a pipeline's merge and push) is the runner's, and
+  holds whoever answers.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
   running), a starting agent's too. A run cut short this way ends as failed ("stopped: Postil
   closed the project while it ran"). Not every way out goes through that, and a run such a
@@ -1734,8 +1760,12 @@ engineer turns on one by one.
   kind with its label (`HubPipelineStageSummary`), and the page tells plan, build and review
   stages apart by kind only, as lanes reword their labels. An issue whose pipeline waits at
   its Plan Gate (or drafts its plan) in a repository not open in this window has a Plan stage
-  that leads there ("The plan waits in …", Switch to it), before any Planning Mode plan
-  attached to the issue, which the Gate / Plan toggle still shows (`planGateOf`).
+  that says so ("The plan waits in …"), before any Planning Mode plan attached to the issue,
+  which the Gate / Plan toggle still shows (`planGateOf`). At the gate, "Read the plan" opens
+  the plan over the Hub (`ui/hub-answer.js`): its summary, steps and the judge's verdict, a
+  checkbox per proposal and the instructions' box, approved or sent back with
+  `/api/lane/gate/approve` or `/gate/revise` and `?repo=` (issue #302). One still drafting its
+  plan has nothing to approve yet, and offers Switch to it alone.
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. Only a selected repository has its items listed and is synced on the interval; an
   unselected one shows no items and is synced only by Sync all. Creating an issue from the
@@ -2375,7 +2405,22 @@ engineer turns on one by one.
   window's pause shows here at the next load of the Hub (its window focused, at most every 30
   seconds, or a poll).
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
-  kept in the background: opened without a window of its own, with no symbol index. A project
+  kept in the background: opened without a window of its own, with no symbol index. **Starting
+  work never moves the engineer** (owner decision of 2026-12-20, issue #301): a lane, a
+  conflict resolution or a retry the engineer starts from the Hub for another repository's
+  item is sent with `?repo=` and runs in that repository's background runner; the open
+  project, the view and the scroll stay as they are, and a signal says it started ("Started
+  Easy lane for api #5 in the background") with Open, which switches there to watch it: the
+  pipeline started, or the thread a conflict resolution asked (`startedWorkOf`). The signal
+  (`role="status"`) has Open and Dismiss in the tab order, stands 12 seconds, and does not go
+  while the focus is in it. The
+  lane shows on the Hub under Agents, under its repository's head, and what waits in it under
+  You, as for Autopilot's. That runner's limits on agents and worktrees apply, and Autopilot
+  counts the run among every live runner's. A plan of the Planning Mode already ran in its
+  repository's runner without a switch. What still opens the repository: following a run's stream and
+  its thread's page (the diff, Open PR, Push, a `needsDecision` escalation's answer), which
+  read the open project's runs and threads; and anything of a pipeline another Postil
+  process runs, whose runner no route of this one can reach. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too
   (`keepBackground` on `/api/open`), and opening it again takes it back, run and all. The
   background holds 8; past that, an idle one is closed to make room, and a busy one never is, as
