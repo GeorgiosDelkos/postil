@@ -2034,3 +2034,39 @@ fn a_request_of_a_pipeline_s_item_is_an_unread_activity_entry() {
         "An agent asks you: \u{201c}Which one?\u{201d}"
     );
 }
+
+/// An answer to a pipeline's stage that waited is a change of the Hub's: its pipeline waits
+/// no more (issue #270).
+#[test]
+fn an_answer_to_a_waiting_stage_nudges_the_hub() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let repo = TempRepo::new("lane-answer-nudges-hub");
+    repo.write("a.txt", "a\n");
+    let (sender, nudges) = mpsc::channel();
+    let hubs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hubs);
+    let signals = Signals {
+        hub: Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+        ..run_nudges(sender)
+    };
+    let site = agent_site(&repo, "cancel", signals);
+    start(&site, &issue("easy", 33, false));
+    let waiting = wait_for(&site, &nudges, "waiting");
+    let request = first_of_kind(&waiting, "question")["request"].clone();
+    // Its asking nudged the Hub too: counted from once that was told.
+    std::thread::sleep(Duration::from_millis(300));
+    let before = hubs.load(Ordering::SeqCst);
+    let body = serde_json::json!({ "run": waiting["id"], "request": request, "content": {} });
+    let (status, body) = post(&site, &format!("{RUN}/question"), &body.to_string());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        hubs.load(Ordering::SeqCst) > before,
+        "the answer nudged the Hub"
+    );
+    let (status, body) = stop(&site);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_for(&site, &nudges, "ended");
+}
