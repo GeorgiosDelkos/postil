@@ -1933,10 +1933,10 @@ impl Runner {
     }
 
     /// Request `number` of run `run_id` of thread `thread_id` was answered or withdrawn, or
-    /// all of that run's (`None`) closed with its turn or a Stop: each the request callback
-    /// was told of as asked is told of as closed, which marks its Activity entry read, its
-    /// stage's timer ends, and the Hub no longer says that its pipeline waits, if it was
-    /// one's.
+    /// all of that run's (`None`) closed with its turn or a Stop (closing the project closes
+    /// them all, [`Runner::close_all_requests`]): each the request callback was told of as
+    /// asked is told of as closed, which marks its Activity entry read, its stage's timer
+    /// ends, and the Hub no longer says that its pipeline waits, if it was one's.
     pub(super) fn request_closed(&self, thread_id: &str, run_id: &str, number: Option<usize>) {
         let closed: Vec<((String, usize), Asked)> = {
             let mut asked = lock(&self.asked);
@@ -1955,6 +1955,19 @@ impl Runner {
         if lock(&self.pipelines).contains_key(thread_id) {
             (self.hub_notify)();
         }
+        self.tell_closed(closed);
+    }
+
+    /// Every request the request callback was told of as asked and not yet as closed is
+    /// told of as closed: the project or app closes, which ends their runs without a turn's
+    /// end or a Stop ([`Runner::close`]).
+    pub(super) fn close_all_requests(&self) {
+        let closed: Vec<((String, usize), Asked)> = lock(&self.asked).drain().collect();
+        self.tell_closed(closed);
+    }
+
+    /// Tells the request callback that each of `closed` is closed.
+    fn tell_closed(&self, closed: Vec<((String, usize), Asked)>) {
         for ((run_id, _), asked) in closed {
             self.tell_request(&RunRequest {
                 run_id,

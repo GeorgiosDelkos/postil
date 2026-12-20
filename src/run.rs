@@ -3045,6 +3045,9 @@ impl Runner {
         // an in-flight `TurnEnded` callback cannot advance a pipeline while closing.
         drop(released);
         self.stop_all_pipelines();
+        // Their runs end here, with no turn's end or Stop to close what they asked: what
+        // the engineer was told of waits for nobody any more (issue #286).
+        self.close_all_requests();
         for (run, thread) in runs {
             // An analysis merging its reply ends the run itself, as a forced Stop leaves it,
             // and ends its thread then.

@@ -2132,6 +2132,41 @@ fn an_answered_stage_request_is_told_closed_and_its_timer_ends_at_once() {
     assert_eq!(lock(&told).len(), 2, "nothing more to close");
 }
 
+/// A stage's request still open as its project closes is told of as closed, as closing ends
+/// its run with no turn's end or Stop, and its timer ends then (issue #286).
+#[test]
+fn a_stage_request_open_as_its_project_closes_is_told_closed() {
+    let repo = TempRepo::new("lane-closed-project");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "cancel");
+    let told = told_requests(&site);
+    let runner = site.runner().unwrap();
+    runner.set_answer_wait(Duration::from_hours(1));
+    start(&site, &issue("easy", 33, false));
+    wait_for(&site, &nudges, "waiting");
+    let deadline = Instant::now() + WAIT;
+    while runner.answer_timers() == 0 {
+        assert!(Instant::now() < deadline, "no timer started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    runner.close();
+    let deadline = Instant::now() + WAIT;
+    while runner.answer_timers() != 0 {
+        assert!(Instant::now() < deadline, "the timer sleeps on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let told = lock(&told);
+    let states: Vec<_> = told.iter().map(|told| told.state).collect();
+    assert_eq!(
+        states,
+        [RequestState::Asked, RequestState::Closed],
+        "{told:?}"
+    );
+    assert_eq!(told[1].request, told[0].request);
+    assert_eq!(told[1].item, Some((WorkKind::Issue, 33)));
+}
+
 /// An answer to a pipeline's stage that waited is a change of the Hub's: its pipeline waits
 /// no more (issue #270).
 #[test]
