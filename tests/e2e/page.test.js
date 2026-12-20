@@ -1425,6 +1425,61 @@ test("what Autopilot did is said in words, with the rule and the reason, and a r
   await hub.locator(".item-title", { hasText: "Add a format_cents helper" }).waitFor();
 });
 
+test("Autopilot's rules are chosen while it is off, and its sheet says what turning it on takes up", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const current = await api("api/settings");
+  const autopilot = {
+    ...current.settings.autopilot,
+    enabled: false,
+    autoReviewPrs: true,
+    autoPlanHighPriorityIssues: false,
+    autoFixMyFailingCi: true,
+    autoImplementLabel: null,
+  };
+  const body = JSON.stringify({
+    revision: current.revision,
+    settings: { ...current.settings, autopilot },
+  });
+  await api("api/settings", { method: "PUT", body });
+  const saved = () => fetch("api/settings").then((reply) => reply.json());
+
+  await openSettingsPage(page, "Autopilot");
+  const settings = page.locator("#settings");
+  const review = settings.locator('[data-key="autopilot-review-prs"]');
+  await review.waitFor();
+  assert.equal(await review.isDisabled(), false, "a rule is chosen while Autopilot is off");
+  assert.equal(await settings.locator('[data-key="autopilot-impl-label"]').isDisabled(), false);
+  await review.click();
+  await until(page, async () => {
+    const { settings } = await (await fetch("api/settings")).json();
+    return settings.autopilot.autoReviewPrs === false && settings.autopilot.enabled === false;
+  });
+  await settings.getByRole("button", { name: "Done" }).click();
+
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await hub.locator('.hub-autopilot-btn[title="Autopilot: off"]').click();
+  const sheet = page.locator("#hub-autopilot");
+  await sheet.getByRole("heading", { name: "Autopilot is off" }).waitFor();
+  assert.equal(
+    await sheet.locator(".hub-ap-note").textContent(),
+    "Turned on, it first takes up what is open now under: Fix my failing checks. " +
+      "Change them under Rules first.",
+  );
+  await sheet.getByRole("button", { name: "Turn on" }).click();
+  await sheet.getByRole("heading", { name: "Autopilot is on" }).waitFor();
+  await until(page, async () => {
+    const { settings } = await (await fetch("api/settings")).json();
+    return settings.autopilot.enabled === true;
+  });
+  const { settings: after } = await page.evaluate(saved);
+  assert.deepEqual(
+    [after.autopilot.autoReviewPrs, after.autopilot.autoFixMyFailingCi],
+    [false, true],
+    "turned on with the rules as they were left",
+  );
+});
+
 test("a pull request marked ready stays ready when a reply from before its sync comes back, and a mode chosen keeps the focus", async (t) => {
   const { page } = await openProject(t, "plain");
   const pr = {

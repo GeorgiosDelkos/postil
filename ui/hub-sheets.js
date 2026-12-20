@@ -211,6 +211,23 @@ function autopilotRow(sheet, entry, openItem) {
   return row;
 }
 
+// What turning Autopilot on would take up, said while it is off: the rules are chosen before,
+// as its catch-up looks at what is open under the rules on as it is turned on. `rules` is the
+// settings' own part, or null before they are read.
+export function autopilotTurnOnSays(rules) {
+  if (!rules) return null;
+  const label = rules.autoImplementLabel?.trim();
+  const on = [
+    rules.autoReviewPrs && RULES.reviewPr,
+    rules.autoPlanHighPriorityIssues && RULES.planIssue,
+    rules.autoFixMyFailingCi && RULES.fixFailingCi,
+    label && `${RULES.implementEasyIssue} (${label})`,
+  ].filter(Boolean);
+  return on.length === 0
+    ? "No rule is on: turned on, it would do nothing. Choose them under Rules first."
+    : `Turned on, it first takes up what is open now under: ${on.join(", ")}. Change them under Rules first.`;
+}
+
 // `ap` is `api/autopilot`'s state, or null before it is read; `rules` the settings' own part;
 // `openItem` opens the issue or pull request an entry is about.
 export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openItem }) {
@@ -227,6 +244,8 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   if (entries.length === 0) {
     entries.push(el("p", "sheet-none", autopilotIdle(ap, rules)));
   }
+  const note = ap && !ap.enabled ? autopilotTurnOnSays(rules) : null;
+  if (note) entries.unshift(el("p", "hub-ap-note", note));
   sheet.body.replaceChildren(...entries);
   const actions = [pill("Rules", openRules, { key: "ap-rules", icon: "sliders" })];
   if (ap?.enabled) {

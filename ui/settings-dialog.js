@@ -711,23 +711,25 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
       { disabled: locked() },
     );
 
+    // The rules can be chosen while Autopilot is off, when they start nothing, so that what the
+    // catch-up on turning it on takes up is the engineer's choice (`catch_up.rs`).
     const reviewToggle = toggleSwitch(
       "autopilot-review-prs",
       ap.autoReviewPrs,
       () => patch({ autoReviewPrs: !ap.autoReviewPrs }),
-      { label: "Review pull requests", disabled: locked() || !ap.enabled },
+      { label: "Review pull requests", disabled: locked() },
     );
     const planToggle = toggleSwitch(
       "autopilot-plan-issues",
       ap.autoPlanHighPriorityIssues,
       () => patch({ autoPlanHighPriorityIssues: !ap.autoPlanHighPriorityIssues }),
-      { label: "Plan urgent issues", disabled: locked() || !ap.enabled },
+      { label: "Plan urgent issues", disabled: locked() },
     );
     const fixCiToggle = toggleSwitch(
       "autopilot-fix-ci",
       ap.autoFixMyFailingCi,
       () => patch({ autoFixMyFailingCi: !ap.autoFixMyFailingCi }),
-      { label: "Fix my failing checks", disabled: locked() || !ap.enabled },
+      { label: "Fix my failing checks", disabled: locked() },
     );
 
     const implLabelInput = el("input", "field");
@@ -736,7 +738,7 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
     implLabelInput.setAttribute("aria-label", "Build issues labelled");
     implLabelInput.value = ui.implLabelDraft ?? ap.autoImplementLabel ?? "";
     implLabelInput.placeholder = "postil:auto";
-    implLabelInput.disabled = locked() || !ap.enabled;
+    implLabelInput.disabled = locked();
     implLabelInput.addEventListener("input", () => {
       ui.implLabelDraft = implLabelInput.value;
     });
@@ -763,7 +765,9 @@ export function settingsDialog(dialogEl, { apply, openWizard, quotaBadge, onMemo
         rowCard(
           settingRow(
             "Autopilot",
-            "Starts work on its own when something happens on GitHub. It never merges.",
+            ap.enabled
+              ? "Starts work on its own when something happens on GitHub. It never merges."
+              : "Off: the rules below start nothing. Turned on, it first takes up what is open under them.",
             masterToggle,
             { icon: "pilot" },
           ),

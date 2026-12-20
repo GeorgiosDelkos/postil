@@ -6,6 +6,7 @@ import {
   autopilotOutcome,
   autopilotReasonIsMarkdown,
   autopilotRule,
+  autopilotTurnOnSays,
 } from "./hub-sheets.js";
 
 test("the Autopilot sheet says why nothing was done", () => {
@@ -85,4 +86,21 @@ test("a failure's reason is an error's words and is shown as they are", () => {
   ]) {
     assert.equal(autopilotReasonIsMarkdown(outcome), true, outcome);
   }
+});
+
+test("off, the Autopilot sheet says what turning it on would take up", () => {
+  assert.equal(autopilotTurnOnSays(null), null);
+  const none = { autoReviewPrs: false, autoImplementLabel: "  " };
+  assert.match(autopilotTurnOnSays(none), /^No rule is on/);
+  const some = {
+    autoReviewPrs: true,
+    autoPlanHighPriorityIssues: false,
+    autoFixMyFailingCi: true,
+    autoImplementLabel: "postil:auto",
+  };
+  assert.equal(
+    autopilotTurnOnSays(some),
+    "Turned on, it first takes up what is open now under: Review pull requests, " +
+      "Fix my failing checks, Build labelled issues (postil:auto). Change them under Rules first.",
+  );
 });

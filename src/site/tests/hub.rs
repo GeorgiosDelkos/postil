@@ -4176,6 +4176,38 @@ fn a_rule_switched_on_catches_up_alone() {
     assert_eq!(launches_of(&site, 25), 0);
 }
 
+/// The rules chosen while Autopilot is off start nothing; turned on, it catches up under the
+/// rules as they were left, not as they were before.
+#[test]
+fn the_rules_chosen_while_off_are_the_ones_the_turn_on_catches_up() {
+    let repo = TempRepo::new("autopilot-catch-up-rules-off");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    turn_autopilot(&site, false);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 24, "Fix the typo in the fee note");
+    let mut other = sample_auto_issue(&path, 25, "Fix the typo in the tooltip");
+    other.labels = vec!["typo".to_owned(), "postil:build".to_owned()];
+    site.hub.seed_snapshot(&path, vec![issue, other]);
+
+    set_autopilot(&site, |ap| {
+        ap["autoImplementLabel"] = serde_json::json!("postil:build");
+    });
+    assert!(!site.catch_up_autopilot(), "off: nothing to catch up");
+    assert_eq!(entries_of(&site), 0);
+
+    turn_autopilot(&site, true);
+    assert!(!site.catch_up_autopilot());
+    assert_eq!(launches_of(&site, 25), 1, "{}", get_json(&site, AUTOPILOT));
+    assert_eq!(
+        launches_of(&site, 24),
+        0,
+        "the label it had before is not taken up"
+    );
+    wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 25);
+}
+
 /// A pause leaves the catch-up to the resume.
 #[test]
 fn a_paused_autopilot_catches_up_once_resumed() {

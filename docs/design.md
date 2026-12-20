@@ -2186,7 +2186,12 @@ engineer turns on one by one.
   issue's opening; a pull request's, and its failing checks when they settled failing at the
   commit it is at now); and when a rule is switched on while Autopilot is on, it does so for
   that rule alone (`Site::catch_up_autopilot`, on the Hub scheduler's tick, which the save
-  wakes). A label to build issues by that is changed, not set, turns no rule on. A window
+  wakes). The rules it takes are those on as the save that turns Autopilot on leaves them:
+  the switches of the rules, and the label to build issues by, can be changed in Settings
+  while Autopilot is off, when they start nothing, so the engineer chooses what the catch-up
+  takes up before turning it on (issue #274); the Autopilot sheet, while off, says which
+  rules turning it on would take up (`autopilotTurnOnSays`). A label to build issues by that
+  is changed, not set, turns no rule on. A window
   that starts with Autopilot on does not catch up, nor does a repository added or selected
   again: what changed while the app was closed raises its events at the first sync, which
   diffs against the cache the last one wrote (trusted when written after the repository was
