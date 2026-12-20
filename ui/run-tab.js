@@ -12,8 +12,6 @@ import {
   iconKind,
   isLive,
   openQuestion,
-  statusLine,
-  statusWord,
   stopKey,
 } from "./run.js";
 import { checksOf, collectRunThreads, runCardLine, runWork } from "./runs-overview.js";
@@ -199,7 +197,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
   // The Run tab's light and hover text: which agent ran last and how it stands.
   function renderStatus() {
     const run = store.run();
-    const { text, tone } = run ? statusLine(run) : { text: "", tone: "idle" };
+    const { text, tone } = run ? runCardLine(run, pipelines()) : { text: "", tone: "idle" };
     tabEl.title = run ? `Run (${run.agent}: ${text})` : "Run";
     dotEl.hidden = !(tone in DOT_CLASSES);
     dotEl.className = `top-dot ${DOT_CLASSES[tone] ?? ""}`.trimEnd();
@@ -218,9 +216,9 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       return;
     }
     const key = stopKey(run);
-    const { text, tone } = statusLine(run);
-    const wordText = statusWord(run);
-    const icon = iconKind(run);
+    // As its card says it: Failed for a run that ended its turn while its stage failed.
+    const { text, tone, word: wordText } = runCardLine(run, pipelines());
+    const icon = tone === "failed" ? "failed" : iconKind(run);
     const titleSig = `${run.id}|${wordText}|${tone}|${icon}`;
     if (!header || header.key !== key) {
       clearInterval(clock);

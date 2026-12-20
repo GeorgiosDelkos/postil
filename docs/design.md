@@ -1497,7 +1497,8 @@ out): the status's icon, the run id, the agent, the notes sent, and the status
 the stage ("#33 Plan Judge & Proposals"), a run a retry or a revised plan took the place of
 too, which the pipeline keeps with its stage and its failure (`earlierTries`). A run that
 ended its turn while its stage failed all the same, such as a Plan Judge that gave no
-verdict, says Failed, as its pipeline does.
+verdict, says Failed, as its pipeline does, on its card and, the latest run, in the tray
+header and the tab's light.
 A card opens the run's dialog, which holds everything about it: the plan, one card per note
 (it opens the note's detail), one card per step (it opens the step whole: its command, diffs
 and output, with the arrow keys or ‹ › to move between steps and the run's id to go back),
@@ -2247,11 +2248,12 @@ engineer turns on one by one.
   lane, and not offered (its card says Discarded). An issue whose plan was discarded reads on
   the Hub as one not started: its Triage stage and the lane picker lead, and its last-run row
   says the lane was discarded. The pipeline stays Stopped; the thread's state tells it apart
-  (`threadState` on the Hub), so one discarded before this reads the same. Stopping a run of the pipeline's thread stops the pipeline, but
-  not one waiting at its gate: the run stopped then is a follow-up the engineer asked. A pull
-  request's review is of its head as fetched (`pull/<n>/head`) next to its diff, so the code
-  reviewed and the lines commented on are of one commit; the Hub's last-synced head serves
-  only when the fetch fails. When `gh` gives the pull request's head, the review is of that
+  (`threadState` on the Hub), so one discarded before this reads the same. Stopping a run of the
+  pipeline's thread stops the pipeline, but not one waiting at its gate: the run stopped then is
+  a follow-up the engineer asked. A pull request's review is of its head as fetched
+  (`pull/<n>/head`) next to its diff, so the code reviewed and the lines commented on are of one
+  commit; the Hub's last-synced head serves only when the fetch fails. When `gh` gives the pull
+  request's head, the review is of that
   head, once the fetch brought it in or the repository had it already, and is refused when
   the repository does not have it: the default remote may be another repository (a fork)
   with a pull request of the same number, so what it gave is not taken in its place. A CI
