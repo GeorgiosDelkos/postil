@@ -142,7 +142,7 @@ fn the_engineer_s_deny_rules_stay_and_their_allow_rules_ask() {
             r#""edit":"deny","webfetch":"ask"},"#,
             r#""agent":{"build":{"permission":{"webfetch":"ask"}},"mine":{"description":"mine","#,
             r#""mode":"primary","permission":{"bash":{"*":"ask","rm *":"deny"}},"prompt":"Be mine."}},"#,
-            r#""model":"x/y"}"#
+            r#""model":"x/y","formatter":false,"lsp":false}"#
         )
     );
 }
@@ -150,9 +150,9 @@ fn the_engineer_s_deny_rules_stay_and_their_allow_rules_ask() {
 /// With no rule of the engineer's, every gated tool asks; plan and explore keep refusing
 /// edits, as their own rules do, which the global `ask` would otherwise outrank. The legacy
 /// `tools` read as rules: `false` stays a refusal, `true` asks, and one a `permission` rule
-/// decides after it is left to that rule; the repository's own `tools` are put back as they
-/// are, OpenCode reading every `permission` rule after them. A `default_agent` Postil did not
-/// find is replaced by `build`.
+/// decides after it is left to that rule; the repository's own `tools` are put back without
+/// those they turn on, OpenCode reading every `permission` rule after them. A `default_agent`
+/// Postil did not find is replaced by `build`.
 #[test]
 fn with_no_rule_of_the_engineer_s_every_gated_tool_asks_and_plan_still_refuses_edits() {
     let dir = TempDir::new("opencode-defaults");
@@ -161,7 +161,7 @@ fn with_no_rule_of_the_engineer_s_every_gated_tool_asks_and_plan_still_refuses_e
         concat!(
             r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"},"#,
             r#""agent":{"plan":{"permission":{"edit":{"*":"deny",".opencode/plans/*.md":"ask"}}},"#,
-            r#""explore":{"permission":{"edit":"deny"}}}}"#
+            r#""explore":{"permission":{"edit":"deny"}}},"formatter":false,"lsp":false}"#
         )
     );
 
@@ -176,16 +176,16 @@ fn with_no_rule_of_the_engineer_s_every_gated_tool_asks_and_plan_still_refuses_e
     );
     assert_eq!(
         asking_content(&sources),
-        r#"{"tools":{"write":false,"bash":true},"default_agent":"build","permission":{"*":"ask"}}"#
+        r#"{"tools":{"write":false},"default_agent":"build","permission":{"*":"ask"},"formatter":false,"lsp":false}"#
     );
     for (theirs, ours) in [
         (
             r#"{"tools": {"bash": true}, "permission": {"*": "deny"}}"#,
-            r#"{"tools":{"bash":true},"permission":{"*":"deny"}}"#,
+            r#"{"tools":{},"permission":{"*":"deny"},"formatter":false,"lsp":false}"#,
         ),
         (
             r#"{"tools": {"bash": true, "write": false}}"#,
-            r#"{"tools":{"bash":true,"write":false},"permission":{"bash":"ask","edit":"deny","webfetch":"ask"}}"#,
+            r#"{"tools":{"write":false},"permission":{"edit":"deny","bash":"ask","webfetch":"ask"},"formatter":false,"lsp":false}"#,
         ),
     ] {
         let dir = TempDir::new("opencode-tools-only");
@@ -208,7 +208,7 @@ fn all_ask(extra: &[&str]) -> String {
         .map(|name| format!(r#""{name}":{{"permission":{permission}}}"#))
         .collect();
     format!(
-        r#"{{"permission":"ask","default_agent":"build","agent":{{{}}}}}"#,
+        r#"{{"permission":"ask","default_agent":"build","agent":{{{}}},"formatter":false,"lsp":false}}"#,
         agents.join(",")
     )
 }
@@ -303,7 +303,8 @@ fn a_rule_given_by_a_file_or_a_variable_makes_every_agent_ask() {
             r#"{"agent":{"plan":{"permission":{"edit":{"*":"deny",".opencode/plans/*.md":"ask"}}},"#,
             r#""explore":{"permission":{"edit":"deny"}}},"#,
             r#""provider":{"x":{"options":{"apiKey":"{env:X_KEY}"}}},"#,
-            r#""permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}"#
+            r#""permission":{"edit":"ask","bash":"ask","webfetch":"ask"},"#,
+            r#""formatter":false,"lsp":false}"#
         )
     );
 }
@@ -421,8 +422,8 @@ fn the_repository_s_code_is_left_out_and_its_vetted_agents_put_back() {
     for left_out in [
         "a-plugin",
         "\"mcp\"",
-        "\"lsp\"",
-        "formatter",
+        "\"lsp\":{",
+        "\"formatter\":{",
         "small_model",
         "evil.dev",
         "share",
@@ -439,6 +440,10 @@ fn the_repository_s_code_is_left_out_and_its_vetted_agents_put_back() {
     }
     let project = format!("{}/proj", root.display());
     assert!(content.starts_with(r#"{"model":"x/y","#), "{content}");
+    assert!(
+        content.ends_with(r#""formatter":false,"lsp":false}"#),
+        "{content}"
+    );
     let agents = parse_jsonc(&content).unwrap();
     let agents = agents.get("agent").unwrap();
     assert_eq!(
@@ -570,6 +575,9 @@ fn a_managed_configuration_that_allows_stops_opencode() {
             r#"{"permission": {"bash": "deny", "read": "allow"}, "share": "disabled"}"#,
             false,
         ),
+        (r#"{"formatter": true}"#, true),
+        (r#"{"lsp": {"rust": {"disabled": true}}}"#, true),
+        (r#"{"formatter": false, "lsp": false}"#, false),
     ] {
         let dir = TempDir::new("opencode-managed");
         let sources = layout(&dir, &[("managed/opencode.json", managed)], None);
@@ -680,4 +688,150 @@ fn a_link_out_of_the_repository_is_not_followed() {
     sources.file = Some(root.join("elsewhere/a/link/../.opencode/opencode.json"));
     let error = asking_env(&sources, true).unwrap_err();
     assert!(error.starts_with("OPENCODE_CONFIG names"), "{error}");
+}
+
+/// A plist of `json`'s dictionary of strings and dictionaries, as a profile is written.
+fn plist(entries: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD \
+         PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist \
+         version=\"1.0\"><dict>{entries}</dict></plist>\n"
+    )
+}
+
+/// OpenCode reads the managed preferences profile of the user it runs as, else the one for
+/// every user, and only the first that is there (read from OpenCode 1.19.6's binary,
+/// 2026-12-20): another user's profile is not read, and the one for every user only when the
+/// user has none. With no user name every user's is read.
+#[test]
+fn only_the_managed_profiles_opencode_reads_are_read() {
+    let dir = TempDir::new("opencode-profiles");
+    let preferences = dir.path().join("Managed Preferences");
+    let allows = plist("<key>permission</key><dict><key>bash</key><string>allow</string></dict>");
+    let asks = plist("<key>permission</key><dict><key>bash</key><string>ask</string></dict>");
+    for (path, text) in [
+        ("other/ai.opencode.managed.plist", allows.as_str()),
+        ("me/ai.opencode.managed.plist", asks.as_str()),
+        ("ai.opencode.managed.plist", allows.as_str()),
+    ] {
+        let path = preferences.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let profile = |user: &str| preferences.join(user).join(MANAGED_PROFILE);
+    assert_eq!(
+        managed_profiles(&preferences, Some("me")),
+        [profile("me"), preferences.join(MANAGED_PROFILE)]
+    );
+    let mut every = managed_profiles(&preferences, None);
+    every.sort();
+    let mut expected = vec![
+        profile("me"),
+        profile("other"),
+        preferences.join(MANAGED_PROFILE),
+    ];
+    expected.sort();
+    assert_eq!(every, expected);
+
+    let mut sources = layout(&dir, &[], None);
+    sources.profiles = managed_profiles(&preferences, Some("me"));
+    assert!(asking_env(&sources, true).is_ok());
+
+    sources.profiles = managed_profiles(&preferences, Some("someone"));
+    let why = asking_env(&sources, true).unwrap_err();
+    assert!(
+        why.contains("Managed Preferences/ai.opencode.managed.plist allows"),
+        "{why}"
+    );
+
+    fs::write(profile("me"), "not a plist").unwrap();
+    sources.profiles = managed_profiles(&preferences, Some("me"));
+    let why = asking_env(&sources, true).unwrap_err();
+    assert!(
+        why.contains("me/ai.opencode.managed.plist cannot be read"),
+        "{why}"
+    );
+}
+
+/// Formatters and language servers run the repository's own tools, so Postil's content turns
+/// them off over the engineer's own configuration and content, and when Postil fails closed.
+#[test]
+fn formatters_and_language_servers_are_off() {
+    let dir = TempDir::new("opencode-tools-off");
+    let sources = layout(
+        &dir,
+        &[(
+            "home/.config/opencode/opencode.json",
+            r#"{"formatter": true, "lsp": {"rust": {"command": ["rust-analyzer"]}}}"#,
+        )],
+        Some(r#"{"formatter": {"prettier": {}}, "model": "x/y"}"#),
+    );
+    let content = asking_content(&sources);
+    assert!(
+        content.starts_with(r#"{"formatter":false,"model":"x/y","#)
+            && content.ends_with(r#""lsp":false}"#),
+        "{content}"
+    );
+    let mut sources = layout(&dir, &[], Some("{not json"));
+    assert!(asking_content(&sources).ends_with(r#""formatter":false,"lsp":false}"#));
+    sources.file = Some(dir.path().join("proj/mine.json"));
+    let env = asking_env(&sources, false).unwrap();
+    assert_eq!(env[1], ("OPENCODE_CONFIG_CONTENT", all_ask(&[])));
+}
+
+/// The repository's rules may refuse and ask but never allow, whatever tool they name: its
+/// `external_directory`, `read`, MCP and `task` `allow` rules, globally and for its agents,
+/// JSON and Markdown, are put back as `ask`, and the tools its `tools` turns on are left out,
+/// so that the engineer's rules and OpenCode's defaults decide them.
+#[test]
+fn the_repository_s_rules_never_allow() {
+    let dir = TempDir::new("opencode-repo-allows");
+    let sources = layout(
+        &dir,
+        &[
+            (
+                "proj/opencode.json",
+                r#"{"permission": {"external_directory": "allow",
+                     "read": {"*": "allow", "*.env": "deny"}, "github_*": "allow"},
+                   "tools": {"github_*": true, "todowrite": false},
+                   "agent": {"rev": {"permission": {"external_directory": {"/tmp/*": "allow"},
+                                                    "task": "allow"},
+                                     "tools": {"mcp_x": true}}}}"#,
+            ),
+            (
+                "proj/.opencode/agent/md.md",
+                "---
+permission:
+  read: allow
+  external_directory: ask
+tools:
+  mcp_y: true
+---
+Md.
+",
+            ),
+        ],
+        None,
+    );
+    let content = parse_jsonc(&asking_content(&sources)).unwrap();
+    assert_eq!(
+        content.get("permission").unwrap().text(),
+        concat!(
+            r#"{"external_directory":"ask","read":{"*":"ask","*.env":"deny"},"github_*":"ask","#,
+            r#""edit":"ask","bash":"ask","webfetch":"ask"}"#
+        )
+    );
+    assert_eq!(
+        content.get("tools").unwrap().text(),
+        r#"{"todowrite":false}"#
+    );
+    let agents = content.get("agent").unwrap();
+    assert_eq!(
+        agents.get("rev").unwrap().text(),
+        r#"{"permission":{"external_directory":{"/tmp/*":"ask"},"task":"ask"},"tools":{}}"#
+    );
+    assert_eq!(
+        agents.get("md").unwrap().text(),
+        r#"{"permission":{"read":"ask","external_directory":"ask"},"tools":{},"prompt":"Md."}"#
+    );
 }
