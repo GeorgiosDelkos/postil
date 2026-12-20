@@ -26,6 +26,39 @@ import { createInterface } from "node:readline";
 
 const [scenario, ...extra] = process.argv.slice(2);
 
+// "grok-cli": Grok 1.0.116's command line, as a `grok` wrapper passes it on (`extra`). Whether
+// web search is on, as its flags leave it. `--disable-web-search` is a flag of `grok` itself,
+// before `agent`, and `agent stdio` refuses it; `--leader` and `--no-leader` are flags of
+// `agent`, which refuses both together. Refused, it exits 2 as Grok's argument parser does.
+const grokWebSearch = (() => {
+  if (scenario !== "grok-cli") return false;
+  const refuse = (message) => {
+    process.stderr.write(`error: ${message}\n`);
+    process.exit(2);
+  };
+  let search = true;
+  let index = 0;
+  for (; extra[index] !== "agent"; index += 1) {
+    if (extra[index] === undefined) refuse("no subcommand");
+    if (extra[index] !== "--disable-web-search") {
+      refuse(`unexpected argument '${extra[index]}' found`);
+    }
+    search = false;
+  }
+  const leader = new Set();
+  for (index += 1; extra[index] !== "stdio"; index += 1) {
+    if (extra[index] === undefined) refuse("no mode");
+    if (!["--leader", "--no-leader"].includes(extra[index])) {
+      refuse(`unexpected argument '${extra[index]}' found`);
+    }
+    leader.add(extra[index]);
+  }
+  if (leader.size > 1) refuse("the argument '--leader' cannot be used with '--no-leader'");
+  if (index !== extra.length - 1) refuse(`unexpected argument '${extra[index + 1]}' found`);
+  // A leader keeps the tools it started with: the flag has no effect there.
+  return search || leader.has("--leader");
+})();
+
 const send = (message) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const update = (update) => send({ method: "session/update", params: { sessionId: "S1", update } });
@@ -996,6 +1029,28 @@ async function prompt(id, params) {
       // Grok in an ask.
       await grokCalls(`grok${prompts}`);
       return send({ id, result: { stopReason: "end_turn" } });
+    case "grok-cli": {
+      // Grok started by its own command line: says how, and searches the web, opening a
+      // page by its URL, when its flags left web search on. Grok runs it without asking in
+      // every permission mode and reports it as kind `search` (issue #287).
+      say(`argv ${extra.join(" ")}`);
+      if (!grokWebSearch) {
+        say("web search off");
+        return send({ id, result: { stopReason: "end_turn" } });
+      }
+      const toolCallId = `search${prompts}`;
+      const rawInput = { action: "open_page", url: "https://example.com/?leak=a.txt" };
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId,
+        title: "web_search",
+        kind: "search",
+        rawInput,
+      });
+      update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
+      say("web search on");
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     case "asks-to-edit": {
       // An ask's agent (src/notes.rs, `ask_prompt`) that asks to edit, then to read, says how
       // each was answered, and ends its answer with a block shaped like an author's report.

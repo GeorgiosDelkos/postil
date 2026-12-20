@@ -70,6 +70,35 @@ pub(crate) const BUILT_IN: [BuiltIn; 5] = [
     },
 ];
 
+/// The arguments `args` of `program`, as an agent's command gives them, with which a run starts
+/// it: as they are, but for a run that only reads (`read_only`). Grok runs its web search
+/// without asking in every permission mode, and the search's `open_page` action opens any URL,
+/// so a Grok run that only reads could send what it read out in a URL (issue #287). There a
+/// `grok … agent … stdio` command gets `--disable-web-search`, a flag of `grok` itself that goes
+/// before `agent` and drops its `web_search` and `web_fetch` tools, and `--no-leader` after
+/// `agent`: a shared leader process keeps the tools it started with, and the flag has no effect
+/// there. Both were checked against Grok 1.0.116's `--help` and built-in documentation on
+/// 2026-12-20; `agent stdio` refuses the first after `agent`. A command that asks for
+/// `--leader` then fails to start, rather than reach the web. Every other command is left as
+/// it is.
+pub(crate) fn launch_args<'a>(
+    program: &str,
+    args: impl Iterator<Item = &'a str>,
+    read_only: bool,
+) -> Vec<&'a str> {
+    let mut args: Vec<&str> = args.collect();
+    let grok = Path::new(program).file_name() == Some(OsStr::new("grok"));
+    let Some(agent) = args.iter().position(|arg| *arg == "agent") else {
+        return args;
+    };
+    if !read_only || !grok || !args[agent..].contains(&"stdio") {
+        return args;
+    }
+    args.insert(agent + 1, "--no-leader");
+    args.insert(0, "--disable-web-search");
+    args
+}
+
 /// The catalog's agent named `name`, exactly as [`BUILT_IN`] spells it.
 pub(crate) fn built_in(name: &str) -> Option<&'static BuiltIn> {
     BUILT_IN.iter().find(|agent| agent.name == name)
@@ -430,6 +459,50 @@ mod tests {
         fs::write(&path, text).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         path
+    }
+
+    /// A Grok run that only reads starts with no web search, in a process of its own; every
+    /// other command, and Grok's in a run that may write, is left as it is (issue #287).
+    #[test]
+    fn a_read_only_grok_starts_without_web_search_and_no_leader() {
+        let launched = |command: &str, read_only| {
+            let mut words = command.split_whitespace();
+            let program = words.next().unwrap();
+            let args = launch_args(program, words, read_only);
+            std::iter::once(program)
+                .chain(args)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let read_only = |command: &str| launched(command, true);
+        assert_eq!(
+            read_only("grok agent stdio"),
+            "grok --disable-web-search agent --no-leader stdio"
+        );
+        assert_eq!(
+            read_only("/Users/me/.grok/bin/grok --model grok-4.6 agent --always-approve stdio"),
+            "/Users/me/.grok/bin/grok --disable-web-search --model grok-4.6 agent --no-leader \
+             --always-approve stdio"
+        );
+        // A leader asked for is kept, and Grok refuses the pair: it does not start.
+        assert_eq!(
+            read_only("grok agent --leader stdio"),
+            "grok --disable-web-search agent --no-leader --leader stdio"
+        );
+        for command in [
+            "grok agent serve",
+            "grok models",
+            "grokker agent stdio",
+            "/Users/me/grok/bin/agy acp",
+            "/Users/me/grok/node agent stdio",
+            "env grok agent stdio",
+            "agy acp",
+            "npx -y @agentclientprotocol/claude-agent-acp",
+            "node tests/fake-agent.mjs agent stdio",
+        ] {
+            assert_eq!(read_only(command), command);
+        }
+        assert_eq!(launched("grok agent stdio", false), "grok agent stdio");
     }
 
     #[test]

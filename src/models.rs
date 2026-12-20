@@ -345,6 +345,8 @@ fn probe_models(command: &str, search_path: &OsStr, started: &dyn Fn(Stopper)) -
         mcp_servers: &[],
         timeout: PROBE_TIMEOUT,
         sandbox: crate::sandbox::SandboxMode::None,
+        // The probe sends no prompt.
+        read_only: false,
     };
     // The session's events (an agent may announce its commands) are not needed.
     let starting = match Agent::spawn(&launch, drop) {

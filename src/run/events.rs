@@ -96,22 +96,21 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         // clone it when the turn ends and snapshots/undo/cleanup need the full record.
         let root_path = slot.thread.path.clone();
         let thread = ends_turn.then(|| slot.thread.clone());
-        let (review, read_only_thread, analyzing, sidecar, planning) =
+        // From the run's header, which never changes: a Stop that ends the chain does not lift
+        // read-only for the rest of the proposer's turn.
+        let (review, read_only, analyzing, sidecar, planning) =
             slot.run
                 .as_ref()
                 .map_or((None, false, false, false, false), |run| {
                     let state = run.state();
                     (
                         state.header.review.clone(),
-                        state.header.read_only,
+                        state.header.only_reads(),
                         state.header.analysis.is_some(),
                         state.header.remember.is_some() || state.header.review.is_some(),
                         state.header.plan.is_some(),
                     )
                 });
-        // From the run's header, which never changes: a Stop that ends the chain does not lift
-        // it for the rest of the proposer's turn.
-        let read_only = read_only_thread || review.as_ref().is_some_and(|stage| !stage.judges());
         // The review stage this run is, while its review goes on.
         let stage = review.filter(|stage| {
             slot.chain
