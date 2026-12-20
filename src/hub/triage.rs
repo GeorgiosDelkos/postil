@@ -60,6 +60,7 @@ pub(crate) fn evaluate_issue(
         ai_eval_error: None,
         settling: false,
         head_as_of: None,
+        blocked_by: Vec::new(),
     };
     re_score_item(base, memories, components)
 }
@@ -121,6 +122,7 @@ pub(crate) fn evaluate_pr(
         ai_eval_error: None,
         settling: false,
         head_as_of: None,
+        blocked_by: Vec::new(),
     };
     re_score_item(base, memories, components)
 }

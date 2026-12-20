@@ -2090,6 +2090,44 @@ engineer turns on one by one.
   cancelled or runs. A run cancelled (most often for a newer push) or awaiting a maintainer's
   approval fails nothing. A pull request first seen with its checks failing is opened and
   failing.
+- **Blocked issues** (owner decision, issue #296: detect, show, hold). An open issue is
+  blocked while any of these hold (`src/hub/blocked.rs`):
+  - it carries the `blocked` label, in any case;
+  - its body says it is "blocked by", "blocked on" or "depends on" an issue that is still open:
+    `#N`, `repo#N` (a repository of the same owner), `owner/repo#N` or an issue's or pull
+    request's URL, several joined by commas, "and" or blanks. Code (fenced or inline) says
+    nothing, and the issue naming itself does not count;
+  - GitHub's own issue dependencies say an open issue blocks it (`blockedBy`).
+
+  It is found as a full fetch lands, with one GraphQL query (`gh api graphql`) for the
+  repository: its newest 100 open issues' native blockers (10 each at most), and, for each
+  issue its bodies name, whether it is open, all in one request whatever the repositories.
+  What was found of a named issue is kept in memory for the sync interval
+  (`autopilot.syncIntervalSecs`) for every repository's fetch, so an issue named by many, or
+  by issues of several repositories, is asked of once an interval at most. Nothing more is
+  asked between full fetches: a blocker that closes is seen by the next full fetch of the
+  blocked issue's repository, within the sync interval while Autopilot is on and within 15
+  minutes otherwise. A host whose GraphQL API has no `blockedBy` (an Enterprise Server from
+  before issue dependencies) is asked without it from then on while Postil runs; the label
+  and the body still count. A named issue Postil cannot read (a repository it cannot see, a
+  number that is none, another host) counts as open and is shown as unknown. A query that
+  fails keeps what the snapshot before knew of each blocker, so a failure never reads as the
+  issue being ready; a blocker it never knew of is unknown. The blockers are kept with the
+  item (`blockedBy`, in `hub-cache.json`, which an older Postil reads as it is).
+
+  - **Up next** says "Blocked by postil-playground-api#4" where the lane's next stages would
+    stand, linked to the blocking issue's page, its title naming every blocker. A blocked
+    issue stands after the ready ones, and its Triage stage says the same with a Blocked chip.
+  - **Implement is not recommended.** The item's dock has the blocker's link and "Start
+    anyway · <lane>" in place of the main Implement button: it starts the lane as Implement
+    does.
+  - **Autopilot leaves it.** A rule that would plan or build it records "Skipped: blocked"
+    (`skippedBlocked`, once, with what blocks it), and a plan queued before it was found
+    blocked is dropped.
+  - **Ready again.** The sync that finds a blocked issue unblocked (its blockers closed, or its
+    label taken off) raises an issue update that says so in the events, "Ready:
+    postil-playground-api#4 closed", once, though its text changed too. Autopilot takes that
+    update up as any other, so the issue is planned or built then.
 - **A change made here** is in the snapshot before any sync, so no comparison finds it: a
   pull request marked ready in Postil, and one Postil opens, draft or not, raise their
   event (marked ready, opened) themselves, once, as the snapshot is changed
@@ -2133,7 +2171,8 @@ engineer turns on one by one.
     re-plan it);
   - implement an issue opened or updated with the label the engineer names, when the Hub
     recommends the Easy lane (excluding issues with decision/discussion signals or empty,
-    underspecified bodies); this rule wins over planning;
+    underspecified bodies); this rule wins over planning. Neither issue rule takes up a
+    blocked issue (above, "Blocked issues") until it is ready;
   - fix the failing CI of a pull request the signed-in `gh` user wrote, skipping conflicted PRs
     and PRs carrying decision labels — the only rule that writes to a PR's branch.
 

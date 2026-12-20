@@ -431,9 +431,16 @@ pub(crate) fn diff_items(
             Some(old) => match item.kind {
                 WorkKind::PullRequest => diff_pr_transition(old, item, now, seq, &mut out),
                 WorkKind::Issue => {
+                    // Ready again (#296): what blocked it closed, or its label came off. Said
+                    // as an update, which Autopilot takes up as it does any, in words of its
+                    // own, and once, though its text changed too.
+                    if old.is_blocked() && !item.is_blocked() {
+                        let mut ready = make_event(item, HubEventKind::IssueUpdated, now, seq);
+                        ready.summary = super::blocked::ready_summary(old);
+                        out.push(ready);
                     // One made here, not listed by `gh` until now, was built from what was
                     // sent: its revision differs from the list's without anything changing.
-                    if old.revision != item.revision && !old.created_here {
+                    } else if old.revision != item.revision && !old.created_here {
                         out.push(make_event(item, HubEventKind::IssueUpdated, now, seq));
                     }
                 }

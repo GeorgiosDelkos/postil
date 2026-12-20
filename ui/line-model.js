@@ -3,6 +3,7 @@
 // group a lane is in, what it did when, and where a time sits on the axis; line-view.js draws
 // it. Kept free of DOM globals so `node --test` tests it directly.
 
+import { blockerOf } from "./blocked.js";
 import { planTag } from "./plan-helpers.js";
 import { prNumberOf } from "./runs-overview.js";
 
@@ -259,6 +260,9 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
   const ends = past.map((span) => span.to ?? span.from);
   const since = live?.from ?? (ends.length > 0 ? Math.max(...ends) : born);
   const at = stages.indexOf(stage);
+  // An issue waiting to start that something blocks says what, linked (#296).
+  const started = item.pipeline || item.linkedPrItem || item.hubItem?.linkedPr;
+  const blocked = group === "next" && item.kind === "issue" && !started;
   return {
     id: item.id,
     item,
@@ -283,6 +287,7 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
       .filter((each) => each.state === "upcoming")
       .map((each) => ({ id: each.id, title: each.title })),
     score: item.hubItem?.priorityScore ?? 0,
+    blocked: blocked ? blockerOf(item.hubItem) : null,
     ended: null,
   };
 }
@@ -325,15 +330,16 @@ export function doneLaneOf(node, runById = new Map()) {
 
 // The lanes in the order they are drawn: what waits for the engineer first (what waits for an
 // answer, as `waitsForAnswer` reads it, then broken before waiting, then by priority, then by
-// how long), the agents' work by when it began, what could start by priority, and what is done
-// by when it ended, newest first. Space and Next step through `nextLanes` instead, which puts
-// every repository's answers first.
+// how long), the agents' work by when it began, what could start by priority (the blocked
+// after the ready, #296), and what is done by when it ended, newest first. Space and Next
+// step through `nextLanes` instead, which puts every repository's answers first.
 export function orderLanes(lanes) {
   const rank = new Map(LINE_GROUPS.map((group, index) => [group.id, index]));
   const compare = (a, b) => {
     if (a.group !== b.group) return rank.get(a.group) - rank.get(b.group);
     if (a.group === "done") return (b.ended ?? 0) - (a.ended ?? 0);
     if (a.group === "work") return (a.liveFrom ?? 0) - (b.liveFrom ?? 0);
+    if (Boolean(a.blocked) !== Boolean(b.blocked)) return a.blocked ? 1 : -1;
     if (waitsForAnswer(a) !== waitsForAnswer(b)) return waitsForAnswer(a) ? -1 : 1;
     if (a.tone !== b.tone) return a.tone === "fail" ? -1 : 1;
     return b.score - a.score || (a.since ?? Infinity) - (b.since ?? Infinity);
@@ -476,6 +482,7 @@ export function lanesOf(model, { done = [], runById = new Map(), nowMs = Date.no
         stageTitle: "Pull request",
         why: `Goes on in pull request #${item.number}`,
         ask: "Open",
+        blocked: null,
         liveFrom: null,
         next: [],
       });

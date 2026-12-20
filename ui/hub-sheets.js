@@ -139,6 +139,7 @@ const OUTCOMES = {
   skippedForkPr: ["Skipped: from a fork", "rest"],
   skippedNeedsDecision: ["Skipped: needs your decision", "rest"],
   skippedConflictingPr: ["Skipped: has conflicts", "rest"],
+  skippedBlocked: ["Skipped: blocked", "rest"],
   droppedPending: ["No longer needed", "rest"],
   openedPullRequest: ["Opened a draft pull request", "work"],
   pushedFix: ["Pushed the fix", "work"],
