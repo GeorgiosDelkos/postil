@@ -1896,6 +1896,14 @@ engineer turns on one by one.
   selected. Only a selected repository has its items listed and is synced on the interval; an
   unselected one shows no items and is synced only by Sync all. Creating an issue from the
   Hub selects its repository if it is not.
+- **The Hub shows the open project and the repositories it watches, nothing else** (owner
+  decision, issue #298). Plans are kept for every repository in one file
+  (`<config dir>/plans.json`, `src/plans.rs`), so a plan made in a clone the Hub does not
+  watch, or in one taken off it or unselected, was drawn under that clone's head. The page's
+  model leaves out every plan of a repository that is neither the open project nor a selected
+  one of `hub.json`, and every item a reply still carries for a repository it no longer lists
+  (`shownOnHub` in `ui/hub-model.js`). Nothing is deleted: once the clone is added to the Hub,
+  or selected again, its plans are back.
 - **Opening a project lists it** (owner decision, issue #277): a project opened from the page
   (`api/open`, `api/init`) or named on the command line that the Hub does not list is added
   to `hub.json`, selected, under the file's lock as every list change is, so the page,
