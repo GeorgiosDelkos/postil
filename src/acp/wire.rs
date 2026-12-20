@@ -181,6 +181,24 @@ pub(crate) struct InitializeResult {
         deserialize_with = "session_capabilities"
     )]
     pub(crate) session_capabilities: SessionCapabilities,
+    /// Whether the agent is Grok's: its reply's `_meta` says `grokShell: true` (Grok
+    /// 1.0.116, 2026-12-20), whatever command or wrapper started it.
+    #[serde(default, rename = "_meta", deserialize_with = "grok_shell")]
+    pub(crate) grok: bool,
+}
+
+/// Whether an `initialize` reply's `_meta` says `grokShell: true`. Read from raw text, as
+/// [`session_capabilities`] is: a `_meta` that cannot be read says nothing, and never fails
+/// the handshake.
+fn grok_shell<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+    Ok(serde_json::from_str::<Value>(raw.get())
+        .ok()
+        .and_then(|meta| meta.get("grokShell").and_then(Value::as_bool))
+        == Some(true))
 }
 
 /// The session methods an agent says it answers besides `session/new`, from the
@@ -409,6 +427,75 @@ pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
         current,
         options,
     })
+}
+
+/// The session setting that chooses the permission mode: the first select among `options`
+/// whose category is `mode`, else whose id is `mode`, as its id, its current value and the
+/// values it offers. `None` when there is none.
+pub(crate) fn mode_config(options: &[Value]) -> Option<(String, Option<String>, Vec<String>)> {
+    let has = |option: &Value, field: &str, value: &str| {
+        option.get(field).and_then(Value::as_str) == Some(value)
+    };
+    let selects = || {
+        options
+            .iter()
+            .filter(|option| has(option, "type", "select"))
+    };
+    let select = selects()
+        .find(|option| has(option, "category", "mode"))
+        .or_else(|| selects().find(|option| has(option, "id", "mode")))?;
+    let id = select.get("id").and_then(Value::as_str)?.to_owned();
+    let current = select
+        .get("currentValue")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let values = select
+        .get("options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|option| option.get("value").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    Some((id, current, values))
+}
+
+/// The permission mode a session is set to so that its agent asks before it changes
+/// anything, and Postil's gates see each such tool call (`run/events.rs`, `auto_answer`):
+/// `Some((id, value))` when `options`, the session's `configOptions`, hold a mode select
+/// ([`mode_config`]) that offers one and is on another; `None` when it is on it already, or
+/// offers none Postil knows. Read from each agent's own descriptions of its modes on
+/// 2026-12-20:
+///
+/// - `default`, where it is offered: Claude's adapter ("Manual: Always ask before making
+///   changes", claude-agent-acp 0.118.1, which otherwise starts in `auto`, the mode of the
+///   engineer's `permissions.defaultMode`, or the mode a resumed transcript was last in) and
+///   Antigravity ("Ask before edits and commands, per your permission settings", agy acp).
+/// - Codex's adapter (codex-acp, modes `read-only`, `auto` and `full-access`): `read-only` for
+///   a run that only reads ("Approval is required to edit files or access the internet"),
+///   else `auto`, its own default ("Approval is required to access the internet or edit
+///   other files"), in place of the engineer's `full-access`, which asks nothing.
+///
+/// OpenCode's mode select chooses an agent (`build`, `plan`), not when it asks, and Grok has
+/// none: they are made to ask otherwise (`Process::spawn`, `Starting::reopen_session`).
+pub(crate) fn asking_mode(options: &[Value], read_only: bool) -> Option<(String, &'static str)> {
+    let (id, current, values) = mode_config(options)?;
+    let offers = |value: &str| values.iter().any(|offered| offered == value);
+    let wanted = if offers("default") {
+        "default"
+    } else if offers("read-only") && offers("auto") && offers("full-access") {
+        if read_only { "read-only" } else { "auto" }
+    } else {
+        return None;
+    };
+    (current.as_deref() != Some(wanted)).then_some((id, wanted))
+}
+
+/// `session/close` params.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CloseSessionParams<'a> {
+    pub(crate) session_id: &'a str,
 }
 
 /// `session/set_config_option` params.
@@ -922,6 +1009,99 @@ pub(crate) enum PermissionOutcome<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Grok says who it is in its `initialize` reply's `_meta`; any other `_meta`, or one that
+    /// cannot be read, says nothing, and fails no reply.
+    #[test]
+    fn grok_is_known_by_its_initialize_meta() {
+        let read = |meta: &str| -> bool {
+            let reply: InitializeResult =
+                serde_json::from_str(&format!(r#"{{"protocolVersion": 1{meta}}}"#)).unwrap();
+            reply.grok
+        };
+        assert!(read(
+            r#", "_meta": {"grokShell": true, "agentVersion": "1.0.116"}"#
+        ));
+        assert!(!read(""));
+        assert!(!read(r#", "_meta": null"#));
+        assert!(!read(r#", "_meta": {"grokShell": "yes"}"#));
+        assert!(!read(r#", "_meta": [1, 2]"#));
+        assert!(!read(r#", "_meta": {"n": 1e999}"#));
+    }
+
+    /// The mode each catalog agent's own mode select offers, as it reported it on 2026-12-20,
+    /// is set to the one that asks, and nothing is set where it is on it already or offers
+    /// none Postil knows.
+    #[test]
+    fn a_session_is_set_to_the_mode_that_asks_where_its_agent_offers_one() {
+        let select = |id: &str, category: &str, current: &str, values: &[&str]| {
+            serde_json::json!({
+                "id": id,
+                "name": "Mode",
+                "category": category,
+                "type": "select",
+                "currentValue": current,
+                "options": values.iter().map(|value| serde_json::json!({ "value": value, "name": value })).collect::<Vec<_>>(),
+            })
+        };
+        let model = serde_json::json!({
+            "id": "model", "category": "model", "type": "select", "currentValue": "m",
+            "options": [{ "value": "default", "name": "Default" }],
+        });
+        let claude = [
+            "default",
+            "acceptEdits",
+            "plan",
+            "auto",
+            "bypassPermissions",
+        ];
+        let agy = ["default", "accept-edits", "auto", "plan"];
+        let codex = ["read-only", "auto", "full-access"];
+        let asks = |options: &[Value], read_only| asking_mode(options, read_only);
+        let mode = |value: &'static str| Some(("mode".to_owned(), value));
+        for current in ["auto", "bypassPermissions", "acceptEdits", "plan"] {
+            let options = [model.clone(), select("mode", "mode", current, &claude)];
+            assert_eq!(asks(&options, false), mode("default"), "{current}");
+            assert_eq!(asks(&options, true), mode("default"), "{current}");
+        }
+        assert_eq!(
+            asks(&[select("mode", "mode", "default", &claude)], false),
+            None
+        );
+        assert_eq!(
+            asks(&[select("mode", "mode", "auto", &agy)], false),
+            mode("default")
+        );
+        assert_eq!(
+            asks(&[select("mode", "mode", "full-access", &codex)], false),
+            mode("auto")
+        );
+        assert_eq!(asks(&[select("mode", "mode", "auto", &codex)], false), None);
+        assert_eq!(
+            asks(&[select("mode", "mode", "auto", &codex)], true),
+            mode("read-only")
+        );
+        assert_eq!(
+            asks(
+                &[select("mode", "mode", "build", &["build", "plan"])],
+                false
+            ),
+            None
+        );
+        // The model select's `default` is no mode; one found by its id alone is.
+        assert_eq!(asks(std::slice::from_ref(&model), false), None);
+        assert_eq!(
+            asks(
+                &[
+                    select("perm", "other", "auto", &claude),
+                    select("mode", "x", "auto", &claude)
+                ],
+                false
+            ),
+            Some(("mode".to_owned(), "default"))
+        );
+        assert_eq!(asks(&[], false), None);
+    }
 
     /// A capability counts only as the schema spells it; any other shape is "not supported",
     /// and none of them makes the reply unreadable.

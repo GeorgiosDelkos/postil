@@ -300,6 +300,14 @@ function foldMore(base, entries) {
           text: `The agent sent something Postil could not read: ${entry.problem}`,
         });
         break;
+      case "unasked":
+        // A call a gate of Postil's would have refused, which the agent ran without asking:
+        // its own permission mode or rules let it through (src/run/events.rs).
+        items.push({
+          type: "notice",
+          text: `The agent ran ${entry.call} without asking Postil, so Postil could not refuse it.`,
+        });
+        break;
       case "reportAsked":
         // Its turn ended well with no report, and Postil asked once more (src/run/events.rs,
         // `ask_for_report`): the run goes on with that turn.

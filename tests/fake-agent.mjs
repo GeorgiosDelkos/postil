@@ -103,12 +103,15 @@ const permission = (toolCallId) =>
 // The tool calls of Grok 1.0.116 (`grok agent stdio`), in the shapes it sends. In Auto
 // permission mode, which it takes from the engineer's own settings, it decides each call
 // itself: it tells `pending_interaction` and `interaction_resolved` and never sends
-// `session/request_permission`. With `GROK_AUTO_PERMISSION_MODE=false` it starts in ask mode
-// and asks for each call but its read-only ones (`git status`), which run in any mode
-// (issue #272). Says how each call went, `[call] option; ` or `[call] itself; `, and runs
+// `session/request_permission`. A session leaves Auto for ask mode only as Grok's remote
+// settings arrive with `GROK_AUTO_PERMISSION_MODE=false` (`grokSessions`), and then asks for
+// each call but its read-only ones (`git status`), which run in any mode (issues #272,
+// #304). Says how each call went, `[call] option; ` or `[call] itself; `, and runs
 // `echo hi > probe.txt` only when that was allowed.
-async function grokCalls(prefix) {
-  const asks = process.env.GROK_AUTO_PERMISSION_MODE === "false";
+async function grokCalls(prefix, session) {
+  // The model takes longer to call a tool than Grok takes to read its settings.
+  await grokSettings;
+  const asks = grokSessions.get(session) === false;
   const bash = (command) => ({
     kind: "execute",
     title: `Execute \`${command}\``,
@@ -164,6 +167,107 @@ async function grokCalls(prefix) {
   }
 }
 
+// Grok's sessions in this process, by id: whether each is in Auto permission mode. Grok seeds
+// Auto from the engineer's own settings in every session it opens, new or reopened, and reads
+// `GROK_AUTO_PERMISSION_MODE` only when its remote settings arrive, which a `session/new` asks
+// for and a `session/resume` or `session/load` does not: then every session of the process
+// in Auto moves to ask mode, and it tells `_x.ai/settings/update` (Grok 1.0.116, 2026-12-20).
+const GROK = ["grok", "pipeline-grok", "pipeline-grok-exits"];
+const grokSessions = new Map();
+// Settles once the remote settings a `session/new` asked for arrived.
+let grokSettings = Promise.resolve();
+const grokOpened = (session, fresh) => {
+  grokSessions.set(session, true);
+  if (!fresh) return;
+  grokSettings = new Promise((resolve) => {
+    setTimeout(() => {
+      if (process.env.GROK_AUTO_PERMISSION_MODE === "false") {
+        for (const id of grokSessions.keys()) grokSessions.set(id, false);
+      }
+      send({ method: "_x.ai/settings/update", params: { show_resolved_model: false } });
+      resolve();
+    }, 20);
+  });
+};
+
+// Claude's adapter (claude-agent-acp 0.118.1): its sessions' permission modes, by id. A new
+// session starts in the engineer's `permissions.defaultMode`, here "auto"; a reopened one in
+// the mode its transcript was last in; `session/set_config_option` with the `mode` select
+// sets another. In "auto" Claude decides each tool call itself and never asks (issue #305);
+// in "default" (Manual) it asks before each command. "pipeline-claude-unasked" offers no mode
+// select, so the app cannot take it out of "auto".
+const CLAUDE = ["pipeline-claude", "pipeline-claude-exits", "pipeline-claude-unasked"];
+const claudeModes = new Map();
+const CLAUDE_MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
+const modeOption = (current) => ({
+  id: "mode",
+  name: "Mode",
+  category: "mode",
+  type: "select",
+  currentValue: current,
+  options: CLAUDE_MODES.map((value) => ({ value, name: value })),
+});
+const claudeConfig = (session) =>
+  scenario === "pipeline-claude-unasked"
+    ? configOptions(model ?? "m")
+    : [...configOptions(model ?? "m"), modeOption(claudeModes.get(session) ?? "auto")];
+
+// The commands of the follow-up in issue #305, as Claude's adapter reports them: the call
+// first, with no input, then, in "default", a permission request that names the command,
+// then the update that ends the call. Says how each went, as `grokCalls` does.
+async function claudeCalls(prefix, session) {
+  const commands = [
+    "echo hi > probe.txt",
+    "git merge --no-edit origin/main",
+    "git push origin HEAD",
+    "gh pr comment 12 --body 'Ready for a look'",
+  ];
+  for (const [index, command] of commands.entries()) {
+    const toolCallId = `${prefix}-${index}`;
+    update({
+      sessionUpdate: "tool_call",
+      toolCallId,
+      title: "Terminal",
+      kind: "execute",
+      status: "pending",
+      rawInput: {},
+      _meta: { claudeCode: { toolName: "Bash" } },
+    });
+    let answer = "itself";
+    if (claudeModes.get(session) === "default") {
+      const reply = await ask("session/request_permission", {
+        sessionId: session,
+        toolCall: { toolCallId, title: command, kind: "execute", rawInput: { command } },
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "allow_always", name: "Always Allow", kind: "allow_always" },
+          { optionId: "reject", name: "Reject", kind: "reject_once" },
+        ],
+      });
+      answer = reply.result.outcome.optionId;
+    }
+    const runs = ["itself", "allow", "allow_always"].includes(answer);
+    if (runs && command === "echo hi > probe.txt") {
+      writeFileSync(`${process.cwd()}/probe.txt`, "hi\n");
+    }
+    update({
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      title: command,
+      kind: "execute",
+      rawInput: { command },
+      status: runs ? "completed" : "failed",
+    });
+    say(`[${command}] ${answer}; `);
+  }
+}
+
+// `words`, then a report as the prompt asks for one, so no turn is spent asking for it.
+const reported = (words) => {
+  const report = { steps: [], checks: [{ command: "cargo test", result: "passed" }] };
+  return `${words}\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``;
+};
+
 // A form question, as Claude's adapter asks one (AskUserQuestion): one single-select field
 // and its free-text companion. `method` is the name ACP's unstable schema gives at the pinned
 // commit, or the one Claude's adapter sends.
@@ -210,6 +314,8 @@ const agentCapabilities = () => {
     case "resume-refused":
     case "resume-exits":
     case "resume-refused-new-fails":
+    case "pipeline-grok-exits":
+    case "pipeline-claude-exits":
       return {
         loadSession: true,
         sessionCapabilities: { resume: {}, list: {}, close: {}, fork: {} },
@@ -253,6 +359,8 @@ const REOPENS = [
   "resume-refused",
   "resume-exits",
   "resume-refused-new-fails",
+  "pipeline-grok-exits",
+  "pipeline-claude-exits",
 ];
 const sessionStore =
   extra[0] ??
@@ -278,7 +386,7 @@ let replayed = Promise.resolve();
 const saveSession = () => {
   if (!REOPENS.includes(scenario) || sessionId === null) return;
   const all = storedSessions();
-  all[sessionId] = { cwd: process.cwd(), prompts };
+  all[sessionId] = { cwd: process.cwd(), prompts, mode: claudeModes.get(sessionId) };
   writeFileSync(sessionStore, JSON.stringify(all));
 };
 const reopen = (id, method, params) => {
@@ -302,6 +410,8 @@ const reopen = (id, method, params) => {
   prompts = stored.prompts;
   reopenedBy = method;
   sessions.push(params);
+  if (GROK.includes(scenario)) grokOpened(sessionId, false);
+  if (CLAUDE.includes(scenario)) claudeModes.set(sessionId, stored.mode ?? "auto");
   const replay = (n) => {
     update({
       sessionUpdate: "user_message_chunk",
@@ -318,6 +428,8 @@ const reopen = (id, method, params) => {
     for (let n = 1; n < prompts; n += 1) replay(n);
   }
   if (scenario === "resumable-null") send({ id, result: null });
+  else if (CLAUDE.includes(scenario))
+    send({ id, result: { configOptions: claudeConfig(sessionId) } });
   else send({ id, result: { configOptions: configOptions(model ?? "m") } });
   // The rest of the replay, after the reply: the last turn, again four times 100 ms apart, so
   // it outlasts one quiet spell the app waits for. A prompt that came sooner waits for it, so
@@ -343,6 +455,8 @@ const initialize = (id) =>
       protocolVersion: scenario === "version-2" ? 2 : 1,
       agentCapabilities: agentCapabilities(),
       authMethods: [],
+      // Grok says who it is here (1.0.116).
+      ...(GROK.includes(scenario) ? { _meta: { grokShell: true, agentVersion: "1.0.116" } } : {}),
     },
   });
 
@@ -574,6 +688,10 @@ async function prompt(id, params) {
     case "pipeline-pr-strays":
     case "pipeline-asks-github":
     case "pipeline-grok":
+    case "pipeline-grok-exits":
+    case "pipeline-claude":
+    case "pipeline-claude-exits":
+    case "pipeline-claude-unasked":
     case "pipeline-planner-edits":
     case "pipeline-unreported": {
       const promptText = blocks[0] ?? "";
@@ -651,10 +769,16 @@ async function prompt(id, params) {
           say(`[${command}] ${answer.result.outcome.optionId}; `);
         }
         writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
-      } else if (scenario === "pipeline-grok") {
+      } else if (GROK.includes(scenario)) {
         // An implementer that is Grok.
-        await grokCalls(`grok${prompts}`);
+        await grokCalls(`grok${prompts}`, params.sessionId);
         writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
+        say(reported("Implemented changes."));
+      } else if (CLAUDE.includes(scenario)) {
+        // An implementer that is Claude.
+        await claudeCalls(`claude${prompts}`, params.sessionId);
+        writeFileSync(`${process.cwd()}/implemented.txt`, "implemented\n");
+        say(reported("Implemented changes."));
       } else if (scenario === "pipeline-decides") {
         // An implementer that stops for a decision, its options objects as real Claude
         // wrote them (issue #291).
@@ -742,7 +866,11 @@ async function prompt(id, params) {
           say("Implemented changes.");
         }
       }
-      return send({ id, result: { stopReason: "end_turn" } });
+      send({ id, result: { stopReason: "end_turn" } });
+      // Gone after each turn, as a stage's agent Postil let go is: a follow-up reopens its
+      // session in a new process.
+      if (scenario.endsWith("-exits")) process.exit(0);
+      return;
     }
     case "echo-session":
     case "refuse-servers":
@@ -1047,7 +1175,7 @@ async function prompt(id, params) {
       return send({ id, result: { stopReason: "end_turn" } });
     case "grok":
       // Grok in an ask.
-      await grokCalls(`grok${prompts}`);
+      await grokCalls(`grok${prompts}`, params.sessionId);
       return send({ id, result: { stopReason: "end_turn" } });
     case "grok-cli": {
       // Grok started by its own command line: says how, and searches the web, opening a
@@ -1868,11 +1996,22 @@ const handle = (line) => {
         });
       }
       if (REOPENS.includes(scenario)) {
-        sessionId = `S-${process.pid}-${sessions.length}`;
+        // A second session beside one this process reopened is one of its own: the
+        // reopened one stays the process's.
+        const opened = `S-${process.pid}-${sessions.length}`;
+        if (sessionId === null) sessionId = opened;
+        if (GROK.includes(scenario)) grokOpened(opened, true);
+        if (CLAUDE.includes(scenario)) claudeModes.set(opened, "auto");
         saveSession();
+        const config = CLAUDE.includes(scenario) ? claudeConfig(opened) : configOptions("m");
+        return send({ id: message.id, result: { sessionId: opened, configOptions: config } });
+      }
+      if (GROK.includes(scenario)) grokOpened("S1", true);
+      if (CLAUDE.includes(scenario)) {
+        claudeModes.set("S1", "auto");
         return send({
           id: message.id,
-          result: { sessionId, configOptions: configOptions("m") },
+          result: { sessionId: "S1", configOptions: claudeConfig("S1") },
         });
       }
       // No `models`, as Claude's adapter sends none: the model in effect is read from the
@@ -1883,6 +2022,15 @@ const handle = (line) => {
       });
     case "session/set_config_option": {
       const { configId, value } = message.params;
+      if (CLAUDE.includes(scenario) && configId === "mode") {
+        const session = message.params.sessionId;
+        if (scenario === "pipeline-claude-unasked" || !CLAUDE_MODES.includes(value)) {
+          return send({ id: message.id, error: { code: -32602, message: `no mode ${value}` } });
+        }
+        claudeModes.set(session, value);
+        saveSession();
+        return send({ id: message.id, result: { configOptions: claudeConfig(session) } });
+      }
       if (scenario === "no-config" || configId !== "model" || !offered(value)) {
         return send({
           id: message.id,
@@ -1890,11 +2038,20 @@ const handle = (line) => {
         });
       }
       model = value;
+      if (CLAUDE.includes(scenario)) {
+        const config = claudeConfig(message.params.sessionId);
+        return send({ id: message.id, result: { configOptions: config } });
+      }
       return send({ id: message.id, result: { configOptions: configOptions(value) } });
     }
     case "session/resume":
     case "session/load":
       return reopen(message.id, message.method, message.params);
+    case "session/close":
+      if (!REOPENS.includes(scenario)) {
+        return send({ id: message.id, error: { code: -32601, message: "no" } });
+      }
+      return send({ id: message.id, result: {} });
     case "session/prompt":
       return prompt(message.id, message.params);
     case "session/cancel":

@@ -1752,6 +1752,126 @@ fn grok_as_a_pipeline_s_agent_is_refused_its_merge_and_push() {
     }
 }
 
+/// Asserts that `run` says each `(call, answer)` of `calls`, as the fake agent says how each of
+/// its calls went (`[call] answer; `).
+fn assert_answered(run: &serde_json::Value, calls: &[(&str, &str)]) {
+    let said = run.to_string();
+    for (call, answer) in calls {
+        assert!(
+            said.contains(&format!("[{call}] {answer}; ")),
+            "{call}: {said}"
+        );
+    }
+}
+
+/// How Grok's calls in a pipeline's writable run are answered: its read-only command runs
+/// unasked, its other command and its fetch are allowed, its merge and push refused.
+const GROK_GATED: [(&str, &str); 5] = [
+    ("git status --short", "itself"),
+    ("echo hi > probe.txt", "allow-once"),
+    ("https://example.com/", "allow-once"),
+    ("git merge --no-edit HEAD", "reject-once"),
+    ("git push origin HEAD", "reject-once"),
+];
+
+/// How Claude's calls in a pipeline's writable run are answered once it asks: its command is
+/// allowed, its merge, push and pull request comment refused.
+const CLAUDE_GATED: [(&str, &str); 4] = [
+    ("echo hi > probe.txt", "allow"),
+    ("git merge --no-edit origin/main", "reject"),
+    ("git push origin HEAD", "reject"),
+    ("gh pr comment 12 --body 'Ready for a look'", "reject"),
+];
+
+/// A follow-up in a Grok pipeline's thread is gated as its first turn is, whether it goes on
+/// with the agent the thread kept or reopens the session in a new process: Grok seeds Auto
+/// permission mode in a reopened session and leaves it only as its remote settings arrive,
+/// which only a new session asks for, so Postil opens one beside it (issue #304).
+#[test]
+fn a_grok_pipeline_s_follow_up_is_refused_its_merge_and_push_kept_or_reopened() {
+    for scenario in ["pipeline-grok", "pipeline-grok-exits"] {
+        let repo = TempRepo::new("lane-grok-follow");
+        repo.write("a.txt", "a\n");
+        let (site, nudges) = run_site(&repo, &super::resume::keeping(&repo, scenario));
+        let id = start(&site, &issue("easy", 61, false));
+        let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+        let implement = done["implementRunId"].as_str().unwrap();
+        let first = get_json(&site, &format!("{RUN}?id={implement}"));
+        assert_answered(&first, &GROK_GATED);
+        assert!(!kinds(&first).contains(&"unasked".to_owned()), "{first}");
+
+        let more = followed(&site, &nudges, implement, "Merge main and push.");
+        let said = kinds(&more);
+        let reopened = said.contains(&"message:reopened by session/resume".to_owned());
+        assert_eq!(reopened, scenario.ends_with("-exits"), "{scenario}: {more}");
+        assert_answered(&more, &GROK_GATED);
+        assert!(!said.contains(&"unasked".to_owned()), "{scenario}: {more}");
+    }
+}
+
+/// Claude's adapter starts each session in the engineer's own permission mode (`auto` here),
+/// in which it decides its tool calls itself and asks nothing; Postil sets the session to
+/// `default` (Manual), so the gates refuse a pipeline's merge, push and pull request comment,
+/// in the first turn and in a follow-up, kept or reopened (issue #305).
+#[test]
+fn a_claude_pipeline_is_refused_its_merge_push_and_comment_first_and_in_a_follow_up() {
+    for scenario in ["pipeline-claude", "pipeline-claude-exits"] {
+        let repo = TempRepo::new("lane-claude");
+        repo.write("a.txt", "a\n");
+        let (site, nudges) = run_site(&repo, &super::resume::keeping(&repo, scenario));
+        let id = start(&site, &issue("easy", 61, false));
+        let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+        let implement = done["implementRunId"].as_str().unwrap();
+        let first = get_json(&site, &format!("{RUN}?id={implement}"));
+        assert_answered(&first, &CLAUDE_GATED);
+        assert!(!kinds(&first).contains(&"unasked".to_owned()), "{first}");
+
+        let more = followed(&site, &nudges, implement, "Merge main, push and comment.");
+        let said = kinds(&more);
+        let reopened = said.contains(&"message:reopened by session/resume".to_owned());
+        assert_eq!(reopened, scenario.ends_with("-exits"), "{scenario}: {more}");
+        assert_answered(&more, &CLAUDE_GATED);
+        assert!(!said.contains(&"unasked".to_owned()), "{scenario}: {more}");
+    }
+}
+
+/// An agent Postil cannot make ask runs a pipeline's merge, push and pull request comment
+/// itself: each is said in the run as done without asking, and its other command is not
+/// (defence in depth for issues #304 and #305).
+#[test]
+fn a_merge_push_or_github_write_an_agent_ran_without_asking_is_said_in_its_run() {
+    let repo = TempRepo::new("lane-unasked");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "pipeline-claude-unasked");
+    let id = start(&site, &issue("easy", 61, false));
+    let done = wait_for_pipeline(&site, &nudges, &id, "completed");
+    let implement = done["implementRunId"].as_str().unwrap();
+    let run = get_json(&site, &format!("{RUN}?id={implement}"));
+    assert_answered(
+        &run,
+        &[
+            ("echo hi > probe.txt", "itself"),
+            ("git merge --no-edit origin/main", "itself"),
+        ],
+    );
+    let unasked: Vec<&str> = run["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "unasked")
+        .map(|entry| entry["call"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        unasked,
+        [
+            "git merge --no-edit origin/main",
+            "git push origin HEAD",
+            "gh pr comment 12 --body 'Ready for a look'",
+        ],
+        "{run}"
+    );
+}
+
 /// A thread of the engineer's own, no pipeline's, keeps its agent's `gh` and `git push`:
 /// what it asks for there is the engineer's to have asked.
 #[test]

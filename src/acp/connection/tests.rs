@@ -1125,3 +1125,29 @@ fn a_real_agent_answers_a_prompt() {
     );
     assert!(reply.to_lowercase().contains("pong"), "{reply}");
 }
+
+/// OpenCode is told to ask for its edits, commands and fetches, over whatever the engineer's
+/// own `OPENCODE_CONFIG_CONTENT` sets: their other settings, and their rules for other tools,
+/// stay; theirs for these three give way; text that is no JSON object is replaced.
+#[test]
+fn opencode_is_told_to_ask_over_the_engineer_s_own_config() {
+    let asks = serde_json::json!({ "edit": "ask", "bash": "ask", "webfetch": "ask" });
+    let read =
+        |own: Option<&str>| -> Value { serde_json::from_str(&opencode_config(own)).unwrap() };
+    assert_eq!(read(None), serde_json::json!({ "permission": asks }));
+    assert_eq!(
+        read(Some("not json")),
+        serde_json::json!({ "permission": asks })
+    );
+    assert_eq!(read(Some("[1]")), serde_json::json!({ "permission": asks }));
+    let own = r#"{"model": "x/y", "permission": {"bash": {"*": "allow"}, "read": "deny"}}"#;
+    assert_eq!(
+        read(Some(own)),
+        serde_json::json!({
+            "model": "x/y",
+            "permission": { "bash": "ask", "read": "deny", "edit": "ask", "webfetch": "ask" },
+        })
+    );
+    let flat = r#"{"permission": "allow"}"#;
+    assert_eq!(read(Some(flat)), serde_json::json!({ "permission": asks }));
+}

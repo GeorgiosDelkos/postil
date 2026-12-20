@@ -453,7 +453,7 @@ const MAX_COMMAND: usize = 4096;
 /// string with more than blanks, cut to [`MAX_COMMAND`] bytes with a note of its length.
 /// Claude's adapter and Grok both send a string there (seen 2026-11-25, through Postil's own
 /// connection); neither was seen to send an array, so an array is not read.
-fn command_of(raw_input: &Value) -> Option<String> {
+pub(super) fn command_of(raw_input: &Value) -> Option<String> {
     let command = raw_input.get("command")?.as_str()?;
     if command.trim().is_empty() {
         return None;
