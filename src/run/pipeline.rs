@@ -999,20 +999,36 @@ fn nothing_implemented(left: &str, kind: WorkKind, reply: &str, refused: Option<
         WorkKind::Issue => "nothing to open a pull request from",
         WorkKind::PullRequest => "nothing to push to the pull request",
     };
-    let reply = review::one_line(reply.trim());
-    let said = if reply.is_empty() {
-        "it gave no reply".to_owned()
-    } else {
-        let start: String = reply.chars().take(QUOTED_REPLY).collect();
-        let cut = if reply.chars().count() > QUOTED_REPLY {
-            "…"
-        } else {
-            ""
-        };
-        format!("its reply begins: {start}{cut}")
-    };
+    let said = reply_begins(reply);
     let after = refused.map_or_else(String::new, |refused| format!(" (after {refused})"));
     format!("the implementer {left}: {nothing}{after} — Retry runs it again; {said}")
+}
+
+/// The error of an implementer that stopped to ask for a decision in a block Postil cannot
+/// read ([`lane::Escalation::Unreadable`], `why`): it asked, so it is no implementer that left
+/// nothing. The point first, as [`nothing_implemented`] has it, then why and the start of its
+/// reply, which holds what it asked.
+fn unreadable_decision(why: &str, reply: &str) -> String {
+    format!(
+        "the implementer asked for your decision in a block Postil cannot read — Retry runs \
+         it again; {why}; {}",
+        reply_begins(reply)
+    )
+}
+
+/// The start of `reply` on one line, as an implementer's error quotes it.
+fn reply_begins(reply: &str) -> String {
+    let reply = review::one_line(reply.trim());
+    if reply.is_empty() {
+        return "it gave no reply".to_owned();
+    }
+    let start: String = reply.chars().take(QUOTED_REPLY).collect();
+    let cut = if reply.chars().count() > QUOTED_REPLY {
+        "…"
+    } else {
+        ""
+    };
+    format!("its reply begins: {start}{cut}")
 }
 
 /// Whether a line of `reply` gives finding `id` (`F1`) a verdict: names it, as a word of its
@@ -3602,9 +3618,11 @@ impl Runner {
                 state.problem.clone(),
             )
         };
-        if lane::parse_decision_request(&reply).is_some() {
-            return None;
-        }
+        let unreadable = match lane::decision_escalation(&reply) {
+            Some(lane::Escalation::Asked(_)) => return None,
+            Some(lane::Escalation::Unreadable(why)) => Some(why),
+            None => None,
+        };
         let kind = lock(&self.pipelines)
             .get(thread_id)
             .filter(|pipeline| implements(pipeline, &id, writable_follow_up))
@@ -3646,6 +3664,9 @@ impl Runner {
         } else {
             return None;
         };
+        if let Some(why) = unreadable {
+            return Some(unreadable_decision(&why, &reply));
+        }
         Some(nothing_implemented(left, kind, &reply, refused.as_deref()))
     }
 

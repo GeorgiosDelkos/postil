@@ -2796,7 +2796,8 @@ fn implement_stage_decision_escalation_stops_pipeline_without_holding_active_slo
     let decision = pipeline.decision.as_ref().expect("decision recorded");
     assert_eq!(decision.reason, "Ambiguous API contract");
     assert_eq!(decision.questions, vec!["Return 400 or 422?"]);
-    assert_eq!(decision.options, vec!["400", "422"]);
+    let options: Vec<&str> = decision.options.iter().map(|o| o.option.as_str()).collect();
+    assert_eq!(options, vec!["400", "422"]);
     assert!(!PipelineStatus::NeedsDecision.is_active());
     assert_eq!(PipelineStatus::NeedsDecision.label(), "needs your decision");
 
@@ -2866,7 +2867,16 @@ fn needs_decision_is_preserved_by_clear_done_and_exits_on_resolution() {
     escalated.decision = Some(crate::lane::DecisionRequest {
         reason: "Needs choice".to_owned(),
         questions: vec!["A or B?".to_owned()],
-        options: vec!["A".to_owned(), "B".to_owned()],
+        options: vec![
+            crate::lane::DecisionOption {
+                option: "A".to_owned(),
+                tradeoffs: None,
+            },
+            crate::lane::DecisionOption {
+                option: "B".to_owned(),
+                tradeoffs: Some("Slower".to_owned()),
+            },
+        ],
     });
     {
         let mut map = lock(&runner.pipelines);

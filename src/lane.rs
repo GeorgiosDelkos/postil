@@ -127,7 +127,41 @@ pub(crate) struct DecisionRequest {
     #[serde(default, deserialize_with = "null_as_default")]
     pub(crate) questions: Vec<String>,
     #[serde(default, deserialize_with = "null_as_default")]
-    pub(crate) options: Vec<String>,
+    pub(crate) options: Vec<DecisionOption>,
+}
+
+/// One way forward an escalation offers the engineer, with what it costs when the agent said.
+/// Saved as `{option, tradeoffs}`; read back from that or from the plain string that records
+/// written before options had tradeoffs hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SavedDecisionOption")]
+pub(crate) struct DecisionOption {
+    pub(crate) option: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tradeoffs: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedDecisionOption {
+    Text(String),
+    Full {
+        option: String,
+        #[serde(default)]
+        tradeoffs: Option<String>,
+    },
+}
+
+impl From<SavedDecisionOption> for DecisionOption {
+    fn from(saved: SavedDecisionOption) -> Self {
+        match saved {
+            SavedDecisionOption::Text(option) => Self {
+                option,
+                tradeoffs: None,
+            },
+            SavedDecisionOption::Full { option, tradeoffs } => Self { option, tradeoffs },
+        }
+    }
 }
 
 /// Structured implementation plan produced by Stage 1 (`Plan`) in Hard Lane.
@@ -1003,10 +1037,11 @@ pub(crate) fn issue_implement_prompt(
              self-contained. If the task or CI failure requires a product, UX, API, security, or \
              architectural decision, is underspecified with multiple valid approaches, or appears \
              to be a flaky/external CI infrastructure error, do not leave partial edits: stop and \
-             end your reply with one JSON object in a code block fenced as json with the fields: \
-             needsDecision (true), reason (concise explanation of why human judgment is needed), \
-             questions (array of specific questions for the engineer), and options (array of \
-             viable options with brief tradeoffs).\n\n\
+             end your reply with ",
+        );
+        text.push_str(DECISION_BLOCK);
+        text.push_str(
+            "\n\n\
              Otherwise, implement the solution cleanly. For any code change beyond pure docs, \
              comments, or typos, write or update focused tests covering the change, and run the \
              relevant checks and tests until they pass. Never weaken, skip, or delete existing \
@@ -1023,10 +1058,11 @@ pub(crate) fn issue_implement_prompt(
              self-contained. If the issue or CI failure requires a product, UX, API, security, or \
              architectural decision, is underspecified with multiple valid approaches, involves \
              merge conflicts, or appears to be a flaky/external CI infrastructure error, do not \
-             edit or create any files: stop and end your reply with one JSON object in a code \
-             block fenced as json with the fields: needsDecision (true), reason (concise \
-             explanation of why human judgment is needed), questions (array of specific questions \
-             for the engineer), and options (array of viable options with brief tradeoffs).\n\n\
+             edit or create any files: stop and end your reply with ",
+        );
+        text.push_str(DECISION_BLOCK);
+        text.push_str(
+            "\n\n\
              Otherwise, implement the solution cleanly. For any code change beyond pure docs, \
              comments, or typos, write or update focused tests covering the change, and run the \
              relevant checks and tests until they pass. Never weaken, skip, or delete existing \
@@ -1083,6 +1119,17 @@ pub(crate) fn pull_request_ask_of_judge() -> String {
 /// What a pipeline's implementer is told of GitHub: nothing there is its to change, and what
 /// it finds beside its task goes in its reply. The permission gate refuses the commands
 /// named when the agent asks for them (`is_github_write_tool_call` in `run/events.rs`).
+/// How an implementer that stops for the engineer's decision writes it, which
+/// [`parse_decision_request`] reads. Each option is one object with its tradeoffs beside it, so
+/// that an agent that has tradeoffs to tell has one place to put them.
+const DECISION_BLOCK: &str = "one JSON object in a code block fenced as json with the fields: \
+     needsDecision (true), reason (a string: concise explanation of why human judgment is \
+     needed), questions (an array of strings, each a specific question for the engineer), and \
+     options (an array of the viable options, each an object with option, a string naming it, \
+     and tradeoffs, a string with its brief tradeoffs), as in {\"needsDecision\": true, \
+     \"reason\": \"...\", \"questions\": [\"...\"], \"options\": [{\"option\": \"...\", \
+     \"tradeoffs\": \"...\"}]}.";
+
 const GITHUB_LEFT_ALONE: &str = "Leave GitHub alone: open, close, edit or comment on no issue \
      or pull request, change no label, make no release, start or rerun no workflow, and push \
      nothing (no `gh issue create`, `gh pr create`, `gh pr comment`, `gh release create`, \
@@ -1126,10 +1173,7 @@ pub(crate) fn follow_up_rules(resolve_conflicts: bool) -> String {
          without force-pushing and new commits must descend from the ones the branch has. \
          {merging} {GITHUB_LEFT_ALONE} If what is asked needs a product, UX, API, security, \
          or architectural decision, or is underspecified with multiple valid approaches, do \
-         not leave partial edits: stop and end your reply with one JSON object in a code \
-         block fenced as json with the fields: needsDecision (true), reason (concise \
-         explanation of why human judgment is needed), questions (array of specific questions \
-         for the engineer), and options (array of viable options with brief tradeoffs).\n"
+         not leave partial edits: stop and end your reply with {DECISION_BLOCK}\n"
     )
 }
 
@@ -1391,17 +1435,20 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// A `needsDecision` block as an agent wrote it. Only `needsDecision` must be there, so that
+/// any other block (the report after it, say) is passed over; the rest is read loosely by
+/// [`decision_escalation`], as agents write options as strings or as objects.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawDecisionRequest {
     #[serde(alias = "needs_decision")]
-    needs_decision: bool,
-    #[serde(default, deserialize_with = "null_as_default")]
-    reason: String,
-    #[serde(default, deserialize_with = "null_as_default")]
-    questions: Vec<String>,
-    #[serde(default, deserialize_with = "null_as_default")]
-    options: Vec<String>,
+    needs_decision: serde_json::Value,
+    #[serde(default)]
+    reason: serde_json::Value,
+    #[serde(default)]
+    questions: serde_json::Value,
+    #[serde(default)]
+    options: serde_json::Value,
 }
 
 /// Wrapper that only accepts a JSON object (`{ ... }`), preventing serde's derived struct
@@ -1419,31 +1466,157 @@ impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for JsonObject<T> {
     }
 }
 
+/// What an implementer's reply says about stopping for the engineer's decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Escalation {
+    /// It stopped, and its `needsDecision` block says why.
+    Asked(DecisionRequest),
+    /// It meant to stop, but its `needsDecision` block cannot be read; the text says why.
+    Unreadable(String),
+}
+
 /// Parses a [`DecisionRequest`] when an Implement agent escalates an ambiguous or non-trivial
 /// task back to the engineer instead of guessing. Returns `None` for normal implementation
-/// replies (including replies whose JSON block is a report rather than a decision escalation).
+/// replies (including replies whose JSON block is a report rather than a decision escalation)
+/// and for an escalation that cannot be read ([`decision_escalation`] tells that one).
 pub(crate) fn parse_decision_request(reply: &str) -> Option<DecisionRequest> {
-    let JsonObject(raw): JsonObject<RawDecisionRequest> =
-        crate::review::last_json_block(reply).ok()?;
-    if !raw.needs_decision {
-        return None;
+    match decision_escalation(reply)? {
+        Escalation::Asked(request) => Some(request),
+        Escalation::Unreadable(_) => None,
     }
-    let reason = raw.reason.trim().to_owned();
-    if reason.is_empty() {
-        return None;
-    }
-    let clean = |items: Vec<String>| -> Vec<String> {
-        items
-            .into_iter()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect()
+}
+
+/// Whether `reply` ends stopping for the engineer's decision, and what it asks. `None` when it
+/// has no `needsDecision` block, or one set to false. Options are read as strings or as objects
+/// with an option (or label, title, name) and tradeoffs (or description, details); questions as
+/// strings or objects with a question (or text).
+pub(crate) fn decision_escalation(reply: &str) -> Option<Escalation> {
+    let raw = match crate::review::last_json_block::<JsonObject<RawDecisionRequest>>(reply) {
+        Ok(JsonObject(raw)) => raw,
+        Err(_) => match decision_block(reply)? {
+            Ok(raw) => raw,
+            Err(why) => return Some(Escalation::Unreadable(why)),
+        },
     };
-    Some(DecisionRequest {
+    let asks = match &raw.needs_decision {
+        serde_json::Value::Bool(asks) => *asks,
+        serde_json::Value::String(text) => text.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    };
+    if !asks {
+        return None;
+    }
+    let questions = decision_items(&raw.questions, &["question", "text"], &[]);
+    let options = decision_items(
+        &raw.options,
+        &["option", "label", "title", "name", "text"],
+        &["tradeoffs", "tradeoff", "description", "details"],
+    );
+    let reason = decision_text(&raw.reason).unwrap_or_default();
+    if reason.is_empty() && questions.is_empty() && options.is_empty() {
+        return Some(Escalation::Unreadable(
+            "its needsDecision block gives no reason, question or option".to_owned(),
+        ));
+    }
+    let reason = if reason.is_empty() {
+        "The implementer stopped for your decision without saying why.".to_owned()
+    } else {
+        reason
+    };
+    Some(Escalation::Asked(DecisionRequest {
         reason,
-        questions: clean(raw.questions),
-        options: clean(raw.options),
-    })
+        questions: questions.into_iter().map(|item| item.option).collect(),
+        options,
+    }))
+}
+
+/// The `needsDecision` block of `reply`, read on its own when the reply's JSON blocks could
+/// not all be read: the block whose fence opens before the last `"needsDecision"` key with no
+/// fence closing between. `None` when the reply has no such block; an error saying why it
+/// does not parse when it does not.
+fn decision_block(reply: &str) -> Option<std::result::Result<RawDecisionRequest, String>> {
+    const FENCE: &str = "```json";
+    let named = ["\"needsDecision\"", "\"needs_decision\""]
+        .iter()
+        .filter_map(|key| reply.rfind(key))
+        .max()?;
+    let fence = reply[..named].rfind(FENCE)?;
+    let body = &reply[fence + FENCE.len()..];
+    if reply[fence + FENCE.len()..named].contains("```") {
+        return None;
+    }
+    let read = serde_json::Deserializer::from_str(body)
+        .into_iter::<JsonObject<RawDecisionRequest>>()
+        .next()?;
+    Some(
+        read.map(|JsonObject(raw)| raw)
+            .map_err(|error| format!("its needsDecision block does not parse: {error}")),
+    )
+}
+
+/// The entries of a list an escalation gives, each a string or an object: its text is under
+/// the first of `names` the object has, and its tradeoffs under the first of `notes`. An
+/// object with neither is kept as its own text values, `key: value`, so no part of what the
+/// agent wrote is dropped. A lone string or object is read as a list of one.
+fn decision_items(
+    value: &serde_json::Value,
+    names: &[&str],
+    notes: &[&str],
+) -> Vec<DecisionOption> {
+    let items = match value {
+        serde_json::Value::Array(items) => items.as_slice(),
+        serde_json::Value::Null => &[],
+        one => std::slice::from_ref(one),
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let serde_json::Value::Object(fields) = item else {
+                return decision_text(item).map(|option| DecisionOption {
+                    option,
+                    tradeoffs: None,
+                });
+            };
+            let first = |keys: &[&str]| {
+                keys.iter()
+                    .find_map(|key| fields.get(*key).and_then(decision_text))
+            };
+            let tradeoffs = first(notes);
+            let option = first(names).or_else(|| {
+                let rest: Vec<String> = fields
+                    .iter()
+                    .filter(|(key, _)| !notes.contains(&key.as_str()))
+                    .filter_map(|(key, value)| decision_text(value).map(|v| format!("{key}: {v}")))
+                    .collect();
+                (!rest.is_empty()).then(|| rest.join("; "))
+            });
+            match (option, tradeoffs) {
+                (Some(option), tradeoffs) => Some(DecisionOption { option, tradeoffs }),
+                (None, Some(option)) => Some(DecisionOption {
+                    option,
+                    tradeoffs: None,
+                }),
+                (None, None) => None,
+            }
+        })
+        .collect()
+}
+
+/// A value of an escalation as trimmed text: a string, a number or a boolean as written, a
+/// list of strings joined. `None` when that is empty or the value is an object.
+fn decision_text(value: &serde_json::Value) -> Option<String> {
+    let text = match value {
+        serde_json::Value::String(text) => text.trim().to_owned(),
+        serde_json::Value::Number(number) => number.to_string(),
+        serde_json::Value::Bool(flag) => flag.to_string(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .filter_map(decision_text)
+            .collect::<Vec<_>>()
+            .join("; "),
+        serde_json::Value::Null | serde_json::Value::Object(_) => String::new(),
+    };
+    (!text.is_empty()).then_some(text)
 }
 
 #[derive(Deserialize)]
