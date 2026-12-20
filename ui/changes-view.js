@@ -13,7 +13,7 @@
 
 import { highlightDiffContainer, languageForPath, renderDiffText } from "./diff-parts.js";
 import { fillInlineMarkdown, labeledMarkdown, markdownView } from "./markdown-view.js";
-import { el, isComposing, scrollSmoothly } from "./dom.js";
+import { countText, el, isComposing, scrollSmoothly } from "./dom.js";
 import { findingMemories, findingMemoryLink } from "./memory-tab.js";
 import { onLines } from "./note-place.js";
 import {
@@ -701,10 +701,10 @@ export function changesView({
     const label = collapsed
       ? count > LINES_SHOWN
         ? `Show ${LINES_SHOWN} of ${count} lines`
-        : `Show ${count} lines`
+        : `Show ${countText(count, "line")}`
       : count > LINES_SHOWN
         ? `Show ${LINES_SHOWN} more of ${count} lines`
-        : `Show the other ${count} lines`;
+        : `Show the other ${countText(count, "line")}`;
     const button = el("button", "button changes-more", label);
     button.type = "button";
     button.addEventListener("click", more);

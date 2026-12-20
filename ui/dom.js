@@ -125,6 +125,11 @@ export function scrollSmoothly(element, top) {
   element.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
 }
 
+// `count` of `noun`, its plural taking an `s`: "1 line", "2 lines", "0 lines".
+export function countText(count, noun) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
 export function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
