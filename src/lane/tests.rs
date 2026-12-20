@@ -109,6 +109,41 @@ fn hard_lane_uses_distinct_frontier_models_for_plan_and_judge_and_two_reviews() 
 }
 
 #[test]
+fn an_issue_lane_s_reviewer_is_another_enabled_agent_when_no_tier_lists_one() {
+    let settings = |enabled: serde_json::Value| {
+        let raw: RawSettings = serde_json::from_value(serde_json::json!({
+            "enabledAgents": enabled,
+            "agent": { "name": "Claude", "model": null },
+        }))
+        .unwrap();
+        Settings::try_from(raw).unwrap()
+    };
+    let two = settings(serde_json::json!(["Claude", "Antigravity"]));
+    let middle = resolve_stages(&two, Lane::Middle, WorkKind::Issue).unwrap();
+    assert_eq!(middle[0].agent, "Claude");
+    assert_eq!(middle[1].kind, StageKind::ReviewPropose);
+    assert_eq!(
+        middle[1].agent, "Antigravity",
+        "the reviewer is not the implementer"
+    );
+    assert!(middle[1].diverse);
+    assert_eq!(middle[2].agent, "Claude", "the judge is not the reviewer");
+    let hard = resolve_stages(&two, Lane::Hard, WorkKind::Issue).unwrap();
+    assert_eq!(hard[1].kind, StageKind::PlanJudge);
+    assert_eq!(
+        hard[1].agent, "Antigravity",
+        "the plan's judge is not its planner"
+    );
+    assert_ne!(hard[3].agent, hard[2].agent);
+
+    // With one agent enabled there is no other: it reviews its own work.
+    let one = settings(serde_json::json!(["Claude"]));
+    let alone = resolve_stages(&one, Lane::Middle, WorkKind::Issue).unwrap();
+    assert!(alone.iter().all(|stage| stage.agent == "Claude"));
+    assert!(!alone[1].diverse);
+}
+
+#[test]
 fn easy_and_middle_lanes_resolve_expected_stage_counts() {
     let settings = settings_with_tiers();
     let easy_issue = resolve_stages(&settings, Lane::Easy, WorkKind::Issue).unwrap();

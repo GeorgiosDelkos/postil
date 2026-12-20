@@ -211,7 +211,8 @@ pub(crate) fn resolve_stages(
 /// wrote: each stage of a pull request's lane checks the authors' work too, and prefers an
 /// agent none of them is, looked for in every tier, then the default agent, the reviewers and
 /// any other enabled agent, before it falls back to an author's (a second opinion). The stages
-/// of an issue's lane, and of a run that pushes to the pull request, ignore `authors`.
+/// of an issue's lane, and of a run that pushes to the pull request, ignore `authors`; a stage
+/// that checks another stage's agent looks as far for one that is not it, in every lane.
 ///
 /// # Errors
 ///
@@ -235,7 +236,9 @@ pub(crate) fn resolve_review_stages(
                 avoid: &[&AgentChoice]|
      -> Result<(AgentChoice, CapabilityTier, bool)> {
         let mut pool = tier_pool(settings, tier)?;
-        if !authors.is_empty() {
+        // A stage that checks another's work, or a pull request's authors', looks past the
+        // tiers for another agent when they hold only the one it checks: a second opinion.
+        if !authors.is_empty() || !avoid.is_empty() {
             widen_past_authors(settings, &mut pool, authors, avoid.first().copied(), tier);
         }
         let avoid: Vec<&AgentChoice> = avoid.iter().copied().chain(authors).collect();

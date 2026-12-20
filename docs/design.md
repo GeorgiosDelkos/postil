@@ -1850,6 +1850,12 @@ engineer turns on one by one.
   agents the engineer picks for a custom team are run as picked. A pull request Postil did
   not open is reviewed as before. The review's thread and its stages name the agent of each.
 
+  **An issue's lane looks as far.** A stage of an issue's lane that checks another stage
+  (the plan's judge, a reviewer, the judge after the reviews) looks past its tier the same
+  way whenever its tier holds only the agent it checks, so with no tiers set the reviewer of
+  Claude's build is another enabled agent, and the judge after it Claude again. Only when no
+  other agent is enabled does an agent check its own work.
+
   **The fix comes before the review.** While the CI-fix rule is on, a review waits in the
   queue (`deferredCiFix`) as long as a fix of its pull request's failing checks is queued or
   under way: a pipeline that fixes them is running, in this window or another, or ended at
