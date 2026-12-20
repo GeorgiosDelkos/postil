@@ -6563,6 +6563,7 @@ test("Hub and Reader modes remember their last view and support collapsible righ
 
 test("the projects screen greets by name, shows the project's light, and leads back to it", async (t) => {
   const { page } = await openProject(t, "plain");
+  const bar = await page.locator(".top-bar").boundingBox();
   const quotes = ["Calm water reflects clearly.", "Small steps go far."];
   await page.route(/api\/welcome\/quote/, (route) =>
     route.fulfill({
@@ -6595,7 +6596,8 @@ test("the projects screen greets by name, shows the project's light, and leads b
   assert.ok(title.x + title.width <= boxes[0].left, "the greeting on the left page");
   assert.equal(await tiles.first().locator(".project-number").innerText(), "1");
   assert.equal(await tiles.last().locator(".project-number").innerText(), "");
-  assert.equal((await page.locator(".top-bar").boundingBox()).height, 56);
+  assert.deepEqual(await page.locator(".top-bar").boundingBox(), bar);
+  assert.equal(bar.height, 56);
 
   // Its tile, its number, and Code in the bar, all lead back.
   await tiles.first().click();
