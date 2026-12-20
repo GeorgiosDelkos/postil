@@ -30,6 +30,7 @@ import {
   elsewhereMergeId,
   evaluatePostedPrReview,
   isEmbeddablePipeline,
+  issueStageOfPipeline,
   prMergeKey,
   summarizePostFixReview,
 } from "./timeline-model.js";
@@ -1124,6 +1125,49 @@ function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null
     primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
     onPrimary: onSwitchRepo,
   });
+}
+
+// Whether the Plan or Implement stage of `item`, an issue of another repository, is where its
+// pipeline stopped or failed: nothing runs there, and its card says so (`buildEndedElsewhereCard`).
+// A Hard lane that ended while it built keeps its Plan stage, which it passed, as it was.
+export function endedElsewhere(item, stage) {
+  const pipe = item?.pipeline;
+  if (item?.isActiveRepo || item?.kind !== "issue" || !pipe?.id) return false;
+  if (pipe.status !== "failed" && pipe.status !== "stopped") return false;
+  const at = issueStageOfPipeline(pipe);
+  return stage?.id === at && (at === "implement" || !item.plan);
+}
+
+// The stage of `item`, an issue of another repository whose pipeline stopped or failed there
+// (issue #337): nothing runs, and Retry, which runs it again in that repository's runner with
+// the open project left as it is (#301), leads; switching there stays the second way. One whose
+// thread has ended since cannot be retried: a new lane in Triage works on the issue again.
+export function buildEndedElsewhereCard(
+  item,
+  { onRetry = null, onSwitchRepo = null, onTriage = null },
+) {
+  const pipe = item.pipeline;
+  const failed = pipe.status === "failed";
+  const ended = failed ? "failed" : "stopped";
+  const retries = Boolean(onRetry) && canRetryPipeline(pipe, pipe.threadState ?? null);
+  const head = hero({
+    tone: failed ? "fail" : "you",
+    icon: failed ? "close" : "alertCircle",
+    title: `${failed ? "Failed" : "Stopped"} in ${item.repoName}`,
+    sub: [`${laneLabel(pipe.lane)} Lane`, pipe.id],
+  });
+  head.title = retries
+    ? `Pipeline ${pipe.id} ${ended} there and runs no more. Retry runs it again there, this project left open; or switch to ${item.repoName}.`
+    : `Pipeline ${pipe.id} ${ended} there, and its thread has ended. Pick a lane in Triage to start the issue again.`;
+  const acts = [];
+  if (onSwitchRepo)
+    acts.push(pill(`Switch to ${item.repoName}`, onSwitchRepo, { icon: "arrowRight" }));
+  if (retries) {
+    acts.push(mainPill("Retry", "refresh", onRetry, "cyan"));
+  } else if (onTriage) {
+    acts.push(mainPill("Pick a lane", "arrowRight", onTriage, "cyan"));
+  }
+  return { nodes: [head], acts };
 }
 
 // The stage of `item`, whose pipeline runs in another repository, where a run of it waits for

@@ -6,6 +6,7 @@
 import { blockerOf } from "./blocked.js";
 import { planTag } from "./plan-helpers.js";
 import { prNumberOf } from "./runs-overview.js";
+import { isItemLaneDiscarded } from "./timeline-model.js";
 
 // A title without the marks of its inline code, for where Markdown is not drawn. A note's first
 // line is its work's title, and an issue's may name code as well.
@@ -260,8 +261,10 @@ export function laneOf(item, { nowMs = Date.now(), runById = new Map() } = {}) {
   const ends = past.map((span) => span.to ?? span.from);
   const since = live?.from ?? (ends.length > 0 ? Math.max(...ends) : born);
   const at = stages.indexOf(stage);
-  // An issue waiting to start that something blocks says what, linked (#296).
-  const started = item.pipeline || item.linkedPrItem || item.hubItem?.linkedPr;
+  // An issue waiting to start that something blocks says what, linked (#296). A lane pipeline
+  // discarded with nothing left of it did not start the issue, as its page says (#336).
+  const ownPipeline = item.pipeline && !isItemLaneDiscarded(item);
+  const started = ownPipeline || item.linkedPrItem || item.hubItem?.linkedPr;
   const blocked = group === "next" && item.kind === "issue" && !started;
   return {
     id: item.id,

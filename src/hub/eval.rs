@@ -1297,9 +1297,9 @@ struct TurnCollector {
     failure_reason: Option<String>,
     denied_tool: Option<BlockedTool>,
     last_activity: Instant,
-    /// The turn ended as cancelled on a refusal of Postil's, with no word after it, and the
-    /// agent is to be asked to go on ([`wait_for_eval_turn`]): Grok ends its whole turn on any
-    /// rejected permission request (issue #295).
+    /// The turn ended on a refusal of Postil's, with no word after it, and the agent is to be
+    /// asked to go on ([`wait_for_eval_turn`]): Grok ends its whole turn as cancelled on any
+    /// rejected permission request (issue #295), Antigravity as `end_turn` (issue #335).
     go_on: bool,
     /// How many times the agent was asked to go on, at most [`crate::run::GO_ON_LIMIT`].
     go_on_asked: usize,
@@ -1326,7 +1326,7 @@ impl TurnCollector {
         self.go_on = matches!(
             end,
             crate::acp::TurnEnd::Stopped {
-                reason: StopReason::Cancelled,
+                reason: StopReason::Cancelled | StopReason::EndTurn,
                 ..
             }
         ) && self.denied_tool.is_some()
@@ -2321,8 +2321,15 @@ rl.on('line', (line) => {{
     /// A Grok of its own for an evaluation: it asks for hippius-mem's taste with no arguments,
     /// ends its turn as cancelled when that is rejected, and gives its evaluation when told the
     /// call was refused. Logs the start of each prompt to `log_file`.
-    fn write_fake_grok_eval_agent(dir: &Path, log_file: &Path) -> std::path::PathBuf {
-        let script = dir.join("fake-grok.mjs");
+    /// A fake agent for an evaluation that asks for hippius-mem's taste and, refused, ends its
+    /// turn as `stop` does: Grok ends it as cancelled (issue #295), Antigravity as `end_turn`
+    /// (issue #335), each with its own options (`options`, the rejecting one `reject`).
+    fn write_fake_refused_eval_agent(
+        dir: &Path,
+        log_file: &Path,
+        (options, reject, stop): (&str, &str, &str),
+    ) -> std::path::PathBuf {
+        let script = dir.join(format!("fake-{stop}.mjs"));
         std::fs::write(
             &script,
             format!(
@@ -2364,21 +2371,19 @@ rl.on('line', (line) => {{
       params: {{
         sessionId: 's1',
         toolCall: {{ toolCallId: 't1', title: 'hippius-mem__taste' }},
-        options: [
-          {{ optionId: 'always-allow', name: 'always allow', kind: 'allow_always' }},
-          {{ optionId: 'allow-once', name: 'allow once', kind: 'allow_once' }},
-          {{ optionId: 'reject-once', name: 'reject once', kind: 'reject_once' }},
-        ],
+        options: {options},
       }},
     }});
   }} else if (msg.id === 'r1') {{
-    if (msg.result.outcome.optionId !== 'reject-once') throw new Error('taste was allowed');
+    if (msg.result.outcome.optionId !== {reject}) throw new Error('taste was allowed');
     update({{ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'failed' }});
-    send({{ jsonrpc: '2.0', id: promptId, result: {{ stopReason: 'cancelled' }} }});
+    send({{ jsonrpc: '2.0', id: promptId, result: {{ stopReason: {stop} }} }});
   }}
 }});
 "#,
-                log_path = serde_json::to_string(log_file).unwrap()
+                log_path = serde_json::to_string(log_file).unwrap(),
+                reject = serde_json::to_string(reject).unwrap(),
+                stop = serde_json::to_string(stop).unwrap(),
             ),
         )
         .unwrap();
@@ -2386,16 +2391,36 @@ rl.on('line', (line) => {{
     }
 
     /// Grok ends its whole turn as cancelled when a permission request is rejected (issue
-    /// #295): an evaluation whose Grok asks for hippius-mem's taste with no arguments, which
-    /// it refuses, tells it the call stays refused, asks it to go on in the same session, and
-    /// stores the evaluation it then gives.
+    /// #295), and Antigravity as `end_turn`, with no word (issue #335): an evaluation whose
+    /// agent asks for hippius-mem's taste with no arguments, which it refuses, tells it the
+    /// call stays refused, asks it to go on in the same session, and stores the evaluation it
+    /// then gives.
     #[test]
     fn an_evaluation_whose_agent_stops_on_a_refusal_asks_it_to_go_on() {
-        let dir = crate::testing::TempDir::new("hub-eval-go-on");
+        // Grok's MCP options, and Antigravity's.
+        let grok = r"[
+          { optionId: 'always-allow', name: 'always allow', kind: 'allow_always' },
+          { optionId: 'allow-once', name: 'allow once', kind: 'allow_once' },
+          { optionId: 'reject-once', name: 'reject once', kind: 'reject_once' },
+        ]";
+        let antigravity = r"[
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ]";
+        for agent in [
+            (grok, "reject-once", "cancelled"),
+            (antigravity, "deny", "end_turn"),
+        ] {
+            evaluation_goes_on_after_a_refusal(agent);
+        }
+    }
+
+    fn evaluation_goes_on_after_a_refusal(agent: (&str, &str, &str)) {
+        let dir = crate::testing::TempDir::new(&format!("hub-eval-go-on-{}", agent.2));
         let repo = init_test_git_repo(&dir.path().join("repo"));
         let repo_path = repo.root().to_string_lossy().into_owned();
         let log_file = dir.path().join("prompts.json");
-        let script = write_fake_grok_eval_agent(dir.path(), &log_file);
+        let script = write_fake_refused_eval_agent(dir.path(), &log_file, agent);
 
         let agents = Scanner::new(|| std::env::var_os("PATH").unwrap_or_default());
         let memory = crate::memory::Memory::new(agents.clone());
@@ -2407,7 +2432,7 @@ rl.on('line', (line) => {{
         let evaluator = IssueEvaluator::new();
         let ctx = EvalContext {
             agent: AgentChoice {
-                name: "Fake Grok".to_owned(),
+                name: "Fake agent".to_owned(),
                 command: format!("node {}", script.display()),
                 model: None,
             },
@@ -2444,7 +2469,8 @@ rl.on('line', (line) => {{
         assert_eq!(prompts.len(), 2, "{prompts:?}");
         assert!(
             prompts[1].starts_with("Postil refused your tool call `hippius-mem__taste`"),
-            "{prompts:?}"
+            "{:?}: {prompts:?}",
+            agent.2
         );
         evaluator.close();
     }

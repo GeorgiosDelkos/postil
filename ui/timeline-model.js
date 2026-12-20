@@ -371,6 +371,15 @@ function isLaneDiscarded(pipeline, threadState, ownPr) {
   );
 }
 
+// Whether issue `item`'s lane pipeline was discarded with nothing of it left (`isLaneDiscarded`),
+// so its issue reads as never started: on its page, and on its timeline lane (#336).
+export function isItemLaneDiscarded(item) {
+  const pipeline = item?.pipeline ?? null;
+  const thread = item?.thread ?? null;
+  const ownPr = Boolean(effectivePullRequest(thread, pipeline));
+  return isLaneDiscarded(pipeline, effectiveThreadState(thread, pipeline), ownPr);
+}
+
 // Picks the stage that should be auto-opened in the Right Action Workbench when an item is
 // selected: failed > attention > active > first non-skipped upcoming after a done stage >
 // last done > stages[0].
@@ -1378,7 +1387,7 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
   const hasPr = Boolean(prItem || pr || hubItem?.linkedPr);
   const threadState = effectiveThreadState(thread, pipeline);
   // A lane discarded leaves nothing of it to go on with: the issue reads as not started.
-  if (isLaneDiscarded(pipeline, threadState, Boolean(pr))) {
+  if (isItemLaneDiscarded(item)) {
     return buildIssueTimeline({ ...item, pipeline: null, thread: null, liveRun: null }, nowMs, {
       discarded: pipeline,
     });

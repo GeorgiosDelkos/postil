@@ -155,6 +155,37 @@ test("lanes come broken first, then waiting, at work, next, and done newest firs
   assert.equal(moodOf(lanes.slice(2)), "work");
 });
 
+test("a blocked issue whose earlier lane was discarded still says Blocked and waits last", () => {
+  const blockedBy = [{ source: "label", reference: "blocked" }];
+  const hubItem = {
+    kind: "issue",
+    createdAt: "2026-12-01T00:00:00Z",
+    priorityScore: 90,
+    blockedBy,
+  };
+  const discarded = { id: "R4", lane: "easy", status: "failed", threadState: "discarded" };
+  const flatItems = [
+    item(6, [stage("triage", "upcoming")], { hubItem, pipeline: discarded }),
+    item(13, [stage("triage", "upcoming")]),
+  ];
+  const lanes = lanesOf({ flatItems }, { nowMs });
+  assert.deepEqual(lanes.map(laneTag), ["#13", "#6"]);
+  assert.equal(lanes[1].blocked?.text, "Blocked");
+  // A lane that still has its worktree did start the issue: it is not held back.
+  const stopped = { ...discarded, status: "stopped", threadState: "open" };
+  const held = laneOf(item(6, [stage("triage", "upcoming")], { hubItem, pipeline: stopped }), {
+    nowMs,
+  });
+  assert.equal(held.blocked, null);
+  // Nor is one whose pull request still stands.
+  const pullRequest = { number: 9, url: "https://github.com/o/r/pull/9" };
+  const opened = { ...discarded, pullRequest };
+  const merged = laneOf(item(6, [stage("triage", "upcoming")], { hubItem, pipeline: opened }), {
+    nowMs,
+  });
+  assert.equal(merged.blocked, null);
+});
+
 test("a run that waits for an answer comes first in You, before a broken lane", () => {
   const asking = item(5, [stage("implement", "attention")], {
     liveRun: { id: "R5", status: "waiting" },

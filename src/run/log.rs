@@ -1122,7 +1122,7 @@ impl Run {
         true
     }
 
-    /// Asks this run's agent, whose turn just ended as cancelled on a refusal of Postil's
+    /// Asks this run's agent, whose turn just ended on a refusal of Postil's
     /// ([`RunState::stopped_on_refusal`]), to go on without the refused call, in a turn of its
     /// own (`ask` is given what was refused, and is true once the prompt is sent), and logs it
     /// ([`Entry::GoOnAsked`]), keeping what the turn that ended used (`tokens`, `cost`) for the
@@ -1800,12 +1800,12 @@ impl RunState {
                 .any(|entry| matches!(entry, Entry::ReportAsked { .. }))
     }
 
-    /// What Postil refused in this live run's turn, when the turn is to end as cancelled
-    /// because of it: the last request of the turn that was answered was answered with a
-    /// rejecting option, and the agent said nothing after it. `None` when the engineer asked
-    /// the run to stop, when its agent was asked to go on [`GO_ON_LIMIT`] times already, or
-    /// when the turn holds no such refusal. Named by the request's title, as it is shown
-    /// ([`sanitize_denied_label`]), else as "a tool call".
+    /// What Postil refused in this live run's turn, when the turn ended because of it (as
+    /// cancelled, or as `end_turn`): the last request of the turn that was answered was
+    /// answered with a rejecting option, and the agent said nothing after it. `None` when the
+    /// engineer asked the run to stop, when its agent was asked to go on [`GO_ON_LIMIT`] times
+    /// already, or when the turn holds no such refusal. Named by the request's title, as it is
+    /// shown ([`sanitize_denied_label`]), else as "a tool call".
     pub(super) fn stopped_on_refusal(&self) -> Option<String> {
         // A request still left to the engineer as the turn ends is closed with it, and its
         // timer (`Runner::request_opened`) ended: a turn that went on would leave it waiting.
@@ -1866,7 +1866,7 @@ impl RunState {
             _ => None,
         })?;
         // A word after the refusal, or work on another call, and the turn went on past it:
-        // its cancel was not the refusal's. The refused call's own failure is reported after.
+        // its end was not the refusal's. The refused call's own failure is reported after.
         let went_on = turn[at..].iter().any(|entry| match entry {
             Entry::Message { text, .. } => !text.trim().is_empty(),
             Entry::Tool { id, .. } | Entry::ToolUpdate { id, .. } => id != call,

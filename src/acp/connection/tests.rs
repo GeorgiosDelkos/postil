@@ -510,13 +510,15 @@ fn odd_text_and_ids_on_the_wire_are_read_as_far_as_they_can_be_and_said() {
     assert_eq!(said(&events), "caf\u{FFFD}");
     // More of them in the same turn are not said again.
     assert_eq!(said(&events), "th\u{FFFD}");
-    // A reply to a request already answered is dropped; one to an id never used, or
-    // the next one not used yet, is said.
-    for expected in ["999", "the next id"] {
+    // A reply to a request already answered is dropped, and so is Grok's skills reload
+    // (issue #347); one to an id never used, the next one not used yet, or any other string
+    // id, is said.
+    for expected in ["999", "the next id", "\"skills-reloaded\""] {
         match next(&events) {
             Event::Unreadable(problem) => assert!(
                 problem.starts_with("a reply to no request of Postil's (id ")
-                    && (expected != "999" || problem.ends_with("(id 999)")),
+                    && (expected == "the next id"
+                        || problem.ends_with(&format!("(id {expected})"))),
                 "{expected}: {problem}"
             ),
             other => panic!("expected the reply said, got {other:?}"),
@@ -1301,4 +1303,63 @@ fn grok_s_throwaway_session_is_deleted_and_no_other() {
     let mut expected = vec![session, "someone-else-s".to_owned()];
     expected.sort();
     assert_eq!(left, expected, "only the throwaway session is gone");
+}
+
+/// The mode Postil sets again before a prompt is answered before the prompt goes out: an
+/// agent that refuses it, or does not answer it in time, is never prompted. Its turn fails
+/// saying why, and it counts as gone, so a kept one is started again.
+#[test]
+fn a_prompt_waits_for_the_mode_and_is_never_sent_to_an_agent_that_refuses_it() {
+    for (scenario, why) in [
+        ("claude-refuses-reassert", "mode locked"),
+        ("claude-mute-reassert", "did not answer"),
+    ] {
+        let (agent, events) = start(scenario).unwrap();
+        let (told, end) = turn_ending(&agent, &events, "one");
+        assert!(
+            told.is_empty(),
+            "{scenario}: prompted all the same: {told:?}"
+        );
+        let TurnEnd::Failed(problem) = end else {
+            panic!("{scenario}: {end:?}");
+        };
+        assert!(
+            problem.contains("did not send the prompt") && problem.contains(why),
+            "{scenario}: {problem}"
+        );
+        assert!(!agent.is_alive(), "{scenario}");
+        assert!(agent.prompt(&[text("two")]).is_err(), "{scenario}");
+    }
+}
+
+/// A turn cancelled while its prompt waits for the mode's reply ends as cancelled, the prompt
+/// unsent, and the agent takes the next one.
+#[test]
+fn a_turn_cancelled_before_its_prompt_went_out_ends_cancelled() {
+    let (agent, events) = start("claude-slow-reassert").unwrap();
+    agent.prompt(&[text("one")]).unwrap();
+    assert_eq!(agent.cancel().unwrap(), Vec::<usize>::new());
+    loop {
+        match next(&events) {
+            Event::Update(SessionUpdate::AgentMessageChunk { .. }) => {
+                panic!("the cancelled prompt was sent")
+            }
+            Event::TurnEnded(end) => {
+                assert!(
+                    matches!(
+                        end,
+                        TurnEnd::Stopped {
+                            reason: StopReason::Cancelled,
+                            ..
+                        }
+                    ),
+                    "{end:?}"
+                );
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (told, _) = turn_ending(&agent, &events, "two");
+    assert!(told.contains(&"got two".to_owned()), "{told:?}");
 }

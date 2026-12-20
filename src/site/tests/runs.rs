@@ -859,6 +859,67 @@ fn reviewers_propose_read_only_then_the_last_judges_the_findings() {
     );
 }
 
+/// Antigravity, the default peer reviewer and judge, ends its turn as `end_turn` with no word
+/// right after Postil denies a call (issue #335): a proposer and a judge on it are asked to go
+/// on, so the proposer's findings are read and the judge judges them, instead of the review
+/// stopping at a reviewer with no findings.
+#[test]
+fn a_reviewer_and_a_judge_that_end_their_turns_on_a_refusal_are_asked_to_go_on() {
+    let repo = TempRepo::new("run-review-go-on");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "plain");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    set_reviewers(
+        &site,
+        "plain",
+        &[
+            ("Agy", "agy-ends-on-refusal"),
+            ("Judge", "agy-ends-on-refusal"),
+        ],
+    );
+    let body = serde_json::json!({ "of": "R1" }).to_string();
+    assert_eq!(
+        post(&site, &format!("{RUN}/review"), &body).0,
+        StatusCode::OK
+    );
+    // The judge, R3, starts on its own once the proposer, R2, ends.
+    let judge = wait_for_run(&site, &nudges, "R3");
+    let proposer = get_json(&site, &format!("{RUN}?id=R2"));
+    for stage in [&proposer, &judge] {
+        let kinds = kinds(stage);
+        assert_eq!(
+            kinds.iter().filter(|kind| *kind == "goOnAsked").count(),
+            1,
+            "{stage}"
+        );
+        assert!(
+            kinds.contains(
+                &"message:told: Postil refused your tool call `git reset --hard HEAD~1`".to_owned()
+            ),
+            "{stage}"
+        );
+        assert!(!kinds.contains(&"message:reset".to_owned()), "{stage}");
+        let ends: Vec<&serde_json::Value> = stage["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["kind"] == "ended")
+            .collect();
+        assert_eq!(ends.len(), 1, "{stage}");
+        assert_eq!(ends[0]["reason"], "end_turn", "{stage}");
+    }
+    let findings = first_of_kind(&proposer, "findings");
+    assert_eq!(findings["findings"][0]["id"], "F1", "{proposer}");
+    assert_eq!(findings["problem"], serde_json::Value::Null, "{proposer}");
+    assert!(
+        kinds(&judge).contains(&"message:F1: accepted - said more".to_owned()),
+        "{judge}"
+    );
+    assert!(!site.runner().unwrap().reviewing(), "the judge ends it");
+}
+
 /// Saves Fake (`author`) as the agent notes go to and `reviewers`, each a (name,
 /// scenario) pair, as the reviewers in order.
 pub(super) fn set_reviewers(site: &Site, author: &str, reviewers: &[(&str, &str)]) {
