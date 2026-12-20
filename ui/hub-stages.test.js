@@ -1421,8 +1421,23 @@ test("a pipeline stopped in another repository says so where it stopped, with Re
   const item = { kind: "issue", repoName: "other", isActiveRepo: false, pipeline };
   const implement = { id: "implement" };
   assert.equal(endedElsewhere(item, implement), true);
-  assert.equal(endedElsewhere(item, { id: "plan" }), true);
-  assert.equal(endedElsewhere({ ...item, plan: { id: "P1" } }, { id: "plan" }), false);
+  // An Easy lane has no plan of its own: its Plan stage is not where it stopped.
+  assert.equal(endedElsewhere(item, { id: "plan" }), false);
+  // A Hard lane says so on the stage where it ended, and keeps the Plan it passed.
+  const hardStages = [
+    { kind: "plan", status: "done" },
+    { kind: "planJudge", status: "done" },
+    { kind: "implement", status: "pending" },
+  ];
+  const hard = (currentStage) => ({
+    ...item,
+    pipeline: { ...pipeline, lane: "hard", currentStage, stages: hardStages },
+  });
+  assert.equal(endedElsewhere(hard(0), { id: "plan" }), true);
+  assert.equal(endedElsewhere(hard(0), implement), false);
+  assert.equal(endedElsewhere({ ...hard(0), plan: { id: "P1" } }, { id: "plan" }), false);
+  assert.equal(endedElsewhere(hard(2), { id: "plan" }), false);
+  assert.equal(endedElsewhere(hard(2), implement), true);
   assert.equal(endedElsewhere(item, { id: "triage" }), false);
   assert.equal(endedElsewhere({ ...item, isActiveRepo: true }, implement), false);
   const running = { ...item, pipeline: { ...pipeline, status: "running" } };

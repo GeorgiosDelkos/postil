@@ -29,6 +29,7 @@ import {
   buildItemTimeline,
   evaluatePostedPrReview,
   isEmbeddablePipeline,
+  issueStageOfPipeline,
   prMergeKey,
   summarizePostFixReview,
 } from "./timeline-model.js";
@@ -1149,11 +1150,13 @@ function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null
 
 // Whether the Plan or Implement stage of `item`, an issue of another repository, is where its
 // pipeline stopped or failed: nothing runs there, and its card says so (`buildEndedElsewhereCard`).
+// A Hard lane that ended while it built keeps its Plan stage, which it passed, as it was.
 export function endedElsewhere(item, stage) {
   const pipe = item?.pipeline;
   if (item?.isActiveRepo || item?.kind !== "issue" || !pipe?.id) return false;
   if (pipe.status !== "failed" && pipe.status !== "stopped") return false;
-  return stage?.id === "implement" || (stage?.id === "plan" && !item.plan);
+  const at = issueStageOfPipeline(pipe);
+  return stage?.id === at && (at === "implement" || !item.plan);
 }
 
 // The stage of `item`, an issue of another repository whose pipeline stopped or failed there
