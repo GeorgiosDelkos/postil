@@ -11,7 +11,8 @@ use std::sync::TryLockError;
 
 use super::Site;
 use crate::autopilot::{
-    self, AutopilotOutcome, AutopilotPlan, AutopilotRecord, AutopilotRule, ReviewWaits, RuleMatch,
+    self, AutopilotOutcome, AutopilotPlan, AutopilotRecord, AutopilotRule, PendingAutopilot,
+    ReviewWaits, RuleMatch,
 };
 use crate::error::{Error, error_chain};
 use crate::hub::HubItem;
@@ -546,7 +547,7 @@ impl Site {
             }
             // A plan that waits on is queued again by the launch, its place and its time kept;
             // one launched, passed over or failed leaves the queue.
-            changed |= self.try_launch_autopilot(&item, &entry.plan, &settings, &mut room);
+            changed |= self.try_launch_queued(&entry, &item, &settings, &mut room);
             self.autopilot.settle_pending(&entry);
         }
         if changed || self.autopilot.pending_len() != waited {
@@ -981,13 +982,39 @@ impl Site {
         settings: &Settings,
         room: &mut LaunchRoom,
     ) -> bool {
-        self.launch_autopilot(item, plan, settings, room, true)
+        self.launch_autopilot(item, plan, settings, room, true, None)
             .unwrap_or(false)
+    }
+
+    /// [`Self::try_launch_autopilot`] for `entry`, a plan read from the queue
+    /// ([`crate::autopilot::AutopilotManager::pending_entries`]) and launched on `item`, its
+    /// item as the Hub holds it now. Every window retries the same queue, from the state file:
+    /// the plan is taken out of it before its pipeline starts, which takes a while (`gh`, a
+    /// worktree), so a window that finds it taken already launches nothing (#346).
+    fn try_launch_queued(
+        &self,
+        entry: &PendingAutopilot,
+        item: &HubItem,
+        settings: &Settings,
+        room: &mut LaunchRoom,
+    ) -> bool {
+        self.launch_autopilot(item, &entry.plan, settings, room, true, Some(entry))
+            .unwrap_or(false)
+    }
+
+    /// Retries `entry`, as one window's drain read it, with the room as it stands now: for
+    /// the tests, which play the window that read it before another took it.
+    #[cfg(test)]
+    pub(super) fn retry_queued(&self, entry: &PendingAutopilot, item: &HubItem) -> bool {
+        let settings = self.current_settings();
+        let mut room = self.launch_room(settings.autopilot());
+        self.try_launch_queued(entry, item, &settings, &mut room)
     }
 
     /// [`Self::try_launch_autopilot`], which `queues` what waits. One that does not leaves
     /// it, recording nothing, and returns `None` then; its caller has checked already what it
-    /// waits for ([`Self::gives_way`]).
+    /// waits for ([`Self::gives_way`]). `claim`, the queued plan being retried, is taken out
+    /// of the queue before its pipeline starts, and nothing launches when it was gone.
     #[expect(
         clippy::too_many_arguments,
         clippy::too_many_lines,
@@ -1001,6 +1028,7 @@ impl Site {
         settings: &Settings,
         room: &mut LaunchRoom,
         queues: bool,
+        claim: Option<&PendingAutopilot>,
     ) -> Option<bool> {
         if self.autopilot.has_launched_revision(item, plan.rule)
             || self.autopilot.already_launched_for_item(item, plan.rule)
@@ -1053,6 +1081,13 @@ impl Site {
             }
             let dropped = waits && self.autopilot.enqueue_pending(item.clone(), plan.clone());
             return Some(record_outcome(outcome, detail, None) || dropped);
+        }
+        // A queued plan is taken out of the queue now, before anything starts: a window that
+        // read it too, before this one took it, finds it gone and launches nothing.
+        if let Some(entry) = claim
+            && !self.autopilot.settle_pending(entry)
+        {
+            return Some(false);
         }
         let runner = match self.runner_for_repo(Path::new(&item.repo_path)) {
             Ok(runner) => runner,

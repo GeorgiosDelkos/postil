@@ -2623,10 +2623,12 @@ engineer turns on one by one.
   The plans are retried in place. Only one that launches, is passed over or is dropped leaves
   the queue, so the queue never reads empty during a retry. One that waits on keeps its place
   and the time it began to wait (`since`, which the sheet shows), and only its version
-  (`queuedAt` in the state file) moves on. Only a launch that was newly queued wakes the
-  scheduler. A catch-up runs on the scheduler's own tick, and it used to wake the scheduler
-  again for any plan already waiting, so the scheduler ran with no pause and pushed the plan's
-  time into the future (issue #346).
+  (`queuedAt` in the state file) moves on. Every window retries the same queue, so a plan
+  that is about to launch is taken out of the queue before its pipeline starts. A window that
+  read the plan before another window took it finds it gone and launches nothing. Only a
+  launch that was newly queued wakes the scheduler. A catch-up runs on the scheduler's own
+  tick, and it used to wake the scheduler again for any plan already waiting, so the scheduler
+  ran with no pause and pushed the plan's time into the future (issue #346).
   One item waits once per rule: a launch queued for a rule and item already waiting takes the
   older one's place in the queue, with the item as it is now. One is dropped once:
   - its repository is no longer monitored, or its item is gone (closed, merged) or carries a

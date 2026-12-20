@@ -1184,6 +1184,48 @@ fn a_pause_holds_in_another_window_and_after_a_restart_until_resumed() {
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 7);
 }
 
+/// Two windows retry the same queue, read from the state file. A plan one window took out of
+/// the queue to launch it is not launched by the other, which read it before: the first is
+/// still starting its pipeline (`gh`, a worktree), with no launch recorded yet for the second
+/// to find. Retried in place, the plan once stayed in the queue until its launch ended (#346).
+#[test]
+fn a_queued_plan_another_window_took_to_launch_is_not_launched_again() {
+    let repo = TempRepo::new("autopilot-queue-claim");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 7, "Fix the typo");
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    pause_autopilot(&site, true);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-7", &issue)],
+        std::slice::from_ref(&issue),
+    );
+    pause_autopilot(&site, false);
+
+    let other = another_window(&repo);
+    other.hub.seed_snapshot(&path, vec![issue.clone()]);
+    let read = other.autopilot.pending_entries();
+    assert_eq!(read.len(), 1);
+    // The first window takes it, as its launch does before the pipeline starts.
+    let taken = site.autopilot.pending_entries();
+    assert!(site.autopilot.settle_pending(&taken[0]));
+
+    assert!(!other.retry_queued(&read[0], &issue), "taken: nothing done");
+    assert_eq!(launches_of(&other, 7), 0, "{}", get_json(&other, AUTOPILOT));
+    assert_eq!(other.autopilot.pending_len(), 0);
+
+    // Still queued, the same retry launches it.
+    site.autopilot
+        .enqueue_pending(issue.clone(), read[0].plan.clone());
+    let fresh = other.autopilot.pending_entries();
+    assert!(other.retry_queued(&fresh[0], &issue));
+    assert_eq!(launches_of(&other, 7), 1, "{}", get_json(&other, AUTOPILOT));
+    assert_eq!(other.autopilot.pending_len(), 0, "taken out as it launched");
+    wait_until_completed(&other.runner().unwrap(), 7);
+}
+
 /// A save that leaves Autopilot on keeps its pause; one that turns it off ends the pause, in
 /// every window, so turned on again it runs.
 #[test]
