@@ -152,6 +152,29 @@ test("lanes come broken first, then waiting, at work, next, and done newest firs
   assert.equal(moodOf(lanes.slice(2)), "work");
 });
 
+test("a run that waits for an answer comes first in You, before a broken lane", () => {
+  const asking = item(5, [stage("implement", "attention")], {
+    liveRun: { id: "R5", status: "waiting" },
+  });
+  asking.hubItem.priorityScore = 1;
+  const flatItems = [
+    item(4, [stage("review_ci", "failed")]),
+    item(3, [stage("plan", "attention")]),
+    asking,
+  ];
+  const lanes = lanesOf({ flatItems }, { nowMs });
+  assert.deepEqual(
+    lanes.map((lane) => [laneTag(lane), lane.ask, lane.tone]),
+    [
+      ["#5", "Answer", "you"],
+      ["#4", "Fix", "fail"],
+      ["#3", "Look", "you"],
+    ],
+  );
+  // The room is still red: something is broken.
+  assert.equal(moodOf(lanes), "fail");
+});
+
 test("an issue whose pull request waits rests over it, and an agent on the issue speaks for both", () => {
   const pr = (state) =>
     item(7, [stage("review_ci", state)], {
