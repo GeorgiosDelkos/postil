@@ -8091,27 +8091,29 @@ test("a lane opens its item at the stage that waits, the stages step by click an
   await page.locator("#toggle-hub").click();
   await hub.locator(".hub-home").waitFor({ state: "visible" });
 
-  // Activity closed with Escape gives the focus to the page, not back to the bell: Space then
-  // opens the next lane, as after Usage or Settings, and not Activity again (#260).
+  // Activity closed with Escape gives the focus back to the bell that opened it, and the bell
+  // leaves Space to the Hub: Space opens the next lane, as after Usage or Settings, and not
+  // Activity again (#260). Once the focus has left the bell, Space presses it again.
   const bell = page.locator(".hub-activity-btn");
   const events = page.locator("#hub-events");
+  const bellFocused = () =>
+    page.evaluate(() => document.activeElement === document.querySelector(".hub-activity-btn"));
   await bell.focus();
   await page.keyboard.press("Enter");
   await events.waitFor();
-  // WebKit gives the focus back to the button that opened a modal dialog as it closes, before
-  // its `close` event: done here too, so that the test holds whether or not the engine did.
-  await page.evaluate(() => {
-    const giveBack = (event) => {
-      if (event.target.id === "hub-events") document.querySelector(".hub-activity-btn").focus();
-    };
-    window.addEventListener("close", giveBack, { capture: true, once: true });
-  });
   await page.keyboard.press("Escape");
   await events.waitFor({ state: "hidden" });
-  assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+  assert.equal(await bellFocused(), true);
   await page.keyboard.press("Space");
   await hub.locator(".item-title").waitFor();
   assert.equal(await events.isVisible(), false);
+  await page.evaluate(() => document.activeElement.blur());
+  await bell.focus();
+  await page.keyboard.press("Space");
+  await events.waitFor();
+  await page.keyboard.press("Escape");
+  await events.waitFor({ state: "hidden" });
+  await page.evaluate(() => document.activeElement.blur());
   await page.locator("#toggle-hub").click();
   await hub.locator(".hub-home").waitFor({ state: "visible" });
 

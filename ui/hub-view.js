@@ -1530,21 +1530,34 @@ export function hubView({
 
   // ---- The sheets and the bell ---------------------------------------------------------------
 
-  // A sheet that closes hands the focus to the page, as Usage and Settings do, not back to the
-  // button that opened it: Space is the Hub's key for the next lane, and a bell that kept the
-  // focus would take it and open Activity again. The dialog gave the focus back before its
-  // `close` event, so it is let go only where it was given back: a sheet whose row moved the
-  // focus on keeps it there.
+  // A sheet that closes gives the focus back to the button that opened it, as a dialog should
+  // (the engine does so as it closes; where it did not and the focus was lost, it is done here).
+  // That button then leaves Space to the Hub, whose key it is for the next lane, until the focus
+  // leaves it: else a bell that got the focus back would open Activity again. Enter still presses
+  // it. A row that moved the focus on (opening an item) keeps it there.
   let sheetOpener = null;
-  const letFocusGo = () => {
+  let givenBackTo = null;
+  const giveFocusBack = () => {
     const opener = sheetOpener;
     sheetOpener = null;
-    if (opener && document.activeElement === opener) opener.blur();
+    if (!opener?.isConnected) return;
+    const active = document.activeElement;
+    if (active !== opener && active && active !== document.body) return;
+    if (active !== opener) opener.focus();
+    if (document.activeElement !== opener) return;
+    givenBackTo = opener;
+    opener.addEventListener(
+      "blur",
+      () => {
+        if (givenBackTo === opener) givenBackTo = null;
+      },
+      { once: true },
+    );
   };
   const sheets = {
-    repos: sheet({ dialogEl: reposDialogEl, title: "Repositories", onClose: letFocusGo }),
-    autopilot: sheet({ dialogEl: autopilotDialogEl, title: "Autopilot", onClose: letFocusGo }),
-    events: sheet({ dialogEl: eventsDialogEl, title: "Activity", onClose: letFocusGo }),
+    repos: sheet({ dialogEl: reposDialogEl, title: "Repositories", onClose: giveFocusBack }),
+    autopilot: sheet({ dialogEl: autopilotDialogEl, title: "Autopilot", onClose: giveFocusBack }),
+    events: sheet({ dialogEl: eventsDialogEl, title: "Activity", onClose: giveFocusBack }),
   };
 
   const bell = iconButton("bell", "Activity", () => {
@@ -1566,7 +1579,10 @@ export function hubView({
 
   function openSheet(name) {
     fillSheet(name);
-    if (!sheets[name].isOpen()) sheetOpener = document.activeElement;
+    if (!sheets[name].isOpen()) {
+      const active = document.activeElement;
+      sheetOpener = active && active !== document.body ? active : null;
+    }
     sheets[name].open();
   }
 
@@ -3573,6 +3589,9 @@ export function hubView({
       hubEl.hidden = true;
     },
     isShown: () => ui.shown,
+    // True for a button a closed sheet gave the focus back to, while it keeps it: Space there is
+    // the Hub's next-lane key, not a press of the button.
+    leavesSpace: (target) => target !== null && target === givenBackTo,
     onLiveWorkChange() {
       if (ui.pendingSelectPlan || ui.pendingSelectWork) {
         flushPendingSelections();
