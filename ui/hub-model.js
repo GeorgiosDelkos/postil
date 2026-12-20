@@ -357,6 +357,16 @@ export function openProjectOffHub(repos, open) {
   );
 }
 
+// Whether work of the repository at `path` shows on the Hub: the open project's (`active`), and
+// a repository the Hub watches (`repos`, the model's, of `api/hub`), not one taken off it. Plans
+// are kept for every repository in one file (src/plans.rs): one for a clone the Hub does not
+// watch is left out, and comes back once that clone is added (#298). Work that names no
+// repository is the open project's.
+export function shownOnHub(path, repos, active) {
+  if (!path || path === active) return true;
+  return repos.get(path)?.selected === true;
+}
+
 // Builds the unified Hub model for the 3-column layout (Left Bar, Middle Timeline, Workbench).
 export function buildUnifiedHubModel({
   hubView = null,
@@ -445,21 +455,11 @@ export function buildUnifiedHubModel({
     });
   }
 
+  // An item of a repository the Hub does not list (one removed since, whose snapshot a reply
+  // still carried) has no lane: the Hub shows the repositories it watches (#298).
   for (const item of hubView?.items ?? []) {
-    if (!item?.repoPath) continue;
-    if (!repoMap.has(item.repoPath)) {
-      repoMap.set(item.repoPath, {
-        path: item.repoPath,
-        name: item.repoName || repoBaseName(item.repoPath),
-        selected: true,
-        syncing: false,
-        error: null,
-        lastSynced: null,
-        rawItems: [],
-      });
-    }
-    const repo = repoMap.get(item.repoPath);
-    if (repo.selected) repo.rawItems.push(item);
+    const repo = item?.repoPath ? repoMap.get(item.repoPath) : null;
+    if (repo?.selected) repo.rawItems.push(item);
   }
 
   // Synthesize Hub items ONLY for active/gated/failed/open-PR local pipelines in the selected
@@ -619,6 +619,10 @@ export function buildUnifiedHubModel({
   const draftPlans = [];
   for (const plan of plans ?? []) {
     if (!plan?.id) continue;
+    // A plan still planning, or the one whose page is open, stays until its run ends or the
+    // page is left, so that a repository taken off the Hub meanwhile strands no agent.
+    const kept = plan.activeRunId || pinnedPlanIds.has(plan.id);
+    if (!kept && !shownOnHub(plan.repoPath, repoMap, activeRepoPath)) continue;
     const attachedIssue = planMatchesOpenIssue(plan, openIssuesByRepoNum);
     if (attachedIssue) {
       if (!attachedIssue.plan || (plan.updatedAt ?? 0) > (attachedIssue.plan.updatedAt ?? 0)) {
@@ -626,7 +630,6 @@ export function buildUnifiedHubModel({
       }
       continue;
     }
-    const kept = plan.activeRunId || pinnedPlanIds.has(plan.id);
     if (!kept && planIsOver(plan, repoMap.get(plan.repoPath))) continue;
     const unified = {
       id: unifiedItemId("plan", plan.id),
