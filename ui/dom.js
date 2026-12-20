@@ -579,23 +579,44 @@ const SIGNAL_ICON = { work: "bell", you: "alertCircle", fail: "alertCircle" };
 // How long a signal stands, in ms: what went wrong longer, to be read.
 const SIGNAL_MS = { work: 5000, you: 9000, fail: 9000 };
 
+// How long a signal with an action stands: long enough to reach its button by the keyboard.
+const ACTION_MS = 12000;
+
 // A signal: a few words over the dock, in the colour of what they mean (`tone`, as in
 // `tone-<it>`), for what has no better place to show. It goes by itself, or by its button.
-export function showToast(text, tone = "work") {
+// `action` (`{ label, run }`) adds a button before Dismiss, such as Open for work started in
+// another repository (issue #301): a button in the tab order, which closes the signal and
+// runs. Closed while the focus is in it, the signal gives the focus back to where it was when
+// the signal came.
+export function showToast(text, tone = "work", action = null) {
   const toast = $("toast");
+  const before = document.activeElement;
+  const opener = before && before !== document.body && !toast.contains(before) ? before : null;
   const close = () => {
     clearTimeout(showToast.timer);
+    const hadFocus = toast.contains(document.activeElement);
     toast.hidden = true;
     if (toast.hidePopover && toast.isConnected && toast.matches(":popover-open")) {
       toast.hidePopover();
     }
+    if (hadFocus && opener?.isConnected) opener.focus();
   };
   const said = el("span", "toast-text", text);
   // No key closes it: Escape stops a run, or closes the dialog under it.
   const dismiss = closeButton(close, "Dismiss");
   dismiss.title = "Dismiss";
   toast.className = `toast tone-${tone}`;
-  toast.replaceChildren(uiIcon(SIGNAL_ICON[tone]), said, dismiss);
+  const parts = [uiIcon(SIGNAL_ICON[tone]), said];
+  if (action) {
+    const act = el("button", "button toast-action", action.label);
+    act.type = "button";
+    act.addEventListener("click", () => {
+      close();
+      action.run();
+    });
+    parts.push(act);
+  }
+  toast.replaceChildren(...parts, dismiss);
   toast.hidden = false;
   // Over the dialogs too, which are in the top layer: shown again, it is the last one there.
   if (toast.hidePopover && toast.isConnected) {
@@ -603,7 +624,10 @@ export function showToast(text, tone = "work") {
     toast.showPopover();
   }
   clearTimeout(showToast.timer);
-  showToast.timer = setTimeout(close, SIGNAL_MS[tone]);
+  showToast.timer = setTimeout(
+    close,
+    action ? Math.max(ACTION_MS, SIGNAL_MS[tone]) : SIGNAL_MS[tone],
+  );
 }
 
 // Lets a signal be pressed while a dialog is open. What is outside a modal dialog is inert, the

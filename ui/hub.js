@@ -834,6 +834,47 @@ export function laneRoute(payload) {
   return { path, body };
 }
 
+// `route` addressed to the repository at `repoPath` (`?repo=`, src/site.rs `watched_runner`):
+// the server acts in that repository's runner, open or in the background, so the open project
+// stays as it is (issues #301, #302). A run is addressed by its repository and its id
+// together: ids are each runner's own, and the same one names other runs elsewhere. Without
+// `repoPath`, the route as it is: the open project's.
+export function repoRoute(route, repoPath) {
+  if (!repoPath) return route;
+  const joiner = route.includes("?") ? "&" : "?";
+  return `${route}${joiner}repo=${encodeURIComponent(repoPath)}`;
+}
+
+// The name of the repository at `path`: its last part.
+export function repoNameOf(path) {
+  return (
+    String(path ?? "")
+      .split("/")
+      .filter(Boolean)
+      .pop() ?? ""
+  );
+}
+
+// What the confirmation says of work started in another repository's background runner
+// (issue #301), from the request's `body`, the route's `path` and the server's `answer`.
+export function backgroundStartSays(path, body, answer, repoName) {
+  const where = repoName ? `${repoName} #${body.number}` : `#${body.number}`;
+  if (path === "api/lane/resolve-conflicts") {
+    return `Merging the base branch into ${where} in the background`;
+  }
+  if (path === "api/lane/retry") return `Retrying ${answer?.id ?? body.pipeline} in ${repoName}`;
+  return `Started ${laneLabel(answer?.lane ?? body.lane)} lane for ${where} in the background`;
+}
+
+// The pipeline that work started in the background goes on in, to open with Open: a start's,
+// or a conflict resolution's (its thread's, or its one stage's), or null.
+export function startedPipelineOf(path, answer) {
+  if (path === "api/lane/resolve-conflicts") {
+    return answer?.followUp?.thread ?? answer?.pipeline?.id ?? null;
+  }
+  return answer?.id ?? null;
+}
+
 // "1 file", "3 files".
 export function filesLabel(count) {
   return count === 1 ? "1 file" : `${count} files`;

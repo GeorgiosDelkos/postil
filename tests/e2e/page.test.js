@@ -1661,6 +1661,192 @@ test("with two repositories a group's lanes stand by repository, each under its 
   assert.equal(await page.locator("#hub .line-repo-group").count(), 2);
 });
 
+// #301, #302: with two repositories, work on the one that is not open never switches to it. A
+// lane of its issue starts in its background runner (the route names it), the Hub stays on the
+// item, and a signal offers Open; a permission its run waits on is answered over the Hub, by
+// the keyboard, the answer routed to that repository by name and run id.
+test("with two repositories, the one not open starts its lane and is answered in place, never opened", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const hour = (ago) => new Date(Date.now() - ago * 3_600_000).toISOString();
+  const startedAt = Date.now() - 60_000;
+  const issue = (number, title, extra = {}) => ({
+    repoPath: "/api",
+    repoName: "api",
+    kind: "issue",
+    number,
+    title,
+    url: `https://github.com/o/api/issues/${number}`,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: hour(number),
+    updatedAt: hour(number),
+    ...extra,
+  });
+  const waits = {
+    id: "R8",
+    lane: "easy",
+    status: "running",
+    currentStage: 0,
+    stages: [
+      {
+        index: 0,
+        kind: "implement",
+        label: "Implementer",
+        agent: "Fake",
+        status: "running",
+        runId: "R9",
+        startedAt,
+      },
+    ],
+    activeRunId: "R9",
+    createdAt: startedAt,
+    prReviewSubmitted: false,
+    writablePr: false,
+    waiting: { runId: "R9", kind: "permission", title: "Edit src/a.rs", agent: "Fake", startedAt },
+  };
+  const items = [
+    issue(5, "Round the fees once"),
+    issue(6, "Split the slot lock", { pipeline: waits }),
+  ];
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const opens = [];
+  await page.route(/\/api\/(open|init)$/, (route) => {
+    opens.push(route.request().postData());
+    return route.fulfill({ status: 500, body: "no switch here" });
+  });
+  const sent = [];
+  const keep = (route) => {
+    const url = new URL(route.request().url());
+    // The bridge serves each site under a prefix of its own: the route is what follows it.
+    const path = url.pathname.replace(/^.*?\/api\//, "/api/");
+    sent.push({ path, repo: url.searchParams.get("repo"), body: route.request().postData() });
+  };
+  await page.route(/\/api\/lane\/start/, (route) => {
+    keep(route);
+    return route.fulfill({ json: { id: "R20", lane: "easy", number: 5, kind: "issue" } });
+  });
+  let answered = false;
+  const run = () => ({
+    id: "R9",
+    agent: "Fake",
+    status: answered ? "running" : "waiting",
+    entries: [
+      {
+        kind: "permission",
+        request: 0,
+        title: "Edit src/a.rs",
+        options: [
+          { id: "allow", name: "Allow", kind: "allow_once" },
+          { id: "reject", name: "Reject", kind: "reject_once" },
+        ],
+      },
+      ...(answered ? [{ kind: "answer", request: 0, option: "allow" }] : []),
+    ],
+  });
+  const reads = [];
+  await page.route(/\/api\/run\?id=R9/, (route) => {
+    reads.push(new URL(route.request().url()).searchParams.get("repo"));
+    return route.fulfill({ json: run() });
+  });
+  await page.route(/\/api\/run\/permission/, (route) => {
+    keep(route);
+    answered = true;
+    return route.fulfill({ json: {} });
+  });
+  const until = async (what, check) => {
+    const deadline = Date.now() + 4000;
+    while (!check() && Date.now() < deadline) await page.waitForTimeout(50);
+    assert.ok(check(), what);
+  };
+
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await openLane(page, "issue:/api::5");
+  await hub.locator(".hub-stage-workbench .dock-main", { hasText: "Implement · Easy" }).click();
+  const toast = page.locator("#toast");
+  await toast.getByText("Started Easy lane for api #5 in the background").waitFor();
+  const open = toast.getByRole("button", { name: "Open" });
+  await open.waitFor();
+  await until("the lane started", () => sent.some((call) => call.path === "/api/lane/start"));
+  const start = sent.find((call) => call.path === "/api/lane/start");
+  assert.equal(start.repo, "/api", "addressed to its repository");
+  assert.equal(JSON.parse(start.body).number, 5);
+  assert.equal("repoPath" in JSON.parse(start.body), false);
+  // Nothing moved: the open project, the Hub, the item on screen.
+  assert.deepEqual(opens, []);
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name);
+  assert.ok(await hub.isVisible());
+  await hub.locator(".hub-item").waitFor();
+
+  // What waits there is answered over the Hub: the item's main button opens the sheet.
+  await openLane(page, "issue:/api::6");
+  const dock = hub.locator(".hub-stage-workbench > .dock");
+  const answer = dock.locator(".dock-main", { hasText: "Answer" });
+  await answer.waitFor();
+  assert.equal(await dock.locator(".pill", { hasText: "Switch to api" }).count(), 1);
+  await answer.focus();
+  await page.keyboard.press("Enter");
+  const sheet = page.locator("#hub-answer");
+  await sheet.locator(".permission-title", { hasText: "Edit src/a.rs" }).waitFor();
+  assert.ok(
+    reads.every((name) => name === "/api"),
+    JSON.stringify(reads),
+  );
+  assert.ok(
+    await page.evaluate(() => Boolean(document.activeElement?.closest("#hub-answer"))),
+    "the focus is in the sheet",
+  );
+  // Closed by the keyboard, it gives the focus back to the button that opened it.
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
+  await page.waitForFunction(() =>
+    document.activeElement?.matches("#hub .hub-stage-workbench > .dock .dock-main"),
+  );
+  assert.ok(await hub.isVisible(), "still on the Hub");
+
+  // Opened again, its key answers: `a` allows once.
+  await page.keyboard.press("Enter");
+  await sheet.locator(".permission-title", { hasText: "Edit src/a.rs" }).waitFor();
+  await page.keyboard.press("a");
+  await until("the answer was sent", () =>
+    sent.some((call) => call.path === "/api/run/permission"),
+  );
+  const sentAnswer = sent.find((call) => call.path === "/api/run/permission");
+  assert.equal(sentAnswer.repo, "/api");
+  assert.deepEqual(JSON.parse(sentAnswer.body), { run: "R9", request: 0, option: "allow" });
+  await sheet.waitFor({ state: "hidden" });
+  assert.deepEqual(opens, [], "answered without opening its repository");
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name);
+});
+
 test("with one repository a group's lanes have no repository head", async (t) => {
   const { drawn } = await timelineByRepository(
     t,

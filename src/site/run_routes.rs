@@ -115,9 +115,11 @@ impl Site {
             }),
             "/api/run/cancel" => on(method, &Method::POST, "POST", || self.cancel_run(body)),
             "/api/run/permission" => on(method, &Method::POST, "POST", || {
-                self.answer_permission(body)
+                self.answer_permission(query, body)
             }),
-            "/api/run/question" => on(method, &Method::POST, "POST", || self.answer_question(body)),
+            "/api/run/question" => on(method, &Method::POST, "POST", || {
+                self.answer_question(query, body)
+            }),
             "/api/run/review" => on(method, &Method::POST, "POST", || self.review_run(body)),
             "/api/run/follow" => on(method, &Method::POST, "POST", || self.follow_up(body)),
             "/api/run/ask" => on(method, &Method::POST, "POST {\"note\": {...}}", || {
@@ -201,9 +203,11 @@ impl Site {
 
     /// The reply to `GET /api/run`: with `?id=R2`, that run, else the latest run, or `null`
     /// when the project has none; either with its entries from number `?after=` on, without
-    /// its notes and prompt unless that is 0.
+    /// its notes and prompt unless that is 0. With `?repo=<path>`, of that repository's runner,
+    /// open or in the background ([`Site::watched_runner`]): the Hub reads a waiting run of
+    /// another repository there to answer it in place (issue #302).
     fn run_view(&self, query: &str) -> Result<Vec<u8>> {
-        let runner = self.runner()?;
+        let runner = self.runner_in(query, false)?;
         let after = after_of(query)?;
         match query_value(query, "id") {
             Some(id) => Ok(to_json(&runner.view_of(&id, after)?)),
@@ -288,10 +292,13 @@ impl Site {
         }))
     }
 
-    /// The reply to `POST /api/run/permission`.
-    fn answer_permission(&self, body: &[u8]) -> Result<Vec<u8>> {
+    /// The reply to `POST /api/run/permission`, to the open project's runner or, with
+    /// `?repo=<path>`, to the runner that holds that repository's run, in the background too
+    /// (issue #302). The runner checks the option against what the agent offered, as for the
+    /// open project: what Postil answers itself, or refuses, never reaches the page.
+    fn answer_permission(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let answer: AnswerPermission = parse_body(body, Error::BadRequest)?;
-        self.runner()?
+        self.runner_in(query, false)?
             .answer(&answer.run, answer.request, &answer.option)?;
         Ok(b"{}".to_vec())
     }
@@ -387,10 +394,10 @@ impl Site {
         Ok(b"{}".to_vec())
     }
 
-    /// The reply to `POST /api/run/question`.
-    fn answer_question(&self, body: &[u8]) -> Result<Vec<u8>> {
+    /// The reply to `POST /api/run/question`, routed as [`Site::answer_permission`] is.
+    fn answer_question(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let answer: AnswerQuestion = parse_body(body, Error::BadRequest)?;
-        self.runner()?
+        self.runner_in(query, false)?
             .reply(&answer.run, answer.request, answer.content)?;
         Ok(b"{}".to_vec())
     }

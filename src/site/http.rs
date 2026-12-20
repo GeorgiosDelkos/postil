@@ -91,6 +91,7 @@ pub(super) const PAGE: &[(&str, &str, &[u8])] = &[
     page_file!("/sheet.js", "text/javascript"),
     page_file!("/palette.js", "text/javascript"),
     page_file!("/hub-sheets.js", "text/javascript"),
+    page_file!("/hub-answer.js", "text/javascript"),
     page_file!("/line-model.js", "text/javascript"),
     page_file!("/line-groups.js", "text/javascript"),
     page_file!("/line-view.js", "text/javascript"),
@@ -203,6 +204,7 @@ pub(super) fn status_of(error: &Error) -> StatusCode {
         | Error::NoSuchDiagram { .. }
         | Error::NoSuchCommit { .. }
         | Error::NoSuchPipeline { .. } => StatusCode::NOT_FOUND,
+        Error::NotWatched { .. } => StatusCode::FORBIDDEN,
         Error::DiskFull { .. } => StatusCode::INSUFFICIENT_STORAGE,
         // The agent, the server behind this one, failed.
         Error::AgentNotFound { .. }

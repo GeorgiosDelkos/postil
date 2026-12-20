@@ -38,7 +38,14 @@ import {
 import { fileHistory } from "./file-history.js";
 import { fileList } from "./file-list.js";
 import { rank as rankFiles } from "./fuzzy.js";
-import { laneRoute, memoryBackendSummary } from "./hub.js";
+import {
+  backgroundStartSays,
+  laneRoute,
+  memoryBackendSummary,
+  repoNameOf,
+  repoRoute,
+  startedPipelineOf,
+} from "./hub.js";
 import { hints } from "./hints.js";
 import { hubView } from "./hub-view.js";
 import { planView } from "./plan-view.js";
@@ -661,7 +668,7 @@ const welcome = welcomeScreen({
   },
   // What the Hub asked to do once `path` opens waits on the run question; dropped with it.
   onQuestionDropped: (path) => {
-    for (const key of [PENDING_LANE_KEY, PENDING_PIPELINE_KEY, PENDING_VIEW_KEY]) {
+    for (const key of [PENDING_PIPELINE_KEY, PENDING_VIEW_KEY]) {
       let pending = null;
       try {
         pending = JSON.parse(sessionStorage.getItem(key));
@@ -673,7 +680,6 @@ const welcome = welcomeScreen({
   },
 });
 
-const PENDING_LANE_KEY = "postil:pendingLane";
 const PENDING_PIPELINE_KEY = "postil:pendingPipeline";
 const PENDING_VIEW_KEY = "postil.hub.pendingView";
 
@@ -735,20 +741,56 @@ function updateHubActivityDot() {
   hubBadgeDotEl.classList.toggle("live", !hasAttention && hasLive);
 }
 
+// Starts a lane, or a conflict resolution, for an item of `repoPath`. In the open project it
+// starts there and shows; in another repository it runs in that repository's background
+// runner, and the open project, view and scroll stay as they are (issue #301, decided with the
+// owner on 2026-12-20): a signal says so, with Open to switch and watch it.
 async function launchLaneForRepo(payload) {
   const { repoPath, ...lanePayload } = payload;
   if (welcome.refuseWhileOpening()) return;
-  if (state.projectOpen && state.repo?.root === repoPath) {
+  if (state.projectOpen && sameRepoPath(state.repo?.root, repoPath)) {
     await startLaneInCurrentRepo(lanePayload);
     return;
   }
+  const { path, body } = laneRoute(lanePayload);
+  await startInBackground(repoPath, path, body);
+}
+
+// Posts `body` to `route` for the repository at `repoPath`, which is not the open one, and says
+// it started there, with Open to switch to it (`openPipelineInRepo`). Throws what the server
+// refused, for the caller to say.
+async function startInBackground(repoPath, route, body) {
+  const response = await fetch(repoRoute(route, repoPath), {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error(await response.text());
+  const answer = await response.json();
+  hub.changed();
+  const pipelineId = startedPipelineOf(route, answer);
+  const open = pipelineId
+    ? { label: "Open", run: () => void openPipelineInRepo({ repoPath, pipelineId, runId: null }) }
+    : null;
+  showToast(backgroundStartSays(route, body, answer, repoNameOf(repoPath)), "work", open);
+  return answer;
+}
+
+// Opens pipeline `pipelineId` of the repository at `repoPath`: in the open project at once,
+// else once that repository is open, which the page reloads into.
+async function openPipelineInRepo({ repoPath, pipelineId, runId }) {
+  if (welcome.refuseWhileOpening()) return;
+  if (state.projectOpen && sameRepoPath(state.repo?.root, repoPath)) {
+    await focusPipelineInCurrentRepo(pipelineId, runId);
+    return;
+  }
+  // A draft refuses the open before the question standing is dropped for it.
   if (guardDraft("opening another project")) return;
   welcome.dropQuestion();
-  sessionStorage.setItem(PENDING_LANE_KEY, JSON.stringify({ repoPath, lanePayload }));
-  hideHub({ persist: false });
+  sessionStorage.setItem(PENDING_PIPELINE_KEY, JSON.stringify({ repoPath, pipelineId, runId }));
+  hideHub();
   const outcome = await welcome.requestProject("api/open", repoPath);
   if (outcome !== true && outcome !== "conflict") {
-    sessionStorage.removeItem(PENDING_LANE_KEY);
+    sessionStorage.removeItem(PENDING_PIPELINE_KEY);
   }
 }
 
@@ -796,6 +838,7 @@ const hub = hubView({
   reposDialogEl: $("hub-repos"),
   autopilotDialogEl: $("hub-autopilot"),
   eventsDialogEl: $("hub-events"),
+  answerDialogEl: $("hub-answer"),
   activityEl: $("top-activity"),
   openMenu: (x, y, actions) => menu.open(x, y, actions),
   openPalette: () => finder.open(),
@@ -846,22 +889,9 @@ const hub = hubView({
   },
   // Refused while a project opens, even for the open one: the server may have opened the
   // next by the time it reads the request.
-  openPipeline: async ({ repoPath, pipelineId, runId }) => {
-    if (welcome.refuseWhileOpening()) return;
-    if (state.projectOpen && state.repo?.root === repoPath) {
-      await focusPipelineInCurrentRepo(pipelineId, runId);
-      return;
-    }
-    // A draft refuses the open before the question standing is dropped for it.
-    if (guardDraft("opening another project")) return;
-    welcome.dropQuestion();
-    sessionStorage.setItem(PENDING_PIPELINE_KEY, JSON.stringify({ repoPath, pipelineId, runId }));
-    hideHub();
-    const outcome = await welcome.requestProject("api/open", repoPath);
-    if (outcome !== true && outcome !== "conflict") {
-      sessionStorage.removeItem(PENDING_PIPELINE_KEY);
-    }
-  },
+  openPipeline: openPipelineInRepo,
+  // Work on a pipeline of another repository, in its runner, the open project left as it is.
+  startInRepo: startInBackground,
   chooseFolderForHub: () => {
     window.ipc?.postMessage("choose-folder:hub");
   },
@@ -2848,21 +2878,6 @@ async function start() {
     showHub({ persist: false });
   } else {
     syncModeNav("reader");
-  }
-
-  const pendingRaw = sessionStorage.getItem(PENDING_LANE_KEY);
-  if (pendingRaw) {
-    sessionStorage.removeItem(PENDING_LANE_KEY);
-    try {
-      const pending = JSON.parse(pendingRaw);
-      if (sameRepoPath(pending?.repoPath, repo.root) && pending.lanePayload) {
-        await startLaneInCurrentRepo(pending.lanePayload);
-      } else if (pending?.lanePayload) {
-        showToast("Opened a different repository than the pending Hub task; launch cancelled.");
-      }
-    } catch (error) {
-      showError(error.message ?? error);
-    }
   }
 
   const pendingPipelineRaw = sessionStorage.getItem(PENDING_PIPELINE_KEY);

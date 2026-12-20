@@ -1277,3 +1277,71 @@ test("a run that waits in another repository is said, with the way there", () =>
     assert.deepEqual(asked.acts, []);
   });
 });
+
+// #302: what waits in another repository is answered over the Hub; switching stays, second.
+test("a run that waits in another repository is answered in place, switching optional", () => {
+  const item = {
+    repoName: "other",
+    pipeline: {
+      id: "R1",
+      waiting: { runId: "R2", kind: "permission", title: "Edit a.rs", agent: "Fake" },
+    },
+  };
+  withPage(() => {
+    const pressed = [];
+    const card = buildWaitsElsewhereCard(
+      item,
+      () => pressed.push("switch"),
+      () => pressed.push("answer"),
+    );
+    assert.deepEqual(dockOf(card.acts), ["Switch to other", "Answer!"]);
+    assert.match(card.nodes[0].title, /Answer it here, or switch to other/);
+    click(card.acts[1]);
+    click(card.acts[0]);
+    assert.deepEqual(pressed, ["answer", "switch"]);
+  });
+
+  // A plan at its gate there is read and approved over the Hub too.
+  const gated = {
+    id: "issue:/other::7",
+    kind: "issue",
+    isActiveRepo: false,
+    repoName: "other",
+    number: 7,
+    plan: null,
+    pipeline: {
+      id: "R40",
+      status: "awaitingGate",
+      currentStage: 1,
+      stages: [{ kind: "plan" }, { kind: "planJudge" }, { kind: "implement" }],
+    },
+  };
+  withPage(() => {
+    const pressed = [];
+    const card = buildPlanBridgeStage(
+      gated,
+      { id: "plan" },
+      {
+        gateElsewhere: true,
+        onSwitchRepo: () => pressed.push("switch"),
+        onReviewGate: () => pressed.push("read"),
+      },
+    );
+    assert.match(card.nodes[0].textContent, /The plan waits in other/);
+    assert.deepEqual(dockOf(card.acts), ["Switch to other", "Read the plan!"]);
+    click(card.acts[1]);
+    assert.deepEqual(pressed, ["read"]);
+    // One still drafting its plan has nothing to approve yet: the way there alone.
+    const drafting = { ...gated, pipeline: { ...gated.pipeline, status: "running" } };
+    const draft = buildPlanBridgeStage(
+      drafting,
+      { id: "plan" },
+      {
+        gateElsewhere: true,
+        onSwitchRepo: () => {},
+        onReviewGate: () => assert.fail("nothing to approve yet"),
+      },
+    );
+    assert.deepEqual(dockOf(draft.acts), ["Switch to other!"]);
+  });
+});
