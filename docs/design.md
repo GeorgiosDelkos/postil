@@ -992,7 +992,8 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
 - **The view** shows each file with its hunks and line numbers on both sides, and each note
   beside the changed line its lines end on. A note's lines are the working tree's: the
   diff's old side until the thread is applied, so a note shows beside its old-side line's
-  new-side counterpart, or after the lines that replaced it when the run removed it; the
+  new-side counterpart, or, when the run removed it, beside the first new-side line after it
+  (the first that replaced it, if any), or the last before it at a hunk's end; the
   side whose line holds the note's last snippet line wins, which places an applied thread's
   notes on the new side. A click on a line number of the new side opens
   that file at that line with the composer: the next note goes on the change itself, and a

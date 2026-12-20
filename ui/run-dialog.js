@@ -567,9 +567,11 @@ export function runDialog({
       const reply = replyPart(turn);
       const failure = turn.status === "failed" ? runFailure(turn) : null;
       if (reply) part.append(reply);
-      else if (failure) {
-        // The latest turn's failure is in the summary above already.
-        const why = turn === latest ? "No reply: the run failed." : `No reply: ${failure}`;
+      else if (turn.status === "failed") {
+        // The latest turn's failure is in the summary above already. A failure logged with no
+        // `failed` entry (its problem says why) is a failure all the same.
+        const why =
+          turn === latest || !failure ? "No reply: the run failed." : `No reply: ${failure}`;
         part.append(section(`${turn.agent} · ${turn.id}`, el("div", "run-notice", why)));
       } else if (isLive(turn)) {
         part.append(
