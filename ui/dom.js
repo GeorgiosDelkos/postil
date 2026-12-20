@@ -758,9 +758,16 @@ const RADIO_STEPS = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 // Makes `radios` (the buttons of one role="radiogroup", in order) move with the arrow keys, as
 // a radio group does: an arrow focuses and chooses the next or previous radio, wrapping round,
 // Home and End the first and the last; a disabled radio is passed over. A key with a modifier
-// is left to the browser.
+// is left to the browser. The group is one tab stop, as a native one is: the checked radio, or
+// the first that is not disabled while none is, and the stop follows the radio chosen.
 export function radioArrowKeys(radios) {
+  const rove = (stop) => {
+    for (const each of radios) each.tabIndex = each === stop ? 0 : -1;
+  };
+  const enabled = radios.filter((each) => !each.disabled);
+  rove(enabled.find((each) => each.getAttribute("aria-checked") === "true") ?? enabled[0]);
   for (const radio of radios) {
+    radio.addEventListener("click", () => rove(radio));
     radio.addEventListener("keydown", (event) => {
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const enabled = radios.filter((each) => !each.disabled);
@@ -774,6 +781,7 @@ export function radioArrowKeys(radios) {
         next = enabled[(from + RADIO_STEPS[event.key] + enabled.length) % enabled.length];
       } else return;
       event.preventDefault();
+      rove(next);
       next.focus();
       if (next !== radio) next.click();
     });

@@ -118,6 +118,10 @@ Rules for this app:
 - **Few words; the rest on request.** A setting is an icon, a name and its control, a tile a
   logo and a name. What a thing does, its path, its shortcut and its details are its hover text,
   drawn by the page 350 ms after the pointer rests on it (`ui/hints.js`).
+- **A choice of a few is a radio group.** Tiles and segmented rows (Settings, the wizard, Usage,
+  Changes, Code) follow the ARIA radio group pattern (`radioArrowKeys`, `ui/dom.js`): the group
+  is one tab stop, on the checked radio (or the first, when none is), and the arrow keys, Home
+  and End move within it and choose.
 - **A signal, not a message box.** What has no better place to show is a pill over the dock, in
   the colour of what it means, with an icon and a close button (`showToast`, `ui/dom.js`). Work
   goes by itself after 5 s, what went wrong after 9.

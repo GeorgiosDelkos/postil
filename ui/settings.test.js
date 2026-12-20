@@ -501,6 +501,10 @@ class FakeNode {
 
   setAttribute() {}
 
+  getAttribute() {
+    return null;
+  }
+
   cloneNode() {
     return new FakeNode();
   }

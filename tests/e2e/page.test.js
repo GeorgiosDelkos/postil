@@ -2501,6 +2501,16 @@ test("Usage button opens the usage report, switches filters, and Refresh settles
   await dialog.getByRole("radio", { name: "7d", checked: true }).waitFor();
   await page.keyboard.press("End");
   await dialog.getByRole("radio", { name: "All", exact: true, checked: true }).waitFor();
+  // The group is one tab stop, as a native one is: Tab leaves it rather than stepping on to
+  // another radio of it.
+  const range = dialog.locator('[role="radiogroup"][aria-label="Time range"]');
+  assert.equal(await range.locator('[role="radio"][tabindex="0"]').count(), 1);
+  await page.keyboard.press("Tab");
+  assert.equal(
+    await range.evaluate((group) => group.contains(document.activeElement)),
+    false,
+    "Tab left the group",
+  );
   const refresh = dialog.getByRole("button", { name: "Refresh" });
   await refresh.click();
   // Even when the reply matches the previous view, Refresh must settle back to enabled.
