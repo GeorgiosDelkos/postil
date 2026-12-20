@@ -707,7 +707,8 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
       }),
     run: () => run,
     ids: () => ids,
-    // Why run `id` could not be read, or undefined.
-    failure: (id) => failed.get(id),
+    // Why run `id` could not be read, or undefined. A deleted run is never asked for
+    // (`gone`), and says so: what shows it would otherwise say "Loading…" for good.
+    failure: (id) => failed.get(id) ?? (gone.has(id) ? "the run was deleted" : undefined),
   };
 }

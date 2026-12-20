@@ -914,11 +914,13 @@ test("a run deleted since the list named it is not asked for, and one listed aga
   assert.equal(store.byId("R1"), null);
   await settle();
   assert.deepEqual(asked, [], "the deleted run's log is not asked for");
-  assert.equal(store.failure("R1"), undefined);
+  // What shows it (a run's dialog left open on it) says so, not "Loading…" for good.
+  assert.equal(store.failure("R1"), "the run was deleted");
 
   // A run of that number made again is listed, and read.
   runs = ["R2", "R1"];
   await store.reload();
+  assert.equal(store.failure("R1"), undefined);
   store.byId("R1");
   await settle();
   assert.deepEqual(asked, ["api/run?id=R1"]);
