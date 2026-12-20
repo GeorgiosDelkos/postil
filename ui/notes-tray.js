@@ -9,6 +9,7 @@
 // (run-panel.js), which takes the front whenever the agent needs the engineer.
 
 import { $, actOnSecondClick, agentLogoIcon, el, keepFocus, showError, statusIcon } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { fillInlineMarkdown } from "./markdown-view.js";
 import { fullPlace, onLines, shortPlace } from "./note-place.js";
 import { notesMargin } from "./notes-margin.js";
@@ -366,6 +367,7 @@ export function notesTray({
     button.setAttribute("aria-label", `Delete note ${note.id}`);
     button.dataset.focusKey = `note-delete:${note.id}`;
     actOnSecondClick(button, {
+      ...confirmOf.noteDelete("card", note.id),
       area: item,
       arm: () => {
         item.classList.add("confirming");

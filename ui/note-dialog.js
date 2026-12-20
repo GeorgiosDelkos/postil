@@ -11,6 +11,7 @@ import {
 } from "./markdown-view.js";
 import { attachDictation } from "./dictation.js";
 import { actOnSecondClick, el, isComposing, statusIcon } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { isMemoryId } from "./memory.js";
 import { findingMemoryLink } from "./memory-tab.js";
 import { fullPlace, onLines } from "./note-place.js";
@@ -623,6 +624,7 @@ export function noteDialog(
     const button = el("button", "button note-dialog-delete", "Delete note");
     button.type = "button";
     actOnSecondClick(button, {
+      ...confirmOf.noteDelete("dialog", note.id),
       arm: () => {
         button.textContent = "Click again to delete";
       },

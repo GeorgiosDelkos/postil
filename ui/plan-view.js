@@ -12,6 +12,7 @@ import {
   uiIcon,
   webUrl,
 } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { formatAge, laneLabel, parseIssueLabels } from "./hub.js";
 import { itemFrame, linksKey } from "./item-frame.js";
 import { fillMarkdown, markdownView } from "./markdown-view.js";
@@ -1005,6 +1006,7 @@ export function planView({
       icon: "trash",
       disabled: Boolean(plan.activeRunId),
       key: `plan-delete:${plan.id}`,
+      ...confirmOf.planDelete(plan.repoPath, plan.id),
     });
     nodes.push(lanes, save, remove);
     return nodes;

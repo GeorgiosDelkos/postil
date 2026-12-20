@@ -19,11 +19,13 @@ import {
   agentLogoIcon,
   composingGate,
   el,
+  forgetArmed,
   isComposing,
   keepFocus,
   statusIcon,
   webUrl,
 } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { shortPlace } from "./note-place.js";
 import { findingMemories, findingMemoryLink, runMemory } from "./memory-tab.js";
 import { keptQuestion } from "./question-form.js";
@@ -159,6 +161,8 @@ export function runDialog({
     tab.root = null;
     pick.root = null;
     lastRecord = null;
+    // Opened again, a thread's buttons are drawn at rest.
+    forgetArmed();
   });
   // Escape and the close button keep a follow-up being written, as quitting does: the box
   // says why, and Clear or Send lets the dialog go.
@@ -754,7 +758,11 @@ export function runDialog({
         line.append("Ended.");
         return line;
       }
-      const discard = discardButton(root, rereading || isLive(store.byId(latest.id) ?? latest));
+      const discard = discardButton(
+        root,
+        record,
+        rereading || isLive(store.byId(latest.id) ?? latest),
+      );
       end.append(discard);
       line.append("It only read: no file changed.");
       if (rereading) saysRereading(line, [discard]);
@@ -789,7 +797,7 @@ export function runDialog({
       : "Write the thread's changes into your working tree, uncommitted";
     apply.disabled = busy;
     // Both wait for the answer, so neither asks again, nor the other, while one is asked.
-    const discard = discardButton(root, busy, [apply]);
+    const discard = discardButton(root, record, busy, [apply]);
     apply.addEventListener("click", () => endWith(root, "apply", [apply, discard]));
     const pullRequest = pullRequestButton(root, record, busy);
     end.append(pullRequest, discard, apply);
@@ -878,13 +886,15 @@ export function runDialog({
   }
 
   // Discard, on a second click: ends the thread and frees its worktree. `others` are off with
-  // it while the ending is asked.
-  function discardButton(root, busy, others = []) {
+  // it while the ending is asked. Armed by the thread and what it drops (`confirmOf`): the
+  // thread read again between the clicks draws it armed, and a double click only asks.
+  function discardButton(root, record, busy, others = []) {
     const discard = el("button", "button", "Discard");
     discard.type = "button";
     discard.title = "Drop the thread's changes and free its worktree";
     discard.disabled = busy;
     actOnSecondClick(discard, {
+      ...confirmOf.runDiscard(root.id, { tip: record.tip, readOnly: readsOnly(root, record) }),
       arm: () => {
         discard.textContent = "Click again to discard";
       },

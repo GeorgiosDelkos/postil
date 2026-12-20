@@ -3,6 +3,7 @@
 
 import { iconButton, pill } from "./cockpit-parts.js";
 import { actOnSecondClick, el, uiIcon } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { formatAge } from "./hub.js";
 import { fillInlineMarkdown } from "./markdown-view.js";
 import { sheetRow } from "./sheet.js";
@@ -22,6 +23,7 @@ function repoRow(repo, { count, openRepo, mutate }) {
   });
   remove.classList.add("hub-repo-remove");
   actOnSecondClick(remove, {
+    ...confirmOf.repoUnfollow(repo.path),
     arm: () => remove.classList.add("armed"),
     disarm: () => remove.classList.remove("armed"),
     act: () => void mutate({ action: "remove", path: repo.path }),

@@ -5,6 +5,7 @@
 // inline in the unified Work view.
 
 import { actOnSecondClick, el, keepFocus, statusIcon, uiIcon } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import { plainTitle } from "./line-model.js";
 import { statusLine } from "./run.js";
 import { isPipelineActive, pipelineStatusLabel } from "./runs-overview.js";
@@ -240,6 +241,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
         del.setAttribute("aria-label", `Delete ${node.label}`);
       };
       actOnSecondClick(del, {
+        ...confirmOf.inboxDelete(itemId),
         area: wrap,
         arm: () => {
           del.classList.add("armed");
@@ -327,6 +329,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
         clearBtn.textContent = "Clear";
       };
       actOnSecondClick(clearBtn, {
+        ...confirmOf.inboxClearDone(count),
         area: head,
         arm: () => {
           clearBtn.classList.add("armed");

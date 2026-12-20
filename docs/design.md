@@ -430,6 +430,7 @@ letters, digits and `_ . : -` (at most 64), a built-in before a plugin's of the 
 | `ui/line-model.js`, `ui/line-view.js`, `ui/spine-view.js` | The timeline: which lanes there are and where their stages fall (tested with `node --test`), the lanes drawn, and the row of stages over an opened item. |
 | `ui/palette.js`, `ui/sheet.js`, `ui/hub-sheets.js` | Find or do anything (`Cmd-K`), the frame every sheet shares, and the repositories, Autopilot and activity sheets. |
 | `ui/hub-answer.js` | The sheet over the Hub that answers, in place, a permission request, a question or a plan at its gate of a repository that is not open (issue #302). |
+| `ui/confirm-keys.js` | What arms each button that acts on its second click, and how soon that click may come (tested with `node --test`). |
 | `ui/cockpit-parts.js`, `ui/item-frame.js` | What an item's page is made of: the state card, lamps, beads, icons that open what is behind them, pills and buttons that are held to confirm; and the page's frame with its dock and the box to write in. |
 | `ui/plan-helpers.js`, `ui/plan-view.js` | A plan on its item: pure Markdown and publishing helpers (tested with `node --test`), and the plan with its editor, judge, sub-issues and the talk with the planner. |
 | `ui/work-tree.js`, `ui/runs-overview.js`, `ui/runs-view.js`, `ui/runs-view-findings.js`, `ui/runs-view-turns.js`, `ui/pr-review-panel.js`, `ui/notes-panel.js`, `ui/plan-gate.js` | The unified Work view: its pure hierarchical Work Tree model (tested with `node --test`), inline stage/turn/peer-review/PR-submit/notes inspectors, and the pipelines store. |
@@ -1726,6 +1727,19 @@ Every list in the tray is made of small cards: a status, a place, an id, and the
 lines at most, so the engineer scans and moves fast. Everything else (what the agent said, its
 diffs and output, the whole reply) is in the dialog a card opens. The owner set this for every
 view on 2026-11-23.
+
+What cannot be taken back asks once more: a Discard, a Delete, a Merge, Mark ready, a plan's
+Discard at its gate, Clear. The first click arms the button, which says the next click acts;
+the second, within five seconds, acts (`actOnSecondClick`, `ui/dom.js`). Every such button is
+armed by a key naming the repository, the thing it acts on and the question it asks, or the
+state it is asked of, such as the commit a Discard drops (`confirmOf`, `ui/confirm-keys.js`;
+issue #328): the view drawn again between the two clicks, as a thread read again or a sync
+draws it, draws the button still armed, so the second click acts rather than arming once more.
+Another repository's thing of the same id, another thing, or a question that changed is
+asked anew, and opening another repository, thread, item or plan forgets what was armed. Where
+nothing brings back what it does, a second click within 400 ms of the first does nothing yet
+(`CONFIRM_AFTER_MS`): a double click is one gesture, made before the question was read. Enter
+or Space held down never answers.
 
 ### The Run tab
 

@@ -38,7 +38,6 @@ import {
 } from "./hub-stages.js";
 import { fillInlineMarkdown, fillMarkdown } from "./markdown-view.js";
 import {
-  CONFIRM_AFTER_MS,
   actOnSecondClick,
   agentLogoIcon,
   el,
@@ -47,6 +46,7 @@ import {
   uiIcon,
   webUrl,
 } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
 import {
   filesLabel,
   LANES,
@@ -1810,6 +1810,7 @@ export function hubView({
     };
     disarm();
     actOnSecondClick(button, {
+      ...confirmOf.laneClear(lane.node.meta?.pipelineId ?? lane.node.meta?.threadId),
       arm() {
         button.classList.add("armed");
         name("Click again to delete");
@@ -3265,8 +3266,9 @@ export function hubView({
           holdButton("trash", "Discard the plan", discard, {
             key: `discard-gate:${pipe.id}`,
             disabled: ui.discarding.has(discardKey),
-            // A double click is not two, as at the open project's gate.
-            confirmAfter: CONFIRM_AFTER_MS,
+            // Armed by the repository and the plan, and a double click is not two, as at the
+            // open project's gate.
+            ...confirmOf.gateDiscard(item.repoPath, pipe.id),
           }),
         );
       }
