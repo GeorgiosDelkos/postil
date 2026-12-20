@@ -1782,8 +1782,20 @@ impl Runner {
             .name("answer-wait".to_owned())
             .spawn(move || {
                 std::thread::sleep(wait);
-                if let Some(runner) = runner.upgrade() {
-                    runner.time_out_request(&thread, &run_id, number, wait);
+                let stopped = runner
+                    .upgrade()
+                    .is_some_and(|runner| runner.time_out_request(&thread, &run_id, number, wait));
+                if !stopped {
+                    return;
+                }
+                // An agent that does not stop when asked would keep its place among the
+                // repository's agents, and the thread's lock that Retry needs, with nobody
+                // there to press Stop again: the second Stop, which kills it, is made here.
+                std::thread::sleep(crate::run::FORCE_AFTER);
+                if let Some(runner) = runner.upgrade()
+                    && runner.slots().live_slot(&run_id).is_some()
+                {
+                    drop(runner.cancel(&run_id));
                 }
             });
         // No thread: the stage waits for as long as it takes, as before.
@@ -1795,24 +1807,25 @@ impl Runner {
     /// stage fails saying nobody answered, which frees its Autopilot slot and Retry runs it
     /// again, and the run is stopped as a Stop does, which answers its open requests
     /// "cancelled" and frees its place among the repository's agents. The request callback
-    /// is told. Nothing when it was answered, withdrawn or stopped meanwhile.
+    /// is told. Nothing when it was answered, withdrawn or stopped meanwhile. Returns whether
+    /// the stage was stopped.
     pub(super) fn time_out_request(
         self: &Arc<Self>,
         thread_id: &str,
         run_id: &str,
         number: usize,
         waited: Duration,
-    ) {
+    ) -> bool {
         let Some(request) = self.slots().live_slot(run_id).and_then(|slot| {
             let state = slot.run.as_ref()?.state();
             state.open_request_numbered(number)
         }) else {
-            return;
+            return false;
         };
         let item = {
             let mut map = lock(&self.pipelines);
             let Some(pipeline) = map.get_mut(thread_id) else {
-                return;
+                return false;
             };
             let current = pipeline.current_stage;
             let on_it = pipeline.status == PipelineStatus::Running
@@ -1821,7 +1834,7 @@ impl Runner {
                     .get(current)
                     .is_some_and(|stage| stage.run_id.as_deref() == Some(run_id));
             if !on_it {
-                return;
+                return false;
             }
             pipeline.status = PipelineStatus::Failed;
             let stage = &mut pipeline.stages[current];
@@ -1841,6 +1854,7 @@ impl Runner {
             item: Some(item),
             stopped_after: Some(waited),
         });
+        true
     }
 
     /// Tells the request callback of `request`, if one is wired.

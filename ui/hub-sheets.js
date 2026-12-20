@@ -212,10 +212,10 @@ function autopilotRow(sheet, entry, openItem) {
 }
 
 // What Turn off does to the pipelines Autopilot launched (issue #276, the owner's choice): one
-// under way finishes its stage, and Autopilot takes no next step of it.
+// under way runs on to its end, as the engineer's own does, and Autopilot takes no step of it.
 export const AUTOPILOT_OFF_SAYS =
-  "Launches nothing more, and takes no further step: a pipeline it launched finishes its " +
-  "stage, then its draft pull request or push is left for you to do";
+  "Launches nothing more, and takes no further step: a pipeline it launched runs on to its " +
+  "end, then its draft pull request or push is left for you to do";
 
 // What turning Autopilot on would take up, said while it is off: the rules are chosen before,
 // as its catch-up looks at what is open under the rules on as it is turned on. `rules` is the

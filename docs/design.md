@@ -2167,9 +2167,10 @@ engineer turns on one by one.
   it records that in the history, once, however many windows or starts tell it. In two
   windows the step is taken by the one that ran the pipeline. Turning Autopilot off means no
   further automated step (the owner's choice, issue #276): a pipeline it launched that is
-  under way finishes its current stage, but its step is not taken, and is left, "Autopilot
-  was turned off", for the engineer to open or push as for their own pipeline (the settings
-  are read as the step would be taken). Pausing Autopilot or turning a rule off stops
+  under way runs on through its stages to its end, as the engineer's own does, but its step
+  is not taken, and is left, "Autopilot was turned off", for the engineer to open or push as
+  for their own pipeline. The settings are read as the step would be taken: a step already
+  under way as Autopilot is turned off goes on to its end. Pausing Autopilot or turning a rule off stops
   launches, not the step of a pipeline already launched. The sheet's Turn off says so in its
   hover text.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
@@ -2310,13 +2311,15 @@ engineer turns on one by one.
   open after `ANSWER_WAIT` (30 minutes, `src/run/pipeline.rs`) is stopped: the pipeline fails,
   the stage saying "needs you: nobody answered its agent's question “…” within 30 min, so
   the stage was stopped and the request cancelled. Retry runs it again", and its run is
-  stopped as a Stop does, its open requests answered "cancelled". So it holds neither an
+  stopped as a Stop does, its open requests answered "cancelled"; an agent still there
+  `FORCE_AFTER` (3 s) later is killed, as a second Stop does. So it holds neither an
   Autopilot slot nor a place among its repository's agents, and Retry runs the stage again.
   The Activity feed and a notification say so (`agentStopped`). Only a pipeline's running
   stage is stopped, whoever started the pipeline, as nobody may be watching one: a run of the
   engineer's own, and their own turn in a pipeline's thread, wait for their answer for as long
   as it takes, as they started it and watch it. The events feed is version 2 from then on; a
-  file of version 1 reads as it is, and an older Postil leaves a file of version 2 alone.
+  file of version 1 reads as it is, and an older Postil leaves a file of version 2 alone,
+  showing an empty Activity feed and saving none over it.
 - **The Plan Judge's verdict.** It reads `approve` or `revise`, and anything else fails the
   stage. Its `must` and `should` proposals are ticked by default and go to Implement; a
   pipeline with no gate goes on to Implement whatever the verdict, carrying them. The plan and

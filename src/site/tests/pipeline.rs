@@ -6,7 +6,7 @@
 //! `fail` file is there; `pr view` gives the head in `head`, its branch in `branch`, and
 //! whether it is a fork's as `fork` says.
 
-use super::runs::kinds;
+use super::runs::{first_of_kind, kinds};
 use super::*;
 
 const PIPELINES: &str = "postil://localhost/api/pipelines";
@@ -1890,6 +1890,11 @@ fn a_stage_nobody_answers_is_told_of_and_stopped_after_the_wait_and_can_be_retri
     assert!(log.contains("question cancel"), "{log}");
     assert!(!site.runner().unwrap().busy(), "its place is free");
     assert_eq!(
+        site.runner().unwrap().running_pipeline_count(),
+        0,
+        "nor does it hold an Autopilot slot"
+    );
+    assert_eq!(
         pipeline(&site, &id)["status"],
         "failed",
         "a Stop said nothing"
@@ -1906,20 +1911,66 @@ fn a_stage_nobody_answers_is_told_of_and_stopped_after_the_wait_and_can_be_retri
         assert_eq!(told[1].stopped_after, Some(Duration::from_millis(300)));
     }
 
-    // Retried, the stage runs again and waits anew; answered in time, it is not stopped.
-    site.runner()
-        .unwrap()
-        .set_answer_wait(Duration::from_secs(60));
+    // Retried, the stage runs again and waits anew; answered in time, it is not stopped once
+    // the wait is over. The agent then runs on until it is stopped.
     let retry = serde_json::json!({ "pipeline": id }).to_string();
     let (status, body) = post(&site, LANE_RETRY, &retry);
     assert_eq!(status, StatusCode::OK, "{body}");
     let second = wait_for(&site, &nudges, "waiting");
     assert_ne!(second["id"], first["id"]);
     assert_eq!(pipeline(&site, &id)["status"], "running");
+    let request = first_of_kind(&second, "question")["request"].clone();
+    let content = serde_json::json!({ "question_0": "Yes" });
+    let answer = serde_json::json!({ "run": second["id"], "request": request, "content": content })
+        .to_string();
+    let (status, body) = post(&site, &format!("{RUN}/question"), &answer);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(
+        pipeline(&site, &id)["status"],
+        "running",
+        "answered in time"
+    );
+    assert_eq!(get_json(&site, RUN)["status"], "running");
+    assert_eq!(lock(&told).len(), 3, "told of the second question only");
     let (status, body) = stop(&site);
     assert_eq!(status, StatusCode::OK, "{body}");
     wait_for(&site, &nudges, "ended");
     assert_eq!(pipeline(&site, &id)["status"], "stopped");
+}
+
+/// A stage stopped as nobody answered whose agent does not stop when asked is killed as a
+/// second Stop does, so it keeps neither its place among the repository's agents nor its
+/// thread from Retry (issue #271).
+#[test]
+fn a_stage_nobody_answers_whose_agent_ignores_the_stop_is_killed() {
+    let repo = TempRepo::new("lane-unanswered-hang");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "ask-hang");
+    site.runner()
+        .unwrap()
+        .set_answer_wait(Duration::from_millis(200));
+    let id = start(&site, &issue("easy", 33, false));
+    let first = wait_for(&site, &nudges, "waiting");
+    wait_for_pipeline(&site, &nudges, &id, "failed");
+    let killed = wait_for(&site, &nudges, "failed");
+    assert_eq!(killed["id"], first["id"]);
+    let end = killed["entries"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        end["error"], "stopped: the agent did not stop when asked, so Postil ended it",
+        "{end}"
+    );
+    assert!(!site.runner().unwrap().busy(), "its place is free");
+    let stage = &pipeline(&site, &id)["stages"][0];
+    assert!(
+        stage["error"].as_str().unwrap().starts_with("needs you:"),
+        "{stage}"
+    );
 }
 
 /// A run the engineer started themselves is told of as it asks, and waits for their answer

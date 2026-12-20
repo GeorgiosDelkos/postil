@@ -64,7 +64,7 @@ fn file_uri_of(site: &Site, thread: &str, path: &str) -> String {
 }
 
 /// The run's first entry of `kind`.
-fn first_of_kind(run: &serde_json::Value, kind: &str) -> serde_json::Value {
+pub(super) fn first_of_kind(run: &serde_json::Value, kind: &str) -> serde_json::Value {
     run["entries"]
         .as_array()
         .unwrap()
