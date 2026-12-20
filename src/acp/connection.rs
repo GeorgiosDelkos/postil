@@ -2421,10 +2421,11 @@ impl<F: FnMut(Event)> Reader<F> {
                     guard.mode.current = Some(wanted.to_owned());
                     // It may have said it left the mode again while the reply was on its way.
                     let refused = state.keep_asking(&self.outbox, false);
+                    // Not once the watch gave up on the reply and stops the agent.
                     let settled = state
                         .guard
                         .as_ref()
-                        .is_some_and(|guard| guard.restoring.is_none());
+                        .is_some_and(|guard| guard.restoring.is_none() && guard.refused.is_none());
                     if refused.is_none()
                         && settled
                         && let Some(line) = state.held_prompt.take()
