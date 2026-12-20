@@ -52,6 +52,19 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     let Some(runner) = runner.upgrade() else {
         return;
     };
+    // A turn that ended as cancelled on a refusal of Postil's, not on a Stop, is not the run's
+    // end: its agent is told the call stays refused and asked to go on (issue #295). Before
+    // anything below, which would end a review's chain and undo a read-only run's edits.
+    if let Event::TurnEnded(TurnEnd::Stopped {
+        reason: StopReason::Cancelled,
+        usage,
+        cost,
+    }) = &event
+        && ask_to_go_on(&runner, id, generation, *usage, cost.clone())
+    {
+        (runner.notify)();
+        return;
+    }
     let ended_well = matches!(
         event,
         Event::TurnEnded(TurnEnd::Stopped {
@@ -2074,6 +2087,70 @@ fn ask_for_report(
     // Sent before it is logged: this runs on the agent's reader, so nothing of the new turn
     // is read before the entry is written.
     run.record_report_asked(problem, *usage, cost.clone(), || agent.prompt(&ask).is_ok())
+}
+
+/// Asks the agent of thread `id`, number `generation`, whose turn just ended as cancelled, to
+/// go on, when that turn ended on a refusal of Postil's ([`RunState::stopped_on_refusal`]):
+/// Grok 1.0.116 ends its whole turn on any rejected permission request, whichever rejecting
+/// option is chosen (its own docs: rejecting a permission card "ends the turn and refuses the
+/// call"), and offers no option that refuses a call and goes on. So a run that may only read
+/// would end at its agent's first try at something else, with no answer (issue #295).
+///
+/// The gate stands: the call was refused, and the prompt ([`go_on_prompt`]) says it will be
+/// again. Asked in the same session, under one hold of the slots, as the report is
+/// ([`ask_for_report`]), and logged ([`Entry::GoOnAsked`]) with what the turn that ended
+/// used. False when it was not asked: the turn did not end on a refusal, the engineer asked
+/// the run to stop, the agent was asked [`super::log::GO_ON_LIMIT`] times already, was let go,
+/// is not ready, or the prompt could not be sent; the turn's end is then logged as any other.
+///
+/// [`RunState::stopped_on_refusal`]: super::log::RunState::stopped_on_refusal
+fn ask_to_go_on(
+    runner: &Runner,
+    id: &str,
+    generation: u64,
+    usage: Option<crate::acp::PromptUsage>,
+    cost: Option<crate::acp::UsageCost>,
+) -> bool {
+    let slots = runner.slots();
+    if slots.let_go(id, generation) {
+        return false;
+    }
+    let Some(slot) = slots.by_thread.get(id) else {
+        return false;
+    };
+    let (Held::Ready { agent, .. }, Some(run)) = (&slot.agent, &slot.run) else {
+        return false;
+    };
+    let read_only = run.state().header.only_reads();
+    // Sent before it is logged: this runs on the agent's reader, so nothing of the new turn
+    // is read before the entry is written.
+    run.record_go_on_asked(usage, cost, |refused| {
+        let ask = [crate::acp::ContentBlock::Text {
+            text: go_on_prompt(refused, read_only),
+        }];
+        agent.prompt(&ask).is_ok()
+    })
+}
+
+/// What an agent that ended its turn on a refusal of `refused` is told: that the refusal is
+/// Postil's rule for this run (one that may only read, when `read_only`), that the call will be
+/// refused again in any form, and to finish its task without it. It names no way around the
+/// gate, and asks for none.
+pub(crate) fn go_on_prompt(refused: &str, read_only: bool) -> String {
+    let why = if read_only {
+        "this run may only read and search: it may not change files, run commands, fetch \
+         URLs, or call tools that can write"
+    } else {
+        "Postil's gates forbid it in this run (Postil itself merges, pushes and writes to \
+         GitHub, and refuses commands that destroy work)"
+    };
+    format!(
+        "Postil refused your tool call {refused}, because {why}. This is Postil's rule for this \
+         run, not a fault of the call: it will be refused again, in this form or any other, so \
+         do not retry it or look for another way to do the same thing. Go on with your task \
+         without it, using what you may still do, and finish your reply as your task asks, \
+         with any block it asks for."
+    )
 }
 
 /// Merges the reply of `run`, an analysis whose turn ended well in `thread`'s worktree, into

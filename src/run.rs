@@ -72,14 +72,14 @@ mod slots;
 mod start;
 
 pub(crate) use ending::Ending;
-pub(crate) use events::is_read_only_tool_call;
 use events::{begin, checked_run_number, edited_files, kept_agent, no_snapshot, undo_if_live};
 #[cfg(test)]
 use events::{
     ends_merge_tool_call, is_destructive_tool_call, is_github_write_tool_call, is_merge_tool_call,
     permission_kinds,
 };
-pub(crate) use log::{OpenRequest, RequestKind, sanitize_denied_label};
+pub(crate) use events::{go_on_prompt, is_read_only_tool_call};
+pub(crate) use log::{GO_ON_LIMIT, OpenRequest, RequestKind, sanitize_denied_label};
 pub(crate) use pull::OpenedPullRequest;
 use resume::ReopenFrom;
 #[cfg(test)]
@@ -2597,6 +2597,9 @@ impl Runner {
         else {
             return Err(Error::NoSuchRequest);
         };
+        // Marked before it is sent: the agent may end its turn on it at once
+        // (`RunState::stopped_on_refusal`).
+        run.state().answered_by_engineer.insert(request);
         // The agent checks the option against what it offered; only an accepted answer is
         // logged, so a refused one can be made again.
         agent.answer_permission(request, option)?;
