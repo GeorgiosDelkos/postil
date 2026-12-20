@@ -63,7 +63,7 @@ import {
   formatClearDoneToast,
   formatFreedBytes,
 } from "./runs-view-turns.js";
-import { prStanding, unpushedState } from "./hub.js";
+import { checksRanOn, prStanding, unpushedState } from "./hub.js";
 import { markReadyPill } from "./hub-stages.js";
 import { toggleSwitch } from "./settings-controls.js";
 import { reviewCandidates } from "./settings.js";
@@ -990,7 +990,7 @@ export function runsView({
     };
     const sig = JSON.stringify([
       prReview.signatureFor(pipeline, { activeTab }),
-      ready && [ready.standing, ready.next],
+      ready && [ready.standing, ready.next, ready.checksRan],
       prLiveRunKey(liveRun),
       busy,
       ui.threadOverflowOpen.has(ui.selectedKey),
@@ -2500,7 +2500,7 @@ export function runsView({
   // failed. One action is the main one: what brings the work a step on. `infoOnly` while the
   // pipeline still goes. `standing` is where the review of its pull request stands
   // (`threadStanding`): until one is done, the review leads a draft, not Mark ready, which
-  // starts CI, and while what one found is open nothing leads.
+  // reviews nothing, and while what one found is open nothing leads.
   function threadParts(
     root,
     latest,
@@ -2658,6 +2658,7 @@ export function runsView({
             ? markReadyPill({
                 standing,
                 main: next === "ready",
+                checksRan: checksRanOn(hubPrOf(Number(prNumberOf(pr.url)))),
                 key: `ready:${root.id}`,
                 disabled,
                 run: () =>
@@ -3112,7 +3113,7 @@ export function runsView({
     isEmbedded: () => ui.embeddedHost !== null,
     // Starts the settings' reviewers on thread `id`.
     startReview: (id) => runs.startReview(id),
-    // Marks the draft pull request of thread `id` ready, which starts its CI.
+    // Marks the draft pull request of thread `id` ready.
     markThreadReady: (id) => runThreadPrAction(id, "api/thread/pr/ready", { thread: id }),
     // Shows what pipeline `id` changed, from its first commit to its last.
     showChangesOf(id) {

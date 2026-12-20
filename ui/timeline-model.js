@@ -211,9 +211,10 @@ export function laneReviewed(pipeline) {
 // review whose own last run is before it reviewed something older; so did a read-only review
 // that a fix came after (`fixNewer`).
 //
-// Marking a draft ready starts its CI and reviews nothing: it leads only at "done", and asks
-// once more at every other state. What a review found outranks a clean one elsewhere, and a
-// review of the lane's own counts for least: the lane does not check itself.
+// Marking a draft ready reviews nothing, and starts its CI only where none ran on the draft:
+// it leads only at "done", and asks once more at every other state. What a review found
+// outranks a clean one elsewhere, and a review of the lane's own counts for least: the lane
+// does not check itself.
 export function reviewStanding({
   postFix = null,
   lane = [],
@@ -826,6 +827,11 @@ function buildReviewAndCiStage({
   const hasActionCi = !settling && (readiness?.counts.action ?? 0) > 0;
   const hasRunningCi =
     settling || prItem?.checksState === "pending" || (readiness?.counts.running ?? 0) > 0;
+  // Most repositories run CI on drafts: once a check reported, marking it ready starts none.
+  const draftCiRan = (readiness?.counts.total ?? 0) > 0;
+  const readyAsk = draftCiRan
+    ? "Marking it ready does not review"
+    : "Marking it ready starts CI; it does not review";
   const prReviewLive = Boolean(
     prPipeline && (prPipeline.status === "running" || prPipeline.status === "awaitingGate"),
   );
@@ -1088,33 +1094,39 @@ function buildReviewAndCiStage({
     } else if (prDraft && standing.state === "done") {
       state = "attention";
       next = "ready";
-      headline = "Draft PR reviewed · mark ready to start CI";
+      headline = draftCiRan
+        ? "Draft PR reviewed · its checks ran · mark it ready"
+        : "Draft PR reviewed · mark ready to start CI";
       subline = "Marking it ready promotes the draft on GitHub";
-      actionHint = "Mark ready (starts CI) →";
+      actionHint = draftCiRan ? "Mark ready →" : "Mark ready (starts CI) →";
     } else if (prDraft && standing.state === "open") {
       // A review of the pull request that was not posted, behind a fix of before it.
       state = "attention";
       next = "fix";
       headline = "Draft PR reviewed · its findings are open";
-      subline = "Marking it ready starts CI; it does not review";
+      subline = readyAsk;
       actionHint = "See the Findings →";
     } else if (prDraft && standing.state === "stale") {
       state = "attention";
       next = "review";
       headline = "Draft PR · reviewed before the last commits";
-      subline = "Review the new commits; marking it ready starts CI and does not review";
+      subline = draftCiRan
+        ? "Review the new commits; marking it ready does not review"
+        : "Review the new commits; marking it ready starts CI and does not review";
       actionHint = "Review Again →";
     } else if (prDraft && standing.state === "lane") {
       state = "attention";
       next = "review";
       headline = "Draft PR open · reviewed in the lane only";
-      subline = "Marking it ready starts CI; it does not review";
+      subline = readyAsk;
       actionHint = "Review the Draft →";
     } else if (prDraft) {
       state = "attention";
       next = "review";
-      headline = "Draft PR open · review before triggering CI";
-      subline = "Marking it ready starts CI; it does not review";
+      headline = draftCiRan
+        ? "Draft PR open · review it before marking it ready"
+        : "Draft PR open · review before triggering CI";
+      subline = readyAsk;
       actionHint = "Review the Draft →";
     } else if (hasRunningCi) {
       state = "active";

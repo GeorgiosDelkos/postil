@@ -41,6 +41,7 @@ import {
   filesLabel,
   LANES,
   PRIORITY_META,
+  checksRanOn,
   conflictRequest,
   duplicateNote,
   editCustomStage,
@@ -522,9 +523,9 @@ export function hubView({
 
   // What the Review stage says of the open draft pull request `number` of `repoPath`, and the
   // way to mark it ready, for the dock of its read-only review (runs-view.js): `{ standing,
-  // next, markReady(button) }`, or null when it is no open draft. The stage is read from the
-  // item on screen when that is the pull request or links it, as its Checks side reads it;
-  // else from the pull request's own item. The model is built only for an open draft: the
+  // next, checksRan, markReady(button) }`, or null when it is no open draft. The stage is read
+  // from the item on screen when that is the pull request or links it, as its Checks side reads
+  // it; else from the pull request's own item. The model is built only for an open draft: the
   // Runs view asks on each of its redraws.
   function draftReviewStep(repoPath, number) {
     const prHub = findPrItem(repoPath, number);
@@ -540,6 +541,7 @@ export function hubView({
     return {
       standing: stage?.review ?? reviewStandingOf(null),
       next: stage?.next ?? null,
+      checksRan: checksRanOn(prHub),
       markReady: (button) => markHubPrReady(prHub, button),
     };
   }

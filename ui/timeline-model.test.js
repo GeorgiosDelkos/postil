@@ -734,6 +734,36 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
   assert.equal(fresh.next, "review");
   assert.equal(fresh.prState, "open");
 
+  // CI ran on the draft, as most repositories run it on drafts: marking it ready starts none,
+  // and nothing says it does, failed, running or passed.
+  for (const conclusion of ["SUCCESS", "FAILURE", null]) {
+    const check = {
+      name: "unittest",
+      status: conclusion ? "COMPLETED" : "IN_PROGRESS",
+      conclusion,
+    };
+    const ran = { ...draft, checks: [check] };
+    const stages = [
+      review(item({ hubItem: ran })),
+      review(item({ hubItem: { ...ran, reviewDecision: "APPROVED" } })),
+    ];
+    for (const stage of stages) {
+      const words = [stage.headline, stage.subline, stage.actionHint].join(" | ");
+      assert.doesNotMatch(words, /start(s)? CI|CI starts|triggering CI/, words);
+    }
+  }
+  const ran = {
+    ...draft,
+    checks: [{ name: "unittest", status: "COMPLETED", conclusion: "SUCCESS" }],
+  };
+  const ranFresh = review(item({ hubItem: ran }));
+  assert.equal(ranFresh.headline, "Draft PR open · review it before marking it ready");
+  assert.equal(ranFresh.subline, "Marking it ready does not review");
+  const ranReviewed = review(item({ hubItem: { ...ran, reviewDecision: "APPROVED" } }));
+  assert.equal(ranReviewed.headline, "Draft PR reviewed · its checks ran · mark it ready");
+  assert.equal(ranReviewed.actionHint, "Mark ready →");
+  assert.equal(ranReviewed.next, "ready");
+
   assert.equal(reviewStanding().state, "none");
   assert.equal(reviewStanding({ postFix: summarizePostFixReview(null) }).state, "none");
   assert.equal(summarizePostFixReview(null).done, false);

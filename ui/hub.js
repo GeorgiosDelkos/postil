@@ -436,6 +436,12 @@ function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) 
   };
 }
 
+// Whether any check reported on pull request `item`. Most repositories run CI on drafts, so a
+// draft whose checks ran does not start its CI when it is marked ready.
+export function checksRanOn(item) {
+  return (item?.checks?.length ?? 0) > 0;
+}
+
 // Summarizes the four PR triage signals engineers check first (review state, failures/conflicts,
 // test execution, and E2E test coverage) plus counts and failure-first sorted CI checks.
 export function summarizePrReadiness(item) {
