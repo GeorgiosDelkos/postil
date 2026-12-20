@@ -537,6 +537,15 @@ export function moodOf(lanes) {
   return waiting[0]?.tone ?? "work";
 }
 
+// What the dock's Next says of `lane`: its ask and its tag, "Answer #13", with its repository,
+// "Answer api #13", when that is not the open project or `manyRepos` are on the Hub, as the
+// same number may then name an issue of each (#341).
+export function nextLabel(lane, { manyRepos = false } = {}) {
+  const tag = laneTag(lane);
+  const named = lane.repoName && (manyRepos || lane.item?.isActiveRepo === false);
+  return [lane.ask, named ? lane.repoName : "", tag].filter(Boolean).join(" ");
+}
+
 // What a lane is called in one short breath: "#12", "P3", "Notes", "R7".
 export function laneTag(lane) {
   if (lane.tag) return lane.tag;

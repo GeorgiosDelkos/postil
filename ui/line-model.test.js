@@ -10,6 +10,7 @@ import {
   laneTag,
   lanesOf,
   moodOf,
+  nextLabel,
   nextLanes,
   pastOf,
   placeOnLine,
@@ -482,6 +483,18 @@ test("a decision a stopped review asks for says Answer but waits no more than a 
   assert.equal(decision.ask, "Answer");
   const broken = laneOf(item(4, [stage("review_ci", "failed")]), { nowMs });
   assert.deepEqual(nextLanes([decision, broken]).map(laneTag), ["#4", "#3"]);
+});
+
+// #341: "Answer #13" is ambiguous when api#13 and web#13 both wait.
+test("the dock's Next names the repository unless it is the open project's alone", () => {
+  const lane = (extra) => ({ ask: "Answer", number: 13, repoName: "api", item: {}, ...extra });
+  assert.equal(nextLabel(lane({ item: { isActiveRepo: true } })), "Answer #13");
+  assert.equal(nextLabel(lane({ item: { isActiveRepo: false } })), "Answer api #13");
+  assert.equal(
+    nextLabel(lane({ item: { isActiveRepo: true } }), { manyRepos: true }),
+    "Answer api #13",
+  );
+  assert.equal(nextLabel(lane({ repoName: "", number: null, tag: "Notes" })), "Answer Notes");
 });
 
 test("among equals the open project's lanes come first, and nothing else is stepped to", () => {

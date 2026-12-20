@@ -27,13 +27,15 @@ import {
 } from "./runs-overview.js";
 import {
   buildItemTimeline,
+  elsewhereMergeId,
   evaluatePostedPrReview,
   isEmbeddablePipeline,
   prMergeKey,
   summarizePostFixReview,
 } from "./timeline-model.js";
-import { mergesElsewhere } from "./hub-model.js";
 import { planTag } from "./plan-helpers.js";
+
+export { elsewhereMergeId };
 
 // Resolves the effective PR record across active-repo `Thread.pullRequest` (which carries
 // `lastPushed` + `thread.tip`, not `hasUnpushedCommits`) and `HubPipelineSummary.pullRequest`.
@@ -497,29 +499,6 @@ export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = n
     if (item.kind === "pr") return prMergeKey(item, localPipelineIds);
   }
   return null;
-}
-
-// The thread that merges the pull request of item `item`, of a repository that is not open, in
-// place (issue #311), by its id, or null: as `availableEmbeddedKeyForStage` picks for the open
-// project, a writable pipeline of the pull request, else the issue's pipeline whose thread
-// opened it (`openedBy`), read from their summaries (`mergesElsewhere`). Only for the pull
-// request the stage shows: an issue's pipeline may have opened another one.
-export function elsewhereMergeId(item) {
-  if (!item || item.isActiveRepo) return null;
-  const prHub = item.kind === "pr" ? item.hubItem : item.linkedPrItem;
-  const writable = (pipe) => (pipe?.writablePr ? pipe : null);
-  const candidates =
-    item.kind === "pr"
-      ? [writable(item.pipeline), item.openedBy]
-      : item.kind === "issue"
-        ? [writable(item.prReviewPipeline), item.pipeline]
-        : [];
-  const pipe = candidates.find(
-    (each) =>
-      mergesElsewhere(each) &&
-      (!prHub || Number(prNumberOf(each.pullRequest.url)) === prHub.number),
-  );
-  return pipe?.id ?? null;
 }
 
 // Every builder below returns `{ nodes, acts }`: what the stage shows, and the dock's actions

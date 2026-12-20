@@ -1854,7 +1854,8 @@ test("with two repositories, Space and Next go to web's answer before api's fail
   // The dock's Next leads to web's answer.
   const next = hub.locator(".hub-home .dock-main");
   await next.filter({ hasText: "Answer" }).waitFor();
-  assert.match(await next.textContent(), /#11/);
+  // Another repository's issue is named with its repository: api#11 and web#11 may both be (#341).
+  assert.match(await next.textContent(), /Answer web #11/);
 
   // So does Space, and the focus goes with it, onto the item's title.
   await page.evaluate(() => document.activeElement?.blur());
@@ -2277,6 +2278,10 @@ test("with two repositories, the one not open merges its pull request in place, 
   await mergeBtn.waitFor();
   assert.equal(await dock.getByText("Switch to api").count(), 0, "no switch offered");
   assert.equal(await dock.getByText("Merge…").count(), 0);
+  // The stage says the merge it offers, not GitHub's (#341).
+  const says = await hub.locator(".spine-say").textContent();
+  assert.match(says, /Regular merge commit/);
+  assert.doesNotMatch(says, /Merge it on GitHub/);
   const twice = async () => {
     await mergeBtn.click();
     assert.equal((await mergeBtn.textContent()).trim(), "Confirm merge");
@@ -8684,6 +8689,59 @@ test("Hub deletes a Done item and Work Tree clears safe Done items from UI and d
 
   const after = await api("api/runs");
   assert.deepEqual(after.runs, []);
+  assert.deepEqual(askedGone, [], "a deleted run's log was asked for");
+});
+
+// #341: a thread of two runs deleted from its own page, another thread's run the latest. The
+// page draws while it reads the run list again; nothing asks for the deleted runs' logs.
+test("a thread deleted with its follow-up leaves no ask for the deleted runs' logs", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const ended = (id) =>
+    until(
+      page,
+      async (run) => {
+        const res = await fetch(`api/run?id=${run}`);
+        return res.ok && (await res.json()).status === "ended";
+      },
+      id,
+    );
+  const send = async (text) => {
+    const note = await addNote(api, text);
+    await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  };
+  await send("First finished item.");
+  await ended("R1");
+  await api("api/run/follow", { method: "POST", body: JSON.stringify({ of: "R1", text: "more" }) });
+  await ended("R2");
+  await send("Second finished item.");
+  await ended("R3");
+
+  await openWorkView(page);
+  await openLane(page, "thread:R1");
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator(".runs-more-btn").click();
+  await view.locator('button[data-focus-key="discard:R1"]:not(:disabled)').waitFor();
+  // A run is read once by the page from here on; a deleted one never again.
+  const askedGone = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (response.status() === 404 && url.pathname.endsWith("/api/run")) askedGone.push(url.search);
+  });
+  const deleteBtn = view.locator('.runs-delete-btn[data-delete-work-id="R1"]');
+  await clickThenRedraw(page, deleteBtn);
+  const deleted = page.waitForResponse((response) => response.url().endsWith("/api/work/delete"));
+  await view.getByRole("button", { name: "Confirm Delete" }).click();
+  // The delete names the runs it removed, for the page to stop asking for them at once.
+  assert.deepEqual((await (await deleted).json()).deletedRuns, ["R1", "R2"]);
+  await page.locator("#hub .hub-home").waitFor({ state: "visible" });
+  await until(page, async () => {
+    const runs = await fetch("api/runs").then((res) => res.json());
+    return !runs.runs.includes("R1") && !runs.runs.includes("R2");
+  });
+  // The notes sent in them still name them: the tray draws them.
+  await page.locator("#toggle-files").click();
+  await page.locator("#tab-notes").click();
+  await page.waitForTimeout(500);
   assert.deepEqual(askedGone, [], "a deleted run's log was asked for");
 });
 

@@ -264,6 +264,7 @@ export function runsView({
       });
       if (!response.ok) throw new Error(await response.text());
       const report = await response.json();
+      runs.deleted(report?.deletedRuns);
       if (
         ui.selectedKey &&
         (ui.selectedKey === `pipeline:${id}` ||
@@ -297,6 +298,7 @@ export function runsView({
       });
       if (!response.ok) throw new Error(await response.text());
       const report = await response.json();
+      runs.deleted(report?.deletedRuns);
       ui.detailDigest = null;
       await Promise.all([runs.reload(), pipelineGate.sync()]);
       onListChange();

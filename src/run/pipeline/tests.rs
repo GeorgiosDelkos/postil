@@ -2340,6 +2340,11 @@ fn delete_work_item_removes_finished_pipeline_logs_diff_and_refuses_active() {
     let report = runner.delete_work_item("R1").unwrap();
     assert_eq!(report.removed_pipelines, 1);
     assert_eq!(report.removed_runs, 2);
+    assert_eq!(
+        report.deleted_runs,
+        ["R1", "R2"],
+        "named for the page to stop asking"
+    );
     assert!(report.freed_bytes > 0);
     assert!(runner.pipeline("R1").is_none());
     assert!(!runs_dir.join("R1.jsonl").exists());
@@ -2466,6 +2471,7 @@ fn clear_done_work_sweeps_safe_done_items_and_orphans_while_preserving_active_an
     assert_eq!(report.removed_pipelines, 1, "only R2 pipeline cleared");
     assert_eq!(report.removed_threads, 2, "R2 and R5 threads cleared");
     assert_eq!(report.removed_runs, 3, "R2, R5, and orphaned R6 cleared");
+    assert_eq!(report.deleted_runs, ["R2", "R5", "R6"]);
     assert_eq!(report.kept_unapplied, 1, "R1 unapplied worktree kept");
     assert!(report.freed_bytes > 0);
     assert!(runs_dir.join("R7.jsonl").exists(), "unreadable R7 kept");

@@ -855,6 +855,16 @@ export function repoNameOf(path) {
   );
 }
 
+// What the confirmation says of lane `lane` started for item `number`: in the open project,
+// "Started Easy lane for #7"; in another repository's background runner (`repoName`), the same
+// with that repository and where it runs, "Started Easy lane for api #7 in the background". One
+// form for both, the lane named as the lane picker names it (#341).
+export function startedLaneSays(lane, number, repoName = "") {
+  const where = repoName ? `${repoName} #${number}` : `#${number}`;
+  const after = repoName ? " in the background" : "";
+  return `Started ${laneLabel(lane)} lane for ${where}${after}`;
+}
+
 // What the confirmation says of work started in another repository's background runner
 // (issue #301), from the request's `body`, the route's `path` and the server's `answer`.
 export function backgroundStartSays(path, body, answer, repoName) {
@@ -863,7 +873,7 @@ export function backgroundStartSays(path, body, answer, repoName) {
     return `Merging the base branch into ${where} in the background`;
   }
   if (path === "api/lane/retry") return `Retrying ${answer?.id ?? body.pipeline} in ${repoName}`;
-  return `Started ${laneLabel(answer?.lane ?? body.lane)} lane for ${where} in the background`;
+  return startedLaneSays(answer?.lane ?? body.lane, body.number, repoName);
 }
 
 // Where work started in the background goes on, to open with Open: a start's or a retry's

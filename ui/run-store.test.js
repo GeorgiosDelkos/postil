@@ -926,6 +926,51 @@ test("a run deleted since the list named it is not asked for, and one listed aga
   assert.deepEqual(asked, ["api/run?id=R1"]);
 });
 
+// #341: a thread deleted, the page draws while it reads the list again (its notes name the
+// thread's runs): the runs the delete named are not asked for, though the list did not yet
+// drop them.
+test("runs a delete named are not asked for while the list is read again", async (t) => {
+  let runs = ["R3", "R2", "R1"];
+  const asked = [];
+  let listed = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url === "api/runs") {
+      listed += 1;
+      return new Response(JSON.stringify({ runs, index: [] }));
+    }
+    if (url.startsWith("api/run?id=")) {
+      asked.push(url);
+      const id = new URL(url, "http://x/").searchParams.get("id");
+      if (!runs.includes(id)) return new Response("gone", { status: 404 });
+      return new Response(JSON.stringify({ id, status: "ended", entries: [] }));
+    }
+    return new Response("null");
+  });
+  const store = runStore({
+    render() {},
+    onChange() {},
+    onLoaded() {},
+    onError: (text) => assert.fail(text),
+  });
+  await store.reload();
+  store.byId("R1");
+  store.byId("R2");
+  await settle();
+  asked.length = 0;
+
+  runs = ["R3"];
+  store.deleted(["R1", "R2"]);
+  const reading = store.reload();
+  // Drawn before the list is read again.
+  assert.equal(store.byId("R1"), null);
+  assert.equal(store.byId("R2"), null);
+  await reading;
+  await settle();
+  assert.deepEqual(asked, [], "a deleted run's log is not asked for");
+  assert.equal(store.failure("R2"), "the run was deleted");
+  assert.ok(listed >= 2, "the list is read again");
+});
+
 test("a thread's context fill is read again on every pass, and goes with its agent", async (t) => {
   const run = { id: "R1", notes: ["N1"], prompt: "p", status: "ended", total: 1, entries: [] };
   let contexts = [{ thread: "R1", run: "R1", used: 62, size: 100 }];

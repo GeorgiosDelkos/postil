@@ -9,7 +9,9 @@ import { selectedUnpublishedSubIssues } from "./plan-helpers.js";
 import { isLive, waitsToSend } from "./run.js";
 import { isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { reviewOf } from "./status.js";
-import { buildItemTimeline } from "./timeline-model.js";
+import { buildItemTimeline, mergesElsewhere } from "./timeline-model.js";
+
+export { mergesElsewhere };
 
 const MAX_CHAIN_NODES = 256;
 
@@ -333,16 +335,6 @@ function shouldSynthesizeMissingPipeline(pipe, thread, pinnedPipelineIds = null)
 export function opensHere(pipeline, thread) {
   if (!pipeline?.id || pipeline.runsElsewhere || thread?.id !== pipeline.id) return false;
   return Boolean(thread.pullRequest) && ["open", "evicted"].includes(thread.state);
-}
-
-// Whether `pipeline`, of a repository that is not open (its `HubPipelineSummary`, as the Hub
-// reads no thread there), can merge the pull request its thread opened, in place (issue #311):
-// a pipeline of this Postil, not run by another, its thread open or evicted and that pull
-// request open. The server refuses all the same what it finds otherwise.
-export function mergesElsewhere(pipeline) {
-  if (!pipeline?.id || pipeline.runsElsewhere) return false;
-  const works = ["open", "evicted"].includes(pipeline.threadState);
-  return works && pipeline.pullRequest?.state === "open";
 }
 
 // Whether the open project, `open` (`api/repo`'s reply), is off the Hub that lists `repos`

@@ -30,6 +30,9 @@ pub(crate) struct WorkCleanupReport {
     pub(crate) removed_runs: usize,
     pub(crate) freed_bytes: u64,
     pub(crate) kept_unapplied: usize,
+    /// The ids of the run logs removed, sorted: the page stops asking for them at once, before
+    /// it reads the run list again (issue #341).
+    pub(crate) deleted_runs: Vec<String>,
 }
 
 /// How the engineer ends a thread (docs/design.md, "Ending a thread").
@@ -657,6 +660,7 @@ impl Runner {
         let (deleted_runs, run_bytes) = remove_run_logs(&dir, &target_runs)?;
         report.removed_runs = deleted_runs.len();
         report.freed_bytes = report.freed_bytes.saturating_add(run_bytes);
+        report.deleted_runs = sorted(&deleted_runs);
         remove_thread_lock(&dir, id);
         drop(lock_guard);
         lock(&self.pull_work).remove(id);
@@ -871,6 +875,7 @@ impl Runner {
         let (deleted_runs, run_bytes) = remove_run_logs(&dir, &orphan_targets)?;
         report.removed_runs = deleted_runs.len();
         report.freed_bytes = report.freed_bytes.saturating_add(run_bytes);
+        report.deleted_runs = sorted(&deleted_runs);
 
         self.evict_run_caches(&deleted_runs);
         if let Some(home) = self.home.as_deref() {
@@ -1129,6 +1134,13 @@ fn expand_linked_runs(dir: &Path, ids: &mut HashSet<String>) {
 
 /// Removes every `R*.jsonl` file in `dir` whose id is in `targets`, returning deleted ids and
 /// total bytes freed. Missing files are skipped cleanly.
+/// `ids`, sorted, for a report that reads the same whatever order the logs were removed in.
+fn sorted(ids: &[String]) -> Vec<String> {
+    let mut ids = ids.to_vec();
+    ids.sort();
+    ids
+}
+
 fn remove_run_logs(dir: &Path, targets: &HashSet<String>) -> Result<(Vec<String>, u64)> {
     let mut deleted = Vec::new();
     let mut freed_bytes = 0u64;
