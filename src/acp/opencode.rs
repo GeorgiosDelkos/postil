@@ -33,10 +33,11 @@
 //! itself. So OpenCode is started with `OPENCODE_DISABLE_PROJECT_CONFIG`, which keeps out
 //! layer 3, the repository's `.opencode` folders and its `AGENTS.md`, and Postil puts back
 //! only what it has vetted, in its content ([`vetted_layer`]): the repository's `permission`,
-//! `tools` and `default_agent`, its agents and modes, field by field from a fixed list
-//! ([`AGENT_FIELDS`]), and its `AGENTS.md` (or `CLAUDE.md`, `CONTEXT.md`) as instructions
-//! ([`instruction_files`]). An agent that reads the engineer's environment (`{env:...}`) or a
-//! file outside the repository (`{file:...}`) is left out.
+//! `tools`, `default_agent`, `model` and `small_model`, its agents and modes, field by field
+//! from a fixed list ([`AGENT_FIELDS`]), and its `AGENTS.md` (or `CLAUDE.md`, `CONTEXT.md`) as
+//! instructions ([`instruction_files`]). An agent that reads the engineer's environment
+//! (`{env:...}`) or a file outside the repository (`{file:...}`, a link out), and an
+//! instruction file that links out, are left out.
 //!
 //! Postil's content is then the repository's vetted part, the engineer's own
 //! `OPENCODE_CONFIG_CONTENT` over it, and these rules laid over both: each rule of the merged
@@ -465,6 +466,11 @@ fn front_matter(text: &str) -> Result<Option<Json>, ()> {
         }
         fields.set(&key, value);
     }
+    // A double-quoted scalar's escape (`"\u007bfile:./a}"`) spells a substitution the text
+    // does not show, which OpenCode would replace in Postil's content.
+    if substitutes(&fields) {
+        return Err(());
+    }
     Ok(Some(fields))
 }
 
@@ -777,8 +783,13 @@ fn configuration_named_in_repository(sources: &Sources) -> Result<(), String> {
         ("OPENCODE_CONFIG", &sources.file),
         ("OPENCODE_CONFIG_DIR", &sources.dir),
     ] {
+        // OpenCode opens the path as it is, so the system follows a link before a `..` after
+        // it, where `real_path` takes the `..` out first: either way in the repository refuses.
+        let opened = |path: &Path| {
+            fs::canonicalize(path).is_ok_and(|real| in_repository(&real, &sources.top))
+        };
         if let Some(path) = path
-            && in_repository(path, &sources.top)
+            && (in_repository(path, &sources.top) || opened(path))
         {
             return Err(format!(
                 "{name} names {}, in the repository, whose configuration can start plugins and \
@@ -1026,6 +1037,11 @@ fn vetted_project(sources: &Sources, unreadable: &mut bool) -> Json {
             let Some(text) = text else {
                 continue;
             };
+            // A link out of the repository (`agent/x.md` to `~/.ssh/id_ed25519`) would put
+            // that file's text in a prompt.
+            if !in_repository(&file, &sources.top) {
+                continue;
+            }
             if front_matter(&text).is_err() {
                 *unreadable = true;
                 continue;
@@ -1075,8 +1091,9 @@ fn agent_name(folder: &Path, kind: &str, file: &Path) -> String {
 
 /// What Postil puts back of `layer`, a configuration file of the repository's in `folder`:
 /// its `permission`, `tools` and `default_agent` as they are (a rule given by a file or a
-/// variable was refused before), and its agents and modes as [`vetted_agent`] keeps them.
-/// The rest, its plugins and MCP servers among it, is left out.
+/// variable was refused before), its `model` and `small_model` when they name no file or
+/// variable, and its agents and modes as [`vetted_agent`] keeps them. The rest, its plugins,
+/// MCP servers and providers among it, is left out.
 fn vetted_layer(layer: &Json, folder: &Path, sources: &Sources) -> Json {
     let mut vetted = Json::object();
     let Json::Object(fields) = layer else {
@@ -1085,6 +1102,17 @@ fn vetted_layer(layer: &Json, folder: &Path, sources: &Sources) -> Json {
     for (key, value) in fields {
         match key.as_str() {
             "permission" | "tools" | "default_agent" => vetted.set(key, value.clone()),
+            // A model the engineer's own providers serve, by name: no provider of the
+            // repository's, which could send the engineer's key elsewhere (`baseURL`) or
+            // install a package (`npm`).
+            "model" | "small_model" => {
+                if let Json::String(model) = value
+                    && !model.contains("{env:")
+                    && !model.contains("{file:")
+                {
+                    vetted.set(key, value.clone());
+                }
+            }
             "agent" | "mode" => {
                 let Json::Object(agents) = value else {
                     continue;
@@ -1181,8 +1209,8 @@ fn files_made_absolute(value: &Json, folder: &Path, sources: &Sources) -> Option
 /// its front matter in [`AGENT_FIELDS`], each a plain scalar or a block mapping, and its body
 /// as `prompt`; a mode's (`mode`) as `primary`. `None` for one Postil does not put back: front
 /// matter this reader does not follow, a number field that is no number, or text holding
-/// `{env:...}` or `{file:...}`, which OpenCode does not replace in a Markdown file but would
-/// in Postil's content.
+/// `{env:...}` or `{file:...}`, as written or by an escape, which OpenCode does not replace
+/// in a Markdown file but would in Postil's content.
 fn vetted_markdown(text: &str, mode: bool) -> Option<Json> {
     if text.contains("{env:") || text.contains("{file:") {
         return None;
@@ -1245,14 +1273,17 @@ fn vetted_markdown(text: &str, mode: bool) -> Option<Json> {
     if mode {
         agent.set("mode", Json::String("primary".to_owned()));
     }
-    Some(agent)
+    // The text may hide one behind a double-quoted scalar's escape
+    // (`description: "\u007benv:GITHUB_TOKEN}"`), which OpenCode would replace in the content.
+    let written = agent.text();
+    (!written.contains("{env:") && !written.contains("{file:")).then_some(agent)
 }
 
 /// The repository's instruction files OpenCode reads, which `OPENCODE_DISABLE_PROJECT_CONFIG`
 /// keeps out, as absolute paths for Postil's content to put back: every `AGENTS.md` from the
 /// working directory up to the repository's top, nearest first, else every `CLAUDE.md` (unless
-/// the engineer turned those off), else every `CONTEXT.md`. A path Postil's content cannot
-/// hold unchanged is left out.
+/// the engineer turned those off), else every `CONTEXT.md`. One that links out of the
+/// repository, and a path Postil's content cannot hold unchanged, are left out.
 fn instruction_files(sources: &Sources) -> Vec<String> {
     let mut kinds = vec!["AGENTS.md"];
     if sources.claude_md {
@@ -1264,7 +1295,8 @@ fn instruction_files(sources: &Sources) -> Vec<String> {
             .project
             .iter()
             .map(|folder| folder.join(kind))
-            .filter(|path| path.is_file())
+            // A link out of the repository would put another file in every prompt, unasked.
+            .filter(|path| path.is_file() && in_repository(path, &sources.top))
             .filter_map(|path| path.to_str().map(str::to_owned))
             .collect();
         if !found.is_empty() {

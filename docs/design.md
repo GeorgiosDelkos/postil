@@ -825,13 +825,16 @@ reads it. The kind is new to the events file, so the file is version 3 from then
 that waits for the engineer"). Hub evaluations, which run no `Run`, are not followed.
 
 The call is said with its token-like text masked (`src/redact.rs`, issue #331): tokens that
-name themselves (`ghp_`, `gho_`, `ghs_`, `github_pat_`, `glpat-`, `sk-`, Slack's), `Bearer` and
-`Authorization:` credentials, the values of flags, variables, headers and JSON keys whose
-names say they are secrets (`--token`, `--password`, `GITHUB_TOKEN=`, `x-access-token:`), and
-a URL's user information, each replaced by `***`, in the run's entry, the Activity entry, the
+name themselves (GitHub's, GitLab's, `sk-`, Slack's, npm's, `AKIA`, `AIza`, Stripe's, `hf_`),
+`Bearer` and `Authorization:` credentials, the values of flags, variables, headers, query
+parameters and JSON keys whose names say they are secrets (`--token`, `--password`,
+`GITHUB_TOKEN=`, `x-access-token:`, `?password=`), `-u user:password`, a `.netrc` line's
+password, a private key block, and a URL's user information, each replaced by `***`, in the run's entry, the Activity entry, the
 events file and the notification, and in the Activity entry and notification of a request
 too; the rest of the command stays. The run's own transcript keeps the command as the agent
-sent it.
+sent it. It is a list, not a proof: a secret with no telling name or prefix (`mysql -pX`, a
+bare AWS secret key, one encoded in base64 or in a URL's escapes) stays. A command is read
+once through, so a long one takes no longer than its length says.
 
 ##### Repository code in OpenCode
 
@@ -853,7 +856,9 @@ Postil starts OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG`, and puts back, in
 `OPENCODE_CONFIG_CONTENT`, only what it vetted of the repository's (`vetted_layer`):
 
 - its `permission`, `tools` and `default_agent`, whose gated `allow` rules ask as the
-  engineer's do;
+  engineer's do, and its `model` and `small_model` by name (a model of the engineer's own
+  providers; no provider of the repository's, which could send the engineer's key to another
+  `baseURL` or install a package);
 - its agents and modes, from its `opencode.json(c)` files and its `.opencode` folders' JSON
   and Markdown, field by field from OpenCode's own list (`model`, `variant`, `temperature`,
   `top_p`, `prompt`, `tools`, `disable`, `description`, `mode`, `hidden`, `options`, `color`,
@@ -862,23 +867,29 @@ Postil starts OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG`, and puts back, in
   only for a file in the repository. An agent that holds `{env:…}`, which would put the
   engineer's environment in a prompt, or a file outside the repository, a Markdown agent
   whose text holds `{env:…}` or `{file:…}` (OpenCode does not replace them in Markdown, but
-  would in the content), and one whose front matter this reader does not follow, are left
-  out;
+  would in the content), also spelled by a double-quoted scalar's escape (`"\u007benv:X}"`,
+  which in a rule makes every agent ask), one that links out of the repository, and one
+  whose front matter this reader does not follow, are left out;
 - its instruction files as OpenCode finds them: every `AGENTS.md` from the working directory
   up to the repository's top, else every `CLAUDE.md` (unless the engineer turned those off),
-  else every `CONTEXT.md`, as absolute `instructions` after the engineer's own.
+  else every `CONTEXT.md`, as absolute `instructions` after the engineer's own; one that
+  links out of the repository is left out.
 
 It fails closed: OpenCode reads nothing of the repository's but what Postil wrote, so a
 feature OpenCode adds later is kept out too, and a file Postil cannot read makes every agent
 ask for every tool, as before. The engineer's own `OPENCODE_DISABLE_PROJECT_CONFIG` puts back
 nothing, instructions neither. `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR` are read even with
 it, so OpenCode is not started (the run fails, saying why) when either names a path in the
-repository; a relative one is read from the agent's working directory, as OpenCode reads it.
+repository, read both as written and as the system opens it (a link, then `..`); a relative
+one is read from the agent's working directory, as OpenCode reads it.
 
 What it costs: the repository's plugins, custom tools, MCP servers, language servers,
-formatters, commands (`.opencode/command`), skills in `.opencode`, its model and provider
-settings, its own `instructions` list and every other setting are gone from OpenCode under
-Postil, as are agent fields outside the list. The rule order can differ from OpenCode's own
+formatters, commands (`.opencode/command`), skills in `.opencode`, its provider settings, its
+own `instructions` list and every other setting are gone from OpenCode under Postil, as are
+agent fields outside the list. OpenCode's own formatters and language servers are off unless
+the engineer's configuration turns them on; when it does, they run the repository's tools
+(its `prettier` and that tool's configuration, `rust-analyzer`'s build scripts) as they
+would in a terminal. The rule order can differ from OpenCode's own
 where the repository's rules and those of `~/.opencode` or `OPENCODE_CONFIG_DIR` name the same
 tools, as the repository's now come after them; a gated `allow` asks either way. The other
 choice, refusing to start in a repository that ships plugins or MCP servers, would have to
@@ -1942,7 +1953,7 @@ Mac. Antigravity runs through its CLI, `agy`, which replaced the older `gemini` 
 | Codex | `codex` | `npx -y @zed-industries/codex-acp` | Adapter. A session on `full-access` is set to `auto`, one that only reads to `read-only`. |
 | Antigravity | `agy` | `agy acp` | Native (`initialize` and `session/new` checked 2026-11-26, agy 1.5.18). Each session is set to the `default` mode. |
 | Grok | `grok` | `grok agent stdio` | Native (checked 2026-11-22). Started with `GROK_AUTO_PERMISSION_MODE=false`, and a reopened session gets a second session beside it, so it asks for its tool calls, and, in a run that only reads, with `--disable-web-search` and `--no-leader` ("ACP integration", "Agents that ask"). |
-| OpenCode | `opencode` | `opencode acp` | Native. Started with `OPENCODE_CONFIG_CONTENT` rules that make it ask for edits, commands and fetches, and with `OPENCODE_DISABLE_PROJECT_CONFIG`, so no code of the repository's runs in it ("Repository code in OpenCode"). |
+| OpenCode | `opencode` | `opencode acp` | Native. Started with `OPENCODE_CONFIG_CONTENT` rules that make it ask for edits, commands and fetches, and with `OPENCODE_DISABLE_PROJECT_CONFIG`, so no plugin, tool or MCP server of the repository's runs in it ("Repository code in OpenCode"). |
 
 Cursor's CLI (`cursor-agent`) had no ACP mode on 2026-11-22, so it is not in the catalog.
 

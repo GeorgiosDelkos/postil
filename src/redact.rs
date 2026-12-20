@@ -6,10 +6,12 @@
 const MASK: &str = "***";
 
 /// The prefixes of tokens that name themselves, with the fewest characters that must follow
-/// for one to count: GitHub's (`ghp_` and the rest, `github_pat_`), GitLab's (`glpat-`),
-/// the model vendors' API keys (`sk-`, `sk-ant-`, `sk-proj-`) and Slack's (`xox?-`). `sk-` wants
-/// more, as words such as `sk-learn` start with it.
-const PREFIXES: [(&str, usize); 11] = [
+/// for one to count: GitHub's (`ghp_` and the rest, `github_pat_`), GitLab's (`glpat-` and
+/// the others), the model vendors' API keys (`sk-`, `sk-ant-`, `sk-proj-`, Hugging Face's
+/// `hf_`), Slack's (`xox?-`, `xapp-`), npm's (`npm_`), AWS access key ids (`AKIA`, `ASIA`),
+/// Google's API keys (`AIza`) and Stripe's (`sk_live_`, `rk_live_`). `sk-` wants more, as
+/// words such as `sk-learn` start with it.
+const PREFIXES: [(&str, usize); 24] = [
     ("github_pat_", 8),
     ("ghp_", 8),
     ("gho_", 8),
@@ -17,11 +19,32 @@ const PREFIXES: [(&str, usize); 11] = [
     ("ghu_", 8),
     ("ghr_", 8),
     ("glpat-", 8),
+    ("gldt-", 8),
+    ("glrt-", 8),
+    ("glptt-", 8),
     ("sk-", 16),
+    ("hf_", 24),
     ("xoxb-", 8),
     ("xoxp-", 8),
     ("xoxa-", 8),
+    ("xoxe-", 8),
+    ("xoxs-", 8),
+    ("xapp-", 8),
+    ("npm_", 24),
+    ("AKIA", 16),
+    ("ASIA", 16),
+    ("AIza", 24),
+    ("sk_live_", 16),
+    ("rk_live_", 16),
 ];
+
+/// The longest name of a flag, a variable, a header or a key looked at ([`secret_at`]): a
+/// longer run of name characters is none, so that a command of them (`a-a-a-…`) is read in
+/// a time that grows with its length, not with its square.
+const MAX_NAME: usize = 64;
+
+/// The farthest back a `.netrc`'s `login` is looked for before its `password` ([`netrc`]).
+const NETRC_LOOKBACK: usize = 256;
 
 /// The words that make a flag (`--token`), a variable (`GITHUB_TOKEN=`), a header
 /// (`PRIVATE-TOKEN:`) or a JSON key (`"password":`) name a secret, lowercase.
@@ -69,6 +92,9 @@ fn secret_at(text: &str, at: usize) -> Option<(usize, String)> {
     if rest.starts_with("://") {
         return userinfo(text, at + 3).map(|end| (end, format!("://{MASK}@")));
     }
+    if rest.starts_with("-----BEGIN ") {
+        return private_key(text, at);
+    }
     let bytes = text.as_bytes();
     let starts_word = at == 0 || !word_byte(bytes[at - 1]);
     if !starts_word || (!word_byte(bytes[at]) && bytes[at] != b'-') {
@@ -87,8 +113,12 @@ fn secret_at(text: &str, at: usize) -> Option<(usize, String)> {
     }
     let name_len = rest
         .bytes()
+        .take(MAX_NAME + 1)
         .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         .count();
+    if name_len > MAX_NAME {
+        return None;
+    }
     let name = &rest[..name_len];
     let lower = name.to_ascii_lowercase();
     let after = at + name_len;
@@ -96,8 +126,20 @@ fn secret_at(text: &str, at: usize) -> Option<(usize, String)> {
         return masked_value(text, after, Blanks::Needed, false)
             .map(|(end, value)| (end, format!("{name}{value}")));
     }
+    if lower == "-u" || lower == "--user" {
+        return user_password(text, at, name_len);
+    }
+    if lower == "password" && matches!(bytes.get(after), Some(b' ' | b'\t')) {
+        return netrc(text, at, after);
+    }
     if let Some(flag) = lower.strip_prefix("--") {
-        if !secret_name(flag) {
+        // `--password-stdin` and `--token-file path` take no secret.
+        let names_a_place = [
+            "-stdin", "-file", "_file", "-path", "_path", "-env", "_env", "-dir",
+        ]
+        .iter()
+        .any(|end| flag.ends_with(end));
+        if !secret_name(flag) || names_a_place {
             return None;
         }
         return match bytes.get(after) {
@@ -135,9 +177,90 @@ fn word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// Whether `name`, lowercase, names a secret ([`SECRET_NAMES`]).
+/// Whether `name`, lowercase, names a secret ([`SECRET_NAMES`]); `tokens` counts them
+/// (`--max-tokens 100`).
 fn secret_name(name: &str) -> bool {
+    let name = name.replace("tokens", "");
     SECRET_NAMES.iter().any(|word| name.contains(word))
+}
+
+/// A private key block at byte `at` of `text` (`-----BEGIN OPENSSH PRIVATE KEY-----`), as
+/// `(end, replacement)`: its first line kept, the rest masked through its `-----END …-----`
+/// line, or to the end of `text` when it has none.
+fn private_key(text: &str, at: usize) -> Option<(usize, String)> {
+    const CLOSE: &[u8] = b"PRIVATE KEY-----";
+    // Its first line, of 80 bytes at most, so that many `-----BEGIN ` are read quickly.
+    let window = &text.as_bytes()[at..text.len().min(at + 80)];
+    let line = window.split(|byte| *byte == b'\n').next().unwrap_or(window);
+    let close = line.windows(CLOSE.len()).position(|part| part == CLOSE)?;
+    // Past ASCII it matched, so on a character's boundary.
+    let body = at + close + CLOSE.len();
+    if text[body..].starts_with(MASK) {
+        return None;
+    }
+    let end = match text[body..].find("-----END ") {
+        Some(found) => {
+            let footer = body + found + "-----END ".len();
+            text[footer..]
+                .find("-----")
+                .map_or(text.len(), |dashes| footer + dashes + "-----".len())
+        }
+        None => text.len(),
+    };
+    Some((end, format!("{}{MASK}", &text[at..body])))
+}
+
+/// The password of `-u user:password` or `--user=user:password` (curl's and others'), the flag
+/// `name_len` bytes long at byte `at` of `text`: the user kept, the password masked. `None`
+/// when the value holds no `:` (`sort -u file`).
+fn user_password(text: &str, at: usize, name_len: usize) -> Option<(usize, String)> {
+    let bytes = text.as_bytes();
+    let mut start = at + name_len;
+    if bytes.get(start) == Some(&b'=') {
+        start += 1;
+    } else {
+        let blanks = text[start..]
+            .bytes()
+            .take_while(|byte| *byte == b' ' || *byte == b'\t')
+            .count();
+        if blanks == 0 {
+            return None;
+        }
+        start += blanks;
+    }
+    let quote = matches!(bytes.get(start), Some(b'"' | b'\''));
+    let value_at = start + usize::from(quote);
+    let len = text[value_at..]
+        .bytes()
+        .take_while(|byte| !ends_value(*byte))
+        .count();
+    let value = &text[value_at..value_at + len];
+    let colon = value.find(':')?;
+    // A user and group (`docker run -u 1000:1000`) is no password.
+    let ids = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if ids(&value[..colon]) && ids(&value[colon + 1..]) {
+        return None;
+    }
+    let secret_at = value_at + colon + 1;
+    let end = value_at + len;
+    (end > secret_at).then(|| (end, format!("{}{MASK}", &text[at..secret_at])))
+}
+
+/// The password of a `.netrc` line (`machine h login me password x`), at the word `password`
+/// at byte `at` of `text`, which ends at `after`: only where `login` comes shortly before it
+/// on its line, as `password` alone is a common word (`grep -r password src/`).
+fn netrc(text: &str, at: usize, after: usize) -> Option<(usize, String)> {
+    let mut from = at.saturating_sub(NETRC_LOOKBACK);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    let before = &text[from..at];
+    let line = before.rsplit('\n').next().unwrap_or(before);
+    if !line.split_whitespace().any(|word| word == "login") {
+        return None;
+    }
+    masked_value(text, after, Blanks::Needed, false)
+        .map(|(end, value)| (end, format!("{}{value}", &text[at..after])))
 }
 
 /// Whether `byte` ends a value that is not quoted.
@@ -306,8 +429,68 @@ mod tests {
                 "git -c http.extraheader='x-access-token:***' fetch",
             ),
         ] {
-            assert_eq!(tokens(command), kept, "{command}");
-            assert_eq!(tokens(kept), kept, "masking twice changes nothing: {kept}");
+            masks(command, kept);
+        }
+    }
+
+    /// `command` masked is `kept`, which masked again stays as it is.
+    fn masks(command: &str, kept: &str) {
+        assert_eq!(tokens(command), kept, "{command}");
+        assert_eq!(tokens(kept), kept, "masking twice changes nothing: {kept}");
+    }
+
+    /// Secrets of other kinds: in a query, npm's, AWS's and Google's keys, a user's password,
+    /// a `.netrc` line and a private key block.
+    #[test]
+    fn other_secrets_are_masked_too() {
+        for (command, kept) in [
+            (
+                "curl 'https://x.dev/login?user=me&password=hunter2&next=/'",
+                "curl 'https://x.dev/login?user=me&password=***&next=/'",
+            ),
+            (
+                "npm config set //registry.npmjs.org/:_authToken=npm_abcdefghijklmnopqrstuvwxyz0123",
+                "npm config set //registry.npmjs.org/:_authToken=***",
+            ),
+            (
+                "echo npm_abcdefghijklmnopqrstuvwxyz0123 > .npmrc",
+                "echo npm_*** > .npmrc",
+            ),
+            (
+                "aws configure set aws_access_key_id AKIAIOSFODNN7EXAMPLE",
+                "aws configure set aws_access_key_id AKIA***",
+            ),
+            (
+                "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG aws s3 ls",
+                "AWS_SECRET_ACCESS_KEY=*** aws s3 ls",
+            ),
+            (
+                "curl 'https://maps.googleapis.com/x?key=AIzaSyA1234567890abcdefghijklmnop'",
+                "curl 'https://maps.googleapis.com/x?key=AIza***'",
+            ),
+            (
+                "curl -u me:hunter2 https://x.dev",
+                "curl -u me:*** https://x.dev",
+            ),
+            (
+                "curl --user=me:hunter2 https://x.dev",
+                "curl --user=me:*** https://x.dev",
+            ),
+            (
+                "printf 'machine github.com login me password hunter2\\n' > ~/.netrc",
+                "printf 'machine github.com login me password ***' > ~/.netrc",
+            ),
+            (
+                "printf '-----BEGIN OPENSSH PRIVATE KEY-----\\nb3BlbnNzaC1rZXk\\n-----END OPENSSH \
+                 PRIVATE KEY-----\\n' > id",
+                "printf '-----BEGIN OPENSSH PRIVATE KEY-----***\\n' > id",
+            ),
+            (
+                "echo '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nIBAAK' | ssh-add -",
+                "echo '-----BEGIN RSA PRIVATE KEY-----***",
+            ),
+        ] {
+            masks(command, kept);
         }
     }
 
@@ -325,8 +508,37 @@ mod tests {
             "git clone https://github.com/o/r.git",
             "task-runner --tokens",
             "grep -r 'password' src/",
+            "grep -rn password src/",
+            "llm --max-tokens 100 'hi'",
+            "echo \"$P\" | docker login --password-stdin registry.io",
+            "deploy --token-file ./secrets/t",
+            "docker run -u 1000:1000 img",
+            "sort -u names.txt",
+            "git add -u",
+            "openssl genpkey -out key.pem && echo -----BEGIN CERTIFICATE-----",
         ] {
             assert_eq!(tokens(command), command);
+        }
+    }
+
+    /// A long command is read in a time that grows with its length: a run of name characters
+    /// (`a-a-a-…`) is not read again from each of its words.
+    #[test]
+    fn a_long_command_is_read_at_once() {
+        for text in [
+            "a-".repeat(200_000),
+            "--token ".repeat(50_000),
+            "-----BEGIN ".repeat(50_000),
+            "password ".repeat(50_000),
+        ] {
+            let started = std::time::Instant::now();
+            let _ = tokens(&text);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{:?} for {}…",
+                started.elapsed(),
+                &text[..20]
+            );
         }
     }
 }
