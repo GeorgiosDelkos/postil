@@ -65,6 +65,12 @@
   gap: 10px;
 }
 
+/* The card shrinks beside its tick: a long place would otherwise hold it at its content's
+   width and push it past the tray's edge. */
+.note-item:has(.note-tick) > .note {
+  min-width: 0;
+}
+
 .note-tick {
   flex: none;
   margin: 12px 0 0 2px;

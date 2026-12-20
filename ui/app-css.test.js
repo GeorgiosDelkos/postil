@@ -146,3 +146,8 @@ test("the Hub takes the window's width, and Code's rail keeps its column", () =>
   assert.equal(fallback("--sidebar-drawn-width"), 248);
   assert.doesNotMatch(css, /\nbody\.files-collapsed[^{]*\{\n\s*padding/);
 });
+
+test("a note card beside its send-step tick shrinks to fit the tray", () => {
+  assert.match(rule(".note-item:has(.note-tick)"), /display: flex;/);
+  assert.match(rule(".note-item:has(.note-tick) > .note"), /min-width: 0;/);
+});
