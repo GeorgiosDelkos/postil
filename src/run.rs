@@ -79,7 +79,7 @@ use events::{
     ends_merge_tool_call, is_destructive_tool_call, is_github_write_tool_call, is_merge_tool_call,
     permission_kinds,
 };
-pub(crate) use log::sanitize_denied_label;
+pub(crate) use log::{OpenRequest, RequestKind, sanitize_denied_label};
 pub(crate) use pull::OpenedPullRequest;
 use resume::ReopenFrom;
 #[cfg(test)]
@@ -187,6 +187,27 @@ pub(crate) enum PrChange<'a> {
     Ready,
     /// Pushed this commit to it.
     Pushed(&'a str),
+}
+
+/// Whether Autopilot is on now: turned off, it takes no further step of a pipeline it launched
+/// (`Runner::take_autopilot_step`).
+pub(crate) type AutopilotOnCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Told, with the repository's root, that a run there asks the engineer something nobody
+/// answered for them, or that its pipeline's stage was stopped as nobody answered in time
+/// ([`Runner::request_opened`]).
+pub(crate) type RunRequestCallback = Arc<dyn Fn(&Path, &RunRequest) + Send + Sync>;
+
+/// A request of a run left to the engineer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunRequest {
+    pub(crate) run_id: String,
+    pub(crate) request: OpenRequest,
+    /// The issue or pull request of the pipeline whose thread the run is in, if it is one's.
+    pub(crate) item: Option<(crate::lane::WorkKind, u64)>,
+    /// Set once its stage was stopped, nobody having answered within this long; `None` as it
+    /// is asked.
+    pub(crate) stopped_after: Option<Duration>,
 }
 
 /// Callback invoked once GitHub took a change of a thread's pull request, so that the Hub shows
@@ -359,6 +380,15 @@ pub(crate) struct Runner {
     /// immediately.
     pr_opened_callback: Mutex<Option<PrOpenedCallback>>,
     autopilot_ended_callback: Mutex<Option<AutopilotEndedCallback>>,
+    /// Asked before Autopilot's step of a pipeline it launched is taken; none wired reads as
+    /// on ([`Runner::set_autopilot_on_check`]).
+    autopilot_on: Mutex<Option<AutopilotOnCheck>>,
+    /// Told of each request a run leaves to the engineer, and of a stage stopped as nobody
+    /// answered it ([`Runner::request_opened`]).
+    request_callback: Mutex<Option<RunRequestCallback>>,
+    /// How long a pipeline's stage waits for the engineer's answer before it is stopped
+    /// ([`pipeline::ANSWER_WAIT`]; shorter in tests).
+    answer_wait: Mutex<Duration>,
     /// Optional Site-level callback fired after a thread's PR is pushed to or marked ready.
     pr_changed_callback: Mutex<Option<PrChangedCallback>>,
     /// The pipelines file's run ids, each with its pipeline's, as read at the stamp kept with
@@ -449,6 +479,9 @@ impl Runner {
             pr_merged_callback: Mutex::new(None),
             pr_opened_callback: Mutex::new(None),
             autopilot_ended_callback: Mutex::new(None),
+            autopilot_on: Mutex::new(None),
+            request_callback: Mutex::new(None),
+            answer_wait: Mutex::new(pipeline::ANSWER_WAIT),
             pr_changed_callback: Mutex::new(None),
             pipeline_runs_on_disk: Mutex::new(None),
             owner: Mutex::new(None),
@@ -500,6 +533,25 @@ impl Runner {
             cb(self.repo.root(), ended);
         }
         *lock(&self.autopilot_ended_callback) = Some(cb);
+    }
+
+    /// Wires what says whether Autopilot is on: a pipeline it launched that completes while it
+    /// is off has its step left to the engineer (`Runner::take_autopilot_step`).
+    pub(crate) fn set_autopilot_on_check(&self, check: AutopilotOnCheck) {
+        *lock(&self.autopilot_on) = Some(check);
+    }
+
+    /// Wires the callback told of each request a run leaves to the engineer, and of a stage
+    /// stopped as nobody answered it ([`Runner::request_opened`]).
+    pub(crate) fn set_request_callback(&self, cb: RunRequestCallback) {
+        *lock(&self.request_callback) = Some(cb);
+    }
+
+    /// Makes a pipeline's stage wait `wait` for the engineer's answer, from its next request
+    /// on, in place of [`pipeline::ANSWER_WAIT`].
+    #[cfg(test)]
+    pub(crate) fn set_answer_wait(&self, wait: Duration) {
+        *lock(&self.answer_wait) = wait;
     }
 
     /// Wires a Site-level callback invoked after a thread's PR is pushed to or marked ready.
@@ -2493,8 +2545,12 @@ impl Runner {
         };
         agent.answer_question(request, &reply)?;
         run.record(Entry::Reply { request, content });
+        let thread = slots.live_slot(id).map(|slot| slot.thread.id.clone());
         drop(slots);
         (self.notify)();
+        if let Some(thread) = thread {
+            self.request_closed(&thread);
+        }
         Ok(())
     }
 
@@ -2522,8 +2578,12 @@ impl Runner {
             request,
             option: Some(option.to_owned()),
         });
+        let thread = slots.live_slot(id).map(|slot| slot.thread.id.clone());
         drop(slots);
         (self.notify)();
+        if let Some(thread) = thread {
+            self.request_closed(&thread);
+        }
         Ok(())
     }
 

@@ -1034,6 +1034,26 @@ function planElsewhereCard(item, onSwitchRepo, waits = true) {
   });
 }
 
+// The stage of `item`, whose pipeline runs in another repository, where a run of it waits for
+// the engineer's answer (`pipeline.waiting`, src/hub/pipelines.rs): only that repository's page
+// can answer it, so the card says what is asked and leads there (issue #270).
+export function buildWaitsElsewhereCard(item, onSwitchRepo) {
+  const waiting = item.pipeline?.waiting;
+  const asks = waiting?.kind === "question" ? "Question" : "Permission needed";
+  const head = hero({
+    tone: "you",
+    icon: "alertCircle",
+    agent: waiting?.agent || null,
+    title: `Waits for your answer in ${item.repoName}`,
+    sub: [`${asks}: ${waiting?.title || "see the run"}`, waiting?.runId, item.pipeline?.id],
+  });
+  head.title = `Run ${waiting?.runId ?? ""} of pipeline ${item.pipeline?.id ?? ""} waits for you. Switch to ${item.repoName} to answer it there.`;
+  const acts = onSwitchRepo
+    ? [mainPill(`Switch to ${item.repoName}`, "arrowRight", onSwitchRepo, "cyan")]
+    : [];
+  return { nodes: [head], acts };
+}
+
 // An attached plan to open, a Plan Gate in another repository, or the offer to make a plan.
 // `gateElsewhere`: that gate is what the stage shows, though a plan is attached too.
 export function buildPlanBridgeStage(

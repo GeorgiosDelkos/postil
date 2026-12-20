@@ -64,7 +64,7 @@ fn file_uri_of(site: &Site, thread: &str, path: &str) -> String {
 }
 
 /// The run's first entry of `kind`.
-fn first_of_kind(run: &serde_json::Value, kind: &str) -> serde_json::Value {
+pub(super) fn first_of_kind(run: &serde_json::Value, kind: &str) -> serde_json::Value {
     run["entries"]
         .as_array()
         .unwrap()
@@ -708,10 +708,29 @@ fn a_permission_request_with_no_allow_option_waits_for_the_engineer() {
     let repo = TempRepo::new("run-reject-only");
     repo.write("a.txt", "a\n");
     let (site, nudges) = run_site(&repo, "reject-only");
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&told);
+    site.runner()
+        .unwrap()
+        .set_request_callback(Arc::new(move |_, request| {
+            lock(&kept).push(request.clone());
+        }));
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     let waiting = wait_for(&site, &nudges, "waiting");
     let request = first_of_kind(&waiting, "permission")["request"].clone();
+    {
+        // The engineer is told of the request left to them (issue #271).
+        let deadline = Instant::now() + WAIT;
+        while lock(&told).is_empty() {
+            assert!(Instant::now() < deadline, "never told");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let told = lock(&told);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].request.kind, crate::run::RequestKind::Permission);
+        assert_eq!(told[0].request.number.to_string(), request.to_string());
+    }
     let choose = |option: &str| {
         let body =
             serde_json::json!({ "run": waiting["id"], "request": request, "option": option });

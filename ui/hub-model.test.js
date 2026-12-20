@@ -6,7 +6,9 @@ import {
   openProjectOffHub,
   unifiedItemId,
   unpushedFixOf,
+  waitingRunOf,
 } from "./hub-model.js";
+import { laneOf } from "./line-model.js";
 
 test("joins issues with linked PRs, attaches linked plans (preferring parent role), and avoids double-counting", () => {
   const hubView = {
@@ -725,6 +727,66 @@ test("a pull request knows the issue pipeline that opened it only while that thr
   const discarded = modelWith("discarded");
   assert.equal(discarded.openedBy, undefined);
   assert.equal(discarded.prThread, undefined);
+});
+
+// Issue #270: the page reads no run of a repository that is not open, so the Hub's own word that
+// a run of the pipeline waits for an answer is what puts the item before the engineer.
+test("another repository's pipeline whose agent waits for an answer is the engineer's to answer", () => {
+  const waiting = {
+    runId: "R2",
+    kind: "question",
+    title: "Return 400 or 422?",
+    agent: "Fake",
+    startedAt: 1_800_000_000,
+  };
+  const pipelineOf = (extra) => ({
+    id: "R1",
+    lane: "easy",
+    status: "running",
+    currentStage: 0,
+    createdAt: 1_799_999_000,
+    activeRunId: "R2",
+    stages: [
+      { kind: "implement", label: "Implementer", agent: "Fake", status: "running", runId: "R2" },
+      { kind: "review", label: "Reviewer", agent: "Fake", status: "pending" },
+    ],
+    ...extra,
+  });
+  const laneWith = (extra, activeRepoPath = "/repo") => {
+    const issue = {
+      repoPath: "/other",
+      repoName: "other",
+      kind: "issue",
+      number: 7,
+      title: "Fees",
+      pipeline: pipelineOf(extra),
+    };
+    const repos = [
+      { path: "/repo", name: "postil", selected: true },
+      { path: "/other", name: "other", selected: true },
+    ];
+    const model = buildUnifiedHubModel({ hubView: { repos, items: [issue] }, activeRepoPath });
+    const item = model.byId.get("issue:/other::7");
+    return { item, lane: laneOf(item, { nowMs: 1_800_000_100_000 }) };
+  };
+
+  const working = laneWith({});
+  assert.equal(working.lane.group, "work", "at work while nothing waits");
+  assert.equal(working.item.liveRun, null);
+
+  const asks = laneWith({ waiting });
+  assert.equal(asks.lane.group, "you");
+  assert.equal(asks.lane.ask, "Answer");
+  assert.equal(asks.lane.why, "Question: Return 400 or 422?");
+  assert.equal(asks.item.liveRun.id, "R2");
+  assert.equal(asks.item.timeline.stages.find((s) => s.id === "implement").state, "attention");
+
+  const permission = laneWith({ waiting: { ...waiting, kind: "permission", title: "Edit a.rs" } });
+  assert.equal(permission.lane.why, "Permission needed: Edit a.rs");
+
+  assert.equal(waitingRunOf(null), null);
+  assert.equal(waitingRunOf({ waiting: {} }), null, "no run named");
+  assert.equal(waitingRunOf(pipelineOf({ waiting })).status, "waiting");
 });
 
 test("the open project is off the Hub when neither it nor a worktree of its clone is listed", () => {

@@ -73,6 +73,24 @@ pub(crate) struct HubPipelineSummary {
     /// page reads the Hub again on a timer while it shows one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) runs_elsewhere: bool,
+    /// A run of its thread waits for the engineer's answer, in this process: the Hub shows
+    /// the item as theirs in any watched repository, not only the open one, whose page reads
+    /// its runs (issue #270).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) waiting: Option<HubPipelineWaiting>,
+}
+
+/// The request a run of a pipeline's thread waits on the engineer for
+/// (`RunState::open_request` in `run/log.rs`), with what the page says of the run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HubPipelineWaiting {
+    pub(crate) run_id: String,
+    pub(crate) kind: crate::run::RequestKind,
+    /// The tool call it asks for, or the question's words.
+    pub(crate) title: String,
+    pub(crate) agent: String,
+    pub(crate) started_at: u64,
 }
 
 /// Ownership of a [`PipelineBrief`] relative to the current process.
@@ -100,6 +118,7 @@ pub(crate) struct PipelineBrief {
     pr_review_submitted: bool,
     writable_pr: bool,
     owner: PipelineOwner,
+    waiting: Option<HubPipelineWaiting>,
 }
 
 impl PipelineBrief {
@@ -142,7 +161,14 @@ impl PipelineBrief {
             pr_review_submitted: p.pr_review_submitted.is_some(),
             writable_pr: p.writable_pr,
             owner,
+            waiting: None,
         }
+    }
+
+    /// Marks the pipeline as waiting for the engineer when `by_thread`, keyed by thread id,
+    /// holds a request of a run of its thread.
+    pub(crate) fn wait_from(&mut self, by_thread: &HashMap<String, HubPipelineWaiting>) {
+        self.waiting = by_thread.get(&self.id).cloned();
     }
 }
 
@@ -522,6 +548,7 @@ fn summarize_pipeline(
         writable_pr: best.writable_pr,
         thread_state: thread.map(|t| t.state.clone()),
         runs_elsewhere: best.owner == PipelineOwner::RunningElsewhere,
+        waiting: best.waiting.clone(),
     }
 }
 

@@ -3992,6 +3992,61 @@ fn a_pull_request_the_engineer_opened_first_leaves_autopilot_s_step() {
     );
 }
 
+/// A pipeline Autopilot launched that completes once Autopilot was turned off takes no step
+/// of Autopilot's: nothing is opened or pushed on GitHub, and it is left to the engineer, who
+/// opens its pull request as for their own pipeline (issue #276). On, the step goes on to its
+/// other checks.
+#[test]
+fn a_pipeline_that_completes_once_autopilot_is_off_is_left_to_the_engineer() {
+    let dir = TempDir::new("pipeline-step-autopilot-off");
+    let runner = runner(&dir);
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let tell = Arc::clone(&told);
+    runner.set_autopilot_ended_callback(Arc::new(move |_, pipeline| {
+        lock(&tell).push(pipeline.autopilot_end.clone());
+    }));
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reads = Arc::clone(&on);
+    runner.set_autopilot_on_check(Arc::new(move || {
+        reads.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    let built = |id: &str, rule| {
+        let mut built = sample(id, WorkKind::Issue, PipelineStatus::Completed, &[]);
+        built.autopilot = Some(rule);
+        built.writable_pr = true;
+        built.autopilot_end = Some(AutopilotEnd::UnderWay);
+        built.pull_text = Some(PullText {
+            title: "Cap it".to_owned(),
+            body: "Capped.".to_owned(),
+        });
+        built
+    };
+    let off = Some(AutopilotEnd::Left {
+        why: "Autopilot was turned off".to_owned(),
+    });
+    insert(&runner, built("R1", AutopilotRule::ImplementEasyIssue));
+    runner.take_autopilot_step("R1");
+    assert_eq!(runner.pipeline("R1").unwrap().autopilot_end, off);
+    assert_eq!(
+        load_pipelines(&runner.repo.pipelines_file())["R1"].autopilot_end,
+        off
+    );
+    assert_eq!(*lock(&told), [off]);
+    assert!(!runner.pull_work_under_way("R1"), "nothing was opened");
+
+    // On again, the step is Autopilot's: here it finds the work the engineer's already.
+    on.store(true, std::sync::atomic::Ordering::SeqCst);
+    insert(&runner, built("R2", AutopilotRule::ImplementEasyIssue));
+    lock(&runner.pull_work).insert("R2".to_owned(), crate::run::pull::PullWork::Opening);
+    runner.take_autopilot_step("R2");
+    assert_eq!(
+        runner.pipeline("R2").unwrap().autopilot_end,
+        Some(AutopilotEnd::Left {
+            why: "your own work on its pull request was under way".to_owned()
+        })
+    );
+}
+
 /// A judge's verdicts are read from its reply without the pull request it wrote: a line of
 /// the pull request's text that reads as a verdict is none.
 #[test]

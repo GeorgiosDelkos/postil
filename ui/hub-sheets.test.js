@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  AUTOPILOT_OFF_SAYS,
   autopilotDockLabel,
   autopilotIdle,
   autopilotPausedSays,
@@ -9,6 +10,7 @@ import {
   autopilotOutcome,
   autopilotReasonIsMarkdown,
   autopilotRule,
+  eventIsAlert,
   autopilotTurnOnSays,
   autopilotWaiting,
 } from "./hub-sheets.js";
@@ -90,6 +92,19 @@ test("a failure's reason is an error's words and is shown as they are", () => {
   ]) {
     assert.equal(autopilotReasonIsMarkdown(outcome), true, outcome);
   }
+});
+
+test("an agent that waits for the engineer, or was stopped for want of an answer, is an alert", () => {
+  for (const eventKind of ["agentWaits", "agentStopped", "prCiFailed"]) {
+    assert.equal(eventIsAlert({ eventKind, priority: "P2" }), true, eventKind);
+  }
+  assert.equal(eventIsAlert({ eventKind: "prUpdated", priority: "P2" }), false);
+  assert.equal(eventIsAlert({ eventKind: "prUpdated", priority: "P0" }), true);
+});
+
+test("Turn off says Autopilot then takes no further step of a pipeline it launched", () => {
+  assert.match(AUTOPILOT_OFF_SAYS, /no further step/);
+  assert.match(AUTOPILOT_OFF_SAYS, /left for you/);
 });
 
 test("off, the Autopilot sheet says what turning it on would take up", () => {

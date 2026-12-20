@@ -204,6 +204,15 @@ Rules for this app:
   the focus back to the button that opened it, and that button leaves Space to the Hub until the
   focus leaves it: Space opens the next lane that waits, as after Usage or Settings, not the
   sheet again; Enter still presses the button.
+- **An item's dock leads to the item's own work first.** Where the view on screen has no
+  action of its own, the dock's main action is the item's: while the item waits for the
+  engineer at another stage, or at this one with a part of it open (a stage's run opened from
+  its pills, a note), it names what the item waits for (Open PR, Review) and shows that
+  stage (`ownLane`). Only an item that waits for nothing, or waits right where the page is,
+  leads on to the next lane, another item's. A stage picked in the stage row always shows
+  that stage's own view, never a run opened under it before (`mountEmbedded`'s `atRoot`):
+  every stage of an issue's pipeline is the same runs key, so the runs view would otherwise
+  keep the run (#268).
 - **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by
   dragging the divider in the gap beside them, or with the arrow keys on a focused divider;
   a double-click resets one. The rail holds the file list and its filter, in Code only;
@@ -831,6 +840,15 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   hidden or not, as the dock of Code and Map says what waits, and does not for a run's chunk. A
   pipeline another Postil process runs tells this one nothing: while the Hub shows one
   (`runsElsewhere` on its item's pipeline) the page reads the Hub again every 1.5 s.
+- **A pipeline that waits for the engineer** is said so by the Hub in every watched
+  repository, not only the open one, whose runs the page reads: while a live run of its thread,
+  in the open project or one kept in the background, has a permission request nobody answered
+  or a question open, its item's pipeline carries `waiting` (the run, `permission` or
+  `question`, the tool call or the question's words, the agent and the run's start;
+  `HubPipelineWaiting`). The page puts such an item of another repository under You with
+  Answer, says what is asked, and leads to that repository with "Switch to <repo>", where its
+  run is answered (issue #270). A request left open, answered or withdrawn tells the Hub too, a
+  pipeline's thread only. A pipeline another Postil process runs says nothing of it.
 - Closing the project or quitting kills the agent's process group (`npx` leaves `node`
   running), a starting agent's too. A run cut short this way ends as failed ("stopped: Postil
   closed the project while it ran"). Not every way out goes through that, and a run such a
@@ -1735,7 +1753,9 @@ engineer turns on one by one.
   it neither reads nor writes it, and after a restart it starts that repository cold. Events are
   kept in `<config dir>/hub-events.json`, the newest 200, with what was read: an issue opened,
   updated or closed; a pull request opened, pushed to, marked ready for review, conflicting,
-  approved, with changes requested, whose checks failed or recovered, merged or closed. A start
+  approved, with changes requested, whose checks failed or recovered, merged or closed; and,
+  raised by Postil rather than a sync, an agent of its pipeline that waits for the engineer or
+  whose stage was stopped as nobody answered (below, "A run that waits for the engineer"). A start
   numbers new ones on from the highest kept, so no id repeats one stored. Each window makes
   its own events from its own syncs, and the last to save is what the next start reads.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
@@ -2156,7 +2176,8 @@ engineer turns on one by one.
   - a reviewer's finding carries no verdict of the judge;
   - the agent wrote no title and text for the pull request: Autopilot opens none with a
     text Postil put together;
-  - the fix's thread holds no commit the pull request lacks.
+  - the fix's thread holds no commit the pull request lacks;
+  - Autopilot was turned off since it launched the pipeline.
 
   What came of the step is kept with the pipeline (`autopilotEnd`: under way, done, left
   with the reason, or failed with the reason) and recorded in Autopilot's history (opened,
@@ -2168,8 +2189,14 @@ engineer turns on one by one.
   its step under way and no live Postil behind it is marked failed wherever the file is
   read, saying Postil closed on it, and is the engineer's to look at; the Postil that loads
   it records that in the history, once, however many windows or starts tell it. In two
-  windows the step is taken by the one that ran the pipeline. Pausing Autopilot or turning a rule off stops launches, not the step of
-  a pipeline already launched.
+  windows the step is taken by the one that ran the pipeline. Turning Autopilot off means no
+  further automated step (the owner's choice, issue #276): a pipeline it launched that is
+  under way runs on through its stages to its end, as the engineer's own does, but its step
+  is not taken, and is left, "Autopilot was turned off", for the engineer to open or push as
+  for their own pipeline. The settings are read as the step would be taken: a step already
+  under way as Autopilot is turned off goes on to its end. Pausing Autopilot or turning a rule off stops
+  launches, not the step of a pipeline already launched. The sheet's Turn off says so in its
+  hover text.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
   across every repository, one per repository. Every pipeline with an agent at work counts,
   the engineer's own included. One stopped at its Plan Gate does not: it can wait there for
@@ -2324,6 +2351,25 @@ engineer turns on one by one.
   take the lock writes nothing: its entry is kept in memory, and written with the next that
   takes it. Notifications (off,
   high-signal only, or all) batch a sync's events into one macOS notification.
+- **A run that waits for the engineer** (decided by the owner on 2026-12-20, issue #271). A
+  permission request Postil does not answer itself, or a question, is told at once: an unread
+  entry of the Activity feed (`agentWaits`, "An agent asks you: …", drawn red) for the issue or
+  pull request of a pipeline whose thread the run is in, when the Hub shows it, and a macOS
+  notification, which counts as urgent: sent at high signal too, only Off silences it. A run
+  of no such item (one the engineer started from notes, a pipeline of a repository the Hub
+  does not watch) is told by the notification alone. A pipeline's stage whose request is still
+  open after `ANSWER_WAIT` (30 minutes, `src/run/pipeline.rs`) is stopped: the pipeline fails,
+  the stage saying "needs you: nobody answered its agent's question “…” within 30 min, so
+  the stage was stopped and the request cancelled. Retry runs it again", and its run is
+  stopped as a Stop does, its open requests answered "cancelled"; an agent still there
+  `FORCE_AFTER` (3 s) later is killed, as a second Stop does. So it holds neither an
+  Autopilot slot nor a place among its repository's agents, and Retry runs the stage again.
+  The Activity feed and a notification say so (`agentStopped`). Only a pipeline's running
+  stage is stopped, whoever started the pipeline, as nobody may be watching one: a run of the
+  engineer's own, and their own turn in a pipeline's thread, wait for their answer for as long
+  as it takes, as they started it and watch it. The events feed is version 2 from then on; a
+  file of version 1 reads as it is, and an older Postil leaves a file of version 2 alone,
+  showing an empty Activity feed and saving none over it.
 - **The Plan Judge's verdict.** It reads `approve` or `revise`, and anything else fails the
   stage. Its `must` and `should` proposals are ticked by default and go to Implement; a
   pipeline with no gate goes on to Implement whatever the verdict, carrying them. The plan and
@@ -2349,9 +2395,15 @@ engineer turns on one by one.
   a repository this window holds no project for is only stopped in its file; its thread is
   discarded from that project. A pipeline whose thread ended so, or was discarded or applied
   since, has no worktree for a stage to run in: its Retry is refused, saying to start a new
-  lane, and not offered (its card says Discarded). An issue whose plan was discarded reads on
-  the Hub as one not started: its Triage stage and the lane picker lead, and its last-run row
-  says the lane was discarded. The pipeline stays Stopped; the thread's state tells it apart
+  lane, and not offered: its card says Discarded, and its dock's Start a new lane shows the
+  item's Triage, where the lane picker is. An issue whose lane was discarded without a pull
+  request of its own (at its Plan Gate, or after a Stop while it built, or once it finished)
+  reads on the Hub as one not started: its Triage stage and the lane picker lead, its row
+  waits at Triage, the stage it was discarded at says so ("Build discarded (Middle lane,
+  R7)"), and its last-run row says the lane was discarded. Its pipeline's card says Discarded
+  with Start a new lane in its dock, finished or not. A lane whose thread opened a pull
+  request keeps its stages, even once a merge from the page discarded its thread (#256,
+  #269). The pipeline stays Stopped; the thread's state tells it apart
   (`threadState` on the Hub), so one discarded before this reads the same. Stopping a run of the
   pipeline's thread stops the pipeline, but not one waiting at its gate: the run stopped then is
   a follow-up the engineer asked. A pull request's review is of its head as fetched

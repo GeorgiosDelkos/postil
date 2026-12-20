@@ -1255,18 +1255,76 @@ test("a plan discarded at its Plan Gate leaves the issue to start afresh (#256)"
   );
   assert.equal(onlyStopped.stages[1].headline, "Planning stopped");
   assert.equal(onlyStopped.stages[1].actionHint, "Retry Stage →");
+});
 
-  // Stopped while it built, its thread discarded since: no Retry to offer.
-  const built = buildItemTimeline(
+test("a lane discarded while it built leaves the issue to start afresh, unless it opened a PR (#269)", () => {
+  // A Middle lane stopped while its Implementer ran, then discarded.
+  const middle = {
+    id: "R7",
+    lane: "middle",
+    kind: "issue",
+    number: 42,
+    status: "stopped",
+    currentStage: 0,
+    stages: [{ kind: "implement", label: "Implementer", status: "failed" }],
+  };
+  const hard = {
+    id: "R6",
+    lane: "hard",
+    kind: "issue",
+    number: 42,
+    status: "failed",
+    currentStage: 2,
+    stages: [
+      { kind: "plan", label: "Architect / Planner", status: "completed" },
+      { kind: "planJudge", label: "Plan Judge & Proposals", status: "completed" },
+      { kind: "implement", label: "Implementer", status: "failed" },
+    ],
+    plan: { summary: "Draft plan", steps: [] },
+  };
+  const finished = { ...middle, status: "completed", stages: [{ ...middle.stages[0] }] };
+  finished.stages[0].status = "completed";
+  for (const [pipeline, said] of [
+    [middle, "Build discarded (Middle lane, R7)"],
+    [hard, "Build discarded (Hard lane, R6)"],
+    [finished, "Build discarded (Middle lane, R7)"],
+  ]) {
+    for (const item of [
+      issueItem({ pipeline: { ...pipeline, threadState: "discarded" } }),
+      issueItem({ pipeline, thread: { id: pipeline.id, state: "discarded" } }),
+    ]) {
+      const timeline = buildItemTimeline(item);
+      assert.equal(timeline.defaultStageId, "triage");
+      assert.equal(timeline.needsAttention, false);
+      assert.equal(timeline.stages[0].actionHint, "Pick Lane & Launch →");
+      const build = timeline.stages.find((stage) => stage.id === "implement");
+      assert.equal(build.state, "upcoming");
+      assert.equal(build.headline, said);
+      assert.equal(build.actionHint, "");
+      for (const stage of timeline.stages.slice(1)) assert.equal(stage.state, "upcoming");
+      assert.ok(timeline.stages.every((stage) => !/Relaunch/.test(stage.actionHint)));
+    }
+  }
+
+  // Only stopped, its thread still there: Retry works, and the build leads.
+  const onlyStopped = buildItemTimeline(
+    issueItem({ pipeline: middle, thread: { id: "R7", state: "open" } }),
+  );
+  assert.equal(onlyStopped.defaultStageId, "implement");
+  assert.equal(onlyStopped.stages[2].headline, "Implementation stopped");
+
+  // A lane whose thread opened a pull request keeps its stages, merged with cleanup or not.
+  const opened = buildItemTimeline(
     issueItem({
-      pipeline: {
-        ...stopped,
-        currentStage: 2,
-        stages: stopped.stages.map((st, idx) => (idx === 2 ? { ...st, status: "failed" } : st)),
+      pipeline: { ...finished },
+      thread: {
+        id: "R7",
+        state: "discarded",
+        pullRequest: { url: "https://github.com/o/r/pull/5", state: "merged", isDraft: false },
       },
-      thread: { id: "R6", state: "discarded" },
     }),
   );
-  assert.equal(built.stages[2].headline, "Worktree discarded");
-  assert.equal(built.stages[2].actionHint, "Delete or Relaunch →");
+  assert.equal(opened.stages[2].state, "done");
+  assert.equal(opened.stages[3].state, "done");
+  assert.notEqual(opened.defaultStageId, "triage");
 });

@@ -2199,6 +2199,63 @@ impl RunState {
         }
         Status::Running
     }
+
+    /// The first request of the live run that is still open: a permission request nobody
+    /// answered, or a question. `None` once the run ended, and while none is open.
+    pub(super) fn open_request(&self) -> Option<OpenRequest> {
+        self.open_requests().next()
+    }
+
+    /// Request `number` of the live run, while it is open.
+    pub(super) fn open_request_numbered(&self, number: usize) -> Option<OpenRequest> {
+        self.open_requests().find(|open| open.number == number)
+    }
+
+    /// The live run's open requests, the first asked first.
+    fn open_requests(&self) -> impl Iterator<Item = OpenRequest> + '_ {
+        let waiting = self.status() == Status::Waiting;
+        let open = move |request: &usize| waiting && !self.answered.contains(request);
+        self.entries.iter().filter_map(move |entry| match entry {
+            Entry::Permission { request, title, .. } if open(request) => Some(OpenRequest {
+                number: *request,
+                kind: RequestKind::Permission,
+                title: title.clone().unwrap_or_else(|| "a tool call".to_owned()),
+            }),
+            Entry::Question {
+                request, message, ..
+            } if open(request) => Some(OpenRequest {
+                number: *request,
+                kind: RequestKind::Question,
+                title: message.clone(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// When the run started, in seconds since the Unix epoch.
+    pub(super) const fn started_at(&self) -> u64 {
+        self.header.started_at
+    }
+}
+
+/// What an agent asks the engineer for ([`RunState::open_request`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RequestKind {
+    /// To allow a tool call.
+    Permission,
+    /// To answer a question, a form of the agent's.
+    Question,
+}
+
+/// A request of a live run that waits for the engineer's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpenRequest {
+    /// The agent's number for it, as the log gives it.
+    pub(crate) number: usize,
+    pub(crate) kind: RequestKind,
+    /// The tool call it asks for, or the question's words.
+    pub(crate) title: String,
 }
 
 /// Details of the latest rejected permission request in a run log.

@@ -1391,6 +1391,10 @@ async function prompt(id, params) {
     case "hang":
       // Never ends the turn, and ignores the cancel.
       return;
+    case "ask-hang":
+      // Asks a question, then never ends the turn and ignores the cancel.
+      void question();
+      return;
     case "author-dies": {
       // A thread's agent that reports a context fill, answers its notes, and then exits once
       // a memory draft beside it says so: the first draft writes the file named by the first

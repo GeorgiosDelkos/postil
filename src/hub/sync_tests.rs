@@ -3065,3 +3065,39 @@ fn a_repository_is_watched_once_a_sync_of_it_landed_here() {
     fake.hub.set_selected(&fake.repo, false);
     assert_eq!(fake.hub.watched_repos(), []);
 }
+
+/// A run of an item's pipeline that waits for the engineer is news for them: an unread entry
+/// of the feed, in its own words, that goes to no listener (Autopilot acts on GitHub's changes
+/// only). An item the Hub does not show raises nothing (issue #271).
+#[test]
+fn a_run_waiting_for_the_engineer_raises_an_unread_event_for_its_item() {
+    let fake = watching_a_draft("hub-agent-waits");
+    let said = "An agent asks you: \u{201c}Which one?\u{201d}".to_owned();
+    let raised = fake
+        .hub
+        .raise_for_engineer(
+            &fake.repo,
+            (WorkKind::PullRequest, 5),
+            HubEventKind::AgentWaits,
+            said.clone(),
+        )
+        .expect("the pull request is in the snapshot");
+    assert!(!raised.read);
+    assert_eq!(raised.summary, said);
+    let feed = lock(&fake.hub.inner).events.all();
+    assert_eq!(feed, [raised]);
+    assert_eq!(lock(&fake.hub.inner).events.unread_count(), 1);
+    assert!(
+        fake.events
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err(),
+        "no listener is told"
+    );
+    let absent = fake.hub.raise_for_engineer(
+        &fake.repo,
+        (WorkKind::Issue, 5),
+        HubEventKind::AgentWaits,
+        said,
+    );
+    assert_eq!(absent, None, "no issue 5 in the snapshot");
+}
