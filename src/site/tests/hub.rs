@@ -1202,6 +1202,55 @@ fn turning_autopilot_off_ends_its_pause() {
     assert_eq!(get_json(&site, AUTOPILOT)["paused"], false);
 }
 
+/// A reset of the settings, which turns Autopilot off, ends its pause; and a pause kept
+/// through an off no save made (Pause pressed in a window that had not seen it turned off)
+/// ends when a save turns it on, so turned on it runs.
+#[test]
+fn turning_autopilot_on_or_resetting_it_ends_its_pause() {
+    let repo = TempRepo::new("autopilot-pause-switch");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    pause_autopilot(&site, true);
+    let revision = get_json(&site, SETTINGS)["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body = serde_json::json!({ "revision": revision }).to_string();
+    let (status, reply) = post(&site, "postil://localhost/api/settings/reset", &body);
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["enabled"], false, "the defaults have it off: {view}");
+    assert_eq!(view["paused"], false, "{view}");
+
+    pause_autopilot(&another_window(&repo), true);
+    assert_eq!(get_json(&site, AUTOPILOT)["paused"], true);
+    enable_autopilot(&site, &[]);
+    assert_eq!(get_json(&site, AUTOPILOT)["paused"], false);
+}
+
+/// A window that did not pause takes up an event while another window's pause holds as the
+/// pausing window does: it queues the launch and starts nothing.
+#[test]
+fn an_event_in_another_window_waits_for_its_pause() {
+    let repo = TempRepo::new("autopilot-pause-event-elsewhere");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 9, "Fix the typo");
+    let other = another_window(&repo);
+    other.hub.seed_snapshot(&path, vec![issue.clone()]);
+    assert_eq!(get_json(&other, AUTOPILOT)["paused"], false);
+    pause_autopilot(&site, true);
+
+    other.process_autopilot_events(
+        &[sample_opened_event("ev-9", &issue)],
+        std::slice::from_ref(&issue),
+    );
+    assert_eq!(launches_of(&other, 9), 0);
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 1);
+}
+
 /// Turned off while paused, Autopilot keeps what it queued, as its sheet says, and launches it
 /// once it is on again, checked again as any queued plan is.
 #[test]
@@ -4318,7 +4367,8 @@ fn the_rules_chosen_while_off_are_the_ones_the_turn_on_catches_up() {
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 25);
 }
 
-/// A pause leaves the catch-up to the resume, a pause from another window too.
+/// A pause leaves the catch-up to the resume, a pause from another window too: one pressed
+/// after the turn on, before the catch-up's tick (turning it on ends a pause).
 #[test]
 fn a_paused_autopilot_catches_up_once_resumed() {
     let repo = TempRepo::new("autopilot-catch-up-paused");
@@ -4329,8 +4379,8 @@ fn a_paused_autopilot_catches_up_once_resumed() {
     let path = repo.root.to_string_lossy().into_owned();
     site.hub
         .seed_snapshot(&path, vec![sample_auto_issue(&path, 24, "Fix the typo")]);
-    pause_autopilot(&another_window(&repo), true);
     turn_autopilot(&site, true);
+    pause_autopilot(&another_window(&repo), true);
     assert!(site.catch_up_autopilot(), "left for the resume");
     assert_eq!(entries_of(&site), 0);
     assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 0);

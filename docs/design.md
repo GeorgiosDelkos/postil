@@ -2229,15 +2229,20 @@ engineer turns on one by one.
   file went to version 2 with it: a Postil of version 1, which refuses a field it does not
   know, leaves a file of 2 alone as newer (keeping no queue of its own and not knowing the
   pause) instead of setting it aside as unreadable and writing over it; a file of version 1
-  reads as one not paused.
+  reads as one not paused. Running alongside, or after, a newer Postil, an old one so launches
+  while it is paused, and knows the launches already made only from the history (the last 200),
+  not from the saved deduplication keys and counts.
 
-  Turning Autopilot off ends a pause (`Site::end_pause_at_turn_off`, at a save or reset of the
+  Turning Autopilot off ends a pause (`Site::end_pause_at_switch`, at a save or reset of the
   settings that turns it off, from the sheet or Settings), so turned on again it runs. Off
   already starts nothing and stops the steps a pause still takes, so a pause under it adds
   nothing; and the off sheet shows no pause and no Resume, so a pause kept through off would
-  come back after Turn on as a hold nobody saw set, the opposite of what Turn on says. The
-  queue is kept through it and launches once Autopilot is on again, as before. A save that
-  leaves Autopilot on keeps the pause.
+  come back after Turn on as a hold nobody saw set, the opposite of what Turn on says. Turning
+  it on ends one too (the sheet's Turn on, and a save or reset that turns it on), for a pause
+  kept through an off no save of Postil's made: the settings file edited by hand, or Pause
+  pressed in a window that had not yet seen it turned off. The queue is kept through it and
+  launches once Autopilot is on again, as before. A save that leaves Autopilot on, or off,
+  keeps the pause.
 - **Catching up.** What came while Autopilot was off raised events nobody acted on. So when
   a save in this window turns Autopilot on, it considers the open issues and pull requests
   of each watched repository once, as they stand, as if each had just been opened (an
@@ -2300,7 +2305,8 @@ engineer turns on one by one.
   against its item as it then stands and dropped if it no longer applies; turned off, they
   are kept, not dropped, and wait until it is on again. Paused, the sheet says over them that the
   pause holds in every window and after a restart, until Resume (`autopilotPausedSays`); another
-  window's pause shows here at the next load of the Hub (focus, a poll).
+  window's pause shows here at the next load of the Hub (its window focused, at most every 30
+  seconds, or a poll).
 - **Where its pipelines run.** In the open project when the item is in it, else in a project
   kept in the background: opened without a window of its own, with no symbol index. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too

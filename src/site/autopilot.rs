@@ -382,14 +382,16 @@ impl Site {
     }
 
     /// Ends a saved pause when a change of the settings, from `before` to `after`, turns
-    /// Autopilot off: off already starts nothing, and turned on again it runs, as its sheet's
-    /// Turn on says, not paused by a pause nobody could see or end while it was off.
-    pub(super) fn end_pause_at_turn_off(
+    /// Autopilot off or on: off already starts nothing, and turned on again it runs, as its
+    /// sheet's Turn on says, not paused by a pause nobody could see or end while it was off.
+    /// Turning on ends one too, for a pause kept through an off this did not see: the settings
+    /// file edited by hand, or a stale window's Pause pressed while it was off.
+    pub(super) fn end_pause_at_switch(
         &self,
         before: &crate::settings::AutopilotSettings,
         after: &crate::settings::AutopilotSettings,
     ) {
-        if before.enabled && !after.enabled && self.autopilot.is_paused() {
+        if before.enabled != after.enabled && self.autopilot.is_paused() {
             self.autopilot.set_paused(false);
         }
     }
