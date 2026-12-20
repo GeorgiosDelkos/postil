@@ -628,10 +628,12 @@ export function diagramView({
       arm: () => {
         row.classList.add("confirming");
         remove.textContent = "Delete";
+        remove.setAttribute("aria-label", `Click again to delete the trace ${flow.title}`);
       },
       disarm: () => {
         row.classList.remove("confirming");
         remove.textContent = "×";
+        remove.setAttribute("aria-label", `Delete the trace ${flow.title}`);
       },
       act: () => deleteDiagram(flow.id).catch((error) => onError(String(error))),
     });

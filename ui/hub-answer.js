@@ -331,7 +331,9 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       // A double click is not two, as at the open project's gate.
       {
         key: `hub-answer-discard:${pipelineId}`,
-        ...confirmOf.gateDiscard(repoPath, pipelineId),
+        ...confirmOf.gateDiscard(repoPath, pipelineId, {
+          plan: pipe.stages?.find((stage) => stage.kind === "plan")?.runId,
+        }),
       },
     );
     foot([discard, revise, approve]);

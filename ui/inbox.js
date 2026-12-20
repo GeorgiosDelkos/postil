@@ -327,13 +327,19 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
       const resetClear = () => {
         clearBtn.classList.remove("armed");
         clearBtn.textContent = "Clear";
+        clearBtn.setAttribute("aria-label", "Clear finished local notes and asks");
       };
       actOnSecondClick(clearBtn, {
-        ...confirmOf.inboxClearDone(count),
+        ...confirmOf.inboxClearDone(
+          count,
+          nodes.map((node) => node.meta?.pipelineId ?? node.meta?.threadId ?? node.key),
+        ),
         area: head,
         arm: () => {
           clearBtn.classList.add("armed");
           clearBtn.textContent = "Confirm?";
+          // Its name is what is read out: the armed one says what the next click does.
+          clearBtn.setAttribute("aria-label", "Click again to clear finished local notes and asks");
         },
         disarm: resetClear,
         act: () => {

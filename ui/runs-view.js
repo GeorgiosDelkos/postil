@@ -1654,7 +1654,7 @@ export function runsView({
       {
         key: `gate-discard:${pipeline.id}`,
         disabled: ui.gateBusy,
-        ...confirmOf.gateDiscard(null, pipeline.id),
+        ...confirmOf.gateDiscard(null, pipeline.id, { plan: planner?.runId }),
       },
     );
     const approve = pill(
@@ -2751,7 +2751,7 @@ export function runsView({
           ? null
           : confirmPill("Merge", () => void mergeThreadPr(root.id), {
               key: `merge:${root.id}`,
-              ...confirmOf.threadMerge(root.id),
+              ...confirmOf.threadMerge(root.id, { head: pr?.lastPushed }),
               main: next === "merge" && !held,
               tone: next === "merge" && !held ? "cyan" : null,
               disabled,

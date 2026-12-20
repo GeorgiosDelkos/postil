@@ -1374,7 +1374,9 @@ export function buildMergeChecklistStage(
     // thread of the same id never takes the second click.
     const button = confirmPill("Merge", () => merge.run(), {
       key: lead ? "dock-main" : `merge-stage:${merge.id}`,
-      ...confirmOf.stageMerge(item.repoPath, merge.id),
+      ...confirmOf.stageMerge(item.repoPath, merge.id, {
+        head: prThread?.lastPushed ?? prHub?.headOid,
+      }),
       main: lead,
       tone: lead ? "cyan" : null,
       disabled: isDraft || busy || launching,

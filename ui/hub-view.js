@@ -3268,7 +3268,9 @@ export function hubView({
             disabled: ui.discarding.has(discardKey),
             // Armed by the repository and the plan, and a double click is not two, as at the
             // open project's gate.
-            ...confirmOf.gateDiscard(item.repoPath, pipe.id),
+            ...confirmOf.gateDiscard(item.repoPath, pipe.id, {
+              plan: pipe.stages?.find((stage) => stage.kind === "plan")?.runId,
+            }),
           }),
         );
       }

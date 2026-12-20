@@ -24,8 +24,15 @@ function repoRow(repo, { count, openRepo, mutate }) {
   remove.classList.add("hub-repo-remove");
   actOnSecondClick(remove, {
     ...confirmOf.repoUnfollow(repo.path),
-    arm: () => remove.classList.add("armed"),
-    disarm: () => remove.classList.remove("armed"),
+    // Its name is what is read out: the armed one says what the next click does.
+    arm: () => {
+      remove.classList.add("armed");
+      remove.setAttribute("aria-label", `Click again to stop following ${repo.name}`);
+    },
+    disarm: () => {
+      remove.classList.remove("armed");
+      remove.setAttribute("aria-label", `Stop following ${repo.name} (click twice)`);
+    },
     act: () => void mutate({ action: "remove", path: repo.path }),
   });
   const say = repo.error ? "error" : repo.syncing ? "syncing" : repo.selected ? String(count) : "";

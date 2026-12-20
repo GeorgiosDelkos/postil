@@ -1764,17 +1764,19 @@ diffs and output, the whole reply) is in the dialog a card opens. The owner set 
 view on 2026-11-23.
 
 What cannot be taken back asks once more: a Discard, a Delete, a Merge, Mark ready, a plan's
-Discard at its gate, Clear. The first click arms the button, which says the next click acts;
-the second, within five seconds, acts (`actOnSecondClick`, `ui/dom.js`). Every such button is
-armed by a key naming the repository, the thing it acts on and the question it asks, or the
-state it is asked of, such as the commit a Discard drops (`confirmOf`, `ui/confirm-keys.js`;
-issue #328): the view drawn again between the two clicks, as a thread read again or a sync
-draws it, draws the button still armed, so the second click acts rather than arming once more.
-Another repository's thing of the same id, another thing, or a question that changed is
-asked anew, and opening another repository, thread, item or plan forgets what was armed. Where
-nothing brings back what it does, a second click within 400 ms of the first does nothing yet
-(`CONFIRM_AFTER_MS`): a double click is one gesture, made before the question was read. Enter
-or Space held down never answers.
+Discard at its gate, taking a merge back, Clear, and no longer following a repository. The
+first click arms the button, which says the next click acts; the second, within five seconds,
+acts (`actOnSecondClick`, `ui/dom.js`). Every such button is armed by a key naming the
+repository, the thing it acts on and the question it asks, or the state it is asked of: the
+commit a Discard drops, the head a Merge merges, the plan a gate's Discard drops, the items a
+Clear clears (`confirmOf`, `ui/confirm-keys.js`; issue #328). The view drawn again between the
+two clicks, as a thread read again or a sync draws it, draws the button still armed, so the
+second click acts rather than arming once more. Another repository's thing of the same id,
+another thing, or a question that changed is asked anew, and opening another repository,
+thread, item or plan, or closing the run dialog, forgets what was armed. A second click within
+400 ms of the first does nothing yet (`CONFIRM_AFTER_MS`): a double click is one gesture, made
+before the question was read. Enter or Space held down never answers. The armed button's
+accessible name says that the next click acts, so a screen reader reads the question.
 
 ### The Run tab
 

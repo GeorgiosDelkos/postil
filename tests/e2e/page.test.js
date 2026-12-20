@@ -8089,6 +8089,70 @@ test("a Plan Gate approved with instructions sends them, and its box no longer h
   await page.waitForFunction(() => window.posted.includes("quit"));
 });
 
+// #328: the Plan Gate's Discard is armed by the plan it drops. The pipelines read again between
+// its clicks draw the gate anew: the same plan keeps it armed, and the second click discards;
+// another plan at the gate, asked for meanwhile, is asked of anew.
+test("the Plan Gate's Discard stays armed when the gate is drawn again, and asks anew for another plan", async (t) => {
+  const { page } = await openProject(t, "plain");
+  let pipeline = GATE;
+  const discards = [];
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [pipeline] }));
+  await page.route("**/api/lane/gate/discard", (route) => {
+    discards.push(JSON.parse(route.request().postData()));
+    pipeline = { ...GATE, status: "cancelled" };
+    return route.fulfill({ json: {} });
+  });
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openWorkView(page);
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await openLane(page, { hasText: "Split the slot lock" });
+  const discard = view.locator('button[data-focus-key="gate-discard:R-gate"]:not(:disabled)');
+  await discard.waitFor();
+  // Drawn again: a run's change reads the pipelines again.
+  const redrawn = async (clicked) =>
+    until(
+      page,
+      (node) => {
+        window.postil.runChanged();
+        return !node.isConnected;
+      },
+      clicked,
+    );
+
+  // Another plan written meanwhile: the Discard drawn with it is at rest, and a click arms it.
+  let clicked = await discard.elementHandle();
+  await discard.click();
+  await view.getByRole("button", { name: "Confirm Discard the plan" }).waitFor();
+  pipeline = {
+    ...GATE,
+    stages: [
+      { kind: "plan", status: "completed", runId: "R-gate-2" },
+      { kind: "planJudge", status: "completed", runId: "R-judge-2" },
+    ],
+    plan: { summary: "Split it in three.", steps: [] },
+  };
+  await redrawn(clicked);
+  await page.waitForTimeout(450);
+  await view.getByRole("button", { name: "Discard the plan", exact: true }).waitFor();
+  assert.equal(await view.getByRole("button", { name: "Confirm Discard the plan" }).count(), 0);
+  assert.deepEqual(discards, []);
+
+  // The same plan drawn again between the clicks, with its judge's word: still armed, and the
+  // second click discards.
+  await view.getByText("Split it in three.").waitFor();
+  clicked = await discard.elementHandle();
+  await discard.click();
+  await view.getByRole("button", { name: "Confirm Discard the plan" }).waitFor();
+  pipeline = { ...pipeline, planJudge: { verdict: "approve", critique: "Three is right." } };
+  await redrawn(clicked);
+  await page.waitForTimeout(450);
+  await view.getByRole("button", { name: "Confirm Discard the plan" }).click();
+  const deadline = Date.now() + WAIT;
+  while (discards.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
+  assert.deepEqual(discards, [{ repo: discards[0]?.repo, pipeline: "R-gate" }]);
+});
+
 test("Hub and Reader modes remember their last view and support collapsible right sidebars", async (t) => {
   const { page } = await openProject(t, "plain");
   // Starts in Code workspace with Notes tray visible.
@@ -10435,6 +10499,8 @@ test("a merge left under way is shown on its thread, with the ways to go on with
     .elementHandle();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await until(page, (button) => !button.isConnected, clicked);
+  // Nothing in the page brings the resolutions back: a double click only asks.
+  await page.waitForTimeout(450);
   await view.locator('button[data-focus-key="take-back:R1"].is-armed').click();
   const deadline = Date.now() + 4000;
   while (asked.length === 0 && Date.now() < deadline) await page.waitForTimeout(50);

@@ -372,10 +372,12 @@ export function notesTray({
       arm: () => {
         item.classList.add("confirming");
         button.textContent = "Delete";
+        button.setAttribute("aria-label", `Click again to delete note ${note.id}`);
       },
       disarm: () => {
         item.classList.remove("confirming");
         button.textContent = "×";
+        button.setAttribute("aria-label", `Delete note ${note.id}`);
       },
       act: () => deleteNote(note),
     });
