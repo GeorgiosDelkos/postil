@@ -2095,8 +2095,10 @@ engineer turns on one by one.
   - it carries the `blocked` label, in any case;
   - its body says it is "blocked by", "blocked on" or "depends on" an issue that is still open:
     `#N`, `repo#N` (a repository of the same owner), `owner/repo#N` or an issue's or pull
-    request's URL, several joined by commas, "and" or blanks. Code (fenced or inline) says
-    nothing, and the issue naming itself does not count;
+    request's URL, several joined by commas, "and" or blanks. Code (fenced or inline) and HTML
+    comments (an issue template's hints) say nothing, and the issue naming itself does not
+    count. A body is anyone's text: past the first 20 issues it names, the issue is held as
+    blocked by issues not read, and nothing more of it is asked;
   - GitHub's own issue dependencies say an open issue blocks it (`blockedBy`).
 
   It is found as a full fetch lands, with one GraphQL query (`gh api graphql`) for the
@@ -2104,7 +2106,9 @@ engineer turns on one by one.
   issue its bodies name, whether it is open, all in one request whatever the repositories.
   What was found of a named issue is kept in memory for the sync interval
   (`autopilot.syncIntervalSecs`) for every repository's fetch, so an issue named by many, or
-  by issues of several repositories, is asked of once an interval at most. Nothing more is
+  by issues of several repositories, is asked of once an interval at most. One query asks of
+  200 named issues at most, those asked longest ago first, so a fetch asks of the rest the
+  next time; one not asked of is held as before, or unknown. Nothing more is
   asked between full fetches: a blocker that closes is seen by the next full fetch of the
   blocked issue's repository, within the sync interval while Autopilot is on and within 15
   minutes otherwise. A host whose GraphQL API has no `blockedBy` (an Enterprise Server from
@@ -2112,7 +2116,8 @@ engineer turns on one by one.
   and the body still count. A named issue Postil cannot read (a repository it cannot see, a
   number that is none, another host) counts as open and is shown as unknown. A query that
   fails keeps what the snapshot before knew of each blocker, so a failure never reads as the
-  issue being ready; a blocker it never knew of is unknown. The blockers are kept with the
+  issue being ready; a blocker it never knew of is unknown, and a new issue whose native
+  blockers no query read is held by them, unread, until one does. The blockers are kept with the
   item (`blockedBy`, in `hub-cache.json`, which an older Postil reads as it is).
 
   - **Up next** says "Blocked by postil-playground-api#4" where the lane's next stages would

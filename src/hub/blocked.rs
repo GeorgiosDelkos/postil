@@ -35,6 +35,22 @@ const MAX_NATIVE_BLOCKERS: usize = 10;
 /// sync lists ([`crate::github::LIST_LIMIT`]), the newest.
 const MAX_NATIVE_ISSUES: usize = crate::github::LIST_LIMIT;
 
+/// The most issues one body names that count: a body is anyone's text, and naming thousands
+/// would make every fetch slow and its query too big for GitHub, which would fail it for every
+/// issue of the repository. Past these, the issue is held as blocked by issues not read.
+pub(crate) const MAX_NAMED: usize = 20;
+
+/// The most named issues one query asks of: those asked longest ago (never, first) go, so
+/// that the rest are asked by the next fetches; one not asked is held as before, or unknown.
+const MAX_ASKED: usize = 200;
+
+/// What stands for the issues a body names past [`MAX_NAMED`].
+const PAST_NAMED: &str = "issues past the first 20 it names";
+
+/// What stands for an issue's native blockers when no query read them and nothing was known
+/// of them before: it is new, and might be blocked.
+const UNREAD_DEPENDENCIES: &str = "GitHub's issue dependencies, not read";
+
 /// Where an issue's blocker was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,31 +177,70 @@ fn valid_name(name: &str) -> bool {
 /// The issues `body`, that of issue `number` of `own`, says it is blocked by or depends on,
 /// each once, in the order named: after "blocked by", "blocked on" or "depends on", one or
 /// more of `#N`, `repo#N` (a repository of the same owner), `owner/repo#N` or an issue's URL,
-/// joined by commas, "and" or blanks. Code (fenced or inline) says nothing, nor does the
-/// issue name itself.
+/// joined by commas, "and" or blanks. Code (fenced or inline) and HTML comments (an issue
+/// template's hints) say nothing, nor does the issue name itself. At most [`MAX_NAMED`] and
+/// one more are given: one more than that many says the body names too many.
 pub(crate) fn body_references(body: &str, own: &RepoId, number: u64) -> Vec<IssueRef> {
     let mut out: Vec<IssueRef> = Vec::new();
     let mut fence: Option<(u8, usize)> = None;
-    for line in body.lines() {
-        let trimmed = line.trim_start();
-        if let Some(open) = fence {
-            if is_closing_fence(trimmed, open) {
+    let mut in_comment = false;
+    for raw in body.lines() {
+        if fence.is_none() && (in_comment || raw.contains("<!--")) {
+            let line = without_comments(raw, &mut in_comment);
+            add_references(&mut out, &line, own, number);
+        } else if let Some(open) = fence {
+            if is_closing_fence(raw.trim_start(), open) {
                 fence = None;
             }
-            continue;
-        }
-        if let Some(open) = parse_opening_fence(trimmed) {
+        } else if let Some(open) = parse_opening_fence(raw.trim_start()) {
             fence = Some(open);
-            continue;
+        } else {
+            add_references(&mut out, raw, own, number);
         }
-        for found in line_references(line, own) {
-            let itself = found.number == number && found.repo.same(own);
-            if !itself && !out.iter().any(|seen| seen.key() == found.key()) {
-                out.push(found);
-            }
+        if out.len() > MAX_NAMED {
+            break;
         }
     }
     out
+}
+
+/// Adds to `out` each issue `line` names that is not issue `number` of `own` and not in `out`
+/// already, while `out` holds no more than [`MAX_NAMED`].
+fn add_references(out: &mut Vec<IssueRef>, line: &str, own: &RepoId, number: u64) {
+    for found in line_references(line, own) {
+        if out.len() > MAX_NAMED {
+            return;
+        }
+        let itself = found.number == number && found.repo.same(own);
+        if !itself && !out.iter().any(|seen| seen.key() == found.key()) {
+            out.push(found);
+        }
+    }
+}
+
+/// `line` with what HTML comments hold of it blanked out; `in_comment` says whether one is
+/// open as it starts, and is left saying whether one is as it ends.
+fn without_comments(line: &str, in_comment: &mut bool) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    loop {
+        if *in_comment {
+            let Some(end) = rest.find("-->") else {
+                return out;
+            };
+            rest = &rest[end + 3..];
+            *in_comment = false;
+            out.push(' ');
+        } else {
+            let Some(start) = rest.find("<!--") else {
+                out.push_str(rest);
+                return out;
+            };
+            out.push_str(&rest[..start]);
+            rest = &rest[start + 4..];
+            *in_comment = true;
+        }
+    }
 }
 
 fn line_references(line: &str, own: &RepoId) -> Vec<IssueRef> {
@@ -367,6 +422,8 @@ pub(crate) struct Asking<'a, F> {
 /// and each named issue's state.
 struct Found {
     dependencies: Option<HashMap<u64, Vec<(IssueRef, RefState)>>>,
+    /// Whether native blockers were asked for (the host has them), read or not.
+    dependencies_asked: bool,
     states: HashMap<String, RefState>,
 }
 
@@ -399,6 +456,11 @@ pub(crate) fn mark_blocked<F>(
             .map(|item| (item.number, body_references(&item.body, own, item.number)))
             .collect()
     });
+    // Past `MAX_NAMED`, what a body names is not asked of: the issue is held blocked instead.
+    let asked_of: HashMap<u64, Vec<IssueRef>> = named
+        .iter()
+        .map(|(number, refs)| (*number, refs.iter().take(MAX_NAMED).cloned().collect()))
+        .collect();
     let found = own.as_ref().map(|own| {
         let asking = Asking {
             ask: &mut ask,
@@ -406,7 +468,7 @@ pub(crate) fn mark_blocked<F>(
             keep_secs,
             now,
         };
-        ask_github(own, &named, asking)
+        ask_github(own, &asked_of, asking)
     });
     for item in items.iter_mut().filter(|item| item.kind == WorkKind::Issue) {
         let before = prev.get(&(item.kind, item.number));
@@ -434,17 +496,28 @@ where
     let (known, to_ask, mut dependencies) = {
         let cache = lock(cache);
         let mut known: HashMap<String, RefState> = HashMap::new();
-        let mut to_ask: Vec<IssueRef> = Vec::new();
+        let mut to_ask: HashMap<String, IssueRef> = HashMap::new();
         for found in named.values().flatten() {
             if found.repo.host != own.host {
                 known.insert(found.key(), RefState::Unknown);
             } else if let Some(state) = cache.fresh(found, now, keep_secs) {
                 known.insert(found.key(), state);
-            } else if !to_ask.iter().any(|seen| seen.key() == found.key()) {
-                to_ask.push(found.clone());
+            } else {
+                to_ask.entry(found.key()).or_insert_with(|| found.clone());
             }
         }
-        // In one order, so the same issues make the same query.
+        // Those asked longest ago first, never asked before all, at most `MAX_ASKED`; in one
+        // order, so the same issues make the same query.
+        let mut to_ask: Vec<(u64, String, IssueRef)> = to_ask
+            .into_iter()
+            .map(|(key, found)| {
+                let asked_at = cache.states.get(&key).map_or(0, |(_, at)| *at);
+                (asked_at, key, found)
+            })
+            .collect();
+        to_ask.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        to_ask.truncate(MAX_ASKED);
+        let mut to_ask: Vec<IssueRef> = to_ask.into_iter().map(|(_, _, found)| found).collect();
         to_ask.sort_by_key(IssueRef::key);
         let dependencies = !cache.no_dependencies.contains(&own.host);
         (known, to_ask, dependencies)
@@ -458,6 +531,7 @@ where
     let mut found = reply.map_or_else(
         || Found {
             dependencies: None,
+            dependencies_asked: dependencies,
             states: HashMap::new(),
         },
         |reply| read_reply(&reply, own, dependencies, &to_ask),
@@ -570,6 +644,7 @@ fn read_reply(reply: &Value, own: &RepoId, dependencies: bool, to_ask: &[IssueRe
     let Some(data) = reply.get("data").filter(|data| data.is_object()) else {
         return Found {
             dependencies: None,
+            dependencies_asked: dependencies,
             states: HashMap::new(),
         };
     };
@@ -612,6 +687,7 @@ fn read_reply(reply: &Value, own: &RepoId, dependencies: bool, to_ask: &[IssueRe
     }
     Found {
         dependencies: native,
+        dependencies_asked: dependencies,
         states,
     }
 }
@@ -635,8 +711,10 @@ fn native_blocker(node: &Value, own: &RepoId) -> Option<(IssueRef, RefState)> {
 }
 
 /// What blocks `item`, its label first, then what its body names, then GitHub's dependencies,
-/// each issue once. A named issue `found` holds no state of (its query failed) is as
-/// `before` had it, or unknown; with no dependencies read, `before`'s are kept.
+/// each issue once. A named issue `found` holds no state of (its query failed, or it was not
+/// asked of) is as `before` had it, or unknown, and so are the issues past [`MAX_NAMED`]; with
+/// dependencies asked for and not read, `before`'s are kept, and a new issue is held by them,
+/// unread.
 fn blockers_of(
     item: &HubItem,
     own: Option<&RepoId>,
@@ -667,7 +745,8 @@ fn blockers_of(
             .find(|b| b.source == source && b.reference == reference)
             .cloned()
     };
-    for found_ref in named.get(&item.number).into_iter().flatten() {
+    let refs = named.get(&item.number).map_or(&[][..], Vec::as_slice);
+    for found_ref in refs.iter().take(MAX_NAMED) {
         let reference = found_ref.said_from(own);
         let state = found.and_then(|f| f.states.get(&found_ref.key()).copied());
         let blocker = match state {
@@ -687,32 +766,51 @@ fn blockers_of(
         };
         add_once(&mut out, blocker);
     }
-    match found.and_then(|f| f.dependencies.as_ref()) {
-        Some(dependencies) => {
-            for (blocker, state) in dependencies.get(&item.number).into_iter().flatten() {
-                if *state == RefState::Closed {
-                    continue;
-                }
-                let blocker = IssueBlocker {
-                    source: BlockerSource::Dependency,
-                    reference: blocker.said_from(own),
-                    url: Some(blocker.url()),
-                    unknown: *state == RefState::Unknown,
-                };
-                add_once(&mut out, blocker);
+    if refs.len() > MAX_NAMED {
+        add_once(&mut out, unread(BlockerSource::Reference, PAST_NAMED));
+    }
+    if let Some(dependencies) = found.and_then(|f| f.dependencies.as_ref()) {
+        for (blocker, state) in dependencies.get(&item.number).into_iter().flatten() {
+            if *state == RefState::Closed {
+                continue;
             }
+            let blocker = IssueBlocker {
+                source: BlockerSource::Dependency,
+                reference: blocker.said_from(own),
+                url: Some(blocker.url()),
+                unknown: *state == RefState::Unknown,
+            };
+            add_once(&mut out, blocker);
         }
-        None => {
-            for kept in before
-                .into_iter()
-                .flat_map(|b| &b.blocked_by)
-                .filter(|b| b.source == BlockerSource::Dependency)
-            {
-                add_once(&mut out, kept.clone());
-            }
+    } else if found.is_none_or(|f| f.dependencies_asked) {
+        // Asked, not read: what was known before holds, and an issue not seen before might be
+        // blocked, and so it is held until a query reads its dependencies, never taken as
+        // ready. A host without issue dependencies has none to hold.
+        for kept in before
+            .into_iter()
+            .flat_map(|b| &b.blocked_by)
+            .filter(|b| b.source == BlockerSource::Dependency)
+        {
+            add_once(&mut out, kept.clone());
+        }
+        if before.is_none() {
+            add_once(
+                &mut out,
+                unread(BlockerSource::Dependency, UNREAD_DEPENDENCIES),
+            );
         }
     }
     out
+}
+
+/// A blocker that stands for issues not read: no page, unknown.
+fn unread(source: BlockerSource, reference: &str) -> IssueBlocker {
+    IssueBlocker {
+        source,
+        reference: reference.to_owned(),
+        url: None,
+        unknown: true,
+    }
 }
 
 /// Adds `blocker` to `out` unless an issue blocker of the same issue is there already.
@@ -726,18 +824,27 @@ fn add_once(out: &mut Vec<IssueBlocker>, blocker: IssueBlocker) {
 }
 
 /// What the event of an issue `before` blocked, and ready now, says: which of its blockers
-/// closed, or that its label was taken off.
+/// closed, that its label was taken off, or, when only issues not read held it, that nothing
+/// blocks it.
 pub(crate) fn ready_summary(before: &HubItem) -> String {
     let issues: Vec<&str> = before
         .blocked_by
         .iter()
-        .filter(|b| b.source != BlockerSource::Label)
+        .filter(|b| b.source != BlockerSource::Label && !(b.unknown && b.url.is_none()))
         .map(|b| b.reference.as_str())
         .collect();
-    if issues.is_empty() {
-        return "Ready: no longer labelled blocked".to_owned();
+    if !issues.is_empty() {
+        return format!("Ready: {} closed", issues.join(", "));
     }
-    format!("Ready: {} closed", issues.join(", "))
+    let labelled = before
+        .blocked_by
+        .iter()
+        .any(|b| b.source == BlockerSource::Label);
+    if labelled {
+        "Ready: no longer labelled blocked".to_owned()
+    } else {
+        "Ready: nothing blocks it".to_owned()
+    }
 }
 
 #[cfg(test)]

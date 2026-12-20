@@ -17,12 +17,15 @@ export function blockerOf(hubItem) {
   const [first] = issues;
   if (!first) return { text: "Blocked", url: null, title };
   const more = issues.length > 1 ? ` +${issues.length - 1}` : "";
-  const unknown = first.unknown ? " (unknown)" : "";
+  const unknown = first.unknown && first.url ? " (unknown)" : "";
   return { text: `Blocked by ${first.reference}${unknown}${more}`, url: first.url ?? null, title };
 }
 
 function blockerWords(blocker) {
   if (blocker.source === "label") return `the label “${blocker.reference}”`;
+  // Issues no query read (a new issue's dependencies, those past the first 20 a body names)
+  // have no page, and hold it all the same.
+  if (blocker.unknown && !blocker.url) return `${blocker.reference} (so it is held)`;
   if (blocker.unknown) return `${blocker.reference} (Postil cannot read it, so it counts as open)`;
   return blocker.source === "dependency"
     ? `${blocker.reference} (a GitHub dependency)`

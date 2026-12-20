@@ -93,6 +93,13 @@ impl Fake {
             drop(sender.send(events.to_vec()));
         }));
         let repo = repo.root().to_string_lossy().into_owned();
+        // GitHub reads the repository's issue dependencies, and none blocks an issue: one
+        // not read would hold every new issue as blocked.
+        fs::write(
+            dir.path().join("bin/graphql.out"),
+            r#"{"data":{"own":{"issues":{"nodes":[]}}}}"#,
+        )
+        .unwrap();
         Self {
             dir,
             repo,
@@ -229,15 +236,24 @@ fn a_sync_fetches_diffs_into_events_and_skips_the_lists_on_a_304() {
             .filter(|call| call.starts_with("issue list"))
             .count()
     };
+    let queries = || {
+        fake.calls()
+            .iter()
+            .filter(|call| call.starts_with("api graphql"))
+            .count()
+    };
     let before = lists();
+    let asked = queries();
     let third = fake.sync(false);
     assert_eq!(lists(), before, "a 304 skips the lists");
+    assert_eq!(queries(), asked, "and the blockers' query");
     assert_eq!(third.items.len(), 2);
 
     // Forced, the lists are fetched whatever the events say; the check still sends its
     // etag, so an unchanged feed costs no rate limit.
     fake.sync(true);
     assert_eq!(lists(), before + 1);
+    assert_eq!(queries(), asked + 1, "one blockers' query a full fetch");
     let last_check = fake
         .calls()
         .into_iter()

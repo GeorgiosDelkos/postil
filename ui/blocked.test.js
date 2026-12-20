@@ -22,7 +22,12 @@ test("what blocks an issue is said by its first blocking issue, linked, and in f
   });
   const label = { source: "label", reference: "blocked" };
   const native = { source: "dependency", reference: "#7", url: "https://github.com/o/r/issues/7" };
-  const secret = { source: "reference", reference: "secret#1", unknown: true };
+  const secret = {
+    source: "reference",
+    reference: "secret#1",
+    url: "https://github.com/GeorgiosDelkos/secret/issues/1",
+    unknown: true,
+  };
   assert.deepEqual(blockerOf({ kind: "issue", blockedBy: [label] }), {
     text: "Blocked",
     url: null,
@@ -30,12 +35,23 @@ test("what blocks an issue is said by its first blocking issue, linked, and in f
   });
   const all = blockerOf({ kind: "issue", blockedBy: [label, secret, native] });
   assert.equal(all.text, "Blocked by secret#1 (unknown) +1");
-  assert.equal(all.url, null);
+  assert.equal(all.url, secret.url);
   assert.equal(
     all.title,
     "Blocked by the label “blocked”, secret#1 (Postil cannot read it, so it counts as open), " +
       "#7 (a GitHub dependency)",
   );
+  // A new issue whose dependencies no query read is held, with no page to link.
+  const unread = {
+    source: "dependency",
+    reference: "GitHub's issue dependencies, not read",
+    unknown: true,
+  };
+  assert.deepEqual(blockerOf({ kind: "issue", blockedBy: [unread] }), {
+    text: "Blocked by GitHub's issue dependencies, not read",
+    url: null,
+    title: "Blocked by GitHub's issue dependencies, not read (so it is held)",
+  });
 });
 
 // postil-playground-web#6, blocked on postil-playground-api#4: Up next says so, linked, and

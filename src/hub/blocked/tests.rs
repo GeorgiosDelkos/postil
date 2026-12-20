@@ -351,3 +351,112 @@ fn the_event_of_an_issue_ready_again_says_what_closed() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].summary, "Ready: no longer labelled blocked");
 }
+
+#[test]
+fn what_html_comments_hold_says_nothing() {
+    // An issue template's hint is no reference.
+    assert_eq!(
+        said("<!-- If it waits for another issue, write: Blocked by #123 -->"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        said("<!--\nDepends on #12\n-->\nBlocked by #4 <!-- and #5 --> and #7"),
+        ["#4", "#7"]
+    );
+    // An unclosed comment hides the rest; code keeps one from opening.
+    assert_eq!(said("Blocked by #4 <!-- depends on #5"), ["#4"]);
+    assert_eq!(said("```\n<!--\n```\nBlocked by #4"), ["#4"]);
+}
+
+#[test]
+fn a_body_naming_too_many_issues_is_held_and_asks_no_more() {
+    let many: Vec<String> = (100..400).map(|n| format!("#{n}")).collect();
+    let body = format!("Blocked by {}", many.join(", "));
+    assert_eq!(said(&body).len(), MAX_NAMED + 1, "the rest is not read");
+    let cache = Mutex::new(BlockerCache::default());
+    let fake = Fake::new(reply("OPEN"));
+    let mut items = vec![issue(1, &body, &[])];
+    fake.mark(&mut items, &[], &cache, 1000);
+    let query = fake.asked.borrow()[0].clone();
+    assert_eq!(query.matches("issueOrPullRequest").count(), MAX_NAMED);
+    let blockers = refs(&items[0]);
+    assert_eq!(blockers.len(), MAX_NAMED + 1, "{blockers:?}");
+    assert_eq!(
+        blockers[MAX_NAMED],
+        (BlockerSource::Reference, PAST_NAMED, true)
+    );
+}
+
+#[test]
+fn a_query_asks_of_at_most_its_share_and_the_next_one_the_rest() {
+    // Twenty issues name twenty each: 400 named, asked of over two fetches.
+    let items = || -> Vec<HubItem> {
+        (1..=20)
+            .map(|number| {
+                let named: Vec<String> = (0..20)
+                    .map(|at| format!("#{}", 1000 + number * 100 + at))
+                    .collect();
+                issue(number, &format!("Depends on {}", named.join(" ")), &[])
+            })
+            .collect()
+    };
+    let cache = Mutex::new(BlockerCache::default());
+    let fake = Fake::new(reply("OPEN"));
+    let mut first = items();
+    fake.mark(&mut first, &[], &cache, 1000);
+    let mut second = items();
+    fake.mark(&mut second, &first, &cache, 1001);
+    let asked = fake.asked.borrow().clone();
+    let count = |query: &str| query.matches("issueOrPullRequest").count();
+    assert_eq!((count(&asked[0]), count(&asked[1])), (MAX_ASKED, MAX_ASKED));
+    let numbers = |query: &str| -> HashSet<String> {
+        query
+            .match_indices("(number: ")
+            .map(|(at, _)| query[at..].split(')').next().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert!(
+        numbers(&asked[0]).is_disjoint(&numbers(&asked[1])),
+        "the second asks of those the first did not"
+    );
+}
+
+#[test]
+fn a_new_issue_whose_dependencies_were_not_read_is_held() {
+    let cache = Mutex::new(BlockerCache::default());
+    let offline = Fake::new(|_: &str| None);
+    let mut items = vec![issue(3, "Nothing named", &[])];
+    offline.mark(&mut items, &[], &cache, 1000);
+    assert_eq!(
+        refs(&items[0]),
+        [(BlockerSource::Dependency, UNREAD_DEPENDENCIES, true)]
+    );
+    // One seen before keeps what was known of it.
+    let mut known = vec![issue(3, "Nothing named", &[])];
+    offline.mark(&mut known, &[issue(3, "Nothing named", &[])], &cache, 1000);
+    assert!(!known[0].is_blocked());
+    // Read, nothing blocks it, and its event says so.
+    let ok = Fake::new(reply("OPEN"));
+    let mut read = vec![issue(3, "Nothing named", &[])];
+    ok.mark(&mut read, &items, &cache, 1000);
+    assert!(!read[0].is_blocked());
+    assert_eq!(ready_summary(&items[0]), "Ready: nothing blocks it");
+    // A host without issue dependencies asks none, and holds nothing for them.
+    let old_server = Fake::new(|query: &str| {
+        query.contains("blockedBy").then(|| {
+            json!({ "errors": [{ "message": "Field 'blockedBy' doesn't exist on type 'Issue'" }] })
+        })
+    });
+    let mut plain = vec![issue(3, "Nothing named", &[])];
+    old_server.mark(&mut plain, &[], &Mutex::new(BlockerCache::default()), 1000);
+    assert!(!plain[0].is_blocked());
+    // Nor does one held while it was not yet known to have none: what held it goes.
+    let mut later = vec![issue(3, "Nothing named", &[])];
+    old_server.mark(
+        &mut later,
+        &items,
+        &Mutex::new(BlockerCache::default()),
+        1000,
+    );
+    assert!(!later[0].is_blocked());
+}
