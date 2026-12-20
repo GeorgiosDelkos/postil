@@ -114,7 +114,9 @@ impl Site {
             "/api/run/contexts" => on(method, &Method::GET, "GET", || {
                 Ok(to_json(&self.runner()?.contexts()))
             }),
-            "/api/run/cancel" => on(method, &Method::POST, "POST", || self.cancel_run(body)),
+            "/api/run/cancel" => on(method, &Method::POST, "POST", || {
+                self.cancel_run(query, body)
+            }),
             "/api/run/permission" => on(method, &Method::POST, "POST", || {
                 self.answer_permission(query, body)
             }),
@@ -216,10 +218,23 @@ impl Site {
         }
     }
 
-    /// The reply to `POST /api/run/cancel`: stops the run in the body, and answers `{}`.
-    fn cancel_run(&self, body: &[u8]) -> Result<Vec<u8>> {
+    /// The reply to `POST /api/run/cancel`: stops the run in the body, and answers `{}`. With
+    /// `?repo=<path>`, in that repository's live runner, open or in the background, so the Hub
+    /// stops another repository's run in place (issue #340). Only a repository
+    /// [`Site::watched_repo`] accepts is reached, and a Stop never makes a runner: with none
+    /// live there, nothing of it is under way.
+    fn cancel_run(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let request: CancelRun = parse_body(body, Error::BadRequest)?;
-        self.runner()?.cancel(&request.run)?;
+        let runner = match super::http::query_param(query, "repo")? {
+            Some(path) => {
+                let repo = self.watched_repo(&path)?;
+                self.live_runner_at(repo.root()).ok_or_else(|| {
+                    Error::BadRequest(format!("{} is not under way in this window", request.run))
+                })?
+            }
+            None => self.runner()?,
+        };
+        runner.cancel(&request.run)?;
         Ok(b"{}".to_vec())
     }
 

@@ -20,6 +20,8 @@ import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
   buildPlanBridgeStage,
+  buildRunsElsewhereCard,
+  stopElsewhereActs,
   buildPrReadiness,
   buildReviewStage,
   buildStageFallbackCard,
@@ -360,6 +362,21 @@ export function hubView({
   async function retryElsewhere(item, pipe) {
     try {
       await startInRepo(item.repoPath, "api/lane/retry", { pipeline: pipe.id });
+    } catch (error) {
+      onError(String(error?.message ?? error));
+    }
+  }
+
+  // Stops run `runId` of another repository's pipeline in its runner, the open project left
+  // as it is (issue #340); the Hub reads itself again once it has.
+  async function stopElsewhere(item, runId) {
+    try {
+      await fetchText(repoRoute("api/run/cancel", item.repoPath), {
+        method: "POST",
+        body: JSON.stringify({ run: runId }),
+      });
+      onNotice?.(`Stopping ${runId} in ${item.repoName}`);
+      refreshInBackground();
     } catch (error) {
       onError(String(error?.message ?? error));
     }
@@ -2473,6 +2490,7 @@ export function hubView({
 
     const pipe = selected.pipeline ?? item.pipeline ?? null;
     const activePipe = isPipelineActive(pipe);
+    const stopHere = (runId) => void stopElsewhere(selected, runId);
 
     // A run of another repository's pipeline waits for an answer, which only that
     // repository's page can give (issue #270).
@@ -2488,6 +2506,7 @@ export function hubView({
             pipelineId: pipe.id,
             runId: pipe.waiting.runId,
           }),
+          stopHere,
         ),
       );
       return;
@@ -2532,6 +2551,7 @@ export function hubView({
                   pipelineId: pipe.id,
                 })
               : null,
+          onStop: stopHere,
         }),
       );
       return;
@@ -2541,15 +2561,14 @@ export function hubView({
     if (stage?.id === "implement") {
       if (pipe && !selected.isActiveRepo) {
         show(
-          buildStageFallbackCard({
-            icon: "bolt",
-            title: `It runs in ${selected.repoName}`,
-            hint: `Pipeline ${pipe.id}, ${laneLabel(pipe.lane)} Lane. Switch to that repository to follow it and answer it.`,
-            primaryLabel: `Switch to ${selected.repoName}`,
-            onPrimary: () => onSwitchRepoPipeline(pipe),
-            secondaryLabel: "Triage",
-            onSecondary: () => jumpToStage("triage"),
-          }),
+          buildRunsElsewhereCard(
+            { ...selected, pipeline: pipe },
+            {
+              onSwitchRepo: () => onSwitchRepoPipeline(pipe),
+              onStop: stopHere,
+              onTriage: () => jumpToStage("triage"),
+            },
+          ),
         );
         return;
       }
@@ -2582,17 +2601,18 @@ export function hubView({
 
     // PR Fix stage (only reached natively for non-active-repo pipelines)
     if (stage?.id === "fix") {
-      show(
-        buildStageFallbackCard({
-          icon: "bolt",
-          title: pipe ? `The fix runs in ${selected.repoName}` : "No fix yet",
-          hint: pipe
-            ? `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`
-            : "Start one from Review and CI.",
-          primaryLabel: pipe ? `Switch to ${selected.repoName}` : "Review and CI",
-          onPrimary: () => (pipe ? onSwitchRepoPipeline(pipe) : jumpToStage("review_ci")),
-        }),
-      );
+      const card = buildStageFallbackCard({
+        icon: "bolt",
+        title: pipe ? `The fix runs in ${selected.repoName}` : "No fix yet",
+        hint: pipe
+          ? `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`
+          : "Start one from Review and CI.",
+        primaryLabel: pipe ? `Switch to ${selected.repoName}` : "Review and CI",
+        onPrimary: () => (pipe ? onSwitchRepoPipeline(pipe) : jumpToStage("review_ci")),
+      });
+      // What runs there is stopped in place, as an issue's Implement stage does (issue #340).
+      card.acts.unshift(...stopElsewhereActs({ ...selected, pipeline: pipe }, stopHere));
+      show(card);
       return;
     }
 
@@ -3567,7 +3587,9 @@ export function hubView({
           goToActive(item, pipe);
         }
       });
-      acts.push(goBtn);
+      // Another repository's run is stopped in place, as on its Implement stage (issue #340).
+      const there = { repoPath: item.repoPath, isActiveRepo, pipeline: pipe };
+      acts.push(...stopElsewhereActs(there, (runId) => void stopElsewhere(item, runId)), goBtn);
     } else if (issuePr) {
       const prLabel = issuePr.number ? `PR #${issuePr.number}` : "Pull Request";
       if (pipe) {

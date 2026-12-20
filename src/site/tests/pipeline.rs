@@ -2207,6 +2207,60 @@ fn an_answer_reaches_the_background_runner_that_holds_the_run_and_the_open_proje
     site.shutdown();
 }
 
+/// A run of a repository kept in the background is stopped there over the Hub, by its
+/// repository and its id, without opening it: the bare id reaches the open project's runner,
+/// which holds no such run, and the open project stays (issue #340).
+#[test]
+fn a_stop_reaches_the_background_runner_that_holds_the_run_and_the_open_project_stays() {
+    let repo = TempRepo::new("lane-stop-in-place");
+    let other = TempRepo::new("lane-stop-in-place-other");
+    repo.write("a.txt", "a\n");
+    other.write("b.txt", "b\n");
+    other.commit();
+    let (site, nudges) = run_site(&repo, "cancel");
+    site.hub.add_repo(&repo.root, false).unwrap();
+    let id = start(&site, &issue("easy", 34, false));
+    let run = wait_for(&site, &nudges, "waiting");
+    let run_id = run["id"].as_str().unwrap().to_owned();
+
+    let keep = serde_json::json!({ "path": other.root, "keepBackground": true }).to_string();
+    let (status, body) = post(&site, "postil://localhost/api/open", &keep);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let opened = open_root(&site);
+    let open_runner = site.runner().unwrap();
+    let root = PathBuf::from(site_root(&repo.root));
+    let background = site.live_runner_at(&root).expect("kept in the background");
+    let pooled = lock(&site.background_projects).len();
+
+    let stop = serde_json::json!({ "run": run_id }).to_string();
+    // The open project's runner holds no such run.
+    let (status, body) = post(&site, &format!("{RUN}/cancel"), &stop);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = post(&site, &in_repo(&format!("{RUN}/cancel"), &opened), &stop);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(background.pipeline(&id).unwrap().status.is_active());
+
+    let (status, body) = post(&site, &in_repo(&format!("{RUN}/cancel"), &root), &stop);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(open_root(&site), opened, "the open project stays");
+    assert!(Arc::ptr_eq(&open_runner, &site.runner().unwrap()));
+    assert_eq!(
+        lock(&site.background_projects).len(),
+        pooled,
+        "no runner was made"
+    );
+    let deadline = Instant::now() + WAIT;
+    while background.pipeline(&id).unwrap().status.is_active() {
+        assert!(Instant::now() < deadline, "{:?}", background.pipeline(&id));
+        let _ = nudges.recv_timeout(Duration::from_millis(200)).ok();
+    }
+    assert_eq!(
+        background.pipeline(&id).unwrap().status,
+        crate::run::pipeline::PipelineStatus::Stopped
+    );
+    site.shutdown();
+}
+
 /// A lane started from the Hub for a followed repository that is not open runs in that
 /// repository's background runner; the open project, its runner and its pipelines stay as
 /// they are (issue #301).
@@ -2340,6 +2394,7 @@ fn a_route_naming_a_repository_neither_open_nor_followed_is_refused() {
     let gate = serde_json::json!({ "pipeline": "R1" }).to_string();
     let revise = serde_json::json!({ "pipeline": "R1", "feedback": "x" }).to_string();
     let merge = serde_json::json!({ "thread": "R1", "cleanup": true }).to_string();
+    let stop = serde_json::json!({ "run": "R1" }).to_string();
 
     let mut refused = vec![
         stranger.root.clone(),
@@ -2364,6 +2419,7 @@ fn a_route_naming_a_repository_neither_open_nor_followed_is_refused() {
             (LANE_RETRY.to_owned(), gate.as_str()),
             (format!("{RUN}/permission"), answer.as_str()),
             (format!("{RUN}/question"), question.as_str()),
+            (format!("{RUN}/cancel"), stop.as_str()),
             (format!("{THREAD}/pr/merge"), merge.as_str()),
         ] {
             let (status, reply) = post(&site, &in_repo(&uri, &path), body);
@@ -2389,6 +2445,19 @@ fn a_route_naming_a_repository_neither_open_nor_followed_is_refused() {
     assert!(
         !stranger.root.join(".git/postil/pipelines.json").exists(),
         "nothing started there"
+    );
+    // A Stop for a followed repository with no live runner stops nothing and makes no runner
+    // to look in (issue #340).
+    let (status, reply) = post(
+        &site,
+        &in_repo(&format!("{RUN}/cancel"), &followed_root),
+        &stop,
+    );
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(reply.contains("not under way"), "{reply}");
+    assert!(
+        lock(&site.background_projects).is_empty(),
+        "a Stop made no runner"
     );
 
     // The followed repository however it is written: with a trailing slash, or by `..` back

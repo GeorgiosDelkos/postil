@@ -2062,6 +2062,151 @@ test("with two repositories, the one not open starts its lane and is answered in
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
 });
 
+// #340: with two repositories, a run of the one not open is stopped in place: from its item's
+// Implement stage, and from the sheet that answers what waits there. Each Stop asks once more,
+// goes to that repository's runner by its path and the run's id, and opens nothing.
+test("with two repositories, the one not open stops its runs in place, asking once more", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const startedAt = Date.now() - 60_000;
+  const pipeline = (id, runId, extra = {}) => ({
+    id,
+    lane: "easy",
+    status: "running",
+    currentStage: 0,
+    stages: [
+      {
+        index: 0,
+        kind: "implement",
+        label: "Implementer",
+        agent: "Fake",
+        status: "running",
+        runId,
+        startedAt,
+      },
+    ],
+    activeRunId: runId,
+    createdAt: startedAt,
+    prReviewSubmitted: false,
+    writablePr: false,
+    ...extra,
+  });
+  const issue = (number, title, pipe) => ({
+    repoPath: "/api",
+    repoName: "api",
+    kind: "issue",
+    number,
+    title,
+    url: `https://github.com/o/api/issues/${number}`,
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "someone",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    pipeline: pipe,
+  });
+  const waiting = {
+    runId: "R12",
+    kind: "question",
+    title: "400 or 422?",
+    agent: "Fake",
+    startedAt,
+  };
+  const items = [
+    issue(6, "Split the slot lock", pipeline("R8", "R9")),
+    issue(7, "Round the fees once", pipeline("R11", "R12", { waiting })),
+  ];
+  await page.route(/\/api\/hub(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const opens = [];
+  await page.route(/\/api\/(open|init)$/, (route) => {
+    opens.push(route.request().postData());
+    return route.fulfill({ status: 500, body: "no switch here" });
+  });
+  const stops = [];
+  await page.route(/\/api\/run\/cancel/, (route) => {
+    const url = new URL(route.request().url());
+    stops.push({
+      repo: url.searchParams.get("repo"),
+      body: JSON.parse(route.request().postData()),
+    });
+    return route.fulfill({ json: {} });
+  });
+  await page.route(/\/api\/run\?id=R12/, (route) =>
+    route.fulfill({
+      json: {
+        id: "R12",
+        agent: "Fake",
+        status: "waiting",
+        entries: [{ kind: "question", request: 0, message: "400 or 422?", fields: [] }],
+      },
+    }),
+  );
+  const toast = page.locator("#toast");
+  const twice = async (button) => {
+    await button.click();
+    assert.equal((await button.textContent()).trim(), "Confirm stop");
+    assert.deepEqual(stops, [], "the first click only asks");
+    await page.waitForTimeout(450);
+    await button.click();
+  };
+
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  await openLane(page, "issue:/api::6");
+  await hub.locator('.spine-stage[data-stage-id="implement"][aria-current="step"]').waitFor();
+  const dock = hub.locator(".hub-stage-workbench > .dock");
+  await dock.locator(".pill", { hasText: "Switch to api" }).waitFor();
+  await twice(dock.locator("button.pill", { hasText: "Stop" }));
+  await toast.getByText("Stopping R9 in api").waitFor();
+  assert.deepEqual(stops, [{ repo: "/api", body: { run: "R9" } }]);
+  // Its Triage stage, where the run is opened from, stops it as well.
+  stops.length = 0;
+  await hub.locator('.spine-stage[data-stage-id="triage"]').click();
+  await hub.locator('.spine-stage[data-stage-id="triage"][aria-current="step"]').waitFor();
+  await dock.locator(".dock-main", { hasText: "Open Run (R8)" }).waitFor();
+  await twice(dock.locator("button.pill", { hasText: "Stop" }));
+  assert.deepEqual(stops, [{ repo: "/api", body: { run: "R9" } }]);
+
+  // What waits there is stopped from the sheet that answers it.
+  stops.length = 0;
+  await openLane(page, "issue:/api::7");
+  await dock.locator(".dock-main", { hasText: "Answer" }).click();
+  const sheet = page.locator("#hub-answer");
+  await sheet.getByText("400 or 422?").first().waitFor();
+  await twice(sheet.locator("button.hub-answer-stop"));
+  await sheet.waitFor({ state: "hidden" });
+  await toast.getByText("Stopping R12 in api").waitFor();
+  assert.deepEqual(stops, [{ repo: "/api", body: { run: "R12" } }]);
+  assert.deepEqual(opens, [], "stopped without opening its repository");
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name);
+});
+
 // #296: postil-playground-web#6 is blocked on postil-playground-api#4. Up next says so, linked
 // to the blocking issue, after what is ready to start; its item recommends nothing, and still
 // starts on "Start anyway".
