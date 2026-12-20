@@ -172,13 +172,15 @@ async function grokCalls(prefix, session) {
 // `GROK_AUTO_PERMISSION_MODE` only when its remote settings arrive, which a `session/new` asks
 // for and a `session/resume` or `session/load` does not: then every session of the process
 // in Auto moves to ask mode, and it tells `_x.ai/settings/update` (Grok 1.0.116, 2026-12-20).
-const GROK = ["grok", "pipeline-grok", "pipeline-grok-exits"];
+// "grok-quiet" is Grok whose remote settings never arrive (offline, or remote settings off).
+const GROK = ["grok", "pipeline-grok", "pipeline-grok-exits", "grok-quiet"];
 const grokSessions = new Map();
 // Settles once the remote settings a `session/new` asked for arrived.
 let grokSettings = Promise.resolve();
 const grokOpened = (session, fresh) => {
   grokSessions.set(session, true);
   if (!fresh) return;
+  if (scenario === "grok-quiet") return;
   grokSettings = new Promise((resolve) => {
     setTimeout(() => {
       if (process.env.GROK_AUTO_PERMISSION_MODE === "false") {
@@ -195,8 +197,17 @@ const grokOpened = (session, fresh) => {
 // the mode its transcript was last in; `session/set_config_option` with the `mode` select
 // sets another. In "auto" Claude decides each tool call itself and never asks (issue #305);
 // in "default" (Manual) it asks before each command. "pipeline-claude-unasked" offers no mode
-// select, so the app cannot take it out of "auto".
-const CLAUDE = ["pipeline-claude", "pipeline-claude-exits", "pipeline-claude-unasked"];
+// select, so the app cannot take it out of "auto". "pipeline-claude-auto-exits" reopens its
+// session in "auto", as a transcript last run in it would, one from before Postil set the
+// mode. "claude-mode-stuck" takes a mode and stays in "auto", as Claude Code may answer a
+// mode change with another mode than the one asked for.
+const CLAUDE = [
+  "pipeline-claude",
+  "pipeline-claude-exits",
+  "pipeline-claude-auto-exits",
+  "pipeline-claude-unasked",
+  "claude-mode-stuck",
+];
 const claudeModes = new Map();
 const CLAUDE_MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
 const modeOption = (current) => ({
@@ -316,6 +327,8 @@ const agentCapabilities = () => {
     case "resume-refused-new-fails":
     case "pipeline-grok-exits":
     case "pipeline-claude-exits":
+    case "pipeline-claude-auto-exits":
+    case "grok-quiet":
       return {
         loadSession: true,
         sessionCapabilities: { resume: {}, list: {}, close: {}, fork: {} },
@@ -361,6 +374,8 @@ const REOPENS = [
   "resume-refused-new-fails",
   "pipeline-grok-exits",
   "pipeline-claude-exits",
+  "pipeline-claude-auto-exits",
+  "grok-quiet",
 ];
 const sessionStore =
   extra[0] ??
@@ -411,7 +426,10 @@ const reopen = (id, method, params) => {
   reopenedBy = method;
   sessions.push(params);
   if (GROK.includes(scenario)) grokOpened(sessionId, false);
-  if (CLAUDE.includes(scenario)) claudeModes.set(sessionId, stored.mode ?? "auto");
+  if (CLAUDE.includes(scenario)) {
+    const transcript = scenario === "pipeline-claude-auto-exits" ? "auto" : stored.mode;
+    claudeModes.set(sessionId, transcript ?? "auto");
+  }
   const replay = (n) => {
     update({
       sessionUpdate: "user_message_chunk",
@@ -691,6 +709,7 @@ async function prompt(id, params) {
     case "pipeline-grok-exits":
     case "pipeline-claude":
     case "pipeline-claude-exits":
+    case "pipeline-claude-auto-exits":
     case "pipeline-claude-unasked":
     case "pipeline-planner-edits":
     case "pipeline-unreported": {
@@ -2027,7 +2046,7 @@ const handle = (line) => {
         if (scenario === "pipeline-claude-unasked" || !CLAUDE_MODES.includes(value)) {
           return send({ id: message.id, error: { code: -32602, message: `no mode ${value}` } });
         }
-        claudeModes.set(session, value);
+        if (scenario !== "claude-mode-stuck") claudeModes.set(session, value);
         saveSession();
         return send({ id: message.id, result: { configOptions: claudeConfig(session) } });
       }

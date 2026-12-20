@@ -1814,10 +1814,15 @@ fn a_grok_pipeline_s_follow_up_is_refused_its_merge_and_push_kept_or_reopened() 
 /// Claude's adapter starts each session in the engineer's own permission mode (`auto` here),
 /// in which it decides its tool calls itself and asks nothing; Postil sets the session to
 /// `default` (Manual), so the gates refuse a pipeline's merge, push and pull request comment,
-/// in the first turn and in a follow-up, kept or reopened (issue #305).
+/// in the first turn and in a follow-up, kept or reopened, a reopened one's transcript last
+/// run in `auto` too (issue #305).
 #[test]
 fn a_claude_pipeline_is_refused_its_merge_push_and_comment_first_and_in_a_follow_up() {
-    for scenario in ["pipeline-claude", "pipeline-claude-exits"] {
+    for scenario in [
+        "pipeline-claude",
+        "pipeline-claude-exits",
+        "pipeline-claude-auto-exits",
+    ] {
         let repo = TempRepo::new("lane-claude");
         repo.write("a.txt", "a\n");
         let (site, nudges) = run_site(&repo, &super::resume::keeping(&repo, scenario));
