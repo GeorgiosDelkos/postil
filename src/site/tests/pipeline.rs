@@ -1850,6 +1850,7 @@ fn a_merge_push_or_github_write_an_agent_ran_without_asking_is_said_in_its_run()
     let repo = TempRepo::new("lane-unasked");
     repo.write("a.txt", "a\n");
     let (site, nudges) = run_site(&repo, "pipeline-claude-unasked");
+    let told = told_requests(&site);
     let id = start(&site, &issue("easy", 61, false));
     let done = wait_for_pipeline(&site, &nudges, &id, "completed");
     let implement = done["implementRunId"].as_str().unwrap();
@@ -1877,6 +1878,70 @@ fn a_merge_push_or_github_write_an_agent_ran_without_asking_is_said_in_its_run()
         ],
         "{run}"
     );
+    // Each is told the engineer at once, for an Activity entry of the pipeline's item and a
+    // notification (issue #316).
+    let told: Vec<(String, Option<(WorkKind, u64)>)> = lock(&told)
+        .iter()
+        .filter(|request| request.state == RequestState::Unasked)
+        .map(|request| (request.request.title.clone(), request.item))
+        .collect();
+    let item = Some((WorkKind::Issue, 61));
+    assert_eq!(
+        told,
+        [
+            ("git merge --no-edit origin/main".to_owned(), item),
+            ("git push origin HEAD".to_owned(), item),
+            (
+                "gh pr comment 12 --body 'Ready for a look'".to_owned(),
+                item
+            ),
+        ]
+    );
+}
+
+/// A call an agent ran without asking is a red, unread Activity entry of its pipeline's item,
+/// which stays unread, as no answer closes it; a run of no item the Hub shows adds nothing to
+/// the feed, and is told by its notification alone (issue #316).
+#[test]
+fn a_call_an_agent_ran_without_asking_is_an_unread_activity_entry() {
+    let repo = TempRepo::new("lane-unasked-activity");
+    let (site, _nudges) = run_site(&repo, "plain");
+    let root = site_root(&repo.root);
+    site.hub.seed_snapshot(
+        &root,
+        vec![super::hub::sample_auto_issue(&root, 33, "Split")],
+    );
+    let ran = |item| crate::run::RunRequest {
+        run_id: "R2".to_owned(),
+        request: crate::run::OpenRequest {
+            number: 0,
+            kind: crate::run::RequestKind::Permission,
+            title: "git push origin HEAD".to_owned(),
+        },
+        item,
+        state: RequestState::Unasked,
+    };
+    site.on_run_request(Path::new(&root), &ran(None));
+    assert_eq!(site.hub.view().events, []);
+    site.on_run_request(Path::new(&root), &ran(Some((WorkKind::Issue, 33))));
+    let events = site.hub.view().events;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].event_kind, crate::hub::HubEventKind::AgentUnasked);
+    assert_eq!(events[0].number, 33);
+    assert!(!events[0].read);
+    assert_eq!(
+        events[0].summary,
+        "An agent ran \u{201c}git push origin HEAD\u{201d} without asking Postil"
+    );
+    // The run's other requests closing leave it unread.
+    site.on_run_request(
+        Path::new(&root),
+        &crate::run::RunRequest {
+            state: RequestState::Closed,
+            ..ran(Some((WorkKind::Issue, 33)))
+        },
+    );
+    assert!(!site.hub.view().events[0].read);
 }
 
 /// A thread of the engineer's own, no pipeline's, keeps its agent's `gh` and `git push`:

@@ -194,14 +194,17 @@ pub(crate) enum PrChange<'a> {
 pub(crate) type AutopilotOnCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Told, with the repository's root, that a run there asks the engineer something nobody
-/// answered for them, that the request was closed, or that its pipeline's stage was stopped
-/// as nobody answered in time ([`Runner::request_opened`], [`Runner::request_closed`]).
+/// answered for them, that the request was closed, that its pipeline's stage was stopped
+/// as nobody answered in time ([`Runner::request_opened`], [`Runner::request_closed`]), or
+/// that its agent ran a gated call without asking ([`Runner::ran_unasked`]).
 pub(crate) type RunRequestCallback = Arc<dyn Fn(&Path, &RunRequest) + Send + Sync>;
 
-/// A request of a run left to the engineer.
+/// A request of a run left to the engineer, or a call its agent ran without asking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RunRequest {
     pub(crate) run_id: String,
+    /// The request; for [`RequestState::Unasked`], the call (its command, else its title) as a
+    /// permission request numbered 0, as no request was made.
     pub(crate) request: OpenRequest,
     /// The issue or pull request of the pipeline whose thread the run is in, if it is one's.
     pub(crate) item: Option<(crate::lane::WorkKind, u64)>,
@@ -217,6 +220,9 @@ pub(crate) enum RequestState {
     Closed,
     /// Its stage was stopped, nobody having answered within this long.
     Unanswered(Duration),
+    /// No request was made: the agent ran the call without asking, and a gate of Postil's
+    /// would have refused it (`run/events.rs`, `unasked_warning`). The call has run.
+    Unasked,
 }
 
 /// Callback invoked once GitHub took a change of a thread's pull request, so that the Hub shows

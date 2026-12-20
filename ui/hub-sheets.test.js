@@ -102,6 +102,17 @@ test("an agent that waits for the engineer, or was stopped for want of an answer
   assert.equal(eventIsAlert({ eventKind: "prUpdated", priority: "P0" }), true);
 });
 
+test("an agent that ran a gated call without asking is an alert, read or not", () => {
+  const entry = {
+    eventKind: "agentUnasked",
+    priority: "P3",
+    read: false,
+    summary: "An agent ran \u201cgit push origin HEAD\u201d without asking Postil",
+  };
+  assert.equal(eventIsAlert(entry), true);
+  assert.equal(eventIsAlert({ ...entry, read: true }), true);
+});
+
 test("Turn off says Autopilot then takes no further step of a pipeline it launched", () => {
   assert.match(AUTOPILOT_OFF_SAYS, /no further step/);
   assert.match(AUTOPILOT_OFF_SAYS, /left for you/);

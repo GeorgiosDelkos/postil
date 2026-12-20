@@ -1962,6 +1962,28 @@ impl Runner {
         true
     }
 
+    /// Run `run` of thread `thread_id` ran `call` without its agent asking, where a gate of
+    /// Postil's would have refused it (`Entry::Unasked`): the request callback is told, which
+    /// raises an unread Activity entry for a pipeline's item and notifies the engineer, as for
+    /// a request left to them ([`Self::request_opened`]), in every run: nobody may be watching
+    /// it, and the call has run.
+    pub(super) fn ran_unasked(&self, thread_id: &str, run: &Run, call: &str) {
+        let run_id = run.state().header.id.clone();
+        let item = lock(&self.pipelines)
+            .get(thread_id)
+            .map(|pipeline| (pipeline.kind, pipeline.number));
+        self.tell_request(&RunRequest {
+            run_id,
+            request: OpenRequest {
+                number: 0,
+                kind: RequestKind::Permission,
+                title: call.to_owned(),
+            },
+            item,
+            state: RequestState::Unasked,
+        });
+    }
+
     /// Tells the request callback of `request`, if one is wired.
     fn tell_request(&self, request: &RunRequest) {
         let told = lock(&self.request_callback).clone();
