@@ -259,16 +259,19 @@ function fileNamed(written, basePath = null, { link = false } = {}) {
     candidate = written.slice(0, hash);
     anchor = written.slice(hash + 1) || null;
   }
+  const target = fileTarget(candidate, { spaces: link });
+  if (!target) return null;
+  // Decoded only once the line is read off, so `%3A` and `%23` are part of the name, never
+  // a line number.
+  let name = target.path;
   if (link) {
     try {
-      candidate = decodeURIComponent(candidate);
+      name = decodeURIComponent(name);
     } catch {
       // Not percent-encoded after all: the name as written.
     }
   }
-  const target = fileTarget(candidate, { spaces: link });
-  if (!target) return null;
-  const path = pathNamed(target.path, basePath);
+  const path = pathNamed(name, basePath);
   return path ? { path, line: target.line, anchor } : null;
 }
 

@@ -524,13 +524,13 @@ test("a link to a file with a space or an encoded character in its name is a but
         view,
         "[a](docs/new%20file%20%C3%BC.md) [b](<docs/notes with spaces & ü.md>) " +
           "[c](docs/new%20file%20%C3%BC.md#L2) [d](docs/missing%20file.md) [e](%E0%A4%A.md) " +
-          "`docs/new file ü.md`",
+          "[f](docs/new%20file%20%C3%BC.md%3A2) `docs/new file ü.md`",
         { document: true, basePath: "README.md" },
       );
       assert.equal(
         outline(view.childNodes[0]),
         "p(button.md-file(a) button.md-file(b) button.md-file(c) span.md-ref(d) " +
-          "span.md-ref(e) code(docs/new file ü.md))",
+          "span.md-ref(e) span.md-ref(f) code(docs/new file ü.md))",
       );
       for (const index of [0, 2, 4]) view.childNodes[0].childNodes[index].listeners.click();
       assert.deepEqual(opened, [
