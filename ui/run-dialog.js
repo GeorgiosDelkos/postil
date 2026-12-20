@@ -705,8 +705,12 @@ export function runDialog({
       line.append("It only read: no file changed.");
       return line;
     }
+    // Where it started: no commit to apply, nor for a pull request, which the server refuses.
+    const noCommit = Boolean(record.tip) && record.tip === record.fork;
     if (record.state === "applied") {
-      line.append("Applied to your working tree, from", branch());
+      // Ended as applied before Apply refused a thread with nothing to write.
+      if (noCommit) line.append("Ended: it left no commit, so nothing was applied.");
+      else line.append("Applied to your working tree, from", branch());
       return line;
     }
     if (record.state === "discarded") {
@@ -717,12 +721,16 @@ export function runDialog({
     const work = record.pullRequestWork;
     const busy = isLive(store.byId(latest.id) ?? latest) || Boolean(work && work.kind !== "failed");
     const pull = record.pullRequest;
-    const apply = el("button", "button primary", "Apply");
+    // With nothing to write, Apply is not what to do next: Discard ends the thread.
+    const apply = el("button", noCommit ? "button" : "button primary", "Apply");
     apply.type = "button";
-    apply.title = "Write the thread's changes into your working tree, uncommitted";
-    apply.disabled = busy;
-    // Both wait for the answer, so neither asks again, nor the other, while one is asked.
-    const discard = discardButton(root, busy, [apply]);
+    apply.title = noCommit
+      ? "The thread left no commit: there is nothing to apply"
+      : "Write the thread's changes into your working tree, uncommitted";
+    apply.disabled = busy || noCommit;
+    // Both wait for the answer, so neither asks again, nor the other, while one is asked. An
+    // Apply with nothing to write stays off whatever the answer.
+    const discard = discardButton(root, busy, noCommit ? [] : [apply]);
     apply.addEventListener("click", () => endWith(root, "apply", [apply, discard]));
     end.append(pullRequestButton(root, record, busy), discard, apply);
 
@@ -772,7 +780,6 @@ export function runDialog({
     }
     const open = el("button", "button", "Open pull request");
     open.type = "button";
-    // Where it started: no commit for a pull request, which the server refuses.
     const noCommit = Boolean(record.tip) && record.tip === record.fork;
     open.title = !record.base
       ? "The thread started from a detached HEAD: it has no branch to merge into"

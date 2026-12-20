@@ -1231,6 +1231,10 @@ Three things end a thread, each one of the engineer's clicks:
   engineer's, with every tracked change of the working tree added and each untracked file the
   patch writes (two threads may add the same one), deleted after. Postil leaves the engineer's
   index alone (section "The changes view").
+  A thread whose tip, after the safety check, is still its fork commit left no commit: it has
+  nothing to write, and Apply is refused (400) rather than ending it as applied. The run's
+  dialog draws Apply disabled and not as the main button there, saying so, as it does Open
+  pull request; Discard ends such a thread.
 - **Discard** ends the thread with nothing applied.
 - **A merged or closed pull request** (built, `src/run/pull.rs`, `src/github.rs`). Open pull
   request, in the thread's dialog, does not end the thread. It is never automatic: it writes

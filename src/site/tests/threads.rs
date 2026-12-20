@@ -120,6 +120,39 @@ fn an_apply_that_does_not_fit_changes_nothing_and_discard_ends_the_thread() {
     assert_eq!(thread(&site, "R1")["state"], "discarded");
 }
 
+/// A thread whose run changed no file left no commit: Apply is refused, since it would write
+/// nothing and say it applied, and Discard ends it.
+#[test]
+fn apply_refuses_a_thread_that_left_no_commit_and_discard_ends_it() {
+    let repo = TempRepo::new("thread-no-commit");
+    repo.write("a.txt", "a\n");
+    let (site, nudges) = run_site(&repo, "echo-session");
+    post_note(&site, "a.txt", 1, 1, "one");
+    send(&site, &["N1"]);
+    wait_for(&site, &nudges, "ended");
+    let record = thread(&site, "R1");
+    assert_eq!(record["tip"], record["fork"], "{record}");
+
+    for ending in ["apply", "apply3"] {
+        let (status, body) = if ending == "apply3" {
+            post(
+                &site,
+                &format!("{THREAD}/apply"),
+                r#"{"thread": "R1", "threeWay": true}"#,
+            )
+        } else {
+            end(&site, ending, "R1")
+        };
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{ending}: {body}");
+        assert!(body.contains("left no commit"), "{body}");
+    }
+    assert_eq!(thread(&site, "R1")["state"], "open");
+
+    let (status, body) = end(&site, "discard", "R1");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(thread(&site, "R1")["state"], "discarded");
+}
+
 #[test]
 fn a_three_way_apply_merges_into_unstaged_edits_and_leaves_the_index_alone() {
     let (repo, site, _nudges, worktree) = written("thread-three-way");
