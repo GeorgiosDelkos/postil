@@ -445,6 +445,248 @@ test("a stage's run that cannot be read opens as why, not as the run shown befor
   await view.locator(".work-crumb-btn", { hasText: "Tidy the slot lock" }).waitFor();
 });
 
+test("a stage of the row leaves a stage pill's run, whose dock leads to the item's own work (#268)", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const hubItem = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "issue",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "hard",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  const issues = [
+    { ...hubItem, number: 9, title: "Tidy the slot lock", url: "https://github.com/o/r/issues/9" },
+    { ...hubItem, number: 11, title: "Publish the fees", url: "https://github.com/o/r/issues/11" },
+  ];
+  const stage = (kind, label, runId, index) => ({
+    kind,
+    label,
+    agent: "Fake",
+    status: "completed",
+    runId,
+    index,
+  });
+  // A Hard lane done with its work, waiting for its pull request; and another issue's that
+  // failed, the next lane that waits.
+  const done = {
+    id: "R80",
+    lane: "hard",
+    kind: "issue",
+    number: 9,
+    title: "Tidy the slot lock",
+    humanGate: false,
+    useMemory: false,
+    status: "completed",
+    currentStage: 3,
+    implementRunId: "R83",
+    stages: [
+      stage("plan", "Architect / Planner", "R81", 0),
+      stage("planJudge", "Plan Judge & Proposals", "R82", 1),
+      stage("implement", "Implementer", "R83", 2),
+      stage("reviewPropose", "Reviewer 1", "R84", 3),
+    ],
+    findings: [],
+    createdAt: 2,
+  };
+  const other = {
+    id: "R90",
+    lane: "easy",
+    kind: "issue",
+    number: 11,
+    title: "Publish the fees",
+    humanGate: false,
+    useMemory: false,
+    status: "failed",
+    currentStage: 0,
+    stages: [{ ...stage("implement", "Implementer", "R91", 0), status: "failed" }],
+    findings: [],
+    createdAt: 1,
+  };
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: issues,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [done, other] }));
+  await page.route(/api\/run\?id=R\d+$/, (route) => route.fulfill({ status: 404, body: "gone" }));
+  await page.reload();
+  await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+  await openHubView(page);
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  const shown = (id) =>
+    page.locator(`#hub .spine-stage[data-stage-id="${id}"][aria-current="step"]`);
+  await openLane(page, `issue:${repo.root}::9`);
+  await shown("open_pr").waitFor();
+  await view.locator(".runs-stage-pill", { hasText: "Reviewer 1" }).click();
+  const back = view.locator(".work-crumb-btn", { hasText: "Tidy the slot lock" });
+  await back.waitFor();
+
+  // The run has no action of its own: the dock leads to the item's, not to another item.
+  const main = view.locator('[data-focus-key="dock-main"]');
+  await main.filter({ hasText: "Open PR" }).waitFor();
+  assert.equal(await main.filter({ hasText: "Publish the fees" }).count(), 0);
+
+  // A stage of the row shows that stage, not the run drilled into under another.
+  await stageOf(page, "implement").click();
+  await shown("implement").waitFor();
+  await back.waitFor({ state: "hidden" });
+  await stageOf(page, "open_pr").click();
+  await shown("open_pr").waitFor();
+  await back.waitFor({ state: "hidden" });
+
+  // Drilled in again, the dock's own action takes the page back to that stage.
+  await view.locator(".runs-stage-pill", { hasText: "Reviewer 1" }).click();
+  await back.waitFor();
+  await main.filter({ hasText: "Open PR" }).click();
+  await back.waitFor({ state: "hidden" });
+  await shown("open_pr").waitFor();
+});
+
+test("an issue whose lane was discarded while it built reads as not started, its lane picker in reach (#269)", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const hubItem = {
+    repoPath: repo.root,
+    repoName: repo.name,
+    kind: "issue",
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    checks: [],
+    priority: "P2",
+    priorityScore: 1,
+    priorityReason: "",
+    recommendedLane: "middle",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+  };
+  const issues = [
+    { ...hubItem, number: 12, title: "Round the fees", url: "https://github.com/o/r/issues/12" },
+    { ...hubItem, number: 11, title: "Publish the fees", url: "https://github.com/o/r/issues/11" },
+  ];
+  const implementer = (runId, status) => ({
+    kind: "implement",
+    label: "Implementer",
+    agent: "Fake",
+    status,
+    runId,
+    index: 0,
+  });
+  // Stopped while its Implementer ran, then discarded: its thread is gone.
+  const discarded = {
+    id: "R70",
+    lane: "middle",
+    kind: "issue",
+    number: 12,
+    title: "Round the fees",
+    humanGate: false,
+    useMemory: false,
+    status: "stopped",
+    currentStage: 0,
+    implementRunId: "R71",
+    stages: [implementer("R71", "failed")],
+    findings: [],
+    createdAt: 2,
+  };
+  const other = {
+    id: "R90",
+    lane: "easy",
+    kind: "issue",
+    number: 11,
+    title: "Publish the fees",
+    humanGate: false,
+    useMemory: false,
+    status: "failed",
+    currentStage: 0,
+    stages: [implementer("R91", "failed")],
+    findings: [],
+    createdAt: 1,
+  };
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const real = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...real,
+        repos: [{ path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 }],
+        items: issues,
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  await page.route("**/api/pipelines", (route) => route.fulfill({ json: [discarded, other] }));
+  await page.route(/api\/thread\?id=R70/, (route) =>
+    route.fulfill({ json: { id: "R70", state: "discarded", mode: "work", branch: "postil/r70" } }),
+  );
+  await page.route(/api\/run\?id=R\d+$/, (route) => route.fulfill({ status: 404, body: "gone" }));
+  const hub = page.locator("#hub");
+  const shown = (id) => hub.locator(`.spine-stage[data-stage-id="${id}"][aria-current="step"]`);
+  const start = hub.locator(".hub-stage-workbench .dock-main", { hasText: "Implement · Middle" });
+  const view = hub.locator(".hub-stage-wb-embedded");
+  const again = view.locator(".dock-main", { hasText: "Start a new lane" });
+  // Stopped while it built, then once it finished: discarded either way, it opened no PR.
+  for (const [status, said] of [
+    ["stopped", "Middle Lane · Stopped · Discarded"],
+    ["completed", "Middle Lane · Completed · Discarded"],
+  ]) {
+    discarded.status = status;
+    discarded.stages = [implementer("R71", status === "stopped" ? "failed" : "completed")];
+    await page.reload();
+    await page.locator("#repo-name").filter({ hasText: /\S/ }).waitFor();
+    await openHubView(page);
+    await openLane(page, `issue:${repo.root}::12`);
+
+    // It opens where a lane starts, the lane picker leading in its dock, its last try said.
+    await shown("triage").waitFor();
+    await start.waitFor();
+    await hub.locator(".row-line", { hasText: said }).waitFor();
+    assert.equal(await hub.locator(".dock-main", { hasText: "Publish the fees" }).count(), 0);
+    assert.match(await stageOf(page, "implement").getAttribute("title"), /^Build discarded/);
+
+    // Its Build stage says it was discarded, and its dock starts a new lane from Triage.
+    await stageOf(page, "implement").click();
+    await shown("implement").waitFor();
+    await view.getByText("Start a new lane for").waitFor();
+    await again.waitFor();
+    assert.equal(await view.locator(".dock-main", { hasText: "Publish the fees" }).count(), 0);
+    await again.click();
+    await shown("triage").waitFor();
+    await start.waitFor();
+  }
+});
+
 test("the note dialog keeps its scroll and its two-click Delete while its run streams (JS2)", async (t) => {
   const { page, api } = await openProject(t);
   // Long enough that the dialog's body scrolls.

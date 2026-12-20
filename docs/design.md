@@ -204,6 +204,15 @@ Rules for this app:
   the focus back to the button that opened it, and that button leaves Space to the Hub until the
   focus leaves it: Space opens the next lane that waits, as after Usage or Settings, not the
   sheet again; Enter still presses the button.
+- **An item's dock leads to the item's own work first.** Where the view on screen has no
+  action of its own, the dock's main action is the item's: while the item waits for the
+  engineer at another stage, or at this one with a part of it open (a stage's run opened from
+  its pills, a note), it names what the item waits for (Open PR, Review) and shows that
+  stage (`ownLane`). Only an item that waits for nothing, or waits right where the page is,
+  leads on to the next lane, another item's. A stage picked in the stage row always shows
+  that stage's own view, never a run opened under it before (`mountEmbedded`'s `atRoot`):
+  every stage of an issue's pipeline is the same runs key, so the runs view would otherwise
+  keep the run (#268).
 - **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by
   dragging the divider in the gap beside them, or with the arrow keys on a focused divider;
   a double-click resets one. The rail holds the file list and its filter, in Code only;
@@ -2360,9 +2369,15 @@ engineer turns on one by one.
   a repository this window holds no project for is only stopped in its file; its thread is
   discarded from that project. A pipeline whose thread ended so, or was discarded or applied
   since, has no worktree for a stage to run in: its Retry is refused, saying to start a new
-  lane, and not offered (its card says Discarded). An issue whose plan was discarded reads on
-  the Hub as one not started: its Triage stage and the lane picker lead, and its last-run row
-  says the lane was discarded. The pipeline stays Stopped; the thread's state tells it apart
+  lane, and not offered: its card says Discarded, and its dock's Start a new lane shows the
+  item's Triage, where the lane picker is. An issue whose lane was discarded without a pull
+  request of its own (at its Plan Gate, or after a Stop while it built, or once it finished)
+  reads on the Hub as one not started: its Triage stage and the lane picker lead, its row
+  waits at Triage, the stage it was discarded at says so ("Build discarded (Middle lane,
+  R7)"), and its last-run row says the lane was discarded. Its pipeline's card says Discarded
+  with Start a new lane in its dock, finished or not. A lane whose thread opened a pull
+  request keeps its stages, even once a merge from the page discarded its thread (#256,
+  #269). The pipeline stays Stopped; the thread's state tells it apart
   (`threadState` on the Hub), so one discarded before this reads the same. Stopping a run of the
   pipeline's thread stops the pipeline, but not one waiting at its gate: the run stopped then is
   a follow-up the engineer asked. A pull request's review is of its head as fetched

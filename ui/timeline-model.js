@@ -324,17 +324,16 @@ export function issueStageOfPipeline(pipeline) {
   return isPlanningPhase(pipeline) ? "plan" : "implement";
 }
 
-// Whether `pipeline`, which opened no pull request (`ownPr`), was discarded while it planned:
-// Discard at its Plan Gate stops it and discards its thread, so no stage of it can run again.
-// The issue then reads as one this lane never started, the lane picker leading (or the pull
-// request another opened for it). Read from the thread's state, so a pipeline discarded before
-// it was told apart reads the same.
-function isPlanDiscarded(pipeline, threadState, ownPr) {
+// Whether `pipeline`, which opened no pull request (`ownPr`), was discarded once it stopped,
+// failed or finished: at its Plan Gate, or after a Stop while it built. Its worktree is gone
+// and its Retry refused, so no stage of it can run again. The issue then reads as one this lane
+// never started, the lane picker leading (or the pull request another opened for it). Read
+// from the thread's state, so a pipeline discarded before it was told apart reads the same.
+function isLaneDiscarded(pipeline, threadState, ownPr) {
   return (
     !ownPr &&
     threadState === "discarded" &&
-    (pipeline?.status === "stopped" || pipeline?.status === "failed") &&
-    isPlanningPhase(pipeline)
+    ["stopped", "failed", "completed"].includes(pipeline?.status)
   );
 }
 
@@ -621,15 +620,6 @@ function buildIssueImplementStage(item, pipeline, thread, liveRun, hasPr, postFi
   } else if (inPlanPhase) {
     state = "upcoming";
     headline = "Waiting for approved plan";
-  } else if (
-    !hasPr &&
-    threadState === "discarded" &&
-    (pipeline.status === "failed" || pipeline.status === "stopped")
-  ) {
-    // Its thread is gone, so a Retry would be refused: only a new lane works on it again.
-    state = "attention";
-    headline = "Worktree discarded";
-    actionHint = "Delete or Relaunch →";
   } else if (pipeline.status === "failed") {
     const failed = stages.find((st) => st.status === "failed") ?? currentStage;
     state = "failed";
@@ -658,10 +648,6 @@ function buildIssueImplementStage(item, pipeline, thread, liveRun, hasPr, postFi
     state = "attention";
     headline = "Implementation stopped";
     actionHint = "Retry or Discard →";
-  } else if (!hasPr && threadState === "discarded") {
-    state = "attention";
-    headline = "Worktree discarded";
-    actionHint = "Delete or Relaunch →";
   } else if (!hasPr && threadState === "applied") {
     state = "done";
     headline = "Applied directly to local working tree";
@@ -1351,9 +1337,8 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
   const pr = effectivePullRequest(thread, pipeline);
   const hasPr = Boolean(prItem || pr || hubItem?.linkedPr);
   const threadState = effectiveThreadState(thread, pipeline);
-  const discardedPlan = isPlanDiscarded(pipeline, threadState, Boolean(pr));
-  // A plan discarded leaves nothing of its lane to go on with: the issue reads as not started.
-  if (discardedPlan) {
+  // A lane discarded leaves nothing of it to go on with: the issue reads as not started.
+  if (isLaneDiscarded(pipeline, threadState, Boolean(pr))) {
     return buildIssueTimeline({ ...item, pipeline: null, thread: null, liveRun: null }, nowMs, {
       discarded: pipeline,
     });
@@ -1367,8 +1352,9 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
     nowMs,
   );
   const plan = buildIssuePlanStage(item, pipeline, planSession, liveRun, nowMs);
-  if (discarded && plan.state === "upcoming") {
-    plan.headline = `Plan discarded (${laneLabel(discarded.lane)} lane, ${discarded.id})`;
+  const what = discarded ? `(${laneLabel(discarded.lane)} lane, ${discarded.id})` : "";
+  if (discarded && isPlanningPhase(discarded) && plan.state === "upcoming") {
+    plan.headline = `Plan discarded ${what}`;
   }
   const implement = buildIssueImplementStage(
     item,
@@ -1379,6 +1365,9 @@ function buildIssueTimeline(item, nowMs, { discarded = null } = {}) {
     postFix,
     nowMs,
   );
+  if (discarded && !isPlanningPhase(discarded) && implement.state === "upcoming") {
+    implement.headline = `Build discarded ${what}`;
+  }
   const openPr = buildIssueOpenPrStage(
     item,
     pipeline,

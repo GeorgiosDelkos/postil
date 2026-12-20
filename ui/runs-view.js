@@ -203,6 +203,8 @@ export function runsView({
   onError,
   onListChange = () => {},
   onWorkDeleted = null,
+  // Shows stage `id` of the Hub's item on screen (its Triage holds the lane picker), or null.
+  pickStage = null,
 }) {
   const ui = {
     // The Hub's element the detail is mounted in, null while the Hub shows something else.
@@ -391,8 +393,8 @@ export function runsView({
     dom.tools.replaceChildren(...all);
     // Nothing to do here, or nothing that leads: the next thing that waits.
     const withNext = acts.length === 0 || next;
-    ui.next = withNext ? nextKey() : null;
-    dom.acts.replaceChildren(...acts, ...(withNext ? [nextButton()] : []));
+    ui.next = withNext ? nextKey(dockPlace()) : null;
+    dom.acts.replaceChildren(...acts, ...(withNext ? [nextButton(dockPlace())] : []));
     const shown = open ? [...drawer, ...rare] : drawer;
     dom.drawer.replaceChildren(...shown);
     dom.drawer.hidden = shown.length === 0;
@@ -451,6 +453,12 @@ export function runsView({
         for (const st of p.stages ?? []) if (st.runId) want(st.runId);
       }
     }
+  }
+
+  // Where the detail stands in the Hub's item, for the dock's Next: `away` from the view the
+  // item's stage opened (a stage's run, a note), whose own actions are not on screen.
+  function dockPlace() {
+    return { away: ui.embeddedRootKey !== null && ui.selectedKey !== ui.embeddedRootKey };
   }
 
   function isRendered() {
@@ -610,7 +618,7 @@ export function runsView({
   function renderDetailPane(tree, pipelines, liveRuns, knownViews, notes) {
     const { detailBody } = ui.dom;
     ui.activePermissionRunId = null;
-    if (ui.next !== null && JSON.stringify(ui.next) !== JSON.stringify(nextKey())) {
+    if (ui.next !== null && JSON.stringify(ui.next) !== JSON.stringify(nextKey(dockPlace()))) {
       ui.detailDigest = null;
     }
     const links = linksKey(dockLinks());
@@ -964,6 +972,19 @@ export function runsView({
     return button;
   }
 
+  // Leads to the lane picker of the item whose pipeline `pipeline` can no longer run: a new lane
+  // is what works on it again.
+  function newLaneButton(pipeline) {
+    const button = pill("Start a new lane", () => pickStage("triage"), {
+      main: true,
+      tone: "cyan",
+      icon: "bolt",
+      key: `new-lane:${pipeline.id}`,
+    });
+    button.classList.add("dock-main");
+    return button;
+  }
+
   function activeLiveRunForPipeline(pipeline) {
     for (const st of [...(pipeline.stages ?? [])].reverse()) {
       if (!st.runId) continue;
@@ -1155,9 +1176,14 @@ export function runsView({
       appendStopButton(acts, liveRun);
       appendAttentionCards(sections, liveRun);
     }
-    // Discarded at its Plan Gate (or its thread ended since): nothing of it can run again.
-    const gone = ended && !canRetryPipeline(pipeline, record?.state ?? null);
+    // Discarded at its Plan Gate (or its thread ended since): nothing of it can run again. So
+    // is a finished lane whose thread was discarded before it opened a pull request: the issue
+    // reads as not started (timeline-model.js `isLaneDiscarded`).
+    const dropped =
+      pipeline.status === "completed" && record?.state === "discarded" && !record.pullRequest;
+    const gone = (ended && !canRetryPipeline(pipeline, record?.state ?? null)) || dropped;
     if (ended && !gone) acts.push(retryButton(pipeline));
+    if (gone && pickStage) acts.push(newLaneButton(pipeline));
     if ((pipeline.kind === "issue" || pipeline.writablePr) && pipeline.implementRunId) {
       const toId = pipelineChangesToId(pipeline, followUpTurns, postFixReview);
       tools.push(changesTool(pipeline.implementRunId, toId, `diff:${pipeline.id}`));
@@ -3084,7 +3110,9 @@ export function runsView({
     });
   }
 
-  function mountEmbedded(hostEl, selectionKey, { prViewTab = null } = {}) {
+  // Shows `selectionKey` in `hostEl`, at the part of it last opened there unless `atRoot`: a
+  // stage picked in the Hub's row shows that stage's own view.
+  function mountEmbedded(hostEl, selectionKey, { prViewTab = null, atRoot = false } = {}) {
     if (!hostEl) return;
     ensureShell(hostEl);
     if (ui.embeddedHost && ui.embeddedRootKey && ui.selectedKey) {
@@ -3106,6 +3134,13 @@ export function runsView({
       if (pid && ui.prViewTab.get(pid) !== prViewTab) {
         ui.prViewTab.set(pid, prViewTab);
         tabChanged = true;
+      }
+    }
+    if (atRoot) {
+      ui.embeddedSubKeyByRoot.delete(selectionKey);
+      if (ui.selectedKey !== selectionKey) {
+        ui.selectedKey = selectionKey;
+        ui.detailDigest = null;
       }
     }
     if (rootChanged || tabChanged) {
