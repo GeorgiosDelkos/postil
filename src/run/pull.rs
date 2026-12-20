@@ -33,7 +33,7 @@ use crate::error::{Error, Result, error_chain};
 use crate::github::closing::{Markup, defuse};
 use crate::github::{self, GhPrComment, MergeMethod, NewPullRequest};
 use crate::notes;
-use crate::repo::PushTarget;
+use crate::repo::{PushTarget, Repo};
 use crate::run::conflicts::Prepared;
 use crate::run::log::hold_thread_lock;
 use crate::run::{PrChange, Runner};
@@ -192,6 +192,21 @@ impl Runner {
             merge_under_way: Self::merge_under_way(&thread),
             thread,
             pull_request_work: work,
+        }))
+    }
+
+    /// Thread `id`'s record in `repo`, read where no runner of this window's is live (issue
+    /// #311): as [`Runner::thread_view`], with no pull request work, as none can be under way
+    /// with no runner to do it.
+    ///
+    /// # Errors
+    ///
+    /// As [`thread::find`].
+    pub(crate) fn thread_view_unheld(repo: &Repo, id: &str) -> Result<Option<ThreadView>> {
+        Ok(thread::find(repo, id)?.map(|thread| ThreadView {
+            merge_under_way: Self::merge_under_way(&thread),
+            thread,
+            pull_request_work: None,
         }))
     }
 
