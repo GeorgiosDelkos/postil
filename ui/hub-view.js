@@ -74,7 +74,7 @@ import {
 } from "./hub.js";
 import { canRetryPipeline, isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
-import { laneOf, laneTag, lanesOf, plainTitle } from "./line-model.js";
+import { laneOf, laneTag, lanesOf, nextLanes, plainTitle } from "./line-model.js";
 import { byRepository } from "./line-groups.js";
 import { lineView } from "./line-view.js";
 import { sheet } from "./sheet.js";
@@ -1780,9 +1780,11 @@ export function hubView({
     });
   }
 
-  // The first lane waiting for the engineer, after the item on screen when that waits too.
+  // The first lane waiting for the engineer, after the item on screen when that waits too:
+  // Space, the dock's Next (here, in Code and on the Map) and a sheet's opener that leaves Space
+  // to the Hub all step in nextLanes' order, an answer first in any repository (#321).
   function nextLane() {
-    const waiting = ui.lanes.filter((lane) => lane.group === "you");
+    const waiting = nextLanes(ui.lanes);
     const at = waiting.findIndex((lane) => lane.id === ui.selectedId);
     return waiting[(at + 1) % waiting.length] ?? null;
   }
@@ -1844,7 +1846,7 @@ export function hubView({
     // What the tree left out of `done` for being older than the latest few.
     ui.doneCount = finished.length + Math.max(0, (tree?.doneCount ?? 0) - done.length);
     const lanes = writingLanes().concat(lanesOf(model, { done: finished, runById, nowMs }));
-    // In the order the timeline draws them, so Space steps through them as they stand.
+    // In the order the timeline draws them, which breaks ties in the order Space steps in.
     return manyRepos() ? byRepository(lanes, openRepoName()) : lanes;
   }
 

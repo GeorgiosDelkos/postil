@@ -326,6 +326,23 @@ export function orderLanes(lanes) {
   return lanes.toSorted(compare);
 }
 
+// True for a lane whose agent stands still until the engineer answers: a run's question or
+// permission request ("Answer"), or a Plan Gate ("Approve"). Such a run holds a slot and times
+// out, while a broken lane waits harmlessly.
+export function waitsForAnswer(lane) {
+  return lane.group === "you" && (lane.ask === "Answer" || lane.ask === ASK.plan);
+}
+
+// The lanes that wait for the engineer in the order Space and the dock's Next step through
+// them (#321): what waits for an answer, in any repository, then the broken, then the rest.
+// `lanes` come as drawn (by group, then repository: line-groups.js byRepository), and that
+// order breaks ties, so the open project's still come first among equals. The timeline itself
+// keeps its order.
+export function nextLanes(lanes) {
+  const tier = (lane) => (waitsForAnswer(lane) ? 0 : lane.tone === "fail" ? 1 : 2);
+  return lanes.filter((lane) => lane.group === "you").toSorted((a, b) => tier(a) - tier(b));
+}
+
 // A lane for where another's work came from, which the Hub's model folds into that other: the
 // notes a pull request was opened for, the plan an issue was published from. It ended when
 // what it led to began, and opens the same item.

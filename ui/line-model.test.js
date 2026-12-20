@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { byRepository } from "./line-groups.js";
 import {
   clockText,
   doneLaneOf,
@@ -9,6 +10,7 @@ import {
   laneTag,
   lanesOf,
   moodOf,
+  nextLanes,
   pastOf,
   placeOnLine,
   secondsOf,
@@ -413,4 +415,66 @@ test("a lane whose pull request waits for a push asks for it", () => {
     liveRun: { id: "R2", status: "waiting" },
   });
   assert.equal(laneOf(asked, { nowMs }).ask, "Answer");
+});
+
+// A lane as lanesOf gives it, of repository `repoName`, with only what the order reads.
+const bare = (id, repoName, ask, tone = "you", group = "you") => ({
+  id,
+  repoName,
+  ask,
+  tone,
+  group,
+});
+
+test("Space and Next go to an answer in any repository first, then the broken, then the rest", () => {
+  const drawn = byRepository(
+    [
+      bare("web#11", "web", "Answer"),
+      bare("api#8", "api", "Fix", "fail"),
+      bare("api#2", "api", "Look"),
+      bare("web#4", "web", "Review"),
+      bare("api#9", "api", "Start", "work", "work"),
+    ],
+    "",
+  );
+  // The timeline still draws api before web.
+  assert.deepEqual(
+    drawn.map((lane) => lane.id),
+    ["api#8", "api#2", "web#11", "web#4", "api#9"],
+  );
+  assert.deepEqual(
+    nextLanes(drawn).map((lane) => lane.id),
+    ["web#11", "api#8", "api#2", "web#4"],
+  );
+});
+
+test("a Plan Gate and a permission wait for an answer as a question does", () => {
+  const pipeline = { status: "awaitingGate", currentStage: "plan" };
+  const gate = laneOf(item(3, [stage("plan", "attention")], { pipeline }), { nowMs });
+  const asking = laneOf(
+    item(5, [stage("implement", "attention")], { liveRun: { id: "R5", status: "waiting" } }),
+    { nowMs },
+  );
+  const broken = laneOf(item(4, [stage("review_ci", "failed")]), { nowMs });
+  const looks = laneOf(item(2, [stage("implement", "attention")]), { nowMs });
+  assert.deepEqual(nextLanes([broken, looks, gate, asking]).map(laneTag), ["#3", "#5", "#4", "#2"]);
+});
+
+test("among equals the open project's lanes come first, and nothing else is stepped to", () => {
+  const drawn = byRepository(
+    [
+      bare("api#1", "api", "Answer"),
+      bare("web#2", "web", "Answer"),
+      bare("api#3", "api", "Look", "fail"),
+      bare("web#4", "web", "Look", "fail"),
+      bare("web#5", "web", "Open", "rest", "next"),
+      bare("api#6", "api", "Open", "done", "done"),
+    ],
+    "web",
+  );
+  assert.deepEqual(
+    nextLanes(drawn).map((lane) => lane.id),
+    ["web#2", "api#1", "web#4", "api#3"],
+  );
+  assert.deepEqual(nextLanes([]), []);
 });
