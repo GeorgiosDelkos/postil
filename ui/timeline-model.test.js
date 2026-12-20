@@ -682,7 +682,11 @@ test("a pull request Postil just changed waits for its checks, whatever the Hub 
         settling,
       },
     }).stages.find((s) => s.id === "review_ci");
-  assert.equal(stage("SUCCESS", false).state, "done");
+  // Not reviewed, its passing checks let it be merged; the review step is not done (#246).
+  assert.deepEqual(
+    [stage("SUCCESS", false).state, stage("SUCCESS", false).next],
+    ["upcoming", "merge"],
+  );
   for (const before of ["SUCCESS", "FAILURE", "ACTION_REQUIRED"]) {
     for (const mergeable of ["MERGEABLE", "CONFLICTING"]) {
       const { state, headline } = stage(before, true, mergeable);
@@ -1033,4 +1037,88 @@ test("commits made on a head the pull request moved on from lead to no push", ()
   const says = (stage) => [stage.next, stage.headline];
   assert.deepEqual(says(at("ddd")), ["review", "Awaiting review or CI checks"]);
   assert.deepEqual(says(at("ccc")), ["review", "Awaiting review or CI checks"]);
+});
+
+// #246: a ready pull request whose checks pass and that nobody reviewed opens on Merge, but its
+// Review step is not drawn done while its card says it was not reviewed.
+test("a pull request merged on passing checks alone does not show its review as done", () => {
+  const pr = (extra = {}) => ({
+    id: "pr:/repo::21",
+    kind: "pr",
+    repoPath: "/repo",
+    number: 21,
+    title: "A fix",
+    isActiveRepo: true,
+    hubItem: {
+      kind: "pullRequest",
+      number: 21,
+      isDraft: false,
+      checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
+      mergeable: "MERGEABLE",
+      ...extra,
+    },
+  });
+  const unreviewed = buildItemTimeline(pr());
+  const review = unreviewed.stages.find((s) => s.id === "review_ci");
+  const merge = unreviewed.stages.find((s) => s.id === "merge");
+  assert.equal(review.state, "upcoming");
+  assert.equal(review.next, "merge");
+  assert.equal(review.review.state, "none");
+  assert.match(review.headline, /^Not reviewed · /);
+  assert.equal(merge.state, "attention");
+  assert.equal(unreviewed.defaultStageId, "merge");
+
+  const approved = buildItemTimeline(pr({ reviewDecision: "APPROVED" }));
+  assert.equal(approved.stages.find((s) => s.id === "review_ci").state, "done");
+  assert.match(approved.stages.find((s) => s.id === "review_ci").headline, /^All clear/);
+});
+
+// #247: a pull request's own Merge stage says Postil merges it where its dock offers Merge…,
+// from the issue's pipeline that opened it, and GitHub where nothing here can.
+test("a pull request's Merge stage says who merges it as its dock does", () => {
+  const pr = (extra = {}) => ({
+    id: "pr:/repo::32",
+    kind: "pr",
+    repoPath: "/repo",
+    number: 32,
+    title: "A fix",
+    isActiveRepo: true,
+    hubItem: {
+      kind: "pullRequest",
+      number: 32,
+      isDraft: false,
+      checks: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
+      mergeable: "MERGEABLE",
+      reviewDecision: "APPROVED",
+    },
+    ...extra,
+  });
+  const subline = (item) => buildItemTimeline(item).stages.find((s) => s.id === "merge").subline;
+  const postil = "Regular merge commit · deletes the local branch & retires item";
+  assert.equal(subline(pr({ openedBy: { id: "R57", status: "completed" } })), postil);
+  assert.equal(
+    subline(pr({ pipeline: { id: "R60", status: "completed", writablePr: true } })),
+    postil,
+  );
+  assert.equal(subline(pr({ thread: { id: "R61", mode: "work", state: "open" } })), postil);
+  assert.equal(subline(pr()), "Merge it on GitHub");
+  // A read-only review's thread, or another repository, merges nothing here.
+  assert.equal(
+    subline(
+      pr({
+        pipeline: { id: "R58", status: "completed", writablePr: false, prReviewSubmitted: true },
+        thread: { id: "R58", mode: "read" },
+      }),
+    ),
+    "Merge it on GitHub",
+  );
+  assert.equal(
+    subline(pr({ isActiveRepo: false, openedBy: { id: "R57", status: "completed" } })),
+    "Merge it on GitHub",
+  );
+  // Not while it runs in another process either.
+  assert.equal(
+    subline(pr({ openedBy: { id: "R57", status: "running", runsElsewhere: true } })),
+    "Merge it on GitHub",
+  );
 });

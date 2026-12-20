@@ -290,6 +290,28 @@ function effectivePullRequest(thread, pipeline) {
   return thread?.pullRequest ?? pipeline?.pullRequest ?? null;
 }
 
+// Whether `pipe` can be shown in this window: it runs here and the runs view knows it.
+export function isEmbeddablePipeline(pipe, localPipelineIds = null) {
+  if (!pipe?.id || pipe.runsElsewhere) return false;
+  if (localPipelineIds && !localPipelineIds.has(pipe.id)) return false;
+  return true;
+}
+
+// The work that merges and pushes pull request item `item`, as a runs key, or null: a writable
+// pipeline of its own, else the issue's pipeline whose thread opened it (`openedBy`, set only
+// while that thread is open or evicted, hub-model.js `opensHere`), else a thread of its own
+// that still works on it. A read-only review's thread, or one applied or discarded, has
+// nothing to merge with.
+export function prMergeKey(item, localPipelineIds = null) {
+  const pipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
+  if (pipe?.writablePr) return `pipeline:${pipe.id}`;
+  if (isEmbeddablePipeline(item.openedBy, localPipelineIds)) return `pipeline:${item.openedBy.id}`;
+  const thread = item.thread;
+  const works = !thread?.state || ["open", "evicted"].includes(thread.state);
+  if (thread?.id && thread.mode !== "read" && works) return `thread:${thread.id}`;
+  return null;
+}
+
 function effectiveThreadState(thread, pipeline) {
   return thread?.state ?? pipeline?.threadState ?? null;
 }
@@ -1151,13 +1173,22 @@ function buildReviewAndCiStage({
         fixedAfterReview ||
         reviewClearedWithoutFix)
     ) {
-      state = "done";
+      // Its checks alone let it be merged, but the review step is done only once it was
+      // reviewed, as the stage's own card says (#246).
+      const reviewed =
+        standing.state === "done" || fixedAfterReview || prItem?.reviewDecision === "APPROVED";
+      state = reviewed ? "done" : "upcoming";
       next = "merge";
       headline = fixedAfterReview
         ? "Review posted & fixes pushed · ready to merge"
-        : (readiness?.counts.passed ?? 0) > 0
-          ? `All clear · ${readiness.failures.detail}`
-          : "Review approved · ready to merge";
+        : !reviewed
+          ? [UNREVIEWED_SAYS[standing.state] ?? "Not reviewed", readiness?.failures.detail]
+              .filter(Boolean)
+              .join(" · ")
+          : (readiness?.counts.passed ?? 0) > 0
+            ? `All clear · ${readiness.failures.detail}`
+            : "Review approved · ready to merge";
+      if (!reviewed) actionHint = "Review PR →";
     } else if (prOpen) {
       state = "upcoming";
       next = "review";
@@ -1192,13 +1223,22 @@ function buildReviewAndCiStage({
   };
 }
 
+// What the Review stage of a pull request that can be merged says of a review not done.
+const UNREVIEWED_SAYS = {
+  stale: "Reviewed before the last commits",
+  lane: "Reviewed in the lane only",
+};
+
+// `mergesHere`: Postil's Merge… is offered, as the work that opened the pull request can merge
+// it; else it is merged on GitHub. An issue's own thread is that work when it holds the record.
 function buildMergeStage({
   prItem,
   ownerPipeline,
   thread,
-  reviewCiState,
+  reviewCiNext,
   hasPr,
   skippedByLocalEnd,
+  mergesHere = null,
 }) {
   const pr = effectivePullRequest(thread, ownerPipeline);
   const prNumber = prItem?.number ?? (pr ? Number(prNumberOf(pr.url)) || null : null);
@@ -1231,14 +1271,15 @@ function buildMergeStage({
   } else if (hasPr && prDraft) {
     state = "upcoming";
     headline = "Mark Ready & pass CI before merging";
-  } else if (hasPr && reviewCiState === "done" && prOpen) {
+  } else if (hasPr && reviewCiNext === "merge" && prOpen) {
     state = "attention";
     headline = `PR #${prNumber ?? ""} ready to merge`.trim();
-    // Postil merges only what a thread of its own opened (docs/design.md, "A pull request's
-    // later actions").
-    subline = pr
-      ? "Regular merge commit · deletes the local branch & retires item"
-      : "Merge it on GitHub";
+    // Postil merges only what a thread of its own opened (docs/design.md, "A pull request is
+    // merged from the work that opened it"): the words follow the dock's Merge….
+    subline =
+      (mergesHere ?? Boolean(pr))
+        ? "Regular merge commit · deletes the local branch & retires item"
+        : "Merge it on GitHub";
     actionHint = "Merge PR →";
   }
 
@@ -1325,7 +1366,7 @@ function buildIssueTimeline(item, nowMs) {
     prItem,
     ownerPipeline: pipeline,
     thread: prThread,
-    reviewCiState: reviewCi.state,
+    reviewCiNext: reviewCi.next,
     hasPr,
     skippedByLocalEnd,
   });
@@ -1422,9 +1463,11 @@ function buildPrTimeline(item, nowMs) {
     prItem,
     ownerPipeline: pipeline,
     thread,
-    reviewCiState: reviewCi.state,
+    reviewCiNext: reviewCi.next,
     hasPr: true,
     skippedByLocalEnd: false,
+    // As the Merge stage's dock offers Merge… (hub-view.js, `availableEmbeddedKeyForStage`).
+    mergesHere: Boolean(item.isActiveRepo && prMergeKey(item)),
   });
   stages.push(reviewCi, merge);
 

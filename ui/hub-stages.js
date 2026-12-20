@@ -20,6 +20,8 @@ import { isFailingCheck, isPipelineActive, prNumberOf } from "./runs-overview.js
 import {
   buildItemTimeline,
   evaluatePostedPrReview,
+  isEmbeddablePipeline,
+  prMergeKey,
   summarizePostFixReview,
 } from "./timeline-model.js";
 
@@ -159,27 +161,6 @@ export function reviewStageOf(item) {
 // Where the review of the pull request of `item` stands (timeline-model.js, `reviewStanding`).
 export function reviewStandingOf(item) {
   return reviewStageOf(item)?.review ?? NO_REVIEW;
-}
-
-function isEmbeddablePipeline(pipe, localPipelineIds = null) {
-  if (!pipe?.id || pipe.runsElsewhere) return false;
-  if (localPipelineIds && !localPipelineIds.has(pipe.id)) return false;
-  return true;
-}
-
-// The work that merges and pushes pull request item `item`, as a runs key, or null: a writable
-// pipeline of its own, else the issue's pipeline whose thread opened it (`openedBy`, set only
-// while that thread is open or evicted, hub-model.js `opensHere`), else a thread of its own
-// that still works on it. A read-only review's thread, or one applied or discarded, has
-// nothing to merge with.
-function prMergeKey(item, localPipelineIds = null) {
-  const pipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
-  if (pipe?.writablePr) return `pipeline:${pipe.id}`;
-  if (isEmbeddablePipeline(item.openedBy, localPipelineIds)) return `pipeline:${item.openedBy.id}`;
-  const thread = item.thread;
-  const works = !thread?.state || ["open", "evicted"].includes(thread.state);
-  if (thread?.id && thread.mode !== "read" && works) return `thread:${thread.id}`;
-  return null;
 }
 
 // Resolves whether `(item, stage)` should host `runsView` or `planView` inline inside the Right
