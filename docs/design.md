@@ -1600,6 +1600,12 @@ engineer turns on one by one.
   branch or repository (decided in the redesign of 2026-12-17). The Repositories sheet chooses which
   repositories are listed, adds one and opens one in Code; the Autopilot sheet turns it on and
   lists what it did; the bell in the top bar opens the events.
+- **Another repository's pipeline is summed up, kinds and all.** The Hub sends each stage's
+  kind with its label (`HubPipelineStageSummary`), and the page tells plan, build and review
+  stages apart by kind only, as lanes reword their labels. An issue whose pipeline waits at
+  its Plan Gate (or drafts its plan) in a repository not open in this window has a Plan stage
+  that leads there ("The plan waits in …", Switch to it), before any Planning Mode plan
+  attached to the issue, which the Gate / Plan toggle still shows (`planGateOf`).
 - **What is monitored** is `<config dir>/hub.json`: each repository's path and whether it is
   selected. Only a selected repository has its items listed and is synced on the interval; an
   unselected one shows no items and is synced only by Sync all. Creating an issue from the

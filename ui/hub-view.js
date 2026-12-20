@@ -20,6 +20,7 @@ import {
   hasDualPlanModes,
   hasUnpushedStageCommits,
   itemHasPr,
+  planGateOf,
   prArrivals,
   resolveEmbeddedTarget,
   reviewEmbedsBuild,
@@ -2305,9 +2306,12 @@ export function hubView({
 
     // Issue Plan stage
     if (stage?.id === "plan") {
+      const gate = planGateOf(selected, localPipelineIds);
+      const planSubMode = ui.planSubModeByItem.get(selected.id) ?? "gate";
       show(
         buildPlanBridgeStage(selected, stage, {
           hasOpenPr: issueHasOpenPr(item),
+          gateElsewhere: Boolean(gate && !gate.here) && planSubMode !== "plan",
           onOpenPlanSession: (planId) => onOpenPlanSession?.(planId),
           onPlanIssue: (hubIt) => onPlanIssue?.(hubIt),
           onSwitchRepo: () => onSwitchRepoPipeline(pipe),
