@@ -6,6 +6,7 @@ import {
   autopilotOutcome,
   autopilotReasonIsMarkdown,
   autopilotRule,
+  eventIsAlert,
 } from "./hub-sheets.js";
 
 test("the Autopilot sheet says why nothing was done", () => {
@@ -85,4 +86,12 @@ test("a failure's reason is an error's words and is shown as they are", () => {
   ]) {
     assert.equal(autopilotReasonIsMarkdown(outcome), true, outcome);
   }
+});
+
+test("an agent that waits for the engineer, or was stopped for want of an answer, is an alert", () => {
+  for (const eventKind of ["agentWaits", "agentStopped", "prCiFailed"]) {
+    assert.equal(eventIsAlert({ eventKind, priority: "P2" }), true, eventKind);
+  }
+  assert.equal(eventIsAlert({ eventKind: "prUpdated", priority: "P2" }), false);
+  assert.equal(eventIsAlert({ eventKind: "prUpdated", priority: "P0" }), true);
 });

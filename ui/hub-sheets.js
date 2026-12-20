@@ -253,7 +253,20 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   sheet.foot.replaceChildren(...actions);
 }
 
-const ALERTS = new Set(["prCiFailed", "prConflicting", "prChangesRequested"]);
+// Events the engineer must act on: drawn red. An agent that waits for their answer, or whose
+// stage was stopped as nobody answered it, is one (src/hub/events.rs).
+const ALERTS = new Set([
+  "prCiFailed",
+  "prConflicting",
+  "prChangesRequested",
+  "agentWaits",
+  "agentStopped",
+]);
+
+// Whether Activity's `event` is drawn as one the engineer must act on.
+export function eventIsAlert(event) {
+  return ALERTS.has(event.eventKind) || event.priority === "P0";
+}
 
 export function fillEvents(sheet, { events, openEvent, markAllRead }) {
   const unread = events.filter((event) => !event.read);
@@ -261,7 +274,7 @@ export function fillEvents(sheet, { events, openEvent, markAllRead }) {
   const rows = shown.map((event) => {
     const row = el("button", `sheet-row hub-event-row${event.read ? " is-read" : ""}`);
     row.type = "button";
-    const alert = ALERTS.has(event.eventKind) || event.priority === "P0";
+    const alert = eventIsAlert(event);
     const title = `${event.repoName} #${event.number} · ${event.title}`;
     const text = el("span", "sheet-row-text", title);
     text.title = title;

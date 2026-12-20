@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +29,9 @@ use crate::notes::Prompt;
 use crate::review::{self, Finding, MemoryBlock, MemoryNote, Ruling, Work};
 use crate::run::events::checked_run_number;
 use crate::run::log::{Origin, Run, read_header, run_numbers};
-use crate::run::{Content, Conversation, NewRun, Place, Runner};
+use crate::run::{
+    Content, Conversation, NewRun, OpenRequest, Place, RequestKind, RunRequest, Runner,
+};
 use crate::settings::{CapabilityTier, Settings, TeamMemory};
 use crate::skills;
 use crate::standards;
@@ -73,6 +76,34 @@ impl PipelineStatus {
             Self::Failed => "failed",
             Self::Stopped => "stopped",
         }
+    }
+}
+
+/// How long a pipeline's stage waits for the engineer's answer to a request its agent left to
+/// them before it is stopped ([`Runner::time_out_request`]), decided by the owner on
+/// 2026-12-20 (issue #271): long enough to come back to the desk, short enough that Autopilot
+/// does not stall for hours on a question nobody sees.
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_mins(30);
+
+/// What a stage stopped as nobody answered `request` within `waited` says.
+fn unanswered(request: &OpenRequest, waited: Duration) -> String {
+    let asked = match request.kind {
+        RequestKind::Permission => "request to allow",
+        RequestKind::Question => "question",
+    };
+    format!(
+        "needs you: nobody answered its agent's {asked} \u{201c}{}\u{201d} within {}, so the \
+         stage was stopped and the request cancelled. Retry runs it again",
+        request.title,
+        wait_words(waited)
+    )
+}
+
+/// `wait` in words: minutes, or seconds when under one.
+pub(crate) fn wait_words(wait: Duration) -> String {
+    match wait.as_secs() {
+        secs @ 0..60 => format!("{secs} s"),
+        secs => format!("{} min", secs / 60),
     }
 }
 
@@ -1715,15 +1746,108 @@ impl Runner {
     }
 
     /// Run `run` of thread `thread_id` asks the engineer request `number`, which nobody
-    /// answered for them: the Hub says so of a pipeline's thread ([`Runner::best_hub_pipelines`]),
-    /// whichever repository is open.
+    /// answered for them. The Hub says so of a pipeline's thread
+    /// ([`Runner::best_hub_pipelines`]), whichever repository is open, and the request callback
+    /// is told, which notifies the engineer. A pipeline's stage that is still waiting for it
+    /// after [`ANSWER_WAIT`] is stopped ([`Runner::time_out_request`]): nobody may be watching
+    /// a pipeline, Autopilot's least of all. A run of the engineer's own, which they started
+    /// and watch, and their own turn in a pipeline's thread, wait for as long as it takes.
     pub(super) fn request_opened(self: &Arc<Self>, thread_id: &str, run: &Arc<Run>, number: usize) {
-        let open = run
-            .state()
-            .open_request()
-            .is_some_and(|open| open.number == number);
-        if open && lock(&self.pipelines).contains_key(thread_id) {
+        let (run_id, request) = {
+            let state = run.state();
+            let Some(request) = state.open_request_numbered(number) else {
+                return;
+            };
+            (state.header.id.clone(), request)
+        };
+        let item = lock(&self.pipelines)
+            .get(thread_id)
+            .map(|pipeline| (pipeline.kind, pipeline.number));
+        if item.is_some() {
             (self.hub_notify)();
+        }
+        self.tell_request(&RunRequest {
+            run_id: run_id.clone(),
+            request,
+            item,
+            stopped_after: None,
+        });
+        if !self.is_running_stage(thread_id, &run_id) {
+            return;
+        }
+        let wait = *lock(&self.answer_wait);
+        let runner = Arc::downgrade(self);
+        let thread = thread_id.to_owned();
+        let timer = std::thread::Builder::new()
+            .name("answer-wait".to_owned())
+            .spawn(move || {
+                std::thread::sleep(wait);
+                if let Some(runner) = runner.upgrade() {
+                    runner.time_out_request(&thread, &run_id, number, wait);
+                }
+            });
+        // No thread: the stage waits for as long as it takes, as before.
+        drop(timer);
+    }
+
+    /// Stops the stage of thread `thread_id`'s pipeline that run `run_id` is, when its request
+    /// `number` is still open after `waited` and the pipeline is still on that stage: the
+    /// stage fails saying nobody answered, which frees its Autopilot slot and Retry runs it
+    /// again, and the run is stopped as a Stop does, which answers its open requests
+    /// "cancelled" and frees its place among the repository's agents. The request callback
+    /// is told. Nothing when it was answered, withdrawn or stopped meanwhile.
+    pub(super) fn time_out_request(
+        self: &Arc<Self>,
+        thread_id: &str,
+        run_id: &str,
+        number: usize,
+        waited: Duration,
+    ) {
+        let Some(request) = self.slots().live_slot(run_id).and_then(|slot| {
+            let state = slot.run.as_ref()?.state();
+            state.open_request_numbered(number)
+        }) else {
+            return;
+        };
+        let item = {
+            let mut map = lock(&self.pipelines);
+            let Some(pipeline) = map.get_mut(thread_id) else {
+                return;
+            };
+            let current = pipeline.current_stage;
+            let on_it = pipeline.status == PipelineStatus::Running
+                && pipeline
+                    .stages
+                    .get(current)
+                    .is_some_and(|stage| stage.run_id.as_deref() == Some(run_id));
+            if !on_it {
+                return;
+            }
+            pipeline.status = PipelineStatus::Failed;
+            let stage = &mut pipeline.stages[current];
+            stage.status = StageStatus::Failed;
+            stage.error = Some(unanswered(&request, waited));
+            let item = (pipeline.kind, pipeline.number);
+            self.persist_pipelines(&mut map);
+            item
+        };
+        self.pipeline_changed();
+        // The pipeline failed first: a Stop of its running stage would say the engineer
+        // stopped it.
+        drop(self.cancel(run_id));
+        self.tell_request(&RunRequest {
+            run_id: run_id.to_owned(),
+            request,
+            item: Some(item),
+            stopped_after: Some(waited),
+        });
+    }
+
+    /// Tells the request callback of `request`, if one is wired.
+    fn tell_request(&self, request: &RunRequest) {
+        let told = lock(&self.request_callback).clone();
+        if let Some(tell) = told {
+            tell(self.repo.root(), request);
         }
     }
 

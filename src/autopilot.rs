@@ -1727,6 +1727,53 @@ pub(crate) fn notify_events(events: &[HubEvent], level: NotificationLevel) {
     }
 }
 
+/// What the Activity feed and the notification say of `request`, and as which event.
+pub(crate) fn request_summary(request: &crate::run::RunRequest) -> (HubEventKind, String) {
+    let title = shortened(&request.request.title, 80);
+    match (request.stopped_after, request.request.kind) {
+        (Some(waited), _) => (
+            HubEventKind::AgentStopped,
+            format!(
+                "Stopped: nobody answered \u{201c}{title}\u{201d} within {}",
+                crate::run::pipeline::wait_words(waited)
+            ),
+        ),
+        (None, crate::run::RequestKind::Question) => (
+            HubEventKind::AgentWaits,
+            format!("An agent asks you: \u{201c}{title}\u{201d}"),
+        ),
+        (None, crate::run::RequestKind::Permission) => (
+            HubEventKind::AgentWaits,
+            format!("An agent asks you to allow \u{201c}{title}\u{201d}"),
+        ),
+    }
+}
+
+/// `text` on one line, cut to `max` characters with an ellipsis when longer.
+fn shortened(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line,
+    }
+}
+
+/// Sends the notification of `summary`, of run `run_id` of the repository named `repo_name`,
+/// which waits for the engineer: at any `level` but Off, as nothing goes on until they answer.
+pub(crate) fn notify_request(
+    repo_name: &str,
+    run_id: &str,
+    summary: &str,
+    level: NotificationLevel,
+) {
+    if level != NotificationLevel::Off {
+        send_native_notification(
+            &format!("Postil · {repo_name}"),
+            &format!("{summary} ({run_id})"),
+        );
+    }
+}
+
 /// The title and body of the one notification `events` make at `level`, if any: the first
 /// matching event's words, and a count in the title when more than one matches.
 fn notification_for(events: &[HubEvent], level: NotificationLevel) -> Option<(String, String)> {

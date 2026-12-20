@@ -1077,6 +1077,12 @@ impl Site {
         if let Some(weak_site) = self.self_weak.get().cloned() {
             let weak_space = std::sync::Weak::clone(&weak_site);
             let weak_open = std::sync::Weak::clone(&weak_site);
+            let weak_request = std::sync::Weak::clone(&weak_site);
+            runner.set_request_callback(Arc::new(move |repo_root, request| {
+                if let Some(site) = weak_request.upgrade() {
+                    site.on_run_request(repo_root, request);
+                }
+            }));
             runner.set_space_reclaimer(Arc::new(move |requesting_root| {
                 if let Some(site) = weak_space.upgrade() {
                     site.reclaim_space_from_other_repos(requesting_root);
@@ -1144,6 +1150,14 @@ impl Site {
                 },
             ) as crate::run::PrOpenedCallback
         };
+        let make_request_cb = || {
+            let weak_site = Arc::downgrade(self);
+            Arc::new(move |repo_root: &Path, request: &crate::run::RunRequest| {
+                if let Some(site) = weak_site.upgrade() {
+                    site.on_run_request(repo_root, request);
+                }
+            }) as crate::run::RunRequestCallback
+        };
         if let Some(project) = self
             .project
             .read()
@@ -1153,11 +1167,41 @@ impl Site {
             project.runner.set_space_reclaimer(make_cb());
             project.runner.set_pr_merged_callback(make_merge_cb());
             project.runner.set_pr_opened_callback(make_open_cb());
+            project.runner.set_request_callback(make_request_cb());
         }
         for project in lock(&self.background_projects).values() {
             project.runner.set_space_reclaimer(make_cb());
             project.runner.set_pr_merged_callback(make_merge_cb());
             project.runner.set_pr_opened_callback(make_open_cb());
+            project.runner.set_request_callback(make_request_cb());
+        }
+    }
+
+    /// Tells the engineer that a run in the repository at `repo_root` asks them something
+    /// nobody answered for them, or that its pipeline's stage was stopped as nobody did
+    /// (`Runner::request_opened`): an unread entry of the Activity feed for a pipeline's item
+    /// the Hub shows, and a desktop notification at once, which a request counts as urgent
+    /// for (any notification setting but Off). A run of no such item is told by the
+    /// notification alone.
+    fn on_run_request(&self, repo_root: &Path, request: &crate::run::RunRequest) {
+        if self.is_closing() {
+            return;
+        }
+        let level = self.current_settings().autopilot().notifications;
+        let (kind, summary) = crate::autopilot::request_summary(request);
+        let root = repo_root.to_string_lossy();
+        let raised = request.item.and_then(|item| {
+            self.hub
+                .raise_for_engineer(&root, item, kind, summary.clone())
+        });
+        if let Some(event) = raised {
+            crate::autopilot::notify_events(&[event], level);
+        } else {
+            let name = repo_root.file_name().map_or_else(
+                || root.to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            crate::autopilot::notify_request(&name, &request.run_id, &summary, level);
         }
     }
 

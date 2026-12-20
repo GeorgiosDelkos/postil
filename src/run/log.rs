@@ -2203,11 +2203,19 @@ impl RunState {
     /// The first request of the live run that is still open: a permission request nobody
     /// answered, or a question. `None` once the run ended, and while none is open.
     pub(super) fn open_request(&self) -> Option<OpenRequest> {
-        if self.status() != Status::Waiting {
-            return None;
-        }
-        let open = |request: &usize| !self.answered.contains(request);
-        self.entries.iter().find_map(|entry| match entry {
+        self.open_requests().next()
+    }
+
+    /// Request `number` of the live run, while it is open.
+    pub(super) fn open_request_numbered(&self, number: usize) -> Option<OpenRequest> {
+        self.open_requests().find(|open| open.number == number)
+    }
+
+    /// The live run's open requests, the first asked first.
+    fn open_requests(&self) -> impl Iterator<Item = OpenRequest> + '_ {
+        let waiting = self.status() == Status::Waiting;
+        let open = move |request: &usize| waiting && !self.answered.contains(request);
+        self.entries.iter().filter_map(move |entry| match entry {
             Entry::Permission { request, title, .. } if open(request) => Some(OpenRequest {
                 number: *request,
                 kind: RequestKind::Permission,

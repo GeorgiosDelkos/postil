@@ -1704,7 +1704,9 @@ engineer turns on one by one.
   it neither reads nor writes it, and after a restart it starts that repository cold. Events are
   kept in `<config dir>/hub-events.json`, the newest 200, with what was read: an issue opened,
   updated or closed; a pull request opened, pushed to, marked ready for review, conflicting,
-  approved, with changes requested, whose checks failed or recovered, merged or closed. A start
+  approved, with changes requested, whose checks failed or recovered, merged or closed; and,
+  raised by Postil rather than a sync, an agent of its pipeline that waits for the engineer or
+  whose stage was stopped as nobody answered (below, "A run that waits for the engineer"). A start
   numbers new ones on from the highest kept, so no id repeats one stored. Each window makes
   its own events from its own syncs, and the last to save is what the next start reads.
 - **The sync** runs on a scheduler thread of its own, at the interval the settings give
@@ -2254,6 +2256,23 @@ engineer turns on one by one.
   take the lock writes nothing: its entry is kept in memory, and written with the next that
   takes it. Notifications (off,
   high-signal only, or all) batch a sync's events into one macOS notification.
+- **A run that waits for the engineer** (decided by the owner on 2026-12-20, issue #271). A
+  permission request Postil does not answer itself, or a question, is told at once: an unread
+  entry of the Activity feed (`agentWaits`, "An agent asks you: …", drawn red) for the issue or
+  pull request of a pipeline whose thread the run is in, when the Hub shows it, and a macOS
+  notification, which counts as urgent: sent at high signal too, only Off silences it. A run
+  of no such item (one the engineer started from notes, a pipeline of a repository the Hub
+  does not watch) is told by the notification alone. A pipeline's stage whose request is still
+  open after `ANSWER_WAIT` (30 minutes, `src/run/pipeline.rs`) is stopped: the pipeline fails,
+  the stage saying "needs you: nobody answered its agent's question “…” within 30 min, so
+  the stage was stopped and the request cancelled. Retry runs it again", and its run is
+  stopped as a Stop does, its open requests answered "cancelled". So it holds neither an
+  Autopilot slot nor a place among its repository's agents, and Retry runs the stage again.
+  The Activity feed and a notification say so (`agentStopped`). Only a pipeline's running
+  stage is stopped, whoever started the pipeline, as nobody may be watching one: a run of the
+  engineer's own, and their own turn in a pipeline's thread, wait for their answer for as long
+  as it takes, as they started it and watch it. The events feed is version 2 from then on; a
+  file of version 1 reads as it is, and an older Postil leaves a file of version 2 alone.
 - **The Plan Judge's verdict.** It reads `approve` or `revise`, and anything else fails the
   stage. Its `must` and `should` proposals are ticked by default and go to Implement; a
   pipeline with no gate goes on to Implement whatever the verdict, carrying them. The plan and
