@@ -2652,12 +2652,13 @@ engineer turns on one by one.
   counts the run among every live runner's. A plan of the Planning Mode already ran in its
   repository's runner without a switch, and a pull request is merged from its Merge stage in
   place (issue #311). A run of it is stopped in place too (issue #340): the item's Plan or
-  Implement stage while its pipeline runs, and the sheet that answers what waits there, have
-  Stop, which asks once more as Discard and Merge do (`confirmOf.runStop`) and sends
-  `POST /api/run/cancel?repo=<path>`; "Stopping R9 in api" says it was asked. A pipeline
-  another Postil process runs has no Stop here. What still opens the repository: following a
-  run's stream and its thread's page (the diff, Open PR, Push, a `needsDecision` escalation's answer), which
-  read the open project's runs and threads; and anything of a pipeline another Postil
+  Implement stage while its pipeline runs, a pull request's Fix stage, the dock that has
+  "Open Run" on its Triage or Review and CI stage, and the sheet that answers what waits
+  there, have Stop, which asks once more as Discard and Merge do (`confirmOf.runStop`) and
+  sends `POST /api/run/cancel?repo=<path>`; "Stopping R9 in api" says it was asked. A
+  pipeline another Postil process runs has no Stop here. What still opens the repository:
+  following a run's stream and its thread's page (the diff, Open PR, Push, a `needsDecision`
+  escalation's answer), which read the open project's runs and threads; and anything of a pipeline another Postil
   process runs, whose runner no route of this one can reach. A project
   the engineer switches away from during a run, choosing to keep it running, goes there too
   (`keepBackground` on `/api/open`), and opening it again takes it back, run and all. The

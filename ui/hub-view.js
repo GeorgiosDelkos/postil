@@ -21,6 +21,7 @@ import {
   buildMergeChecklistStage,
   buildPlanBridgeStage,
   buildRunsElsewhereCard,
+  stopElsewhereActs,
   buildPrReadiness,
   buildReviewStage,
   buildStageFallbackCard,
@@ -2582,17 +2583,18 @@ export function hubView({
 
     // PR Fix stage (only reached natively for non-active-repo pipelines)
     if (stage?.id === "fix") {
-      show(
-        buildStageFallbackCard({
-          icon: "bolt",
-          title: pipe ? `The fix runs in ${selected.repoName}` : "No fix yet",
-          hint: pipe
-            ? `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`
-            : "Start one from Review and CI.",
-          primaryLabel: pipe ? `Switch to ${selected.repoName}` : "Review and CI",
-          onPrimary: () => (pipe ? onSwitchRepoPipeline(pipe) : jumpToStage("review_ci")),
-        }),
-      );
+      const card = buildStageFallbackCard({
+        icon: "bolt",
+        title: pipe ? `The fix runs in ${selected.repoName}` : "No fix yet",
+        hint: pipe
+          ? `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`
+          : "Start one from Review and CI.",
+        primaryLabel: pipe ? `Switch to ${selected.repoName}` : "Review and CI",
+        onPrimary: () => (pipe ? onSwitchRepoPipeline(pipe) : jumpToStage("review_ci")),
+      });
+      // What runs there is stopped in place, as an issue's Implement stage does (issue #340).
+      card.acts.unshift(...stopElsewhereActs({ ...selected, pipeline: pipe }, stopHere));
+      show(card);
       return;
     }
 
@@ -3567,7 +3569,9 @@ export function hubView({
           goToActive(item, pipe);
         }
       });
-      acts.push(goBtn);
+      // Another repository's run is stopped in place, as on its Implement stage (issue #340).
+      const there = { repoPath: item.repoPath, isActiveRepo, pipeline: pipe };
+      acts.push(...stopElsewhereActs(there, (runId) => void stopElsewhere(item, runId)), goBtn);
     } else if (issuePr) {
       const prLabel = issuePr.number ? `PR #${issuePr.number}` : "Pull Request";
       if (pipe) {

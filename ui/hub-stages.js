@@ -1169,11 +1169,16 @@ function stopPill(item, runId, onStop) {
   });
 }
 
-// `card` with the Stop of `item`'s run (`runToStopOf`) first in its dock, when there is one and
-// `onStop` stops it.
-function withStop(card, item, onStop) {
+// The Stop of `item`'s run (`runToStopOf`), as a dock's one act, when there is one and `onStop`
+// stops it; else none.
+export function stopElsewhereActs(item, onStop) {
   const runId = onStop ? runToStopOf(item) : null;
-  if (runId) card.acts.unshift(stopPill(item, runId, onStop));
+  return runId ? [stopPill(item, runId, onStop)] : [];
+}
+
+// `card` with the Stop of `item`'s run (`stopElsewhereActs`) first in its dock.
+function withStop(card, item, onStop) {
+  card.acts.unshift(...stopElsewhereActs(item, onStop));
   return card;
 }
 

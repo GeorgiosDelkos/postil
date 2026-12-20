@@ -2185,6 +2185,13 @@ test("with two repositories, the one not open stops its runs in place, asking on
   await twice(dock.locator("button.pill", { hasText: "Stop" }));
   await toast.getByText("Stopping R9 in api").waitFor();
   assert.deepEqual(stops, [{ repo: "/api", body: { run: "R9" } }]);
+  // Its Triage stage, where the run is opened from, stops it as well.
+  stops.length = 0;
+  await hub.locator('.spine-stage[data-stage-id="triage"]').click();
+  await hub.locator('.spine-stage[data-stage-id="triage"][aria-current="step"]').waitFor();
+  await dock.locator(".dock-main", { hasText: "Open Run (R8)" }).waitFor();
+  await twice(dock.locator("button.pill", { hasText: "Stop" }));
+  assert.deepEqual(stops, [{ repo: "/api", body: { run: "R9" } }]);
 
   // What waits there is stopped from the sheet that answers it.
   stops.length = 0;

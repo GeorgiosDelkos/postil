@@ -28,6 +28,7 @@ import {
   prArrivals,
   resolveEmbeddedTarget,
   runToStopOf,
+  stopElsewhereActs,
   reviewEmbedsBuild,
   reviewStageActs,
   reviewStageOf,
@@ -1458,6 +1459,21 @@ test("a run of another repository is stopped from its item, after a second click
       (runId) => stopped.push(runId),
     );
     assert.deepEqual(dockOf(asks.acts), ["Stop", "Answer!"]);
+    // A pull request's fix, or a review, that runs there is stopped as well (its Fix stage,
+    // its Triage and Review and CI stages' docks).
+    const fix = { ...item, kind: "pr", pipeline: { ...running, activeRunId: "R33" } };
+    const acts = stopElsewhereActs(fix, (runId) => stopped.push(runId));
+    assert.deepEqual(dockOf(acts), ["Stop"]);
+    t.mock.timers.tick(CONFIRM_AFTER_MS);
+    click(acts[0]);
+    t.mock.timers.tick(CONFIRM_AFTER_MS);
+    click(acts[0]);
+    assert.equal(stopped.at(-1), "R33");
+    assert.deepEqual(
+      stopElsewhereActs({ ...fix, isActiveRepo: true }, () => {}),
+      [],
+    );
+    assert.deepEqual(stopElsewhereActs(fix, null), []);
   });
   forgetArmed();
 });
