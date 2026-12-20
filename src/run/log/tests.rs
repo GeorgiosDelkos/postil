@@ -561,6 +561,44 @@ fn a_message_goes_on_across_the_calls_that_land_in_its_sentence() {
     );
 }
 
+/// Grok's plan in R12 (issue #293): Grok answered a request of its own, id "skills-reload",
+/// in the middle of the JSON block that ends its reply. Its message parts carry no message id,
+/// so the notice split the reply in two and the halves were joined with a blank line inside a
+/// JSON string. The notice is not the agent's text: the message goes on across it.
+#[test]
+fn an_unreadable_notice_mid_message_does_not_split_the_reply() {
+    let dir = std::env::temp_dir()
+        .join(format!("postil-run-unreadable-{}", std::process::id()))
+        .join("runs");
+    fs::create_dir_all(&dir).unwrap();
+    let run = create(&dir, "p");
+    let message = |text: &str| Entry::Message {
+        text: text.to_owned(),
+        message: None,
+    };
+    let unreadable: Entry = serde_json::from_str(
+        r#"{"kind":"unreadable","problem":"a reply to no request of Postil's (id \"skills-reload\")"}"#,
+    )
+    .unwrap();
+    for entry in [
+        message("```json\n{\"test\": \"assert late_fee(date(2026, 1,"),
+        unreadable,
+        message(" 1), None, date(2026, 1, 8)) == 0\"}\n```"),
+    ] {
+        run.record(entry);
+    }
+    let reply = run.state().reply();
+    assert_eq!(
+        reply,
+        "```json\n{\"test\": \"assert late_fee(date(2026, 1, 1), None, date(2026, 1, 8)) == 0\"}\n```"
+    );
+    let block: serde_json::Value = crate::review::last_json_block(&reply).unwrap();
+    assert_eq!(
+        block["test"],
+        "assert late_fee(date(2026, 1, 1), None, date(2026, 1, 8)) == 0"
+    );
+}
+
 #[test]
 fn the_work_holds_each_finished_call_s_last_diffs_and_the_reply_by_message() {
     let dir = std::env::temp_dir()

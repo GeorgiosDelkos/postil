@@ -584,12 +584,22 @@ pub(crate) fn last_json_block_and_span<T: DeserializeOwned>(
             continue;
         }
         let mut values = serde_json::Deserializer::from_str(&reply[body_start..]).into_iter::<T>();
-        match values.next() {
-            Some(Ok(value)) => {
-                let value_end = body_start + values.byte_offset();
+        let mut parsed = values.next().map(|parsed| (parsed, values.byte_offset()));
+        if let Some((Err(error), _)) = &parsed
+            && error.to_string().starts_with("control character")
+            && let Some(escaped) = Escaped::of(&reply[body_start..])
+        {
+            let mut values = serde_json::Deserializer::from_str(&escaped.text).into_iter::<T>();
+            if let Some(Ok(value)) = values.next() {
+                parsed = Some((Ok(value), escaped.source_offset(values.byte_offset())));
+            }
+        }
+        match parsed {
+            Some((Ok(value), end)) => {
+                let value_end = body_start + end;
                 return Ok((value, start..block_end(reply, value_end, ticks)));
             }
-            Some(Err(error)) => {
+            Some((Err(error), _)) => {
                 let message = format!("the reply's last ```json block does not parse: {error}");
                 if problem.is_none()
                     && !matches!(error.classify(), serde_json::error::Category::Data)
@@ -604,6 +614,60 @@ pub(crate) fn last_json_block_and_span<T: DeserializeOwned>(
         }
     }
     Err(problem.unwrap_or_else(|| "the reply has no ```json block".to_owned()))
+}
+
+/// A JSON text with the raw control characters inside its strings escaped, which JSON forbids
+/// there and some agents write anyway (a line break in a quoted line of code): escaped, the
+/// text keeps every character the agent wrote, where dropping them would change it.
+struct Escaped {
+    text: String,
+    /// Where each control character was in the source, and how many bytes its escape added.
+    added: Vec<(usize, usize)>,
+}
+
+impl Escaped {
+    /// `source` escaped, or `None` when no string in it holds a control character. Read to its
+    /// end, past the value: the parser stops where the value does, so what follows is unread.
+    fn of(source: &str) -> Option<Self> {
+        let mut text = String::with_capacity(source.len() + 16);
+        let mut added = Vec::new();
+        let (mut in_string, mut escaping) = (false, false);
+        for (at, c) in source.char_indices() {
+            if in_string && c < ' ' {
+                let escape = match c {
+                    '\n' => "\\n".to_owned(),
+                    '\r' => "\\r".to_owned(),
+                    '\t' => "\\t".to_owned(),
+                    _ => format!("\\u{:04x}", u32::from(c)),
+                };
+                added.push((at, escape.len() - 1));
+                text.push_str(&escape);
+                escaping = false;
+                continue;
+            }
+            if escaping {
+                escaping = false;
+            } else if in_string && c == '\\' {
+                escaping = true;
+            } else if c == '"' {
+                in_string = !in_string;
+            }
+            text.push(c);
+        }
+        (!added.is_empty()).then_some(Self { text, added })
+    }
+
+    /// The offset in the source of `offset` in the escaped text, which falls between escapes.
+    fn source_offset(&self, offset: usize) -> usize {
+        let mut shift = 0;
+        for &(at, more) in &self.added {
+            if at + shift >= offset {
+                break;
+            }
+            shift += more;
+        }
+        offset - shift
+    }
 }
 
 /// Where a block whose value ends at `value_end` ends: after its closing fence, of at least
@@ -1264,6 +1328,37 @@ mod tests {
             last_json_block::<Probe>(slipped)
                 .unwrap_err()
                 .contains("does not parse: trailing comma")
+        );
+    }
+
+    /// Grok's plan for postil-playground #15 (R12, issue #293): its block held a raw line
+    /// break inside a string, which JSON forbids. It is escaped and read, with nothing of
+    /// the string dropped, and the block's span is still where the reply has it.
+    #[test]
+    fn a_raw_control_character_in_a_string_is_escaped_and_read() {
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
+        struct Probe {
+            test: String,
+        }
+        let block = "```json\n{\"test\": \"assert late_fee(date(2026, 1,\n\n 1), None, \
+                     date(2026, 1, 8))\tis 0\u{1}\\\"\"}\n```";
+        let reply = format!("The plan.\n\n{block}\nDone.");
+        let (value, span): (Probe, _) = last_json_block_and_span(&reply).unwrap();
+        assert_eq!(
+            value.test,
+            "assert late_fee(date(2026, 1,\n\n 1), None, date(2026, 1, 8))\tis 0\u{1}\""
+        );
+        assert_eq!(&reply[span], block);
+        // A line break between values, outside any string, is JSON's own and left as it is;
+        // the error a block gives for other slips is still its own.
+        assert_eq!(
+            last_json_block::<Vec<u32>>("```json\n[\n1,\n2\n]\n```"),
+            Ok(vec![1, 2])
+        );
+        assert!(
+            last_json_block::<Probe>("```json\n{\"test\": \"a\nb\",}\n```")
+                .unwrap_err()
+                .contains("control character")
         );
     }
 
