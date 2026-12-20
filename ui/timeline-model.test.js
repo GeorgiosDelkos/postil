@@ -5,6 +5,7 @@ import {
   buildItemTimeline,
   defaultStageForTimeline,
   formatElapsed,
+  issueStageOfPipeline,
   resolveInspectedStage,
   prNextStep,
   reviewStanding,
@@ -1184,6 +1185,26 @@ test("plan stages are told by kind, never by a lane's label", () => {
     timeline.stages.find((s) => s.id === "implement").headline,
     "Waiting for approved plan",
   );
+});
+
+test("an issue's page opens on the stage its lane pipeline is at (#259)", () => {
+  const stages = [
+    { kind: "plan", label: "Architect / Planner", status: "running" },
+    { kind: "planJudge", label: "Plan Judge & Proposals", status: "pending" },
+    { kind: "implement", label: "Implementer", status: "pending" },
+  ];
+  const hard = (status, currentStage) => ({ id: "R6", status, currentStage, stages });
+  // Planning, judging, at the gate, and a judge that failed: Plan.
+  assert.equal(issueStageOfPipeline(hard("running", 0)), "plan");
+  assert.equal(issueStageOfPipeline(hard("running", 1)), "plan");
+  assert.equal(issueStageOfPipeline(hard("awaitingGate", 1)), "plan");
+  assert.equal(issueStageOfPipeline(hard("failed", 1)), "plan");
+  // Building, and after: Implement.
+  assert.equal(issueStageOfPipeline(hard("running", 2)), "implement");
+  assert.equal(issueStageOfPipeline(hard("completed", 2)), "implement");
+  // A lane with no plan stage builds from the start.
+  const easy = { status: "running", currentStage: 0, stages: [stages[2]] };
+  assert.equal(issueStageOfPipeline(easy), "implement");
 });
 
 test("a plan discarded at its Plan Gate leaves the issue to start afresh (#256)", () => {

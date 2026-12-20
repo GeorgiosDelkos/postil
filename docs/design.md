@@ -132,7 +132,9 @@ Rules for this app:
   timeline (`ui/line-view.js`) has one lane per issue, pull request and local pipeline, in
   four groups: You, Agents, Up next and Done. Left of the Now line is when each stage ran, right of
   it the stages to come. A lane opens into the item: its stages in one row
-  (`ui/spine-view.js`) over the chosen stage's content.
+  (`ui/spine-view.js`) over the chosen stage's content. An issue whose lane pipeline was just
+  started, or is opened from it, shows the stage that pipeline is at: Plan while it plans or
+  waits at its Plan Gate, else Implement (`issueStageOfPipeline`).
 - **An item is one column of 880 px, and says its state first.** A card on top has a light in
   the state's colour and the state in a few words; under it stand the run's steps as beads, the
   pull request's checks as lamps, or the lanes as cards. Everything longer (the plan's text, the
@@ -183,7 +185,10 @@ Rules for this app:
   anything field (`Cmd-K`, `ui/palette.js`; a file row shows a file icon, and `path:line`, as
   in the sidebar's finder, opens the file at that line), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
-  activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`).
+  activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`). A sheet that closes gives
+  the focus back to the button that opened it, and that button leaves Space to the Hub until the
+  focus leaves it: Space opens the next lane that waits, as after Usage or Settings, not the
+  sheet again; Enter still presses the button.
 - **Resizable panes.** The file list (180 to 480 px) and the tray (280 to 720 px) are sized by
   dragging the divider in the gap beside them, or with the arrow keys on a focused divider;
   a double-click resets one. The rail holds the file list and its filter, in Code only;

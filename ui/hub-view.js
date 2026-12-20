@@ -76,7 +76,11 @@ import { laneOf, laneTag, lanesOf, plainTitle } from "./line-model.js";
 import { lineView } from "./line-view.js";
 import { sheet } from "./sheet.js";
 import { spineView } from "./spine-view.js";
-import { resolveInspectedStage, summarizePostFixReview } from "./timeline-model.js";
+import {
+  issueStageOfPipeline,
+  resolveInspectedStage,
+  summarizePostFixReview,
+} from "./timeline-model.js";
 
 const POLL_SYNC_MS = 1000;
 // How often the Hub looks again while only Autopilot launches wait to start.
@@ -1531,10 +1535,34 @@ export function hubView({
 
   // ---- The sheets and the bell ---------------------------------------------------------------
 
+  // A sheet that closes gives the focus back to the button that opened it, as a dialog should
+  // (the engine does so as it closes; where it did not and the focus was lost, it is done here).
+  // That button then leaves Space to the Hub, whose key it is for the next lane, until the focus
+  // leaves it: else a bell that got the focus back would open Activity again. Enter still presses
+  // it. A row that moved the focus on (opening an item) keeps it there.
+  let sheetOpener = null;
+  let givenBackTo = null;
+  const giveFocusBack = () => {
+    const opener = sheetOpener;
+    sheetOpener = null;
+    if (!opener?.isConnected) return;
+    const active = document.activeElement;
+    if (active !== opener && active && active !== document.body) return;
+    if (active !== opener) opener.focus();
+    if (document.activeElement !== opener) return;
+    givenBackTo = opener;
+    opener.addEventListener(
+      "blur",
+      () => {
+        if (givenBackTo === opener) givenBackTo = null;
+      },
+      { once: true },
+    );
+  };
   const sheets = {
-    repos: sheet({ dialogEl: reposDialogEl, title: "Repositories" }),
-    autopilot: sheet({ dialogEl: autopilotDialogEl, title: "Autopilot" }),
-    events: sheet({ dialogEl: eventsDialogEl, title: "Activity" }),
+    repos: sheet({ dialogEl: reposDialogEl, title: "Repositories", onClose: giveFocusBack }),
+    autopilot: sheet({ dialogEl: autopilotDialogEl, title: "Autopilot", onClose: giveFocusBack }),
+    events: sheet({ dialogEl: eventsDialogEl, title: "Activity", onClose: giveFocusBack }),
   };
 
   const bell = iconButton("bell", "Activity", () => {
@@ -1556,6 +1584,10 @@ export function hubView({
 
   function openSheet(name) {
     fillSheet(name);
+    if (!sheets[name].isOpen()) {
+      const active = document.activeElement;
+      sheetOpener = active && active !== document.body ? active : null;
+    }
     sheets[name].open();
   }
 
@@ -3228,9 +3260,7 @@ export function hubView({
               ? pipe.writablePr
                 ? "fix"
                 : "review_ci"
-              : pipe.status === "awaitingGate"
-                ? "plan"
-                : "implement";
+              : issueStageOfPipeline(pipe);
           onJumpToStage(targetStage);
         } else {
           goToActive(item, pipe);
@@ -3452,7 +3482,7 @@ export function hubView({
             targetStageId =
               item.pipeline.writablePr && prViewTab !== "review" ? "fix" : "review_ci";
           } else {
-            targetStageId = item.pipeline.status === "awaitingGate" ? "plan" : "implement";
+            targetStageId = issueStageOfPipeline(item.pipeline);
           }
           break;
         }
@@ -3571,6 +3601,9 @@ export function hubView({
       hubEl.hidden = true;
     },
     isShown: () => ui.shown,
+    // True for a button a closed sheet gave the focus back to, while it keeps it: Space there is
+    // the Hub's next-lane key, not a press of the button.
+    leavesSpace: (target) => target !== null && target === givenBackTo,
     onLiveWorkChange() {
       if (ui.pendingSelectPlan || ui.pendingSelectWork) {
         flushPendingSelections();

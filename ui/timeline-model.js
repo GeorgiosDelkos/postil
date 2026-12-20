@@ -311,6 +311,13 @@ function effectiveThreadState(thread, pipeline) {
   return thread?.state ?? pipeline?.threadState ?? null;
 }
 
+// The stage of an issue's timeline that its lane pipeline `pipeline` is at, for the page to open
+// on it: Plan while it plans, waits at its Plan Gate, or stopped there, else Implement. A Hard
+// lane that has just started runs its planner, not its build.
+export function issueStageOfPipeline(pipeline) {
+  return isPlanningPhase(pipeline) ? "plan" : "implement";
+}
+
 // Whether `pipeline`, which opened no pull request (`ownPr`), was discarded while it planned:
 // Discard at its Plan Gate stops it and discards its thread, so no stage of it can run again.
 // The issue then reads as one this lane never started, the lane picker leading (or the pull

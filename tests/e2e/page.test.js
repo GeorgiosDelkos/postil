@@ -8229,6 +8229,32 @@ test("a lane opens its item at the stage that waits, the stages step by click an
   await page.locator("#toggle-hub").click();
   await hub.locator(".hub-home").waitFor({ state: "visible" });
 
+  // Activity closed with Escape gives the focus back to the bell that opened it, and the bell
+  // leaves Space to the Hub: Space opens the next lane, as after Usage or Settings, and not
+  // Activity again (#260). Once the focus has left the bell, Space presses it again.
+  const bell = page.locator(".hub-activity-btn");
+  const events = page.locator("#hub-events");
+  const bellFocused = () =>
+    page.evaluate(() => document.activeElement === document.querySelector(".hub-activity-btn"));
+  await bell.focus();
+  await page.keyboard.press("Enter");
+  await events.waitFor();
+  await page.keyboard.press("Escape");
+  await events.waitFor({ state: "hidden" });
+  assert.equal(await bellFocused(), true);
+  await page.keyboard.press("Space");
+  await hub.locator(".item-title").waitFor();
+  assert.equal(await events.isVisible(), false);
+  await page.evaluate(() => document.activeElement.blur());
+  await bell.focus();
+  await page.keyboard.press("Space");
+  await events.waitFor();
+  await page.keyboard.press("Escape");
+  await events.waitFor({ state: "hidden" });
+  await page.evaluate(() => document.activeElement.blur());
+  await page.locator("#toggle-hub").click();
+  await hub.locator(".hub-home").waitFor({ state: "visible" });
+
   // The open notes' lane shows the notes inline, and
   // drilling into a note keeps its breadcrumb visible and survives live run updates.
   await openLane(page, "open-notes");

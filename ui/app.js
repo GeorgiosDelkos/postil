@@ -1648,7 +1648,10 @@ window.addEventListener("keydown", (event) => {
     if (runsMain.isEmbedded() && runs.keydown(event)) return;
     if (event.key === "Escape" && (plan.closeDrawer() || runsMain.closeDrawer() || hub.back())) {
       event.preventDefault();
-    } else if (event.key === " " && !event.target.closest("button, a, summary, [role]")) {
+    } else if (
+      event.key === " " &&
+      (!event.target.closest("button, a, summary, [role]") || hub.leavesSpace(event.target))
+    ) {
       event.preventDefault();
       hub.openNext();
     }
