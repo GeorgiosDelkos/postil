@@ -805,6 +805,21 @@ enum StageOutcome {
     Failed,
 }
 
+/// Why a stage whose turn did not end well failed: the run's own account when it has one (a
+/// read-only stage whose edits were put back says so, and which files), else the refusal its
+/// agent stopped on, when it ended its turn on one (Grok does, issue #295).
+fn stage_failure(
+    failure: Option<String>,
+    denied: Option<&super::log::DeniedPermission>,
+    read_only: bool,
+) -> String {
+    failure
+        .or_else(|| {
+            denied.map(|denied| format!("the agent stopped after {}", denied.describe(read_only)))
+        })
+        .unwrap_or_else(|| "stage did not complete cleanly".to_owned())
+}
+
 /// What [`Runner::advance_pipeline`] does once a stage's end is recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -3422,10 +3437,8 @@ impl Runner {
                     _ => outcome,
                 }
             } else {
-                // The run's own account when it has one: a read-only stage whose edits were
-                // put back says so, and which files.
                 pipeline.stages[current].error =
-                    Some(failure.unwrap_or_else(|| "stage did not complete cleanly".to_owned()));
+                    Some(stage_failure(failure, denied.as_ref(), is_read_only));
                 StageOutcome::Failed
             };
             let step = apply_stage_outcome(pipeline, current, outcome);
