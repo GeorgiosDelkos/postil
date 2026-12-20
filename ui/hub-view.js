@@ -1844,6 +1844,7 @@ export function hubView({
       onlyMine: ui.onlyMine,
       manyRepos: manyRepos(),
       openRepo: openRepoName(),
+      repos: (ui.data?.repos ?? []).filter((repo) => repo.selected).map((repo) => repo.name),
       calm: calmNode(),
       doneCount: ui.doneCount,
     });

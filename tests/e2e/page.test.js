@@ -1352,12 +1352,14 @@ async function timelineByRepository(t, repos, issues) {
         };
       }
       if (node.classList.contains("line-lane")) {
-        const tag = node.querySelector(".line-repo");
+        const tag = node.querySelector(".line-tag");
         return {
           lane: node.dataset.unifiedId,
-          tag: tag?.textContent ?? null,
-          hue: tag && [...tag.classList].find((name) => name.startsWith("repo-hue-")),
-          color: tag && getComputedStyle(tag).color,
+          tag: node.querySelector(".line-repo")?.textContent ?? null,
+          number: tag.textContent,
+          label: node.querySelector(".line-title").getAttribute("aria-label"),
+          hue: [...tag.classList].find((name) => name.startsWith("repo-hue-")) ?? null,
+          color: getComputedStyle(tag).color,
         };
       }
       return node.classList.contains("line-group") ? { group: node.firstChild.textContent } : null;
@@ -1384,8 +1386,12 @@ test("with two repositories a group's lanes stand by repository, each under its 
     JSON.stringify(all),
   );
   // Neither is the open project, so by name: each head, then that repository's lanes.
-  const shape = drawn.slice(1).map((node) => (node.repo ? `head ${node.repo}` : node.tag));
-  assert.deepEqual(shape, ["head api", "api", "api", "head web", "web", "web"]);
+  // Under its repository's head a lane's tag is its number alone: the head names it.
+  const shape = drawn.slice(1).map((node) => (node.repo ? `head ${node.repo}` : node.number));
+  assert.deepEqual(shape, ["head api", "#4", "#2", "head web", "#3", "#1"]);
+  assert.ok(drawn.every((node) => node.tag == null));
+  // A reader who moves from lane to lane, past the heads, still hears the repository.
+  assert.match(drawn.find((node) => node.lane === "issue:/api::4").label, /^Issue api #4/);
   assert.deepEqual(
     drawn
       .filter((node) => node.lane)
@@ -1398,14 +1404,15 @@ test("with two repositories a group's lanes stand by repository, each under its 
     heads.every((head) => !head.focusable),
     "a repository's head is no focus stop",
   );
-  // Its lanes' tags are in the colour of its head, which is not the other's.
+  // Its lanes' tags are in the colour of its head, which is never the other's.
   for (const head of heads) {
-    for (const lane of drawn.filter((node) => node.tag === head.repo)) {
+    for (const lane of drawn.filter((node) => node.lane?.startsWith(`issue:/${head.repo}:`))) {
       assert.equal(lane.hue, head.hue);
       assert.equal(lane.color, head.color);
     }
   }
-  if (heads[0].hue !== heads[1].hue) assert.notEqual(heads[0].color, heads[1].color);
+  assert.notEqual(heads[0].hue, heads[1].hue);
+  assert.notEqual(heads[0].color, heads[1].color);
   // Another range draws the same heads again.
   await page.locator("#hub .line-ruler .segment", { hasText: "1w" }).click();
   await page.locator('#hub .line-ruler .segment[aria-pressed="true"]', { hasText: "1w" }).waitFor();
@@ -1427,7 +1434,7 @@ test("with one repository a group's lanes have no repository head", async (t) =>
     drawn.filter((node) => node?.repo !== undefined),
     [],
   );
-  assert.ok(lanes.every((node) => node.tag === null));
+  assert.ok(lanes.every((node) => node.tag === null && node.hue === null));
 });
 
 test("what Autopilot did is said in words, with the rule and the reason, and a row opens its item", async (t) => {

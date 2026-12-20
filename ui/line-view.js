@@ -6,7 +6,7 @@
 // a running clock alone is written in place.
 
 import { agentLogoIcon, el, keepFocus, uiIcon } from "./dom.js";
-import { byRepository, repoHue, repoOf, repoSections } from "./line-groups.js";
+import { byRepository, repoHues, repoOf, repoSections } from "./line-groups.js";
 import {
   LINE_GROUPS,
   LINE_RANGES,
@@ -155,7 +155,7 @@ function trackNode(lane, nowSecs, range, rise = 0) {
 }
 
 export function lineView({ host, onOpen, onClear, onStop, onRange }) {
-  const ui = { digest: null, lanes: [], range: rangeOf("1d"), clock: null };
+  const ui = { digest: null, lanes: [], range: rangeOf("1d"), clock: null, repoOfLane: null };
 
   const root = el("section", "line");
   root.setAttribute("aria-label", "Timeline");
@@ -259,14 +259,15 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     button.title = lane.why;
     button.dataset.focusKey = `ask:${lane.id}`;
     // The title names the lane for a reader; this is the same way in.
-    button.setAttribute("aria-label", `${lane.ask} ${laneTag(lane)}`);
+    button.setAttribute("aria-label", `${lane.ask} ${named(lane)}`);
     button.addEventListener("click", () => onOpen(lane));
     act.append(button);
     return act;
   }
 
   // `rise` is how many lanes above the one this lane came from, `parent`, stands; 0 for none.
-  // `repo` names the lane's repository on its tag, when there is more than one; else "".
+  // `repo` is the lane's repository, when there is more than one, else null: `{ name, hue,
+  // under }`, `under` true when it stands under that repository's head, which names it already.
   function laneNode(lane, nowSecs, repo, rise = 0, parent = null) {
     const kind = KIND[lane.kind] ?? KIND.thread;
     const node = el("div", `line-lane group-${lane.group}`);
@@ -294,10 +295,10 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     title.type = "button";
     title.title = `${lane.title}\n${lane.why}`;
     title.dataset.focusKey = `lane:${lane.id}`;
-    const came = parent ? `, from ${laneTag(parent)}` : "";
+    const came = parent ? `, from ${named(parent)}` : "";
     title.setAttribute(
       "aria-label",
-      `${kind.label} ${laneTag(lane)}${came}: ${lane.title}. ${lane.why}`,
+      `${kind.label} ${named(lane)}${came}: ${lane.title}. ${lane.why}`,
     );
     // The whole lane opens it, its track too; its buttons say their own.
     node.addEventListener("click", (event) => {
@@ -305,10 +306,20 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       if (!button || button === title) onOpen(lane);
     });
     const tag = el("span", "line-tag num", laneTag(lane));
-    if (repo) tag.prepend(el("span", `line-repo repo-hue-${repoHue(repo)}`, repo), " ");
+    // Under its repository's head the number is enough, in the head's colour; a lane that
+    // stands under another repository's work names its own.
+    if (repo) tag.classList.add("is-repo", `repo-hue-${repo.hue}`);
+    if (repo && !repo.under) tag.prepend(el("span", "line-repo", repo.name), " ");
     who.append(icon, title, tag);
     node.append(who, trackNode(lane, nowSecs, ui.range, rise), actNode(lane, nowSecs));
     return node;
+  }
+
+  // A lane's tag for a reader, with its repository when there is more than one (`repoOfLane`), as
+  // a reader who moves from lane to lane skips the heads.
+  function named(lane) {
+    const repo = ui.repoOfLane?.(lane);
+    return repo ? `${repo} ${laneTag(lane)}` : laneTag(lane);
   }
 
   // A repository's head inside a group: its name in its colour, no focus stop.
@@ -321,11 +332,23 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
   // `calm` is the node that stands where what waits would, when nothing does.
   // `doneCount` is how many are finished, of which `lanes` may hold the latest alone. `openRepo`
   // is the open project's name: its lanes stand first in a group, and finished lanes are its.
+  // `repos` names the repositories shown, which share out the colours (repoHues).
   function render(
     given,
-    { rangeId, onlyMine = false, manyRepos = false, openRepo = "", calm, doneCount = 0 },
+    {
+      rangeId,
+      onlyMine = false,
+      manyRepos = false,
+      openRepo = "",
+      repos = [],
+      calm,
+      doneCount = 0,
+    },
   ) {
     const lanes = manyRepos ? byRepository(given, openRepo) : given;
+    const hues = manyRepos
+      ? repoHues([...repos, ...lanes.map((lane) => repoOf(lane, openRepo)).filter(Boolean)])
+      : new Map();
     const nowMs = Date.now();
     const range = rangeOf(rangeId);
     const digest = JSON.stringify([
@@ -333,6 +356,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       onlyMine,
       manyRepos,
       openRepo,
+      [...hues],
       doneCount,
       Math.floor(nowMs / 60_000),
       calm.dataset.digest,
@@ -343,6 +367,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     ui.digest = digest;
     ui.lanes = lanes;
     ui.range = range;
+    ui.repoOfLane = manyRepos ? (lane) => repoOf(lane, openRepo) : null;
     root.dataset.mood = moodOf(lanes);
     drawTicks();
     const parts = [];
@@ -363,11 +388,13 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       head.append(count);
       parts.push(head);
       // A repository's lanes under its head; a piece of work is never split between two.
-      const sections = manyRepos ? repoSections(mine, openRepo) : [{ repo: "", lanes: mine }];
+      const sections = manyRepos ? repoSections(mine, openRepo, hues) : [{ repo: "", lanes: mine }];
       for (const section of sections) {
         if (section.repo) parts.push(repoHead(section));
         const rows = section.lanes.map((lane, at) => {
-          const repo = manyRepos ? repoOf(lane, openRepo) : "";
+          const name = repoOf(lane, openRepo);
+          const repo =
+            manyRepos && name ? { name, hue: hues.get(name), under: name === section.repo } : null;
           const above = lane.from
             ? section.lanes.findLastIndex((each, i) => i < at && each.id === lane.from)
             : -1;

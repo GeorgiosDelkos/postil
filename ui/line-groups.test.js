@@ -6,6 +6,7 @@ import {
   byRepository,
   compareRepos,
   repoHue,
+  repoHues,
   repoOf,
   repoSections,
 } from "./line-groups.js";
@@ -22,6 +23,25 @@ test("a repository's colour is one of the palette's and the same every time", ()
   // Not one colour for all: a few names spread over more than one.
   const hues = new Set(["postil", "hippius", "website", "infra", "docs", "api"].map(repoHue));
   assert.ok(hues.size > 1);
+});
+
+test("up to five repositories shown never share a colour, and keep theirs while the list does", () => {
+  // Names whose own colours collide: the first by name keeps its own, the other gives way.
+  const names = ["web", "api", "infra", "docs", "postil", "hippius", "site", "cli", "app"];
+  const [a, b] = names.flatMap((x) =>
+    names.filter((y) => x < y && repoHue(x) === repoHue(y)).map((y) => [x, y]),
+  )[0];
+  const pair = repoHues([b, a]);
+  assert.equal(pair.get(a), repoHue(a));
+  assert.notEqual(pair.get(b), pair.get(a));
+  for (let count = 1; count <= REPO_HUES; count += 1) {
+    const shown = names.slice(0, count);
+    const hues = repoHues(shown);
+    assert.equal(new Set(hues.values()).size, count, shown.join());
+    assert.deepEqual(repoHues(shown.toReversed()), hues, "not by the order given");
+    for (const hue of hues.values()) assert.ok(hue >= 1 && hue <= REPO_HUES);
+  }
+  assert.equal(repoHues([...names, "web"]).size, names.length);
 });
 
 test("a lane without a repository of its own is the open project's", () => {
@@ -70,6 +90,15 @@ test("a lane that came from another stays under it, in the other's repository an
     ],
   );
   assert.equal(sections[1].hue, repoHue("web"));
+  const hues = new Map([
+    ["api", 3],
+    ["web", 3],
+  ]);
+  assert.deepEqual(
+    repoSections(ordered, "postil", hues).map(({ hue }) => hue),
+    [3, 3],
+    "the colours given",
+  );
 });
 
 test("one repository gives one section, and no lanes none", () => {

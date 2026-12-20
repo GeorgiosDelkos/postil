@@ -698,11 +698,14 @@
   white-space: nowrap;
 }
 
+.line-tag.is-repo {
+  color: var(--repo);
+}
+
 .line-repo {
   display: inline-block;
   max-width: 72px;
   overflow: hidden;
-  color: var(--repo, inherit);
   text-overflow: ellipsis;
   vertical-align: bottom;
 }
