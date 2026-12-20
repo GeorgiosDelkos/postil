@@ -93,7 +93,10 @@ impl Site {
             )));
         }
         let settings = self.current_settings();
-        let choice = Self::resolve_plan_agent(&settings, None, None, None)?;
+        let search_path = self.agents.wait();
+        let installed =
+            |choice: &crate::agents::AgentChoice| crate::agents::is_installed(choice, &search_path);
+        let choice = Self::resolve_plan_agent(&settings, None, None, None, &installed)?;
         let runner = self.runner_for_repo(Path::new(&request.repo))?;
 
         let id = format!(

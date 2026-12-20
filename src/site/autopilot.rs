@@ -620,7 +620,12 @@ impl Site {
         } else {
             Vec::new()
         };
-        let stages = match lane::resolve_review_stages(settings, plan.lane, stage_kind, &authors) {
+        let search_path = self.agents.wait();
+        let installed =
+            |choice: &crate::agents::AgentChoice| crate::agents::is_installed(choice, &search_path);
+        let stages = match lane::resolve_review_stages(
+            settings, plan.lane, stage_kind, &authors, &installed,
+        ) {
             Ok(stages) => stages,
             Err(err) => {
                 return Some((

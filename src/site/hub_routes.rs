@@ -565,7 +565,11 @@ impl Site {
             .and_then(|number| Some(self.runner().ok()?.pr_authors(number, &url)))
             .unwrap_or_default();
         let settings = self.current_settings();
-        let stages = lane::resolve_review_stages(&settings, lane, stage_kind, &authors)?;
+        let search_path = self.agents.wait();
+        let installed =
+            |choice: &crate::agents::AgentChoice| crate::agents::is_installed(choice, &search_path);
+        let stages =
+            lane::resolve_review_stages(&settings, lane, stage_kind, &authors, &installed)?;
         Ok(to_json(&serde_json::json!({
             "lane": lane,
             "kind": kind,
