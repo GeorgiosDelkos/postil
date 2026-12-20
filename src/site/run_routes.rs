@@ -23,7 +23,9 @@ use crate::run::{Ending, Runner};
 
 impl Site {
     /// The replies to `/api/thread` and the routes under it, as [`Site::respond`] gives them:
-    /// a thread's record, and ending it.
+    /// a thread's record, and ending it. The record and the merge take `?repo=`, for a
+    /// repository the Hub follows that is not open (issue #311, [`Site::runner_in`]); the rest
+    /// are the open project's.
     pub(super) fn respond_thread(
         &self,
         path: &str,
@@ -35,13 +37,12 @@ impl Site {
             "/api/thread" => match *method {
                 Method::GET => match query_value(query, "id") {
                     Some(id) => json_or_error(
-                        self.runner()
-                            .and_then(|runner| runner.thread_view(&id))
+                        self.thread_record(query, &id)
                             .map(|thread| to_json(&thread)),
                     ),
                     None => bad_request("expected ?id=<the thread's first run>"),
                 },
-                _ => not_allowed("GET ?id=R1"),
+                _ => not_allowed("GET ?id=R1, with ?repo=<path> for another repository"),
             },
             "/api/thread/apply" => on(method, &Method::POST, "POST", || self.apply_thread(body)),
             "/api/thread/discard" => on(method, &Method::POST, "POST", || {
@@ -62,7 +63,7 @@ impl Site {
                 self.on_thread(body, Runner::ready_pull_request)
             }),
             "/api/thread/pr/merge" => on(method, &Method::POST, "POST", || {
-                self.merge_pull_request(body)
+                self.merge_pull_request(query, body)
             }),
             "/api/thread/fix-ci" => on(method, &Method::POST, "POST", || {
                 self.fix_pull_request_ci(body)
@@ -333,6 +334,20 @@ impl Site {
         Ok(b"{}".to_vec())
     }
 
+    /// Thread `id`'s record for `GET /api/thread`: the open project's, or with `?repo=` that
+    /// repository's, from its runner when one is live, else read from its threads file. A read
+    /// never makes a runner, and reaches only a repository [`Site::watched_repo`] accepts.
+    fn thread_record(&self, query: &str, id: &str) -> Result<Option<crate::run::ThreadView>> {
+        let Some(path) = super::http::query_param(query, "repo")? else {
+            return self.runner()?.thread_view(id);
+        };
+        let repo = self.watched_repo(&path)?;
+        match self.live_runner_at(repo.root()) {
+            Some(runner) => runner.thread_view(id),
+            None => Runner::thread_view_unheld(&repo, id),
+        }
+    }
+
     /// The reply to `POST /api/thread/apply`: applies the thread in the body to the working
     /// tree, three-way if the body asks, and answers `{}`.
     fn apply_thread(&self, body: &[u8]) -> Result<Vec<u8>> {
@@ -357,10 +372,18 @@ impl Site {
         Ok(b"{}".to_vec())
     }
 
-    fn merge_pull_request(&self, body: &[u8]) -> Result<Vec<u8>> {
+    /// The reply to `POST /api/thread/pr/merge`: merges the thread's pull request on GitHub, in
+    /// the runner of the repository `?repo=` names, open or in the background, or the open
+    /// project's without it (issue #311). Any other repository is refused before a runner is
+    /// made; the runner's own refusals (commits not pushed, the pull request not open, work
+    /// under way, its head moved since the last push) apply whichever repository it is.
+    fn merge_pull_request(&self, query: &str, body: &[u8]) -> Result<Vec<u8>> {
         let request: MergeThreadPrBody = parse_body(body, Error::BadRequest)?;
-        self.runner()?
-            .merge_pull_request(&request.thread, request.method, request.cleanup)?;
+        self.runner_in(query, true)?.merge_pull_request(
+            &request.thread,
+            request.method,
+            request.cleanup,
+        )?;
         Ok(b"{}".to_vec())
     }
 
