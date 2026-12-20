@@ -911,6 +911,13 @@ async function prompt(id, params) {
       }
       return send({ id, result: { stopReason: "end_turn" } });
     }
+    case "writes-on-ask":
+      // Changes the working tree only when a turn asks it to: a thread whose first turn
+      // changes nothing and whose follow-up does.
+      if (blocks.some((block) => block.includes("Write a.txt"))) {
+        writeFileSync(`${process.cwd()}/a.txt`, "written\n");
+      }
+      return send({ id, result: { stopReason: "end_turn" } });
     case "writes-deep":
       // A new file in a folder of its own: outside the patterns of a sparse checkout.
       mkdirSync(`${process.cwd()}/outside`, { recursive: true });

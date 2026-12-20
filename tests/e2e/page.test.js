@@ -1716,6 +1716,42 @@ test("a thread that changed nothing leads with no Apply, and once ended no follo
   await detail.waitFor({ state: "hidden" });
 });
 
+// The changes view shows a thread up to its latest turn: a follow-up that changes a file brings
+// it to the new turn, retitled, with what the turn changed (issue #262).
+test("the changes view of a thread follows it to a follow-up's turn", async (t) => {
+  const { page, api } = await openProject(t, "writes-on-ask");
+  const ended = async (id) => {
+    for (let tries = 0; ; tries += 1) {
+      const run = await api("api/run");
+      if (run?.id === id && run.status === "ended") return;
+      assert.ok(tries < 200, `${id} did not end`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  const note = await addNote(api, "Reply OK and change nothing.");
+  await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
+  await ended("R1");
+  await page.locator("#tab-run").click();
+  const detail = await openRunDetail(page);
+  await detail.getByRole("button", { name: "Changes" }).click();
+  const title = page.locator("#crumbs b");
+  const counts = page.locator("#file-meta .meta-counts");
+  await title.filter({ hasText: /^Changes in R1$/ }).waitFor();
+  await counts.filter({ hasText: "0 files · +0 -0" }).waitFor();
+  await page.locator("#changes-view .empty", { hasText: "No file changed." }).waitFor();
+
+  const follow = { of: "R1", text: "Write a.txt." };
+  await api("api/run/follow", { method: "POST", body: JSON.stringify(follow) });
+  await ended("R2");
+  await title.filter({ hasText: /^Changes in R1 to R2$/ }).waitFor();
+  await counts.filter({ hasText: "1 file · +1 -0" }).waitFor();
+  await page.locator("#changes-view", { hasText: "written" }).waitFor();
+  // Its end was read: the diff is no longer compared with the files as they are now.
+  await page.waitForFunction(
+    () => !document.querySelector("#changes-view .changes-notice")?.textContent.includes("now"),
+  );
+});
+
 test("Esc with Changes open and the focus elsewhere closes Changes, not the run (JS5)", async (t) => {
   const { page, api } = await openProject(t);
   await startRun(page, api, [await addNote(api, "Rename two.")]);

@@ -64,7 +64,7 @@ import {
 } from "./run.js";
 import { settingsDialog } from "./settings-dialog.js";
 import { codeMetrics, formatSlot, settingsEffects } from "./settings.js";
-import { reportOf, reviewOf } from "./status.js";
+import { followTip, reportOf, reviewOf, threadTip } from "./status.js";
 import { buildTree } from "./tree.js";
 import { usageBar } from "./usage-bar.js";
 import { updateDialog } from "./update-dialog.js";
@@ -297,6 +297,27 @@ function showChangesAt(from, to, match) {
   // A window too narrow for both panes gives this one to the code, where the changes show.
   showCode();
   changes.show(from, to, walkOf(from, to), { match });
+  changesThread = threadTip(from, to, runs.knownViews());
+}
+
+// The thread the changes view shows up to its latest turn (status.js, `threadTip`), or null:
+// a follow-up of it brings the view to the new turn, retitled, and the turn's end reads it
+// again (docs/design.md, "The changes view").
+let changesThread = null;
+
+// Follows `changesThread` as the runs change. A note being written in the view holds it where
+// it is: the next change of the runs after the note is saved or discarded moves it on.
+function followChangesThread() {
+  if (!changesThread) return;
+  const range = changes.range();
+  if (range?.from !== changesThread.from || range.to !== changesThread.to) {
+    changesThread = null;
+    return;
+  }
+  const next = followTip(changesThread, runs.knownViews());
+  if (!next || changes.hasDraft()) return;
+  changesThread = next;
+  void changes.show(next.from, next.to, walkOf(next.from, next.to), { focus: false });
 }
 
 // What a walkthrough of runs `from` to `to` needs, `{ report, findings }`, or null for a thread
@@ -1132,6 +1153,7 @@ inbox = inboxView({
 });
 
 runs.onRender(drawViews);
+runs.onRender(followChangesThread);
 pipelineGate.onChange((_list, { removed = [] } = {}) => {
   if (removed.length > 0) {
     runs.markListStale();

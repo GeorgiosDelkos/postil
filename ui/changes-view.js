@@ -117,7 +117,8 @@ export function changesView({
   // it holds (`focusOn`): a click on a touched node of the change map. The same changes shown
   // already, between two snapshots, are not read again, and keep their order and the hunks
   // opened; compared with the files as they are now, they may have changed since, and are.
-  async function show(from, to, run = null, { match = null } = {}) {
+  // `focus` false leaves the focus where it is: the view following its thread to a later turn.
+  async function show(from, to, run = null, { match = null, focus: take = true } = {}) {
     if (shown && read && !read.sinceNow && shown.from === from && shown.to === to) {
       // A review that ended since brings its findings.
       const runChanged = shown.run !== run;
@@ -127,7 +128,7 @@ export function changesView({
         order = "files";
         current = 0;
       }
-      viewEl.focus();
+      if (take) viewEl.focus();
       if (match || runChanged || viewEl.childElementCount === 0) focusOn(match);
       return;
     }
@@ -146,7 +147,7 @@ export function changesView({
     viewEl.hidden = false;
     setHeader(title(from, to), "", []);
     viewEl.replaceChildren(el("div", "empty", "Reading the changes…"));
-    viewEl.focus();
+    if (take) viewEl.focus();
     let reply;
     try {
       const query = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
@@ -1297,5 +1298,7 @@ export function changesView({
     openFind,
     closeFind,
     isOpen: () => shown !== null,
+    // The runs shown, `{ from, to }`, or null: closed, or a diff of no runs.
+    range: () => (shown?.from ? { from: shown.from, to: shown.to } : null),
   };
 }

@@ -1014,6 +1014,13 @@ owner on 2026-11-23: snapshots are git trees, and the view is a unified diff per
   Walkthrough order instead, with each hunk's rating and the review's findings beside their
   lines; the 400-line limit is then per step (`docs/review-assist.md`, "Guided walkthrough and
   risk"). A thread of several runs keeps the order above.
+- **Following the thread** (issue #262). A view that shows a thread up to its latest turn
+  follows it (`threadTip` and `followTip` in `ui/status.js`): a follow-up of the thread brings
+  the view to the new turn, "Changes in R7" becoming "Changes in R7 to R8", compared with the
+  files as they are now while the turn goes on, and the turn's end reads it again from its
+  snapshot. It leaves the focus where it is. A range that ends before the thread's latest
+  turn, asked for on purpose, stands, and a view with a note being written in it is left as
+  it is until the runs change again once the note is saved or discarded.
 
 ### Worktrees
 

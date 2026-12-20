@@ -252,6 +252,28 @@ export function latestOfThreads(views) {
   return latest;
 }
 
+// What the changes view, showing runs `from` to `to`, follows of their thread among `views`
+// (docs/design.md, "The changes view"): `{ from, to, settled }` when `to` is the thread's latest
+// turn, `settled` whether that turn is over (its snapshot taken), else null, as a range that
+// ends before the thread's latest turn was asked for on purpose.
+export function threadTip(from, to, views) {
+  const tip = threadOf(from, views).at(-1);
+  if (tip?.id !== to) return null;
+  return { from, to, settled: !isLive(tip) };
+}
+
+// Where the changes view goes once runs `views` changed, while it follows `followed`
+// (`threadTip`): the `{ from, to, settled }` to show now, a later turn of the thread or the same
+// one now over, or null while what it shows stands.
+export function followTip(followed, views) {
+  const thread = threadOf(followed.from, views);
+  const tip = thread.at(-1);
+  if (!tip || !thread.some((view) => view.id === followed.to)) return null;
+  const settled = !isLive(tip);
+  if (tip.id === followed.to && (followed.settled || !settled)) return null;
+  return { from: followed.from, to: tip.id, settled };
+}
+
 // The id of the run each of `views` started its thread from, by id. A follow-up names an
 // older run, so each walk ends; the count only stops a log edited into a loop.
 function rootsOf(views) {
