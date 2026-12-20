@@ -754,8 +754,10 @@ export function runDialog({
         line.append("Ended.");
         return line;
       }
-      end.append(discardButton(root, rereading || isLive(store.byId(latest.id) ?? latest)));
+      const discard = discardButton(root, rereading || isLive(store.byId(latest.id) ?? latest));
+      end.append(discard);
       line.append("It only read: no file changed.");
+      if (rereading) saysRereading(line, [discard]);
       return line;
     }
     // Where it started: no commit to apply, nor for a pull request, which the server refuses.
@@ -789,7 +791,9 @@ export function runDialog({
     // Both wait for the answer, so neither asks again, nor the other, while one is asked.
     const discard = discardButton(root, busy, [apply]);
     apply.addEventListener("click", () => endWith(root, "apply", [apply, discard]));
-    end.append(pullRequestButton(root, record, busy), discard, apply);
+    const pullRequest = pullRequestButton(root, record, busy);
+    end.append(pullRequest, discard, apply);
+    if (rereading) saysRereading(line, [pullRequest, discard, apply]);
 
     // The branch alone; what the buttons do is their hover text, and where it is, its own.
     const on = branch();
@@ -813,6 +817,17 @@ export function runDialog({
     if (work?.kind === "failed") notes.push(work.error);
     for (const note of notes) line.append(el("div", "muted", note));
     return line;
+  }
+
+  // While the thread's record is read again, its `line` is the one read last, and its `buttons`
+  // are off: they say why on hover, in words that keep the line's height. A read that fails
+  // is told by a toast and asked again (run-store.js, `thread`), so they stay off until one
+  // comes back.
+  function saysRereading(line, buttons) {
+    line.setAttribute("aria-busy", "true");
+    for (const button of buttons) {
+      if (button.tagName === "BUTTON") button.title = "Reading the thread again…";
+    }
   }
 
   // Open pull request, which pushes the thread's branch and opens a draft with `gh`; that goes
