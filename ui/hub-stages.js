@@ -47,7 +47,9 @@ export function effectiveStagePr(item, pipe = null) {
 // `selected` the timeline item when the item's repository is the open one (its threads are read
 // then): `{ summaryText, pr, linkedOpenPr, threadState, readyWritablePr, readyForAction }`. A
 // read-only PR review's thread ends once its run does, so its "discarded" says nothing of the
-// engineer: the review waits to be submitted, or was, in any repository.
+// engineer: the review waits to be submitted, or was, in any repository, and one that failed or
+// was stopped says only that. A review of a pull request since closed or merged waits for
+// nothing.
 export function lastRunSummary(item, pipe, selected = null) {
   const pr = effectiveStagePr(selected, pipe);
   const threadState =
@@ -76,11 +78,10 @@ export function lastRunSummary(item, pipe, selected = null) {
     const suffix = linkedOpenPr.isDraft ? "open · draft" : "open";
     summaryText = `${lane} · PR #${linkedOpenPr.number} (${suffix})`;
   } else if (
-    ((pipe.status === "failed" || pipe.status === "stopped") &&
+    !readOnlyPrReview &&
+    (((pipe.status === "failed" || pipe.status === "stopped") &&
       !canRetryPipeline(pipe, threadState)) ||
-    (pipe.status === "completed" &&
-      !readOnlyPrReview &&
-      (threadState === "discarded" || threadState === "applied"))
+      (pipe.status === "completed" && (threadState === "discarded" || threadState === "applied")))
   ) {
     // Discarded at its Plan Gate, or its thread ended since (once it finished too, with no
     // pull request): the lanes below start it again.
@@ -98,7 +99,7 @@ export function lastRunSummary(item, pipe, selected = null) {
     readyWritablePr ||
     (pipe.status === "completed" &&
       ((item.kind === "issue" && !pr && !linkedOpenPr && threadState === "open") ||
-        (readOnlyPrReview && !prSubmitted)));
+        (readOnlyPrReview && !prSubmitted && (!pr || pr.state === "open"))));
   return { summaryText, pr, linkedOpenPr, threadState, readyWritablePr, readyForAction };
 }
 

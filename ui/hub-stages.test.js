@@ -1342,3 +1342,35 @@ test("a finished lane whose thread was discarded or applied still says so", () =
   const pr = prReviewItem(fix);
   assert.equal(lastRunSummary(pr, fix, null).summaryText, "Middle Lane · Completed · Discarded");
 });
+
+test("a PR review that failed or was stopped says so, never Discarded", () => {
+  for (const [status, said] of [
+    ["failed", "Easy Lane · Failed"],
+    ["stopped", "Easy Lane · Stopped"],
+  ]) {
+    const pipe = finishedReview({ status });
+    const summary = lastRunSummary(prReviewItem(pipe), pipe, null);
+    assert.equal(summary.summaryText, said);
+    assert.equal(summary.readyForAction, false);
+  }
+  // A writable fix that failed and whose thread was discarded since is discarded.
+  const fix = finishedReview({ status: "failed", writablePr: true });
+  assert.equal(
+    lastRunSummary(prReviewItem(fix), fix, null).summaryText,
+    "Easy Lane · Failed · Discarded",
+  );
+});
+
+test("a PR review of a pull request since merged or closed waits for no submission", () => {
+  const pipe = finishedReview();
+  for (const state of ["merged", "closed"]) {
+    const selected = {
+      kind: "pr",
+      thread: { state: "discarded" },
+      prThread: { pullRequest: { url: "https://github.com/o/api/pull/10", state } },
+    };
+    const summary = lastRunSummary(prReviewItem(pipe), pipe, selected);
+    assert.equal(summary.summaryText, `Easy Lane · PR #10 (${state})`);
+    assert.equal(summary.readyForAction, false);
+  }
+});
