@@ -1657,24 +1657,28 @@ test("a follow-up being written holds the run dialog's buttons, and lets go once
   );
 });
 
-test("a thread that changed nothing offers no Apply, and once ended no follow-up or Review", async (t) => {
+test("a thread that changed nothing leads with no Apply, and once ended no follow-up or Review", async (t) => {
   const { page, api } = await openProject(t, "echo-session");
   const note = await addNote(api, "Reply OK and change nothing.");
   await api("api/run", { method: "POST", body: JSON.stringify({ notes: [note.id] }) });
   await page.locator("#tab-run").click();
   const detail = await openRunDetail(page);
 
-  // Ended with no commit: Apply is off and not the main button, saying why, as the pull
-  // request is.
+  // Ended with no commit: Apply is not the main button, saying why. It stays at hand for a
+  // commit of the engineer's in the worktree; with none, the server refuses it.
   const apply = detail.locator(".run-actions-end button", { hasText: /^Apply$/ });
-  await detail.locator(".run-actions-end button:disabled", { hasText: /^Apply$/ }).waitFor();
+  await detail.locator(".run-actions-end button:enabled", { hasText: /^Apply$/ }).waitFor();
   assert.equal(await apply.evaluate((button) => button.classList.contains("primary")), false);
   assert.equal(
     await apply.getAttribute("title"),
-    "The thread left no commit: there is nothing to apply",
+    "The thread left no commit: Apply writes only a commit you made in its worktree",
   );
+  await apply.click();
+  await page.locator("#toast", { hasText: "left no commit" }).waitFor();
+  assert.equal((await api("api/thread?id=R1")).state, "open");
 
-  // A follow-up drafted before the thread ends goes with it: nothing holds the dialog.
+  // A follow-up drafted before the thread ends stays to be copied, read-only, and holds
+  // nothing: Escape closes the dialog.
   await page.waitForFunction(
     () => !document.querySelector("#run-detail .follow-up button[type=submit]")?.disabled,
   );
@@ -1683,7 +1687,10 @@ test("a thread that changed nothing offers no Apply, and once ended no follow-up
   await discard.click();
   await detail.getByRole("button", { name: "Click again to discard" }).click();
   await detail.locator(".run-thread-line", { hasText: "Discarded." }).waitFor();
-  await detail.locator(".follow-up").waitFor({ state: "detached" });
+  await detail.locator(".follow-up", { hasText: "This thread ended" }).waitFor();
+  assert.equal(await detail.locator(".follow-up-input").inputValue(), "And the tests.");
+  assert.equal(await detail.locator(".follow-up-input").evaluate((input) => input.readOnly), true);
+  assert.equal(await detail.locator(".follow-up button[type=submit]").isDisabled(), true);
   assert.equal(await detail.getByRole("button", { name: /^Review/ }).count(), 0);
   await page.keyboard.press("Escape");
   await detail.waitFor({ state: "hidden" });

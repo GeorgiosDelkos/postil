@@ -101,7 +101,7 @@ export function runDialog({
   // engineer has chosen or typed.
   let asking = null;
   // The follow-up box of the thread shown, kept across redraws for the same reason:
-  // `{ root, form, update(latest), hasDraft(), hold(action) }`.
+  // `{ root, form, update(latest), written(), hasDraft(), hold(action) }`.
   let following = null;
   // What the dialog writes in place while the stamp it was drawn from holds: the text the
   // agent streams, and the time. Each writes what is now known of its run.
@@ -416,8 +416,14 @@ export function runDialog({
     body.append(summary);
     // Analyses and memory drafts take no follow-up (`POST api/run/follow` refuses them), nor
     // does a thread applied or discarded: its draft, which could never be sent, goes with it.
+    // A draft typed before the thread ended (here, in the Runs view, or by a merge there) stays
+    // to be copied, read-only and holding nothing, until the dialog closes.
     if (ended(record)) {
-      if (following?.root === view.id) following = null;
+      if (following?.root === view.id && following.written()) {
+        body.append(followUpBox(view, latest));
+      } else if (following?.root === view.id) {
+        following = null;
+      }
     } else if (!view.review && !view.analysis && !view.remember) {
       body.append(followUpBox(view, latest));
     }
@@ -731,16 +737,17 @@ export function runDialog({
     const work = record.pullRequestWork;
     const busy = isLive(store.byId(latest.id) ?? latest) || Boolean(work && work.kind !== "failed");
     const pull = record.pullRequest;
-    // With nothing to write, Apply is not what to do next: Discard ends the thread.
+    // With nothing to write, Apply is not what to do next: Discard ends the thread. It stays
+    // at hand, as in the Runs view, for a commit the engineer made in the worktree, which the
+    // record does not know of and the server applies; with none, the server refuses it.
     const apply = el("button", noCommit ? "button" : "button primary", "Apply");
     apply.type = "button";
     apply.title = noCommit
-      ? "The thread left no commit: there is nothing to apply"
+      ? "The thread left no commit: Apply writes only a commit you made in its worktree"
       : "Write the thread's changes into your working tree, uncommitted";
-    apply.disabled = busy || noCommit;
-    // Both wait for the answer, so neither asks again, nor the other, while one is asked. An
-    // Apply with nothing to write stays off whatever the answer.
-    const discard = discardButton(root, busy, noCommit ? [] : [apply]);
+    apply.disabled = busy;
+    // Both wait for the answer, so neither asks again, nor the other, while one is asked.
+    const discard = discardButton(root, busy, [apply]);
     apply.addEventListener("click", () => endWith(root, "apply", [apply, discard]));
     end.append(pullRequestButton(root, record, busy), discard, apply);
 
@@ -946,6 +953,16 @@ export function runDialog({
       let held = "";
       const update = (next) => {
         target = next;
+        const over = ended(store.thread(root.id));
+        input.readOnly = over;
+        if (over) {
+          button.replaceChildren(`Send to ${next.agent}`, el("kbd", "", "⌘↵"));
+          button.disabled = true;
+          why.textContent =
+            "This thread ended: it takes no follow-up. Copy what you wrote before closing.";
+          why.classList.remove("failed");
+          return;
+        }
         const busy = busyThread(root.id);
         input.placeholder = readsOnly(root, store.thread(root.id))
           ? `Ask ${next.agent} a follow-up`
@@ -956,7 +973,9 @@ export function runDialog({
         why.textContent = held || busy;
         why.classList.toggle("failed", held !== "");
       };
-      const hasDraft = () => input.value.trim() !== "";
+      const written = () => input.value.trim() !== "";
+      // A draft of a thread that ended can never be sent: it holds nothing.
+      const hasDraft = () => written() && !ended(store.thread(root.id));
       const hold = (action) => {
         held = `Send or clear this follow-up before ${action}.`;
         update(target);
@@ -1000,7 +1019,7 @@ export function runDialog({
           form.requestSubmit();
         }
       });
-      following = { root: root.id, form, update, hasDraft, hold };
+      following = { root: root.id, form, update, written, hasDraft, hold };
     }
     following.update(latest);
     return following.form;
@@ -1010,7 +1029,6 @@ export function runDialog({
   // returns true: what would end the page (`action`, "quitting") waits for the engineer.
   function holdDraft(action) {
     // A thread that ended since (in the Runs view, say) takes no follow-up: nothing holds.
-    if (following && ended(store.thread(following.root))) following = null;
     if (!following?.hasDraft()) return false;
     // A step, a finding or a reviewer's run leaves the box out of the dialog, though it is
     // kept: the thread it belongs to is shown again, with the box.
