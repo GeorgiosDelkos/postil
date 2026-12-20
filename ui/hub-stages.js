@@ -224,20 +224,14 @@ export function resolveEmbeddedTarget(
   // Issues with an attached Planning Mode session can embed `planView` on their `plan` stage
   // regardless of which repo is currently open in Code mode (Plan API is multi-repo). When both
   // a Hard-Lane Plan Gate and an attached Draft Plan exist, `planSubMode` toggles between them.
+  // A gate of another repository is not embedded: its native card leads there (#245).
   if (item.kind === "issue" && stage.id === "plan") {
-    const activePipe =
-      item.isActiveRepo && isEmbeddablePipeline(item.pipeline, localPipelineIds)
-        ? item.pipeline
-        : null;
-    const hasPlanStage = Boolean(
-      activePipe &&
-      (activePipe.status === "awaitingGate" ||
-        (activePipe.stages ?? []).some((s) => s.kind === "plan" || s.kind === "planJudge")),
-    );
-    if (hasPlanStage && (!item.plan?.id || planSubMode !== "plan")) {
+    const gate = planGateOf(item, localPipelineIds);
+    if (gate && (!item.plan?.id || planSubMode !== "plan")) {
+      if (!gate.here) return null;
       return {
         kind: "runs",
-        key: `pipeline:${activePipe.id}`,
+        key: `pipeline:${gate.pipe.id}`,
         prViewTab: null,
         canToggleNative: false,
       };
@@ -346,16 +340,31 @@ export function resolveEmbeddedTarget(
   return null;
 }
 
+function hasPlanStages(pipe) {
+  return (pipe.stages ?? []).some((s) => s.kind === "plan" || s.kind === "planJudge");
+}
+
+// The lane pipeline whose plan issue `item`'s Plan stage shows, as `{ pipe, here }`, or null.
+// `here`: it runs in the project open in this window and can be embedded; any of its plan
+// stages counts. Else, one of another repository counts only while its plan waits at the gate
+// or is being drafted, the page leading there (`buildPlanBridgeStage`'s `gateElsewhere`).
+export function planGateOf(item, localPipelineIds = null) {
+  const pipe = item?.pipeline;
+  if (!pipe?.id) return null;
+  if (item.isActiveRepo) {
+    if (!isEmbeddablePipeline(pipe, localPipelineIds)) return null;
+    return pipe.status === "awaitingGate" || hasPlanStages(pipe) ? { pipe, here: true } : null;
+  }
+  const drafting =
+    pipe.status === "running" &&
+    ["plan", "planJudge"].includes(pipe.stages?.[pipe.currentStage ?? 0]?.kind);
+  return pipe.status === "awaitingGate" || drafting ? { pipe, here: false } : null;
+}
+
 // Whether an Issue's `plan` stage has BOTH a Hard-Lane Plan Gate and an attached Draft Plan.
 export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) {
   if (!item || item.kind !== "issue" || stage?.id !== "plan" || !item.plan?.id) return false;
-  if (!item.isActiveRepo) return false;
-  const activePipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
-  if (!activePipe) return false;
-  return (
-    activePipe.status === "awaitingGate" ||
-    (activePipe.stages ?? []).some((s) => s.kind === "plan" || s.kind === "planJudge")
-  );
+  return Boolean(planGateOf(item, localPipelineIds));
 }
 
 // What a pull request's page says of a fix of it that is not pushed (`unpushedFixOf` in
@@ -1029,13 +1038,30 @@ const CHECK_ICON = {
   skipped: "arrowRight",
 };
 
+// The Plan stage of an issue whose pipeline runs in another repository: it leads there.
+// `waits`: its plan waits at the gate or is drafted there (`planGateOf`); else the pipeline is
+// past its plan or has none, as an Easy lane's, and nothing there waits to be approved.
+function planElsewhereCard(item, onSwitchRepo, waits = true) {
+  const id = item.pipeline.id;
+  return buildStageFallbackCard({
+    title: waits ? `The plan waits in ${item.repoName}` : `It runs in ${item.repoName}`,
+    hint: waits
+      ? `Pipeline ${id} runs there. Switch to it to read and approve the plan.`
+      : `Pipeline ${id} runs there, no plan of it waiting. Switch to it to follow it.`,
+    primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
+    onPrimary: onSwitchRepo,
+  });
+}
+
 // An attached plan to open, a Plan Gate in another repository, or the offer to make a plan.
+// `gateElsewhere`: that gate is what the stage shows, though a plan is attached too.
 export function buildPlanBridgeStage(
   item,
   stage,
-  { hasOpenPr = false, onOpenPlanSession, onPlanIssue, onSwitchRepo },
+  { hasOpenPr = false, gateElsewhere = false, onOpenPlanSession, onPlanIssue, onSwitchRepo },
 ) {
   const plan = item.plan;
+  if (gateElsewhere) return planElsewhereCard(item, onSwitchRepo);
   if (plan) {
     const count = (n, word) => (n > 0 ? `${n} ${word}${n === 1 ? "" : "s"}` : null);
     const said = stage?.id === "judge" ? plan.judge?.summary : plan.document?.goal;
@@ -1060,12 +1086,7 @@ export function buildPlanBridgeStage(
     return { nodes, acts };
   }
   if (item.pipeline && !item.isActiveRepo) {
-    return buildStageFallbackCard({
-      title: `The plan waits in ${item.repoName}`,
-      hint: `Pipeline ${item.pipeline.id} runs there. Switch to it to read and approve the plan.`,
-      primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
-      onPrimary: onSwitchRepo,
-    });
+    return planElsewhereCard(item, onSwitchRepo, Boolean(planGateOf(item)));
   }
   const canPlan = !hasOpenPr && item.hubItem && onPlanIssue;
   return buildStageFallbackCard({
