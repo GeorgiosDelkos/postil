@@ -3,8 +3,8 @@
 // PR Readiness & CI Checks, Plan summaries, Merge Readiness Checklists, upcoming/cross-repo
 // stage bridges, and deterministic embedded `runsView` routing.
 
-import { hero, lamps, pill } from "./cockpit-parts.js";
-import { ARMED_FOR_MS, el, uiIcon, webUrl } from "./dom.js";
+import { confirmPill, hero, lamps, pill } from "./cockpit-parts.js";
+import { ARMED_FOR_MS, CONFIRM_AFTER_MS, el, uiIcon, webUrl } from "./dom.js";
 import {
   checkBucket,
   checksRanOn,
@@ -22,6 +22,7 @@ import {
   isPipelineActive,
   pipelineStatusLabel,
   prNumberOf,
+  pullWorkText,
 } from "./runs-overview.js";
 import {
   buildItemTimeline,
@@ -614,9 +615,8 @@ export const MARK_READY_RAN_LABEL = "Mark ready";
 
 const markReadyLabel = (checksRan) => (checksRan ? MARK_READY_RAN_LABEL : MARK_READY_LABEL);
 
-// How long after the first click a second one does not yet confirm: a double click is one
-// gesture, made before the question could be read.
-export const CONFIRM_AFTER_MS = 400;
+// Mark ready waits as long as every Merge does before a second click confirms (dom.js).
+export { CONFIRM_AFTER_MS };
 
 const STANDING_SAYS = {
   none: {
@@ -742,6 +742,10 @@ export function markReadyPill({
     run();
   });
   button.addEventListener("blur", disarm);
+  // Enter held down clicks once: its repeats would answer the question as well.
+  button.addEventListener("keydown", (event) => {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  });
   return button;
 }
 
@@ -1198,12 +1202,17 @@ export function buildPlanBridgeStage(
   });
 }
 
-// What must be right before a merge, a light each.
+// What must be right before a merge, a light each. `merge` is the work that merges the pull
+// request here, `{ id, record, failure, run }`: its thread, the thread's record (its pull
+// request work under way or failed), why the last merge asked from here was refused, and the
+// merge itself, the thread's own (runs-view.js, `mergeThread`). With it, Merge merges at its
+// second click, as the thread's does; without, Merge… opens the work.
 export function buildMergeChecklistStage(
   item,
   {
     launching = false,
     canOpenEmbedded = false,
+    merge = null,
     onMarkReady,
     // Goes to the Review stage: the main thing to do for a draft whose review is not done.
     onReview = null,
@@ -1305,7 +1314,33 @@ export function buildMergeChecklistStage(
           run: () => onMarkReady(prHub, ready),
         })
       : null;
-  if (canOpenEmbedded && onOpenEmbeddedControls) {
+  const clear = !isDraft && !conflicts && !settling && failingChecks === 0 && pendingChecks === 0;
+  // Nothing in the way that only the work's own dock deals with: Merge merges from here.
+  const direct = Boolean(
+    canOpenEmbedded && merge?.run && !unpushed && !conflicts && commits !== "outdated",
+  );
+  const work = merge?.record?.pullRequestWork ?? null;
+  const failed = merge?.failure || (work?.kind === "failed" ? `PR error: ${work.error}` : "");
+  if (direct) {
+    // As the thread's Merge: it leads once the pull request is ready, its checks pass and its
+    // Review stage says the merge is next; else it stays at hand, asking once more all the
+    // same. A draft is marked ready first, as GitHub merges none.
+    const reviewed = (reviewStage?.next ?? "merge") === "merge";
+    const lead = clear && reviewed && !reviewFirst;
+    const busy = Boolean(work && work.kind !== "failed");
+    const button = confirmPill("Merge", () => merge.run(), {
+      key: lead ? "dock-main" : `merge-stage:${merge.id}`,
+      armKey: `merge-stage:${merge.id}`,
+      confirmAfter: CONFIRM_AFTER_MS,
+      main: lead,
+      tone: lead ? "cyan" : null,
+      disabled: isDraft || busy || launching,
+      icon: "gitMerge",
+    });
+    if (lead) button.classList.add("dock-main");
+    if (isDraft) button.title = "A draft is marked ready before it is merged";
+    acts.push(button);
+  } else if (canOpenEmbedded && onOpenEmbeddedControls) {
     // The work's own dock merges or pushes: this one says which is next there.
     const next =
       commits === "outdated"
@@ -1330,9 +1365,13 @@ export function buildMergeChecklistStage(
     acts.push(reviewPill("Review", onReview, true, title));
   }
   const nodes = [lamps(items)];
+  // What the merge, or other pull request work of the thread, is doing or why it failed, in
+  // place: the thread's dock says the same.
+  const doing = pullWorkText(work);
+  if (doing) nodes.push(el("div", "hub-banner tone-info", doing));
+  if (failed) nodes.push(el("div", "hub-banner tone-error merge-failed", failed));
   const number = prHub?.number ?? fallbackPr?.number ?? null;
   const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
-  const clear = !isDraft && !conflicts && !settling && failingChecks === 0 && pendingChecks === 0;
   // In the repository open here, with no work to merge from, GitHub is the way to merge.
   const mergesHere = Boolean(canOpenEmbedded && onOpenEmbeddedControls);
   if (url && clear && (!prThread || (item.isActiveRepo && !mergesHere))) {

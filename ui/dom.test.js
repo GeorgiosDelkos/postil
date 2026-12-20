@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   ARMED_FOR_MS,
+  CONFIRM_AFTER_MS,
   HOLD_MS,
   actOnSecondClick,
   composingGate,
@@ -135,6 +136,64 @@ function drawer(calls) {
 }
 
 const click = (button) => button.dispatchEvent(new Event("click"));
+
+test("with `confirmAfter`, a double click arms only, and a later click acts", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const button = new EventTarget();
+  const calls = [];
+  actOnSecondClick(button, {
+    confirmAfter: CONFIRM_AFTER_MS,
+    arm: () => calls.push("arm"),
+    disarm: () => calls.push("disarm"),
+    act: () => calls.push("act"),
+  });
+  button.dispatchEvent(new Event("click"));
+  t.mock.timers.tick(CONFIRM_AFTER_MS - 1);
+  button.dispatchEvent(new Event("click"));
+  assert.deepEqual(calls, ["arm"], "the second click of a double click");
+  t.mock.timers.tick(1);
+  button.dispatchEvent(new Event("click"));
+  assert.deepEqual(calls, ["arm", "act"]);
+});
+
+test("Enter or Space held down does not click again", () => {
+  const { button } = setUp({ withArea: false });
+  const key = (init) => {
+    const event = Object.assign(new Event("keydown", { cancelable: true }), init);
+    button.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.equal(key({ key: "Enter", repeat: false }), false);
+  assert.equal(key({ key: "Enter", repeat: true }), true);
+  assert.equal(key({ key: " ", repeat: true }), true);
+  assert.equal(key({ key: "a", repeat: true }), false);
+});
+
+test("a button drawn again keeps when it was armed: a double click across a redraw arms only", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  forgetArmed();
+  const calls = [];
+  const draw = (name) => {
+    const button = Object.assign(new EventTarget(), { dataset: {}, isConnected: true });
+    actOnSecondClick(button, {
+      armKey: "merge:R1",
+      confirmAfter: CONFIRM_AFTER_MS,
+      arm: () => calls.push(`${name} arm`),
+      disarm: () => calls.push(`${name} disarm`),
+      act: () => calls.push(`${name} act`),
+    });
+    return button;
+  };
+  click(draw("first"));
+  t.mock.timers.tick(100);
+  const second = draw("second");
+  click(second);
+  assert.deepEqual(calls, ["first arm", "second arm"]);
+  t.mock.timers.tick(CONFIRM_AFTER_MS);
+  click(second);
+  assert.deepEqual(calls, ["first arm", "second arm", "second act"]);
+  forgetArmed();
+});
 
 test("a button drawn again in place of one armed is armed, until the first would disarm", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
