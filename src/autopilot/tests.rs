@@ -1758,6 +1758,18 @@ fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request(
             "An agent ran \u{201c}git push origin HEAD\u{201d} without asking Postil".to_owned()
         ))
     );
+    // A token in the call is masked before the feed keeps it or a notification shows it.
+    let with_token = asked(
+        RequestKind::Permission,
+        "git push https://x-access-token:ghs_abcdefghij0123456789@github.com/o/r HEAD",
+        RequestState::Unasked,
+    );
+    let (_, said) = request_summary(&with_token).unwrap();
+    assert_eq!(
+        said,
+        "An agent ran \u{201c}git push https://***@github.com/o/r HEAD\u{201d} without asking \
+         Postil"
+    );
 
     // A run of no Hub item is told by a notification of its own, at any level but Off.
     assert_eq!(

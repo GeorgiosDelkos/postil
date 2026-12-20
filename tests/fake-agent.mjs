@@ -217,7 +217,9 @@ const grokOpened = (session, fresh) => {
 // then again after that turn without a word; "claude-drifts-refused" does the same, but
 // refuses to go back once it left. "claude-old-modes" is an adapter older than
 // `configOptions`: its settings hold no mode select, and its `modes` are set with
-// `session/set_mode`; it drifts as "claude-drifts" does.
+// `session/set_mode`; it drifts as "claude-drifts" does. "claude-refuses-reassert" refuses the
+// mode Postil sets again before each prompt, "claude-mute-reassert" never answers it, and
+// "claude-slow-reassert" answers it after 300 ms.
 const CLAUDE = [
   "pipeline-claude",
   "pipeline-claude-exits",
@@ -227,6 +229,9 @@ const CLAUDE = [
   "claude-drifts",
   "claude-drifts-refused",
   "claude-old-modes",
+  "claude-refuses-reassert",
+  "claude-mute-reassert",
+  "claude-slow-reassert",
 ];
 // How many mode changes this process was asked for ("claude-drifts-refused").
 let modeSets = 0;
@@ -2161,6 +2166,17 @@ const handle = (line) => {
       if (CLAUDE.includes(scenario) && configId === "mode") {
         const session = message.params.sessionId;
         modeSets += 1;
+        // Set as it starts, then again before the prompt.
+        if (scenario === "claude-mute-reassert" && modeSets > 1) return undefined;
+        if (scenario === "claude-refuses-reassert" && modeSets > 1) {
+          return send({ id: message.id, error: { code: -32603, message: "mode locked" } });
+        }
+        if (scenario === "claude-slow-reassert" && modeSets > 1) {
+          claudeModes.set(session, value);
+          const configOptions = claudeConfig(session);
+          setTimeout(() => send({ id: message.id, result: { configOptions } }), 300);
+          return undefined;
+        }
         // Once it left the mode it was set to, it will not go back.
         const refused =
           scenario === "claude-drifts-refused" &&

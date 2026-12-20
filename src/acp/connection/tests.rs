@@ -1302,3 +1302,59 @@ fn grok_s_throwaway_session_is_deleted_and_no_other() {
     expected.sort();
     assert_eq!(left, expected, "only the throwaway session is gone");
 }
+
+/// The mode Postil sets again before a prompt is answered before the prompt goes out: an
+/// agent that refuses it, or does not answer it in time, is never prompted. Its turn fails
+/// saying why, and it counts as gone, so a kept one is started again.
+#[test]
+fn a_prompt_waits_for_the_mode_and_is_never_sent_to_an_agent_that_refuses_it() {
+    for (scenario, why) in [
+        ("claude-refuses-reassert", "mode locked"),
+        ("claude-mute-reassert", "did not answer"),
+    ] {
+        let (agent, events) = start(scenario).unwrap();
+        let (told, end) = turn_ending(&agent, &events, "one");
+        assert!(told.is_empty(), "{scenario}: prompted all the same: {told:?}");
+        let TurnEnd::Failed(problem) = end else {
+            panic!("{scenario}: {end:?}");
+        };
+        assert!(
+            problem.contains("did not send the prompt") && problem.contains(why),
+            "{scenario}: {problem}"
+        );
+        assert!(!agent.is_alive(), "{scenario}");
+        assert!(agent.prompt(&[text("two")]).is_err(), "{scenario}");
+    }
+}
+
+/// A turn cancelled while its prompt waits for the mode's reply ends as cancelled, the prompt
+/// unsent, and the agent takes the next one.
+#[test]
+fn a_turn_cancelled_before_its_prompt_went_out_ends_cancelled() {
+    let (agent, events) = start("claude-slow-reassert").unwrap();
+    agent.prompt(&[text("one")]).unwrap();
+    assert_eq!(agent.cancel().unwrap(), Vec::<usize>::new());
+    loop {
+        match next(&events) {
+            Event::Update(SessionUpdate::AgentMessageChunk { .. }) => {
+                panic!("the cancelled prompt was sent")
+            }
+            Event::TurnEnded(end) => {
+                assert!(
+                    matches!(
+                        end,
+                        TurnEnd::Stopped {
+                            reason: StopReason::Cancelled,
+                            ..
+                        }
+                    ),
+                    "{end:?}"
+                );
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (told, _) = turn_ending(&agent, &events, "two");
+    assert!(told.contains(&"got two".to_owned()), "{told:?}");
+}

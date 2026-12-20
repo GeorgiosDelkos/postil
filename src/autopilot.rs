@@ -1808,7 +1808,8 @@ pub(crate) fn notify_events(events: &[HubEvent], level: NotificationLevel) {
 /// for one closed, which is news of nothing.
 pub(crate) fn request_summary(request: &crate::run::RunRequest) -> Option<(HubEventKind, String)> {
     use crate::run::{RequestKind, RequestState};
-    let title = shortened(&request.request.title, 80);
+    // A command can hold a token: the feed's entry is kept in the events file.
+    let title = shortened(&crate::redact::tokens(&request.request.title), 80);
     match (request.state, request.request.kind) {
         (RequestState::Closed, _) => None,
         (RequestState::Unasked, _) => Some((
