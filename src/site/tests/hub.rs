@@ -1176,8 +1176,13 @@ fn a_launch_queued_while_paused_waits_through_a_turn_off() {
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pending"][0]["number"], 6, "{view}");
 
+    // Turned on, the catch-up passes over what waits in the queue, which launches once: not
+    // once for the queue and again for the catch-up.
     turn_autopilot(&site, true);
+    site.catch_up_autopilot();
+    assert_eq!(launches_of(&site, 6), 0, "{}", get_json(&site, AUTOPILOT));
     site.drain_pending_autopilot();
+    site.catch_up_autopilot();
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 0, "{view}");
     assert_eq!(launches_of(&site, 6), 1, "{view}");

@@ -234,7 +234,9 @@ function queuedOf(ap) {
   return Array.isArray(ap?.pending) ? ap.pending : [];
 }
 
-function queuedCount(ap) {
+// How many launches wait in the queue: what the button's corner, its label and the sheet's list
+// all count.
+export function autopilotWaiting(ap) {
   return Math.max(ap?.pendingCount ?? 0, queuedOf(ap).length);
 }
 
@@ -242,7 +244,7 @@ function queuedCount(ap) {
 // what waits in its queue while it is paused or off.
 export function autopilotDockLabel(ap) {
   const state = !ap?.enabled ? "off" : ap.paused ? "paused" : "active";
-  const waiting = queuedCount(ap);
+  const waiting = autopilotWaiting(ap);
   if (state === "active") {
     const inHand = (ap?.activeCount ?? 0) + waiting;
     return inHand > 0 ? `Autopilot: ${inHand} in hand` : "Autopilot: active";
@@ -253,7 +255,7 @@ export function autopilotDockLabel(ap) {
 // What becomes of the queued launches, said over their list: they start once Autopilot runs
 // again, each checked first against its item as it then stands.
 export function autopilotQueueSays(ap) {
-  const waiting = queuedCount(ap);
+  const waiting = autopilotWaiting(ap);
   if (!ap || waiting === 0) return null;
   const launches = waiting === 1 ? "1 launch waits" : `${waiting} launches wait`;
   const checked =

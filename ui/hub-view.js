@@ -7,7 +7,13 @@ import { openCloseIssueModal } from "./hub-dialogs.js";
 import { openNewSheet } from "./new-sheet.js";
 import { hero, holdButton, iconButton, peekRow, pill } from "./cockpit-parts.js";
 import { buildUnifiedHubModel, unifiedItemId } from "./hub-model.js";
-import { autopilotDockLabel, fillAutopilot, fillEvents, fillRepos } from "./hub-sheets.js";
+import {
+  autopilotDockLabel,
+  autopilotWaiting,
+  fillAutopilot,
+  fillEvents,
+  fillRepos,
+} from "./hub-sheets.js";
 import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
@@ -1874,7 +1880,7 @@ export function hubView({
     const ap = ui.autopilot;
     const apState = !ap?.enabled ? "off" : ap.paused ? "paused" : "active";
     const label = autopilotDockLabel(ap);
-    const waiting = ap?.pendingCount ?? 0;
+    const waiting = autopilotWaiting(ap);
     const digest = JSON.stringify([ui.onlyMine, apState, label, waiting, nextKey()]);
     if (digest === dom.homeDock.dataset.digest) return;
     dom.homeDock.dataset.digest = digest;

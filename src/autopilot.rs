@@ -1236,8 +1236,11 @@ impl AutopilotManager {
         taken
     }
 
+    /// What `api/autopilot` says. The queue is read in from the state file first when it
+    /// changed, so a launch another window queued, launched or dropped is listed as it stands.
     pub(crate) fn view(&self, enabled: bool, active_count: usize) -> AutopilotView {
-        let state = lock(&self.state);
+        let mut state = lock(&self.state);
+        self.merge_state_file(&mut state);
         AutopilotView {
             enabled,
             paused: self.is_paused(),

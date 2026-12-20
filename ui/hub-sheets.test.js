@@ -9,6 +9,7 @@ import {
   autopilotReasonIsMarkdown,
   autopilotRule,
   autopilotTurnOnSays,
+  autopilotWaiting,
 } from "./hub-sheets.js";
 
 test("the Autopilot sheet says why nothing was done", () => {
@@ -135,6 +136,9 @@ test("the Autopilot button counts what waits in the queue, paused or off too", (
     autopilotDockLabel({ enabled: false, pendingCount: 2 }),
     "Autopilot: off · 2 waiting",
   );
+  // The corner counts what the label and the list do.
+  assert.equal(autopilotWaiting({ enabled: false, pendingCount: 1, pending: [queued, queued] }), 2);
+  assert.equal(autopilotWaiting(null), 0);
 });
 
 test("the Autopilot sheet says what becomes of the launches that wait", () => {
