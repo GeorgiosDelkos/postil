@@ -820,11 +820,17 @@ export function hubView({
     if (ui.stagePreviewError) ui.stagePreviewKey = null;
   }
 
-  function selectItem(item) {
+  // Opens `item`, on its stage `stageId` when one is named, else where its timeline is.
+  function selectItem(item, stageId = null) {
     const key = itemKey(item);
     const nextId = hubItemToUnifiedId(item);
     if (ui.selectedId !== nextId) {
       ui.manualStageByItem.delete(nextId);
+    }
+    if (stageId) {
+      ui.manualStageByItem.set(nextId, stageId);
+      ui.headDigest = null;
+      ui.wbDigest = null;
     }
     ui.selectedId = nextId;
     if (ui.selectedKey !== key) {
@@ -2597,7 +2603,8 @@ export function hubView({
           }
         : null,
       onOpenReview: here && hasReview ? () => showWork(`thread:${pipe.id}:review`) : null,
-      onReviewPr: prHub ? () => revealItem(prHub) : null,
+      // Its Review stage is where a review of it starts, whatever stage it is at (#246).
+      onReviewPr: prHub ? () => revealItem(prHub, "review_ci") : null,
       onChanges:
         here && pipe.implementRunId && runsMain?.showChangesOf
           ? () => runsMain.showChangesOf(pipe.id)
@@ -3323,8 +3330,8 @@ export function hubView({
     return links;
   }
 
-  function revealItem(target) {
-    selectItem(target);
+  function revealItem(target, stageId = null) {
+    selectItem(target, stageId);
   }
 
   function resolveRunIdToWorkKey(rawKey) {

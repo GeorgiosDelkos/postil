@@ -167,7 +167,14 @@ Rules for this app:
   writable pipeline of its own, else the issue's pipeline whose thread opened it, while that
   thread is open or evicted (`openedBy`, `opensHere`, `prMergeKey`), else a thread of its own
   that still works and is not a read-only review's. With none, Merge… is not offered and Merge
-  on GitHub leads.
+  on GitHub leads. The Merge stage's line follows the same rule: "Regular merge commit" where
+  Merge… is offered, "Merge it on GitHub" where it is not.
+- **Passing checks let a pull request be merged, not reviewed.** A ready pull request whose
+  checks pass waits for its merge, but its Review step is done only once it was reviewed (here,
+  posted, approved on GitHub, or fixed after a posted review); else the step stays to come and
+  says "Not reviewed". A review of one's own pull request, which GitHub takes only as a comment,
+  counts as posted; one that asked for changes still asks for them. Review PR #N, offered by an
+  issue's Review stage, opens the pull request on its own Review stage, where its review starts.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
   anything field (`Cmd-K`, `ui/palette.js`), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
