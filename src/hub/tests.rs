@@ -1255,3 +1255,59 @@ fn a_project_opened_after_the_other_window_removed_it_is_listed_again() {
             .any(|r| r.path == key && r.selected)
     );
 }
+
+/// Runs `git` in `dir`, as an engineer who commits.
+fn git_in(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A fork kept on another forge, whose `upstream` is on GitHub, is listed when opened: `gh`
+/// lists that remote's issues. A linked worktree of a listed clone is not, nor the clone when
+/// a worktree of it is listed: its issues are on the Hub already, and would show twice.
+#[test]
+fn a_project_opened_is_listed_for_any_github_remote_but_not_beside_its_own_clone() {
+    let dir = crate::testing::TempDir::new("hub-watch-worktree");
+    let manager = test_manager();
+    let root = dir.path().join("clone");
+    std::fs::create_dir(&root).unwrap();
+    let clone = Arc::new(Repo::init(&root).unwrap());
+    git_in(
+        &root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@gitlab.com:o/github-tools.git",
+        ],
+    );
+    assert!(!manager.watch_opened(&clone), "only a GitLab origin");
+    git_in(
+        &root,
+        &["remote", "add", "upstream", "https://github.com/o/r.git"],
+    );
+    assert!(manager.watch_opened(&clone), "a GitHub upstream");
+
+    git_in(&root, &["commit", "--allow-empty", "-m", "first"]);
+    let linked = dir.path().join("linked");
+    git_in(
+        &root,
+        &["worktree", "add", "-b", "side", &linked.to_string_lossy()],
+    );
+    let worktree = Arc::new(Repo::open(&linked).unwrap());
+    assert!(!manager.watch_opened(&worktree), "its clone is listed");
+    assert!(!manager.is_monitored(&worktree.root().to_string_lossy()));
+
+    manager.remove_repo(&clone.root().to_string_lossy());
+    assert!(
+        manager.watch_opened(&worktree),
+        "its clone is not listed now"
+    );
+    assert!(!manager.watch_opened(&clone), "a worktree of it is listed");
+}

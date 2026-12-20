@@ -365,12 +365,14 @@ pub(crate) struct HubView {
     pub(crate) list_not_saved: bool,
 }
 
-/// Whether the Hub can sync `repo`, as far as opening it can tell without asking GitHub: its
-/// `origin` is on GitHub ([`is_github_host`]). With no `origin`, or one on another forge, `gh`
-/// lists nothing and every sync fails, so an opened project is not listed for it
+/// Whether the Hub can sync `repo`, as far as opening it can tell without asking GitHub: a
+/// remote of it is on GitHub ([`is_github_host`]), `origin` (read from a cache) or another,
+/// such as the `upstream` of a fork kept on another forge, which `gh` then lists from. With
+/// none, `gh` lists nothing and every sync fails, so an opened project is not listed for it
 /// ([`HubManager::watch_opened`]); the Repositories sheet still adds any repository by hand.
 fn syncs_with_github(repo: &Repo) -> bool {
     repo.origin_host().is_some_and(|host| is_github_host(&host))
+        || repo.remote_hosts().iter().any(|host| is_github_host(host))
 }
 
 /// Whether `host`, a remote's, is GitHub's: `github.com`, a GitHub Enterprise Cloud tenant
@@ -1467,7 +1469,10 @@ impl HubManager {
         // Most opens are of a listed project: the file is read, without its lock, and that is
         // all. One the other window removed meanwhile is listed again, as opening it asks.
         self.follow_file();
-        if self.is_monitored(&repo.root().to_string_lossy()) || !syncs_with_github(repo) {
+        if self.is_monitored(&repo.root().to_string_lossy())
+            || !syncs_with_github(repo)
+            || self.lists_its_clone(repo)
+        {
             return false;
         }
         let listed = self.list_repo(repo, false);
@@ -1476,6 +1481,25 @@ impl HubManager {
             (self.notify)();
         }
         listed
+    }
+
+    /// Whether the Hub lists another working tree of `repo`'s clone: the clone itself when
+    /// `repo` is a linked worktree of it, or a worktree of the clone `repo` is. Its issues and
+    /// pull requests are listed already, and listing `repo` too would show each of them twice
+    /// and sync them twice.
+    fn lists_its_clone(&self, repo: &Repo) -> bool {
+        let Some(shared) = repo.shared_git_dir() else {
+            return false;
+        };
+        let paths: Vec<String> = lock(&self.inner)
+            .repos
+            .iter()
+            .map(|r| r.path.clone())
+            .collect();
+        paths.iter().any(|path| {
+            self.cached_repo(path)
+                .is_some_and(|listed| listed.shared_git_dir().as_ref() == Some(&shared))
+        })
     }
 
     /// Lists `repo` selected, under the file's lock, with the list as the file holds it, and

@@ -714,6 +714,29 @@ impl Repo {
         self.origin_info().1
     }
 
+    /// The host of every remote's URL, `origin`'s among them, in git config order: what `gh`
+    /// chooses the repository to list from when no default is set. Empty with no remote.
+    pub(crate) fn remote_hosts(&self) -> Vec<String> {
+        // Fails, exiting 1, when no key matches.
+        let Ok(out) = git(
+            &self.root,
+            &["config", "--get-regexp", r"^remote\..*\.url$"],
+        ) else {
+            return Vec::new();
+        };
+        out.lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter_map(|(_, url)| crate::github::remote_url_host(url).map(str::to_owned))
+            .collect()
+    }
+
+    /// The git directory every worktree of this repository shares, as the file system names
+    /// it (symbolic links resolved), read from files without asking git: equal for a clone
+    /// and each of its linked worktrees. `None` when it cannot be resolved.
+    pub(crate) fn shared_git_dir(&self) -> Option<PathBuf> {
+        fs::canonicalize(self.common_dir_from_files()).ok()
+    }
+
     fn origin_info(&self) -> (Option<String>, Option<String>) {
         let config_path = self.config_file_path();
         let stamp = FileStamp::at(&config_path);

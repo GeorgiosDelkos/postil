@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildUnifiedHubModel, unifiedItemId, unpushedFixOf } from "./hub-model.js";
+import {
+  buildUnifiedHubModel,
+  openProjectOffHub,
+  unifiedItemId,
+  unpushedFixOf,
+} from "./hub-model.js";
 
 test("joins issues with linked PRs, attaches linked plans (preferring parent role), and avoids double-counting", () => {
   const hubView = {
@@ -720,4 +725,14 @@ test("a pull request knows the issue pipeline that opened it only while that thr
   const discarded = modelWith("discarded");
   assert.equal(discarded.openedBy, undefined);
   assert.equal(discarded.prThread, undefined);
+});
+
+test("the open project is off the Hub when neither it nor a worktree of its clone is listed", () => {
+  const repos = [{ path: "/a/postil", memoryRepo: "postil" }];
+  assert.equal(openProjectOffHub(repos, { root: "/a/postil", memoryRepo: "postil" }), false);
+  assert.equal(openProjectOffHub(repos, { root: "/a/postil-wt", memoryRepo: "postil" }), false);
+  assert.equal(openProjectOffHub(repos, { root: "/b/local", memoryRepo: null }), true);
+  assert.equal(openProjectOffHub(repos, { root: "/b/other", memoryRepo: "other" }), true);
+  assert.equal(openProjectOffHub([], { root: "/b/local" }), false, "an empty Hub asks anyway");
+  assert.equal(openProjectOffHub(repos, null), false, "no project open");
 });

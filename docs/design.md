@@ -1681,12 +1681,18 @@ engineer turns on one by one.
     at start (`reopenLastProject`) is not listed: nobody asked for it, so a project removed
     on purpose does not come back at every start. No list of removed projects is kept for
     this, which `hub.json` would need a new version for.
-  - One whose `origin` is not on GitHub, or that has none, is not listed: `gh` lists nothing
-    for it, and every sync would fail and mark Repositories. A host is GitHub's when it is
+  - A linked worktree of a listed clone is not listed, nor a clone one of whose worktrees is
+    listed: its issues are on the Hub already, and would show, and be synced, twice.
+  - One with no remote on GitHub is not listed: `gh` lists nothing for it, and every sync
+    would fail and mark Repositories. Any remote counts, not only `origin`: `gh` lists the
+    `upstream` of a fork kept on another forge. A host is GitHub's when it is
     `github.com`, names GitHub (an Enterprise Server such as `github.corp.com`, an SSH alias
     such as `github-work`) or is an Enterprise Cloud tenant (`*.ghe.com`); an Enterprise
     Server under another name is added by hand in the Repositories sheet, which adds any
     repository. A benchmark lists nothing.
+  - An open project the Hub does not list, nor a repository of its `origin`, is named in the
+    Hub's banner, which says Repositories adds it, so a Hub without it does not look stuck
+    on the projects before it. A Hub listing nothing asks for a repository anyway.
 - **Two windows share `hub.json`.** Every change is made under the file's lock (`hub.lock`,
   waited on for at most 2 s) to the list as the file holds it, so neither window loses the
   other's additions or brings back its removals. A change whose lock waited too long is saved

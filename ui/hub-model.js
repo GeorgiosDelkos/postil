@@ -312,6 +312,18 @@ export function opensHere(pipeline, thread) {
   return Boolean(thread.pullRequest) && ["open", "evicted"].includes(thread.state);
 }
 
+// Whether the open project, `open` (`api/repo`'s reply), is off the Hub that lists `repos`
+// (`api/hub`'s), so that the page says why its issues are not there: opening it did not list
+// it, having no remote on GitHub, or being the last project, reopened at start after it was
+// removed. Not when a repository of its `origin` is listed (a worktree of a listed clone), nor
+// on a Hub listing none, which asks for a repository anyway.
+export function openProjectOffHub(repos, open) {
+  if (!open?.root || !repos?.length) return false;
+  return !repos.some(
+    (repo) => repo.path === open.root || (open.memoryRepo && repo.memoryRepo === open.memoryRepo),
+  );
+}
+
 // Builds the unified Hub model for the 3-column layout (Left Bar, Middle Timeline, Workbench).
 export function buildUnifiedHubModel({
   hubView = null,
