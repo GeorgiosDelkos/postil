@@ -189,6 +189,10 @@ pub(crate) enum PrChange<'a> {
     Pushed(&'a str),
 }
 
+/// Whether Autopilot is on now: turned off, it takes no further step of a pipeline it launched
+/// (`Runner::take_autopilot_step`).
+pub(crate) type AutopilotOnCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Told, with the repository's root, that a run there asks the engineer something nobody
 /// answered for them, or that its pipeline's stage was stopped as nobody answered in time
 /// ([`Runner::request_opened`]).
@@ -376,6 +380,9 @@ pub(crate) struct Runner {
     /// immediately.
     pr_opened_callback: Mutex<Option<PrOpenedCallback>>,
     autopilot_ended_callback: Mutex<Option<AutopilotEndedCallback>>,
+    /// Asked before Autopilot's step of a pipeline it launched is taken; none wired reads as
+    /// on ([`Runner::set_autopilot_on_check`]).
+    autopilot_on: Mutex<Option<AutopilotOnCheck>>,
     /// Told of each request a run leaves to the engineer, and of a stage stopped as nobody
     /// answered it ([`Runner::request_opened`]).
     request_callback: Mutex<Option<RunRequestCallback>>,
@@ -472,6 +479,7 @@ impl Runner {
             pr_merged_callback: Mutex::new(None),
             pr_opened_callback: Mutex::new(None),
             autopilot_ended_callback: Mutex::new(None),
+            autopilot_on: Mutex::new(None),
             request_callback: Mutex::new(None),
             answer_wait: Mutex::new(pipeline::ANSWER_WAIT),
             pr_changed_callback: Mutex::new(None),
@@ -525,6 +533,12 @@ impl Runner {
             cb(self.repo.root(), ended);
         }
         *lock(&self.autopilot_ended_callback) = Some(cb);
+    }
+
+    /// Wires what says whether Autopilot is on: a pipeline it launched that completes while it
+    /// is off has its step left to the engineer (`Runner::take_autopilot_step`).
+    pub(crate) fn set_autopilot_on_check(&self, check: AutopilotOnCheck) {
+        *lock(&self.autopilot_on) = Some(check);
     }
 
     /// Wires the callback told of each request a run leaves to the engineer, and of a stage

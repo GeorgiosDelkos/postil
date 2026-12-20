@@ -2127,7 +2127,8 @@ engineer turns on one by one.
   - a reviewer's finding carries no verdict of the judge;
   - the agent wrote no title and text for the pull request: Autopilot opens none with a
     text Postil put together;
-  - the fix's thread holds no commit the pull request lacks.
+  - the fix's thread holds no commit the pull request lacks;
+  - Autopilot was turned off since it launched the pipeline.
 
   What came of the step is kept with the pipeline (`autopilotEnd`: under way, done, left
   with the reason, or failed with the reason) and recorded in Autopilot's history (opened,
@@ -2139,8 +2140,13 @@ engineer turns on one by one.
   its step under way and no live Postil behind it is marked failed wherever the file is
   read, saying Postil closed on it, and is the engineer's to look at; the Postil that loads
   it records that in the history, once, however many windows or starts tell it. In two
-  windows the step is taken by the one that ran the pipeline. Pausing Autopilot or turning a rule off stops launches, not the step of
-  a pipeline already launched.
+  windows the step is taken by the one that ran the pipeline. Turning Autopilot off means no
+  further automated step (the owner's choice, issue #276): a pipeline it launched that is
+  under way finishes its current stage, but its step is not taken, and is left, "Autopilot
+  was turned off", for the engineer to open or push as for their own pipeline (the settings
+  are read as the step would be taken). Pausing Autopilot or turning a rule off stops
+  launches, not the step of a pipeline already launched. The sheet's Turn off says so in its
+  hover text.
 - **The limits.** At most `maxConcurrentPipelines` (1 to 4, 2 by default) pipelines run at once
   across every repository, one per repository. Every pipeline with an agent at work counts,
   the engineer's own included. One stopped at its Plan Gate does not: it can wait there for

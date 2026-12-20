@@ -3334,7 +3334,10 @@ impl Runner {
     /// the thread that ended the turn; `git push` and `gh` on the pull request thread. What
     /// came of it is kept with the pipeline ([`AutopilotEnd`]) and told to Autopilot's
     /// history; nothing is tried a second time. Nothing for a pipeline with no such step, or
-    /// one whose step is not marked under way (its end did not ask for it).
+    /// one whose step is not marked under way (its end did not ask for it). Autopilot turned
+    /// off since the launch takes no further step (owner's choice, issue #276): the pipeline
+    /// finished its stage, and its pull request is the engineer's to open or push, as for
+    /// their own pipeline.
     fn take_autopilot_step(self: &Arc<Self>, id: &str) {
         let Some(pipeline) = self.pipeline(id) else {
             return;
@@ -3343,6 +3346,12 @@ impl Runner {
             return;
         };
         if pipeline.autopilot_end != Some(AutopilotEnd::UnderWay) {
+            return;
+        }
+        let check = lock(&self.autopilot_on).clone();
+        if check.is_some_and(|on| !on()) {
+            let why = "Autopilot was turned off".to_owned();
+            self.end_autopilot_step(id, AutopilotEnd::Left { why });
             return;
         }
         if let Some(why) = self.left_to_the_engineer(&pipeline, step) {

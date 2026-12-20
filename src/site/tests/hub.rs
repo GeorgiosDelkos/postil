@@ -3978,7 +3978,7 @@ fn the_hub_s_review_of_a_pull_request_postil_opened_prefers_another_agent() {
 }
 
 /// Saves Autopilot's settings as `change` leaves them, as the Autopilot sheet does.
-fn set_autopilot(site: &Site, change: impl FnOnce(&mut serde_json::Value)) {
+pub(super) fn set_autopilot(site: &Site, change: impl FnOnce(&mut serde_json::Value)) {
     let mut settings = get_json(site, SETTINGS)["settings"].clone();
     change(&mut settings["autopilot"]);
     let (status, reply) = save(site, &settings.to_string());
@@ -3986,7 +3986,7 @@ fn set_autopilot(site: &Site, change: impl FnOnce(&mut serde_json::Value)) {
 }
 
 /// Turns Autopilot on or off, its rules as they are, as the Autopilot sheet's switch does.
-fn turn_autopilot(site: &Site, on: bool) {
+pub(super) fn turn_autopilot(site: &Site, on: bool) {
     set_autopilot(site, |ap| ap["enabled"] = serde_json::json!(on));
 }
 

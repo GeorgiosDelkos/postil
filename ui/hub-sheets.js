@@ -211,6 +211,12 @@ function autopilotRow(sheet, entry, openItem) {
   return row;
 }
 
+// What Turn off does to the pipelines Autopilot launched (issue #276, the owner's choice): one
+// under way finishes its stage, and Autopilot takes no next step of it.
+export const AUTOPILOT_OFF_SAYS =
+  "Launches nothing more, and takes no further step: a pipeline it launched finishes its " +
+  "stage, then its draft pull request or push is left for you to do";
+
 // `ap` is `api/autopilot`'s state, or null before it is read; `rules` the settings' own part;
 // `openItem` opens the issue or pull request an entry is about.
 export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openItem }) {
@@ -230,11 +236,13 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   sheet.body.replaceChildren(...entries);
   const actions = [pill("Rules", openRules, { key: "ap-rules", icon: "sliders" })];
   if (ap?.enabled) {
+    const off = pill("Turn off", () => change({ enabled: false, paused: false }), {
+      key: "ap-off",
+      disabled: busy,
+    });
+    off.title = AUTOPILOT_OFF_SAYS;
     actions.push(
-      pill("Turn off", () => change({ enabled: false, paused: false }), {
-        key: "ap-off",
-        disabled: busy,
-      }),
+      off,
       pill(ap.paused ? "Resume" : "Pause", () => change({ paused: !ap.paused }), {
         main: true,
         key: "ap-pause",

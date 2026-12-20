@@ -1073,6 +1073,15 @@ impl Site {
                 (hub_changed)();
             }
         }));
+        // Read from the file at each step, which is rare: Autopilot turned off since its launch
+        // takes no step. Paused, it is still on: a pause holds launches back, not the step of
+        // a pipeline already launched.
+        let settings_file = self.settings_file.clone();
+        runner.set_autopilot_on_check(Arc::new(move || {
+            settings_file
+                .as_deref()
+                .is_some_and(|file| settings::load(file).settings.autopilot().enabled)
+        }));
         let hub_for_open = self.hub.clone();
         if let Some(weak_site) = self.self_weak.get().cloned() {
             let weak_space = std::sync::Weak::clone(&weak_site);

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  AUTOPILOT_OFF_SAYS,
   autopilotIdle,
   autopilotOutcome,
   autopilotReasonIsMarkdown,
@@ -94,4 +95,9 @@ test("an agent that waits for the engineer, or was stopped for want of an answer
   }
   assert.equal(eventIsAlert({ eventKind: "prUpdated", priority: "P2" }), false);
   assert.equal(eventIsAlert({ eventKind: "prUpdated", priority: "P0" }), true);
+});
+
+test("Turn off says Autopilot then takes no further step of a pipeline it launched", () => {
+  assert.match(AUTOPILOT_OFF_SAYS, /no further step/);
+  assert.match(AUTOPILOT_OFF_SAYS, /left for you/);
 });
