@@ -1518,10 +1518,11 @@ impl<'de> serde::Deserialize<'de> for InternalJsonBlock {
     }
 }
 
-/// Strips Postil internal JSON blocks (author reports, decision escalations, findings) and
-/// bounds the prose cleanly for a GitHub PR body with balanced code fences.
+/// Strips Postil internal JSON blocks (author reports, decision escalations, findings) and the
+/// agent's evidence of its checks and scope ([`standards::strip_evidence`]), and bounds the
+/// prose cleanly for a GitHub PR body with balanced code fences.
 pub(super) fn clean_pr_reply(raw: &str) -> String {
-    let mut text = raw.trim().to_owned();
+    let mut text = standards::strip_evidence(raw).trim().to_owned();
     // Strip Postil's injected engineering-standards block if an agent echoed prompt instructions.
     if text.contains("Engineering standards:\n") {
         text = standards::remove_block(&text);

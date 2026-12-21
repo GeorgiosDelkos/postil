@@ -4170,6 +4170,80 @@ fn a_pull_request_takes_the_agent_s_title_and_text_and_else_only_its_last_messag
     assert!(long.chars().count() < super::super::pull::BODY_LENGTH + 50);
 }
 
+/// A pull request whose agent wrote no text of its own is put together from the replies of
+/// its implementer and its follow-up: the evidence each gave of its checks and its scope,
+/// between its marks, stays in Postil and never reaches GitHub, nor pushes the summary out.
+#[test]
+fn a_pull_request_leaves_out_the_evidence_of_the_replies_it_is_put_together_from() {
+    let dir = TempDir::new("pipeline-pr-evidence");
+    let runner = runner(&dir);
+    let mut pipe = sample(
+        "R1",
+        WorkKind::Issue,
+        PipelineStatus::Completed,
+        &[StageKind::Implement],
+    );
+    pipe.lane = Lane::Easy;
+    pipe.number = 14;
+    pipe.title = "Cap the fee".to_owned();
+    pipe.implement_run_id = Some("R1".to_owned());
+    pipe.history_run_ids = vec!["R2".to_owned()];
+    insert(&runner, pipe);
+
+    let failing = "error: unused variable `x`\n".repeat(200);
+    let implemented = format!(
+        "The fee is capped now.\n<evidence>\n`cargo clippy` failed:\n```text\n{failing}```\n\
+         Out of scope: the old parser.\n</evidence>"
+    );
+    write_log(&runner, "R1", &[&implemented], &[]);
+
+    let follow_up = serde_json::json!({
+        "kind": "message",
+        "text": "Renamed the cap.\n<evidence>\nOut of scope: the docs.\n</evidence>",
+    });
+    fs::write(
+        runner.repo.runs_dir().join("R2.jsonl"),
+        format!(
+            "{{\"version\":10,\"id\":\"R2\",\"agent\":\"Claude\",\"notes\":[],\
+             \"prompt\":\"fix\",\"startedAt\":2,\"followUp\":{{\"of\":\"R1\",\
+             \"text\":\"fix\"}}}}\n{follow_up}\n{{\"kind\":\"ended\",\"reason\":\"end_turn\"}}\n"
+        ),
+    )
+    .unwrap();
+
+    let (_, body) = runner.pipeline_pr_text_with_changes("R1", &[]).unwrap();
+
+    assert!(
+        body.contains("### Summary\nThe fee is capped now.\n"),
+        "{body}"
+    );
+    assert!(
+        body.contains("### Follow-up Updates\nRenamed the cap.\n"),
+        "{body}"
+    );
+    for left_out in [
+        "evidence>",
+        "unused variable",
+        "Out of scope",
+        "cargo clippy",
+    ] {
+        assert!(!body.contains(left_out), "`{left_out}` in:\n{body}");
+    }
+
+    // Nor does evidence the agent put inside the text it wrote: it is left out as the run
+    // logs that text.
+    let marked = "Done.\n<pull-request>\n<title>Cap the fee</title>\n<body>\nCaps it.\n\
+         <evidence>\nOut of scope: the docs.\n</evidence>\n</body>\n</pull-request>";
+    write_log(&runner, "R3", &[marked], &[]);
+
+    let written = runner.run_by_id("R3").unwrap().state().written_pull_text();
+
+    assert!(
+        matches!(&written, Some(Entry::PullText { body, .. }) if body == "Caps it."),
+        "{written:?}"
+    );
+}
+
 /// What a pull request Postil puts together says of a run with no report: nothing of a run
 /// that ended without one (issue #229), and the last message of one that was asked for none.
 #[test]

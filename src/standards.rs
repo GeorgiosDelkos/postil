@@ -438,6 +438,44 @@ const WRITE_IN_FINAL_FORM: &str = "Write code in its final form from the first e
      logical blocks, and in long functions before every return or trailing return expression \
      (functions of two or three statements stay compact). The formatter and linter only confirm.";
 
+/// The line that opens the evidence a code-writing role gives of its checks and its scope,
+/// and [`EVIDENCE_CLOSE`] the one that closes it: for the engineer in the run's dialog, never
+/// for a pull request's body, which [`strip_evidence`] keeps it out of.
+pub(crate) const EVIDENCE_OPEN: &str = "<evidence>";
+
+/// The line that closes the evidence [`EVIDENCE_OPEN`] opens.
+pub(crate) const EVIDENCE_CLOSE: &str = "</evidence>";
+
+/// The evidence bullet of a role whose reply ends with the author's report, whose checks
+/// already list each command run and its result: only what the report has no place for.
+const FAILURES_AND_SCOPE: &str = "Before any block or marks your reply must end with, put \
+     between lines `<evidence>` and `</evidence>` the relevant lines of each failing check's \
+     output and what you deliberately left out of scope.";
+
+/// The evidence bullet of the judge that fixes, whose reply holds no report: the commands too.
+const JUDGE_EVIDENCE: &str = "Before your verdict lines, put between lines `<evidence>` and \
+     `</evidence>` each command you ran with its result (passed or failed), the relevant lines \
+     of any failing output, and what you deliberately left out of scope.";
+
+/// `text` without the evidence it holds: each part from a line that is [`EVIDENCE_OPEN`] to
+/// the next that is [`EVIDENCE_CLOSE`], both included, or to the end when none closes it.
+pub(crate) fn strip_evidence(text: &str) -> String {
+    let mut kept = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let mark = line.trim();
+        if inside {
+            inside = mark != EVIDENCE_CLOSE;
+        } else if mark == EVIDENCE_OPEN {
+            inside = true;
+        } else {
+            kept.push(line);
+        }
+    }
+
+    kept.join("\n")
+}
+
 /// Returns the core, role-specific engineering bullets for `role`.
 ///
 /// Kept concise and concrete: modern frontier models (Claude, Antigravity, Grok) perform worse
@@ -463,6 +501,7 @@ const fn role_rules(role: Role) -> &'static [&'static str] {
             WRITE_IN_FINAL_FORM,
             "Add or update proving tests (and E2E coverage for UI or end-to-end changes), and \
              run the repository's relevant tests, linter, and formatter before finishing.",
+            FAILURES_AND_SCOPE,
         ],
         Role::ReviewPropose => &[
             "Report concrete correctness, regression, security, or missing-test issues backed by \
@@ -476,6 +515,7 @@ const fn role_rules(role: Role) -> &'static [&'static str] {
             WRITE_IN_FINAL_FORM,
             "Add or update proving tests for accepted fixes and re-run the repository's relevant \
              tests, linter, and formatter after your final edit.",
+            JUDGE_EVIDENCE,
         ],
         Role::PrContext => &[
             "Map data-model changes, concurrency or security invariants, regression hotspots, \
@@ -490,11 +530,13 @@ const fn role_rules(role: Role) -> &'static [&'static str] {
             "Fix the underlying cause of each CI failure without silencing lints or weakening \
              tests, and verify the relevant checks pass locally.",
             WRITE_IN_FINAL_FORM,
+            FAILURES_AND_SCOPE,
         ],
         Role::AddressComments => &[
             "Apply valid feedback with minimal root-cause fixes (or explain clearly if a \
              suggestion would break invariants), and verify relevant tests and lints pass.",
             WRITE_IN_FINAL_FORM,
+            FAILURES_AND_SCOPE,
         ],
     }
 }
@@ -1001,8 +1043,11 @@ mod tests {
                 "{role:?} should not use ALL-CAPS directives:\n{block}"
             );
 
-            // Three bullets at most, each a sentence or two.
-            assert!(role_rules(role).len() <= 3, "{role:?}:\n{block}");
+            // Three bullets of its own at most, each a sentence or two, besides the one
+            // evidence bullet a code-writing role ends on, which alone may add to the cap.
+            let evidence = evidence_of(role);
+            let own = role_rules(role).len() - usize::from(evidence.is_some());
+            assert!(own <= 3, "{role:?}:\n{block}");
             for bullet in role_rules(role) {
                 assert!(
                     bullet.len() <= 340,
@@ -1011,8 +1056,9 @@ mod tests {
                 );
             }
 
+            let cap = 720 + evidence.map_or(0, |bullet| format!("- {bullet}\n").len());
             assert!(
-                block.len() < 720,
+                block.len() < cap,
                 "{role:?} standards block should stay concise (got {} bytes):\n{block}",
                 block.len()
             );
@@ -1061,6 +1107,104 @@ mod tests {
         ] {
             assert!(WRITE_IN_FINAL_FORM.contains(wanted), "{wanted}");
         }
+    }
+
+    /// The evidence bullet `role` ends its rules on, if it writes code.
+    fn evidence_of(role: Role) -> Option<&'static str> {
+        match role {
+            Role::Implement | Role::FixCi | Role::AddressComments => Some(FAILURES_AND_SCOPE),
+            Role::ReviewJudge => Some(JUDGE_EVIDENCE),
+            _ => None,
+        }
+    }
+
+    /// Every role that writes code ends its rules on its evidence between marks, before the
+    /// block, marks or verdict lines its prompt wants last. A role whose reply ends with the
+    /// author's report, which lists each command and its result, is asked only for the
+    /// failing lines and the scope; the judge, which writes no report, for the commands too.
+    /// No other role is asked.
+    #[test]
+    fn code_writing_roles_give_failing_lines_and_scope_between_evidence_marks() {
+        for role in ALL_ROLES {
+            let block = render(role, &RepoGuidance::default());
+            let evidence = evidence_of(role);
+
+            assert_eq!(evidence.is_some(), role.writes_code(), "{role:?}");
+            assert_eq!(
+                role_rules(role).last().copied() == evidence,
+                evidence.is_some()
+            );
+            assert_eq!(
+                block.matches("`<evidence>` and `</evidence>`").count(),
+                usize::from(evidence.is_some()),
+                "{role:?}:\n{block}"
+            );
+        }
+
+        for bullet in [FAILURES_AND_SCOPE, JUDGE_EVIDENCE] {
+            // The marks named are the ones `strip_evidence` takes out.
+            let marks = format!("lines `{EVIDENCE_OPEN}` and `{EVIDENCE_CLOSE}`");
+            for wanted in [
+                marks.as_str(),
+                "the relevant lines of",
+                "deliberately left out of scope",
+            ] {
+                assert!(bullet.contains(wanted), "{wanted}: {bullet}");
+            }
+        }
+
+        assert!(FAILURES_AND_SCOPE.starts_with("Before any block or marks your reply must end"));
+        assert!(
+            !FAILURES_AND_SCOPE.contains("command"),
+            "the report lists the commands"
+        );
+        assert!(JUDGE_EVIDENCE.starts_with("Before your verdict lines"));
+        assert!(JUDGE_EVIDENCE.contains("each command you ran with its result"));
+    }
+
+    /// A reply that gives its evidence as asked, failing output in a fence of its own, still
+    /// reads as before: the pull request between its marks, the report last, and no decision.
+    #[test]
+    fn evidence_before_the_closing_blocks_leaves_the_pull_request_and_report_readable() {
+        let dir = TempDir::new("standards-evidence");
+        let reply = "Done.\n\n\
+             <evidence>\n\
+             `cargo clippy` failed:\n\
+             ```text\nerror: unused variable `x`\n```\n\
+             Out of scope: the old parser in `src/b.rs`.\n\
+             </evidence>\n\n\
+             <pull-request>\n<title>Fix the fee</title>\n<body>\nCaps the fee.\n</body>\n\
+             </pull-request>\n\n\
+             ```json\n{\"steps\": [], \"checks\": [{\"command\": \"cargo test --lib\", \
+             \"result\": \"passed\"}]}\n```\n";
+
+        let report = report::read(reply, dir.path()).expect("the report reads");
+        let pull = crate::written::parse(reply, crate::written::PULL_REQUEST)
+            .expect("the pull request reads");
+
+        assert_eq!(report.checks.len(), 1, "{report:?}");
+        assert_eq!(pull.title, "Fix the fee");
+        assert_eq!(pull.body, "Caps the fee.");
+        assert!(crate::lane::parse_decision_request(reply).is_none());
+    }
+
+    /// The evidence leaves with its marks, wherever they sit and however indented, and an
+    /// evidence no mark closes takes the rest of the text with it; a mention of the marks
+    /// inside a line is kept.
+    #[test]
+    fn strip_evidence_removes_each_marked_part_and_an_unclosed_one_to_the_end() {
+        let text = "Fixed the fee.\n<evidence>\nclippy failed:\nerror: x\n</evidence>\n\
+             Uses `<evidence>` marks.\n  <evidence>\nOut of scope: b.rs\n  </evidence>\nEnd.";
+
+        assert_eq!(
+            strip_evidence(text),
+            "Fixed the fee.\nUses `<evidence>` marks.\nEnd."
+        );
+        assert_eq!(
+            strip_evidence("Summary.\n<evidence>\nnever closed"),
+            "Summary."
+        );
+        assert_eq!(strip_evidence("No evidence."), "No evidence.");
     }
 
     /// Reviewers count a breach of the repository's stated layout rules as a finding, inside
