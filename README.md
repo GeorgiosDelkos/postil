@@ -324,9 +324,10 @@ would signal the test's own process group, or every process the user owns.
 CI runs formatting (on Linux), clippy and the tests (on macOS) for every pull request that is
 ready for review, and `cargo deny` (advisories, licenses, bans, sources) when the dependencies
 change and every night. A draft's jobs are skipped, and GitHub counts a skipped check as
-passed, so `check` and `test` each end in a `required` job that runs on drafts too: it fails on
-a draft and whenever a job before it did not succeed. To run `cargo deny` here, with the
-version CI pins:
+passed, so `check` and `test` each end in a `required` job that posts the commit status the
+ruleset requires, `ci-passed/check` or `ci-passed/test`: `success` only when every job before
+it succeeded. A PR whose jobs were all skipped never gets the status, and cannot merge. To run
+`cargo deny` here, with the version CI pins:
 
 ```sh
 cargo install --locked cargo-deny@0.19.0

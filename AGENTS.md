@@ -21,7 +21,7 @@ The blank lines between logical blocks stay a matter of review.
 
 - **Always open pull requests as drafts (`gh pr create --draft`).**
   GitHub Actions CI (`.github/workflows/check.yml`, `test.yml`, `deny.yml`, `mutants.yml`) intentionally skips draft PRs (`!github.event.pull_request.draft`) so we do not spend CI minutes on unreviewed code.
-  GitHub counts a skipped check as passed, so `check.yml` and `test.yml` each end in a cheap `required` job that runs on drafts too and fails there, and fails when any job before it did not succeed.
+  GitHub counts a skipped check as passed, so `check.yml` and `test.yml` each end in a cheap `required` job that posts a commit status, `ci-passed/check` or `ci-passed/test`: `success` only when every job before it succeeded, `failure` otherwise. The ruleset requires those statuses, and one never posted blocks the merge, so a PR whose jobs were all skipped cannot merge. The job skips drafts like the others, so a draft shows no failing check. On a PR from a fork the workflow's token cannot post a status, so the job skips it and the owner merges past the rule.
 - **Complete adversarial PR & code review while the PR is still a draft.**
   1. Push the feature branch and open the PR with `--draft`.
   2. Perform an independent adversarial PR/code review and fix all valid findings locally.
@@ -37,14 +37,20 @@ works on it:
 - **A Stop hook runs `scripts/check.sh fast` before Claude ends a turn that changed code.** A
   failure sends Claude back to fix it, with the output, so a broken format or lint is caught
   while the change is fresh rather than in CI. It sends Claude back at most three times in a
-  row, so a check Claude cannot fix does not hold the session forever.
+  row, so a check Claude cannot fix does not hold the session forever. It looks at the working
+  tree and at the branch's commits since it left main, since agents here commit, and often
+  push, before they stop. `fast` runs every part even after one fails, so one try shows every
+  failure.
 - **Deny rules block the commands that cannot be taken back**: `git clean`, `git checkout --`,
-  `git restore`, dropping or clearing a stash, `--hard`, force pushes and `git branch -D`.
-  What they discard, uncommitted work or pushed commits, may have no other copy. Merging
-  through `gh pr merge` stays allowed, after CI is green.
-- **Claude cannot edit the hook, the settings or `scripts/check.sh`**, so the checks that hold
-  its work to account are not loosened by the work itself. A person changes them, and
-  CODEOWNERS asks the owner's review for `.claude/` and `scripts/`.
+  `git restore`, dropping or clearing a stash, `git reset --hard`, force pushes and
+  `git branch -D`. What they discard, uncommitted work or pushed commits, may have no other
+  copy. The rule on `git restore` also stops `git restore --staged`; to unstage a file, use
+  `git reset -- <file>`. Merging through `gh pr merge` stays allowed, after CI is green.
+- **Claude's edit tools cannot change the hook, the settings or `scripts/check.sh`**, so the
+  checks are not loosened by accident in the course of other work. That rule does not reach a
+  shell command that writes the file, so it is no guard on its own: CI runs the checks on
+  every ready PR, and CODEOWNERS asks the owner's review for `.claude/`, `scripts/` and the
+  workflows.
 
 `scripts/check.sh` is the one place the checks are defined: the hook, prek and CI's jobs run
 its parts, so they cannot drift apart.

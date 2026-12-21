@@ -15,9 +15,12 @@
 #   clippy         clippy with all features and with none, warnings denied
 #   test           the library's tests (cargo test --locked --lib)
 #   all            fast, clippy and test
+# A group (fast, page, all) runs every one of its parts, even after one fails, so a single run
+# reports every failure; it shows a part's output only when that part fails.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$self")/.."
 
 # npx keeps its downloads in npm's cache, which must be writable: ~/.npm is not in a sandbox.
 # The page's tools run no install scripts, as in CI.
@@ -28,6 +31,30 @@ export npm_config_ignore_scripts=true
 run() {
   printf '==> %s\n' "$*" >&2
   "$@"
+}
+
+# Each part in a process of its own, so a failure ends that part and not the group. Fails when
+# any part failed, after naming them all.
+every() {
+  local name out failed=()
+
+  out=$(mktemp)
+  for name in "$@"; do
+    if "$self" "$name" >"$out" 2>&1; then
+      printf '==> %s: ok\n' "$name" >&2
+    else
+      cat "$out" >&2
+      printf '==> %s: FAILED\n' "$name" >&2
+      failed+=("$name")
+    fi
+  done
+  rm -f "$out"
+
+  if [ "${#failed[@]}" -gt 0 ]; then
+    printf '==> failed: %s\n' "${failed[*]}" >&2
+
+    return 1
+  fi
 }
 
 part() {
@@ -54,15 +81,10 @@ part() {
       run node --test ui/*.test.js
       ;;
     page)
-      part oxlint
-      part oxfmt
+      every oxlint oxfmt
       ;;
     fast)
-      part rustfmt
-      part comment-width
-      part layout
-      part page
-      part node
+      every rustfmt comment-width layout oxlint oxfmt node
       ;;
     clippy)
       # CARGO_BUILD_WARNINGS rather than `-D warnings` in RUSTFLAGS: the build stays shared
@@ -74,13 +96,11 @@ part() {
       run cargo test --locked --lib
       ;;
     all)
-      part fast
-      part clippy
-      part test
+      every rustfmt comment-width layout oxlint oxfmt node clippy test
       ;;
     *)
       printf 'check.sh: no part named %s\n' "$1" >&2
-      sed -n '6,17p' "$0" >&2
+      sed -n '6,17p' "$self" >&2
       return 2
       ;;
   esac

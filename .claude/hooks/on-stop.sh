@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Claude Code's Stop hook (.claude/settings.json): before Claude ends its turn with code changed,
 # runs `scripts/check.sh fast`, and on a failure sends Claude back to work with the output. The
-# checks need no build of Postil, so they take a minute or less once cached.
+# checks need no build of Postil, so they take a minute or less once cached. Changed means in the
+# working tree or in the branch's commits since it left main: agents here commit, and often
+# push, before they stop.
 #
 # Claude Code reads the exit code: 2 blocks the stop and hands stderr to Claude, 0 lets it stop,
 # and any other code is a broken hook. So every path ends in 0 or 2: a missing tool or a
@@ -41,9 +43,28 @@ if [ ! -x scripts/check.sh ]; then
   exit 0
 fi
 
-# Changes to tracked files and new files in the code's directories; a change to the docs alone
-# needs none of the checks.
-changed=$(git status --porcelain --untracked-files=all -- src tests ui tools scripts .github)
+# The code's directories and the files that configure its build, lints and formatters; a change
+# to the docs alone needs none of the checks.
+paths=(
+  src tests ui tools scripts .github
+  Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml .rustfmt.toml clippy.toml deny.toml
+  .oxlintrc.json .oxfmtrc.json package.json package-lock.json
+)
+
+# Where the branch left main: the remote's default branch, else origin/main, else the branch's
+# upstream. With none of them, the working tree alone is looked at.
+base=""
+for ref in origin/HEAD origin/main '@{upstream}'; do
+  if base=$(git merge-base HEAD "$ref" 2>/dev/null) && [ -n "$base" ]; then
+    break
+  fi
+  base=""
+done
+
+changed=$(git status --porcelain --untracked-files=all -- "${paths[@]}")
+if [ -z "$changed" ] && [ -n "$base" ]; then
+  changed=$(git diff --name-only "$base" HEAD -- "${paths[@]}")
+fi
 if [ -z "$changed" ]; then
   exit 0
 fi
@@ -82,13 +103,20 @@ if CARGO_TERM_COLOR=never scripts/check.sh fast >"$log" 2>&1; then
 fi
 
 echo $((blocks + 1)) >"$counter"
+
+# The failing parts' output, from its start, where the first failure is; then the line that
+# names every failed part. Plain text: the output goes to Claude, not to a terminal, and
+# rustfmt colours its diff whatever it is told.
+max_lines=150
+lines=$(wc -l <"$log" | tr -d ' ')
 {
-  printf 'scripts/check.sh fast failed (try %d of %d). Fix it before stopping. ' \
+  printf 'scripts/check.sh fast failed (try %d of %d). Fix it before stopping.\n\n' \
     $((blocks + 1)) "$max_blocks"
-  printf 'The end of its output:\n\n'
-  # Plain text: the output goes to Claude, not to a terminal, and rustfmt colours its diff
-  # whatever it is told.
-  tail -n 60 "$log" | perl -pe 's/\e(\[[0-9;]*[A-Za-z]|\([A-Z0-9])//g'
-} >&2
+  head -n "$max_lines" "$log"
+  if [ "${lines:-0}" -gt "$max_lines" ]; then
+    printf '... %d lines more in %s\n' $((lines - max_lines)) "$log"
+    tail -n 1 "$log"
+  fi
+} | perl -pe 's/\e(\[[0-9;]*[A-Za-z]|\([A-Z0-9])//g' >&2
 
 exit 2

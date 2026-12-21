@@ -92,29 +92,41 @@ jobs:
           cargo test --locked --test window -- --ignored --exact \
             the_window_opens_on_a_repository_shows_a_file_and_closes_by_itself | tee window.log
           grep -q "test result: ok. 1 passed" window.log
-  # The check the ruleset requires for this workflow; see check.yml's job of the same name.
+  # Posts the `ci-passed/test` status the ruleset requires; see check.yml's job of the same
+  # name.
   required:
     needs: [test, page-e2e]
-    if: ${{ always() }}
+    if: >-
+      ${{ always() && !github.event.pull_request.draft
+      && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
-    name: test / required
+    name: gate / test
     timeout-minutes: 5
+    permissions:
+      statuses: write # posts the ci-passed status, nothing else
     steps:
-      - name: every job succeeded, on a PR that is not a draft
+      - name: post the ci-passed/test status
         env:
-          DRAFT: ${{ github.event.pull_request.draft == true }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          if [ "$DRAFT" = "true" ]; then
-            echo "::error::A draft: its checks are skipped until it is marked ready."
-            exit 1
-          fi
           failed=$(jq -r 'to_entries[]
             | select(.value.result != "success")
             | "\(.key): \(.value.result)"' <<<"$NEEDS")
-          if [ -n "$failed" ]; then
+          if [ -z "$failed" ]; then
+            state=success
+            description="Every job succeeded."
+          else
+            state=failure
+            description="Did not succeed: $(paste -sd ',' - <<<"$failed")"
             echo "::error::Jobs that did not succeed:"
             echo "$failed"
-            exit 1
           fi
+          gh api --method POST "repos/$REPO/statuses/$SHA" \
+            -f state="$state" -f context="ci-passed/test" \
+            -f description="${description:0:140}" -f target_url="$RUN_URL" >/dev/null

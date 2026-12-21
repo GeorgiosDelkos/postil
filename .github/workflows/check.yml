@@ -13,13 +13,13 @@
 # Dropped from the template: semver and msrv (libraries only), hack (clippy checks both
 # --all-features and --no-default-features explicitly), and the beta clippy run:
 # rust-toolchain.toml pins the toolchain, which would override the matrix.
-# - required: the one check the ruleset names for this workflow (house addition), green only
-#   when every job above it succeeded.
+# - required: posts the `ci-passed/check` commit status the ruleset requires (house addition),
+#   `success` only when every job above it succeeded.
 # The commands are scripts/check.sh's parts, the ones AGENTS.md and the Stop hook run.
-# A draft PR gets no CI (gh-actions-style): every job but `required` carries the draft
-# condition, so a skipped run's green is replaced as soon as the PR is marked ready. GitHub
-# counts a skipped check as passed, so `required` runs on drafts too and fails there, and fails
-# whenever a job it needs did not succeed: a PR whose checks were all skipped cannot merge.
+# A draft PR gets no CI (gh-actions-style): every job carries the draft condition, so a skipped
+# run's green is replaced as soon as the PR is marked ready. GitHub counts a skipped check as
+# passed, so the ruleset requires the status `required` posts, not the jobs' checks: a PR whose
+# jobs were all skipped has no such status, and cannot merge.
 permissions:
   contents: read
 on:
@@ -151,32 +151,51 @@ jobs:
         run: actionlint
       - name: zizmor
         run: pipx run zizmor==1.29.0 --offline .github/workflows
-  # The check the ruleset requires for this workflow, in place of each job's own: it runs on
-  # every event, drafts included, and is green only when every job it needs succeeded. A draft
-  # fails it, as do a skipped, cancelled or failed job, so marking a PR ready is what turns it
-  # green. It checks out nothing and takes seconds.
+  # The one result the ruleset requires for this workflow, as a commit status, not as this job's
+  # check: GitHub counts a skipped check as passed, so a PR marked ready whose jobs were all
+  # skipped would merge on checks alone. It runs after every job, posts `ci-passed/check` on
+  # the head commit, `success` only when each job it needs succeeded (`failure` on a skipped,
+  # cancelled or failed one), and itself succeeds either way: the failing job is already red.
+  # The job's name differs from the context: a required check of the same name as the status
+  # would be met by this job's own green.
+  # A required status never posted reads "Expected", which blocks the merge. A draft skips it,
+  # as every job here, so a draft shows no failing check (Postil reads a failure on a draft as
+  # CI to fix); a draft cannot merge anyway. A fork's PR skips it too: its token cannot post a
+  # status, so the owner merges such a PR past the rule. It checks out nothing, takes seconds,
+  # and alone may write statuses.
   required:
     needs: [fmt, clippy, page, workflows]
-    if: ${{ always() }}
+    if: >-
+      ${{ always() && !github.event.pull_request.draft
+      && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
-    name: check / required
+    name: gate / check
     timeout-minutes: 5
+    permissions:
+      statuses: write # posts the ci-passed status, nothing else
     steps:
-      - name: every job succeeded, on a PR that is not a draft
+      - name: post the ci-passed/check status
         env:
-          DRAFT: ${{ github.event.pull_request.draft == true }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          if [ "$DRAFT" = "true" ]; then
-            echo "::error::A draft: its checks are skipped until it is marked ready."
-            exit 1
-          fi
           failed=$(jq -r 'to_entries[]
             | select(.value.result != "success")
             | "\(.key): \(.value.result)"' <<<"$NEEDS")
-          if [ -n "$failed" ]; then
+          if [ -z "$failed" ]; then
+            state=success
+            description="Every job succeeded."
+          else
+            state=failure
+            description="Did not succeed: $(paste -sd ',' - <<<"$failed")"
             echo "::error::Jobs that did not succeed:"
             echo "$failed"
-            exit 1
           fi
+          gh api --method POST "repos/$REPO/statuses/$SHA" \
+            -f state="$state" -f context="ci-passed/check" \
+            -f description="${description:0:140}" -f target_url="$RUN_URL" >/dev/null
