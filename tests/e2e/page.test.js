@@ -2412,6 +2412,181 @@ test("another repository's stopped lane says it stopped and retries there in pla
   assert.equal(await page.locator("#repo-name").textContent(), repo.name);
 });
 
+// #359, #360: with two repositories, lanes of the one not open that failed or stopped there.
+// The stages after the one where a lane ended say nothing reached them and lead back to it,
+// never that a draft is ready or that it runs; a pull request's fix that stopped says so on its
+// Fix stage and retries in place, the open project left as it is.
+test("with two repositories, the stages of a lane ended in the one not open say where it ended", async (t) => {
+  const { page, api } = await openProject(t, "plain");
+  const repo = await api("api/repo");
+  const base = {
+    body: "",
+    labels: [],
+    assignees: [],
+    author: "sam",
+    checks: [],
+    priority: "P2",
+    priorityScore: 10,
+    priorityReason: "",
+    recommendedLane: "easy",
+    laneReason: "",
+    memories: [],
+    affectedComponents: [],
+    revision: "1",
+    memoriesChecked: true,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+  };
+  const stage = (kind, label, status, runId = null) => ({
+    kind,
+    label,
+    agent: "Fake",
+    status,
+    runId,
+  });
+  // An Easy lane whose agent failed in web.
+  const failed = {
+    ...base,
+    repoPath: "/web",
+    repoName: "web",
+    kind: "issue",
+    number: 17,
+    title: "Show the loan's fees",
+    url: "https://github.com/o/web/issues/17",
+    pipeline: {
+      id: "R12",
+      lane: "easy",
+      kind: "issue",
+      number: 17,
+      status: "failed",
+      threadState: "open",
+      currentStage: 0,
+      stages: [{ ...stage("implement", "Implementer", "failed", "R12"), error: "exit 1" }],
+      createdAt: 1,
+    },
+  };
+  // A Hard lane stopped at its plan in api.
+  const planning = {
+    ...base,
+    repoPath: "/api",
+    repoName: "api",
+    kind: "issue",
+    number: 18,
+    title: "Split the ledger",
+    url: "https://github.com/o/api/issues/18",
+    recommendedLane: "hard",
+    pipeline: {
+      id: "R13",
+      lane: "hard",
+      kind: "issue",
+      number: 18,
+      status: "stopped",
+      threadState: "open",
+      currentStage: 0,
+      stages: [
+        stage("plan", "Architect / Planner", "stopped", "R13"),
+        stage("planJudge", "Plan Judge & Proposals", "pending"),
+        stage("implement", "Implementer", "pending"),
+      ],
+      createdAt: 2,
+    },
+  };
+  // A fix of a pull request of api, stopped there.
+  const pull = {
+    ...base,
+    repoPath: "/api",
+    repoName: "api",
+    kind: "pullRequest",
+    number: 19,
+    title: "Round the fees once",
+    url: "https://github.com/o/api/pull/19",
+    headRef: "fees",
+    baseRef: "main",
+    isDraft: false,
+    additions: 1,
+    deletions: 1,
+    changedFiles: 1,
+    mergeable: "MERGEABLE",
+    linkedIssues: [],
+    checks: [{ name: "unit", status: "COMPLETED", conclusion: "FAILURE", workflowName: "ci" }],
+    pipeline: {
+      id: "R14",
+      lane: "easy",
+      kind: "pullRequest",
+      number: 19,
+      writablePr: true,
+      status: "stopped",
+      threadState: "open",
+      currentStage: 0,
+      stages: [stage("implement", "Implementer", "stopped", "R14")],
+      createdAt: 3,
+    },
+  };
+  await page.route(/\/api\/hub(\/sync)?(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        repos: [
+          { path: repo.root, name: repo.name, selected: true, exists: true, lastSynced: 1 },
+          { path: "/api", name: "api", selected: true, exists: true, lastSynced: 1 },
+          { path: "/web", name: "web", selected: true, exists: true, lastSynced: 1 },
+        ],
+        items: [failed, planning, pull],
+        events: [],
+        unreadEvents: 0,
+      },
+    });
+  });
+  const retried = [];
+  await page.route(/\/api\/lane\/retry/, (route) => {
+    retried.push([
+      new URL(route.request().url()).searchParams.get("repo"),
+      route.request().postData(),
+    ]);
+    return route.fulfill({ json: { id: "R14", lane: "easy", number: 19, kind: "pullRequest" } });
+  });
+  await openHubView(page);
+  const hub = page.locator("#hub");
+  const pane = hub.locator(".hub-stage-workbench");
+  const dock = hub.locator(".hub-stage-workbench > .dock");
+
+  // The failed Easy lane: Build says it failed; Open PR, after it, that no pull request is.
+  await openLane(page, "issue:/web::17");
+  await pane.getByText("Failed in web").waitFor();
+  await stageOf(page, "open_pr").click();
+  await pane.getByText("No pull request yet").waitFor();
+  assert.equal(await pane.getByText(/Ready for a pull request/).count(), 0);
+  const said = await pane.locator(".hero").getAttribute("title");
+  assert.match(said, /R12 failed in web at Build/);
+  assert.doesNotMatch(said, /is done/);
+  await dock.locator(".dock-main", { hasText: "Build" }).click();
+  await hub.locator('.spine-stage[data-stage-id="implement"][aria-current="step"]').waitFor();
+  await pane.getByText("Failed in web").waitFor();
+
+  // The Hard lane stopped at its plan: Plan says so; Build, after it, that nothing is built.
+  await openLane(page, "issue:/api::18");
+  await hub.locator('.spine-stage[data-stage-id="plan"][aria-current="step"]').waitFor();
+  await pane.getByText("Stopped in api").waitFor();
+  await stageOf(page, "implement").click();
+  await pane.getByText("Nothing built yet").waitFor();
+  assert.equal(await pane.getByText(/runs in api/).count(), 0);
+  await hub.locator(".spine-say", { hasText: "Not reached: planning stopped" }).waitFor();
+  await dock.locator(".dock-main", { hasText: "Plan" }).waitFor();
+
+  // The pull request's stopped fix: its Fix stage says so, and Retry runs it again in api.
+  await openLane(page, "pr:/api::19");
+  await stageOf(page, "fix").click();
+  await pane.getByText("Stopped in api").waitFor();
+  assert.equal(await pane.getByText(/The fix runs in/).count(), 0);
+  await dock.locator("button.pill", { hasText: "Switch to api" }).waitFor();
+  await dock.locator(".dock-main", { hasText: "Retry" }).click();
+  await page.locator("#toast").getByText("Retrying R14 in api").waitFor();
+  assert.deepEqual(retried, [["/api", JSON.stringify({ pipeline: "R14" })]]);
+  assert.equal(await page.locator("#repo-name").textContent(), repo.name);
+});
+
 // #311: with two repositories, a pull request of the one not open is merged from its Merge
 // stage in place: the merge goes to that repository's runner by its path and the thread's id,
 // a refusal there is said in the stage, no switch is offered or made, and the open project

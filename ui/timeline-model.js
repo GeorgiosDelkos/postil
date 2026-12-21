@@ -668,7 +668,12 @@ function buildIssueImplementStage(item, pipeline, thread, liveRun, hasPr, postFi
     }
   } else if (inPlanPhase) {
     state = "upcoming";
-    headline = "Waiting for approved plan";
+    // A lane that stopped or failed while it planned waits for no plan: nothing reaches here
+    // until it is retried (issue #359).
+    headline =
+      pipeline.status === "stopped" || pipeline.status === "failed"
+        ? `Not reached: planning ${pipeline.status}`
+        : "Waiting for approved plan";
   } else if (pipeline.status === "failed") {
     const failed = stages.find((st) => st.status === "failed") ?? currentStage;
     state = "failed";
@@ -1524,6 +1529,14 @@ function buildPrTimeline(item, nowMs) {
     );
     fixStage.id = "fix";
     fixStage.title = "Fix PR";
+    // A Hard fix that stopped or failed while it planned ended on this stage, the pull
+    // request's one stage of its lane: not one it never reached.
+    if (isPlanningPhase(pipeline) && ["stopped", "failed"].includes(pipeline.status)) {
+      const failed = pipeline.status === "failed";
+      fixStage.state = failed ? "failed" : "attention";
+      fixStage.headline = failed ? "Planning failed" : "Planning stopped";
+      fixStage.actionHint = failed ? "Inspect & Retry →" : "Retry Stage →";
+    }
     stages.push(fixStage);
   }
 

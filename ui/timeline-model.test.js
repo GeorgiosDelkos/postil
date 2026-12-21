@@ -1341,3 +1341,65 @@ test("a lane discarded while it built leaves the issue to start afresh, unless i
   assert.equal(opened.stages[3].state, "done");
   assert.notEqual(opened.defaultStageId, "triage");
 });
+
+// #359: a Hard lane that stopped or failed while it planned waits for no approved plan.
+test("a lane that ended while it planned leaves its Build stage not reached", () => {
+  for (const status of ["stopped", "failed"]) {
+    const timeline = buildItemTimeline(
+      issueItem({
+        isActiveRepo: false,
+        pipeline: {
+          id: "R13",
+          lane: "hard",
+          status,
+          threadState: "open",
+          currentStage: 0,
+          stages: [
+            { kind: "plan", label: "Architect / Planner", status, runId: "R13" },
+            { kind: "planJudge", label: "Plan Judge & Proposals", status: "pending" },
+            { kind: "implement", label: "Implementer", status: "pending", runId: null },
+          ],
+        },
+      }),
+    );
+    const stage = (id) => timeline.stages.find((s) => s.id === id);
+    assert.equal(stage("implement").state, "upcoming");
+    assert.equal(stage("implement").headline, `Not reached: planning ${status}`);
+    assert.doesNotMatch(stage("open_pr").headline, /Ready to open/);
+  }
+});
+
+// A pull request's Hard fix that stopped or failed while it planned ended on its Fix stage,
+// the one stage of its lane: the stage says so, and is where the page opens.
+test("a pull request's fix that ended while it planned says so on its Fix stage", () => {
+  for (const status of ["stopped", "failed"]) {
+    const timeline = buildItemTimeline({
+      id: "pr:/api::19",
+      kind: "pr",
+      repoPath: "/api",
+      number: 19,
+      title: "Round the fees once",
+      isActiveRepo: false,
+      hubItem: { kind: "pullRequest", number: 19, isDraft: false, checks: [] },
+      pipeline: {
+        id: "R14",
+        kind: "pullRequest",
+        writablePr: true,
+        lane: "hard",
+        status,
+        threadState: "open",
+        currentStage: 0,
+        stages: [
+          { kind: "plan", label: "Architect / Planner", status, runId: "R14" },
+          { kind: "planJudge", label: "Plan Judge & Proposals", status: "pending" },
+          { kind: "implement", label: "Implementer", status: "pending" },
+        ],
+      },
+    });
+    const fix = timeline.stages.find((s) => s.id === "fix");
+    assert.equal(fix.state, status === "failed" ? "failed" : "attention");
+    assert.equal(fix.headline, status === "failed" ? "Planning failed" : "Planning stopped");
+    assert.doesNotMatch(fix.headline, /Not reached|Waiting/);
+    assert.equal(timeline.defaultStageId, "fix");
+  }
+});
