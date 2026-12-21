@@ -184,16 +184,19 @@ impl Runner {
         let Some(number) = run_number(since) else {
             return false;
         };
+
         let ids: Vec<String> = thread
             .iter()
             .map(|run| run.state().header.id.clone())
             .collect();
+
         let dir = self.repo.runs_dir();
         let Ok(mut numbers) = run_numbers(&dir) else {
             return false;
         };
         // Newest first: a review is most likely just before the follow-up.
         numbers.sort_unstable_by(|a, b| b.cmp(a));
+
         numbers
             .into_iter()
             .take_while(|newer| *newer > number)
@@ -228,6 +231,7 @@ impl Runner {
         if session.run != followed_id {
             return None;
         }
+
         let mcp = match memory {
             TeamMemory::Off => false,
             TeamMemory::On | TeamMemory::Auto => self.memory.is_ready(),
@@ -238,6 +242,7 @@ impl Runner {
             mcp,
             sandboxed: self.is_pr_thread(record),
         };
+
         mismatch(session, &now).is_none().then(|| session.clone())
     }
 
@@ -275,9 +280,11 @@ impl Runner {
         let Some(session) = session else {
             return;
         };
+
         if !self.keeps_session(thread, run) {
             return;
         }
+
         let session = AgentSession {
             id: session,
             run: run.state().header.id.clone(),
@@ -339,6 +346,7 @@ mod tests {
             command: "claude-agent-acp".to_owned(),
             model: Some("opus".to_owned()),
         };
+
         let cwd = Path::new("/w/r1");
         let same = OpenedUnder {
             choice: &choice,
@@ -347,14 +355,17 @@ mod tests {
             sandboxed: false,
         };
         assert_eq!(mismatch(&session(), &same), None);
+
         let named = AgentChoice {
             name: "Grok".to_owned(),
             ..choice.clone()
         };
+
         let command = AgentChoice {
             command: "claude-agent-acp --beta".to_owned(),
             ..choice.clone()
         };
+
         let model = AgentChoice {
             model: None,
             ..choice.clone()

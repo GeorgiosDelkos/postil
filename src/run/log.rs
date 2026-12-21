@@ -820,6 +820,7 @@ impl Run {
             let path = path.to_owned();
             move |source| Error::WriteRun { path, source }
         };
+
         let active_path = dir.join("active.lock");
         let mut active = hold_run_lock(dir)?;
         let own = match thread {
@@ -827,6 +828,7 @@ impl Run {
             InThread::New => None,
         };
         let lock = own.map(|id| hold_thread_lock(dir, id)).transpose()?;
+
         // A lock released a moment ago can still look held ([`take_lock`]): a count at the cap
         // is taken again until it is under it, for up to [`LOCK_PATIENCE`] in all, which only
         // a send about to be refused waits.
@@ -841,6 +843,7 @@ impl Run {
         if live.len() >= MAX_LIVE {
             return Err(Error::TooManyRuns { live });
         }
+
         // A deleted run's number is not given again (`last_run`): a page that read the old R5
         // would show a new R5 as the old one. Every window takes a number under
         // `runs/active.lock`, held here, and the highest log on disk counts, so the number is
@@ -865,6 +868,7 @@ impl Run {
             origin,
             read_only,
         } = opening(&id)?;
+
         // `create_new` all the same: a file something other than Postil made meanwhile is
         // refused, never written over.
         let file = dir.join(format!("{id}.jsonl"));
@@ -886,6 +890,7 @@ impl Run {
             Origin::Remember(drafted) => remember = Some(drafted),
             Origin::Plan(plan_id) => plan = Some(plan_id),
         }
+
         let header = Header {
             version: LOG_VERSION,
             id,
@@ -903,15 +908,19 @@ impl Run {
         if let Err(source) = log.write_all(&json_line(&header)) {
             // A log without its header would be skipped as unreadable on every restart.
             drop(fs::remove_file(&file));
+
             return Err(Error::WriteRun { path: file, source });
         }
+
         if let Err(source) = record_last_run(&mut active, number) {
             drop(fs::remove_file(&file));
+
             return Err(Error::WriteRun {
                 path: active_path,
                 source,
             });
         }
+
         // A new thread's id is its first run's, unused until now, so its lock is free.
         let lock = match lock {
             Some(lock) => lock,
@@ -919,6 +928,7 @@ impl Run {
                 drop(fs::remove_file(&file));
             })?,
         };
+
         Ok(Self {
             file,
             usage,
@@ -942,6 +952,7 @@ impl Run {
             }
         };
         numbers.sort_unstable_by(|a, b| b.cmp(a));
+
         let mut skipped = None;
         for number in numbers {
             let file = dir.join(format!("R{number}.jsonl"));
@@ -962,6 +973,7 @@ impl Run {
                             None => skipped,
                         });
                     }
+
                     return Ok(Some(run));
                 }
                 Ok(None) => {}
@@ -973,6 +985,7 @@ impl Run {
                 }
             }
         }
+
         Ok(None)
     }
 
@@ -1001,6 +1014,7 @@ impl Run {
             if line.is_empty() {
                 continue;
             }
+
             let line = String::from_utf8_lossy(&line);
             match serde_json::from_str::<Entry>(&line) {
                 Ok(entry) => {
@@ -1020,6 +1034,7 @@ impl Run {
                 }
             }
         }
+
         Ok(Some(Self {
             file: file.to_owned(),
             usage: None,
@@ -1087,6 +1102,7 @@ impl Run {
         let mut state = self.state();
         let claimed = state.live() && !state.end_claimed;
         state.end_claimed |= claimed;
+
         claimed
     }
 
@@ -1097,6 +1113,7 @@ impl Run {
             if !state.live() {
                 return;
             }
+
             let outcome = self.write(&mut state, entry);
             outcome.and_then(|outcome| self.usage_record(&state, outcome))
         };
@@ -1121,8 +1138,10 @@ impl Run {
         if !state.may_ask_for_report() || !ask() {
             return false;
         }
+
         state.usage.record_turn(tokens, cost);
         self.write(&mut state, Entry::ReportAsked { problem });
+
         true
     }
 
@@ -1146,8 +1165,10 @@ impl Run {
         if !ask(&refused) {
             return false;
         }
+
         state.usage.record_turn(tokens, cost);
         self.write(&mut state, Entry::GoOnAsked { refused });
+
         true
     }
 
@@ -1173,9 +1194,11 @@ impl Run {
             let result = log
                 .write_all(&state.write_buf)
                 .and_then(|()| if flush { log.flush() } else { Ok(()) });
+
             if state.write_buf.capacity() > 64 * 1024 {
                 state.write_buf.shrink_to(64 * 1024);
             }
+
             if let Err(error) = result {
                 // What its buffer still holds is dropped, not written as it closes: after a
                 // line torn here, nothing more is.
@@ -1189,6 +1212,7 @@ impl Run {
                 ));
             }
         }
+
         state.record(entry, at)
     }
 
@@ -1213,6 +1237,7 @@ impl Run {
             if !state.live() {
                 return None;
             }
+
             let entry = match event {
                 Event::Update(SessionUpdate::UsageUpdate { used, size, cost }) => {
                     state.usage.record_update(used, size, cost);
@@ -1277,12 +1302,14 @@ impl Run {
                         reason: StopReason::Refusal
                     }
             );
+
             let mut outcome = None;
             for entry in report.into_iter().chain([entry]).chain(answer) {
                 // Every entry is written; only the first one that ends the run sets the outcome.
                 let ended = self.write(&mut state, entry);
                 outcome = outcome.or(ended);
             }
+
             let finished = outcome.and_then(|outcome| self.usage_record(&state, outcome));
             let notes = if took_turn {
                 state.unmarked.take()
@@ -1394,6 +1421,7 @@ fn first_line(text: &str, max_chars: usize) -> Option<String> {
     for ch in line.chars().take(max_chars) {
         out.push(ch);
     }
+
     Some(out)
 }
 
@@ -1511,12 +1539,15 @@ pub(super) fn read_summary(file: &Path) -> std::result::Result<RunIndexEntry, St
         if read == 0 {
             break;
         }
+
         while matches!(line.last(), Some(b'\n' | b'\r')) {
             line.pop();
         }
+
         if line.is_empty() || is_skippable_summary_line(&line) {
             continue;
         }
+
         let line = String::from_utf8_lossy(&line);
         let Ok(entry) = serde_json::from_str::<Entry>(&line) else {
             continue;
@@ -1524,7 +1555,9 @@ pub(super) fn read_summary(file: &Path) -> std::result::Result<RunIndexEntry, St
         acc.observe(&entry);
         state.apply(&entry, time_of(&line));
     }
+
     let status = state.status();
+
     Ok(acc.into_entry(state.header, state.ended_at, status, state.problem))
 }
 
@@ -1561,6 +1594,7 @@ fn draft_of(state: &RunState) -> Option<DraftView> {
     if state.live() {
         return None;
     }
+
     let failed = |problem: String| Some(DraftView::Failed { problem });
     let undone = state.entries.iter().find_map(|entry| match entry {
         Entry::Undone { text } => Some(text.clone()),
@@ -1569,6 +1603,7 @@ fn draft_of(state: &RunState) -> Option<DraftView> {
     if let Some(text) = undone {
         return failed(text);
     }
+
     let end = state.entries.iter().rev().find_map(|entry| match entry {
         Entry::Ended { reason } => Some(Ok(*reason)),
         Entry::Failed { error } => Some(Err(error.clone())),
@@ -1583,6 +1618,7 @@ fn draft_of(state: &RunState) -> Option<DraftView> {
         Some(Err(error)) => return failed(format!("the draft run failed: {error}")),
         None => return failed("the draft run did not finish".to_owned()),
     }
+
     match crate::review::last_json_block::<DraftBlock>(&state.reply()) {
         Ok(DraftBlock { summary, body })
             if !summary.trim().is_empty() && !body.trim().is_empty() =>
@@ -1662,6 +1698,7 @@ impl RunState {
             Event::Permission(request) => {
                 let id = request.tool_call.tool_call_id.clone();
                 self.calls.entry(id).or_default().asked = true;
+
                 return None;
             }
             Event::Update(SessionUpdate::ToolCall(call)) => (
@@ -1684,16 +1721,21 @@ impl RunState {
         if kind.is_some() {
             seen.kind = kind;
         }
+
         if let Some(title) = title {
             seen.title = Some(title.clone());
         }
+
         if let Some(command) = input.and_then(storage::command_of) {
             seen.command = Some(command);
         }
+
         if status != Some(ToolCallStatus::Completed) || seen.asked || seen.told {
             return None;
         }
+
         seen.told = true;
+
         Some((id.clone(), seen.clone()))
     }
 
@@ -1713,10 +1755,13 @@ impl RunState {
     fn without_repeated_output(&mut self, mut entry: Entry) -> Entry {
         let digest = |output: &[Output]| {
             use std::hash::{Hash as _, Hasher as _};
+
             let mut hasher = std::hash::DefaultHasher::new();
             output.hash(&mut hasher);
+
             hasher.finish()
         };
+
         let size = |output: &[Output]| -> usize {
             output
                 .iter()
@@ -1753,6 +1798,7 @@ impl RunState {
                     status,
                     Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
                 );
+
                 let recorded = self.outputs.entry(id.clone()).or_default();
                 if recorded.digest == Some(new) {
                     *output = None;
@@ -1777,6 +1823,7 @@ impl RunState {
             }
             _ => {}
         }
+
         entry
     }
 
@@ -1828,6 +1875,7 @@ impl RunState {
         {
             return None;
         }
+
         let asked = self
             .entries
             .iter()
@@ -1836,6 +1884,7 @@ impl RunState {
         if asked >= GO_ON_LIMIT {
             return None;
         }
+
         // The turn: what came after the last prompt Postil sent in this run.
         let start = self
             .entries
@@ -1859,6 +1908,7 @@ impl RunState {
         if self.answered_by_engineer.contains(&request) {
             return None;
         }
+
         let (call, title) = turn.iter().find_map(|entry| match entry {
             Entry::Permission {
                 request: asked,
@@ -1888,6 +1938,7 @@ impl RunState {
         if went_on {
             return None;
         }
+
         // The title is the agent's own text: a backtick in it would end the code span, and
         // what follows would read as Postil's words in the prompt.
         Some(title.and_then(sanitize_denied_label).map_or_else(
@@ -1942,6 +1993,7 @@ impl RunState {
                     if let Some(id) = id {
                         by_id.insert(id, at);
                     }
+
                     last = Some((at, id));
                 }
                 Entry::Tool { id, .. } | Entry::ToolUpdate { id, .. } => {
@@ -1977,6 +2029,7 @@ impl RunState {
                 | Entry::Snapshot { .. } => {}
             }
         }
+
         messages
             .iter()
             .map(|message| message.trim().to_owned())
@@ -2115,6 +2168,7 @@ impl RunState {
                     });
                 let label = raw.and_then(sanitize_denied_label);
                 let after_last_message = last_msg_idx.is_none_or(|msg_idx| ans_idx > msg_idx);
+
                 Some(DeniedPermission {
                     label,
                     after_last_message,
@@ -2154,10 +2208,12 @@ impl RunState {
         } else {
             self.messages().pop().unwrap_or_default()
         };
+
         let pull_block = self.entries.iter().rev().find_map(|entry| match entry {
             Entry::PullText { block, .. } => Some(block.as_str()),
             _ => None,
         });
+
         let report_block = report.as_ref().map(|report| report.block.as_str());
         for block in [report_block, pull_block].into_iter().flatten() {
             if !block.is_empty()
@@ -2288,6 +2344,7 @@ impl RunState {
                     if let Some(output) = output {
                         call.1 = output;
                     }
+
                     if let Some(status) = status {
                         call.2 = *status == ToolCallStatus::Completed;
                     }
@@ -2295,6 +2352,7 @@ impl RunState {
                 _ => {}
             }
         }
+
         calls
     }
 
@@ -2306,8 +2364,10 @@ impl RunState {
     /// Adds `entry`, recorded at `at`. Returns how the run ended when `entry` ended it.
     fn record(&mut self, entry: Entry, at: Option<u64>) -> Option<RunOutcome> {
         let outcome = self.apply(&entry, at);
+
         self.entries.push(entry);
         self.times.push(at);
+
         outcome
     }
 
@@ -2390,10 +2450,12 @@ impl RunState {
     fn finish(&mut self, end: Status) {
         self.end = Some(end);
         self.log = None;
+
         // Only a live run's writes use these, and a thread's latest run is kept after it
         // ended: an output held back can be a megabyte.
         self.outputs = HashMap::new();
         self.write_buf = Vec::new();
+
         // Another window may start a run in the thread now, or end it.
         self.lock = None;
     }
@@ -2410,18 +2472,23 @@ impl RunState {
         if let Some(end) = self.end {
             return end;
         }
+
         if !self.live() {
             return Status::Unfinished;
         }
+
         if !self.started {
             return Status::Starting;
         }
+
         if self.cancel_requested {
             return Status::Cancelling;
         }
+
         if self.requested.difference(&self.answered).next().is_some() {
             return Status::Waiting;
         }
+
         Status::Running
     }
 
@@ -2579,12 +2646,15 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
                     if let Some(t) = tool {
                         slot.tool = *t;
                     }
+
                     if let Some(s) = status {
                         slot.status = *s;
                     }
+
                     if let Some(c) = command.as_deref().filter(|c| !c.trim().is_empty()) {
                         slot.cmd = Some(c);
                     }
+
                     if exit.is_some() {
                         slot.exit = *exit;
                     }
@@ -2593,6 +2663,7 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
             _ => {}
         }
     }
+
     let mut verified_commands = Vec::new();
     for id in order {
         let Some(call) = calls.get(id) else {
@@ -2601,6 +2672,7 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
         if call.tool != ToolKind::Execute {
             continue;
         }
+
         let passed =
             call.status == ToolCallStatus::Completed && call.exit.is_none_or(|code| code == 0);
         let Some(raw) = call.cmd.filter(|_| passed) else {
@@ -2610,6 +2682,7 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
         if line.is_empty() || contains_sensitive_token(&line) || !is_verification_command(&line) {
             continue;
         }
+
         let trimmed = if line.chars().count() > 120 {
             let cut: String = line.chars().take(119).collect();
             format!("{cut}…")
@@ -2623,6 +2696,7 @@ fn collect_verified_commands(entries: &[Entry]) -> Vec<String> {
             }
         }
     }
+
     verified_commands
 }
 
@@ -2641,6 +2715,7 @@ fn contains_sensitive_token(cmd: &str) -> bool {
         "dsn",
         "database_url",
     ];
+
     let lower = cmd.to_ascii_lowercase();
     if lower.contains("authorization:")
         || lower.contains("bearer ")
@@ -2651,6 +2726,7 @@ fn contains_sensitive_token(cmd: &str) -> bool {
     {
         return true;
     }
+
     // URL with embedded credentials (`scheme://user:pass@host`).
     if let Some(idx) = lower.find("://") {
         let after = &lower[idx + 3..];
@@ -2659,6 +2735,7 @@ fn contains_sensitive_token(cmd: &str) -> bool {
             return true;
         }
     }
+
     for word in cmd.split_whitespace() {
         if let Some((lhs, _rhs)) = word.split_once('=')
             && !lhs.is_empty()
@@ -2673,6 +2750,7 @@ fn contains_sensitive_token(cmd: &str) -> bool {
             }
         }
     }
+
     false
 }
 
@@ -2713,6 +2791,7 @@ fn is_verification_command(cmd: &str) -> bool {
         "vitest",
         "jest",
     ];
+
     // Split chained shell commands (`&&`, `||`, `;`) and inspect each sub-command's leading tokens.
     let normalized = cmd.replace("&&", ";").replace("||", ";");
     for segment in normalized.split(';') {
@@ -2730,12 +2809,14 @@ fn is_verification_command(cmd: &str) -> bool {
         if first.ends_with("scripts/comment-width.sh") || SINGLE_BIN.contains(&bin.as_str()) {
             return true;
         }
+
         let second = words.next().map(str::to_ascii_lowercase);
         if let Some(ref s2) = second
             && TWO_WORD.iter().any(|&(a, b)| bin == a && s2 == b)
         {
             return true;
         }
+
         let third = words.next().map(str::to_ascii_lowercase);
         if let (Some(s2), Some(s3)) = (second.as_deref(), third.as_deref())
             && THREE_WORD
@@ -2745,6 +2826,7 @@ fn is_verification_command(cmd: &str) -> bool {
             return true;
         }
     }
+
     false
 }
 

@@ -285,9 +285,11 @@ fn forget_gone_runs_of_notes(repo: &Repo) {
     if !dir.is_dir() {
         return;
     }
+
     let Some(_active) = try_run_lock(&dir) else {
         return;
     };
+
     let gone = |run: &str| {
         run_number(run).is_some()
             && matches!(dir.join(format!("{run}.jsonl")).try_exists(), Ok(false))
@@ -497,6 +499,7 @@ impl Runner {
             // Finishes deleting the worktrees of threads that ended while the app last ran:
             // a quit can cut a background delete short.
             thread::empty_trash(&thread::trash_for(repo.root(), home));
+
             // Runs git in each folder no thread names, so off the request thread. An error
             // reading the record shows at the first send.
             let (repo, home) = (Arc::clone(&repo), home.clone());
@@ -506,9 +509,12 @@ impl Runner {
             // No thread: the folders stay until the next open, which is no harm.
             drop(swept);
         }
+
         forget_gone_runs_of_notes(&repo);
+
         let pipelines_file = repo.pipelines_file();
         let (pipelines, pipelines_stamp) = pipeline::load_pipelines_with_stamp(&pipelines_file);
+
         Arc::new(Self {
             repo,
             agents,
@@ -681,6 +687,7 @@ impl Runner {
                 None,
             );
         }
+
         Ok(prompt)
     }
 
@@ -755,6 +762,7 @@ impl Runner {
     ) -> Result<()> {
         // Fast pre-check before disk/git I/O, then drop `slots` so other threads do not stall.
         self.slots().refuse_carried(ids)?;
+
         let guidance = self.guidance(standards::Role::Implement, false, memory);
         let mut prompt = notes::prompt(&self.repo, ids, self.prompt_memory(memory), &guidance)?;
         prompt.text = skills::apply_to_prompt(
@@ -764,12 +772,14 @@ impl Runner {
             SkillAccess::ReadWrite,
             None,
         );
+
         let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
         let title = notes::body(&self.repo, &ids[0])?;
         let slots = self.slots();
         // A note is marked sent only once its agent takes the turn, so until then it reads as
         // open: re-check under the lock so a concurrent send cannot put it in two threads at once.
         slots.refuse_carried(ids)?;
+
         let new = NewRun {
             agent,
             memory,
@@ -788,10 +798,12 @@ impl Runner {
                 mode: Mode::Work,
             },
         };
+
         let content = Content {
             notes: ids.to_vec(),
             prompt,
         };
+
         self.launch(slots, new, |_| Ok(content))
     }
 
@@ -817,10 +829,12 @@ impl Runner {
         memory: TeamMemory,
     ) -> Result<Review> {
         let fork = self.repo.head()?.ok_or(Error::NoCommit)?;
+
         // Checked before the note is saved, where `thread::plan` and `thread::add` would fail
         // the run only after it.
         self.home.as_deref().ok_or(Error::NoHome)?;
         thread::all(&self.repo)?;
+
         let checked = notes::check_new(&self.repo, new)?;
         let title = checked.body().to_owned();
         let new = NewRun {
@@ -840,6 +854,7 @@ impl Runner {
                 mode: Mode::Read,
             },
         };
+
         let mut saved = None;
         let launched = self.launch(self.slots(), new, |run| {
             let ask = notes::save_ask(&self.repo, checked, run)?;
@@ -858,10 +873,13 @@ impl Runner {
             {
                 drop(notes::delete(&self.repo, id));
             }
+
             return Err(error);
         }
+
         let (_, _, review) =
             saved.expect("launch succeeded, so Run::create called the content closure");
+
         Ok(review)
     }
 
@@ -877,8 +895,10 @@ impl Runner {
             Some(fork) => fork,
             None => self.plan_fork()?,
         };
+
         self.home.as_deref().ok_or(Error::NoHome)?;
         thread::all(&self.repo)?;
+
         let new = NewRun {
             agent: req.agent,
             memory: req.memory,
@@ -915,8 +935,10 @@ impl Runner {
             if !run_id.is_empty() {
                 lock(&self.plan_callbacks).remove(&run_id);
             }
+
             return Err(error);
         }
+
         Ok(run_id)
     }
 
@@ -961,6 +983,7 @@ impl Runner {
         if !state.live() {
             return None;
         }
+
         let reply = state.reply();
         let activity = state.latest_activity().unwrap_or_else(|| {
             if slot.making {
@@ -971,6 +994,7 @@ impl Runner {
                 "Exploring codebase…".to_owned()
             }
         });
+
         Some((reply, activity))
     }
 
@@ -989,6 +1013,7 @@ impl Runner {
             if state.header.plan.is_none() || state.live() {
                 return;
             }
+
             let reply = state.reply();
             let mut err = state.failure_reason();
             let mut ok = state.status() == log::Status::Ended && err.is_none();
@@ -1004,6 +1029,7 @@ impl Runner {
                     denied.describe(true)
                 ));
             }
+
             (state.header.id.clone(), ok, reply, err)
         };
         let cb = lock(&self.plan_callbacks).remove(&id);
@@ -1041,9 +1067,12 @@ impl Runner {
         memory: TeamMemory,
     ) -> Result<Option<String>> {
         self.analysis_ready(&agent)?;
+
         let fork = CommitId::of_head(&self.repo)?.ok_or(Error::NoCommit)?;
+
         self.home.as_deref().ok_or(Error::NoHome)?;
         thread::all(&self.repo)?;
+
         let (planned, moves_checked) = match analysis::plan(&self.repo, job)? {
             Plan::Run {
                 planned,
@@ -1051,9 +1080,11 @@ impl Runner {
             } => (planned, moves_checked),
             Plan::MoveChecked(head) => {
                 drop(analysis::move_checked(&self.repo, &head)?);
+
                 return Ok(None);
             }
         };
+
         let mut id = None;
         let mut moved = analysis::CheckedMove::Unchanged;
         let started = self.start_analysis(agent, memory, &fork, planned, |run| {
@@ -1067,8 +1098,10 @@ impl Runner {
             if let analysis::CheckedMove::Moved { previous } = moved {
                 analysis::revert_checked(&self.repo, &fork, previous.as_ref());
             }
+
             return Err(error);
         }
+
         Ok(Some(id.expect(
             "start_analysis succeeded, so it called the opening closure",
         )))
@@ -1100,6 +1133,7 @@ impl Runner {
         planned: Planned,
     ) -> Result<StartedUpdate> {
         let blocked = |error: &Error| Ok(StartedUpdate::Blocked(error_chain(error)));
+
         // Before the claim, which they would otherwise fail only after: the thread's place
         // is planned once the run has its number (`Runner::place`).
         let ready = self
@@ -1116,23 +1150,28 @@ impl Runner {
             ) => return blocked(&error),
             Err(error) => return Err(error),
         }
+
         let mut lost = false;
         let mut claimed = false;
         let mut id = None;
         let started = self.start_analysis(agent, memory, head, planned, |run| {
             if !analysis::claim_check(&self.repo, expected, head)? {
                 lost = true;
+
                 return Err(Error::AnalysisRefused(
                     "another window started this update".to_owned(),
                 ));
             }
+
             claimed = true;
             id = Some(run.to_owned());
+
             Ok(())
         });
         if started.is_err() && claimed {
             analysis::revert_checked(&self.repo, head, expected);
         }
+
         match started {
             Ok(()) => Ok(StartedUpdate::Started {
                 run: id.expect("start_analysis succeeded, so it called the opening closure"),
@@ -1202,6 +1241,7 @@ impl Runner {
         if slots.analyzing() {
             return Err(analysis_under_way());
         }
+
         let new = NewRun {
             agent,
             memory,
@@ -1219,6 +1259,7 @@ impl Runner {
                 mode: Mode::Read,
             },
         };
+
         self.launch(slots, new, |run| {
             opening(run)?;
             Ok(Content {
@@ -1274,6 +1315,7 @@ impl Runner {
                             }
                         })?;
                     }
+
                     return Ok((
                         Thread {
                             state: State::Open,
@@ -1282,6 +1324,7 @@ impl Runner {
                         Some(repo),
                     ));
                 }
+
                 return Ok((thread, None));
             }
             State::Open if thread.path.is_dir() => {
@@ -1289,6 +1332,7 @@ impl Runner {
                 // a proposer's undo go only into a worktree of Postil's ([`thread::open`]).
                 let home = self.home.as_deref().ok_or(Error::NoHome)?;
                 let repo = thread::open(&self.repo, home, &thread)?;
+
                 return Ok((thread, Some(repo)));
             }
             State::Open => {
@@ -1296,6 +1340,7 @@ impl Runner {
                     Mode::Work => "send its notes again",
                     Mode::Read => "ask the question again",
                 };
+
                 return Err(Error::BadRequest(format!(
                     "the worktree of {id}'s thread is gone ({}): discard the thread, and \
                      {again}",
@@ -1305,11 +1350,13 @@ impl Runner {
             State::Applied => "applied",
             State::Discarded => "discarded",
         };
+
         // An ask's thread ends when its note is resolved: a new question is a new ask.
         let again = match thread.mode {
             Mode::Work => "send its notes again to work on them",
             Mode::Read => "ask again to go on",
         };
+
         Err(Error::BadRequest(format!(
             "{id}'s thread was {ended}: {again}"
         )))
@@ -1347,17 +1394,20 @@ impl Runner {
         if text.is_empty() {
             return Err(Error::BadRequest("the follow-up has no text".to_owned()));
         }
+
         let thread = self.thread(of)?;
         let followed = thread
             .last()
             .expect("a thread holds at least the run it ends with");
         let notes = followed_notes(of, followed)?;
+
         // Two follow-ups of one run would make two threads that each leave the other out.
         if let Some(next) = self.followed_by(of)? {
             return Err(Error::BadRequest(format!(
                 "{next} already follows {of}: follow up {next}"
             )));
         }
+
         let raw_first = thread[0].state().header.id.clone();
         let first = self
             .thread_of_pipeline_run(&raw_first)
@@ -1369,10 +1419,12 @@ impl Runner {
         if let Some(pipeline) = &pipeline {
             pipeline.refuse_follow_up()?;
         }
+
         // Refused here, before a run log is made, when the thread is not open; `launch` reads
         // it again under the thread's lock.
         let record = self.open_thread(&first)?;
         let evicted = record.state == State::Evicted;
+
         // A stage of a pipeline that only read (a reviewer, a planner, a judge that rules and
         // fixes nothing) in a thread that works: its agent was told to change nothing, and is
         // still there when its stage was the pipeline's last (the reviewers found nothing, so
@@ -1384,6 +1436,7 @@ impl Runner {
                 .filter(|_| !told_to_change_nothing)
                 .map(|kept| (kept.choice, kept.reviewed))
         };
+
         // What a fresh agent is told of the pipeline reads run logs and asks git, so it is
         // never made under the slots' lock, and not at all for a follow-up that goes on in a
         // kept conversation: whether one is kept is asked first, and again under the lock the
@@ -1394,9 +1447,11 @@ impl Runner {
                 .filter(|_| record.mode == Mode::Work)
                 .and_then(|pipeline| self.pipeline_so_far(pipeline, &record, &raw_first))
         };
+
         let reopenable = self
             .session_to_reopen(&record, followed, &agent, memory)
             .filter(|_| resume::may_reopen(told_to_change_nothing, pipeline.as_ref(), of));
+
         let kept_before = keeps(&self.slots()).is_some();
         // Whether a review ran since the author's last turn, read from the run logs before
         // the slots' lock as the pipeline is, for a kept author (one run from another window
@@ -1405,6 +1460,7 @@ impl Runner {
         let reviewed_since = record.mode == Mode::Work
             && (kept_before || reopenable.is_some())
             && self.reviewed_since(&thread, of);
+
         // A fresh agent is told the pipeline: one starts when no agent is kept, and when a
         // reopen falls back.
         let mut told = (!kept_before || reopenable.is_some()).then(&so_far);
@@ -1416,7 +1472,9 @@ impl Runner {
             told = Some(so_far());
             slots = self.slots();
         }
+
         let pipeline = told.flatten();
+
         // No kept agent, or one that goes before the launch reaches it: the thread's session
         // may still be reopened by a new process of the same agent (`run/resume.rs`).
         let same_conversation = kept.is_some() || reopenable.is_some();
@@ -1430,6 +1488,7 @@ impl Runner {
         } else {
             fresh(record.mode)
         };
+
         let reopen = reopenable.map(|session| {
             Box::new(ReopenFrom {
                 session,
@@ -1441,6 +1500,7 @@ impl Runner {
             (None, Some(from)) => Conversation::Reopen(from),
             (None, None) => Conversation::Fresh,
         };
+
         let agent = kept.map_or(agent, |(choice, _)| choice);
         let new = NewRun {
             agent,
@@ -1458,7 +1518,9 @@ impl Runner {
             reserve_notes: Vec::new(),
             place: Place::Open(Box::new(record)),
         };
+
         let of_owned = of.to_owned();
+
         self.launch(slots, new, move |_| {
             if let Some(next) = self.followed_by(&of_owned)? {
                 return Err(Error::BadRequest(format!(
@@ -1498,6 +1560,7 @@ impl Runner {
         if matches!(record.state, State::Applied | State::Discarded) {
             return Ok(None);
         }
+
         let dir = self.repo.runs_dir();
         let mut numbers = run_numbers(&dir).map_err(|source| Error::ReadRun {
             path: dir.clone(),
@@ -1505,6 +1568,7 @@ impl Runner {
         })?;
         numbers.retain(|&n| n > first_number);
         numbers.sort_unstable();
+
         let mut tip = first.to_owned();
         // Follow-ups always have higher run numbers than the run they follow, so one ascending
         // pass over newer headers finds the tip in O(M) instead of O(K * M).
@@ -1518,6 +1582,7 @@ impl Runner {
                 tip = header.id;
             }
         }
+
         Ok(Some(tip))
     }
 
@@ -1563,13 +1628,16 @@ impl Runner {
                     "{of} is {kind}: draft from the thread of a note"
                 )));
             }
+
             state.header.notes.clone()
         };
+
         if let Some(next) = self.followed_by(of)? {
             return Err(Error::BadRequest(format!(
                 "{next} already follows {of}: draft after {next}"
             )));
         }
+
         let raw_first = thread[0].state().header.id.clone();
         let first = self.thread_of_pipeline_run(&raw_first).unwrap_or(raw_first);
         let record = self.open_thread(&first)?;
@@ -1581,6 +1649,7 @@ impl Runner {
             text: fresh_draft(&thread, note, record.mode),
             files: thread_files(&thread, record.mode),
         };
+
         let new = NewRun {
             conversation: Conversation::Fresh,
             agent,
@@ -1594,12 +1663,14 @@ impl Runner {
             reserve_notes: Vec::new(),
             place: Place::Open(Box::new(record)),
         };
+
         let slots = self.slots();
         let mut id = None;
         self.launch(slots, new, |run| {
             id = Some(run.to_owned());
             Ok(Content { notes, prompt })
         })?;
+
         Ok(id.expect("launch succeeded, so Run::create called the content closure"))
     }
 
@@ -1630,7 +1701,9 @@ impl Runner {
                 })?;
             thread.push(self.run_by_id(&before)?);
         }
+
         thread.reverse();
+
         Ok(thread)
     }
 
@@ -1643,6 +1716,7 @@ impl Runner {
             path: dir.clone(),
             source,
         })?;
+
         Ok(numbers
             .into_iter()
             .filter(|newer| *newer > number)
@@ -1675,6 +1749,7 @@ impl Runner {
                 "no reviewers are set: add them in Settings".to_owned(),
             ));
         }
+
         let ReviewInputs {
             notes,
             mut work,
@@ -1688,11 +1763,13 @@ impl Runner {
             if state.header.review.is_some() {
                 return Err(Error::BadRequest(format!("{of} is itself a review")));
             }
+
             if state.header.read_only {
                 return Err(Error::BadRequest(format!(
                     "{of} only read: there are no changes to review"
                 )));
             }
+
             // A review reviews the run of notes a thread started from (docs/design.md,
             // "Follow-ups"); the page shows it there.
             if let Some(follow_up) = &state.header.follow_up {
@@ -1701,6 +1778,7 @@ impl Runner {
                     follow_up.of
                 )));
             }
+
             let work = state.work();
             let files = edited_files(&work.diffs);
             let snapshots = ReviewSnapshots {
@@ -1719,6 +1797,7 @@ impl Runner {
             snapshots.before.as_deref(),
             snapshots.after.as_deref(),
         );
+
         let chain = Chain {
             stage: Stage {
                 of: of.to_owned(),
@@ -1732,6 +1811,7 @@ impl Runner {
             findings: Vec::new(),
             memory,
         };
+
         self.start_stage(chain, Some(snapshots), None)
     }
 
@@ -1748,17 +1828,20 @@ impl Runner {
                 "{of} only read: there are no changes to review"
             )));
         }
+
         if pipeline.status != pipeline::PipelineStatus::Completed {
             return Err(Error::BadRequest(format!(
                 "{of} is {}: finish it before starting a final review",
                 pipeline.status.label()
             )));
         }
+
         let Some(impl_id) = pipeline.implement_run_id.as_deref() else {
             return Err(Error::BadRequest(format!(
                 "{of} has no implementation run to review"
             )));
         };
+
         let mut work = self.work_for_issue_review(pipeline, review::MemoryBlock::default());
         let impl_run = self.run_by_id(impl_id)?;
         let (before, impl_after) = {
@@ -1768,6 +1851,7 @@ impl Runner {
                 state.snapshot(Point::After).map(str::to_owned),
             )
         };
+
         let thread = thread::find(&self.repo, of).ok().flatten();
         let before = before.or_else(|| thread.as_ref().map(|t| t.fork.clone()));
         let after = thread
@@ -1790,6 +1874,7 @@ impl Runner {
             }
             work.unshown = unshown;
         }
+
         if let Some(latest_id) = pipeline.history_run_ids.last()
             && latest_id != impl_id
             && let Ok(latest_run) = self.run_by_id(latest_id)
@@ -1799,6 +1884,7 @@ impl Runner {
                 work.reply = latest_work.reply;
             }
         }
+
         Ok(ReviewInputs {
             notes: Vec::new(),
             work,
@@ -1839,7 +1925,9 @@ impl Runner {
                 unshown.push(path);
             }
         }
+
         unshown.extend(past.into_iter().map(|changed| changed.path));
+
         (diffs, unshown)
     }
 
@@ -1859,9 +1947,11 @@ impl Runner {
         if before == after {
             return;
         }
+
         let Ok(mut changed) = self.repo.changed_paths(before, after) else {
             return;
         };
+
         let named: HashSet<&str> = work.diffs.iter().map(|diff| diff.path.as_str()).collect();
         changed.retain(|changed| !named.contains(changed.path.as_str()));
         let (diffs, unshown) = self.diffs_at(before, after, changed);
@@ -1874,17 +1964,21 @@ impl Runner {
     /// parsing when callers only need metadata such as `agent`, `notes`, or `follow_up`.
     fn header_by_id(&self, of: &str) -> Result<log::Header> {
         let number = checked_run_number(of)?;
+
         if let Some(run) = self.own_run(of) {
             return Ok(run.state().header.clone());
         }
+
         let no_such = |problem: String| Error::NoSuchRun {
             id: of.to_owned(),
             problem,
         };
+
         let file = self.repo.runs_dir().join(format!("R{number}.jsonl"));
         if !file.exists() {
             return Err(no_such("there is no such run log".to_owned()));
         }
+
         read_header(&file).map_err(no_such)
     }
 
@@ -1911,13 +2005,16 @@ impl Runner {
     /// log.
     fn run_by_id(&self, of: &str) -> Result<Arc<Run>> {
         let number = checked_run_number(of)?;
+
         if let Some(run) = self.own_run(of) {
             return Ok(run);
         }
+
         let no_such = |problem: String| Error::NoSuchRun {
             id: of.to_owned(),
             problem,
         };
+
         let file = self.repo.runs_dir().join(format!("R{number}.jsonl"));
         let Ok(meta) = std::fs::metadata(&file) else {
             return Err(no_such("there is no such run log".to_owned()));
@@ -1933,9 +2030,11 @@ impl Runner {
                 let entry = cache.remove(pos);
                 let run = Arc::clone(&entry.run);
                 cache.push(entry);
+
                 return Ok(run);
             }
         }
+
         let run = Run::read(&file).map(Arc::new).map_err(no_such)?;
         {
             let mut cache = lock(&self.disk_runs);
@@ -1951,6 +2050,7 @@ impl Runner {
                 run: Arc::clone(&run),
             });
         }
+
         Ok(run)
     }
 
@@ -1987,6 +2087,7 @@ impl Runner {
                 standards::Role::ReviewPropose,
             )
         };
+
         let untrusted_checkout = self.is_pr_thread(&record);
         let guidance = self.guidance(role, untrusted_checkout, chain.memory);
         let with_standards = standards::attach_to_prompt(&base_text, role, &guidance);
@@ -2004,6 +2105,7 @@ impl Runner {
                 files: chain.files.clone(),
             },
         };
+
         let new = NewRun {
             agent: reviewer,
             memory: chain.memory,
@@ -2017,6 +2119,7 @@ impl Runner {
             untrusted_checkout,
             reserve_notes: Vec::new(),
         };
+
         let mut slots = self.slots();
         if let Some((thread, ended)) = advancing {
             let closed = slots.closed;
@@ -2032,6 +2135,7 @@ impl Runner {
                 return Ok(());
             }
         }
+
         self.launch(slots, new, |_| Ok(content))
     }
 
@@ -2052,6 +2156,7 @@ impl Runner {
                 }
             }
         }
+
         let chain = {
             let mut slots = self.slots();
             // A stop, the thread's end, or another review meanwhile took the chain, or replaced
@@ -2062,16 +2167,20 @@ impl Runner {
             if !slot.run.as_ref().is_some_and(|run| Arc::ptr_eq(run, ended)) {
                 return;
             }
+
             let Some(chain) = slot.chain.take() else {
                 return;
             };
+
             slot.advancing = true;
             chain
         };
+
         let _guard = ClearAdvancing {
             runner: self,
             thread,
         };
+
         if let Err(error) = self.start_stage(chain, None, Some((thread, ended))) {
             if matches!(error, Error::Closing(_)) {
                 return;
@@ -2128,6 +2237,7 @@ impl Runner {
                 if !self.active {
                     return;
                 }
+
                 self.active = false;
                 if let Some((thread_id, inserted_placeholder)) = &self.open_thread {
                     if *inserted_placeholder {
@@ -2143,9 +2253,11 @@ impl Runner {
                         slot.launching = false;
                     }
                 }
+
                 if self.analysis {
                     slots.launching_analysis = false;
                 }
+
                 for note in &self.notes {
                     slots.launching_notes.remove(note);
                 }
@@ -2163,12 +2275,14 @@ impl Runner {
         if slots.closed {
             return Err(Error::Closing("the project"));
         }
+
         // A worktree still being made or a launch in flight counts as busy.
         if let Place::Open(thread) = &new.place
             && slots.by_thread.get(&thread.id).is_some_and(Slot::busy)
         {
             return Err(Error::TurnRunning);
         }
+
         let NewRun {
             agent,
             memory,
@@ -2183,14 +2297,17 @@ impl Runner {
             place,
         } = new;
         let is_analysis = matches!(origin, Origin::Analysis(_));
+
         // A memory draft and a review's stages are sidecars: they run on an agent of their
         // own, and the thread's author agent stays, parked, for the engineer's next follow-up
         // (docs/design.md, "Sidecar runs keep the author").
         let sidecar = matches!(origin, Origin::Remember(_) | Origin::Review(_));
         let review_sidecar = matches!(origin, Origin::Review(_));
+
         if is_analysis && slots.analyzing() {
             return Err(analysis_under_way());
         }
+
         let open_thread = if let Place::Open(thread) = &place {
             if let Some(slot) = slots.by_thread.get_mut(&thread.id) {
                 slot.launching = true;
@@ -2204,12 +2321,15 @@ impl Runner {
         } else {
             None
         };
+
         if is_analysis {
             slots.launching_analysis = true;
         }
+
         for note in &reserve_notes {
             slots.launching_notes.insert(note.clone());
         }
+
         let mut reservation = LaunchReservation {
             runner: self,
             open_thread,
@@ -2217,6 +2337,7 @@ impl Runner {
             notes: reserve_notes,
             active: true,
         };
+
         // Release `slots` before `create_run` (`runs/active.lock`, `hold_thread_lock`,
         // `review.lock`, `pipelines.lock`) and `place` (`git commit`, `threads.lock`) so
         // blocking I/O never stalls other live agents and `slots` is never held across
@@ -2227,10 +2348,12 @@ impl Runner {
             && !stage_read_only
             && !matches!(&origin, Origin::Review(stage) if !stage.judges())
             && !matches!(origin, Origin::Remember(_) | Origin::Plan(_));
+
         let listed = !matches!(
             origin,
             Origin::Analysis(_) | Origin::Remember(_) | Origin::Plan(_)
         );
+
         let Created { run, prompt, marks } =
             self.create_run(&agent.name, origin, &place, stage_read_only, content)?;
         let (thread, worktree) = match self.place(&run, place, snapshot, untrusted_checkout) {
@@ -2240,6 +2363,7 @@ impl Runner {
                     error: error_chain(&error),
                 });
                 (self.notify)();
+
                 return Err(error);
             }
         };
@@ -2255,18 +2379,22 @@ impl Runner {
         if let Some(session) = kept_session {
             self.session_runs(&thread, &run, &session);
         }
+
         #[cfg(test)]
         if matches!(conversation, Conversation::Kept(_)) {
             self.pass_kept_gate();
         }
+
         let mut slots = self.slots();
         reservation.clear_under(&mut slots);
+
         let id = thread.id.clone();
         let new_thread = matches!(worktree, Worktree::Make { .. });
         if slots.closed {
             if new_thread {
                 self.drop_new_thread(&id);
             }
+
             let error = Error::Closing("the project");
             let msg = error_chain(&error);
             run.record(Entry::Failed { error: msg.clone() });
@@ -2275,8 +2403,10 @@ impl Runner {
             self.fail_pipeline_run(&id, &run_id, msg);
             self.finish_plan_run(&run);
             (self.notify)();
+
             return Err(error);
         }
+
         // Only in a worktree on disk: a follow-up chose the kept agent before it held the
         // thread's lock, and another window may have evicted the thread since. Its worktree is
         // then made again on the start thread, which a reused agent would skip.
@@ -2292,6 +2422,7 @@ impl Runner {
             }
             conversation => conversation,
         };
+
         // A sidecar keeps the thread's author beside it, a process too: room is made for both,
         // and when there is none the author goes, as before sidecars kept it.
         let keeping = sidecar && slots.by_thread.get(&id).is_some_and(Slot::can_park);
@@ -2301,19 +2432,24 @@ impl Runner {
         } else {
             slots.make_room(&id, usize::from(keeping))
         };
+
         let parks = keeping && slots.room_beside_author(&id);
+
         slots.launches += 1;
         let used = slots.launches;
+
         // The Run tab follows the latest run, and lists runs of notes only.
         if listed {
             slots.latest = Some(Arc::clone(&run));
         }
+
         let slot = slots
             .by_thread
             .entry(id.clone())
             .or_insert_with(|| Slot::new(thread.clone()));
         slot.chain = review;
         slot.making = !matches!(worktree, Worktree::Made);
+
         // A run that goes on in the author's conversation takes the author back from where a
         // sidecar parked it, and the sidecar's agent, if still held, goes.
         let unparked = if reuse {
@@ -2321,9 +2457,11 @@ impl Runner {
         } else {
             Released::default()
         };
+
         let parked = parks && slot.park(review_sidecar);
         let prev_session_cost = reuse.then(|| slot.run.as_deref()?.session_cost()).flatten();
         let prev_context = reuse.then(|| slot.run.as_deref()?.context()).flatten();
+
         slot.run = Some(Arc::clone(&run));
         slot.thread = thread.clone();
         slot.used = used;
@@ -2341,6 +2479,7 @@ impl Runner {
             } else {
                 slot.release()
             };
+
             let untrusted_checkout = untrusted_checkout || thread.untrusted;
             let reopen = match conversation {
                 Conversation::Reopen(from) => Some(from),
@@ -2360,6 +2499,7 @@ impl Runner {
                 untrusted_checkout,
                 reopen,
             };
+
             let mut start_failed = None;
             if let Err(error) = self.start(pending) {
                 // No thread will make the worktree: the thread goes, as one whose worktree
@@ -2369,14 +2509,18 @@ impl Runner {
                 if new_thread {
                     self.drop_new_thread(&id);
                 }
+
                 let msg = format!("cannot start a thread for the agent: {error}");
                 run.record(Entry::Failed { error: msg.clone() });
                 let run_id = run.state().header.id.clone();
                 start_failed = Some((run_id, msg));
             }
+
             (replaced, start_failed)
         };
+
         drop(slots);
+
         // Dropping an agent waits for its process to be reaped.
         drop(replaced);
         drop(evicted);
@@ -2384,7 +2528,9 @@ impl Runner {
             self.fail_pipeline_run(&id, &run_id, msg);
             self.finish_plan_run(&run);
         }
+
         (self.notify)();
+
         Ok(())
     }
 
@@ -2419,6 +2565,7 @@ impl Runner {
             let Content { notes, prompt } = content(id)?;
             let text = prompt.text.clone();
             sent = Some(prompt);
+
             Ok(Opening {
                 agent,
                 notes,
@@ -2427,6 +2574,7 @@ impl Runner {
                 read_only,
             })
         };
+
         let dir = self.repo.runs_dir();
         let run = Run::create(&dir, place.in_thread(), self.usage_sink(), opening)?;
         let marks = if marks_sent {
@@ -2434,6 +2582,7 @@ impl Runner {
         } else {
             Vec::new()
         };
+
         Ok(Created {
             run: Arc::new(run),
             prompt: sent.expect("Run::create succeeded, so it called the opening closure"),
@@ -2488,6 +2637,7 @@ impl Runner {
                         stored.last_run = thread::now();
                     }));
                 }
+
                 (thread, worktree, opened_repo)
             }
         };
@@ -2544,10 +2694,12 @@ impl Runner {
             let state = run.state();
             (state.started, state.cancel_asked)
         };
+
         let thread = slot.thread.clone();
         let mut released = Released::default();
         let mut forced = false;
         let mut result = Ok(());
+
         // A stopped reviewer ends its review: the next stage does not start.
         slot.chain = None;
         match (started, asked) {
@@ -2595,12 +2747,16 @@ impl Runner {
                 }
             }
         }
+
         drop(slots);
+
         // A stopped run's requests wait for nobody any more, answered `cancelled` or not.
         self.request_closed(&thread.id, id, None);
         self.stop_running_pipeline(&thread.id);
+
         // Dropping the agent kills it and waits for its process to be reaped.
         drop(released);
+
         // An analysis merging its reply ends the run itself, once it is done.
         if forced && run.claim_end() {
             // Its exit is not reported, so the snapshot after it is taken here, once nothing
@@ -2612,10 +2768,12 @@ impl Runner {
                 error: "stopped: the agent did not stop when asked, so Postil ended it".to_owned(),
             });
         }
+
         self.forget_deleted_ask(&run, &thread);
         self.end_analysis_thread(&run, &thread);
         self.finish_plan_run(&run);
         (self.notify)();
+
         result
     }
 
@@ -2641,6 +2799,7 @@ impl Runner {
         else {
             return Err(Error::NoSuchRequest);
         };
+
         let reply = match &content {
             Some(content) => ElicitationReply::Accept {
                 content: content.clone(),
@@ -2649,12 +2808,14 @@ impl Runner {
         };
         agent.answer_question(request, &reply)?;
         run.record(Entry::Reply { request, content });
+
         let thread = slots.live_slot(id).map(|slot| slot.thread.id.clone());
         drop(slots);
         (self.notify)();
         if let Some(thread) = thread {
             self.request_closed(&thread, id, Some(request));
         }
+
         Ok(())
     }
 
@@ -2678,6 +2839,7 @@ impl Runner {
         // Marked before it is sent: the agent may end its turn on it at once
         // (`RunState::stopped_on_refusal`).
         run.state().answered_by_engineer.insert(request);
+
         // The agent checks the option against what it offered; only an accepted answer is
         // logged, so a refused one can be made again.
         agent.answer_permission(request, option)?;
@@ -2685,12 +2847,14 @@ impl Runner {
             request,
             option: Some(option.to_owned()),
         });
+
         let thread = slots.live_slot(id).map(|slot| slot.thread.id.clone());
         drop(slots);
         (self.notify)();
         if let Some(thread) = thread {
             self.request_closed(&thread, id, Some(request));
         }
+
         Ok(())
     }
 
@@ -2743,6 +2907,7 @@ impl Runner {
                 return Ok(cached.run.clone());
             }
         }
+
         // Every log stamped before the read and again after it: the read is kept only when
         // none it depends on changed meanwhile, else the next view reads again.
         let before = log_stamps(&dir, 0);
@@ -2765,6 +2930,7 @@ impl Runner {
                 stamps,
                 run: run.clone(),
             });
+
         Ok(run)
     }
 
@@ -2799,9 +2965,11 @@ impl Runner {
                 Some(follow_up) => follow_up.text.as_str(),
                 None => notes_asked(prompt),
             };
+
             text.push_str("\n\n");
             text.push_str(asked.trim());
         }
+
         Ok(text.trim().to_owned())
     }
 
@@ -2837,9 +3005,11 @@ impl Runner {
     /// or `to` is older than `from`; and the errors of [`Repo::snapshot`] and [`Repo::diff`].
     pub(crate) fn changes(&self, from: &str, to: &str) -> Result<Changes> {
         let (first, last) = (self.run_by_id(from)?, self.run_by_id(to)?);
+
         if run_number(to) < run_number(from) {
             return Err(Error::BadRequest(format!("{to} is older than {from}")));
         }
+
         let before = first
             .state()
             .snapshot(Point::Before)
@@ -2850,12 +3020,14 @@ impl Runner {
                      one could not be taken"
                 ))
             })?;
+
         let after = last.state().snapshot(Point::After).map(str::to_owned);
         let now = match &after {
             Some(after) => after.clone(),
             None => self.files_now(&last)?,
         };
         let diff = self.repo.diff(&before, &now)?;
+
         Ok(Changes {
             before,
             after,
@@ -2903,6 +3075,7 @@ impl Runner {
                 .follow_up
                 .as_ref()
                 .map(|follow| follow.of.clone());
+
             let drafted = state
                 .header
                 .remember
@@ -2932,6 +3105,7 @@ impl Runner {
                 }
             }
         }
+
         Ok(current)
     }
 
@@ -2954,6 +3128,7 @@ impl Runner {
         let mut numbers =
             run_numbers(&dir).map_err(|source| Error::ReadRun { path: dir, source })?;
         numbers.sort_unstable_by(|a, b| b.cmp(a));
+
         Ok(numbers
             .into_iter()
             .map(|number| format!("R{number}"))
@@ -2978,8 +3153,10 @@ impl Runner {
                     map.insert(id, Arc::clone(run));
                 }
             }
+
             map
         };
+
         let dir = self.repo.runs_dir();
         let valid: HashSet<&str> = ids.iter().map(String::as_str).collect();
         let cached_hits: HashMap<String, CachedSummary> = {
@@ -2995,6 +3172,7 @@ impl Runner {
                 entries.push(run.summary());
                 continue;
             }
+
             let path = dir.join(format!("{id}.jsonl"));
             let meta = match fs::metadata(&path) {
                 Ok(meta) => meta,
@@ -3016,6 +3194,7 @@ impl Runner {
                 entries.push(hit.entry.clone());
                 continue;
             }
+
             let (entry, cacheable) = match read_summary(&path) {
                 Ok(entry) => (entry, true),
                 Err(_) if !path.exists() => continue,
@@ -3031,14 +3210,17 @@ impl Runner {
                     },
                 ));
             }
+
             entries.push(entry);
         }
+
         if !newly_cached.is_empty() {
             let mut cache = lock(&self.index_cache);
             for (id, summary) in newly_cached {
                 cache.insert(id, summary);
             }
         }
+
         Ok(entries)
     }
 
@@ -3074,11 +3256,14 @@ impl Runner {
         if self.opening_pull_request() || self.has_active_pipeline() {
             return false;
         }
+
         let mut slots = self.slots();
         if slots.busy() {
             return false;
         }
+
         slots.closed = true;
+
         true
     }
 
@@ -3121,11 +3306,13 @@ impl Runner {
                 released.push(slot.release());
             }
         }
+
         // The agents are gone first, so nothing they report lands after the end. `closed`
         // drops their events anyway. Stop pipelines before the synchronous git cleanup loop so
         // an in-flight `TurnEnded` callback cannot advance a pipeline while closing.
         drop(released);
         self.stop_all_pipelines();
+
         // Their runs end here, with no turn's end or Stop to close what they asked: what
         // the engineer was told of waits for nobody any more (issue #286).
         self.close_all_requests();
@@ -3229,6 +3416,7 @@ impl Runner {
         let (release, gate) = std::sync::mpsc::channel();
         let (held, reached) = std::sync::mpsc::channel();
         *lock(&self.merge_gate) = Some(MergeGate { gate, held });
+
         (release, reached)
     }
 
@@ -3251,6 +3439,7 @@ impl Runner {
         let (release, gate) = std::sync::mpsc::channel();
         let (held, reached) = std::sync::mpsc::channel();
         *lock(&self.kept_gate) = Some(MergeGate { gate, held });
+
         (release, reached)
     }
 
@@ -3319,12 +3508,14 @@ fn followed_notes(of: &str, followed: &Run) -> Result<Vec<String>> {
             "{of} is a review: follow up the run it reviews"
         )));
     }
+
     // Its thread ended with it, and a follow-up would merge nothing.
     if state.header.analysis.is_some() {
         return Err(Error::BadRequest(format!(
             "{of} is an analysis: analyze again to go on"
         )));
     }
+
     // A draft is no turn of its thread: a follow-up of it would start a thread whose
     // history is the draft alone.
     if let Some(remember) = &state.header.remember {
@@ -3333,6 +3524,7 @@ fn followed_notes(of: &str, followed: &Run) -> Result<Vec<String>> {
             remember.of
         )));
     }
+
     Ok(state.header.notes.clone())
 }
 

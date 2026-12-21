@@ -393,6 +393,7 @@ impl Slot {
         if !self.can_park() {
             return false;
         }
+
         if self.author.is_none()
             && let Some(run) = self.run.clone()
         {
@@ -403,10 +404,12 @@ impl Slot {
                 reviewed: false,
             });
         }
+
         let Some(author) = &mut self.author else {
             return false;
         };
         author.reviewed |= review;
+
         true
     }
 
@@ -417,10 +420,13 @@ impl Slot {
         let Some(author) = self.author.take() else {
             return Released::default();
         };
+
         let released = self.release_agent();
+
         self.agent = author.agent;
         self.run = Some(author.run);
         self.generation = author.generation;
+
         released
     }
 
@@ -430,10 +436,12 @@ impl Slot {
         if self.making || self.advancing || self.launching {
             return true;
         }
+
         let Some(run) = &self.run else {
             return false;
         };
         let state = run.state();
+
         // Between two stages `decide` has moved the chain on to the next one, so it names
         // another stage than the run that ended. A stage whose agent failed to start ended
         // with the chain still on it: no stage follows that one.

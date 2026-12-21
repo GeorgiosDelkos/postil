@@ -3,15 +3,18 @@ use super::*;
 #[test]
 fn a_caller_waits_for_git_work_another_does_in_the_run_s_worktree() {
     use std::sync::Arc;
+
     let temp = crate::testing::TempDir::new("run-wait-while");
     let run = Arc::new(create(&runs_in(&temp), "p"));
     run.state().after_busy = true;
+
     let (done, waited) = std::sync::mpsc::channel();
     let waiter = Arc::clone(&run);
     let handle = std::thread::spawn(move || {
         let state = waiter.wait_while(|state| state.after_busy);
         done.send(state.after_claimed).unwrap();
     });
+
     assert!(
         waited.recv_timeout(Duration::from_millis(100)).is_err(),
         "still waiting"
@@ -59,6 +62,7 @@ fn no_run_is_numbered_past_the_last_number() {
     let temp = crate::testing::TempDir::new("run-number-overflow");
     let dir = runs_in(&temp);
     fs::write(dir.join("active.lock"), u64::MAX.to_string()).unwrap();
+
     let error = Run::create(&dir, InThread::New, None, |_| Ok(opening("p")))
         .err()
         .unwrap();
@@ -68,6 +72,7 @@ fn no_run_is_numbered_past_the_last_number() {
     );
     assert_eq!(run_numbers(&dir).unwrap(), Vec::<u64>::new());
     fs::write(dir.join("active.lock"), (u64::MAX - 1).to_string()).unwrap();
+
     let run = create(&dir, "p");
     assert_eq!(run.state().header.id, format!("R{}", u64::MAX));
 }
@@ -88,6 +93,7 @@ fn one_update_s_many_outputs_are_kept_to_a_call_s_bound() {
         })
         .sum();
     assert!(sizes <= MAX_CALL_OUTPUT + 100, "{sizes}");
+
     let Some(Output::Text { text }) = kept.last() else {
         panic!("a note of what was left out");
     };
@@ -95,6 +101,7 @@ fn one_update_s_many_outputs_are_kept_to_a_call_s_bound() {
         text,
         &format!("… ({} more outputs left out of the log)", 300 - 16)
     );
+
     // One output past the bound alone is kept: it is capped already.
     let one = outputs(vec![block(0)], Path::new("/work"));
     assert_eq!(one.len(), 1);
@@ -122,6 +129,7 @@ fn tool_output_and_each_side_of_a_diff_are_kept_to_a_bound() {
     };
     assert!(text.len() <= MAX_OUTPUT + 64, "{}", text.len());
     assert!(text.ends_with(&format!("({} bytes in all, cut here)", big.len())));
+
     let Output::Diff {
         path,
         old_text,
@@ -138,6 +146,7 @@ fn tool_output_and_each_side_of_a_diff_are_kept_to_a_bound() {
     );
     assert!(new_text.len() <= MAX_OUTPUT + 64);
     assert_eq!(capped("short".to_owned()), "short");
+
     // The bound is far above an edit a person reviews: 60 KB is kept whole, and a cut
     // output keeps at least that much.
     let edit = "x".repeat(60_000);
@@ -162,10 +171,12 @@ fn a_whole_file_edit_past_the_cap_keeps_the_change() {
     };
     let (old, new) = (lines("let before = 1;"), lines("let after = 2;"));
     assert!(old.len() > MAX_OUTPUT);
+
     let (old_cut, new_cut) = capped_diff(Some(old), new);
     let old_cut = old_cut.unwrap();
     assert!(old_cut.contains("let before = 1;"), "{old_cut}");
     assert!(new_cut.contains("let after = 2;"), "{new_cut}");
+
     let expected = |changed: &str| {
         format!(
             "… (5997 lines as before)\nlet line_5997 = 5997;\nlet line_5998 = 5998;\n\
@@ -187,6 +198,7 @@ fn a_whole_file_edit_past_the_cap_keeps_the_change() {
         new_cut,
         "… (19998 lines as before)\nsame\nsame\nend\nmore\n"
     );
+
     let (old_cut, new_cut) = capped_diff(Some(tail.clone()), format!("first\n{tail}"));
     assert_eq!(
         old_cut.unwrap(),
@@ -196,11 +208,13 @@ fn a_whole_file_edit_past_the_cap_keeps_the_change() {
         new_cut,
         "first\nsame\nsame\nsame\n… (19998 lines as before)\n"
     );
+
     // Lines both ends could claim are claimed once: a line added to a run of the same line.
     let same = "x\n".repeat(40_000);
     let (old_cut, new_cut) = capped_diff(Some(same.clone()), format!("{same}x\n"));
     assert_eq!(old_cut.unwrap(), "… (39997 lines as before)\nx\nx\nx\n");
     assert_eq!(new_cut, "… (39997 lines as before)\nx\nx\nx\nx\n");
+
     // Sides under the cap are kept whole, however much they share.
     let shared = "same\n".repeat(10);
     let (old_cut, new_cut) = capped_diff(
@@ -209,9 +223,11 @@ fn a_whole_file_edit_past_the_cap_keeps_the_change() {
     );
     assert_eq!(old_cut.unwrap(), format!("{shared}a\n{shared}"));
     assert_eq!(new_cut, format!("{shared}b\n{shared}"));
+
     // Sides under the cap are kept whole, and a new file is cut as any output.
     let (old_cut, new_cut) = capped_diff(Some("a\n".to_owned()), "b\n".to_owned());
     assert_eq!((old_cut.as_deref(), new_cut.as_str()), (Some("a\n"), "b\n"));
+
     let (none, cut) = capped_diff(None, "x".repeat(MAX_OUTPUT + 1));
     assert!(none.is_none());
     assert!(cut.ends_with("cut here)"));
@@ -222,6 +238,7 @@ fn debug_output_names_the_run_but_never_shows_its_prompt() {
     let temp = crate::testing::TempDir::new("run-debug");
     let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
+
     let run = create(&dir, "secret prompt");
     run.record(Entry::Thought {
         text: "secret thought".to_owned(),
@@ -240,8 +257,10 @@ fn after_a_failed_write_the_log_is_not_written_again_and_the_run_says_so() {
     let temp = crate::testing::TempDir::new("run-log");
     let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
+
     let run = create(&dir, "p");
     let written = fs::read(&run.file).unwrap();
+
     // A log that refuses writes, as a full disk would.
     run.state().log = Some(std::io::BufWriter::new(File::open(&run.file).unwrap()));
 
@@ -286,12 +305,14 @@ fn a_cancelled_run_is_recorded_as_cancelled_once() {
     let temp = crate::testing::TempDir::new("run-ledger");
     let runs = temp.path().join("runs");
     fs::create_dir_all(&runs).unwrap();
+
     let file = temp.path().join("usage.jsonl");
     let run = create_with_ledger(&runs, &file);
 
     run.record(Entry::Ended {
         reason: StopReason::Cancelled,
     });
+
     // A second end (a forced stop racing the agent's own) records nothing more.
     run.record(Entry::Failed {
         error: "late".to_owned(),
@@ -308,9 +329,11 @@ fn a_usage_record_that_cannot_be_written_becomes_the_run_s_problem() {
     let temp = crate::testing::TempDir::new("run-ledger-refused");
     let runs = temp.path().join("runs");
     fs::create_dir_all(&runs).unwrap();
+
     // A directory where the ledger file should be: opening it for appending fails.
     let file = temp.path().join("usage.jsonl");
     fs::create_dir_all(&file).unwrap();
+
     let run = create_with_ledger(&runs, &file);
 
     run.record(Entry::Failed {
@@ -333,16 +356,19 @@ fn a_report_asked_for_again_parts_the_reply_and_its_turns_count_together() {
     let temp = crate::testing::TempDir::new("run-report-asked");
     let runs = temp.path().join("runs");
     fs::create_dir_all(&runs).unwrap();
+
     let file = temp.path().join("usage.jsonl");
     let run = create_with_ledger(&runs, &file);
     let usd = |amount| UsageCost {
         amount,
         currency: "USD".to_owned(),
     };
+
     let tokens = |input| PromptUsage {
         input_tokens: Some(input),
         ..PromptUsage::default()
     };
+
     let said = |text: &str| Entry::Message {
         text: text.to_owned(),
         message: None,
@@ -350,6 +376,7 @@ fn a_report_asked_for_again_parts_the_reply_and_its_turns_count_together() {
 
     run.record(said("One review still runs."));
     assert!(run.state().may_ask_for_report());
+
     // A prompt that could not be sent asks nothing, and logs nothing.
     assert!(!run.record_report_asked("unsent".to_owned(), Some(tokens(99)), None, || false));
     assert!(run.state().may_ask_for_report());
@@ -360,6 +387,7 @@ fn a_report_asked_for_again_parts_the_reply_and_its_turns_count_together() {
         || true,
     ));
     assert!(!run.state().may_ask_for_report(), "once a run");
+
     // No message id: without the ask between them, the two would read as one.
     run.record(said("All done."));
     assert_eq!(run.state().reply(), "One review still runs.\n\nAll done.");
@@ -373,6 +401,7 @@ fn a_report_asked_for_again_parts_the_reply_and_its_turns_count_together() {
         None,
         &runs,
     );
+
     let records = ledger::read(&file).unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].tokens.input_tokens, Some(15));
@@ -383,6 +412,7 @@ fn a_report_asked_for_again_parts_the_reply_and_its_turns_count_together() {
     assert!(!run.record_report_asked("late".to_owned(), None, None, || {
         panic!("an ended run sends no prompt")
     }));
+
     let asks = run
         .state()
         .entries
@@ -399,6 +429,7 @@ fn a_turn_asked_to_stop_is_stopped_whatever_its_agent_answers() {
     let temp = crate::testing::TempDir::new("run-stop-end-turn");
     let runs = temp.path().join("runs");
     fs::create_dir_all(&runs).unwrap();
+
     let end = |reason| {
         Event::TurnEnded(TurnEnd::Stopped {
             reason,
@@ -406,6 +437,7 @@ fn a_turn_asked_to_stop_is_stopped_whatever_its_agent_answers() {
             cost: None,
         })
     };
+
     let ended = |run: &Run| {
         run.state()
             .entries
@@ -439,12 +471,15 @@ fn a_run_the_engineer_stopped_is_not_asked_for_its_report() {
     let temp = crate::testing::TempDir::new("run-stop-asked");
     let runs = temp.path().join("runs");
     fs::create_dir_all(&runs).unwrap();
+
     let logged = create(&runs, "p");
     logged.record(Entry::CancelRequested);
     assert!(!logged.state().may_ask_for_report());
+
     let asked = create(&runs, "p");
     asked.state().cancel_asked = Some(Instant::now());
     assert!(!asked.state().may_ask_for_report());
+
     // A Stop that comes after the reply was read, before the ask, sends no prompt.
     let late = create(&runs, "p");
     late.state().cancel_asked = Some(Instant::now());
@@ -468,6 +503,7 @@ fn a_turn_s_cost_is_the_session_cost_less_what_earlier_turns_cost() {
         amount,
         currency: "USD".to_owned(),
     };
+
     let turn = |baseline, cost| {
         RunUsage {
             cost_baseline: baseline,
@@ -479,8 +515,10 @@ fn a_turn_s_cost_is_the_session_cost_less_what_earlier_turns_cost() {
     };
     assert_eq!(turn(None, usd(1.5)), Some(1.5));
     assert_eq!(turn(Some(usd(1.0)), usd(1.5)), Some(0.5));
+
     // A meter that went down cannot say what this turn cost.
     assert_eq!(turn(Some(usd(1.2)), usd(1.0)), None);
+
     let euros = UsageCost {
         amount: 2.0,
         currency: "EUR".to_owned(),
@@ -496,10 +534,12 @@ fn a_turn_s_cost_is_the_session_cost_less_what_earlier_turns_cost() {
     usage.record_turn(None, Some(usd(0.02)));
     assert_eq!(usage.turn_cost().map(|c| c.amount), Some(0.02));
     assert!((usage.session_cost().unwrap().amount - 0.07).abs() < 1e-12);
+
     // A second turn of the same run, its author asked again for its report, adds to the first;
     // one in another currency replaces it.
     usage.record_turn(None, Some(usd(0.01)));
     assert!((usage.turn_cost().unwrap().amount - 0.03).abs() < 1e-12);
+
     let euros_now = UsageCost {
         amount: 0.5,
         currency: "EUR".to_owned(),
@@ -556,11 +596,13 @@ fn a_message_goes_on_across_the_calls_that_land_in_its_sentence() {
     let temp = crate::testing::TempDir::new("run-across");
     let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
+
     let run = create(&dir, "p");
     let message = |text: &str, id: &str| Entry::Message {
         text: text.to_owned(),
         message: Some(id.to_owned()),
     };
+
     let tool = |id: &str| Entry::Tool {
         id: id.to_owned(),
         title: "Read".to_owned(),
@@ -590,6 +632,7 @@ fn a_message_goes_on_across_the_calls_that_land_in_its_sentence() {
     ] {
         run.record(entry);
     }
+
     assert_eq!(
         run.state().reply(),
         "Four reviewers are running. All of them.\n\n```json\n{}\n```\n\n**Done**\n\n```json\n[]\n```"
@@ -609,8 +652,10 @@ fn a_turn_ends_on_a_refusal_only_when_the_agent_said_nothing_after_it() {
         let dir = temp.path().join("runs");
         dirs.borrow_mut().push(temp);
         fs::create_dir_all(&dir).unwrap();
+
         create(&dir, "p")
     };
+
     let options = || {
         serde_json::from_str::<Vec<Choice>>(
             r#"[{"id":"allow-always-domain","name":"Yes, always allow example.com for this project","kind":"allow_always"},{"id":"allow-once","name":"Yes, allow once","kind":"allow_once"},{"id":"reject-once","name":"No, and tell Grok what to do differently","kind":"reject_once"},{"id":"reject-always-domain","name":"No, never allow example.com for this project","kind":"reject_always"}]"#,
@@ -623,14 +668,17 @@ fn a_turn_ends_on_a_refusal_only_when_the_agent_said_nothing_after_it() {
         title: Some("Fetch: https://example.com/".to_owned()),
         options: options(),
     };
+
     let answer = |request: usize, option: &str| Entry::Answer {
         request,
         option: Some(option.to_owned()),
     };
+
     let message = |text: &str| Entry::Message {
         text: text.to_owned(),
         message: None,
     };
+
     let refused = "`Fetch: https://example.com/`".to_owned();
 
     let run = fresh("run");
@@ -638,6 +686,7 @@ fn a_turn_ends_on_a_refusal_only_when_the_agent_said_nothing_after_it() {
     run.record(permission(0));
     run.record(answer(0, "reject-once"));
     assert_eq!(run.state().stopped_on_refusal(), Some(refused.clone()));
+
     // Said something after it: the turn ended as the agent meant it to.
     run.record(message("I may not fetch, so"));
     assert_eq!(run.state().stopped_on_refusal(), None);
@@ -661,9 +710,11 @@ fn a_turn_ends_on_a_refusal_only_when_the_agent_said_nothing_after_it() {
         assert!(again.record_go_on_asked(None, None, |what| what == refused));
         assert_eq!(again.state().stopped_on_refusal(), None, "a new turn");
     }
+
     again.record(permission(GO_ON_LIMIT));
     again.record(answer(GO_ON_LIMIT, "reject-once"));
     assert_eq!(again.state().stopped_on_refusal(), None, "past the limit");
+
     // A prompt that could not be sent logs nothing.
     let unsent = fresh("unsent");
     unsent.record(permission(0));
@@ -690,8 +741,10 @@ fn a_turn_that_went_on_past_a_refusal_did_not_end_on_it() {
         let dir = temp.path().join("runs");
         dirs.borrow_mut().push(temp);
         fs::create_dir_all(&dir).unwrap();
+
         create(&dir, "p")
     };
+
     let options = || {
         serde_json::from_str::<Vec<Choice>>(
             r#"[{"id":"allow-always-domain","name":"Yes, always allow example.com for this project","kind":"allow_always"},{"id":"allow-once","name":"Yes, allow once","kind":"allow_once"},{"id":"reject-once","name":"No, and tell Grok what to do differently","kind":"reject_once"},{"id":"reject-always-domain","name":"No, never allow example.com for this project","kind":"reject_always"}]"#,
@@ -704,10 +757,12 @@ fn a_turn_that_went_on_past_a_refusal_did_not_end_on_it() {
         title: Some("Fetch: https://example.com/".to_owned()),
         options: options(),
     };
+
     let answer = |request: usize, option: &str| Entry::Answer {
         request,
         option: Some(option.to_owned()),
     };
+
     let refused = "`Fetch: https://example.com/`".to_owned();
 
     // The refused call's own failure, reported after the answer, is no step past it.
@@ -725,6 +780,7 @@ fn a_turn_that_went_on_past_a_refusal_did_not_end_on_it() {
         exit: None,
     });
     assert_eq!(failed.state().stopped_on_refusal(), Some(refused.clone()));
+
     // Work on another call after it: the turn went on, and its cancel was not the refusal's.
     failed.record(Entry::ToolUpdate {
         id: "call-9".to_owned(),
@@ -777,11 +833,13 @@ fn an_unreadable_notice_mid_message_does_not_split_the_reply() {
     let temp = crate::testing::TempDir::new("run-unreadable");
     let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
+
     let run = create(&dir, "p");
     let message = |text: &str| Entry::Message {
         text: text.to_owned(),
         message: None,
     };
+
     let unreadable: Entry = serde_json::from_str(
         r#"{"kind":"unreadable","problem":"a reply to no request of Postil's (id \"skills-reload\")"}"#,
     )
@@ -793,11 +851,13 @@ fn an_unreadable_notice_mid_message_does_not_split_the_reply() {
     ] {
         run.record(entry);
     }
+
     let reply = run.state().reply();
     assert_eq!(
         reply,
         "```json\n{\"test\": \"assert late_fee(date(2026, 1, 1), None, date(2026, 1, 8)) == 0\"}\n```"
     );
+
     let block: serde_json::Value = crate::review::last_json_block(&reply).unwrap();
     assert_eq!(
         block["test"],
@@ -812,11 +872,13 @@ fn an_unreadable_notice_keeps_messages_with_their_own_ids_apart() {
     let temp = crate::testing::TempDir::new("run-unreadable-ids");
     let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
+
     let run = create(&dir, "p");
     let message = |text: &str, id: &str| Entry::Message {
         text: text.to_owned(),
         message: Some(id.to_owned()),
     };
+
     let unreadable = || Entry::Unreadable {
         problem: "odd".to_owned(),
     };
@@ -831,6 +893,7 @@ fn an_unreadable_notice_keeps_messages_with_their_own_ids_apart() {
     ] {
         run.record(entry);
     }
+
     assert_eq!(run.state().reply(), "First.\n\nSecond. Still second.");
 }
 
@@ -839,12 +902,14 @@ fn the_work_holds_each_finished_call_s_last_diffs_and_the_reply_by_message() {
     let temp = crate::testing::TempDir::new("run-work");
     let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
+
     let run = create(&dir, "p");
     let diff = |after: &str| Output::Diff {
         path: "a.rs".to_owned(),
         old_text: None,
         new_text: after.to_owned(),
     };
+
     let tool = |id: &str, status, output| Entry::Tool {
         id: id.to_owned(),
         title: "Edit".to_owned(),
@@ -855,6 +920,7 @@ fn the_work_holds_each_finished_call_s_last_diffs_and_the_reply_by_message() {
         command: None,
         exit: None,
     };
+
     let message = |text: &str, id: &str| Entry::Message {
         text: text.to_owned(),
         message: Some(id.to_owned()),
@@ -936,6 +1002,7 @@ fn a_snapshot_point_is_recorded_once_and_only_while_the_run_is_live() {
     let temp = crate::testing::TempDir::new("run-snap");
     let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
+
     let run = create(&dir, "p");
     let points = |run: &Run| {
         run.state()
@@ -944,6 +1011,7 @@ fn a_snapshot_point_is_recorded_once_and_only_while_the_run_is_live() {
             .filter(|entry| matches!(entry, Entry::Snapshot { .. }))
             .count()
     };
+
     // A forced stop and the agent's last event may both end a run: one snapshot after.
     run.record_snapshot(Point::After, "a1".to_owned());
     run.record_snapshot(Point::After, "a2".to_owned());
@@ -964,13 +1032,16 @@ fn entries_and_the_run_s_end_keep_their_times_and_an_older_log_has_none() {
     let temp = crate::testing::TempDir::new("run-times");
     let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
+
     let run = create(&dir, "p");
     let before = now_secs();
+
     run.record(Entry::Started);
     assert_eq!(run.view(0).ended_at, None, "still live");
     run.record(Entry::Ended {
         reason: StopReason::EndTurn,
     });
+
     let after = now_secs();
     let ended = run.view(0).ended_at.expect("the end has a time");
     assert!(
@@ -987,8 +1058,10 @@ fn entries_and_the_run_s_end_keep_their_times_and_an_older_log_has_none() {
             "the kind is first: {line}"
         );
     }
+
     let read = Run::read(&file).unwrap().view(0);
     assert_eq!(read.ended_at, Some(ended));
+
     let json = serde_json::to_value(&read).unwrap();
     assert_eq!(json["entries"][0]["kind"], "started");
     assert!(json["entries"][0]["at"].as_u64().unwrap() >= before);
@@ -997,8 +1070,10 @@ fn entries_and_the_run_s_end_keep_their_times_and_an_older_log_has_none() {
     let mut older: String = written.lines().next().unwrap().to_owned();
     older.push_str("\n{\"kind\":\"started\"}\n{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n");
     fs::write(&file, older).unwrap();
+
     let old = Run::read(&file).unwrap().view(0);
     assert_eq!((old.status, old.ended_at), (Status::Ended, None));
+
     let json = serde_json::to_value(&old).unwrap();
     assert_eq!(json["entries"][0], serde_json::json!({ "kind": "started" }));
 }
@@ -1010,6 +1085,7 @@ fn a_finding_s_memory_is_written_when_it_has_one_and_a_log_of_another_version_is
     let temp = crate::testing::TempDir::new("run-memory");
     let dir = temp.path().join("runs");
     fs::create_dir_all(&dir).unwrap();
+
     let finding = |memory: Option<&str>| Finding {
         id: "F1".to_owned(),
         note: None,
@@ -1020,12 +1096,14 @@ fn a_finding_s_memory_is_written_when_it_has_one_and_a_log_of_another_version_is
         memory: memory.map(str::to_owned),
         verdict: None,
     };
+
     let run = create(&dir, "p");
     run.record(Entry::Findings {
         findings: vec![finding(Some("mem_01A")), finding(None)],
         problem: None,
     });
     drop(run);
+
     let file = dir.join("R1.jsonl");
     let written = fs::read_to_string(&file).unwrap();
     let (head, entries) = written.split_once('\n').unwrap();
@@ -1038,6 +1116,7 @@ fn a_finding_s_memory_is_written_when_it_has_one_and_a_log_of_another_version_is
         entries.contains(r#""fix":null}]"#),
         "no memory, no field: {entries}"
     );
+
     let read = |file: &Path| -> Vec<Option<String>> {
         Run::read(file)
             .unwrap()
@@ -1057,8 +1136,10 @@ fn a_finding_s_memory_is_written_when_it_has_one_and_a_log_of_another_version_is
     for version in [9, 11] {
         let other = head.replace(r#""version":10"#, &format!(r#""version":{version}"#));
         assert_ne!(other, head);
+
         let file = dir.join(format!("V{version}.jsonl"));
         fs::write(&file, format!("{other}\n")).unwrap();
+
         let problem = Run::read(&file).unwrap_err();
         let wanted = format!("it is version {version}, and this build of Postil reads version 10");
         assert!(problem.contains(&wanted), "{problem}");
@@ -1076,10 +1157,13 @@ fn a_call_s_growing_output_is_recorded_to_a_bound_and_then_at_its_end() {
         let update: SessionUpdate = serde_json::from_value(json).unwrap();
         run.record_event(Event::Update(update), Vec::new(), None, root);
     };
+
     let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
+
     update(serde_json::json!({
         "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "kind": "execute",
     }));
+
     let mut so_far = String::new();
     for _ in 0..40 {
         so_far.push_str(&"x".repeat(MAX_OUTPUT / 4));
@@ -1087,11 +1171,13 @@ fn a_call_s_growing_output_is_recorded_to_a_bound_and_then_at_its_end() {
             "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": text(&so_far),
         }));
     }
+
     so_far.push_str("end");
     update(serde_json::json!({
         "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": text(&so_far),
         "status": "completed",
     }));
+
     let state = run.state();
     let sizes: Vec<usize> = state
         .entries
@@ -1115,8 +1201,10 @@ fn a_call_s_growing_output_is_recorded_to_a_bound_and_then_at_its_end() {
         "{kept} bytes in {} updates",
         sizes.len()
     );
+
     // Kept until the bound, so a call that streams is seen growing for a while.
     assert!(sizes.len() > 16, "{sizes:?}");
+
     let calls = state.tool_calls();
     let [Output::Text { text }] = calls[0].1 else {
         panic!("{:?}", calls[0].1);
@@ -1140,7 +1228,9 @@ fn a_call_past_the_bound_that_ends_with_no_output_shows_its_last() {
         let update: SessionUpdate = serde_json::from_value(json).unwrap();
         run.record_event(Event::Update(update), Vec::new(), None, root);
     };
+
     let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
+
     update(serde_json::json!({
         "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "kind": "execute",
     }));
@@ -1150,9 +1240,11 @@ fn a_call_past_the_bound_that_ends_with_no_output_shows_its_last() {
             "sessionUpdate": "tool_call_update", "toolCallId": "t1", "content": text(&shown),
         }));
     }
+
     update(serde_json::json!({
         "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
     }));
+
     let state = run.state();
     let calls = state.tool_calls();
     let [Output::Text { text }] = calls[0].1 else {
@@ -1172,10 +1264,13 @@ fn a_call_s_growing_diff_is_recorded_to_a_bound() {
         let update: SessionUpdate = serde_json::from_value(json).unwrap();
         run.record_event(Event::Update(update), Vec::new(), None, root);
     };
+
     let path = root.join("a.rs");
+
     update(serde_json::json!({
         "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit", "kind": "edit",
     }));
+
     // Each update: a path of a few bytes, and two sides of a quarter of the bound each.
     let side = "x".repeat(MAX_OUTPUT / 4);
     for n in 0..40 {
@@ -1187,6 +1282,7 @@ fn a_call_s_growing_diff_is_recorded_to_a_bound() {
             }],
         }));
     }
+
     let recorded = run
         .state()
         .entries
@@ -1213,11 +1309,13 @@ fn a_tool_update_that_repeats_its_call_s_output_is_kept_without_it() {
         let update: SessionUpdate = serde_json::from_value(json).unwrap();
         run.record_event(Event::Update(update), Vec::new(), None, root);
     };
+
     let text = |text: &str| serde_json::json!([{ "type": "content", "content": { "type": "text", "text": text } }]);
     update(serde_json::json!({
         "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "kind": "execute",
         "content": text("a"),
     }));
+
     // The whole output again, then more of it, then that again with the status.
     for (content, status) in [("a", None), ("a\nb", None), ("a\nb", Some("completed"))] {
         update(serde_json::json!({
@@ -1225,6 +1323,7 @@ fn a_tool_update_that_repeats_its_call_s_output_is_kept_without_it() {
             "status": status,
         }));
     }
+
     let outputs: Vec<Option<usize>> = run
         .state()
         .entries
@@ -1237,6 +1336,7 @@ fn a_tool_update_that_repeats_its_call_s_output_is_kept_without_it() {
         })
         .collect();
     assert_eq!(outputs, [None, Some(0), None]);
+
     // What the call shows is its last output, and it ended.
     let state = run.state();
     let calls = state.tool_calls();
@@ -1269,6 +1369,7 @@ fn a_context_fill_needs_both_counts_and_a_window_of_some_size() {
     );
     assert_eq!(fill(Some(62), None), None);
     assert_eq!(fill(None, Some(100)), None);
+
     // A window of no size says nothing: no fill can be read from it.
     assert_eq!(fill(Some(0), Some(0)), None);
 }
@@ -1283,6 +1384,7 @@ fn a_kept_session_s_context_fill_shows_until_the_agent_reports_and_stays_out_of_
         ..RunUsage::default()
     };
     assert_eq!(usage.context().map(|fill| fill.used), Some(45));
+
     // The ledger records what this turn reported: nothing yet.
     assert_eq!((usage.context_used, usage.context_size), (None, None));
     usage.record_update(Some(90), Some(100), None);
@@ -1299,6 +1401,7 @@ fn a_run_s_open_requests_are_its_unanswered_ones_while_it_waits() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
+
     let started = run.state().started_at();
     assert!(started.abs_diff(before) <= 5, "{started} {before}");
     run.record(Entry::Started);
@@ -1315,16 +1418,19 @@ fn a_run_s_open_requests_are_its_unanswered_ones_while_it_waits() {
         fields: serde_json::json!({}),
         tool_call: None,
     });
+
     let permission = OpenRequest {
         number: 0,
         kind: RequestKind::Permission,
         title: "a tool call".to_owned(),
     };
+
     let question = OpenRequest {
         number: 1,
         kind: RequestKind::Question,
         title: "Which one?".to_owned(),
     };
+
     assert_eq!(run.state().open_request(), Some(permission.clone()));
     assert_eq!(run.state().open_request_numbered(1), Some(question.clone()));
     assert_eq!(run.state().open_request_numbered(2), None);
