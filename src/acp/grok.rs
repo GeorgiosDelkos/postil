@@ -58,6 +58,7 @@ pub(super) fn remove_empty_session(sessions: &Path, id: &str) -> io::Result<bool
     if !plain {
         return Ok(false);
     }
+
     let mut found = Vec::new();
     for group in fs::read_dir(sessions)? {
         let group = group?;
@@ -69,9 +70,11 @@ pub(super) fn remove_empty_session(sessions: &Path, id: &str) -> io::Result<bool
             found.push(folder);
         }
     }
+
     let [folder] = found.as_slice() else {
         return Ok(false);
     };
+
     let mut files = Vec::new();
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
@@ -84,10 +87,12 @@ pub(super) fn remove_empty_session(sessions: &Path, id: &str) -> io::Result<bool
         }
         files.push(entry.path());
     }
+
     for file in files {
         fs::remove_file(file)?;
     }
     fs::remove_dir(folder)?;
+
     Ok(true)
 }
 
@@ -103,6 +108,7 @@ mod tests {
         for file in files {
             fs::write(folder.join(file), "{}").unwrap();
         }
+
         folder
     }
 
@@ -130,6 +136,7 @@ mod tests {
         for odd in ["", ".", "..", "../01a2-empty", "01a2-empty/summary.json"] {
             assert!(!remove_empty_session(store, odd).unwrap(), "{odd}");
         }
+
         assert!(remove_empty_session(store, "01a2-empty").unwrap());
         assert!(!empty.exists());
         assert!(other.join("summary.json").exists());
@@ -139,6 +146,7 @@ mod tests {
         fs::create_dir(nested.join("terminal")).unwrap();
         assert!(!remove_empty_session(store, "01a2-nested").unwrap());
         assert!(nested.exists());
+
         let twice = session(store, group, "01a2-twice", &["summary.json"]);
         session(store, "%2Ftmp%2Fother", "01a2-twice", &["summary.json"]);
         assert!(!remove_empty_session(store, "01a2-twice").unwrap());
@@ -153,6 +161,7 @@ mod tests {
         let elsewhere = session(dir.path(), "elsewhere", "01a2-target", &["summary.json"]);
         fs::create_dir_all(store.join("g")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, store.join("g").join("01a2-target")).unwrap();
+
         assert!(!remove_empty_session(&store, "01a2-target").unwrap());
         assert!(elsewhere.join("summary.json").exists());
 
@@ -162,6 +171,7 @@ mod tests {
             folder.join("system_prompt.txt"),
         )
         .unwrap();
+
         assert!(!remove_empty_session(&store, "01a2-linked-file").unwrap());
         assert!(folder.join("summary.json").exists());
     }
