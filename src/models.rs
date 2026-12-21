@@ -140,8 +140,11 @@ impl ModelProber {
                     if keep {
                         return state.entries[command].report.clone();
                     }
+
                     let probe = state.next_probe;
+
                     state.next_probe += 1;
+
                     let entry = Cached {
                         probe,
                         updated: Instant::now(),
@@ -150,13 +153,16 @@ impl ModelProber {
                     };
                     state.entries.insert(command.to_owned(), entry);
                     to_start.push((command.to_owned(), probe));
+
                     ModelReport::Loading
                 })
                 .collect()
         };
+
         for (command, probe) in &to_start {
             self.start(command, *probe);
         }
+
         reports
     }
 
@@ -192,6 +198,7 @@ impl ModelProber {
             if !still_current {
                 return;
             }
+
             let started = |stopper: Stopper| keep_stopper(&shared, &key, probe, stopper);
             let report = probe_fn(&key, &search_path, &started);
             store(&shared, &key, probe, report);
@@ -303,7 +310,9 @@ impl ProbeDir {
         use std::os::unix::fs::DirBuilderExt as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
+
         let pid = std::process::id();
+
         for _ in 0..16 {
             let seq = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!("postil-models-{pid}-{seq}"));
@@ -315,6 +324,7 @@ impl ProbeDir {
                 Err(error) => return Err(error),
             }
         }
+
         Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             "could not create a unique model probe directory",
@@ -354,6 +364,7 @@ fn probe_models(command: &str, search_path: &OsStr, started: &dyn Fn(Stopper)) -
         Err(error) => return failed(error_chain(&error)),
     };
     started(starting.stopper());
+
     match starting.open_session(None) {
         Ok(Opened { agent, .. }) => ModelReport::Ready {
             current: agent.model().map(str::to_owned),
@@ -394,6 +405,7 @@ mod tests {
             *lock(&counter) += 1;
             probe(command)
         });
+
         (prober, calls)
     }
 
@@ -457,6 +469,7 @@ mod tests {
         });
         prober.query(&["a"]);
         first_running.recv().unwrap();
+
         let first = lock(&prober.threads).pop().unwrap();
 
         prober.rescan();
@@ -476,6 +489,7 @@ mod tests {
         let path = std::env::var_os("PATH").expect("PATH is set");
         let (started, agent_running) = mpsc::channel::<()>();
         let started = Mutex::new(started);
+
         // The probe's report, which `close` drops from the prober along with its entry.
         let (reported, report) = mpsc::channel::<ModelReport>();
         let reported = Mutex::new(reported);
@@ -486,6 +500,7 @@ mod tests {
             };
             let report = probe_models(c, p, &tell);
             lock(&reported).send(report.clone()).unwrap();
+
             report
         });
 
@@ -495,9 +510,11 @@ mod tests {
             .expect("the agent starts");
         prober.close();
         prober.join_probes();
+
         let ModelReport::Failed { error } = report.recv().unwrap() else {
             panic!("a stopped probe fails");
         };
+
         // Stopped, it exited: not "did not answer initialize within 30 s", its timeout.
         assert_eq!(error, "the agent exited without a message");
     }

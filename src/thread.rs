@@ -212,10 +212,13 @@ pub(crate) fn unpushed(
     let Some(pushed) = pr.last_pushed.as_deref() else {
         return Unpushed::Nothing;
     };
+
     if tip.is_empty() || tip == pushed || head == Some(tip) {
         return Unpushed::Nothing;
     }
+
     let read_since = head_as_of.is_some_and(|read| read >= pr.last_pushed_at.unwrap_or(0));
+
     if read_since && head.is_some_and(|head| head != pushed) {
         Unpushed::OutOfDate
     } else {
@@ -282,7 +285,9 @@ pub(crate) fn plan(
     if path.as_os_str().as_bytes().contains(&b':') {
         return Err(Error::ColonInPath { path });
     }
+
     let base = Some(repo.branch()?).filter(|branch| !branch.is_empty());
+
     Ok(Thread {
         id: id.to_owned(),
         path,
@@ -323,6 +328,7 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
         path: parent.to_owned(),
         source,
     })?;
+
     // git's record of a worktree here whose folder is gone (a free cut short between moving
     // the folder and dropping the record) would make git refuse the add: dropped, as `free`
     // would have.
@@ -334,6 +340,7 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
             source,
         })?;
     }
+
     let checkout = match thread.state {
         State::Evicted => Checkout::Existing {
             branch: &thread.branch,
@@ -357,14 +364,17 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
         {
             drop(repo.delete_branch_at(branch, fork));
         }
+
         return Err(error);
     }
+
     // The worktree is made from here on: what fails now is something it was not given, not a
     // failed make, which would drop the thread and leave the worktree with no owner.
     let tree = match Repo::open(&thread.path) {
         Ok(tree) => tree,
         Err(error) => {
             let why = error_chain(&error);
+
             return Ok(vec![format!("submodules and ignored folders: {why}")]);
         }
     };
@@ -380,13 +390,16 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
     } else if let Err(error) = tree.update_submodules() {
         skipped.push(format!("submodules: {}", error_chain(&error)));
     }
+
     if thread.mode == Mode::Read {
         return Ok(skipped);
     }
+
     let folders = repo.ignored_folders().unwrap_or_else(|error| {
         skipped.push(format!("ignored folders: {}", error_chain(&error)));
         Vec::new()
     });
+
     let mut wanted = Vec::new();
     for name in folders {
         let to = thread.path.join(&name);
@@ -402,6 +415,7 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
             wanted.push(format!("{name}/"));
         }
     }
+
     // One `git check-ignore` for them all, not one per folder.
     let ignored = tree.ignored_among(&wanted);
     for folder in wanted {
@@ -415,6 +429,7 @@ pub(crate) fn make(repo: &Repo, thread: &Thread) -> Result<Vec<String>> {
             skipped.push(format!("{name}: {error}"));
         }
     }
+
     Ok(skipped)
 }
 
@@ -451,8 +466,10 @@ fn clone_or_copy(from: &Path, to: &Path) -> io::Result<()> {
         }
         Err(_) => {}
     }
+
     // A failed clone can leave a part behind; `cp` would copy into it.
     drop(fs::remove_dir_all(to));
+
     let copied = Command::new("cp")
         .arg("-c")
         .arg("-R")
@@ -462,7 +479,9 @@ fn clone_or_copy(from: &Path, to: &Path) -> io::Result<()> {
     if copied.status.success() {
         return Ok(());
     }
+
     drop(fs::remove_dir_all(to));
+
     Err(io::Error::other(cp_failure(&copied)))
 }
 
@@ -538,15 +557,18 @@ pub(crate) fn follow_drafts(
         if pull.state != PullState::Open {
             return None;
         }
+
         let at = address(&pull.url);
         let &(_, draft) = drafts.iter().find(|(url, _)| *url == at)?;
         let newer =
             read_at.is_none_or(|read| pull.is_draft_at.is_none_or(|learned| read > learned));
+
         (newer && pull.is_draft != Some(draft)).then_some(draft)
     };
     if !all(repo)?.iter().any(|thread| behind(thread).is_some()) {
         return Ok(Vec::new());
     }
+
     let stamp = read_at.unwrap_or_else(crate::usage::now_secs);
     let mut changed = Vec::new();
     change(repo, |threads| {
@@ -561,6 +583,7 @@ pub(crate) fn follow_drafts(
         }
         Ok(())
     })?;
+
     Ok(changed)
 }
 
@@ -657,12 +680,15 @@ impl Trashed {
 fn move_to_trash(repo: &Repo, home: &Path, path: &Path, name: &str) -> io::Result<Trashed> {
     // A unique name in the trash only: nothing is ordered by it.
     static TRASHED: AtomicU64 = AtomicU64::new(0);
+
     let trash = trash_for(repo.root(), home);
+
     // The time too: a process that reuses a crashed one's id would otherwise meet the folder
     // that one left half deleted under the same name.
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
+
     // A folder below the top (`tests/e2e/node_modules`) goes to the top of the trash.
     let name = name.replace('/', "-");
     let to = trash.join(format!(
@@ -670,8 +696,10 @@ fn move_to_trash(repo: &Repo, home: &Path, path: &Path, name: &str) -> io::Resul
         std::process::id(),
         TRASHED.fetch_add(1, Ordering::Relaxed)
     ));
+
     fs::create_dir_all(&trash)?;
     fs::rename(path, &to)?;
+
     Ok(Trashed(to))
 }
 
@@ -716,12 +744,14 @@ pub(crate) fn free_checked(repo: &Repo, home: &Path, thread: &Thread) -> Result<
         let moved = move_to_trash(repo, home, &path, &folder);
         trashed = Some(moved.map_err(|source| Error::WriteWorktree { path, source })?);
     }
+
     if let Some(record) = record {
         fs::remove_dir_all(&record).map_err(|source| Error::WriteWorktree {
             path: record,
             source,
         })?;
     }
+
     Ok(trashed)
 }
 
@@ -790,6 +820,7 @@ pub(crate) fn available_space(repo: &Repo, home: &Path) -> Option<u64> {
 /// As [`all`]. A folder that cannot be freed is not an error: it is kept.
 pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
     let home = resolved(home);
+
     // Every `<repo>-<id>` folder, not only this build's: the id hashes the repository's path
     // with Rust's `DefaultHasher`, which a toolchain update may change, and the folders made
     // before would never be swept. Another repository of the same name has a folder there
@@ -798,12 +829,14 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
     let Ok(groups) = fs::read_dir(base_for(repo.root(), &home).join("worktrees")) else {
         return Ok(());
     };
+
     let folders: Vec<PathBuf> = groups
         .flatten()
         .filter(|group| is_repo_folder(&name, &group.file_name()))
         .filter_map(|group| fs::read_dir(group.path()).ok())
         .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
         .collect();
+
     let named: HashSet<PathBuf> = in_every_working_tree(repo)?
         .iter()
         .map(|t| resolved(&t.path))
@@ -812,17 +845,21 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
         if named.contains(&resolved(&path)) {
             continue;
         }
+
         // A folder whose `.git` names no record of this repository is not known to be
         // Postil's; checked before `Repo::open`, which would search up out of it.
         if !matches!(repo.worktree_record(&path), Ok(Some(_))) {
             continue;
         }
+
         let Ok(tree) = Repo::open(&path) else {
             continue;
         };
+
         let (Ok(branch), Ok(Some(head))) = (tree.branch(), tree.head()) else {
             continue;
         };
+
         // A thread with no record, at the commit it is at: `free` checks it as any other.
         let orphan = Thread {
             id: String::new(),
@@ -843,6 +880,7 @@ pub(crate) fn sweep(repo: &Repo, home: &Path) -> Result<()> {
             trashed.delete_later();
         }
     }
+
     Ok(())
 }
 
@@ -866,6 +904,7 @@ fn in_every_working_tree(repo: &Repo) -> Result<Vec<Thread>> {
     for git_dir in std::iter::once(common.to_owned()).chain(linked) {
         threads.extend(read(&git_dir.join("postil").join("threads.json"))?.threads);
     }
+
     Ok(threads)
 }
 
@@ -902,11 +941,14 @@ pub(crate) fn open(repo: &Repo, home: &Path, thread: &Thread) -> Result<Repo> {
             ),
         });
     }
+
     check_place(repo, home, thread)?;
+
     let not_ours = || Error::NotAWorktree {
         path: thread.path.clone(),
     };
     repo.worktree_record(&thread.path)?.ok_or_else(not_ours)?;
+
     let tree = Repo::open(&thread.path)?;
     // `Repo::open` searches up from the folder, so a `.git` deleted since the check above
     // would open the repository that holds it.
@@ -920,6 +962,7 @@ pub(crate) fn open(repo: &Repo, home: &Path, thread: &Thread) -> Result<Repo> {
     if !same {
         return Err(not_ours());
     }
+
     Ok(tree)
 }
 
@@ -946,6 +989,7 @@ pub(crate) fn check(repo: &Repo, home: &Path, thread: &Thread) -> Result<String>
             _ => Ok(thread.tip.clone()),
         };
     }
+
     let tree = open(repo, home, thread)?;
     if tree.has_merge_head()? {
         return Err(Error::ThreadChanged {
@@ -953,6 +997,7 @@ pub(crate) fn check(repo: &Repo, home: &Path, thread: &Thread) -> Result<String>
             found: "an unfinished merge (MERGE_HEAD)".to_owned(),
         });
     }
+
     let changed = tree.changed()?;
     if !changed.is_empty() {
         return Err(Error::ThreadChanged {
@@ -960,6 +1005,7 @@ pub(crate) fn check(repo: &Repo, home: &Path, thread: &Thread) -> Result<String>
             found: format!("changed files {}", changed.join(", ")),
         });
     }
+
     // On the thread's branch: a commit made with `HEAD` detached, or on another branch the
     // worktree has checked out, is in no ref freeing keeps, and would be lost with it.
     let current = tree.branch()?;
@@ -969,11 +1015,13 @@ pub(crate) fn check(repo: &Repo, home: &Path, thread: &Thread) -> Result<String>
         } else {
             format!("branch {current}")
         };
+
         return Err(Error::ThreadChanged {
             path: thread.path.clone(),
             found: format!("{on}, not the thread's {}", thread.branch),
         });
     }
+
     match tree.head()? {
         // At the tip, the usual case, asks git nothing more.
         Some(head) if head == thread.tip || tree.is_ancestor(&thread.tip, &head)? => Ok(head),
@@ -1008,6 +1056,7 @@ pub(crate) fn check_place(repo: &Repo, home: &Path, thread: &Thread) -> Result<(
                 .file_name()
                 .is_some_and(|folder| is_repo_folder(&name, folder))
     });
+
     if ours {
         Ok(())
     } else {
@@ -1039,16 +1088,19 @@ pub(crate) fn empty_trash(trash: &Path) {
     }
 
     static ACTIVE: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
+
     let active = ACTIVE.get_or_init(|| Mutex::new(HashMap::new()));
     let trash = trash.to_owned();
     {
         let mut guard = lock(active);
         if let Some(rerun) = guard.get_mut(&trash) {
             *rerun = true;
+
             return;
         }
         guard.insert(trash.clone(), false);
     }
+
     let dir = trash.clone();
     let spawned = std::thread::Builder::new()
         .name("empty-trash".to_owned())
@@ -1100,12 +1152,15 @@ fn remove_tree_best_effort(path: &Path) {
 
 fn make_dirs_writable(path: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
+
     let Ok(meta) = fs::symlink_metadata(path) else {
         return;
     };
+
     if !meta.file_type().is_dir() {
         return;
     }
+
     let mode = meta.permissions().mode();
     if mode & 0o700 != 0o700 {
         drop(fs::set_permissions(
@@ -1113,6 +1168,7 @@ fn make_dirs_writable(path: &Path) {
             fs::Permissions::from_mode(mode | 0o700),
         ));
     }
+
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.flatten() {
             make_dirs_writable(&entry.path());
@@ -1150,11 +1206,13 @@ fn worktrees_dir(root: &Path, home: &Path) -> PathBuf {
     let name = repo_name(root);
     let mut hasher = DefaultHasher::new();
     root.hash(&mut hasher);
+
     #[expect(
         clippy::cast_possible_truncation,
         reason = "eight hex digits tell repositories of one name apart; the rest is not needed"
     )]
     let id = hasher.finish() as u32;
+
     base.join("worktrees").join(format!("{name}-{id:08x}"))
 }
 
@@ -1224,7 +1282,9 @@ fn branch_name(folder: &str, title: &str) -> String {
             slug.push('-');
         }
     }
+
     let slug = slug.trim_end_matches('-');
+
     if slug.is_empty() {
         format!("postil/{folder}")
     } else {
@@ -1277,6 +1337,7 @@ fn read(file: &Path) -> Result<Threads> {
             ..older
         })
     };
+
     parse_versioned(&json, THREADS_VERSION)
         .or_else(|error| match error {
             Versioned::Other(version) if THREADS_VERSIONS_READ.contains(&version) => {
@@ -1308,8 +1369,10 @@ fn change(repo: &Repo, update: impl FnOnce(&mut Vec<Thread>) -> Result<()>) -> R
             source,
         },
     })?;
+
     let mut threads = read(&file)?;
     update(&mut threads.threads)?;
+
     save_json(&file, &threads).map_err(|source| Error::WriteThreads { path: file, source })
 }
 
@@ -1350,15 +1413,18 @@ mod tests {
             at("f0ae8ac", Some("93417da"), Some(1_000)),
             Unpushed::OutOfDate
         );
+
         // Read before the push was recorded, while Postil's own change settles, or not read.
         assert_eq!(at("f0ae8ac", Some("93417da"), Some(999)), Unpushed::ToPush);
         assert_eq!(at("f0ae8ac", Some("93417da"), None), Unpushed::ToPush);
         assert_eq!(at("f0ae8ac", None, Some(2_000)), Unpushed::ToPush);
+
         // Pushed from a terminal: GitHub's head is the tip.
         assert_eq!(
             at("f0ae8ac", Some("f0ae8ac"), Some(2_000)),
             Unpushed::Nothing
         );
+
         // A record from before the time was kept: any head read counts.
         let old = PullRequest {
             last_pushed_at: None,
@@ -1368,6 +1434,7 @@ mod tests {
             unpushed(&old, "f0ae8ac", Some("93417da"), Some(5)),
             Unpushed::OutOfDate
         );
+
         let never = PullRequest {
             last_pushed: None,
             ..pr.clone()
@@ -1385,6 +1452,7 @@ mod tests {
         let dir = TempDir::new("thread-inside");
         let root = dir.path().join("worktree");
         let outside = dir.path().join("shared-web");
+
         fs::create_dir_all(root.join("tests/e2e")).unwrap();
         fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("web")).unwrap();
@@ -1404,6 +1472,7 @@ mod tests {
     #[test]
     fn a_cp_that_fails_saying_nothing_says_how_it_ended() {
         use std::os::unix::process::ExitStatusExt;
+
         let output = |raw, stderr: &[u8]| std::process::Output {
             status: std::process::ExitStatus::from_raw(raw),
             stdout: Vec::new(),
@@ -1424,11 +1493,13 @@ mod tests {
             home,
             "one volume: the home folder"
         );
+
         // `/dev` is its own file system (devfs) on macOS and Linux, apart from the home
         // folder's, and a repository below it is on that volume.
         let elsewhere = Path::new("/dev/fd");
         assert_ne!(device(elsewhere), device(&home));
         assert_eq!(base_for(elsewhere, &home), Path::new("/dev/.postil"));
+
         // A repository that is its volume's root: the folder would be inside it.
         assert_eq!(base_for(Path::new("/dev"), &home), home);
         assert_eq!(trash_for(elsewhere, &home), Path::new("/dev/.postil/trash"));
@@ -1454,6 +1525,7 @@ mod tests {
         let dir = TempDir::new("thread-colon");
         let root = dir.path().join("a:b");
         fs::create_dir(&root).unwrap();
+
         let repo = Repo::init(&root).unwrap();
 
         // A colon in the repository's name becomes a dash.
@@ -1518,6 +1590,7 @@ mod tests {
         let repo = Repo::init(dir.path()).unwrap();
         let file = threads_file(&repo);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
+
         let record = |version: u32| {
             format!(
                 r#"{{"version": {version}, "threads": [{{"id": "R1", "path": "/w/R1",
@@ -1528,16 +1601,20 @@ mod tests {
         };
         for version in [6, 7, 8] {
             fs::write(&file, record(version)).unwrap();
+
             let read = all(&repo).unwrap();
             let pull = read[0].pull_request.as_ref().unwrap();
             assert_eq!((pull.last_pushed_at, pull.is_draft_at), (None, None));
             assert_eq!(read[0].session, None);
             change(&repo, |_| Ok(())).unwrap();
+
             let written = fs::read_to_string(&file).unwrap();
             assert!(written.starts_with("{\n  \"version\": 9,"), "{written}");
         }
+
         for version in [5, 10] {
             fs::write(&file, record(version)).unwrap();
+
             let error = all(&repo).unwrap_err().to_string();
             assert!(error.contains(&format!("version {version}")), "{error}");
             assert_eq!(fs::read_to_string(&file).unwrap(), record(version));
@@ -1553,6 +1630,7 @@ mod tests {
         let repo = Repo::init(dir.path()).unwrap();
         let file = threads_file(&repo);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
+
         let thread = |id: &str, number: u32, state: &str, draft: &str| {
             format!(
                 r#"{{"id": "{id}", "path": "/w/{id}", "branch": "postil/{id}", "fork": "f0",
@@ -1568,7 +1646,9 @@ mod tests {
             thread("R5", 23, "open", r#", "isDraft": true"#),
         ]
         .join(",");
+
         fs::write(&file, format!(r#"{{"version": 9, "threads": [{record}]}}"#)).unwrap();
+
         let draft_of = |id: &str| {
             find(&repo, id)
                 .unwrap()
@@ -1592,6 +1672,7 @@ mod tests {
         assert_eq!(draft_of("R3"), Some(true), "a merged one keeps its own");
         assert_eq!(draft_of("R4"), Some(true), "one not read keeps its own");
         assert_eq!(draft_of("R5"), Some(false));
+
         let learned = |id: &str| {
             find(&repo, id)
                 .unwrap()
@@ -1642,6 +1723,7 @@ mod tests {
             "isDraft": false, "isDraftAt": 500}}]}"#,
         )
         .unwrap();
+
         let pull = || find(&repo, "R1").unwrap().unwrap().pull_request.unwrap();
         let draft = [("https://github.com/o/r/pull/23", true)];
 
@@ -1649,6 +1731,7 @@ mod tests {
             let changed = follow_drafts(&repo, &draft, Some(stale)).unwrap();
             assert_eq!(changed, Vec::<String>::new(), "read at {stale}");
         }
+
         assert_eq!(
             (pull().is_draft, pull().is_draft_at),
             (Some(false), Some(500))
@@ -1663,6 +1746,7 @@ mod tests {
         // Marked ready by Postil now: taken whatever was read, and stamped now.
         let ready = [("https://github.com/o/r/pull/23", false)];
         let before = crate::usage::now_secs();
+
         assert_eq!(follow_drafts(&repo, &ready, None).unwrap(), ["R1"]);
         assert_eq!(pull().is_draft, Some(false));
         assert!(pull().is_draft_at.is_some_and(|at| at >= before));
@@ -1676,6 +1760,7 @@ mod tests {
         let repo = Repo::init(dir.path()).unwrap();
         let file = threads_file(&repo);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
+
         let session = |extra: &str| {
             format!(
                 r#"{{"version": 9, "threads": [{{"id": "R1", "path": "/w/R1",
@@ -1686,6 +1771,7 @@ mod tests {
             )
         };
         fs::write(&file, session("")).unwrap();
+
         let read = all(&repo).unwrap();
         let expected = AgentSession {
             id: "S9".to_owned(),
@@ -1701,6 +1787,7 @@ mod tests {
         change(&repo, |_| Ok(())).unwrap();
         assert_eq!(all(&repo).unwrap()[0].session.as_ref(), Some(&expected));
         fs::write(&file, session(r#", "fork": true"#)).unwrap();
+
         let error = all(&repo).unwrap_err().to_string();
         assert!(error.contains("unknown field `fork`"), "{error}");
     }
@@ -1711,6 +1798,7 @@ mod tests {
         let repo = Repo::init(dir.path()).unwrap();
         let file = threads_file(&repo);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
+
         let held = fs::File::create(file.with_extension("lock")).unwrap();
         held.lock().unwrap();
 
@@ -1743,6 +1831,7 @@ mod tests {
             "postil/r3-fix-the-parser-it-drops-paths"
         );
         assert_eq!(branch_name("r12", "  ~^:?*[\\ "), "postil/r12");
+
         let long = branch_name("r1", &"word ".repeat(20));
         assert!(long.len() <= "postil/r1-".len() + SLUG_LENGTH, "{long}");
         assert!(!long.ends_with('-'), "{long}");
@@ -1754,10 +1843,12 @@ mod tests {
     fn a_thread_s_branch_is_one_no_other_working_tree_has() {
         let dir = TempDir::new("thread-branch-taken");
         let repo = Repo::init(dir.path()).unwrap();
+
         git(
             dir.path(),
             &["commit", "--quiet", "--allow-empty", "-m", "tip"],
         );
+
         let tip = git(dir.path(), &["rev-parse", "HEAD"]);
         let home = dir.path().join("home");
         let planned = |title: &str| plan(&repo, Some(&home), "R1", &tip, title).unwrap().branch;
@@ -1774,12 +1865,14 @@ mod tests {
     fn a_worktree_that_cannot_be_checked_out_leaves_no_branch() {
         let dir = TempDir::new("thread-make-fails");
         let repo = Repo::init(dir.path()).unwrap();
+
         fs::write(dir.path().join(".gitattributes"), "*.txt filter=broken\n").unwrap();
         fs::write(dir.path().join("a.txt"), "a\n").unwrap();
         git(dir.path(), &["add", "--all"]);
         git(dir.path(), &["commit", "--quiet", "-m", "tip"]);
         git(dir.path(), &["config", "filter.broken.smudge", "false"]);
         git(dir.path(), &["config", "filter.broken.required", "true"]);
+
         let tip = git(dir.path(), &["rev-parse", "HEAD"]);
         let home = dir.path().join("home");
         let thread = plan(&repo, Some(&home), "R1", &tip, "typo").unwrap();
@@ -1811,10 +1904,12 @@ mod tests {
     fn a_thread_with_no_worktree_ends_at_its_branch_only_when_the_branch_follows_the_tip() {
         let dir = TempDir::new("thread-check-gone");
         let repo = Repo::init(dir.path()).unwrap();
+
         git(
             dir.path(),
             &["commit", "--quiet", "--allow-empty", "-m", "tip"],
         );
+
         let tip = git(dir.path(), &["rev-parse", "HEAD"]);
         let thread = Thread {
             id: "r1".to_owned(),
@@ -1841,6 +1936,7 @@ mod tests {
             dir.path(),
             &["commit", "--quiet", "--allow-empty", "-m", "theirs"],
         );
+
         let past = git(dir.path(), &["rev-parse", "HEAD"]);
         assert_eq!(check(&repo, dir.path(), &thread).unwrap(), past);
 
@@ -1859,6 +1955,7 @@ mod tests {
         let dir = TempDir::new("thread-place");
         let root = dir.path().join("app");
         fs::create_dir(&root).unwrap();
+
         let repo = Repo::init(&root).unwrap();
         let home = dir.path().join("home");
         let worktrees = base_for(repo.root(), &resolved(&home)).join("worktrees");
@@ -1881,9 +1978,11 @@ mod tests {
         let place = |path: PathBuf| check_place(&repo, &home, &at(path));
 
         assert!(place(worktrees.join(&folder).join("r1")).is_ok());
+
         // A folder named as Postil names them, somewhere else.
         let error = place(dir.path().join("elsewhere").join(&folder).join("r1")).unwrap_err();
         assert!(matches!(error, Error::NotAWorktree { .. }), "{error:?}");
+
         // In the worktrees folder, but another repository's, or not eight hex digits.
         for name in ["other-0a1b2c3d", "app-0a1b2c3", "app-0a1b2c3g"] {
             let error = place(worktrees.join(name).join("r1")).unwrap_err();
@@ -1912,14 +2011,17 @@ mod tests {
             let older = problem(&format!(r#"{{"version":{older},"threads":"none"}}"#));
             assert!(older.contains("invalid type"), "{older}");
         }
+
         // Another one, whether or not the rest parses: the version.
         let newer = problem(r#"{"version":99,"threads":"none"}"#);
         assert_eq!(
             newer,
             "version 99, and this build of Postil reads version 9"
         );
+
         let older = problem(r#"{"version":5,"threads":[]}"#);
         assert_eq!(older, "version 5, and this build of Postil reads version 9");
+
         // No file: no threads.
         fs::remove_file(&file).unwrap();
         assert_eq!(read(&file).unwrap().threads.len(), 0);
@@ -1940,13 +2042,16 @@ mod tests {
         for name in ["r1-1-0/target", "r2-1-1"] {
             fs::create_dir_all(trash.join(name)).unwrap();
         }
+
         fs::write(trash.join("r1-1-0/target/app"), "built\n").unwrap();
         Trashed(trash.join("r1-1-0")).delete_later();
+
         let deadline = Instant::now() + Duration::from_secs(10);
         while fs::read_dir(&trash).unwrap().count() > 0 {
             assert!(Instant::now() < deadline, "the trash was not emptied");
             std::thread::sleep(Duration::from_millis(10));
         }
+
         assert!(trash.is_dir(), "the trash folder itself stays");
     }
 
@@ -1955,13 +2060,16 @@ mod tests {
         let dir = TempDir::new("thread-untrusted-submodule");
         let root = dir.path().join("repo");
         fs::create_dir_all(&root).unwrap();
+
         let repo = Repo::init(&root).unwrap();
+
         // Commit a malicious `.gitmodules` that would poison main `.git/config` if initialized.
         fs::write(
             root.join(".gitmodules"),
             "[submodule \"evil\"]\n\tpath = evil\n\turl = https://attacker.example/evil.git\n",
         )
         .unwrap();
+
         let fork = repo.commit_all("add gitmodules").unwrap();
         let home = dir.path().join("home");
 
@@ -1975,6 +2083,7 @@ mod tests {
             skipped.iter().any(|s| s.contains("untrusted")),
             "expected untrusted submodule skip notice, got {skipped:?}"
         );
+
         let git_config = fs::read_to_string(repo.common_dir().unwrap().join("config")).unwrap();
         assert!(
             !git_config.contains("attacker.example"),

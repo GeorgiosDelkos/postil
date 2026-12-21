@@ -91,10 +91,12 @@ impl TryFrom<RawLayout> for Layout {
                 ))
             }
         };
+
         let RawLayout { sidebar, tray, map } = raw;
         within("file list", sidebar, &SIDEBAR)?;
         within("tray", tray, &TRAY)?;
         within("map", map, &MAP)?;
+
         Ok(Self { sidebar, tray, map })
     }
 }
@@ -158,6 +160,7 @@ mod tests {
         let layout = layout(300, 460, 520).unwrap();
         save(&file, &layout).unwrap();
         assert_eq!(load(&file), layout);
+
         let json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(
             json,
@@ -169,6 +172,7 @@ mod tests {
     fn widths_outside_their_range_are_refused_and_their_limits_allowed() {
         let dir = TempDir::new("layout-range");
         let file = dir.path().join("layout.json");
+
         for (sidebar, tray, map, expected) in [
             (
                 179,
@@ -209,6 +213,7 @@ mod tests {
         ] {
             assert_eq!(layout(sidebar, tray, map), Err(expected.to_owned()));
         }
+
         save(&file, &layout(180, 280, 320).unwrap()).unwrap();
         assert_eq!(load(&file), layout(180, 280, 320).unwrap());
         save(&file, &layout(480, 720, 960).unwrap()).unwrap();
@@ -231,6 +236,7 @@ mod tests {
             fs::write(&file, contents).unwrap();
             assert_eq!(load(&file), Layout::default(), "{contents}");
         }
+
         let layout = layout(200, 320, 400).unwrap();
         save(&file, &layout).unwrap();
         assert_eq!(load(&file), layout);
@@ -264,6 +270,7 @@ mod tests {
         let dir = TempDir::new("layout-bytes");
         let file = dir.path().join("layout.json");
         save(&file, &Layout::default()).unwrap();
+
         let expected =
             "{\n  \"version\": 2,\n  \"sidebar\": 248,\n  \"tray\": 320,\n  \"map\": 400\n}\n";
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);

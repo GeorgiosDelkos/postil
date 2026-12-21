@@ -168,10 +168,12 @@ impl Context {
             .skip(first)
             .take(range.end + CONTEXT_LINES - first)
             .collect();
+
         let shifted = LineRange {
             start: range.start - first,
             end: range.end - first,
         };
+
         (shifted.end <= window.len()).then(|| Self::around(&window, shifted))
     }
 
@@ -196,10 +198,12 @@ impl Context {
         let above = top
             .checked_sub(self.before.len())
             .and_then(|from| lines.get(from..top));
+
         let below = lines.get(range.end..range.end + self.after.len());
         let same = |side: &[String], there: Option<&[&str]>| {
             !side.is_empty() && there.is_some_and(|there| side.iter().eq(there.iter()))
         };
+
         usize::from(same(&self.before, above)) + usize::from(same(&self.after, below))
     }
 }
@@ -234,10 +238,12 @@ pub(crate) fn locate_in_context(
     let Some(context) = context.filter(|context| context.sides() > 0) else {
         return locate_lines(lines, snippet, last);
     };
+
     let at_last = is_at_lines(lines, snippet, last);
     if at_last && context.sides_at(lines, last) > 0 {
         return Some(last);
     }
+
     // At `last`, it has none of its context around it: it is not its own copy.
     let others: Vec<LineRange> = copies(lines, snippet)
         .filter(|&copy| copy != last)
@@ -245,12 +251,14 @@ pub(crate) fn locate_in_context(
     if !at_last && let [only] = others.as_slice() {
         return Some(*only);
     }
+
     let scored: Vec<(usize, LineRange)> = others
         .iter()
         .map(|&copy| (context.sides_at(lines, copy), copy))
         .collect();
     let best = scored.iter().map(|&(sides, _)| sides).max().unwrap_or(0);
     let mut winners = scored.iter().filter(|&&(sides, _)| sides == best);
+
     match (best, winners.next(), winners.next()) {
         (1.., Some(&(_, copy)), None) => Some(copy),
         _ => at_last.then_some(last),
@@ -266,11 +274,13 @@ pub(crate) fn locate_lines(lines: &[&str], snippet: &str, last: LineRange) -> Op
 
     let mut found = copies(lines, snippet);
     let first = found.next()?;
+
     // If `last` had matched, the fast path above would already have returned it; so a second
     // match here is always ambiguous.
     if found.next().is_some() {
         return None;
     }
+
     Some(first)
 }
 
@@ -287,6 +297,7 @@ fn copies<'a>(lines: &'a [&'a str], snippet: &'a str) -> impl Iterator<Item = Li
         .expect("a split has at least one part");
 
     let (pivot, pivot_line, count) = (pivot, *pivot_line, wanted.len());
+
     lines
         .iter()
         .enumerate()
@@ -349,6 +360,7 @@ mod tests {
                 for _ in 0..count {
                     lines.insert(at, "new".to_owned());
                 }
+
                 let expected = if at <= 3 {
                     Some(range(4 + count, 6 + count))
                 } else if at < 6 {
@@ -356,6 +368,7 @@ mod tests {
                 } else {
                     Some(range(4, 6))
                 };
+
                 let text = lines.join("\n");
                 let found = locate(&text, &snippet, range(4, 6));
                 assert_eq!(found, expected, "{count} at {at}");
@@ -365,11 +378,13 @@ mod tests {
         for at in 0..original.len() {
             let mut lines = original.clone();
             lines.remove(at);
+
             let expected = match at {
                 0..=2 => Some(range(3, 5)),
                 3..=5 => None,
                 _ => Some(range(4, 6)),
             };
+
             let found = locate(&lines.join("\n"), &snippet, range(4, 6));
             assert_eq!(found, expected, "{at}");
         }
@@ -381,10 +396,12 @@ mod tests {
         let text = "a\n}\nb\n}\nc\nd\ne\n}\n";
         assert_eq!(locate(text, "}", range(4, 4)), Some(range(4, 4)));
         assert_eq!(locate(text, "}", range(8, 8)), Some(range(8, 8)));
+
         // The note was on the `}` that is now on line 4 or 8 after lines moved: no way to
         // tell which, and the nearest copy (line 4) is the wrong one when two lines were
         // inserted above line 6.
         assert_eq!(locate(text, "}", range(6, 6)), None);
+
         // One copy left: it is the note's, wherever it moved.
         assert_eq!(locate("x\n}\n", "}", range(6, 6)), Some(range(2, 2)));
     }
@@ -405,14 +422,17 @@ mod tests {
                 "{snippet:?}"
             );
         }
+
         assert_eq!(
             locate("x\nab\ncd\n", "ab\ncd", range(7, 8)),
             Some(range(2, 3))
         );
+
         // The longest line where the snippet cannot start (too near the top), and copies that
         // overlap: no single copy.
         assert_eq!(locate("long line\nb\n", "a\nlong line", range(5, 6)), None);
         assert_eq!(locate("a\na\na\n", "a\na", range(7, 8)), None);
+
         // At the end of the file, the window ends with its last line.
         assert_eq!(
             locate("x\ny\nlong\n", "y\nlong", range(5, 6)),
@@ -428,6 +448,7 @@ mod tests {
         let snippet = format!("{}x", "\n".repeat(1_000));
         let text = "\n".repeat(1_000_000);
         let started = std::time::Instant::now();
+
         assert_eq!(locate(&text, &snippet, range(5, 1_005)), None);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(2),
@@ -463,6 +484,7 @@ mod tests {
             Context::around(&lines, range(6, 6)),
             context(&["d", "e"], &[])
         );
+
         // Read from the text only as far as the lines below.
         let text = "a\nb\nc\nd\ne\nf\n";
         for at in [range(1, 1), range(2, 3), range(5, 6), range(6, 6)] {
@@ -472,7 +494,9 @@ mod tests {
                 "{at:?}"
             );
         }
+
         assert_eq!(Context::around_text(text, range(6, 7)), None);
+
         // Lines are never shown by Debug.
         assert_eq!(
             format!("{:?}", context(&["secret"], &[])),
@@ -486,9 +510,11 @@ mod tests {
         assert!(was.agrees(&context(&["a", "b"], &["x", "y"])));
         assert!(was.agrees(&context(&["x", "y"], &["e", "f", "g"][..2])));
         assert!(!was.agrees(&context(&["x", "b"], &["e", "y"])));
+
         // Near the top of the file then: the lines it had are the ones just above now.
         let top = context(&["b"], &["e"]);
         assert!(top.agrees(&context(&["a", "b"], &["x"])));
+
         // A side with no lines tells nothing, and a context with none agrees with any.
         assert!(!context(&[], &["e"]).agrees(&context(&[], &["x"])));
         assert!(context(&[], &[]).agrees(&context(&["x"], &["y"])));
@@ -510,26 +536,31 @@ mod tests {
             locate_in_context(&lines, "}", range(3, 3), Some(&on_a())),
             Some(range(7, 7))
         );
+
         // The snippet alone keeps it on `b`'s.
         assert_eq!(locate_lines(&lines, "}", range(3, 3)), Some(range(3, 3)));
+
         // `a` last in the file now, with nothing below it: one side of its context is enough.
         let at_end = split("fn b() {\n    b();\n}\n\nfn a() {\n    a();\n}\n");
         assert_eq!(
             locate_in_context(&at_end, "}", range(3, 3), Some(&on_a())),
             Some(range(7, 7))
         );
+
         // Two other copies with as much of it: it stays, as the snippet alone would keep it.
         let two_others = split("x\n}\ny\nfn a() {\n    a();\n}\nfn a() {\n    a();\n}\n");
         assert_eq!(
             locate_in_context(&two_others, "}", range(2, 2), Some(&on_a())),
             Some(range(2, 2))
         );
+
         // Still `a`'s where it was: kept, though another copy has both sides too.
         let twice = split("fn a() {\n    a();\n}\n\nfn b() {\nfn a() {\n    a();\n}\n\nfn b() {\n");
         assert_eq!(
             locate_in_context(&twice, "}", range(3, 3), Some(&on_a())),
             Some(range(3, 3))
         );
+
         // One side of its context still around it: kept, as code near a note changes often.
         let edited = split("fn a() {\n    a();\n}\n// new\nfn b() {\n    b();\n}\n");
         assert_eq!(
@@ -548,28 +579,33 @@ mod tests {
             locate_in_context(&lines, "}", range(3, 3), Some(&on_a())),
             Some(range(5, 5))
         );
+
         // Only the line above it kept: still the one copy with a side of its context.
         let text = "x\ny\nfn a() {\n    a();\n}\n// moved\n\nfn b() {\n    b();\n}\n";
         assert_eq!(
             locate_in_context(&split(text), "}", range(3, 3), Some(&on_a())),
             Some(range(5, 5))
         );
+
         // Neither copy has any of it, or both as much: not guessed.
         let text = "x\n}\ny\nz\n}\nw\n";
         assert_eq!(
             locate_in_context(&split(text), "}", range(9, 9), Some(&on_a())),
             None
         );
+
         let text = format!("{TWO}{TWO}");
         assert_eq!(
             locate_in_context(&split(&text), "}", range(20, 20), Some(&on_a())),
             None
         );
+
         // One copy left: taken whatever its context, as without one.
         assert_eq!(
             locate_in_context(&split("q\n}\n"), "}", range(3, 3), Some(&on_a())),
             Some(range(2, 2))
         );
+
         // A context with no lines places as the snippet alone does.
         assert_eq!(
             locate_in_context(&lines, "}", range(3, 3), Some(&context(&[], &[]))),
@@ -581,6 +617,7 @@ mod tests {
     fn snippet_matches_whole_lines_only_and_ignores_line_endings() {
         assert_eq!(locate("ab\nb\n", "b", range(1, 1)), Some(range(2, 2)));
         assert_eq!(locate("ab\n", "b", range(1, 1)), None);
+
         let crlf = "a\r\nb\r\nc\r\n";
         assert_eq!(locate(crlf, "b\nc", range(1, 2)), Some(range(2, 3)));
         assert_eq!(

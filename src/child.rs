@@ -140,13 +140,16 @@ pub(crate) fn run(
             groups.running.insert(running.child.id());
         }
     }
+
     let deadline = Instant::now() + limits.timeout;
+
     // Without a thread to feed or drain it, the program would read an empty input or be taken
     // for one that timed out: it is stopped before it does anything, and that is the error.
     let (stdout, stderr) = match talk(&mut running.child, input, limits) {
         Ok(pipes) => pipes,
         Err(error) => {
             drop(running.end());
+
             return Outcome::NotStarted(io::Error::other(format!(
                 "could not start a thread to talk to it: {error}"
             )));
@@ -154,10 +157,13 @@ pub(crate) fn run(
     };
     let Some(status) = running.finish([&stdout, &stderr], deadline, limits.end_group) else {
         drop(running.end());
+
         return Outcome::TimedOut;
     };
+
     let (stdout, cut) = stdout.take();
     let (stderr, _) = stderr.take();
+
     Outcome::Exited(Exit {
         status: status.ok(),
         stdout,
@@ -199,9 +205,11 @@ impl Running<'_> {
     fn reaped(&mut self) -> Option<io::Result<ExitStatus>> {
         let mut groups = self.groups.map(lock);
         let status = self.child.try_wait().transpose()?;
+
         if let Some(groups) = &mut groups {
             groups.running.remove(&self.child.id());
         }
+
         Some(status)
     }
 
@@ -236,12 +244,15 @@ impl Running<'_> {
                 }
             }
         }
+
         if exited.is_some() {
             return exited;
         }
+
         if end_group {
             return Some(self.end());
         }
+
         loop {
             if let Some(status) = self.reaped() {
                 return Some(status);
@@ -265,8 +276,10 @@ fn talk(
             .name("child-stdin".to_owned())
             .spawn(move || drop(stdin.write_all(&bytes)))?;
     }
+
     let stdout = read_pipe(child.stdout.take(), limits.stdout)?;
     let stderr = read_pipe(child.stderr.take(), limits.stderr.unwrap_or(Keep::Head(0)))?;
+
     Ok((stdout, stderr))
 }
 
@@ -307,6 +320,7 @@ impl Held {
             bytes.drain(..bytes.len() - max);
             self.more = true;
         }
+
         (bytes, self.more)
     }
 }
@@ -349,6 +363,7 @@ fn read_pipe(pipe: Option<impl Read + Send + 'static>, keep: Keep) -> io::Result
                 drop(tx);
             })?;
     }
+
     Ok(PipeReader { held, keep, ended })
 }
 
@@ -434,6 +449,7 @@ mod tests {
     #[test]
     fn group_target_rejects_invalid_leaders_and_formats_valid_ones() {
         let max_pid = u32::try_from(i32::MAX).unwrap();
+
         assert_eq!(group_target(0), None);
         assert_eq!(group_target(1), None);
         assert_eq!(group_target(max_pid + 1), None);
@@ -460,6 +476,7 @@ mod tests {
         BufReader::new(guard.child.stdout.take().unwrap())
             .read_line(&mut pid_line)
             .unwrap();
+
         let grandchild_pid: u32 = pid_line
             .trim()
             .parse()
@@ -501,8 +518,10 @@ mod tests {
                 if self.0.is_empty() {
                     return Ok(0);
                 }
+
                 let bytes = self.0.remove(0)?;
                 buf[..bytes.len()].copy_from_slice(&bytes);
+
                 Ok(bytes.len())
             }
         }
@@ -512,10 +531,13 @@ mod tests {
             read_into(pipe, &held, Keep::Tail(max));
             lock(&held).take(Keep::Tail(max))
         }
+
         let (short, more) = read_tail(&mut &b"abc"[..], 10);
         assert_eq!((short.as_slice(), more), (&b"abc"[..], false));
+
         let (exact, more) = read_tail(&mut &b"0123456789"[..], 10);
         assert_eq!((exact.as_slice(), more), (&b"0123456789"[..], false));
+
         let (tail, more) = read_tail(&mut &b"0123456789abc"[..], 10);
         assert_eq!((tail.as_slice(), more), (&b"3456789abc"[..], true));
 

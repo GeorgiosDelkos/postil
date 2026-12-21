@@ -48,6 +48,7 @@ pub(crate) fn clone_folder(from: &Path, to: &Path) -> io::Result<()> {
     // pointers are valid, NUL-terminated strings for the whole call; `clonefile` only reads
     // them and keeps neither. The flags are a documented value.
     let status = unsafe { clonefile(from.as_ptr(), to.as_ptr(), CLONE_NOFOLLOW) };
+
     if status == 0 {
         Ok(())
     } else {
@@ -79,6 +80,7 @@ mod tests {
         fs::create_dir_all(from.join("debug/deps")).unwrap();
         fs::write(from.join("debug/deps/lib.rlib"), "built\n").unwrap();
         symlink("../outside.txt", from.join("link")).unwrap();
+
         let to = dir.path().join("clone");
 
         clone_folder(&from, &to).unwrap();
@@ -91,6 +93,7 @@ mod tests {
             fs::read_link(to.join("link")).unwrap(),
             Path::new("../outside.txt")
         );
+
         // A clone is a copy: writing it leaves the original as it was.
         fs::write(to.join("debug/deps/lib.rlib"), "rebuilt\n").unwrap();
         assert_eq!(
@@ -106,6 +109,7 @@ mod tests {
         let dir = TempDir::new("clone-exists");
         let from = dir.path().join("target");
         fs::create_dir_all(&from).unwrap();
+
         let to = dir.path().join("clone");
         fs::create_dir_all(&to).unwrap();
         fs::write(to.join("kept"), "x").unwrap();

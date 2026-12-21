@@ -182,6 +182,7 @@ pub(crate) fn read(reply: &str, root: &Path) -> Result<Report, String> {
             None => cut += 1,
         }
     }
+
     let mut kept_checks = Vec::new();
     for value in checks {
         if kept_checks.len() == MAX_CHECKS {
@@ -193,6 +194,7 @@ pub(crate) fn read(reply: &str, root: &Path) -> Result<Report, String> {
             None => cut += 1,
         }
     }
+
     Ok(Report {
         steps: kept_steps,
         checks: kept_checks,
@@ -210,6 +212,7 @@ fn step(value: &Value, root: &Path) -> Option<Step> {
     } else {
         None
     };
+
     let why = value.get("why").and_then(Value::as_str).unwrap_or_default();
     let why = if why.chars().count() > MAX_WHY {
         let kept: String = why.chars().take(MAX_WHY).collect();
@@ -217,10 +220,12 @@ fn step(value: &Value, root: &Path) -> Option<Step> {
     } else {
         why.to_owned()
     };
+
     let risk = value
         .get("risk")
         .and_then(|risk| Risk::deserialize(risk).ok())
         .unwrap_or(Risk::Eyes);
+
     Some(Step {
         path,
         lines,
@@ -241,7 +246,9 @@ fn check(value: &Value) -> Option<Check> {
     } else {
         command.to_owned()
     };
+
     let result = Claimed::deserialize(value.get("result")?).ok()?;
+
     (!command.is_empty()).then_some(Check { command, result })
 }
 
@@ -268,6 +275,7 @@ pub(crate) fn repo_path(raw: &str, root: &Path) -> Option<String> {
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
         }
     }
+
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
@@ -276,8 +284,10 @@ fn line_range(value: &Value) -> Option<LineRange> {
     let [start, end] = value.as_array()?.as_slice() else {
         return None;
     };
+
     let start = usize::try_from(start.as_u64()?).ok()?;
     let end = usize::try_from(end.as_u64()?).ok()?;
+
     (1 <= start && start <= end).then_some(LineRange { start, end })
 }
 
@@ -430,6 +440,7 @@ mod tests {
             report.cut, 0,
             "kept, and not counted: the ellipsis shows it"
         );
+
         let at_limit = "x".repeat(MAX_WHY);
         let block = json!({"steps": [{"path": "a.txt", "lines": [1, 1], "why": at_limit}]});
         assert_eq!(
@@ -489,6 +500,7 @@ mod tests {
         assert!(problem("```json\n{\"x\": 1}\n```").contains("no steps and no checks"));
         assert!(problem("```json\n{\"steps\": \"a\"}\n```").contains("steps are not a list"));
         assert!(problem("```json\n{\"checks\": {}}\n```").contains("checks are not a list"));
+
         // A later object that is no report does not hide the one before it.
         let reply = "```json\n{\"steps\": []}\n```\nI also set:\n```json\n{\"strict\": true}\n```";
         assert!(
@@ -496,6 +508,7 @@ mod tests {
             "{:?}",
             read(reply, dir.path()).err()
         );
+
         // An object with only one of the lists is a report.
         let report = read("```json\n{\"steps\": []}\n```", dir.path()).unwrap();
         assert_eq!((report.steps.len(), report.checks.len()), (0, 0));
@@ -515,8 +528,10 @@ mod tests {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
+
             usize::try_from(state % below as u64).expect("below a usize")
         };
+
         let numbers = [
             json!(0),
             json!(1),
@@ -527,6 +542,7 @@ mod tests {
             json!("2"),
             Value::Null,
         ];
+
         let paths = [
             json!("a.txt"),
             json!("./a.txt"),
@@ -572,6 +588,7 @@ mod tests {
         let dir = root("report-block");
         let block = |reply: &str| read(reply, dir.path()).unwrap().block;
         let object = "{\"checks\": []}";
+
         assert_eq!(
             block(&format!(
                 "Done.\n\n```json\n{object}\n```\nThen I ran ruff."

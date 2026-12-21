@@ -204,6 +204,7 @@ where
                  untrusted agent unsandboxed",
             ));
         }
+
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
             .map(PathBuf::from)
@@ -213,9 +214,11 @@ where
                     "HOME is unset; refusing to run untrusted agent without home credential denies",
                 )
             })?;
+
         let tmpdir = std::env::var_os("TMPDIR")
             .filter(|t| !t.is_empty())
             .map(PathBuf::from);
+
         let collected_args: Vec<OsString> = args
             .into_iter()
             .map(|arg| arg.as_ref().to_os_string())
@@ -228,19 +231,23 @@ where
             mode == SandboxMode::ReadOnly,
             allow_codex_auth_read,
         )?;
+
         let mut command = Command::new(SANDBOX_EXEC);
         command.arg("-p").arg(profile).arg("--").arg(program);
         command.args(&collected_args);
+
         // Keep untrusted npm/XDG caches isolated from `~/.npm` and `~/.cache` while still
         // reusing cached `npx` agent packages across untrusted runs.
         let cache_root = home.join(".postil/sandbox-cache");
         let npm_cache = cache_root.join("npm");
         let xdg_cache = cache_root.join("xdg");
+
         drop(std::fs::create_dir_all(&npm_cache));
         drop(std::fs::create_dir_all(&xdg_cache));
         command
             .env("NPM_CONFIG_CACHE", &npm_cache)
             .env("XDG_CACHE_HOME", &xdg_cache);
+
         return Ok(command);
     }
 
@@ -249,6 +256,7 @@ where
 
     let mut command = Command::new(program);
     command.args(args);
+
     Ok(command)
 }
 
@@ -352,17 +360,21 @@ fn push_worktree_allows(
         "(allow file-write* (subpath \"{}\"))",
         sbpl_escape(worktree_real)?
     ));
+
     let Some((gitdir, commondir)) = linked_git else {
         return Ok(());
     };
+
     let gitdir_real = canonical_or_raw(gitdir);
     lines.push(format!(
         "(allow file-write* (subpath \"{}\"))",
         sbpl_escape(&gitdir_real)?
     ));
+
     let Some(common) = commondir else {
         return Ok(());
     };
+
     let common_real = canonical_or_raw(common);
     for sub in ["objects", "refs", "logs"] {
         let target = Path::new(&common_real).join(sub);
@@ -371,6 +383,7 @@ fn push_worktree_allows(
             sbpl_escape(&target.to_string_lossy())?
         ));
     }
+
     for file in ["packed-refs", "packed-refs.lock"] {
         let target = Path::new(&common_real).join(file);
         lines.push(format!(
@@ -378,6 +391,7 @@ fn push_worktree_allows(
             sbpl_escape(&target.to_string_lossy())?
         ));
     }
+
     Ok(())
 }
 
@@ -399,6 +413,7 @@ fn push_worktree_denies(
     if worktree_real != worktree.to_string_lossy() {
         push_deny_rule(lines, "file-write*", "literal", &worktree.join(".git"))?;
     }
+
     let Some((gitdir, commondir)) = linked_git else {
         let dot_git = worktree.join(".git");
         if dot_git.is_dir() {
@@ -415,8 +430,10 @@ fn push_worktree_denies(
                 push_deny_rule(lines, "file-write*", "literal", &git_base.join(file))?;
             }
         }
+
         return Ok(());
     };
+
     // Canonicalize parents BEFORE joining potentially non-existent children (`hooks`, `config`,
     // `config.worktree`, `refs/replace`) so deny rules match the canonical allow prefixes above
     // even under `/var` or relative `commondir`.
@@ -426,6 +443,7 @@ fn push_worktree_denies(
     for file in ["config", "config.worktree", "commondir", "gitdir"] {
         push_deny_rule(lines, "file-write*", "literal", &gitdir_base.join(file))?;
     }
+
     if let Some(common) = commondir {
         let common_real = canonical_or_raw(common);
         let common_base = Path::new(&common_real);
@@ -438,6 +456,7 @@ fn push_worktree_denies(
             &common_base.join("refs/replace"),
         )?;
     }
+
     Ok(())
 }
 
@@ -452,11 +471,13 @@ fn push_home_denies(
         push_deny_rule(lines, "file-write*", "subpath", &target)?;
         push_ci_regex_deny(lines, "file-write*", &target, true)?;
     }
+
     for rel in DENIED_HOME_CONFIG_FILES {
         let target = Path::new(home_real).join(rel);
         push_deny_rule(lines, "file-write*", "literal", &target)?;
         push_ci_regex_deny(lines, "file-write*", &target, false)?;
     }
+
     // Deny credential reads (both raw and canonical paths so symlinked dotfiles like
     // `~/.ssh -> ~/dotfiles/ssh` are also blocked).
     for rel in DENIED_HOME_READ_DIRS {
@@ -467,6 +488,7 @@ fn push_home_denies(
             &Path::new(home_real).join(rel),
         )?;
     }
+
     for rel in DENIED_HOME_READ_FILES {
         push_deny_rule(
             lines,
@@ -475,6 +497,7 @@ fn push_home_denies(
             &Path::new(home_real).join(rel),
         )?;
     }
+
     if !allow_codex_auth_read {
         push_deny_rule(
             lines,
@@ -483,6 +506,7 @@ fn push_home_denies(
             &Path::new(home_real).join(".codex/auth.json"),
         )?;
     }
+
     Ok(())
 }
 
@@ -509,6 +533,7 @@ fn push_deny_rule(
             ));
         }
     }
+
     Ok(())
 }
 
@@ -519,11 +544,13 @@ fn linked_worktree_git_dirs(worktree: &Path) -> Option<(PathBuf, Option<PathBuf>
     if !dot_git.is_file() {
         return None;
     }
+
     let contents = std::fs::read_to_string(&dot_git).ok()?;
     let rel = contents.trim().strip_prefix("gitdir:")?.trim();
     if rel.is_empty() {
         return None;
     }
+
     let gitdir = if Path::new(rel).is_absolute() {
         PathBuf::from(rel)
     } else {
@@ -541,6 +568,7 @@ fn linked_worktree_git_dirs(worktree: &Path) -> Option<(PathBuf, Option<PathBuf>
                 gitdir.join(p)
             }
         });
+
     Some((gitdir, commondir))
 }
 
@@ -577,6 +605,7 @@ fn push_ci_regex_deny(
             ));
         }
     }
+
     Ok(())
 }
 
@@ -609,11 +638,13 @@ fn sbpl_ci_regex(raw: &str, is_subpath: bool) -> std::io::Result<String> {
             other => out.push(other),
         }
     }
+
     if is_subpath {
         out.push_str("(/|$)");
     } else {
         out.push('$');
     }
+
     Ok(out)
 }
 /// Escapes `\` and `"` for Seatbelt SBPL double-quoted string literals, rejecting control
@@ -687,19 +718,24 @@ mod tests {
         assert!(profile.contains("(deny lsopen)"));
         assert!(profile.contains("(deny appleevent-send)"));
         assert!(profile.contains("(literal \"/bin/launchctl\")"));
+
         // Persistent agent configs must be denied AFTER ALLOWED_HOME_WRITES.
         let allow_claude = profile
             .find("(allow file-write* (subpath \"/Users/dev/.claude\"))")
             .unwrap();
+
         let deny_claude_settings = profile
             .find("(deny file-write* (literal \"/Users/dev/.claude/settings.json\"))")
             .unwrap();
+
         let deny_claude_md = profile
             .find("(deny file-write* (literal \"/Users/dev/.claude/CLAUDE.md\"))")
             .unwrap();
+
         let deny_mcp = profile
             .find("(deny file-write* (literal \"/Users/dev/.gemini/antigravity/mcp_config.json\"))")
             .unwrap();
+
         assert!(deny_claude_settings > allow_claude);
         assert!(deny_claude_md > allow_claude);
         assert!(deny_mcp > allow_claude);
@@ -734,6 +770,7 @@ mod tests {
         let allow_gemini = profile
             .find("(allow file-write* (subpath \"/Users/dev/.gemini\"))")
             .unwrap();
+
         let allow_grok = profile
             .find("(allow file-write* (subpath \"/Users/dev/.grok\"))")
             .unwrap();
@@ -815,6 +852,7 @@ mod tests {
         let common = dir.path().join("repo/.git");
         let wt_gitdir = common.join("worktrees/pr-1");
         let worktree = dir.path().join("wt");
+
         std::fs::create_dir_all(&wt_gitdir).unwrap();
         std::fs::create_dir_all(&worktree).unwrap();
         std::fs::write(
@@ -869,14 +907,18 @@ mod tests {
             false,
         )
         .unwrap();
+
         let repo_real = canonical_or_raw(&repo);
+
         assert!(
             !profile.contains(&format!("(allow file-write* (subpath \"{repo_real}\"))")),
             "read-only profile must never allow writes to the repository: {profile}"
         );
+
         let allow_tmp = profile
             .find("(allow file-write* (subpath \"/tmp\"))")
             .unwrap();
+
         let deny_repo = profile
             .find(&format!("(deny file-write* (subpath \"{repo_real}\"))"))
             .unwrap();

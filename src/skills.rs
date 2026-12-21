@@ -183,6 +183,7 @@ pub(crate) fn resolve_skills(
     let Some(available) = available else {
         return preferred.iter().map(|&name| name.to_owned()).collect();
     };
+
     if available.is_empty() {
         return Vec::new();
     }
@@ -197,6 +198,7 @@ pub(crate) fn resolve_skills(
             matched.push(cmd.name.clone());
         }
     }
+
     if !matched.is_empty() {
         return matched;
     }
@@ -236,6 +238,7 @@ pub(crate) fn directive(
     if skills.is_empty() {
         return None;
     }
+
     let list = format_skill_list(&skills);
     let noun = if skills.len() == 1 { "skill" } else { "skills" };
 
@@ -308,14 +311,18 @@ pub(crate) fn insertion_offset(prompt: &str) -> usize {
         if rest.starts_with(report::ASK) {
             offset += report::ASK.len();
         }
+
         return offset;
     }
+
     if prompt.starts_with(standards::STANDARDS_PREFIX) {
         return 0;
     }
+
     if let Some(pos) = prompt.find("\n\n") {
         return pos + 2;
     }
+
     0
 }
 
@@ -325,8 +332,10 @@ pub(crate) fn attach_to_prompt(prompt: &str, directive: &str) -> String {
     if directive.is_empty() {
         return prompt.to_owned();
     }
+
     let offset = insertion_offset(prompt);
     let (head, tail) = prompt.split_at(offset);
+
     format!("{head}{directive}\n\n{tail}")
 }
 
@@ -389,6 +398,7 @@ pub(crate) fn remove_directive(prompt: &str) -> String {
             let end = start + len + 2;
             let placed_here = is_directive(&rest[..len])
                 && (start == slot || insertion_offset(&prompt[end..]) == 0);
+
             placed_here.then(|| format!("{}{}", &prompt[..start], &prompt[end..]))
         })
         .unwrap_or_else(|| prompt.to_owned())
@@ -407,6 +417,7 @@ mod tests {
         let first = attach_to_prompt("Fix the typo.", a);
         assert_eq!(first, format!("{a}\n\nFix the typo."));
         assert_eq!(remove_directive(&first), "Fix the typo.");
+
         let replaced = replace_directive(&first, Some(b));
         assert_eq!(replaced, format!("{b}\n\nFix the typo."));
         assert_eq!(strip_directive(&replaced), "Fix the typo.");
@@ -415,9 +426,11 @@ mod tests {
         // its first paragraph, and in one whose only blank line follows them.
         let own = "Agent skills: are what I mean.\n\nRole line\n\nbody";
         assert_eq!(remove_directive(own), own);
+
         let asked = "Agent skills: which ones apply here?\n\nList them.";
         assert_eq!(remove_directive(asked), asked);
         assert_eq!(strip_directive(asked), asked);
+
         // Nor is a paragraph of several lines one Postil wrote.
         let lines = "Agent skills: first\nthen as below.\n\nList them.";
         assert_eq!(remove_directive(lines), lines);
@@ -443,6 +456,7 @@ mod tests {
                 }
             }
         }
+
         assert!(
             written_any >= 5,
             "only {written_any} directives were written"
@@ -473,6 +487,7 @@ mod tests {
             ),
             Vec::<String>::new()
         );
+
         // At the length limit a name is still plain; past it, not.
         let at_limit = format!("{}:review", "p".repeat(MAX_COMMAND_NAME - 7));
         assert!(plain_command_name(&at_limit));
@@ -489,6 +504,7 @@ mod tests {
             ),
             vec!["code-review"]
         );
+
         // With no built-in, the namespaced one is named.
         let available = [cmd("plug:code-review")];
         assert_eq!(
@@ -629,6 +645,7 @@ mod tests {
             ),
             vec!["pr-review"]
         );
+
         // Antigravity implementation does not pick `/plan` even when advertised, but still
         // discovers workspace implementation skills when available:
         assert_eq!(
@@ -707,6 +724,7 @@ mod tests {
         .for_memory(TeamMemory::On);
         assert!(with_mem.text.starts_with(notes::INTRO));
         assert!(with_mem.text.contains(notes::TEAM_MEMORY));
+
         let stripped_after_mem = remove_directive(&with_mem.text);
         assert!(!stripped_after_mem.contains(DIRECTIVE_PREFIX));
         assert!(stripped_after_mem.contains(notes::TEAM_MEMORY));
@@ -743,6 +761,7 @@ mod tests {
 
         let pr_prompt = "You are reviewing a GitHub Pull Request.\n\nGitHub Pull Request #100\n\nAgent skills: user text inside PR body\n\nDiff follows.\n";
         assert_eq!(remove_directive(pr_prompt), pr_prompt);
+
         let dir = directive("Claude", SkillTask::PrReview, SkillAccess::ReadOnly, None).unwrap();
         let with_dir = replace_directive(pr_prompt, Some(&dir));
         assert!(with_dir.contains("Agent skills: user text inside PR body"));

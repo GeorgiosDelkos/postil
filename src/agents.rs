@@ -91,11 +91,14 @@ pub(crate) fn launch_args<'a>(
     let Some(agent) = args.iter().position(|arg| *arg == "agent") else {
         return args;
     };
+
     if !read_only || !grok || !args[agent..].contains(&"stdio") {
         return args;
     }
+
     args.insert(agent + 1, "--no-leader");
     args.insert(0, "--disable-web-search");
+
     args
 }
 
@@ -197,15 +200,18 @@ impl Scanner {
             if state.scan == 0 {
                 self.start(&mut state);
             }
+
             let Some(path) = state.path.as_ref() else {
                 return ProgramLookup::Scanning;
             };
+
             if let Some(cached) = state.programs.get(program) {
                 return match cached {
                     Some(found) => ProgramLookup::Found(found.clone()),
                     None => ProgramLookup::Missing,
                 };
             }
+
             (state.scan, path.clone())
         };
         let found = find_program(program, &search_path);
@@ -213,6 +219,7 @@ impl Scanner {
         if state.scan == scan {
             state.programs.insert(program.to_owned(), found.clone());
         }
+
         match found {
             Some(found) => ProgramLookup::Found(found),
             None => ProgramLookup::Missing,
@@ -243,6 +250,7 @@ impl Scanner {
         state.scan += 1;
         state.path = None;
         state.programs.clear();
+
         let scan = state.scan;
         let find = Arc::clone(&self.find);
         let shared = Arc::clone(&self.state);
@@ -269,12 +277,14 @@ impl Scanner {
                     }
                 }
             }
+
             let mut guard = ScanGuard {
                 shared: Arc::clone(&shared),
                 found: Arc::clone(&found),
                 scan,
                 done: false,
             };
+
             let path = find();
             let mut state = lock(&shared);
             if state.scan == scan {
@@ -282,6 +292,7 @@ impl Scanner {
                 state.programs.clear();
                 found.notify_all();
             }
+
             guard.done = true;
         };
         let spawned = std::thread::Builder::new()
@@ -318,10 +329,12 @@ pub(crate) fn search_path() -> OsString {
         .map(PathBuf::from);
     let login = shell.and_then(|shell| login_shell_path(&shell, LOGIN_SHELL_TIMEOUT));
     let own = std::env::var_os("PATH");
+
     // Standard Homebrew/user directories as a lowest-priority fallback when launched from
     // Finder/Dock if the login shell timed out or failed to print PATH.
     let fallback = Some(OsString::from("/opt/homebrew/bin:/usr/local/bin"));
     let parts = [login, own, fallback];
+
     joined_absolute(parts.iter().flatten())
 }
 
@@ -384,9 +397,12 @@ fn login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
             .name("login-shell-path".to_owned())
             .spawn(read);
         reader.ok()?;
+
         receiver.recv_timeout(timeout).ok().flatten()
     });
+
     drop(crate::child::end(&mut child));
+
     path
 }
 
@@ -395,6 +411,7 @@ fn login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
 /// escape) must not end the read before the markers, nor a folder's name the path.
 fn marked_path(out: impl BufRead) -> Option<OsString> {
     use std::os::unix::ffi::OsStringExt as _;
+
     let mut lines = out.split(b'\n').map_while(Result::ok).map(|mut line| {
         if line.last() == Some(&b'\r') {
             line.pop();
@@ -402,8 +419,10 @@ fn marked_path(out: impl BufRead) -> Option<OsString> {
         line
     });
     lines.find(|line| line == START.as_bytes())?;
+
     let path = lines.next()?;
     let path = path.trim_ascii();
+
     (lines.next()? == END.as_bytes() && !path.is_empty()).then(|| OsString::from_vec(path.to_vec()))
 }
 
@@ -458,6 +477,7 @@ mod tests {
         let path = dir.path().join(name);
         fs::write(&path, text).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+
         path
     }
 
@@ -469,6 +489,7 @@ mod tests {
             let mut words = command.split_whitespace();
             let program = words.next().unwrap();
             let args = launch_args(program, words, read_only);
+
             std::iter::once(program)
                 .chain(args)
                 .collect::<Vec<_>>()
@@ -484,6 +505,7 @@ mod tests {
             "/Users/me/.grok/bin/grok --disable-web-search --model grok-4.6 agent --no-leader \
              --always-approve stdio"
         );
+
         // A leader asked for is kept, and Grok refuses the pair: it does not start.
         assert_eq!(
             read_only("grok agent --leader stdio"),
@@ -502,6 +524,7 @@ mod tests {
         ] {
             assert_eq!(read_only(command), command);
         }
+
         assert_eq!(launched("grok agent stdio", false), "grok agent stdio");
     }
 
@@ -522,9 +545,13 @@ mod tests {
     fn a_program_is_found_only_as_an_executable_file_in_an_absolute_directory() {
         let first = TempDir::new("agents-first");
         let second = TempDir::new("agents-second");
+
         file(&first, "agent", "", 0o644);
+
         let wanted = file(&second, "agent", "", 0o755);
+
         fs::create_dir(first.path().join("tool")).unwrap();
+
         let path =
             std::env::join_paths(["relative/dir".as_ref(), first.path(), second.path()]).unwrap();
 
@@ -551,17 +578,20 @@ mod tests {
         let dir = TempDir::new("agents-installed");
         file(&dir, "npx", "", 0o755);
         file(&dir, "codex", "", 0o755);
+
         let path = std::env::join_paths([dir.path()]).unwrap();
         let choice = |name: &str, command: &str| AgentChoice {
             name: name.to_owned(),
             command: command.to_owned(),
             model: None,
         };
+
         let command = |name: &str| built_in(name).unwrap().command;
 
         // Both start through npx: Claude's own program is missing, Codex's is there.
         assert!(!is_installed(&choice("Claude", command("Claude")), &path));
         assert!(is_installed(&choice("Codex", command("Codex")), &path));
+
         // A custom agent needs only the program its command starts.
         assert!(is_installed(&choice("Mine", "npx mine"), &path));
         assert!(!is_installed(&choice("Mine", "mine --acp"), &path));
@@ -668,6 +698,7 @@ mod tests {
         let dir = TempDir::new("agents-bad-shell");
         let failing = file(&dir, "failing", "#!/bin/sh\nexit 3\n", 0o755);
         let silent = file(&dir, "silent", "#!/bin/sh\necho no markers here\n", 0o755);
+
         // Like a start-up file whose command hangs: the shell waits on a child that the
         // timeout must not leave running. The child's pid goes to a file for the check below.
         let pid_file = dir.path().join("hung.pid");
@@ -685,11 +716,13 @@ mod tests {
         );
 
         let started = Instant::now();
+
         assert_eq!(login_shell_path(&hanging, Duration::from_secs(2)), None);
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "a hanging shell is killed at the timeout, not waited for"
         );
+
         let pid = fs::read_to_string(&pid_file).unwrap();
         let alive = || {
             Command::new("/bin/kill")
@@ -699,6 +732,7 @@ mod tests {
                 .unwrap()
                 .success()
         };
+
         // Killed with the group; launchd reaps it a moment later.
         let deadline = Instant::now() + Duration::from_secs(5);
         while alive() {
@@ -744,12 +778,14 @@ mod tests {
             assert_eq!(waiting.join().unwrap(), "new");
         });
         release.send(()).unwrap();
+
         // Each scan thread holds a clone of the state until it ends, after its store.
         let deadline = Instant::now() + Duration::from_secs(5);
         while Arc::strong_count(&scanner.state) > 1 {
             assert!(Instant::now() < deadline, "the first scan did not end");
             std::thread::yield_now();
         }
+
         assert_eq!(
             scanner.path(),
             Some(OsString::from("new")),

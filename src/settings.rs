@@ -375,12 +375,15 @@ impl Settings {
                 push_unique(choice);
             }
         }
+
         if let Ok(choice) = self.analyzer() {
             push_unique(choice);
         }
+
         if let Ok(choice) = self.default_agent() {
             push_unique(choice);
         }
+
         out
     }
 
@@ -466,10 +469,12 @@ impl Settings {
                 "turn {name} on in Settings before sending to it"
             )));
         }
+
         let built_in = agents::built_in(name).map(|agent| agent.command);
         let command = built_in
             .or_else(|| self.custom_command(name))
             .expect("an enabled agent is a known one: the settings passed check_choices");
+
         Ok(AgentChoice {
             name: name.to_owned(),
             command: command.to_owned(),
@@ -498,15 +503,18 @@ impl TryFrom<RawSettings> for Settings {
                 raw.code_font_size
             ));
         }
+
         if !TAB_WIDTHS.contains(&raw.tab_width) {
             // Destructured, so a change to the offered widths fails to compile here until
             // the message follows it.
             let [narrow, middle, wide] = TAB_WIDTHS;
+
             return Err(format!(
                 "the tab width must be {narrow}, {middle} or {wide}, not {}",
                 raw.tab_width
             ));
         }
+
         raw.check_custom_agents()?;
         raw.check_choices()?;
         if !(1..=168).contains(&raw.lanes.issue_eval_interval_hours) {
@@ -515,24 +523,28 @@ impl TryFrom<RawSettings> for Settings {
                 raw.lanes.issue_eval_interval_hours
             ));
         }
+
         if !(30..=3600).contains(&raw.autopilot.sync_interval_secs) {
             return Err(format!(
                 "autopilot syncIntervalSecs must be 30 to 3600, not {}",
                 raw.autopilot.sync_interval_secs
             ));
         }
+
         if !(1..=4).contains(&raw.autopilot.max_concurrent_pipelines) {
             return Err(format!(
                 "autopilot maxConcurrentPipelines must be 1 to 4, not {}",
                 raw.autopilot.max_concurrent_pipelines
             ));
         }
+
         if !(10..=100).contains(&raw.autopilot.quota_pause_threshold_percent) {
             return Err(format!(
                 "autopilot quotaPauseThresholdPercent must be 10 to 100, not {}",
                 raw.autopilot.quota_pause_threshold_percent
             ));
         }
+
         Ok(Self(raw))
     }
 }
@@ -547,17 +559,20 @@ impl RawSettings {
                     "an agent name cannot be empty or start or end with a space: {name:?}"
                 ));
             }
+
             if name.chars().count() > MAX_NAME {
                 return Err(format!(
                     "an agent name can be at most {MAX_NAME} characters: {name:?}"
                 ));
             }
+
             if names
                 .iter()
                 .any(|known| known.to_lowercase() == name.to_lowercase())
             {
                 return Err(format!("there is already an agent called {name:?}"));
             }
+
             check_agent_command(name, &agent.command)?;
             names.push(name);
         }
@@ -577,15 +592,19 @@ impl RawSettings {
                 return Err(format!("{name:?} is enabled twice"));
             }
         }
+
         if let Some(agent) = &self.agent {
             self.check_slot(agent, |name| format!("notes cannot go to {name:?}"))?;
         }
+
         if let Some(analyzer) = &self.analyzer {
             self.check_slot(analyzer, |name| format!("{name:?} cannot analyze"))?;
         }
+
         for reviewer in &self.reviewers {
             self.check_slot(reviewer, |name| format!("{name:?} cannot review"))?;
         }
+
         for (tier, slots) in [
             ("fast", &self.model_tiers.fast),
             ("standard", &self.model_tiers.standard),
@@ -597,6 +616,7 @@ impl RawSettings {
                 })?;
             }
         }
+
         Ok(())
     }
 
@@ -623,6 +643,7 @@ pub(crate) fn check_agent_command(name: &str, command: &str) -> std::result::Res
     let Some(program) = agents::program_of(command) else {
         return Err(format!("the agent {name:?} needs a command"));
     };
+
     // A relative path would be looked up from Postil's working directory (`/` when
     // started from the Finder) but run from the project's, so it names two files.
     if program.contains('/') && !program.starts_with('/') {
@@ -631,12 +652,14 @@ pub(crate) fn check_agent_command(name: &str, command: &str) -> std::result::Res
              not {program}"
         ));
     }
+
     if command.contains(['"', '\'', '\\']) {
         return Err(format!(
             "the command of {name:?} cannot hold quotes or backslashes: it is split on spaces \
              as it is"
         ));
     }
+
     Ok(())
 }
 
@@ -650,6 +673,7 @@ fn check_model_id(name: &str, model: Option<&str>) -> std::result::Result<(), St
     let Some(model) = model else {
         return Ok(());
     };
+
     let length = model.chars().count();
     if length == 0
         || length > MAX_MODEL
@@ -661,6 +685,7 @@ fn check_model_id(name: &str, model: Option<&str>) -> std::result::Result<(), St
              end and no control character: {model:?}",
         ));
     }
+
     Ok(())
 }
 
@@ -769,9 +794,11 @@ fn read(file: &Path) -> (std::result::Result<Option<Settings>, String>, String) 
 fn revision_of(json: &str) -> String {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0100_0000_01b3;
+
     let hash = json.bytes().fold(OFFSET, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(PRIME)
     });
+
     format!("{hash:016x}")
 }
 
@@ -806,9 +833,11 @@ pub(crate) fn save(file: &Path, settings: &Settings, revision: &str) -> Result<(
     if current != revision {
         return Err(Error::SettingsChanged);
     }
+
     if let Err(problem) = read {
         return Err(Error::SettingsLocked(problem));
     }
+
     write(file, settings)
 }
 

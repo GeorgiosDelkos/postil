@@ -88,6 +88,7 @@ impl StartOptions {
             #[serde(default)]
             context: Vec<String>,
         }
+
         let raw: Raw = serde_json::from_str(json).ok()?;
         let context = raw
             .context
@@ -96,6 +97,7 @@ impl StartOptions {
             .filter(|item| !item.is_empty() && item.len() <= MAX_CONTEXT_LEN)
             .take(MAX_CONTEXT_STRINGS)
             .collect();
+
         Some(Self { context })
     }
 }
@@ -186,6 +188,7 @@ pub(crate) fn level_strided(samples: &[f32], stride: usize) -> f32 {
     if stride == 0 {
         return 0.0;
     }
+
     let mut sum_sq: f64 = 0.0;
     let mut count: usize = 0;
     for &sample in samples.iter().step_by(stride) {
@@ -195,14 +198,17 @@ pub(crate) fn level_strided(samples: &[f32], stride: usize) -> f32 {
             count += 1;
         }
     }
+
     if count == 0 {
         return 0.0;
     }
+
     #[expect(
         clippy::cast_precision_loss,
         reason = "audio buffer frame counts are a few thousand samples, exact in f64"
     )]
     let rms = (sum_sq / count as f64).sqrt();
+
     #[expect(
         clippy::cast_possible_truncation,
         reason = "rms is clamped to 0.0..=1.0, so f64 -> f32 is lossless in range"
@@ -262,6 +268,7 @@ impl Rollover {
     /// session text.
     pub(crate) fn on_final(&mut self, text: &str) -> String {
         self.fold_draining();
+
         let final_part = if text.trim().is_empty() {
             self.current.as_str()
         } else {
@@ -270,6 +277,7 @@ impl Rollover {
         let joined = join_seam(&self.committed, final_part);
         self.committed.clone_from(&joined);
         self.current.clear();
+
         joined
     }
 
@@ -287,9 +295,11 @@ impl Rollover {
         if !trimmed.is_empty() {
             trimmed.clone_into(&mut self.draining);
         }
+
         if is_final {
             self.fold_draining();
         }
+
         self.text()
     }
 
@@ -316,6 +326,7 @@ pub(crate) fn join_seam(committed: &str, next: &str) -> String {
     if committed.is_empty() {
         return next.to_owned();
     }
+
     if next.is_empty() {
         return committed.to_owned();
     }
@@ -326,6 +337,7 @@ pub(crate) fn join_seam(committed: &str, next: &str) -> String {
         .take(MAX_SEAM_WORDS)
         .collect();
     left.reverse();
+
     let right: Vec<&str> = next.split_whitespace().take(MAX_SEAM_WORDS).collect();
     let max_overlap = left.len().min(right.len()).min(MAX_SEAM_WORDS);
 
@@ -349,7 +361,9 @@ pub(crate) fn join_seam(committed: &str, next: &str) -> String {
         let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
         rest = &rest[word_end..];
     }
+
     let rest = rest.trim_start();
+
     if rest.is_empty() {
         committed.to_owned()
     } else {
@@ -641,10 +655,13 @@ mod macos {
             ) {
                 return;
             }
+
             if let Err(message) = check_bundle() {
                 self.emit(Event::Error { message });
+
                 return;
             }
+
             self.session_id = self.session_id.wrapping_add(1);
             self.pending_options = options;
             self.set_state(State::Starting, None);
@@ -662,13 +679,16 @@ mod macos {
                         self.set_state(State::Idle, None);
                         return;
                     };
+
                     stop_audio_capture(active);
+
                     // SAFETY: `endAudio` is called on a valid
                     // `SFSpeechAudioBufferRecognitionRequest` after the audio tap has been removed
                     // so no further buffers are appended.
                     unsafe {
                         active.request.endAudio();
                     }
+
                     // SAFETY: `finish` asks the live `SFSpeechRecognitionTask` to deliver its
                     // final result before ending.
                     unsafe {
@@ -706,10 +726,12 @@ mod macos {
             if matches!(self.state, State::Idle | State::Denied | State::Restricted) {
                 return;
             }
+
             self.session_id = self.session_id.wrapping_add(1);
             if let Some(mut active) = self.active.take() {
                 teardown_session(&mut active);
             }
+
             self.set_state(State::Idle, None);
         }
 
@@ -861,11 +883,13 @@ mod macos {
             let Some(recognizer) = (unsafe { SFSpeechRecognizer::init(alloc) }) else {
                 return self.fail(NO_ON_DEVICE_MSG.to_owned());
             };
+
             // SAFETY: `supportsOnDeviceRecognition` is a read-only property on the recognizer.
             let on_device = unsafe { recognizer.supportsOnDeviceRecognition() };
             if !on_device {
                 return self.fail(NO_ON_DEVICE_MSG.to_owned());
             }
+
             // SAFETY: `isAvailable` is a read-only property on the recognizer.
             let available = unsafe { recognizer.isAvailable() };
             if !available {
@@ -898,6 +922,7 @@ mod macos {
                 unsafe {
                     task.cancel();
                 }
+
                 return self.fail(message);
             }
 
@@ -934,6 +959,7 @@ mod macos {
             let Some(active) = &mut self.active else {
                 return;
             };
+
             if active
                 .draining
                 .as_ref()
@@ -942,12 +968,14 @@ mod macos {
                 let combined = text
                     .as_deref()
                     .map(|tail| active.rollover.merge_draining(tail, is_final));
+
                 if is_final || error.is_some() {
                     if text.is_none() {
                         active.rollover.merge_draining("", true);
                     }
                     active.draining = None;
                 }
+
                 if let Some(combined) = combined
                     && !combined.is_empty()
                 {
@@ -956,8 +984,10 @@ mod macos {
                         is_final: false,
                     });
                 }
+
                 return;
             }
+
             if task_id != active.task_id {
                 return;
             }
@@ -1003,6 +1033,7 @@ mod macos {
                     }
                     self.set_state(State::Idle, None);
                 }
+
                 return;
             }
 
@@ -1019,6 +1050,7 @@ mod macos {
             let Some(active) = &self.active else {
                 return;
             };
+
             let task_age = active.task_started.elapsed();
             let silence_age = active.tap.silence_age();
             if active.rollover.should_rollover(task_age, silence_age) {
@@ -1030,13 +1062,16 @@ mod macos {
             let Some(active) = &mut self.active else {
                 return;
             };
+
             if let Some((_, prior_draining)) = active.draining.take() {
                 // SAFETY: `prior_draining` is superseded by a newer rollover.
                 unsafe {
                     prior_draining.cancel();
                 }
             }
+
             active.rollover.begin_rollover();
+
             let next_request = build_request(&active.context);
             let old_task_id = active.task_id;
             let next_task_id = old_task_id.wrapping_add(1);
@@ -1047,12 +1082,14 @@ mod macos {
                 next_task_id,
                 Arc::clone(&self.callbacks.on_internal),
             );
+
             active
                 .tap
                 .swap_request(Some(Retained::clone(&next_request)));
 
             let old_request = std::mem::replace(&mut active.request, next_request);
             let old_task = std::mem::replace(&mut active.task, next_task);
+
             active.task_id = next_task_id;
             active.task_started = Instant::now();
 
@@ -1060,6 +1097,7 @@ mod macos {
             unsafe {
                 old_request.endAudio();
             }
+
             // SAFETY: `finish` lets `old_task` emit any buffered trailing words before ending;
             // its callback is handled via `active.draining` until finalization.
             unsafe {
@@ -1072,6 +1110,7 @@ mod macos {
             if self.active.is_none() {
                 return;
             }
+
             if let Some(active) = &mut self.active {
                 stop_audio_capture(active);
                 // SAFETY: Resetting the stopped engine drops stale cached bus formats before
@@ -1080,12 +1119,15 @@ mod macos {
                     active.engine.reset();
                 }
             }
+
             // Prepare and install the fresh recognition request before restarting the tap so the
             // first PCM buffers from the new audio device are never dropped into `None`.
             self.rollover_task();
+
             let Some(active) = &mut self.active else {
                 return;
             };
+
             active.tap.stopped.store(false, Ordering::Release);
             if let Err(message) = install_tap_and_start(
                 &active.engine,
@@ -1127,6 +1169,7 @@ mod macos {
                     .to_owned(),
             );
         }
+
         let mic_key = NSString::from_str("NSMicrophoneUsageDescription");
         let speech_key = NSString::from_str("NSSpeechRecognitionUsageDescription");
         if bundle.objectForInfoDictionaryKey(&mic_key).is_none()
@@ -1137,6 +1180,7 @@ mod macos {
                     .to_owned(),
             );
         }
+
         Ok(())
     }
 
@@ -1148,10 +1192,12 @@ mod macos {
         unsafe {
             request.setRequiresOnDeviceRecognition(true);
         }
+
         // SAFETY: Partial results let the widget show words as they are spoken.
         unsafe {
             request.setShouldReportPartialResults(true);
         }
+
         // SAFETY: `Dictation` hint tunes punctuation and phrasing for free-form text.
         unsafe {
             request.setTaskHint(SFSpeechRecognitionTaskHint::Dictation);
@@ -1165,6 +1211,7 @@ mod macos {
                 request.setContextualStrings(&array);
             }
         }
+
         request
     }
 
@@ -1185,6 +1232,7 @@ mod macos {
                     let transcription = unsafe { result_obj.bestTranscription() };
                     // SAFETY: `formattedString` returns a retained `NSString`.
                     let formatted = unsafe { transcription.formattedString() };
+
                     // SAFETY: `isFinal` is a read-only boolean property.
                     let final_flag = unsafe { result_obj.isFinal() };
                     (Some(formatted.to_string()), final_flag)
@@ -1226,6 +1274,7 @@ mod macos {
         let format = unsafe { node.outputFormatForBus(0) };
         // SAFETY: `channelCount` is a read-only property on `AVAudioFormat`.
         let channels = unsafe { format.channelCount() };
+
         // SAFETY: `sampleRate` is a read-only property on `AVAudioFormat`.
         let sample_rate = unsafe { format.sampleRate() };
         if channels == 0 || sample_rate <= 0.0 {
@@ -1237,6 +1286,7 @@ mod macos {
                 if tap.stopped.load(Ordering::Acquire) {
                     return;
                 }
+
                 // SAFETY: CoreAudio passes a valid `AVAudioPCMBuffer` for the duration of the tap
                 // callback.
                 let pcm = unsafe { buffer.as_ref() };
@@ -1254,6 +1304,7 @@ mod macos {
                 if rms >= SPEECH_THRESHOLD {
                     tap.last_speech_ms.store(now_ms, Ordering::Relaxed);
                 }
+
                 let prev_level = tap.last_level_ms.load(Ordering::Relaxed);
                 if now_ms.saturating_sub(prev_level) >= LEVEL_INTERVAL_MS
                     && tap
@@ -1263,6 +1314,7 @@ mod macos {
                 {
                     on_event(Event::Level { level: rms });
                 }
+
                 let prev_tick = tap.last_tick_ms.load(Ordering::Relaxed);
                 if now_ms.saturating_sub(prev_tick) >= ROLLOVER_TICK_MS
                     && tap
@@ -1281,10 +1333,12 @@ mod macos {
         unsafe {
             node.installTapOnBus_bufferSize_format_block(0, TAP_BUFFER_FRAMES, None, block_ptr);
         }
+
         // SAFETY: `prepare` pre-allocates audio engine resources on the main thread.
         unsafe {
             engine.prepare();
         }
+
         // SAFETY: `startAndReturnError` starts audio capture and reports any OSStatus error.
         let started = unsafe { engine.startAndReturnError() };
         if let Err(error) = started {
@@ -1292,8 +1346,10 @@ mod macos {
             unsafe {
                 node.removeTapOnBus(0);
             }
+
             return Err(error.localizedDescription().to_string());
         }
+
         Ok(())
     }
 
@@ -1303,6 +1359,7 @@ mod macos {
         if frames == 0 {
             return 0.0;
         }
+
         // SAFETY: `format` returns the buffer's `AVAudioFormat`.
         let format = unsafe { pcm.format() };
         // SAFETY: `channelCount` is the number of channel pointers in `floatChannelData`.
@@ -1310,28 +1367,34 @@ mod macos {
         if channels == 0 {
             return 0.0;
         }
+
         // SAFETY: `floatChannelData` returns null when the buffer is not float32 PCM, or a
         // pointer to `channels` channel pointers each covering `frameLength` frames with `stride`.
         let channel_ptrs = unsafe { pcm.floatChannelData() };
         if channel_ptrs.is_null() {
             return 0.0;
         }
+
         // SAFETY: `stride` is the sample spacing for channel 0 (1 when deinterleaved).
         let stride = unsafe { pcm.stride() };
         let Some(total) = frames.checked_mul(stride) else {
             return 0.0;
         };
+
         if stride == 0 || total == 0 {
             return 0.0;
         }
+
         // SAFETY: `channel_ptrs` is non-null and `channels >= 1`, so index 0 is valid.
         let ch0 = unsafe { *channel_ptrs };
         if !ch0.as_ptr().is_aligned() {
             return 0.0;
         }
+
         // SAFETY: `ch0` is aligned and points to `frames * stride` contiguous `f32` samples valid
         // for this callback.
         let samples = unsafe { std::slice::from_raw_parts(ch0.as_ptr(), total) };
+
         if stride == 1 {
             level(samples)
         } else {
@@ -1348,9 +1411,12 @@ mod macos {
         let block = RcBlock::new(move |_note: NonNull<NSNotification>| {
             on_internal(Internal::ConfigChanged { session });
         });
+
         let engine_obj: &AnyObject = engine;
+
         // SAFETY: `AVAudioEngineConfigurationChangeNotification` is an immutable framework static.
         let name = unsafe { AVAudioEngineConfigurationChangeNotification };
+
         // SAFETY: `addObserverForName_object_queue_usingBlock` retains `block` until the returned
         // observer token is removed via `removeObserver` in `teardown_session`.
         unsafe {
@@ -1366,6 +1432,7 @@ mod macos {
     fn stop_audio_capture(active: &mut ActiveSession) {
         active.tap.stopped.store(true, Ordering::Release);
         active.tap.swap_request(None);
+
         // SAFETY: `stop` halts the audio engine on the main thread.
         unsafe {
             active.engine.stop();
@@ -1384,6 +1451,7 @@ mod macos {
 
     fn teardown_session(active: &mut ActiveSession) {
         stop_audio_capture(active);
+
         let center = NSNotificationCenter::defaultCenter();
         let observer: &AnyObject = active.config_observer.as_ref();
         // SAFETY: `config_observer` was returned by `addObserverForName_object_queue_usingBlock`
@@ -1397,6 +1465,7 @@ mod macos {
                 draining.cancel();
             }
         }
+
         // SAFETY: `cancel` ends the recognition task and releases its handler block.
         unsafe {
             active.task.cancel();
@@ -1415,9 +1484,11 @@ mod tests {
         assert!((level(&[1.0; 256]) - 1.0).abs() < 1e-6);
         assert!((level(&[-1.0; 256]) - 1.0).abs() < 1e-6);
         assert!((level(&[0.5; 64]) - 0.5).abs() < 1e-6);
+
         // Out-of-range and non-finite samples never produce NaN or exceed 1.0.
         assert_eq!(level(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY]), 0.0);
         assert!((level(&[f32::NAN, 2.0, -2.0]) - 1.0).abs() < 1e-6);
+
         // Strided (interleaved stereo) reads only channel 0.
         assert!((level_strided(&[0.5, 0.0, 0.5, 0.0], 2) - 0.5).abs() < 1e-6);
         assert_eq!(level_strided(&[1.0, 1.0], 0), 0.0);
@@ -1428,17 +1499,22 @@ mod tests {
         let mut rollover = Rollover::new();
         // Too early for a natural pause.
         assert!(!rollover.should_rollover(Duration::from_secs(5), Duration::from_secs(3)));
+
         // Natural pause with no spoken text yet does not churn tasks.
         assert!(!rollover.should_rollover(Duration::from_secs(15), Duration::from_secs(3)));
+
         // Natural pause after spoken text rolls over.
         rollover.on_partial("check the lock");
+
         // Transient empty partial does not erase the live transcript.
         assert_eq!(rollover.on_partial("   "), "check the lock");
         assert!(rollover.should_rollover(Duration::from_secs(15), Duration::from_secs(2)));
         assert!(!rollover.should_rollover(Duration::from_secs(15), Duration::from_secs(1)));
+
         // Soft limit + brief pause rolls over.
         assert!(rollover.should_rollover(Duration::from_secs(40), Duration::from_millis(600)));
         assert!(!rollover.should_rollover(Duration::from_secs(40), Duration::from_millis(200)));
+
         // Hard limit rolls over even during continuous speech.
         assert!(rollover.should_rollover(Duration::from_secs(55), Duration::ZERO));
     }
@@ -1449,22 +1525,28 @@ mod tests {
             join_seam("check the lock", "the lock before returning"),
             "check the lock before returning"
         );
+
         // Case and trailing punctuation across the seam.
         assert_eq!(
             join_seam("Hello, world.", "world next sentence"),
             "Hello, world. next sentence"
         );
+
         // Standalone punctuation tokens must not match each other as empty words.
         assert_eq!(join_seam("one -", ", two"), "one - , two");
+
         // Unicode smart punctuation and case across the seam.
         assert_eq!(join_seam("“Café”", "café au lait"), "“Café” au lait");
+
         // Disjoint tasks join with a single space.
         assert_eq!(
             join_seam("first part", "second part"),
             "first part second part"
         );
+
         // Complete duplicate suffix adds nothing.
         assert_eq!(join_seam("already said", "said"), "already said");
+
         // Empty sides.
         assert_eq!(join_seam("", "only new"), "only new");
         assert_eq!(join_seam("only old", ""), "only old");
@@ -1530,6 +1612,7 @@ mod tests {
             rollover.text(),
             "one two three four five six seven eight nine ten check the lock"
         );
+
         // Draining task sends a late partial and then its final cumulative transcript (all
         // words from task 1 plus trailing words) while task 2 is already hearing speech.
         rollover.on_partial("before returning to caller");
@@ -1561,8 +1644,11 @@ mod tests {
             on_event: Arc::new(move |event| sink.lock().unwrap().push(event)),
             on_internal: Arc::new(|_| {}),
         };
+
         assert!(format!("{callbacks:?}").contains("Callbacks"));
+
         let mut dictation = Dictation::new(callbacks);
+
         assert!(format!("{dictation:?}").contains("Dictation"));
         dictation.on_focus_lost();
         dictation.cancel();

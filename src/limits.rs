@@ -82,6 +82,7 @@ pub fn raise_open_files() -> io::Result<u64> {
         }
         refused = Some(io::Error::last_os_error());
     }
+
     refused.map_or(Ok(soft), Err)
 }
 

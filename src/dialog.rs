@@ -24,7 +24,9 @@ pub(crate) fn choose_folder() -> Option<PathBuf> {
     if panel.runModal() != NSModalResponseOK {
         return None;
     }
+
     let url = panel.URLs().firstObject()?;
+
     Some(PathBuf::from(url.path()?.to_string()))
 }
 
