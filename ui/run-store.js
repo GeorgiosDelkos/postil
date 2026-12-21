@@ -681,6 +681,19 @@ export function runStore({ render, onChange, onLoaded, onApplied, onError }) {
     markListStale() {
       listStale = true;
     },
+    // Runs `ids` were deleted (`api/work/delete`'s and `api/work/clear-done`'s `deletedRuns`):
+    // never asked for from now on, before the list is read again, as a draw meanwhile (a note
+    // sent in one of them, the thread it was of) would otherwise ask for its log (#341).
+    deleted(ids) {
+      for (const id of ids ?? []) {
+        gone.add(id);
+        others.delete(id);
+        failed.delete(id);
+        liveViews.delete(id);
+        unask(id);
+      }
+      listStale = true;
+    },
     // Thread `id` changed by a request made elsewhere (a pull request's merge, push or
     // refresh): its record is read again when next drawn, and a read on its way is dropped.
     refreshThread(id) {

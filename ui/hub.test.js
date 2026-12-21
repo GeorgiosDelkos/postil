@@ -16,6 +16,7 @@ import {
   repoNameOf,
   repoRoute,
   backgroundStartSays,
+  startedLaneSays,
   startedWorkOf,
   laneSummary,
   memoryBackendSummary,
@@ -914,6 +915,17 @@ test("a route for another repository names it, so a run is addressed by reposito
   assert.notEqual(repoRoute("api/run?id=R2", "/a"), repoRoute("api/run?id=R2", "/b"));
   assert.equal(repoNameOf("/Users/me/api/"), "api");
   assert.equal(repoNameOf(""), "");
+});
+
+// #341: one form whether the lane runs in the open project or in the background.
+test("a lane started is said in one form, its repository named when it is not open", () => {
+  assert.equal(startedLaneSays("easy", 7), "Started Easy lane for #7");
+  assert.equal(startedLaneSays("hard", 2, "web"), "Started Hard lane for web #2 in the background");
+  const start = { lane: "easy", kind: "pullRequest", number: 7 };
+  assert.equal(
+    backgroundStartSays("api/lane/start", start, { id: "R3", lane: "easy" }, "api"),
+    "Started Easy lane for api #7 in the background",
+  );
 });
 
 test("work started in another repository is said, with the pipeline Open leads to", () => {

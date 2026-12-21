@@ -152,7 +152,9 @@ Rules for this app:
   that waits for the engineer's answer (a run's question or permission, a Plan Gate, read from
   the run and the pipeline, not from the button's word: a decision a stopped review asks for
   also says Answer) in any repository, then broken lanes, then the rest, and among equals as
-  drawn, so the open project's come first (#321; `nextLanes` in `ui/line-model.js`). A
+  drawn, so the open project's come first (#321; `nextLanes` in `ui/line-model.js`). The
+  dock's Next names the lane's repository, "Answer api #13", when it is not the open project
+  or the Hub shows more than one, as each may have a #13 (#341; `nextLabel`). A
   waiting agent holds a slot and times out after 30 minutes, and a gate holds its repository,
   while a broken lane waits harmlessly; the timeline keeps its grouping by state, then
   repository. The keyboard focus goes with the lane opened, to the
@@ -224,7 +226,8 @@ Rules for this app:
   with `GET /api/thread?id=…&repo=` while the merge is under way. With commits to push there,
   Switch to it stays the way. The item gone once merged, the focus goes to the Hub's
   home. The Merge stage's line follows the same rule: "Regular merge commit" where Merge is
-  offered, "Merge it on GitHub" where it is not.
+  offered, in the open project or in place in another (#341), "Merge it on GitHub" where it
+  is not.
 - **Passing checks let a pull request be merged, not reviewed.** A ready pull request whose
   checks pass waits for its merge, but its Review step is done only once it was reviewed (here,
   posted, approved on GitHub, or fixed after a posted review); else the step stays to come and
@@ -2741,12 +2744,14 @@ engineer turns on one by one.
   conflict resolution or a retry the engineer starts from the Hub for another repository's
   item is sent with `?repo=` and runs in that repository's background runner; the open
   project, the view and the scroll stay as they are, and a signal says it started ("Started
-  Easy lane for api #5 in the background") with Open, which switches there to watch it: the
-  pipeline started, or the thread a conflict resolution asked (`startedWorkOf`). A pipeline
-  of another repository that stopped or failed opens on the stage where it did, which says
-  "Stopped in api" (or "Failed in api"), not that it runs there, with Retry as its main button
-  and "Switch to api" beside it (issue #337); one whose thread has ended since offers a new
-  lane in Triage instead. The Triage stage's last-run row keeps its Retry too. The signal
+  Easy lane for api #5 in the background"; in the open project, the same words without the
+  repository and where: "Started Easy lane for #5", #341) with Open, which switches there to
+  watch it: the pipeline started, or the thread a conflict resolution asked (`startedWorkOf`).
+  A pipeline of another repository that stopped or failed opens on the stage where it did,
+  which says "Stopped in api" (or "Failed in api"), not that it runs there, with Retry as its
+  main button and "Switch to api" beside it (issue #337); one whose thread has ended since
+  offers a new lane in Triage instead. The Triage stage's last-run row keeps its Retry too. The
+  signal
   (`role="status"`) has Open and Dismiss in the tab order, stands 12 seconds, and does not go
   while the focus is in it. The
   lane shows on the Hub under Agents, under its repository's head, and what waits in it under

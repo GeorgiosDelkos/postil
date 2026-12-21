@@ -1133,6 +1133,19 @@ test("a pull request's Merge stage says who merges it as its dock does", () => {
     subline(pr({ isActiveRepo: false, openedBy: { id: "R57", status: "completed" } })),
     "Merge it on GitHub",
   );
+  // Unless the thread there that opened it merges it in place (#311), as its dock offers (#341).
+  const opened = {
+    id: "R57",
+    status: "completed",
+    threadState: "open",
+    pullRequest: { url: "https://github.com/o/r/pull/32", state: "open" },
+  };
+  assert.equal(subline(pr({ isActiveRepo: false, openedBy: opened })), postil);
+  const another = {
+    ...opened,
+    pullRequest: { ...opened.pullRequest, url: "https://github.com/o/r/pull/33" },
+  };
+  assert.equal(subline(pr({ isActiveRepo: false, openedBy: another })), "Merge it on GitHub");
   // Not while it runs in another process either.
   assert.equal(
     subline(pr({ openedBy: { id: "R57", status: "running", runsElsewhere: true } })),

@@ -314,6 +314,39 @@ export function prMergeKey(item, localPipelineIds = null) {
   return null;
 }
 
+// Whether `pipeline`, of a repository that is not open (its `HubPipelineSummary`, as the Hub
+// reads no thread there), can merge the pull request its thread opened, in place (issue #311):
+// a pipeline of this Postil, not run by another, its thread open or evicted and that pull
+// request open. The server refuses all the same what it finds otherwise.
+export function mergesElsewhere(pipeline) {
+  if (!pipeline?.id || pipeline.runsElsewhere) return false;
+  const works = ["open", "evicted"].includes(pipeline.threadState);
+  return works && pipeline.pullRequest?.state === "open";
+}
+
+// The thread that merges the pull request of item `item`, of a repository that is not open, in
+// place (issue #311), by its id, or null: as `availableEmbeddedKeyForStage` picks for the open
+// project, a writable pipeline of the pull request, else the issue's pipeline whose thread
+// opened it (`openedBy`), read from their summaries (`mergesElsewhere`). Only for the pull
+// request the stage shows: an issue's pipeline may have opened another one.
+export function elsewhereMergeId(item) {
+  if (!item || item.isActiveRepo) return null;
+  const prHub = item.kind === "pr" ? item.hubItem : item.linkedPrItem;
+  const writable = (pipe) => (pipe?.writablePr ? pipe : null);
+  const candidates =
+    item.kind === "pr"
+      ? [writable(item.pipeline), item.openedBy]
+      : item.kind === "issue"
+        ? [writable(item.prReviewPipeline), item.pipeline]
+        : [];
+  const pipe = candidates.find(
+    (each) =>
+      mergesElsewhere(each) &&
+      (!prHub || Number(prNumberOf(each.pullRequest.url)) === prHub.number),
+  );
+  return pipe?.id ?? null;
+}
+
 function effectiveThreadState(thread, pipeline) {
   return thread?.state ?? pipeline?.threadState ?? null;
 }
@@ -1521,7 +1554,7 @@ function buildPrTimeline(item, nowMs) {
     hasPr: true,
     skippedByLocalEnd: false,
     // As the Merge stage's dock offers Merge (hub-view.js, `availableEmbeddedKeyForStage`).
-    mergesHere: Boolean(item.isActiveRepo && prMergeKey(item)),
+    mergesHere: Boolean((item.isActiveRepo && prMergeKey(item)) || elsewhereMergeId(item)),
   });
   stages.push(reviewCi, merge);
 

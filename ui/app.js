@@ -45,6 +45,7 @@ import {
   memoryBackendSummary,
   repoNameOf,
   repoRoute,
+  startedLaneSays,
   startedWorkOf,
 } from "./hub.js";
 import { hints } from "./hints.js";
@@ -713,7 +714,7 @@ async function startLaneInCurrentRepo(payload) {
   }
   const started = answer;
   hub.selectWorkKey(`pipeline:${started.id}`);
-  showToast(`Started ${started.lane} lane for #${started.number}`);
+  showToast(startedLaneSays(started.lane, started.number));
 }
 
 async function focusPipelineInCurrentRepo(pipelineId, runId, threadId = null) {

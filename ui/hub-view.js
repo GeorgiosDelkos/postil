@@ -82,7 +82,7 @@ import {
 } from "./hub.js";
 import { canRetryPipeline, isPipelineActive, prNumberOf } from "./runs-overview.js";
 import { modelReports, modelSelect, picker, selectBox, toggleSwitch } from "./settings-controls.js";
-import { laneOf, laneTag, lanesOf, nextLanes, plainTitle } from "./line-model.js";
+import { laneOf, laneTag, lanesOf, nextLabel, nextLanes, plainTitle } from "./line-model.js";
 import { byRepository } from "./line-groups.js";
 import { lineView } from "./line-view.js";
 import { sheet } from "./sheet.js";
@@ -2056,7 +2056,8 @@ export function hubView({
     };
     if (next && (next.id !== ui.selectedId || !ui.shown)) {
       go.classList.add("is-hot", `tone-${next.tone}`);
-      go.append(el("span", "", `${next.ask} ${laneTag(next)}`.trim()), uiIcon("arrowRight"));
+      const said = nextLabel(next, { manyRepos: manyRepos() });
+      go.append(el("span", "", said), uiIcon("arrowRight"));
       go.title = ui.shown ? `${next.title} (space)` : next.title;
       go.addEventListener(
         "click",
