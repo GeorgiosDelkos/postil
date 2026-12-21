@@ -736,6 +736,7 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
     assert.equal(stage.next, "ready");
     assert.equal(stage.review.state, "done");
   }
+
   assert.equal(fresh.next, "review");
   assert.equal(fresh.prState, "open");
 
@@ -757,6 +758,7 @@ test("a draft waits for its review, and for Mark ready only once one is on recor
       assert.doesNotMatch(words, /start(s)? CI|CI starts|triggering CI/, words);
     }
   }
+
   const ran = {
     ...draft,
     checks: [{ name: "unittest", status: "COMPLETED", conclusion: "SUCCESS" }],
@@ -823,6 +825,7 @@ test("the Review stage says what it waits for, and never Mark ready over an open
     "stale",
     "Draft PR · reviewed before the last commits",
   ]);
+
   // What the review found is next, and old findings are no longer what the stage says.
   const found = chain([{ id: "F1" }, { id: "F2" }]);
   assert.deepEqual(says(review(item({ postFixReview: found }))), [
@@ -831,11 +834,13 @@ test("the Review stage says what it waits for, and never Mark ready over an open
     "Final review found 2 issues",
   ]);
   assert.deepEqual(says(review(item({ postFixReview: found, workAt: 3 })))[0], "review");
+
   // Changes requested on GitHub, and a posted review with comments, are open too.
   const asked = review(item({ linkedPrItem: { ...draft, reviewDecision: "CHANGES_REQUESTED" } }));
   assert.deepEqual(says(asked), ["fix", "open", "Changes requested on GitHub"]);
   const posted = review(item({ submittedPrReview: { verdict: "comment", commentsCount: 2 } }));
   assert.deepEqual(says(posted).slice(0, 2), ["fix", "open"]);
+
   // A lane's own review stage is named, and no reason to mark it ready.
   const lane = item();
   lane.pipeline.stages = [{ kind: "reviewPropose", status: "completed" }];
@@ -844,6 +849,7 @@ test("the Review stage says what it waits for, and never Mark ready over an open
     "lane",
     "Draft PR open · reviewed in the lane only",
   ]);
+
   // The Hub linked the issue to another pull request than its thread opened: the thread's
   // review and its lane say nothing of that one.
   const other = item({ linkedPrItem: { ...draft, number: 12 }, postFixReview: chain() });
@@ -920,24 +926,29 @@ test("failing checks come before what a review of the pull request left to do", 
     );
     assert.match(failing.headline, /^CI failing/, status);
     assert.equal(failing.actionHint, "Fix Failing CI →", status);
+
     // With the checks passing the review is what waits, as before.
     const passing = reviewOfPr(openPr("SUCCESS", { pipeline: readerOf(status) }));
     assert.equal(passing.checksFailing, false, status);
     assert.equal(passing.byChecks, false, status);
     assert.notEqual(passing.next, "fix-ci", status);
   }
+
   assert.equal(
     reviewOfPr(openPr("SUCCESS", { pipeline: readerOf("completed") })).headline,
     "PR review ready · 1 finding",
   );
+
   // Conflicts lead the same way.
   const conflicting = openPr("SUCCESS", { pipeline: readerOf("completed") });
   conflicting.hubItem.mergeable = "CONFLICTING";
   assert.equal(reviewOfPr(conflicting).headline, "Merge conflicts with base branch");
   assert.equal(reviewOfPr(conflicting).checksFailing, false);
+
   // A review that asks the engineer something is answered first, and the lane still knows.
   const asks = reviewOfPr(openPr("FAILURE", { pipeline: readerOf("needsDecision") }));
   assert.deepEqual([asks.next, asks.checksFailing], ["respond", true]);
+
   // Checks still to be told, after a push, fail nothing.
   const settling = openPr("FAILURE", { pipeline: readerOf("completed") });
   settling.hubItem.settling = true;
@@ -969,15 +980,18 @@ test("a fix of another pipeline that is not pushed is what the pull request wait
   assert.deepEqual(waits.unpushedFix, unpushedFix);
   assert.equal(waits.checksFailing, true);
   assert.equal(waits.byChecks, false);
+
   // With no agent named, and whatever the checks say.
   const unnamed = reviewOfPr(
     openPr("SUCCESS", { pipeline: readerOf("failed"), unpushedFix: { pipelineId: "R3" } }),
   );
   assert.equal(unnamed.headline, "A fix by an agent is not pushed yet");
   assert.equal(unnamed.next, "push");
+
   // A review at work, or one that asks, is not talked over.
   const live = reviewOfPr(openPr("FAILURE", { pipeline: readerOf("running"), unpushedFix }));
   assert.equal(live.next, "wait");
+
   // A pull request that is closed has nothing to push.
   const closed = buildItemTimeline(
     issueItem({
@@ -1033,6 +1047,7 @@ test("commits made on a head the pull request moved on from lead to no push", ()
   assert.equal(at("bbb").next, "push");
   assert.equal(at(undefined).next, "push", "GitHub's head not read yet");
   assert.equal(at("ddd", null).next, "push", "nor since the last push");
+
   // Out of date, the item waits for what the pull request does, as one with nothing to push:
   // as one whose head is the tip, pushed from elsewhere.
   const says = (stage) => [stage.next, stage.headline];
@@ -1133,6 +1148,7 @@ test("a pull request's Merge stage says who merges it as its dock does", () => {
     subline(pr({ isActiveRepo: false, openedBy: { id: "R57", status: "completed" } })),
     "Merge it on GitHub",
   );
+
   // Unless the thread there that opened it merges it in place (#311), as its dock offers (#341).
   const opened = {
     id: "R57",
@@ -1215,6 +1231,7 @@ test("an issue's page opens on the stage its lane pipeline is at (#259)", () => 
   // Building, and after: Implement.
   assert.equal(issueStageOfPipeline(hard("running", 2)), "implement");
   assert.equal(issueStageOfPipeline(hard("completed", 2)), "implement");
+
   // A lane with no plan stage builds from the start.
   const easy = { status: "running", currentStage: 0, stages: [stages[2]] };
   assert.equal(issueStageOfPipeline(easy), "implement");

@@ -481,6 +481,7 @@ test("buildUnifiedHubModel preserves submitted read-only PR review alongside wri
   });
   const issue = issueModel.byId.get("issue:/repo::10");
   assert.equal(issue.prThread.id, "R41");
+
   // The pull request knows the issue's pipeline opened it; its own writable fix still works on
   // it, so that is the thread it is pushed and merged from.
   const pull = issueModel.byId.get("pr:/repo::18");
@@ -623,6 +624,7 @@ test("a fix a later review took the place of is still known not to be pushed", (
     agent: "Claude",
     outdated: false,
   });
+
   // GitHub's head is the one last pushed: the fix may be pushed. Moved on from it since, the
   // fix is out of date, and one that may still be pushed is told of before a newer such one.
   const read = (headOid) => ({ headOid, headAsOf: 1 });
@@ -634,6 +636,7 @@ test("a fix a later review took the place of is still known not to be pushed", (
   moved.R5.pullRequest = { ...moved.R5.pullRequest, lastPushed: "ddd" };
   const older = unpushedFixOf([fix("R5", 100), fix("R6", 200)], moved, review, read("ddd"));
   assert.deepEqual([older.pipelineId, older.outdated], ["R5", false]);
+
   // The newest of two that wait, and no agent named when no stage that writes names one.
   const two = { ...threads, R4: thread("R4", "ccc") };
   assert.equal(
@@ -654,6 +657,7 @@ test("a fix a later review took the place of is still known not to be pushed", (
   none([fix("R3", 100)], {});
   none([fix("R3", 100)], null);
   none(null, threads);
+
   // The pipeline the item stands for is read by the item itself; one at work is not waiting,
   // and one that only reads has no commits of its own.
   none([fix("R3", 100)], threads, fix("R3", 100));
@@ -707,6 +711,7 @@ test("a fix a later review took the place of is still known not to be pushed", (
   };
   const movedOn = modelOf(passing).byId.get("pr:/repo::18");
   assert.equal(movedOn.unpushedFix.outdated, true);
+
   // A head the Hub has not read since the fix's push was recorded, or while it settles, says
   // nothing: the fix may still be pushed.
   const unread = { ...passing, headAsOf: undefined };
@@ -761,6 +766,7 @@ test("a pull request knows the issue pipeline that opened it only while that thr
   const open = modelWith("open");
   assert.equal(open.openedBy.id, "R57");
   assert.equal(open.prThread.id, "R57");
+
   // Discarded with its pull request still open: nothing here can merge it.
   const discarded = modelWith("discarded");
   assert.equal(discarded.openedBy, undefined);
@@ -852,6 +858,7 @@ test("another repository's pipeline whose agent waits for an answer is the engin
     ];
     const model = buildUnifiedHubModel({ hubView: { repos, items: [issue] }, activeRepoPath });
     const item = model.byId.get("issue:/other::7");
+
     return { item, lane: laneOf(item, { nowMs: 1_800_000_100_000 }) };
   };
 
@@ -918,6 +925,7 @@ test("the Hub shows plans and items of the open project and its watched reposito
     "an item a reply still carries for a repository taken off the Hub has no lane",
   );
   assert.ok(!model.repos.some((repo) => repo.path === "/stray"));
+
   // Added to the Hub, the clone's plan and issue are back.
   const added = build([...watched, { path: "/stray", name: "stray", selected: true }]);
   assert.ok(added.draftPlans.some((each) => each.plan.id === "P3"));

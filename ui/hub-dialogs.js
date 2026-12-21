@@ -27,6 +27,7 @@ export function openCloseIssueModal({ dialog, item, fetchJson, onClosed }) {
     const pr = openPr.number ? `#${openPr.number}` : "A pull request";
     fields.unshift(el("p", "sheet-note tone-you", `${pr} is still open for this issue.`));
   }
+
   const reasons = REASONS.map(([value, icon, label, why]) => {
     const button = iconButton(
       icon,

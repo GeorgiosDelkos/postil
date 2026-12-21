@@ -36,9 +36,11 @@ export function repoHues(names) {
     for (let step = 0; step < REPO_HUES && taken.has(hue); step += 1) {
       hue = (hue % REPO_HUES) + 1;
     }
+
     taken.add(hue);
     hues.set(name, hue);
   }
+
   return hues;
 }
 
@@ -54,6 +56,7 @@ export function compareRepos(a, b, openRepo = "") {
   if (a === b) return 0;
   if (openRepo && a === openRepo) return -1;
   if (openRepo && b === openRepo) return 1;
+
   return byName(a, b);
 }
 
@@ -67,8 +70,10 @@ export function byRepository(lanes, openRepo = "") {
     const repo = (lane.from && repoById.get(lane.from)) ?? repoOf(lane, openRepo);
     repoById.set(lane.id, repo);
     const group = rank.get(lane.shelf ?? lane.group) ?? LINE_GROUPS.length;
+
     return { lane, index, repo, group };
   });
+
   return keyed
     .toSorted(
       (a, b) => a.group - b.group || compareRepos(a.repo, b.repo, openRepo) || a.index - b.index,
@@ -88,5 +93,6 @@ export function repoSections(lanes, openRepo = "", hues = new Map()) {
     if (last && last.repo === repo) last.lanes.push(lane);
     else sections.push({ repo, hue: hues.get(repo) ?? repoHue(repo), lanes: [lane] });
   }
+
   return sections;
 }

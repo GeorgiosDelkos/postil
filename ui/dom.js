@@ -25,6 +25,7 @@ export function composingGate(dialogEl, redraw) {
   dialogEl.addEventListener("compositionend", () => {
     composing = false;
     if (!waiting) return;
+
     waiting = false;
     redraw();
   });
@@ -32,6 +33,7 @@ export function composingGate(dialogEl, redraw) {
     composing = false;
     waiting = false;
   });
+
   return {
     held() {
       if (composing) waiting = true;
@@ -68,18 +70,24 @@ export function keepFocus(container, rebuild, { byLook = false, otherwise = null
     }
   };
   if (!held || doc.activeElement === held) return;
+
   if (held.isConnected) {
     // Taken out and put back, it lost the focus, unless the rebuild gave it to another box.
     if (doc.activeElement === null || doc.activeElement === doc.body) restore(held);
+
     return;
   }
+
   const key = held.dataset?.focusKey;
   if (key) {
     const again = container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
     if (again) restore(again);
+
     return;
   }
+
   if (!byLook || (doc.activeElement !== null && doc.activeElement !== doc.body)) return;
+
   // `getAttribute`: an SVG element's `className` is not a string.
   const look = held.getAttribute("class");
   const sharing = look ? [...container.getElementsByClassName(look)] : [];
@@ -134,6 +142,7 @@ export function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
+
   return node;
 }
 
@@ -342,11 +351,14 @@ export function uiIcon(name, className = "") {
     for (const child of doc.documentElement.childNodes) {
       svg.append(document.importNode(child, true));
     }
+
     cached = svg;
     UI_ICON_TEMPLATE_CACHE.set(name, cached);
   }
+
   const node = cached.cloneNode(true);
   node.setAttribute("class", className ? `ui-icon ${className}` : "ui-icon");
+
   return node;
 }
 
@@ -367,6 +379,7 @@ export function postilCheckbox({
   if (ariaLabel) input.setAttribute("aria-label", ariaLabel);
   if (title) input.title = title;
   if (onChange) input.addEventListener("change", () => onChange(input.checked));
+
   return input;
 }
 
@@ -378,6 +391,7 @@ export function asCloseButton(button, label = "Close") {
   button.textContent = "";
   button.setAttribute("aria-label", label);
   button.title = `${label} (Esc)`;
+
   return button;
 }
 
@@ -385,6 +399,7 @@ export function closeButton(onClick, label) {
   const button = el("button");
   button.type = "button";
   button.addEventListener("click", onClick);
+
   return asCloseButton(button, label);
 }
 
@@ -397,6 +412,7 @@ export function backButton(onClick, label, className = "") {
   button.setAttribute("aria-label", label);
   button.title = `${label} (Esc)`;
   button.addEventListener("click", onClick);
+
   return button;
 }
 
@@ -408,6 +424,7 @@ export function icon(id) {
   const use = document.createElementNS(SVG, "use");
   use.setAttribute("href", `#${id}`);
   svg.append(use);
+
   return svg;
 }
 
@@ -454,10 +471,12 @@ export function actOnSecondClick(
 ) {
   const key = armKey;
   let armed = false;
+
   // When it was armed, by `clock()`.
   let armedAt = 0;
   let timer = null;
   let holding = null;
+
   // Set by a hold that acted: the click its release sends is not one of the two.
   let held = false;
   const stop = () => {
@@ -474,19 +493,24 @@ export function actOnSecondClick(
   };
   const reset = () => {
     if (!armed) return;
+
     stop();
     if (button.isConnected === false) return;
+
     disarm();
   };
   button.addEventListener("pointerdown", (event) => {
     held = false;
+
     // Ctrl-click is a right click: its menu takes the release, and nothing would let go.
     if (!hold || event.button !== 0 || event.ctrlKey || button.disabled) return;
+
     globalThis.window?.addEventListener("blur", letGo);
     button.classList?.add("is-holding");
     holding = setTimeout(() => {
       letGo();
       if (button.isConnected === false || button.disabled) return;
+
       held = true;
       stop();
       act();
@@ -495,20 +519,26 @@ export function actOnSecondClick(
   for (const end of ["pointerup", "pointerleave", "pointercancel", "contextmenu"]) {
     button.addEventListener(end, letGo);
   }
+
   button.addEventListener("keydown", (event) => {
     if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
   });
   button.addEventListener("click", () => {
     if (held) {
       held = false;
+
       return;
     }
+
     if (armed) {
       if (clock() - armedAt < confirmAfter) return;
+
       stop();
       act();
+
       return;
     }
+
     armed = true;
     armedAt = clock();
     timer = setTimeout(reset, ARMED_FOR_MS);
@@ -544,6 +574,7 @@ export function statusIcon(kind) {
   const glyph = STATUS_GLYPHS[kind] ?? "";
   const icon = el("span", `status-icon ${kind}`, glyph);
   icon.setAttribute("aria-hidden", "true");
+
   return icon;
 }
 
@@ -552,8 +583,10 @@ export function statusIcon(kind) {
 export function agentLogoIcon(name) {
   const id = agentLogo(name);
   if (!id) return null;
+
   const svg = icon(id);
   svg.setAttribute("class", "agent-logo");
+
   return svg;
 }
 
@@ -567,6 +600,7 @@ export async function loadIcons() {
 async function loadSprite(file) {
   const response = await fetch(file);
   if (!response.ok) return;
+
   const sprite = new DOMParser().parseFromString(await response.text(), "image/svg+xml");
   const root = document.importNode(sprite.documentElement, true);
   root.setAttribute("class", "icon-sprite");
@@ -582,10 +616,12 @@ async function loadSprite(file) {
 export async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
+
     return "clipboard";
   } catch {
     // Fall through to the copy command below.
   }
+
   const area = el("textarea");
   area.value = text;
   area.className = "copy-buffer";
@@ -593,6 +629,7 @@ export async function copyText(text) {
   area.select();
   const copied = document.execCommand("copy");
   area.remove();
+
   return copied ? "command" : null;
 }
 
@@ -624,6 +661,7 @@ export function showToast(text, tone = "work", action = null) {
       showToast.timer = setTimeout(showToast.close, showToast.ms);
     });
   }
+
   const before = document.activeElement;
   const opener = before && before !== document.body && !toast.contains(before) ? before : null;
   const close = () => {
@@ -633,9 +671,11 @@ export function showToast(text, tone = "work", action = null) {
     if (toast.hidePopover && toast.isConnected && toast.matches(":popover-open")) {
       toast.hidePopover();
     }
+
     if (hadFocus && opener?.isConnected) opener.focus();
   };
   const said = el("span", "toast-text", text);
+
   // No key closes it: Escape stops a run, or closes the dialog under it.
   const dismiss = closeButton(close, "Dismiss");
   dismiss.title = "Dismiss";
@@ -650,6 +690,7 @@ export function showToast(text, tone = "work", action = null) {
     });
     parts.push(act);
   }
+
   toast.replaceChildren(...parts, dismiss);
   toast.hidden = false;
   // Over the dialogs too, which are in the top layer: shown again, it is the last one there.
@@ -657,9 +698,11 @@ export function showToast(text, tone = "work", action = null) {
     if (toast.matches(":popover-open")) toast.hidePopover();
     toast.showPopover();
   }
+
   clearTimeout(showToast.timer);
   showToast.close = close;
   showToast.ms = action ? Math.max(ACTION_MS, SIGNAL_MS[tone]) : SIGNAL_MS[tone];
+
   // A signal shown while the focus is in the last one waits for the focus to leave.
   const focused = document.activeElement;
   if (!focused || focused === document.body || !toast.contains(focused)) {
@@ -685,6 +728,7 @@ export function toastOverDialogs() {
         // A key's click has no place (`detail` 0), and is on what has the focus.
         if (toast.hidden || (type === "click" && event.detail === 0)) return;
         if (!document.querySelector("dialog:modal") || !within(event, toast)) return;
+
         event.preventDefault();
         event.stopImmediatePropagation();
         const dismiss = toast.querySelector(".dialog-close");
@@ -720,6 +764,7 @@ export function latestOnly(send) {
     }
     running = null;
   }
+
   return (body) => {
     queued = { body };
     running ??= drain();
@@ -775,21 +820,26 @@ export function keepClicksAcrossRedraws(root = document) {
       const pressed = press;
       press = null;
       if (!pressed || pressed.node.isConnected || event.button !== 0) return;
+
       const moved = Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y);
       if (moved > CLICK_SLOP) return;
+
       const { dialog } = pressed;
       let atX = event.clientX;
       let atY = event.clientY;
       if (dialog) {
         if (!(dialog.isConnected && dialog.open)) return;
+
         const box = dialog.getBoundingClientRect();
         atX += box.left - pressed.dialogLeft;
         atY += box.top - pressed.dialogTop;
       }
+
       const at = document.elementFromPoint(atX, atY);
       if (!at || at.closest(":disabled") || looks(at) !== pressed.looks) return;
       if (dialog && !dialog.contains(at)) return;
       if (!dialog && at.closest("dialog")) return;
+
       const { clientX, clientY, screenX, screenY, metaKey, shiftKey, altKey, ctrlKey } = event;
       at.dispatchEvent(
         new MouseEvent("click", {
@@ -831,8 +881,10 @@ export function radioArrowKeys(radios) {
     radio.addEventListener("click", () => rove(radio));
     radio.addEventListener("keydown", (event) => {
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+
       const enabled = radios.filter((each) => !each.disabled);
       if (enabled.length === 0) return;
+
       let next;
       if (event.key === "Home") next = enabled[0];
       else if (event.key === "End") next = enabled.at(-1);

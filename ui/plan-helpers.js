@@ -52,10 +52,13 @@ export function hasActivePlanRun(plans) {
 // active planning run is in progress. Matches Rust's `PlanSession::is_ready_to_publish`.
 export function isPlanReadyToPublish(plan) {
   if (!plan || plan.activeRunId || plan.status === "running") return false;
+
   const doc = plan.document;
   if (!doc) return false;
+
   const hasSummary = Boolean(String(doc.summary ?? "").trim());
   const hasDetail = Boolean(String(doc.approach ?? "").trim()) || (doc.steps?.length ?? 0) > 0;
+
   return hasSummary && hasDetail;
 }
 
@@ -67,31 +70,38 @@ export function selectedUnpublishedSubIssues(plan) {
 export function planDocumentToMarkdown(plan) {
   const doc = plan?.document;
   if (!doc) return "";
+
   const parts = [];
   if (doc.summary) {
     parts.push(`## Summary\n\n${doc.summary}`);
   }
+
   if (doc.approach) {
     parts.push(`## Approach\n\n${doc.approach}`);
   }
+
   if (doc.steps?.length) {
     const lines = doc.steps.map((s) =>
       s.path ? `- [ ] \`${s.path}\` — ${s.change}` : `- [ ] ${s.change}`,
     );
     parts.push(`## Implementation Steps\n\n${lines.join("\n")}`);
   }
+
   if (doc.invariants?.length) {
     const lines = doc.invariants.map((item) => `> - ${String(item).replace(/\r?\n/g, "\n>   ")}`);
     parts.push(`> [!IMPORTANT]\n> **Invariants & Constraints**\n${lines.join("\n")}`);
   }
+
   if (doc.risks?.length) {
     const lines = doc.risks.map((item) => `> - ${String(item).replace(/\r?\n/g, "\n>   ")}`);
     parts.push(`> [!WARNING]\n> **Risks & Edge Cases**\n${lines.join("\n")}`);
   }
+
   if (doc.tests?.length) {
     const lines = doc.tests.map((item) => `- [ ] ${item}`);
     parts.push(`## Verification & Tests\n\n${lines.join("\n")}`);
   }
+
   return parts.join("\n\n");
 }
 
@@ -116,12 +126,14 @@ export function parseStepsList(text) {
         const change = line.slice(sep + 3).trim();
         if (rawPath && change) return { path: rawPath, change };
       }
+
       const colon = line.indexOf(": ");
       if (colon > 0 && /[./]/.test(line.slice(0, colon))) {
         const rawPath = line.slice(0, colon).replace(/^`|`$/g, "").trim();
         const change = line.slice(colon + 2).trim();
         if (rawPath && change) return { path: rawPath, change };
       }
+
       return { path: null, change: line };
     });
 }
@@ -133,7 +145,9 @@ export function formatStepsForEditor(steps) {
 export function primaryPublishedIssue(plan) {
   if (!plan) return null;
   if (plan.sourceIssue) return plan.sourceIssue;
+
   const list = plan.publishedIssues ?? [];
+
   return list.find((i) => i.role === "parent" || i.role === "issue") ?? list[0] ?? null;
 }
 

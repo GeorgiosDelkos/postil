@@ -47,6 +47,7 @@ export function groupInbox({ pipelines = [], threads = [], everything = false })
       done.push({ ...item, tone: "done", sub });
     }
   }
+
   for (const thread of threads) {
     if (!thread.root) {
       if (thread.problem) {
@@ -70,8 +71,10 @@ export function groupInbox({ pipelines = [], threads = [], everything = false })
     else if (thread.live) working.push({ ...item, tone: "live" });
     else done.push({ ...item, tone: "done" });
   }
+
   done.sort((a, b) => runNumber(b.id) - runNumber(a.id));
   const shown = everything ? done : done.slice(0, DONE_SHOWN);
+
   return { needsYou, working, done: shown, doneCount: done.length };
 }
 
@@ -90,6 +93,7 @@ export function inboxSummary({ needsYou, working }) {
   const parts = [];
   if (needsYou.length) parts.push(`${needsYou.length} need${needsYou.length === 1 ? "s" : ""} you`);
   if (working.length) parts.push(`${working.length} working`);
+
   return parts.join(" · ");
 }
 
@@ -119,6 +123,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
   let lastDigest = null;
   let lastTree = null;
   let lastSelectedKey = null;
+
   // User expand/collapse overrides keyed by `node.key` (`Map<string, boolean>`).
   const expandedMap = new Map();
   let treeBody = null;
@@ -134,11 +139,13 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     if (!lastTree) return;
     if (!treeBody?.contains(event.target)) return;
     if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"].includes(event.key)) return;
+
     const active = document.activeElement?.closest?.("[data-tree-key]");
     const currentKey = active?.dataset.treeKey ?? lastSelectedKey;
     const visible = flattenVisibleTree(lastTree, expandedMap, lastSelectedKey);
     const step = stepTreeKey(visible, currentKey, event.key);
     if (!step) return;
+
     event.preventDefault();
     if (step.toggleKey) {
       const toggleNode = visible.find((v) => v.node.key === step.toggleKey)?.node;
@@ -148,6 +155,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
         expandedMap.set(step.toggleKey, step.expand);
         render();
       }
+
       const target = listEl.querySelector(`[data-tree-key="${CSS.escape(step.toggleKey)}"]`);
       target?.focus();
     } else if (step.selectKey) {
@@ -161,6 +169,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
   function toggleExpand(node, expanded) {
     const next = !expanded;
     expandedMap.set(node.key, next);
+
     // If collapsing an ancestor of the currently selected child, select the ancestor so the
     // user's collapse takes effect immediately instead of being overridden by forcedOpen.
     if (!next && lastTree && lastSelectedKey && lastSelectedKey !== node.key) {
@@ -169,6 +178,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
         open(node);
       }
     }
+
     render();
   }
 
@@ -176,6 +186,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     if (!node.children?.length) {
       return el("span", "inbox-disclosure-spacer");
     }
+
     const btn = el("button", `inbox-disclosure${expanded ? " expanded" : ""}`, "▸");
     btn.type = "button";
     btn.tabIndex = -1;
@@ -185,6 +196,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
       event.stopPropagation();
       toggleExpand(node, expanded);
     });
+
     return btn;
   }
 
@@ -206,7 +218,9 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     const mark = el("span", "inbox-mark");
     if (MARK_ICON[node.mark] && !node.markIsLetter) mark.append(uiIcon(MARK_ICON[node.mark]));
     else mark.textContent = node.mark || "·";
+
     const text = el("span", "inbox-text");
+
     // The marks of inline code are not drawn here, so they are left out.
     const title = el("span", "inbox-title", plainTitle(node.label));
     text.append(title, el("span", "inbox-sub", node.sub));
@@ -214,6 +228,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     if (node.badge) {
       btn.append(el("span", `inbox-sub-badge tone-${node.tone}`, node.badge));
     }
+
     btn.addEventListener("click", () => {
       if (node.children?.length && !expanded) {
         expandedMap.set(node.key, true);
@@ -256,6 +271,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
       });
       wrap.append(del);
     }
+
     return wrap;
   }
 
@@ -280,12 +296,14 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     if (node.badge) {
       btn.append(el("span", `inbox-sub-badge tone-${node.tone}`, node.badge));
     }
+
     btn.addEventListener("click", () => {
       if (node.disabled) return;
       open(node);
     });
 
     wrap.append(disclosure, btn);
+
     return wrap;
   }
 
@@ -304,6 +322,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
       }
       branch.append(childWrap);
     }
+
     return branch;
   }
 
@@ -350,8 +369,10 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
       });
       rail.append(clearBtn);
     }
+
     rail.append(el("span", "inbox-group-count", String(count)));
     head.append(el("span", "", name), rail);
+
     return [
       head,
       ...nodes.map((node) => buildNodeSubtree(node, selectedKey, forcedOpen, { deletable })),
@@ -362,6 +383,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     const given = data();
     const { tree, selectedKey = null, everything = false } = given;
     if (!tree) return;
+
     ensureStructure();
     lastTree = tree;
     lastSelectedKey = selectedKey;
@@ -388,18 +410,22 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
       tree.done.map((n) => digestNode(n, expandedMap, forcedOpen)),
     ]);
     if (digest === lastDigest) return;
+
     lastDigest = digest;
 
     const nodes = [];
     if (tree.openNotes) {
       nodes.push(buildNodeSubtree(tree.openNotes, selectedKey, forcedOpen));
     }
+
     if (tree.needsYou.length) {
       nodes.push(...group("You", tree.needsYou, selectedKey, forcedOpen, "attention"));
     }
+
     if (tree.working.length) {
       nodes.push(...group("Agents", tree.working, selectedKey, forcedOpen));
     }
+
     if (openPrs.length) {
       nodes.push(
         ...group("Open PRs", openPrs, selectedKey, forcedOpen, null, openPrs.length, {
@@ -407,6 +433,7 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
         }),
       );
     }
+
     if (tree.done.length) {
       nodes.push(
         ...group("Done", tree.done, selectedKey, forcedOpen, null, tree.doneCount, {
@@ -415,15 +442,18 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
         }),
       );
     }
+
     if (!nodes.length) {
       const text = everything
         ? "Nothing matches this filter."
         : "No work yet. Write a note in Code or start a lane from the Hub.";
       nodes.push(el("div", "inbox-empty", text));
     }
+
     keepFocus(treeBody, () => treeBody.replaceChildren(...nodes));
   }
 
   render();
+
   return { render };
 }

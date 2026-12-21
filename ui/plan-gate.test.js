@@ -16,8 +16,10 @@ function serve(t, replies) {
     if (typeof reply === "number") {
       return { ok: false, status: reply, text: async () => "unavailable" };
     }
+
     return { ok: true, status: 200, text: async () => JSON.stringify(reply) };
   };
+
   return asked;
 }
 
@@ -56,6 +58,7 @@ test("syncs asked during a read make one more read, and an unchanged list tells 
     calls += 1;
     if (calls === 1) await first;
     const list = calls === 1 ? [{ id: "OLD" }] : [{ id: "NEW" }];
+
     return { ok: true, status: 200, text: async () => JSON.stringify(list) };
   };
   const gate = planGateView();

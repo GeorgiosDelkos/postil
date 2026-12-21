@@ -171,12 +171,14 @@ test("a blocked issue whose earlier lane was discarded still says Blocked and wa
   const lanes = lanesOf({ flatItems }, { nowMs });
   assert.deepEqual(lanes.map(laneTag), ["#13", "#6"]);
   assert.equal(lanes[1].blocked?.text, "Blocked");
+
   // A lane that still has its worktree did start the issue: it is not held back.
   const stopped = { ...discarded, status: "stopped", threadState: "open" };
   const held = laneOf(item(6, [stage("triage", "upcoming")], { hubItem, pipeline: stopped }), {
     nowMs,
   });
   assert.equal(held.blocked, null);
+
   // Nor is one whose pull request still stands.
   const pullRequest = { number: 9, url: "https://github.com/o/r/pull/9" };
   const opened = { ...discarded, pullRequest };
@@ -226,16 +228,19 @@ test("an issue whose pull request waits rests over it, and an agent on the issue
     [under.id, under.from, under.group, under.shelf, over.shelf],
     ["pr:/r::7", over.id, "you", "you", "you"],
   );
+
   // What the issue alone asks is not the pull request's to ask: it goes on waiting.
   const [asks, checks] = lanesOf({ flatItems: [issue, pr("active")] }, { nowMs });
   assert.deepEqual(
     [asks.group, asks.ask, asks.shelf, checks.group, checks.shelf, checks.from],
     ["you", "Review", "you", "work", "you", asks.id],
   );
+
   // Neither waits: the pull request's lane is the one that goes on.
   const calm = item(1, [stage("review_ci", "upcoming")], { linkedPrItem: { number: 7 } });
   const [rests] = lanesOf({ flatItems: [calm, pr("active")] }, { nowMs });
   assert.deepEqual([rests.group, rests.shelf, rests.stage], ["next", "work", "open_pr"]);
+
   // An agent fixes the pull request under its issue: what it waits for is in hand.
   const busy = item(1, [stage("review_ci", "active")], { linkedPrItem: { number: 7 } });
   const lanes = lanesOf({ flatItems: [busy, pr("failed")] }, { nowMs });
@@ -337,6 +342,7 @@ test("the notes a pull request was opened for stand over it, ended where it bega
   const reviewed = { ...pull, prReviewPipeline: { id: "R1" } };
   assert.equal(lanesOf({ flatItems: [reviewed] }, { nowMs, runById }).length, 1);
   assert.equal(lanesOf({ flatItems: [pull] }, { nowMs }).length, 1, "a run not known");
+
   // A thread that took up a pull request already there did not lead to it.
   const late = new Map([["R1", { ...run, startedAt: born + 60 }]]);
   assert.equal(lanesOf({ flatItems: [pull] }, { nowMs, runById: late }).length, 1);
@@ -377,6 +383,7 @@ test("the plan an issue was published from stands over it, and its pull request 
   assert.deepEqual(own.map(laneTag), ["#1"]);
   const after = { ...plan, createdAt: NOW };
   assert.equal(lanesOf({ flatItems: [item(1, [], { plan: after })] }, { nowMs }).length, 1);
+
   // The broken colours the room though it stands under what it came from.
   const failing = { ...pull, timeline: item(7, [stage("merge", "failed")]).timeline };
   assert.equal(moodOf(lanesOf({ flatItems: [failing, issue] }, { nowMs })), "fail");
@@ -390,6 +397,7 @@ test("a pull request whose checks fail reads as failing while it waits for the e
   });
   assert.equal(posting.tone, "fail");
   assert.equal(posting.why, "Checks failing · PR review ready · 2 findings");
+
   // The stage that fails for its checks says it once, in the lane's own words.
   const failing = laneOf(
     item(7, [
@@ -401,16 +409,19 @@ test("a pull request whose checks fail reads as failing while it waits for the e
     [failing.tone, failing.why, failing.ask],
     ["fail", "Checks failing (2 failed)", "Fix"],
   );
+
   // Passing checks, and a stage of another name, change nothing.
   const passing = laneOf(item(7, [stage("review_ci", "attention")]), { nowMs });
   assert.deepEqual([passing.tone, passing.why], ["you", "review_ci says"]);
   const other = laneOf(item(7, [stage("merge", "attention", { checksFailing: true })]), { nowMs });
   assert.equal(other.tone, "you");
+
   // While an agent works on it the lane is the agents', whatever the checks say.
   const working = laneOf(item(7, [stage("fix", "active"), review({ state: "upcoming" })]), {
     nowMs,
   });
   assert.deepEqual([working.group, working.tone, working.why], ["work", "work", "fix says"]);
+
   // Up next, with nothing asked of the engineer, it rests.
   const resting = laneOf(item(7, [review({ state: "upcoming" })]), { nowMs });
   assert.deepEqual([resting.group, resting.tone], ["next", "rest"]);
@@ -425,6 +436,7 @@ test("a lane whose pull request waits for a push asks for it", () => {
   assert.equal(waits({ next: "ready" }), "Mark ready");
   assert.equal(waits({ next: "fix" }), "Fix");
   assert.equal(waits({ next: "submit" }), "Submit");
+
   // Every step the stage names, whatever its state: a review that failed is run again, a
   // decision answered, a fix's gate approved, checks that ask for action looked at.
   const failed = (extra) => laneOf(item(7, [stage("review_ci", "failed", extra)]), { nowMs }).ask;
@@ -442,6 +454,7 @@ test("a lane whose pull request waits for a push asks for it", () => {
     laneOf(item(7, [stage("merge", "attention", { next: "push" })]), { nowMs }).ask,
     "Merge",
   );
+
   // A run that asks is answered first.
   const asked = item(7, [stage("review_ci", "attention", { next: "push" })], {
     liveRun: { id: "R2", status: "waiting" },
@@ -490,6 +503,7 @@ test("a Plan Gate and a permission wait for an answer as a question does", () =>
   );
   const broken = laneOf(item(4, [stage("review_ci", "failed")]), { nowMs });
   const looks = laneOf(item(2, [stage("implement", "attention")]), { nowMs });
+
   // A fix's Plan Gate at the pull request's Review stage, too.
   const fixGate = laneOf(
     item(6, [stage("review_ci", "attention", { next: "respond" })], {

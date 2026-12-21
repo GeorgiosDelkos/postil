@@ -5,9 +5,11 @@
 
 export function planGateView() {
   let pipelines = [];
+
   // The text of the last list read, so a read that brings the same list tells no one: a run's
   // every change asks again, many times a second while an agent streams.
   let lastText = null;
+
   // The read under way, and whether another was asked for meanwhile: at most one request is in
   // flight, and the asks during it make one more read after it, not one each.
   let reading = null;
@@ -26,6 +28,7 @@ export function planGateView() {
       // A failed read says nothing about the pipelines: the last list stays, and the next
       // sync reads them again.
       if (!response.ok || text === lastText) return;
+
       const list = JSON.parse(text);
       next = Array.isArray(list) ? list : [];
       lastText = text;
@@ -33,6 +36,7 @@ export function planGateView() {
       // As a failed read.
       return;
     }
+
     const nextIds = new Set(next.map((p) => p.id));
     const removed = pipelines.filter((p) => !nextIds.has(p.id)).map((p) => p.id);
     pipelines = next;

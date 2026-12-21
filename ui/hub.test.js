@@ -168,6 +168,7 @@ test("a pull request marked ready stays drawn ready until a snapshot has it read
     [itemKey(pr(2)), 100],
     [itemKey(pr(3)), 100],
   ]);
+
   // An old snapshot, synced before the marks: #1 still a draft there, #2 ready already, #3
   // left out (kept marked, as the snapshot says nothing of it yet).
   const old = {
@@ -181,6 +182,7 @@ test("a pull request marked ready stays drawn ready until a snapshot has it read
   );
   assert.equal(old.items[0].isDraft, true, "the snapshot itself is left as it was");
   assert.deepEqual([...marked.keys()], [itemKey(pr(1)), itemKey(pr(3))]);
+
   // The sync's snapshot has #1 ready: nothing is marked any more, and the Hub is served as is.
   keepMarkedReady({ repos: [{ path: "/r", lastSynced: 90 }], items: [pr(1, false)] }, marked);
   assert.deepEqual([...marked.keys()], [itemKey(pr(3))]);
@@ -194,6 +196,7 @@ test("a mark goes once its repository synced after it, though GitHub has it a dr
     [itemKey(pr(1)), 100],
     [itemKey(pr(2)), 100],
   ]);
+
   // Synced after the marks: #1 turned back into a draft, #2 not listed.
   const synced = { repos: [{ path: "/r::x", lastSynced: 101 }], items: [pr(1, true)] };
   const shown = keepMarkedReady(synced, marked);
@@ -559,6 +562,7 @@ test("buildRepoHubTree nests open PRs under their linked issue, sorts by group p
       ["issue", 11, []],
     ],
   );
+
   // On `pullRequest`, returns a flat list of PRs only.
   const prFlat = buildRepoHubTree(items, { kind: "pullRequest" });
   assert.deepEqual(
@@ -742,6 +746,7 @@ test("resolving conflicts asks the conflict route, never a lane's start", () => 
       assert.equal(key in body, false, key);
     }
   }
+
   // Any other request still starts its lane, sent as it is.
   const start = { lane: "middle", kind: "issue", number: 3, title: "Fix it" };
   assert.deepEqual(laneRoute(start), { path: "api/lane/start", body: start });
@@ -752,6 +757,7 @@ test("prQuickFixAction distinguishes failing CI, merge conflicts, both, and fork
   const passingCheck = { name: "ci / test", status: "COMPLETED", conclusion: "SUCCESS" };
 
   assert.equal(prQuickFixAction({ kind: "issue", number: 1, mergeable: "CONFLICTING" }), null);
+
   // Just pushed to: what was red or in conflict may be what the push fixed.
   const pushed = { kind: "pullRequest", number: 1, mergeable: "CONFLICTING", settling: true };
   assert.equal(prQuickFixAction(pushed), null);
@@ -823,6 +829,7 @@ test("a thread's commits are out of date only against a head read since its last
   assert.equal(unpushedState(pr, "f0ae8ac", null), "push");
   // Pushed from a terminal: GitHub's head is the tip.
   assert.equal(at("f0ae8ac", "f0ae8ac", 2_000), "none");
+
   // A record from before the time was kept: any head read counts.
   const old = { state: "open", lastPushed: "87d217a" };
   assert.equal(unpushedState(old, "f0ae8ac", { headOid: "93417da", headAsOf: 5 }), "outdated");

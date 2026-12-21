@@ -41,6 +41,7 @@ test("up to five repositories shown never share a colour, and keep theirs while 
     assert.deepEqual(repoHues(shown.toReversed()), hues, "not by the order given");
     for (const hue of hues.values()) assert.ok(hue >= 1 && hue <= REPO_HUES);
   }
+
   assert.equal(repoHues([...names, "web"]).size, names.length);
 });
 

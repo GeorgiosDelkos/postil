@@ -40,8 +40,10 @@ const onAxis = (place) => `calc((100% - var(--line-future)) * ${place.toFixed(4)
 export function headIconName(lane) {
   if (lane.group === "done" && lane.tone !== "fail")
     return lane.tone === "rest" ? "close" : "check";
+
   if (lane.tone === "fail") return "alertCircle";
   if (lane.ask === "Answer") return "note";
+
   return STAGE_ICON[lane.stage] ?? "issue";
 }
 
@@ -58,6 +60,7 @@ function spanNode(span, lane, nowSecs, range) {
   const stage =
     { review_ci: "Review", plan: "Plan", fix: "Fix", run: "Run" }[span.stage] ?? "Build";
   node.title = [stage, span.agent, took].filter(Boolean).join(" · ");
+
   return node;
 }
 
@@ -74,6 +77,7 @@ function forkNode(lane, rise) {
   svg.setAttribute("viewBox", `0 0 ${FORK} ${height}`);
   svg.setAttribute("aria-hidden", "true");
   svg.style.height = `${height}px`;
+
   // In the drawing's own units: its first stretch runs straight down and so has a box of no
   // width, which a gradient laid over the box would not paint.
   const fade = document.createElementNS(SVG, "linearGradient");
@@ -81,6 +85,7 @@ function forkNode(lane, rise) {
   fade.setAttribute("gradientUnits", "userSpaceOnUse");
   for (const [name, value] of Object.entries({ x1: 0, y1: 0, x2: 0, y2: height }))
     fade.setAttribute(name, String(value));
+
   for (const [offset, end] of [
     ["0", "from"],
     ["1", "into"],
@@ -90,12 +95,14 @@ function forkNode(lane, rise) {
     stop.setAttribute("class", `line-fork-${end}`);
     fade.append(stop);
   }
+
   const path = document.createElementNS(SVG, "path");
   path.setAttribute("d", `M0 0L0 ${height - FORK}Q0 ${height} ${FORK} ${height}`);
   path.setAttribute("stroke", `url(#${fade.id})`);
   const knot = document.createElementNS(SVG, "circle");
   knot.setAttribute("r", "2.5");
   svg.append(fade, path, knot);
+
   return svg;
 }
 
@@ -109,6 +116,7 @@ function trackNode(lane, nowSecs, range, rise = 0) {
     const end = onAxis(placeOnLine((nowSecs - lane.ended) / 60, range.minutes));
     seam.style.right = `calc(100% - ${end})`;
   }
+
   // The line drops in where this lane began, when that is known and on the axis: one from
   // before it was there all along, and the names alone say what it came from.
   const began = rise > 0 ? lane.born : null;
@@ -119,11 +127,13 @@ function trackNode(lane, nowSecs, range, rise = 0) {
     fork.style.left = at;
     track.append(fork);
   }
+
   const oldest = nowSecs - range.minutes * 60;
   for (const span of lane.past) {
     const end = span.live ? nowSecs : (span.to ?? span.from);
     if (end >= oldest) track.append(spanNode(span, lane, nowSecs, range));
   }
+
   if (lane.group === "you" && lane.since !== null) {
     const from = placeOnLine((nowSecs - lane.since) / 60, range.minutes);
     const wait = el("span", `line-span is-waiting tone-${lane.tone}`);
@@ -137,6 +147,7 @@ function trackNode(lane, nowSecs, range, rise = 0) {
     dot.title = `Opened ${shortAge((nowSecs - lane.born) / 60)} ago`;
     track.append(dot);
   }
+
   const head = el("span", `line-head tone-${lane.tone}`);
   head.style.left = onAxis(
     lane.ended === null ? 1 : placeOnLine((nowSecs - lane.ended) / 60, range.minutes),
@@ -147,8 +158,10 @@ function trackNode(lane, nowSecs, range, rise = 0) {
   // What blocks an issue stands where its next stages would (#296): it does not go on before.
   if (lane.blocked) {
     track.append(blockedNode(lane.blocked));
+
     return track;
   }
+
   lane.next.forEach((stage, index) => {
     const step = el("span", "line-next");
     step.style.setProperty("--at", String(index + 1));
@@ -156,6 +169,7 @@ function trackNode(lane, nowSecs, range, rise = 0) {
     step.append(uiIcon(STAGE_ICON[stage.id] ?? "issue"));
     track.append(step);
   });
+
   return track;
 }
 
@@ -169,8 +183,10 @@ function blockedNode(blocked) {
     node.rel = "noopener noreferrer";
     node.addEventListener("click", (event) => event.stopPropagation());
   }
+
   node.title = blocked.title;
   node.append(uiIcon("alertCircle"), el("span", "line-blocked-text", blocked.text));
+
   return node;
 }
 
@@ -189,6 +205,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     button.title = range.label;
     button.addEventListener("click", () => onRange(range.id));
     ranges.append(button);
+
     return button;
   });
   const ticks = el("div", "line-ticks");
@@ -205,6 +222,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       const tick = el("span", "line-tick", shortAge(minutes));
       tick.style.left = onAxis(placeOnLine(minutes, ui.range.minutes));
       if (index === 0) tick.classList.add("is-first");
+
       return tick;
     });
     const nowTick = el("span", "line-tick is-now", "Now");
@@ -240,6 +258,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
         clock.dataset.from = String(lane.liveFrom);
         act.append(clock);
       }
+
       const logo = agentLogoIcon(lane.agent);
       if (logo) act.append(logo);
       act.title = lane.agent ? `${lane.agent} is on it` : "Under way";
@@ -257,8 +276,10 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
         });
         act.append(stop);
       }
+
       return act;
     }
+
     if (lane.group === "done") {
       if (lane.ended !== null) {
         act.append(el("span", "num", shortAge((nowSecs - lane.ended) / 60)));
@@ -271,8 +292,10 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
         onClear(clear, lane);
         act.append(clear);
       }
+
       return act;
     }
+
     const button = el("button", `pill line-ask${lane.group === "you" ? ` tone-${lane.tone}` : ""}`);
     button.type = "button";
     button.textContent = lane.ask;
@@ -282,6 +305,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     button.setAttribute("aria-label", `${lane.ask} ${named(lane)}`);
     button.addEventListener("click", () => onOpen(lane));
     act.append(button);
+
     return act;
   }
 
@@ -296,6 +320,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
       node.style.setProperty("--depth", String(lane.depth ?? 1));
       node.style.setProperty("--rise", String(rise));
     }
+
     node.dataset.unifiedId = lane.id;
     // Coming back to the timeline focuses the lane itself, not a button, so Space still goes to
     // the next thing that waits; Enter opens it.
@@ -316,6 +341,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     title.title = `${lane.title}\n${lane.why}`;
     title.dataset.focusKey = `lane:${lane.id}`;
     const came = parent ? `, from ${named(parent)}` : "";
+
     // A plan's tag names it a plan already (`planTag`).
     const what = lane.kind === "plan" ? "" : `${kind.label} `;
     title.setAttribute("aria-label", `${what}${named(lane)}${came}: ${lane.title}. ${lane.why}`);
@@ -331,6 +357,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     if (repo && !repo.under) tag.prepend(el("span", "line-repo", repo.name), " ");
     who.append(icon, title, tag);
     node.append(who, trackNode(lane, nowSecs, ui.range, rise), actNode(lane, nowSecs));
+
     return node;
   }
 
@@ -383,6 +410,7 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     ]);
     syncClock(lanes.some((lane) => lane.liveFrom !== null));
     if (digest === ui.digest) return;
+
     ui.digest = digest;
     ui.lanes = lanes;
     ui.range = range;
@@ -392,20 +420,24 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
     const parts = [];
     for (const group of LINE_GROUPS) {
       if (onlyMine && group.id !== "you") continue;
+
       // A lane stands with what it came from or led to, in the group of the most pressing.
       const mine = lanes.filter((lane) => (lane.shelf ?? lane.group) === group.id);
       if (mine.length === 0) {
         if (group.id === "you") parts.push(calm);
         continue;
       }
+
       const head = el("h2", `line-group tone-${group.tone}`, group.label);
       const more = group.id === "done" && doneCount > mine.length;
+
       // Those that stand here for another's sake are not counted as the group's own.
       const own = mine.filter((lane) => lane.group === group.id).length;
       const count = el("span", "num", more ? `${own} of ${doneCount}` : `${own}`);
       if (more) count.title = `The latest ${own}`;
       head.append(count);
       parts.push(head);
+
       // A repository's lanes under its head; a piece of work is never split between two.
       const sections = manyRepos ? repoSections(mine, openRepo, hues) : [{ repo: "", lanes: mine }];
       for (const section of sections) {
@@ -418,11 +450,13 @@ export function lineView({ host, onOpen, onClear, onStop, onRange }) {
             ? section.lanes.findLastIndex((each, i) => i < at && each.id === lane.from)
             : -1;
           if (above < 0) return laneNode(lane, nowMs / 1000, repo);
+
           return laneNode(lane, nowMs / 1000, repo, at - above, section.lanes[above]);
         });
         parts.push(...rows);
       }
     }
+
     const scroll = lanesEl.scrollTop;
     keepFocus(lanesEl, () => lanesEl.replaceChildren(...parts));
     lanesEl.scrollTop = scroll;

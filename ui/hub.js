@@ -16,16 +16,20 @@ export const LANES = ["easy", "middle", "hard", "custom"];
 // Parses a comma-separated labels input into a deduplicated list of trimmed label names.
 export function parseIssueLabels(raw) {
   if (!raw || typeof raw !== "string") return [];
+
   const seen = new Set();
   const labels = [];
   for (const part of raw.split(",")) {
     const trimmed = part.trim();
     if (!trimmed) continue;
+
     const key = trimmed.toLowerCase();
     if (seen.has(key)) continue;
+
     seen.add(key);
     labels.push(trimmed);
   }
+
   return labels;
 }
 
@@ -37,6 +41,7 @@ export function filterHubItems(items, { kind = "all", priority = "all", query = 
     if (kind !== "all" && item.kind !== kind) return false;
     if (priority !== "all" && item.priority !== priority) return false;
     if (!needle) return true;
+
     const hay = [
       item.repoName,
       `#${item.number}`,
@@ -46,6 +51,7 @@ export function filterHubItems(items, { kind = "all", priority = "all", query = 
     ]
       .join(" ")
       .toLowerCase();
+
     return hay.includes(needle);
   });
 }
@@ -55,13 +61,17 @@ export function laneSummary(lane, kind) {
   if (lane === "custom") {
     return "Customized stage roster · pick agent & model per stage";
   }
+
   if (kind === "pullRequest") {
     if (lane === "easy") return "1 Fast/Standard reviewer · no extra verification pass";
     if (lane === "middle") return "Primary reviewer + independent second-opinion verifier";
+
     return "Architecture context + 2 Frontier audits + synthesis judge";
   }
+
   if (lane === "easy") return "1 agent implements directly · no review stage";
   if (lane === "middle") return "Implementer + independent peer reviewer + judge";
+
   return "2 Frontier models plan & judge + impl + 2 reviews + final judge";
 }
 
@@ -70,6 +80,7 @@ export function laneLabel(lane) {
   if (lane === "easy") return "Easy";
   if (lane === "hard") return "Hard";
   if (lane === "custom") return "Custom";
+
   return "Middle";
 }
 
@@ -78,6 +89,7 @@ export function laneLabel(lane) {
 export function applyStageOverride(stages, index, { agent, model }) {
   const next = stages.map((st, idx) => {
     if (idx !== index) return { ...st };
+
     const nextAgent = agent ?? st.agent;
     const nextModel =
       agent !== undefined && agent !== st.agent
@@ -85,6 +97,7 @@ export function applyStageOverride(stages, index, { agent, model }) {
         : model === undefined
           ? st.model
           : model;
+
     return { ...st, agent: nextAgent, model: nextModel || null };
   });
   for (let idx = 1; idx < next.length; idx += 1) {
@@ -101,6 +114,7 @@ export function memoryBackendSummary(memoryView) {
   if (!state) {
     return { kind: "unchecked", storage: "unknown", title: "hippius-mem", detail: "Checking…" };
   }
+
   if (state.kind === "missing") {
     return {
       kind: "absent",
@@ -109,8 +123,10 @@ export function memoryBackendSummary(memoryView) {
       detail: "Not installed on PATH",
     };
   }
+
   if (state.kind === "unconfigured") {
     const failed = Boolean(state.problem);
+
     return {
       kind: failed ? "missing" : "unchecked",
       storage: "unknown",
@@ -118,10 +134,13 @@ export function memoryBackendSummary(memoryView) {
       detail: failed ? "Doctor check failed" : "Not configured yet",
     };
   }
+
   if (backend?.kind === "s3") {
     const where = backend.bucket ? `Remote S3 · ${backend.bucket}` : "Remote S3 (paid)";
+
     return { kind: "installed", storage: "s3", title: "hippius-mem", detail: where };
   }
+
   if (backend?.kind === "local") {
     return {
       kind: "installed",
@@ -130,21 +149,28 @@ export function memoryBackendSummary(memoryView) {
       detail: "Local trial vault",
     };
   }
+
   return { kind: "installed", storage: "unknown", title: "hippius-mem", detail: "Ready" };
 }
 
 // Formats a Unix timestamp (seconds) or ISO date string as a compact relative age.
 export function formatAge(value, nowMs = Date.now()) {
   if (!value) return "";
+
   const ms = typeof value === "number" ? value * 1000 : Date.parse(value);
   if (Number.isNaN(ms)) return "";
+
   const secs = Math.max(0, Math.floor((nowMs - ms) / 1000));
   if (secs < 60) return "just now";
+
   const mins = Math.floor(secs / 60);
   if (mins < 60) return `${mins}m ago`;
+
   const hours = Math.floor(mins / 60);
   if (hours < 48) return `${hours}h ago`;
+
   const days = Math.floor(hours / 24);
+
   return `${days}d ago`;
 }
 
@@ -163,21 +189,26 @@ export function itemKey(item) {
  */
 export function keepMarkedReady(hub, marked) {
   if (marked.size === 0 || !hub?.items) return hub;
+
   const syncedAt = new Map((hub.repos ?? []).map((repo) => [repo.path, repo.lastSynced ?? 0]));
   const syncedSince = (key, item) =>
     (syncedAt.get(item?.repoPath ?? repoPathOf(key)) ?? 0) > marked.get(key);
   const items = hub.items.map((it) => {
     const key = itemKey(it);
     if (!marked.has(key)) return it;
+
     if (!it.isDraft || syncedSince(key, it)) {
       marked.delete(key);
+
       return it;
     }
+
     return { ...it, isDraft: false };
   });
   for (const key of marked.keys()) {
     if (syncedSince(key, null)) marked.delete(key);
   }
+
   return { ...hub, items };
 }
 
@@ -281,12 +312,14 @@ export function resetCustomLane(state, recommendedLane) {
 
 export function switchPrMode(state, nextMode, recommendedLane) {
   if (state.prMode === nextMode) return state;
+
   const exitingCustom = state.chosenLane === "custom";
   const nextLane = exitingCustom ? (state.baseLane ?? recommendedLane) : state.chosenLane;
   const nextBase = exitingCustom ? nextLane : (state.baseLane ?? recommendedLane);
   const keepLocked = exitingCustom
     ? Boolean(state.baseLaneCustomized) || nextLane !== recommendedLane
     : Boolean(state.laneCustomized);
+
   return {
     ...state,
     prMode: nextMode,
@@ -302,6 +335,7 @@ export function switchPrMode(state, nextMode, recommendedLane) {
 // repo or attached to its local Postil pipeline), or `null` when none exists.
 export function openPrInfo(item) {
   if (!item || item.kind !== "issue") return null;
+
   if (item.linkedPr) {
     return {
       number: item.linkedPr.number,
@@ -310,9 +344,11 @@ export function openPrInfo(item) {
       isDraft: Boolean(item.linkedPr.isDraft),
     };
   }
+
   const pr = item.pipeline?.pullRequest;
   if (pr && pr.state !== "closed") {
     const parsed = prNumberOf(pr.url);
+
     return {
       number: parsed ? Number(parsed) : null,
       url: pr.url,
@@ -320,6 +356,7 @@ export function openPrInfo(item) {
       isDraft: Boolean(pr.isDraft),
     };
   }
+
   return null;
 }
 
@@ -335,9 +372,11 @@ export function issueHasOpenPr(item) {
 export function issueHasReadyPr(item) {
   if (!item || item.kind !== "issue") return false;
   if (issueHasOpenPr(item)) return true;
+
   const pipe = item.pipeline;
   if (!pipe) return false;
   if (pipe.status === "running" || pipe.status === "awaitingGate") return true;
+
   return pipe.status === "completed" && pipe.threadState === "open";
 }
 
@@ -355,10 +394,12 @@ export function classifyCheck(check) {
   if (E2E_CHECK_RE.test(job)) return "e2e";
   if (LINT_CHECK_RE.test(job)) return "lint";
   if (TEST_CHECK_RE.test(job)) return "test";
+
   const workflow = check?.workflowName ?? "";
   if (E2E_CHECK_RE.test(workflow)) return "e2e";
   if (TEST_CHECK_RE.test(workflow)) return "test";
   if (LINT_CHECK_RE.test(workflow)) return "lint";
+
   return null;
 }
 
@@ -376,10 +417,12 @@ const RUNNING_CHECK_STATES = new Set([
 // "skipped" rather than appearing perpetually running, while ACTION_REQUIRED stays surfaced.
 export function checkBucket(check) {
   if (isFailingCheck(check)) return "failed";
+
   const state = checkState(check);
   if (state === "ACTION_REQUIRED") return "action";
   if (RUNNING_CHECK_STATES.has(state)) return "running";
   if (state === "SUCCESS") return "passed";
+
   return "skipped";
 }
 
@@ -389,6 +432,7 @@ function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) 
   if (group.length === 0) {
     return { label: emptyLabel, detail: emptyDetail, tone: "muted" };
   }
+
   const active = group.filter((c) => checkBucket(c) !== "skipped");
   if (active.length === 0) {
     return {
@@ -397,6 +441,7 @@ function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) 
       tone: "muted",
     };
   }
+
   const failed = active.filter((c) => checkBucket(c) === "failed");
   if (failed.length > 0) {
     return {
@@ -405,6 +450,7 @@ function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) 
       tone: "failed",
     };
   }
+
   const action = active.filter((c) => checkBucket(c) === "action");
   if (action.length > 0) {
     return {
@@ -413,6 +459,7 @@ function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) 
       tone: "attention",
     };
   }
+
   const running = active.filter((c) => checkBucket(c) === "running");
   if (running.length > 0) {
     return {
@@ -421,6 +468,7 @@ function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) 
       tone: "attention",
     };
   }
+
   const skippedCount = group.length - active.length;
   const detail =
     fallbackLabel ??
@@ -429,6 +477,7 @@ function summarizeCheckGroup(group, { emptyLabel, emptyDetail, fallbackLabel }) 
       : skippedCount > 0
         ? `${active.length} passed · ${skippedCount} skipped`
         : `${active.length}/${active.length} passed`);
+
   return {
     label: active.length === 1 ? "Passed" : `Passed (${active.length})`,
     detail,
@@ -451,6 +500,7 @@ export function summarizePrReadiness(item) {
   for (const check of checks) {
     counts[checkBucket(check)] += 1;
   }
+
   const sortedChecks = [...checks].sort(
     (a, b) => BUCKET_RANK[checkBucket(a)] - BUCKET_RANK[checkBucket(b)],
   );
@@ -559,6 +609,7 @@ export function summarizePrReadiness(item) {
 // closing-keyword `linkedPr` and any non-closed PR on its local Postil pipeline).
 export function issueLinkedPrNumbers(item) {
   if (!item || item.kind !== "issue") return [];
+
   const nums = [];
   if (item.linkedPr?.number != null) nums.push(item.linkedPr.number);
   const pipePr = item.pipeline?.pullRequest;
@@ -567,6 +618,7 @@ export function issueLinkedPrNumbers(item) {
     const num = parsed ? Number(parsed) : null;
     if (num != null && !nums.includes(num)) nums.push(num);
   }
+
   return nums;
 }
 
@@ -617,14 +669,18 @@ export function buildRepoHubTree(
   const attachedPrKeys = new Set();
   for (const item of items) {
     if (item.kind !== "pullRequest") continue;
+
     const candidates = [];
     for (const num of item.linkedIssues ?? []) {
       if (issueByNum.has(num) && !candidates.includes(num)) candidates.push(num);
     }
+
     for (const num of issuesByPrNum.get(item.number) ?? []) {
       if (issueByNum.has(num) && !candidates.includes(num)) candidates.push(num);
     }
+
     if (candidates.length === 0) continue;
+
     // Attach multi-issue PRs once under their highest-priority matching open issue (preferring
     // an issue that matches the active filter over one that does not).
     candidates.sort((a, b) => {
@@ -634,6 +690,7 @@ export function buildRepoHubTree(
         const matchDiff = Number(matches(issueB)) - Number(matches(issueA));
         if (matchDiff !== 0) return matchDiff;
       }
+
       return orderIndex.get(itemKey(issueA)) - orderIndex.get(itemKey(issueB));
     });
     const parentNum = candidates[0];
@@ -650,6 +707,7 @@ export function buildRepoHubTree(
       if (matches(item)) entries.push({ item, children: [], matchedSelf: true });
       continue;
     }
+
     const allChildren = childrenByIssueNum.get(item.number) ?? [];
     const visibleChildren = hasFilter ? allChildren.filter(matches) : allChildren;
     const selfMatches = matches(item);
@@ -670,6 +728,7 @@ export function buildRepoHubTree(
     return best;
   };
   entries.sort((a, b) => groupRank(a) - groupRank(b));
+
   return entries;
 }
 
@@ -681,7 +740,9 @@ export function buildRepoHubTree(
 export function reviewAuthorNote(item, lane, prMode, preview, customStages = null) {
   if (item?.kind !== "pullRequest" || prMode === "fix") return null;
   if (lane === "custom" && customStages?.length) return null;
+
   const authors = preview?.authors ?? [];
+
   return authors.length
     ? `Written by ${authors.join(" and ")}; reviewed by another agent when one is on`
     : null;
@@ -696,9 +757,11 @@ export function duplicateNote(item, items) {
   const older = evaluation?.duplicateOf;
   if (item?.kind !== "issue" || !Number.isInteger(older) || older <= 0) return null;
   if (!item.revision || evaluation.issueRevision !== item.revision) return null;
+
   const open = (items ?? []).some(
     (each) => each.kind === "issue" && each.number === older && each.repoPath === item.repoPath,
   );
+
   return open ? `Reads as a duplicate of #${older}` : null;
 }
 
@@ -722,11 +785,13 @@ export function draftCloseIssueComment(item) {
     const heading = isIrrelevant ? "Details:" : "What addressed this:";
     parts.push(`${heading}\n${notes.map((note) => `- ${note}`).join("\n")}`);
   }
+
   parts.push(
     isIrrelevant
       ? "Please reopen if this is still needed."
       : "Please reopen if you are still seeing this issue.",
   );
+
   return { reason, comment: parts.join("\n\n") };
 }
 
@@ -748,8 +813,10 @@ export function unpushedState(pr, tip, item) {
   const pushed = pr?.lastPushed;
   const head = item?.headOid ?? null;
   if (!pushed || !tip || tip === pushed || tip === head) return "none";
+
   const read = item?.settling ? null : (item?.headAsOf ?? null);
   const readSince = read !== null && read >= (pr.lastPushedAt ?? 0);
+
   return readSince && head && head !== pushed ? "outdated" : "push";
 }
 
@@ -761,10 +828,12 @@ export function prStanding(item) {
   if (!item) return null;
   if (item.settling) return "running";
   if (isConflictingPr(item)) return "conflicts";
+
   const buckets = new Set((item.checks ?? []).map(checkBucket));
   if (buckets.has("failed")) return "failing";
   if (buckets.has("action")) return "action";
   if (buckets.has("running")) return "running";
+
   return String(item.mergeable ?? "").toUpperCase() === "UNKNOWN" ? "unknown" : "clear";
 }
 
@@ -772,9 +841,11 @@ export function prStanding(item) {
 // and/or failing CI checks, or `null` when no fix action applies.
 export function prQuickFixAction(item) {
   if (item?.kind !== "pullRequest" || item.isFork || item.settling) return null;
+
   const hasConflicts = isConflictingPr(item);
   const hasFailingCi = (item.checks ?? []).some(isFailingCheck);
   if (!hasConflicts && !hasFailingCi) return null;
+
   if (hasConflicts && hasFailingCi) {
     // The conflicts first, and they alone: the checks run again on the merged branch, and
     // fixing what still fails is the next step, offered then.
@@ -785,6 +856,7 @@ export function prQuickFixAction(item) {
       extraInstructions: `Resolve the merge conflicts with the base branch and fix the failing CI checks on PR #${item.number}, then verify locally with tests and lints so the PR is ready to merge.`,
     };
   }
+
   if (hasConflicts) {
     return {
       kind: "conflicts",
@@ -793,6 +865,7 @@ export function prQuickFixAction(item) {
       extraInstructions: `Resolve the merge conflicts between PR #${item.number} and its base branch, and verify locally with tests and lints so the PR is ready to merge.`,
     };
   }
+
   return {
     kind: "ci",
     labelBase: "Fix Failing CI",
@@ -872,7 +945,9 @@ export function backgroundStartSays(path, body, answer, repoName) {
   if (path === "api/lane/resolve-conflicts") {
     return `Merging the base branch into ${where} in the background`;
   }
+
   if (path === "api/lane/retry") return `Retrying ${answer?.id ?? body.pipeline} in ${repoName}`;
+
   return startedLaneSays(answer?.lane ?? body.lane, body.number, repoName);
 }
 
@@ -889,7 +964,9 @@ export function startedWorkOf(path, answer) {
   if (path === "api/lane/resolve-conflicts") {
     const threadId = answer?.followUp?.thread ?? null;
     if (threadId) return { pipelineId: null, threadId };
+
     const pipelineId = answer?.pipeline?.id ?? null;
+
     return pipelineId ? { pipelineId, threadId: null } : null;
   }
   return answer?.id ? { pipelineId: answer.id, threadId: null } : null;

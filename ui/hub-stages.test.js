@@ -210,6 +210,7 @@ test("resolveEmbeddedTarget mounts active-repo Issue stages and falls back for o
   assert.equal(rev?.prViewTab, "review");
   assert.equal(rev?.canToggleNative, true);
   assert.equal(resolveEmbeddedTarget(issue, { id: "review_ci" }, { reviewSubMode: "ci" }), null);
+
   // One that does not run here cannot be shown: Review then opens on its own page, not on the
   // build that would be embedded in its place.
   const elsewhere = { localPipelineIds: new Set(["R10"]) };
@@ -253,6 +254,7 @@ test("resolveEmbeddedTarget routes PR fix, review_ci, and merge stages cleanly",
 test("a pull request an issue's pipeline opened is merged from that pipeline, never from a read-only review", () => {
   const merge = { id: "merge" };
   const embedded = { mergeSubMode: "embedded" };
+
   // Autopilot built it from the issue and then reviewed it, read-only.
   const pr = {
     id: "pr:/repo::23",
@@ -265,13 +267,16 @@ test("a pull request an issue's pipeline opened is merged from that pipeline, ne
   };
   assert.equal(availableEmbeddedKeyForStage(pr, merge), "pipeline:R57");
   assert.equal(resolveEmbeddedTarget(pr, merge, embedded)?.key, "pipeline:R57");
+
   // With nothing that can merge it here, there is no work side to merge from.
   const alone = { ...pr, openedBy: null };
   assert.equal(availableEmbeddedKeyForStage(alone, merge), null);
   assert.equal(resolveEmbeddedTarget(alone, merge, embedded), null);
+
   // A writable pipeline of its own still comes first.
   const fixing = { ...pr, pipeline: { id: "R60", status: "completed", writablePr: true } };
   assert.equal(availableEmbeddedKeyForStage(fixing, merge), "pipeline:R60");
+
   // A thread of its own that was discarded or applied merges nothing either.
   const discarded = { ...alone, thread: { id: "R61", mode: "work", state: "discarded" } };
   assert.equal(availableEmbeddedKeyForStage(discarded, merge), null);
@@ -305,6 +310,7 @@ test("the Merge stage leads with one way to merge: the work's, or GitHub's when 
       onOpenEmbeddedControls: () => {},
     });
     assert.deepEqual(dockOf(merging.acts), ["Merge…!"]);
+
     // With the work's merge at hand, Merge merges from here: no way to the work first.
     const direct = buildMergeChecklistStage(pr, {
       canOpenEmbedded: true,
@@ -312,6 +318,7 @@ test("the Merge stage leads with one way to merge: the work's, or GitHub's when 
       onOpenEmbeddedControls: () => {},
     });
     assert.deepEqual(dockOf(direct.acts), ["Merge!"]);
+
     // The work cannot be shown here: GitHub's merge leads, not a Merge… that goes nowhere.
     const nowhere = buildMergeChecklistStage(pr, { canOpenEmbedded: false });
     assert.deepEqual(dockOf(nowhere.acts), ["Merge on GitHub!"]);
@@ -357,12 +364,14 @@ test("the Merge stage's Merge merges at its second click, holds back as the thre
     });
   const mergeOf = (stage) => stage.acts.find((act) => act.textContent.endsWith("Merge"));
   const banners = (stage) => stage.nodes.flatMap((node) => withClass(node, "hub-banner"));
+
   // One click arms it ("Confirm merge"); the second, once it may be, merges.
   const button = withPage(() => mergeOf(build(pr())));
   assert.equal(button.dataset.focusKey, "dock-main");
   click(button);
   assert.deepEqual(merges, []);
   assert.equal(button.lastChild.textContent, "Confirm merge");
+
   // A double click's second click is too soon: it merges nothing.
   click(button);
   assert.deepEqual(merges, []);
@@ -376,6 +385,7 @@ test("the Merge stage's Merge merges at its second click, holds back as the thre
     const red = build(pr({ ...hubItem, checks: [failing] }));
     assert.deepEqual(dockOf(red.acts), ["Merge"]);
     assert.equal(mergeOf(red).disabled, false);
+
     // Checks still running: the same.
     const running = { name: "unit", status: "IN_PROGRESS", conclusion: null };
     assert.deepEqual(dockOf(build(pr({ ...hubItem, checks: [running] })).acts), ["Merge"]);
@@ -405,6 +415,7 @@ test("the Merge stage's Merge merges at its second click, holds back as the thre
       banners(failed).map((node) => node.textContent),
       ["PR error: required checks failed"],
     );
+
     // While it merges, it says so, and Merge waits.
     const merging = build(pr(), merge({ record: { pullRequestWork: { kind: "updating" } } }));
     assert.deepEqual(
@@ -449,6 +460,7 @@ test("resolveEmbeddedTarget handles real active-repo PipelineRun (PR on thread) 
     )?.key,
     "pipeline:R55",
   );
+
   // With only the build to embed, Review opens on its own page: the pull request, not the build
   // again. The build stays one choice away, on the same key the Build stage shows.
   const review = { id: "review_ci" };
@@ -579,6 +591,7 @@ test("hasUnpushedStageCommits pairs tip with the thread that owns pullRequest an
     },
   };
   assert.equal(hasUnpushedStageCommits(activePrThread), true);
+
   // Pushed onto "old-sha", which GitHub's head still is; moved on from it, read since the
   // push, nothing can be pushed; at the tip, pushed from elsewhere.
   const at = (headOid, headAsOf = 1) => ({
@@ -597,6 +610,7 @@ test("hasUnpushedStageCommits pairs tip with the thread that owns pullRequest an
     linkedPrItem: { headOid: "moved-sha", headAsOf: 1 },
   };
   assert.equal(stageCommitsState(issue), "outdated");
+
   // Another repository's pipeline: its summary says so.
   const summary = (pullRequest) => ({ kind: "pr", pipeline: { pullRequest } });
   assert.equal(stageCommitsState(summary({ state: "open", outOfDate: true })), "outdated");
@@ -708,6 +722,7 @@ test("a pull request that opens for an issue is noticed once, and not on first s
   assert.deepEqual(prArrivals(had, [issue({ thread: thread(null) })]), []);
   assert.deepEqual(prArrivals(had, [issue({ thread: thread(open) })]), ["issue:/r::1"]);
   assert.deepEqual(prArrivals(had, [issue({ thread: thread(open) })]), [], "once");
+
   // Its thread forgotten to be read again shows no pull request for a moment: no second arrival.
   const reading = () => true;
   assert.deepEqual(prArrivals(had, [issue({ thread: null })], reading), []);
@@ -757,6 +772,7 @@ test("a review stands as done only when it is of the work as it is and found not
   const state = (item) => reviewStandingOf(item).state;
   assert.equal(state(null), "none");
   assert.equal(state(issue9()), "none");
+
   // The work alone, however it ended, is no review of it.
   const built = {
     id: "R1",
@@ -770,6 +786,7 @@ test("a review stands as done only when it is of the work as it is and found not
   assert.equal(state(issue9({ postFixReview: chainOf(reviewerRun()) })), "done");
   assert.equal(state(issue9({ postFixReview: chainOf(reviewerRun(), { stopped: true }) })), "none");
   assert.equal(state(issue9({ postFixReview: chainOf(reviewerRun("R2", "failed")) })), "none");
+
   // Known only by its runs' summaries, its findings were not read: not done yet.
   const unread = chainOf({ id: "R2", status: "ended" });
   assert.equal(state(issue9({ postFixReview: unread })), "none");
@@ -778,6 +795,7 @@ test("a review stands as done only when it is of the work as it is and found not
   const reviewed = issue9({ postFixReview: chainOf(reviewerRun("R2")) });
   assert.equal(state({ ...reviewed, workAt: 1 }), "done");
   assert.equal(state({ ...reviewed, workAt: 3 }), "stale");
+
   // What it found is open, until the work is changed after it.
   const found = chainOf(reviewerRun("R2"), { findings: [finding("F1", "too short")] });
   assert.deepEqual(reviewStandingOf(issue9({ postFixReview: found })), {
@@ -794,6 +812,7 @@ test("a review stands as done only when it is of the work as it is and found not
     stages: [...built.stages, { kind: "reviewPropose", status: "completed" }],
   };
   assert.equal(state(issue9({ pipeline: reviewedLane })), "lane");
+
   // It names who reviewed in the lane.
   const byAntigravity = {
     ...built,
@@ -875,6 +894,7 @@ test("the Review stage's dock leads with what the stage waits for", () => {
   for (const state of ["none", "stale", "lane"]) {
     assert.deepEqual(draft("review", state), ["ready", "review!"], state);
   }
+
   assert.deepEqual(draft("wait", "live"), ["ready", "review!"]);
   // Reviewed: marking it ready is next, and the review can be run again.
   assert.deepEqual(draft("ready", "done"), ["review", "ready!"]);
@@ -893,6 +913,7 @@ test("the Review stage's dock leads with what the stage waits for", () => {
   assert.deepEqual(draft("respond", "none", { ready: true, review: true }), []);
   // A review that waits to be posted is posted from the pull request's own item.
   assert.deepEqual(draft("submit"), ["review", "ready", "pr!"]);
+
   // Ready already: no Mark ready, and the merge leads once that is next.
   const ready = (next, state) =>
     ids(reviewStageActs({ next, standing: standing(state), can: all }));
@@ -915,6 +936,7 @@ test("Mark ready says that it starts CI and reviews nothing", () => {
     assert.equal(/second click confirms/.test(title), state !== "done", state);
     assert.equal(/click again/.test(markReadyAsk(standing)), state !== "done", state);
   }
+
   assert.match(markReadyTitle({ state: "stale" }), /before the last commits/);
   assert.match(markReadyTitle({ state: "open", why: "changes" }), /Changes were requested/);
   assert.match(markReadyTitle({ state: "lane" }), /Only the lane/);
@@ -931,6 +953,7 @@ test("Mark ready says nothing of starting CI once the draft's checks ran", () =>
   withPage(() => {
     const sure = markReadyPill({ standing: { state: "done" }, checksRan: true, run: () => {} });
     assert.deepEqual(dockOf([sure]), ["Mark ready"]);
+
     // Asking first, both wordings still lie in it, so it keeps its width.
     const asks = markReadyPill({ standing: { state: "none" }, checksRan: true, run: () => {} });
     assert.equal(withClass(asks, "mark-ready-say")[0].textContent, "Mark ready");
@@ -968,6 +991,7 @@ test("Mark ready leads only after a review that is done, and otherwise asks befo
       assert.ok(!button.names.has("dock-main") && !button.names.has("is-main"), state);
       assert.equal(button.dataset.focusKey, "mark-ready");
       assert.match(withClass(button, "mark-ready-ask")[0].textContent, /click again$/);
+
       // The first click asks; a second right on it is the same gesture, and does nothing.
       click(button);
       assert.ok(button.names.has("is-armed"), state);
@@ -975,6 +999,7 @@ test("Mark ready leads only after a review that is done, and otherwise asks befo
       click(button);
       assert.deepEqual(ran, [], `${state}: a double click`);
       assert.ok(button.names.has("is-armed"));
+
       // Holding it down is no answer either.
       button.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 0 }));
       t.mock.timers.tick(ARMED_FOR_MS - 1);
@@ -1025,6 +1050,7 @@ test("Mark ready drawn again between its two clicks still asks, and its second c
     now += 100;
     const again = make();
     assert.ok(again.names.has("is-armed"), "drawn again, it still asks");
+
     // A double click is one gesture, whichever button its second click lands on.
     now += CONFIRM_AFTER_MS - 101;
     click(again);
@@ -1040,12 +1066,14 @@ test("Mark ready drawn again between its two clicks still asks, and its second c
     assert.ok(!make(markReadyArmKey({ repoPath: "/r", number: 8 })).names.has("is-armed"));
     // Nor is the same number in another repository.
     assert.ok(!make(markReadyArmKey({ repoPath: "/s", number: 7 })).names.has("is-armed"));
+
     // A review that ends between the clicks asks anew: the question shown was never read.
     const asksAnew = make(markReadyArmKey(pr), { state: "open", findings: 2 });
     assert.ok(!asksAnew.names.has("is-armed"), "another question is asked anew");
     now += CONFIRM_AFTER_MS;
     click(asksAnew);
     assert.deepEqual(ran, [markReadyArmKey(pr)], "its first click only asks");
+
     // Left past the time it asks for, the one drawn again asks once more.
     now += ARMED_FOR_MS;
     const late = make();
@@ -1103,6 +1131,7 @@ test("the Review stage shows the pull request as it stands, and leads with what 
       const built = buildReviewStage(item, stage, can);
       const [head] = built.nodes;
       const rows = built.nodes.flatMap((node) => withClass(node, "sheet-row"));
+
       return {
         stage,
         head,
@@ -1251,6 +1280,7 @@ test("a pull request's own stages lead with Mark ready only when its Review stag
       });
       return [stage.headline, dockOf(built.acts)];
     };
+
     // Approved on GitHub: the headline says to mark it ready, and so does the dock.
     const approved = prItem({ ...draft9, reviewDecision: "APPROVED" });
     assert.deepEqual(readinessOf(approved), [
@@ -1323,6 +1353,7 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
     shown: true,
     outdated: false,
   });
+
   // The engineer went back to the page's own pipeline, or opened the fix from another stage.
   const chose = (shown, pipelineId = "R3") => ({ pipelineId, shown });
   assert.deepEqual(fixNoticeOf(item, waits, chose(false)), {
@@ -1350,11 +1381,13 @@ test("a pull request's page says a fix of it is not pushed, and shows the fix wh
   ]) {
     assert.equal(fixNoticeOf(item, stage).shown, false, JSON.stringify(stage));
   }
+
   assert.equal(
     fixNoticeOf({ ...item, unpushedFix: { pipelineId: "R3", agent: "" } }, waits, chose(false))
       .text,
     "A fix by an agent is not pushed yet",
   );
+
   // A fix made on a head the pull request moved on from is out of date, whatever leads.
   const stale = { ...item, unpushedFix: { ...unpushedFix, outdated: true } };
   assert.deepEqual(fixNoticeOf(stale, { id: "review_ci", next: "merge", unpushedFix }), {
@@ -1408,6 +1441,7 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
     assert.deepEqual(dockOf(card.acts), ["Switch to other!"]);
     click(card.acts[0]);
     assert.equal(switched, 1);
+
     // Without the gate, the attached plan is the card, as before.
     const attached = buildPlanBridgeStage(issue, plan, { onOpenPlanSession: () => {} });
     assert.deepEqual(dockOf(attached.acts), ["Open the plan!"]);
@@ -1435,6 +1469,7 @@ test("a Plan Gate of another repository leads there before an attached plan", ()
     const waiting = buildPlanBridgeStage({ ...issue, plan: null }, plan, {});
     assert.match(waiting.nodes[0].textContent, /The plan waits in other/);
   });
+
   // One drafting its plan there does.
   const drafting = {
     ...issue,
@@ -1475,6 +1510,7 @@ test("a run of another repository is stopped from its item, after a second click
     t.mock.timers.tick(CONFIRM_AFTER_MS);
     click(card.acts[0]);
     assert.deepEqual(stopped, ["R31"]);
+
     // Nothing to stop once it ended there, or without a way to.
     const idle = buildRunsElsewhereCard(
       { ...item, pipeline: { ...running, status: "stopped" } },
@@ -1484,6 +1520,7 @@ test("a run of another repository is stopped from its item, after a second click
     );
     assert.deepEqual(dockOf(idle.acts), []);
     assert.deepEqual(dockOf(buildRunsElsewhereCard(item, {}).acts), []);
+
     // A run that waits there is stopped as well as answered.
     const asks = buildWaitsElsewhereCard(
       { ...item, pipeline: { ...running, waiting } },
@@ -1492,6 +1529,7 @@ test("a run of another repository is stopped from its item, after a second click
       (runId) => stopped.push(runId),
     );
     assert.deepEqual(dockOf(asks.acts), ["Stop", "Answer!"]);
+
     // A pull request's fix, or a review, that runs there is stopped as well (its Fix stage,
     // its Triage and Review and CI stages' docks).
     const fix = { ...item, kind: "pr", pipeline: { ...running, activeRunId: "R33" } };
@@ -1519,6 +1557,7 @@ test("a pipeline stopped in another repository says so where it stopped, with Re
   assert.equal(endedElsewhere(item, implement), true);
   // An Easy lane has no plan of its own: its Plan stage is not where it stopped.
   assert.equal(endedElsewhere(item, { id: "plan" }), false);
+
   // A Hard lane says so on the stage where it ended, and keeps the Plan it passed.
   const hardStages = [
     { kind: "plan", status: "done" },
@@ -1554,6 +1593,7 @@ test("a pipeline stopped in another repository says so where it stopped, with Re
     assert.deepEqual(pressed, ["retry", "switch"]);
     const failed = { ...item, pipeline: { ...pipeline, status: "failed" } };
     assert.match(buildEndedElsewhereCard(failed, {}).nodes[0].textContent, /Failed in other/);
+
     // Its thread ended since: no Retry, a new lane instead.
     const applied = { ...item, pipeline: { ...pipeline, threadState: "applied" } };
     const ended = buildEndedElsewhereCard(applied, {
@@ -1683,6 +1723,7 @@ test("a run that waits in another repository is answered in place, switching opt
     assert.deepEqual(dockOf(card.acts), ["Switch to other", "Read the plan!"]);
     click(card.acts[1]);
     assert.deepEqual(pressed, ["read"]);
+
     // One still drafting its plan has nothing to approve yet: the way there alone.
     const drafting = { ...gated, pipeline: { ...gated.pipeline, status: "running" } };
     const draft = buildPlanBridgeStage(
@@ -1832,9 +1873,11 @@ test("another repository's pull request is merged from its Merge stage, never by
   assert.equal(elsewhereMergeId(issue(summary({ pullRequest: merged }))), null);
   assert.equal(elsewhereMergeId(issue(summary({ runsElsewhere: true }))), null);
   assert.equal(elsewhereMergeId({ ...issue(summary()), isActiveRepo: true }), null);
+
   // Nor one whose pull request is another than the one the stage shows.
   const other = { url: "https://github.com/o/api/pull/24", state: "open", isDraft: false };
   assert.equal(elsewhereMergeId(issue(summary({ pullRequest: other }))), null);
+
   // A pull request's item merges by its writable pipeline, else by the issue's (`openedBy`); a
   // read-only review has nothing to merge with.
   const pr = (pipeline, openedBy = null) => ({
@@ -1879,6 +1922,7 @@ test("another repository's pull request is merged from its Merge stage, never by
       failure: "R7 has commits its pull request does not have",
     });
     assert.match(refused.nodes.map((node) => node.textContent).join(" "), /R7 has commits/);
+
     // Commits not pushed are pushed from that repository's work: switching stays the way.
     const unpushed = summary({
       pullRequest: { ...summary().pullRequest, hasUnpushedCommits: true },
@@ -1916,6 +1960,7 @@ test("stages after another repository's ended lane say nothing reached them", ()
   };
   assert.equal(endedBeforeElsewhere(hard, { id: "implement" }), "plan");
   assert.equal(endedBeforeElsewhere(hard, { id: "open_pr" }), "plan");
+
   // Nothing ended: a running lane, the open project's, or a pull request's.
   const running = { ...item, pipeline: { ...pipeline, status: "running" } };
   assert.equal(endedBeforeElsewhere(running, { id: "open_pr" }), null);
@@ -1944,11 +1989,13 @@ test("stages after another repository's ended lane say nothing reached them", ()
     assert.deepEqual(dockOf(build.acts), ["Plan!"]);
     click(build.acts[0]);
     assert.deepEqual(jumps, ["implement", "plan"]);
+
     // A thread ended since leads to a new lane, not to a Retry.
     const applied = { ...item, pipeline: { ...pipeline, threadState: "applied" } };
     const gone = buildEndedBeforeCard(applied, { id: "open_pr" }, "implement");
     assert.doesNotMatch(gone.nodes[0].title, /Retry/);
     assert.deepEqual(gone.acts, []);
+
     // Its way back is then to Triage, as its hint says, not to the stage without a Retry.
     const goneBack = buildEndedBeforeCard(applied, { id: "open_pr" }, "implement", {
       onJump: (id) => jumps.push(id),
@@ -2020,6 +2067,7 @@ test("a lane stopped while it planned leads its Plan stage over an attached plan
   assert.equal(resolveEmbeddedTarget(issue, plan), null);
   assert.equal(hasDualPlanModes(issue, plan), true);
   assert.equal(resolveEmbeddedTarget(issue, plan, { planSubMode: "plan" })?.key, "P7");
+
   // Its plan discarded at the gate, nothing is left to retry: the attached plan is the stage.
   const discarded = { ...issue, pipeline: { ...issue.pipeline, threadState: "discarded" } };
   assert.equal(endedElsewhere(discarded, plan), false);
@@ -2027,6 +2075,7 @@ test("a lane stopped while it planned leads its Plan stage over an attached plan
   assert.equal(resolveEmbeddedTarget(discarded, plan)?.key, "P7");
   // Without an attached plan, the stage still says where it ended.
   assert.equal(endedElsewhere({ ...discarded, plan: null }, plan), true);
+
   // Past its plan, the attached plan is the stage again.
   const building = { ...issue, pipeline: { ...issue.pipeline, currentStage: 2 } };
   assert.equal(resolveEmbeddedTarget(building, plan)?.key, "P7");

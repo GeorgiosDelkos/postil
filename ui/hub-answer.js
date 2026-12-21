@@ -25,9 +25,11 @@ import { sheet } from "./sheet.js";
 // for nothing.
 export function waitingIn(run) {
   if (!isLive(run)) return { permission: null, asks: false };
+
   const items = foldRun(run.entries ?? []).items;
   const permission = openPermission(items);
   const asks = items.some((item) => item.type === "question" && item.answer === undefined);
+
   return { permission, asks };
 }
 
@@ -40,10 +42,13 @@ export function waitMark(target, items) {
   );
   const pipe = item?.pipeline;
   if (!pipe) return null;
+
   if (target.kind === "gate") {
     return { mark: String(pipe.status), waits: pipe.status === "awaitingGate" };
   }
+
   const waiting = pipe.waiting ?? null;
+
   return {
     mark: JSON.stringify(waiting),
     waits: Boolean(waiting) && waiting.runId === target.runId,
@@ -80,12 +85,15 @@ export function planLists(plan) {
 export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack = () => {} }) {
   let target = null;
   let opener = null;
+
   // The open permission request drawn, for its keys, and the question's form, kept while the
   // question stays the same so a redraw keeps what was typed.
   let permission = null;
   let asking = null;
+
   // Set while an answer is on its way: a second press must not send another.
   let sending = false;
+
   // What the Hub last said waits there (`waitMark`), to read it again once that changes.
   let seen = null;
 
@@ -112,15 +120,19 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     if (asking?.form.isConnected && event.key === "Enter" && event.metaKey && !isComposing(event)) {
       event.preventDefault();
       asking.form.requestSubmit();
+
       return;
     }
+
     if (!permission || sending || isComposing(event)) return;
     // As the open project's pages: no key answers while the engineer types, the question's
     // fields included.
     if (event.target?.matches?.("input, textarea, select, [contenteditable]")) return;
+
     const key = permissionKey(event);
     const option = key ? permissionKeys(permission.request.options).get(key) : undefined;
     if (option === undefined) return;
+
     event.preventDefault();
     void answerPermission(permission.run.id, permission.request.request, option);
   });
@@ -160,16 +172,19 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
   // reason is said and what waits is read again. Resolves to whether it was taken.
   async function send(route, body, done, options = {}) {
     if (sending || !target) return false;
+
     sending = true;
     const shown = target;
     try {
       await post(route, body, options);
       if (target === shown) panel.close();
       onAnswered(done);
+
       return true;
     } catch (error) {
       onError(String(error?.message ?? error));
       if (target === shown) void reload({ focus: true });
+
       return false;
     } finally {
       sending = false;
@@ -196,12 +211,14 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
   // The Stop of live run `run`, asking once more: nothing brings back what its agent was doing.
   function stopButton(run) {
     if (!isLive(run) || !target) return [];
+
     const stop = confirmPill("Stop", () => void stopRun(run.id), {
       ...confirmOf.runStop(target.repoPath, run.id),
       key: `hub-answer-stop:${run.id}`,
       icon: "close",
     });
     stop.classList.add("hub-answer-stop");
+
     return [stop];
   }
 
@@ -222,14 +239,17 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       card.classList.add("hub-answer-card");
       parts.push(card);
     }
+
     asking = keptQuestion(asking, run, answerQuestion);
     if (asking) parts.push(asking.form);
     if (parts.length === 0) {
       say("Nothing waits for an answer here any more.");
       foot(stopButton(run));
       focusOn(null, focus);
+
       return;
     }
+
     panel.body.replaceChildren(...parts);
     foot(stopButton(run));
     const first =
@@ -245,11 +265,14 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       say("The plan waits no more: it was approved, sent back or discarded.");
       foot();
       focusOn(null, focus);
+
       return;
     }
+
     const plan = pipe.plan;
     const judge = pipe.planJudge;
     const parts = [];
+
     // The files a plan names are its repository's, not the open project's, which the code
     // pane shows: none is made a link to open.
     const md = (text, className) => markdownView(text, className, { files: false });
@@ -267,6 +290,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       }
       parts.push(list);
     }
+
     // What the open project's gate shows behind an icon each (runs-view.js, `renderPlanGate`).
     for (const [heading, items] of planLists(plan)) {
       parts.push(el("h4", "hub-answer-head", heading));
@@ -274,10 +298,12 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       for (const item of items) list.append(inline(el("li"), String(item)));
       parts.push(list);
     }
+
     if (judge?.verdict || judge?.critique) {
       parts.push(el("h4", "hub-answer-head", `Judge${judge.verdict ? `: ${judge.verdict}` : ""}`));
       if (judge.critique) parts.push(md(judge.critique, "hub-prose md-soft"));
     }
+
     const checked = new Set(pipe.acceptedProposals ?? []);
     const proposals = judge?.proposals ?? [];
     if (proposals.length) {
@@ -298,8 +324,10 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
         label.append(box, text);
         group.append(label);
       }
+
       parts.push(group);
     }
+
     const fieldId = `${dialogEl.id}-say`;
     const sayLabel = el(
       "label",
@@ -341,6 +369,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       { main: true, icon: "check" },
     );
     approve.title = "Start the work. What you wrote goes with the plan.";
+
     // As the open project's gate: held, or clicked twice, as nothing brings it back.
     const discard = holdButton(
       "trash",
@@ -373,8 +402,10 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
       if (shown.kind === "gate") {
         const response = await fetch(repoRoute("api/pipelines", shown.repoPath));
         if (!response.ok) throw new Error(await response.text());
+
         const list = await response.json();
         if (target !== shown) return;
+
         drawGate(
           (Array.isArray(list) ? list : []).find((p) => p.id === shown.pipelineId),
           focus,
@@ -383,12 +414,15 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
         const route = `api/run?id=${encodeURIComponent(shown.runId)}`;
         const response = await fetch(repoRoute(route, shown.repoPath));
         if (!response.ok) throw new Error(await response.text());
+
         const run = await response.json();
         if (target !== shown) return;
+
         drawRun(run, focus);
       }
     } catch (error) {
       if (target !== shown) return;
+
       say(String(error?.message ?? error), "fail");
       foot();
       focusOn(null, focus);
@@ -401,14 +435,18 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
   // typed for it.
   function sync(items) {
     if (!target || sending) return;
+
     const now = waitMark(target, items);
     if (!now || now.mark === seen?.mark) return;
+
     const first = seen === null;
     seen = now;
+
     // The sheet read what waits itself when it opened: the Hub's first word after it only
     // matters when it says nothing waits.
     if (first && now.waits) return;
     if (target.kind === "gate" && now.waits) return;
+
     void reload();
   }
 
@@ -429,6 +467,7 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
     say("Reading…");
     foot();
     panel.open();
+
     // The focus is in the sheet from the start: its close button, until what waits is drawn.
     dialogEl.querySelector(".sheet-head button")?.focus();
     await reload({ focus: true });

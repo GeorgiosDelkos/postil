@@ -101,12 +101,14 @@ export function lastRunSummary(item, pipe, selected = null) {
       ? `${lane} · Review Submitted`
       : `${lane} · Completed — Ready to Submit Review`;
   }
+
   const readyForAction =
     pipe.status === "needsDecision" ||
     readyWritablePr ||
     (pipe.status === "completed" &&
       ((item.kind === "issue" && !pr && !linkedOpenPr && threadState === "open") ||
         (readOnlyPrReview && !prSubmitted && (!pr || pr.state === "open"))));
+
   return { summaryText, pr, linkedOpenPr, threadState, readyWritablePr, readyForAction };
 }
 
@@ -117,9 +119,12 @@ export function stageCommitsState(item, pr = null) {
   if (!effective) return "none";
   if (effective.hasUnpushedCommits) return "push";
   if (effective.outOfDate) return "outdated";
+
   const activeThread = item?.prThread?.pullRequest ? item.prThread : item?.thread;
   if (activeThread?.state === "discarded") return "none";
+
   const hub = item?.kind === "pr" ? item.hubItem : item?.linkedPrItem;
+
   return unpushedState(effective, activeThread?.tip ?? null, hub);
 }
 
@@ -166,18 +171,23 @@ export function summarizeMergeCodeReview(
   if (reviewDecision === "APPROVED") {
     return { value: "Approved", tone: "done", icon: "check" };
   }
+
   if (reviewDecision === "CHANGES_REQUESTED" && !fixSuppressesChangesRequested) {
     return { value: "Changes requested", tone: "attention", icon: "alertCircle" };
   }
+
   if (fixedAfterReview) {
     return { value: "Review posted & fixes pushed", tone: "done", icon: "check" };
   }
+
   if (reviewClearedWithoutFix) {
     return { value: "Review posted", tone: "done", icon: "check" };
   }
+
   if (changesRequestedLocally) {
     return { value: "Changes requested", tone: "attention", icon: "alertCircle" };
   }
+
   if (postedUnfixedFindingsCount > 0) {
     return {
       value: `Review posted · ${postedUnfixedFindingsCount} ${postedUnfixedFindingsCount === 1 ? "finding" : "findings"}`,
@@ -185,9 +195,11 @@ export function summarizeMergeCodeReview(
       icon: "alertCircle",
     };
   }
+
   if (submittedReview) {
     return { value: "Review posted", tone: "attention", icon: "alertCircle" };
   }
+
   return { value: "Awaiting review", tone: "neutral", icon: "issue" };
 }
 
@@ -208,15 +220,18 @@ export function prArrivals(had, items, isPending = () => false) {
   const seen = new Set();
   for (const item of items) {
     if (!item?.id || item.kind !== "issue") continue;
+
     seen.add(item.id);
     const has = itemHasPr(item);
     if (!has && isPending(item)) continue;
     if (has && had.get(item.id) === false) arrived.push(item.id);
     had.set(item.id, has);
   }
+
   for (const id of had.keys()) {
     if (!seen.has(id)) had.delete(id);
   }
+
   return arrived;
 }
 
@@ -267,6 +282,7 @@ export function resolveEmbeddedTarget(
         canToggleNative: false,
       };
     }
+
     return {
       kind: "runs",
       key: `thread:${item.threadId}`,
@@ -282,9 +298,11 @@ export function resolveEmbeddedTarget(
   if (item.kind === "issue" && stage.id === "plan") {
     // Another repository's lane that ended while it planned: its card says so (#359).
     if (endedElsewhere(item, stage) && planSubMode !== "plan") return null;
+
     const gate = planGateOf(item, localPipelineIds);
     if (gate && (!item.plan?.id || planSubMode !== "plan")) {
       if (!gate.here) return null;
+
       return {
         kind: "runs",
         key: `pipeline:${gate.pipe.id}`,
@@ -292,9 +310,11 @@ export function resolveEmbeddedTarget(
         canToggleNative: false,
       };
     }
+
     if (item.plan?.id) {
       return { kind: "plan", key: item.plan.id, prViewTab: null, canToggleNative: false };
     }
+
     return null;
   }
 
@@ -310,9 +330,11 @@ export function resolveEmbeddedTarget(
     if (stage.id === "implement" && pipe) {
       return { kind: "runs", key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
     }
+
     if (stage.id === "open_pr" && pipe && !item.linkedPrItem) {
       return { kind: "runs", key: `pipeline:${pipe.id}`, prViewTab: null, canToggleNative: false };
     }
+
     if (stage.id === "review_ci") {
       const targetPipe = prReviewPipe ?? (pipe && (prRecord || item.linkedPrItem) ? pipe : null);
       if (targetPipe && reviewSubMode !== "ci") {
@@ -323,6 +345,7 @@ export function resolveEmbeddedTarget(
           canToggleNative: true,
         };
       }
+
       if (!targetPipe && item.thread?.id && reviewSubMode !== "ci") {
         return {
           kind: "runs",
@@ -331,8 +354,10 @@ export function resolveEmbeddedTarget(
           canToggleNative: true,
         };
       }
+
       return null;
     }
+
     if (stage.id === "merge") {
       const mergePipe = prReviewPipe?.writablePr
         ? prReviewPipe
@@ -352,6 +377,7 @@ export function resolveEmbeddedTarget(
           canToggleNative: true,
         };
       }
+
       return null;
     }
   }
@@ -377,6 +403,7 @@ export function resolveEmbeddedTarget(
           canToggleNative: Boolean(item.hubItem),
         };
       }
+
       return null;
     }
     if (stage.id === "merge") {
@@ -389,6 +416,7 @@ export function resolveEmbeddedTarget(
           canToggleNative: true,
         };
       }
+
       return null;
     }
   }
@@ -407,13 +435,17 @@ function hasPlanStages(pipe) {
 export function planGateOf(item, localPipelineIds = null) {
   const pipe = item?.pipeline;
   if (!pipe?.id) return null;
+
   if (item.isActiveRepo) {
     if (!isEmbeddablePipeline(pipe, localPipelineIds)) return null;
+
     return pipe.status === "awaitingGate" || hasPlanStages(pipe) ? { pipe, here: true } : null;
   }
+
   const drafting =
     pipe.status === "running" &&
     ["plan", "planJudge"].includes(pipe.stages?.[pipe.currentStage ?? 0]?.kind);
+
   return pipe.status === "awaitingGate" || drafting ? { pipe, here: false } : null;
 }
 
@@ -434,6 +466,7 @@ export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) 
 export function fixNoticeOf(item, stage, chose = null) {
   const fix = item?.unpushedFix ?? null;
   if (!fix || !item.isActiveRepo) return null;
+
   const leads = stage?.id === "review_ci" && stage.next === "push" && Boolean(stage.unpushedFix);
   const shown = chose?.pipelineId === fix.pipelineId ? chose.shown : leads;
   const by = fix.agent || "an agent";
@@ -444,6 +477,7 @@ export function fixNoticeOf(item, stage, chose = null) {
     : shown
       ? `The fix by ${by}, not pushed yet`
       : `A fix by ${by} is not pushed yet`;
+
   return { pipelineId: fix.pipelineId, text, shown, outdated: Boolean(fix.outdated) };
 }
 
@@ -463,9 +497,11 @@ export function reviewEmbedsBuild(item, { localPipelineIds = null } = {}) {
 // would have nothing to answer it with.
 export function reviewSubModeFor(item, stage, { localPipelineIds = null } = {}) {
   if (stage?.id !== "review_ci") return "embedded";
+
   const pr = item.kind === "pr" ? item.hubItem : item.linkedPrItem;
   if (stage.byChecks && prQuickFixAction(pr)) return "ci";
   if (stage.next === "respond" || stage.next === "work") return "embedded";
+
   return reviewEmbedsBuild(item, { localPipelineIds }) ? "ci" : "embedded";
 }
 
@@ -473,6 +509,7 @@ export function reviewSubModeFor(item, stage, { localPipelineIds = null } = {}) 
 // from the `review_ci` or `merge` stage header.
 export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = null } = {}) {
   if (!item?.isActiveRepo || !stage) return null;
+
   const pipe = isEmbeddablePipeline(item.pipeline, localPipelineIds) ? item.pipeline : null;
   const prReviewPipe = isEmbeddablePipeline(item.prReviewPipeline, localPipelineIds)
     ? item.prReviewPipeline
@@ -483,6 +520,7 @@ export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = n
       const target = prReviewPipe ?? (pipe && (prRecord || item.linkedPrItem) ? pipe : null);
       if (target) return `pipeline:${target.id}`;
       if (item.thread?.id) return `thread:${item.thread.id}`;
+
       return null;
     }
     if (item.kind === "pr") {
@@ -490,6 +528,7 @@ export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = n
       if (item.thread?.id) return `thread:${item.thread.id}`;
     }
   }
+
   if (stage.id === "merge") {
     if (item.kind === "issue") {
       const target = prReviewPipe?.writablePr
@@ -499,10 +538,12 @@ export function availableEmbeddedKeyForStage(item, stage, { localPipelineIds = n
           : null;
       if (target) return `pipeline:${target.id}`;
       if (item.thread?.id) return `thread:${item.thread.id}`;
+
       return null;
     }
     if (item.kind === "pr") return prMergeKey(item, localPipelineIds);
   }
+
   return null;
 }
 
@@ -532,6 +573,7 @@ export function buildPrReadiness(
   if (!prItem || prItem.kind !== "pullRequest") {
     return { nodes: [], acts: [], ran: false, checksRan: false };
   }
+
   const readiness = summarizePrReadiness(prItem);
   if (reviewHere && readiness.review.none) readiness.review = reviewHere;
   const hasConflicts = isConflictingPr(prItem);
@@ -568,6 +610,7 @@ export function buildPrReadiness(
       : `${fixAction.labelBase} in ${laneLabel(ciLane)} Lane`;
     if (!fixIsMain) acts.push(fix);
   }
+
   let ready = null;
   if (prItem.isDraft && onMarkReady) {
     ready = markReadyPill({
@@ -578,6 +621,7 @@ export function buildPrReadiness(
       run: () => onMarkReady(prItem, ready),
     });
   }
+
   if (ready && !ready.classList.contains("dock-main")) acts.push(ready);
   if (fix && fixIsMain) acts.push(fix);
   if (ready?.classList.contains("dock-main")) acts.push(ready);
@@ -606,11 +650,14 @@ export function buildPrReadiness(
       }
       row(checkBucket(chk), chk.name, chk.workflowName, end);
     }
+
     nodes.push(rows);
   }
+
   if (prItem.ciFailureExcerpt) {
     nodes.push(el("pre", "hub-ci-excerpt", prItem.ciFailureExcerpt));
   }
+
   return {
     nodes,
     acts,
@@ -666,6 +713,7 @@ const STANDING_SAYS = {
 const saysOf = (standing) => {
   const says = STANDING_SAYS[standing?.state] ?? STANDING_SAYS.none;
   if (standing?.state !== "open") return says;
+
   if (standing.why === "changes") {
     return {
       ...says,
@@ -674,7 +722,9 @@ const saysOf = (standing) => {
       why: "Changes were requested in a review of it.",
     };
   }
+
   const found = standing.findings;
+
   return { ...says, title: `${found} ${found === 1 ? "finding" : "findings"} open` };
 };
 
@@ -731,6 +781,7 @@ export function markReadyPill({
   button.classList.add("mark-ready");
   button.title = markReadyTitle(standing, checksRan);
   if (sure) return button;
+
   const text = button.lastChild;
   text.textContent = "";
   text.classList.add("mark-ready-text");
@@ -751,6 +802,7 @@ export function markReadyPill({
       run();
     },
   });
+
   return button;
 }
 
@@ -776,6 +828,7 @@ export function reviewStageActs({
   can = {},
 } = {}) {
   if (prState !== "open") return [];
+
   const toWork = ["respond", "work", "push"].includes(next);
   const wanted =
     next === "wait"
@@ -789,8 +842,10 @@ export function reviewStageActs({
   if (can.review && lead !== "review" && !["respond", "work"].includes(next)) {
     acts.push({ id: "review", main: false });
   }
+
   if (isDraft && can.ready && lead !== "ready" && !toWork) acts.push({ id: "ready", main: false });
   if (lead) acts.push({ id: lead, main: true });
+
   return acts;
 }
 
@@ -865,10 +920,12 @@ export function buildReviewStage(
       line.addEventListener("click", run);
       line.dataset.focusKey = `review-row:${key}`;
     }
+
     line.dataset.row = key;
     line.append(uiIcon(icon), el("span", "sheet-row-text", label));
     line.append(el("span", "sheet-row-say", say));
     rows.append(line);
+
     return line;
   };
   const changesRow = () => {
@@ -890,10 +947,12 @@ export function buildReviewStage(
     head.classList.add("review-head");
     head.dataset.review = prState;
     changesRow();
+
     return { nodes: [head, ...(rows.children.length ? [rows] : [])], acts: [], standing };
   }
 
   const name = `${isDraft ? "Draft PR" : "PR"}${number ? ` #${number}` : ""}`;
+
   // Commits GitHub does not have come first, whatever was reviewed: the review may be of
   // before them, which nothing here can tell.
   const unpushed = next === "push";
@@ -932,6 +991,7 @@ export function buildReviewStage(
     const say = [said || REVIEW_SAYS[standing.state], reviewBy(standing, item, nowMs)];
     row("review", "shieldCheck", "Review", say.filter(Boolean).join(" · "), tone, onOpenReview);
   }
+
   const found = standing.source === "here" ? (review?.findings ?? []) : [];
   for (const finding of found.slice(0, FINDINGS_SHOWN)) {
     const where = finding.path ? `${finding.path}${finding.line ? `:${finding.line}` : ""}` : "";
@@ -945,17 +1005,20 @@ export function buildReviewStage(
     line.classList.add("review-found");
     line.title = [finding.text, finding.verdict?.text].filter(Boolean).join("\n");
   }
+
   if (found.length > FINDINGS_SHOWN) {
     const more = found.length - FINDINGS_SHOWN;
     row("findings-more", "alertCircle", `and ${more} more`, "", "rest", onOpenReview).classList.add(
       "review-found",
     );
   }
+
   changesRow();
   if (prHub && onOpenPr) {
     const title = prHub.title || "Pull request";
     row("pr", isDraft ? "prDraft" : "pr", `PR #${prHub.number}`, title, "rest", onOpenPr);
   }
+
   // A draft's checks have not run: one line says so, not a light each with nothing in it.
   const unrun = isDraft && !readiness.ran;
   if (unrun) row("checks", "activity", "Checks", `Not run · ${REVIEW_CI_WAITS}`, "rest");
@@ -985,44 +1048,59 @@ export function buildReviewStage(
   const acts = plan.map(({ id, main }) => {
     if (id === "fix") return fix;
     if (id === "merge") return mainPill("Merge…", "gitMerge", onMerge, "cyan");
+
     if (id === "work") {
       const [label, icon, title] = WORK_SAYS[next];
       const button = mainPill(label, icon, onOpenWork, "cyan");
       button.title = title;
+
       return button;
     }
+
     if (id === "findings") {
       const label = standing.source === "here" ? "See the findings" : `Address in PR #${number}`;
+
       return reviewPill(label, toFindings, true, "Go to what the review found, to have it fixed");
     }
+
     if (id === "pr") {
       const title = "Go to the pull request, where its review waits to be posted";
+
       return reviewPill(`Submit in PR #${prHub.number}`, onReviewPr, true, title);
     }
+
     if (id === "ready") {
       const checksRan = readiness.checksRan;
+
       // Until the Hub reads the pull request, the thread names it: the same key, so a redraw
       // between the two clicks, the Hub's read of it among them, still asks (issue #399).
       const armKey = markReadyArmKey(prHub ?? (number && { repoPath: item.repoPath, number }));
       const run = () => onMarkReady(button);
       const button = markReadyPill({ standing, main, checksRan, armKey, run });
+
       return button;
     }
+
     const word = ["done", "stale", "open"].includes(standing.state) ? "Review again" : "Review";
     if (how === "open") {
       return reviewPill("See the review", onOpenReview, main, "Open the review that runs");
     }
+
     if (how === "pr") {
       const title = "Go to the pull request to start a review of it";
+
       return reviewPill(`${word} PR #${prHub.number}`, onReviewPr, main, title);
     }
+
     const title = "Review the pull request's changes with the reviewers of Settings";
     const button = reviewPill(starting ? "Starting…" : word, onReview, main, title);
     button.disabled = starting || launching;
+
     return button;
   });
 
   const [lights, ...checks] = readiness.nodes;
+
   return {
     nodes: [head, ...(lights && !unrun ? [lights] : []), rows, ...checks],
     acts,
@@ -1066,12 +1144,15 @@ function reviewBy(standing, item, nowMs) {
     const stages = (item.prPostFixReview ?? item.postFixReview)?.stages ?? [];
     const who = [...new Set(stages.map((each) => each.agent).filter(Boolean))].join(", ");
     const at = stages.at(-1)?.startedAt;
+
     return [who, at ? formatAge(at, nowMs) : ""].filter(Boolean).join(" · ");
   }
+
   if (standing.source === "lane") return (standing.by ?? []).join(", ");
   if (standing.source === "posted") return "posted to GitHub";
   if (standing.source === "github") return "on GitHub";
   if (standing.source === "pr") return "of the pull request, not posted";
+
   return "";
 }
 
@@ -1081,6 +1162,7 @@ function reviewPill(label, run, isMain, title) {
     : pill(label, run, { icon: "shieldCheck", key: "review" });
   button.classList.add("review-act");
   button.title = title;
+
   return button;
 }
 
@@ -1123,6 +1205,7 @@ function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null
       onSecondary: onSwitchRepo,
     });
   }
+
   // At its gate, the plan waits; before it, the plan is still being drafted (or judged) there.
   const drafted = waits && item.pipeline.status !== "awaitingGate";
   const card = buildStageFallbackCard({
@@ -1139,6 +1222,7 @@ function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null
     primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
     onPrimary: onSwitchRepo,
   });
+
   return withStop(card, item, onStop);
 }
 
@@ -1150,6 +1234,7 @@ export function runToStopOf(item) {
   const pipe = item?.pipeline;
   if (item?.isActiveRepo || !pipe?.id || pipe.runsElsewhere) return null;
   if (pipe.waiting?.runId) return pipe.waiting.runId;
+
   return pipe.status === "running" ? (pipe.activeRunId ?? null) : null;
 }
 
@@ -1203,6 +1288,7 @@ export function endedStageElsewhere(item) {
   if (item?.isActiveRepo || !pipe?.id) return null;
   if (pipe.status !== "failed" && pipe.status !== "stopped") return null;
   if (item.kind === "issue") return issueStageOfPipeline(pipe);
+
   return item.kind === "pr" && pipe.writablePr ? "fix" : null;
 }
 
@@ -1244,6 +1330,7 @@ export function buildEndedBeforeCard(item, stage, at, { onJump = null } = {}) {
     ? `Retry it from ${name}.`
     : "Its thread has ended: pick a lane in Triage to start the issue again.";
   const to = retries ? at : "triage";
+
   return buildStageFallbackCard({
     icon: stage?.id === "open_pr" ? "pr" : "bolt",
     title: stage?.id === "open_pr" ? "No pull request yet" : "Nothing built yet",
@@ -1277,6 +1364,7 @@ export function buildEndedElsewhereCard(
     : `Pipeline ${pipe.id} ${ended} there, and its thread has ended. Pick a lane in Triage to start the ${item.kind === "pr" ? "pull request" : "issue"} again.`;
 
   const nodes = [head];
+
   // Why it ended, as the stage says it in its own project: Next lands here first (issue #380).
   const error = endedStageError(pipe);
   if (error) {
@@ -1313,6 +1401,7 @@ export function endedStageError(pipe) {
 export function buildWaitsElsewhereCard(item, onSwitchRepo, onAnswer = null, onStop = null) {
   const waiting = item.pipeline?.waiting;
   const asks = waiting?.kind === "question" ? "Question" : "Permission needed";
+
   // The run that asks, then its pipeline, named by its first run: once when that is it (#297).
   const names = new Set([waiting?.runId, item.pipeline?.id]);
   const head = hero({
@@ -1325,6 +1414,7 @@ export function buildWaitsElsewhereCard(item, onSwitchRepo, onAnswer = null, onS
   const where = onAnswer
     ? `Answer it here, or switch to ${item.repoName}.`
     : `Switch to ${item.repoName} to answer it there.`;
+
   // The pipeline is named by its first run: when that run is the one that asks, it is said
   // once (#297, #311).
   const runId = waiting?.runId ?? "";
@@ -1339,7 +1429,9 @@ export function buildWaitsElsewhereCard(item, onSwitchRepo, onAnswer = null, onS
         : mainPill(`Switch to ${item.repoName}`, "arrowRight", onSwitchRepo, "cyan"),
     );
   }
+
   if (onAnswer) acts.push(mainPill("Answer", "alertCircle", onAnswer, "cyan"));
+
   return withStop({ nodes: [head], acts }, item, onStop);
 }
 
@@ -1360,6 +1452,7 @@ export function buildPlanBridgeStage(
 ) {
   const plan = item.plan;
   if (gateElsewhere) return planElsewhereCard(item, onSwitchRepo, true, onReviewGate, onStop);
+
   if (plan) {
     const count = (n, word) => (n > 0 ? `${n} ${word}${n === 1 ? "" : "s"}` : null);
     const said = stage?.id === "judge" ? plan.judge?.summary : plan.document?.goal;
@@ -1381,12 +1474,16 @@ export function buildPlanBridgeStage(
     const acts = onOpenPlanSession
       ? [mainPill("Open the plan", "plan", () => onOpenPlanSession(plan.id))]
       : [];
+
     return { nodes, acts };
   }
+
   if (item.pipeline && !item.isActiveRepo) {
     return planElsewhereCard(item, onSwitchRepo, Boolean(planGateOf(item)), onReviewGate, onStop);
   }
+
   const canPlan = !hasOpenPr && item.hubItem && onPlanIssue;
+
   return buildStageFallbackCard({
     icon: "plan",
     title: "No plan",
@@ -1440,6 +1537,7 @@ export function buildMergeChecklistStage(
   const codeReviewRow = summarizeMergeCodeReview(item, { prHub, prThread, unpushed });
 
   const some = (n, word) => `${n} ${word}`;
+
   // Just pushed to or marked ready: the checks the Hub holds are of before.
   const settling = Boolean(prHub?.settling);
   const checksLamp = settling
@@ -1496,6 +1594,7 @@ export function buildMergeChecklistStage(
     });
     acts.push(fix);
   }
+
   // The Review stage says what is next for a draft: until that is to mark it ready, the way
   // there leads, and Mark ready stands by, asking once more.
   const reviewStage = reviewStageOf(item);
@@ -1513,6 +1612,7 @@ export function buildMergeChecklistStage(
         })
       : null;
   const clear = !isDraft && !conflicts && !settling && failingChecks === 0 && pendingChecks === 0;
+
   // Nothing in the way that only the work's own dock deals with: Merge merges from here.
   const direct = Boolean(
     (canOpenEmbedded || !item.isActiveRepo) &&
@@ -1560,16 +1660,20 @@ export function buildMergeChecklistStage(
     if (ready || reviewFirst || commits === "outdated") {
       open.classList.remove("is-main", "dock-main", "tone-cyan");
     }
+
     acts.push(open);
   } else if (!item.isActiveRepo && item.pipeline && onSwitchRepo) {
     acts.push(pill(`Switch to ${item.repoName}`, () => onSwitchRepo(), { icon: "arrowRight" }));
   }
+
   if (ready) acts.push(ready);
   if (reviewFirst) {
     const title = `The draft is not ready to be marked so (${saysOf(standing).title}): go to its Review stage`;
     acts.push(reviewPill("Review", onReview, true, title));
   }
+
   const nodes = [lamps(items)];
+
   // What the merge, or other pull request work of the thread, is doing or why it failed, in
   // place: the thread's dock says the same.
   const doing = pullWorkText(work);
@@ -1577,6 +1681,7 @@ export function buildMergeChecklistStage(
   if (failed) nodes.push(el("div", "hub-banner tone-error merge-failed", failed));
   const number = prHub?.number ?? fallbackPr?.number ?? null;
   const url = webUrl(prHub?.url ?? fallbackPr?.url ?? prThread?.url);
+
   // In the repository open here, with no work to merge from, GitHub is the way to merge.
   const mergesHere = Boolean(canOpenEmbedded && onOpenEmbeddedControls);
   if (url && clear && (!prThread || (item.isActiveRepo && !mergesHere))) {
@@ -1598,6 +1703,7 @@ export function buildMergeChecklistStage(
     row.append(link);
     nodes.push(row);
   }
+
   return { nodes, acts };
 }
 
@@ -1623,5 +1729,6 @@ export function buildStageFallbackCard({
   const acts = [];
   if (secondaryLabel && onSecondary) acts.push(pill(secondaryLabel, onSecondary));
   if (primaryLabel && onPrimary) acts.push(mainPill(primaryLabel, "arrowRight", onPrimary));
+
   return { nodes: [head], acts };
 }
