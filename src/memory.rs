@@ -103,7 +103,9 @@
 //!
 //! The team's coding taste for a prompt's engineering standards ([`Memory::taste`]) is one task
 //! too: a `taste` `get` per language, on the same server. Its caller, the thread building the
-//! prompt, waits for it up to [`TASTE_WAIT`], and goes without it on any failure.
+//! prompt, waits for it up to [`TASTE_WAIT`], and goes without it on any failure. What it found
+//! serves the next prompts for [`TASTE_FRESH`]; a page's preview never waits
+//! ([`Memory::kept_taste`]).
 //!
 //! A review's recall ([`Memory::recall_review`]) is one task too: a recall per query, then a
 //! `get` per memory kept, on the same server, with the same limits and restarts. Its caller,
@@ -197,6 +199,11 @@ const REVIEW_MEMORY_WAIT: Duration = Duration::from_secs(30);
 /// ([`Memory::taste`]): short, as a page's Send may wait on it. A cold server's warmup does
 /// not fit; the call still runs, and warms the server for the next prompt.
 const TASTE_WAIT: Duration = Duration::from_secs(5);
+
+/// How long the team's coding taste, once found, serves the open project's prompts without
+/// asking again ([`Calls::taste`]): a preview per note ticked, and each stage Autopilot starts,
+/// would otherwise each ask. A refresh, a save, a check or another project drops it sooner.
+const TASTE_FRESH: Duration = Duration::from_mins(1);
 
 /// How long `hippius-mem --version` may take. Arbitrary: it prints one line.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1289,11 +1296,26 @@ impl Memory {
     /// when hippius-mem is not Ready, cannot be asked, found nothing or failed, when `root` is
     /// not the open project's (memory follows the open project, as [`Memory::recall_review`]
     /// says), and when no answer came within [`TASTE_WAIT`]. Never waits for a check.
+    /// A taste found within [`TASTE_FRESH`] for the same languages is given at once.
     pub(crate) fn taste(&self, root: &Path, samples: &[&str]) -> Option<String> {
+        self.ask_taste(root, samples, true)
+    }
+
+    /// As [`Memory::taste`], but never waits: the taste found within [`TASTE_FRESH`], else
+    /// `None`, asking for it in the background unless an ask is under way already. For a
+    /// page's preview, which runs on one of the few request threads and is asked again at
+    /// every note ticked.
+    pub(crate) fn kept_taste(&self, root: &Path, samples: &[&str]) -> Option<String> {
+        self.ask_taste(root, samples, false)
+    }
+
+    /// [`Memory::taste`] when `wait`, else [`Memory::kept_taste`].
+    fn ask_taste(&self, root: &Path, samples: &[&str], wait: bool) -> Option<String> {
         if samples.is_empty() || !self.is_ready() {
             return None;
         }
 
+        let samples: Vec<String> = samples.iter().map(|&sample| sample.to_owned()).collect();
         let (reply, answer) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let id;
@@ -1304,15 +1326,37 @@ impl Memory {
                 return None;
             }
 
+            if let Some(kept) = &inner.calls.taste
+                && kept.samples == samples
+                && kept.at.elapsed() < TASTE_FRESH
+            {
+                return kept.text.clone();
+            }
+
+            let calls = &inner.calls;
+            let under_way = calls
+                .running
+                .iter()
+                .chain(&calls.queue)
+                .any(|task| matches!(task, Task::Taste(_)));
+            if !wait && under_way {
+                return None;
+            }
+
             inner.calls.reviews += 1;
             id = inner.calls.reviews;
             let task = TasteTask {
                 id,
-                samples: samples.iter().map(|&sample| sample.to_owned()).collect(),
+                samples,
                 reply,
                 cancelled: Arc::clone(&cancelled),
             };
             self.queue(&mut inner, Task::Taste(task)).ok()?;
+        }
+
+        // Its answer is kept for the next prompt; no one reads it here.
+        if !wait {
+            return None;
         }
 
         let found = answer.recv_timeout(self.taste_wait);
@@ -1536,30 +1580,45 @@ impl Memory {
             }
             Task::Taste(taste) => {
                 let found = self.team_taste(server, next, taste);
-                self.lock().calls.running = None;
+                {
+                    let mut inner = self.lock();
+                    let calls = &mut inner.calls;
+                    calls.running = None;
+
+                    // Kept only from this project and check, and only when every call answered.
+                    if calls.epoch == next.epoch
+                        && let Ok(text) = &found
+                    {
+                        calls.taste = Some(KeptTaste {
+                            samples: taste.samples.clone(),
+                            at: Instant::now(),
+                            text: text.clone(),
+                        });
+                    }
+                }
                 self.shared.changed.notify_all();
 
-                // Fails only when the caller stopped waiting: no one reads the answer then.
-                drop(taste.reply.try_send(found));
+                // Fails when the caller stopped waiting, or never waited: no one reads it then.
+                drop(taste.reply.try_send(found.ok().flatten()));
             }
         }
     }
 
     /// The team's coding taste for [`Memory::taste`]: a `taste` `get` per sample file name,
-    /// each profile once, the team's before the engineer's own. `None` when nothing was found,
-    /// a call failed, or the caller gave up.
+    /// each profile once, the team's before the engineer's own: `None` when nothing was found.
+    /// Why there is no answer when a call failed or the caller gave up.
     fn team_taste(
         &self,
         server: &mut Option<Running>,
         next: &Next,
         taste: &TasteTask,
-    ) -> Option<String> {
+    ) -> std::result::Result<Option<String>, String> {
         let mut team = Vec::new();
         let mut personal = Vec::new();
 
         for sample in &taste.samples {
             if taste.cancelled.load(Ordering::Relaxed) {
-                return None;
+                return Err("the prompt stopped waiting".to_owned());
             }
 
             let arguments = TasteArguments {
@@ -1570,7 +1629,7 @@ impl Memory {
             let done = self.perform(server, next, Resend::OnExit, |server, deadline| {
                 server.call_tool::<TasteProfiles>("taste", &arguments, deadline)
             });
-            let found = self.found(done).ok()?;
+            let found = self.found(done)?;
 
             team.extend(found.profiles);
             personal.extend(found.personal_profiles);
@@ -1600,7 +1659,7 @@ impl Memory {
 
         let text = text.trim_end();
 
-        (!text.is_empty()).then(|| text.to_owned())
+        Ok((!text.is_empty()).then(|| text.to_owned()))
     }
 
     /// Attempts a Hub recall over the already-active stdio MCP worker thread, returning `None`
@@ -2380,6 +2439,14 @@ struct HubRecallTask {
     reply: mpsc::SyncSender<std::result::Result<Vec<HubMemoryHit>, String>>,
 }
 
+/// The team's coding taste found for the sample file names `samples`, at `at`: `None` when
+/// hippius-mem has no profile for them.
+struct KeptTaste {
+    samples: Vec<String>,
+    at: Instant,
+    text: Option<String>,
+}
+
 /// The team's coding taste for a prompt ([`Memory::taste`]): a sample file name per language,
 /// and where its answer goes. Equal only to itself, by `id`.
 #[derive(Clone)]
@@ -2476,6 +2543,8 @@ struct Calls {
     remembered_order: VecDeque<RememberJob>,
     /// Counts the reviews' recalls asked, to tell each apart ([`ReviewRecall::id`]).
     reviews: u64,
+    /// The team's coding taste last found, for [`TASTE_FRESH`] ([`Memory::taste`]).
+    taste: Option<KeptTaste>,
     health: Health,
     /// When the server last exited on its own (module docs).
     last_death: Option<Instant>,
@@ -2491,6 +2560,7 @@ impl Calls {
         self.recalls_order.clear();
         self.details.clear();
         self.details_order.clear();
+        self.taste = None;
     }
 
     fn insert_recall(&mut self, key: String, answer: Answer<Recall>) {

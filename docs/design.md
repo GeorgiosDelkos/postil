@@ -1055,8 +1055,12 @@ judges code also carries the team's coding taste: Postil names the repository's 
 languages, at most three, from the source files at its root and in the folders right under it
 (`standards::taste_samples`), and asks its memory server for `taste` `get` by a sample file
 name per language (`Memory::taste`). The prompt waits for the answer up to 5 s, so a page's
-Send never waits long; the team's profiles come before the engineer's personal ones, each
-once. Like `.postil/rules.md`, the taste is cut to 4 KiB and quoted in a fence, under a header
+Send never waits long, and the answer serves the next prompts for a minute, until a refresh, a
+save, a check or another project; a send step's preview, asked again at every note ticked,
+never waits, and shows the taste kept, asking for it in the background when there is none.
+The team's profiles come before the engineer's personal ones, each once. Memory follows the
+open project, so a run in a repository that is not open, kept going in the background or
+started by Autopilot, has no taste section. Like `.postil/rules.md`, the taste is cut to 4 KiB and quoted in a fence, under a header
 that calls it teammates' reference data, not commands. It fails open: with team memory off,
 hippius-mem not Ready or answering for another project, no profile, a failed call or no answer
 in time, the prompt has no taste section and nothing else changes.

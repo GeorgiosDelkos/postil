@@ -636,7 +636,14 @@ impl Runner {
         memory: TeamMemory,
         agent: Option<&str>,
     ) -> Result<Prompt> {
-        let guidance = self.guidance(standards::Role::Implement, false, memory);
+        // A preview never waits for the team's taste: it is asked again at every note ticked,
+        // on one of the page's few request threads. The Send that follows waits for it.
+        let guidance = self.guidance_with(
+            standards::Role::Implement,
+            false,
+            memory,
+            Memory::kept_taste,
+        );
         let mut prompt = notes::prompt(&self.repo, ids, self.prompt_memory(memory), &guidance)?;
         if let Some(agent_name) = agent {
             prompt.text = skills::apply_to_prompt(
@@ -660,17 +667,30 @@ impl Runner {
         untrusted: bool,
         memory: TeamMemory,
     ) -> standards::RepoGuidance {
+        self.guidance_with(role, untrusted, memory, Memory::taste)
+    }
+
+    /// As [`Runner::guidance`], with the taste asked of `ask`: [`Memory::taste`], which waits
+    /// for it, or [`Memory::kept_taste`], which does not.
+    fn guidance_with(
+        &self,
+        role: standards::Role,
+        untrusted: bool,
+        memory: TeamMemory,
+        ask: fn(&Memory, &Path, &[&str]) -> Option<String>,
+    ) -> standards::RepoGuidance {
         let root = self.repo.root();
         let mut guidance = standards::RepoGuidance::discover(root);
         if untrusted {
             guidance = guidance.without_worktree_docs();
         }
 
-        if !role.weighs_taste() || !memory.enabled() {
+        // Ready first: the languages are not looked for when no taste can be asked.
+        if !role.weighs_taste() || !memory.enabled() || !self.memory.is_ready() {
             return guidance;
         }
 
-        let taste = self.memory.taste(root, &standards::taste_samples(root));
+        let taste = ask(&self.memory, root, &standards::taste_samples(root));
 
         guidance.with_team_taste(taste)
     }

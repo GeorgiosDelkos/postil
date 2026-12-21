@@ -4142,6 +4142,51 @@ fn the_team_s_taste_is_asked_per_language_and_fails_open() {
     assert!(site.memory.taste(&root, &["sample.rs"]).is_some());
 }
 
+/// A taste found serves the next prompts without asking again, and a preview never waits for
+/// one: it gives what was found, else asks in the background, once, and goes without.
+#[test]
+fn a_taste_found_is_kept_and_a_preview_never_waits_for_one() {
+    let repo = TempRepo::new("memory-taste-kept");
+    let bin = TempDir::new("memory-taste-kept-bin");
+    server(&bin, "hippius-mem 0.7.1", &taste_arms());
+    let site = server_site(&repo, &bin, |memory| {
+        memory.with_taste_wait(Duration::from_secs(10))
+    });
+    let root = site.repo().unwrap().root().to_owned();
+    let asked = || calls(&bin).matches(r#""name":"taste""#).count();
+
+    let taste = site.memory.taste(&root, &["sample.rs"]);
+    assert!(taste.is_some());
+    assert_eq!(asked(), 1);
+
+    // Kept: the same languages are not asked again, waiting or not.
+    assert_eq!(site.memory.taste(&root, &["sample.rs"]), taste);
+    assert_eq!(site.memory.kept_taste(&root, &["sample.rs"]), taste);
+    assert_eq!(asked(), 1);
+
+    // Slow and not kept: the preview's ask returns at once, and a second one while the first
+    // is under way asks nothing more.
+    let started = Instant::now();
+    assert_eq!(site.memory.kept_taste(&root, &["sample.go"]), None);
+    assert_eq!(site.memory.kept_taste(&root, &["sample.go"]), None);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    site.memory.wait_idle();
+    assert_eq!(asked(), 2);
+
+    // What the background ask found, no profile here, is kept as well.
+    assert_eq!(site.memory.kept_taste(&root, &["sample.go"]), None);
+    assert_eq!(asked(), 2);
+
+    // A failure is not kept: the next prompt asks again.
+    assert_eq!(site.memory.taste(&root, &["sample.py"]), None);
+    assert_eq!(site.memory.taste(&root, &["sample.py"]), None);
+    assert_eq!(asked(), 4);
+}
+
 /// A run's notes prompt carries the team's coding taste for the repository's languages, fenced,
 /// when team memory is on, and the preview is what is sent; with it off nothing is asked.
 #[test]
@@ -4157,6 +4202,12 @@ fn a_run_s_prompt_carries_the_team_s_taste_when_team_memory_is_on() {
     ));
     post_note(&site, "a.txt", 1, 1, "check it");
 
+    // The first preview does not wait for the taste: it asks for it, and the next one has it.
+    let first = get_json(&site, &format!("{RUN}/preview?notes=N1"));
+    let first = first["prompt"].as_str().unwrap();
+    assert!(!first.contains("Team coding taste"), "{first}");
+    site.memory.wait_idle();
+
     let preview = get_json(&site, &format!("{RUN}/preview?notes=N1"));
     let prompt = preview["prompt"].as_str().unwrap();
     assert!(
@@ -4171,6 +4222,11 @@ fn a_run_s_prompt_carries_the_team_s_taste_when_team_memory_is_on() {
     assert_eq!(
         run["prompt"], preview["prompt"],
         "the preview is the prompt sent"
+    );
+    assert_eq!(
+        calls(&agents.log).matches(r#""name":"taste""#).count(),
+        1,
+        "the taste found for the preview is the one sent"
     );
 
     set_memory_agent(&site, "echo-session", TeamMemory::Off);
