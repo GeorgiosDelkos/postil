@@ -91,6 +91,7 @@ fn auto_review_pr_skips_drafts_and_ignored_labels() {
         )
         .is_none()
     );
+
     // A draft Postil opened is reviewed before it is marked ready, when opened and pushed to.
     for event in [HubEventKind::PrOpened, HubEventKind::PrUpdated] {
         assert!(matches!(
@@ -102,6 +103,7 @@ fn auto_review_pr_skips_drafts_and_ignored_labels() {
             }))
         ));
     }
+
     let off = AutopilotSettings {
         auto_review_prs: false,
         ..settings.clone()
@@ -156,6 +158,7 @@ fn review_reasons_read_as_sentences() {
         auto_review_prs: true,
         ..Default::default()
     };
+
     let ready = sample_pr("bob", &[], false);
     let reason = |event: &HubEvent| match evaluate_event(event, &ready, &settings, None, false) {
         Some(RuleMatch::Launch(plan)) => plan.reason,
@@ -171,6 +174,7 @@ fn review_reasons_read_as_sentences() {
     ] {
         assert_eq!(reason(&sample_event(&ready, kind)), said);
     }
+
     // A catch-up's event, in words of its own: no "turned on on PR #42".
     let standing = hub::standing_event(
         &ready,
@@ -201,6 +205,7 @@ fn auto_fix_ci_only_triggers_for_current_user() {
             ..
         })
     ));
+
     // Not known (offline, not signed in yet): neither launched nor passed over for good.
     assert!(matches!(
         evaluate_event(&ev, &pr, &settings, None, false),
@@ -294,9 +299,11 @@ fn auto_plan_p0_issue_and_auto_implement_easy_labeled_issue() {
             ..
         }))
     ));
+
     // Fork PRs are skipped for unattended auto-review.
     let mut fork_pr = sample_pr("outsider", &[], false);
     fork_pr.is_fork = true;
+
     let review_settings = AutopilotSettings {
         enabled: true,
         auto_review_prs: true,
@@ -352,6 +359,7 @@ fn a_ci_excerpt_keeps_the_last_lines_and_bytes_on_a_character_boundary() {
         cut.len() >= MAX_CI_EXCERPT_BYTES - 1,
         "only a character's worth short"
     );
+
     let ascii = "x".repeat(MAX_CI_EXCERPT_BYTES + 1);
     assert_eq!(compact_ci_excerpt(&ascii).len(), MAX_CI_EXCERPT_BYTES);
     assert_eq!(
@@ -368,6 +376,7 @@ fn notifications_follow_the_level_and_batch_into_one() {
     let pr = sample_pr("bob", &[], false);
     let failed = sample_event(&pr, HubEventKind::PrCiFailed);
     let updated = sample_event(&pr, HubEventKind::PrUpdated);
+
     assert_eq!(
         notification_for(std::slice::from_ref(&failed), NotificationLevel::Off),
         None
@@ -381,6 +390,7 @@ fn notifications_follow_the_level_and_batch_into_one() {
         None,
         "an update is not high signal"
     );
+
     let (title, body) = notification_for(
         &[updated.clone(), failed.clone()],
         NotificationLevel::HighSignal,
@@ -388,9 +398,11 @@ fn notifications_follow_the_level_and_batch_into_one() {
     .unwrap();
     assert_eq!(title, "Postil · postil");
     assert!(body.contains("#42 Fix worker"), "{body}");
+
     let (title, _) =
         notification_for(&[updated.clone(), failed.clone()], NotificationLevel::All).unwrap();
     assert_eq!(title, "Postil · 2 updates");
+
     // One that came already read is the engineer's own doing: not told, nor counted.
     let mut mine = sample_event(&pr, HubEventKind::PrReadyForReview);
     mine.read = true;
@@ -398,6 +410,7 @@ fn notifications_follow_the_level_and_batch_into_one() {
         notification_for(std::slice::from_ref(&mine), NotificationLevel::All),
         None
     );
+
     let (title, body) = notification_for(&[mine, failed], NotificationLevel::All).unwrap();
     assert_eq!(title, "Postil · postil");
     assert!(body.starts_with("CI checks failing"), "{body}");
@@ -412,17 +425,22 @@ fn skips_that_fill_the_history_do_not_push_out_its_launches() {
     let mgr = AutopilotManager::new(Some(file.clone()));
     let pr = sample_pr("bob", &[], false);
     launched(&mgr, &pr, AutopilotOutcome::Launched);
+
     let mut other = sample_pr("carol", &[], false);
     for number in 0..MAX_HISTORY_ENTRIES as u64 + 5 {
         other.number = 1000 + number;
         launched(&mgr, &other, AutopilotOutcome::SkippedNotMyPr);
     }
+
     assert_eq!(mgr.view(true, 0).entries.len(), MAX_HISTORY_ENTRIES);
     assert_eq!(mgr.launches_for(&pr, AutopilotRule::ReviewPr), 1);
+
     let reread = AutopilotManager::new(Some(file));
     assert!(reread.has_launched_revision(&pr, AutopilotRule::ReviewPr));
+
     let entries = reread.view(true, 0).entries;
     assert_eq!(entries.len(), MAX_HISTORY_ENTRIES);
+
     // The newest skips stay, the oldest went.
     assert_eq!(entries[0].number, 1000 + MAX_HISTORY_ENTRIES as u64 + 4);
 }
@@ -434,6 +452,7 @@ fn the_history_is_kept_on_disk_capped_and_never_written_over_a_newer_file() {
     let mgr = AutopilotManager::new(Some(file.clone()));
     let pr = sample_pr("bob", &[], false);
     launched(&mgr, &pr, AutopilotOutcome::Launched);
+
     let again = AutopilotManager::new(Some(file.clone()));
     assert!(again.has_launched_revision(&pr, AutopilotRule::ReviewPr));
 
@@ -441,11 +460,13 @@ fn the_history_is_kept_on_disk_capped_and_never_written_over_a_newer_file() {
     launched(&mgr, &pr, AutopilotOutcome::DeferredConcurrency);
     launched(&mgr, &pr, AutopilotOutcome::DeferredConcurrency);
     assert_eq!(mgr.view(true, 0).entries.len(), 2);
+
     let mut other = pr.clone();
     for revision in 0..MAX_HISTORY_ENTRIES + 5 {
         other.revision = format!("r{revision}");
         launched(&mgr, &other, AutopilotOutcome::Launched);
     }
+
     let reread = AutopilotManager::new(Some(file.clone()));
     assert_eq!(reread.view(true, 0).entries.len(), MAX_HISTORY_ENTRIES);
 
@@ -457,9 +478,11 @@ fn the_history_is_kept_on_disk_capped_and_never_written_over_a_newer_file() {
         format!("{{\"version\": {older}, \"entries\": [{entry}]}}"),
     )
     .unwrap();
+
     let replaced = AutopilotManager::new(Some(file.clone()));
     assert_eq!(replaced.view(true, 0).entries.len(), 0);
     launched(&replaced, &pr, AutopilotOutcome::DroppedPending);
+
     let written: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(written["version"], HISTORY_VERSION);
@@ -472,9 +495,11 @@ fn the_history_is_kept_on_disk_capped_and_never_written_over_a_newer_file() {
         format!("{{\"version\": {HISTORY_VERSION}, \"entries\": 7}}"),
     )
     .unwrap();
+
     let spoiled = AutopilotManager::new(Some(file.clone()));
     assert_eq!(spoiled.view(true, 0).entries.len(), 0);
     launched(&spoiled, &pr, AutopilotOutcome::Launched);
+
     let written: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(written["entries"].as_array().unwrap().len(), 1);
@@ -482,6 +507,7 @@ fn the_history_is_kept_on_disk_capped_and_never_written_over_a_newer_file() {
     // A file from a newer Postil is read as no history and left as it is.
     let newer = format!("{{\"version\": {}, \"entries\": []}}", HISTORY_VERSION + 1);
     std::fs::write(&file, &newer).unwrap();
+
     let guarded = AutopilotManager::new(Some(file.clone()));
     assert_eq!(guarded.view(true, 0).entries.len(), 0);
     launched(&guarded, &pr, AutopilotOutcome::Launched);
@@ -491,6 +517,7 @@ fn the_history_is_kept_on_disk_capped_and_never_written_over_a_newer_file() {
 #[test]
 fn a_ci_log_fetched_already_is_waited_for_not_downloaded_again() {
     use std::os::unix::fs::PermissionsExt as _;
+
     let dir = crate::testing::TempDir::new("autopilot-ci-once");
     let gh = dir.path().join("gh");
     let (calls, hold) = (dir.path().join("calls"), dir.path().join("hold"));
@@ -505,6 +532,7 @@ fn a_ci_log_fetched_already_is_waited_for_not_downloaded_again() {
     )
     .unwrap();
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
     let scanner = || crate::agents::Scanner::new(std::ffi::OsString::new);
     let hub = HubManager::new(
         None,
@@ -512,17 +540,21 @@ fn a_ci_log_fetched_already_is_waited_for_not_downloaded_again() {
         crate::memory::Memory::new(scanner()),
         std::sync::Arc::new(|| {}),
     );
+
     let repo_path = dir.path().join("repo").to_string_lossy().into_owned();
     std::fs::create_dir(&repo_path).unwrap();
+
     let mut pr = sample_pr("alice", &[], false);
     pr.repo_path.clone_from(&repo_path);
     hub.seed_snapshot(&repo_path, vec![pr.clone()]);
+
     let target = || CiTarget {
         repo_path: repo_path.clone(),
         number: pr.number,
         head_oid: "sha1".to_owned(),
         run_id: "9".to_owned(),
     };
+
     let search = std::ffi::OsString::from("/usr/bin:/bin");
     std::thread::scope(|scope| {
         let first = scope.spawn(|| target().fetch_and_cache(&gh, &search, &hub));
@@ -531,8 +563,10 @@ fn a_ci_log_fetched_already_is_waited_for_not_downloaded_again() {
             assert!(std::time::Instant::now() < deadline, "gh never ran");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+
         let waiters_before = CI_FETCH_WAITERS.load(std::sync::atomic::Ordering::SeqCst);
         let second = scope.spawn(|| target().fetch_and_cache(&gh, &search, &hub));
+
         while CI_FETCH_WAITERS.load(std::sync::atomic::Ordering::SeqCst) <= waiters_before {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -540,6 +574,7 @@ fn a_ci_log_fetched_already_is_waited_for_not_downloaded_again() {
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+
         std::fs::remove_file(&hold).unwrap();
         assert_eq!(first.join().unwrap().as_deref(), Some("boom"));
         assert_eq!(
@@ -548,8 +583,10 @@ fn a_ci_log_fetched_already_is_waited_for_not_downloaded_again() {
             "the first's"
         );
     });
+
     let count = std::fs::read_to_string(&calls).unwrap().lines().count();
     assert_eq!(count, 1, "downloaded once");
+
     // Over: the next fetch downloads again.
     assert_eq!(
         target().fetch_and_cache(&gh, &search, &hub).as_deref(),
@@ -579,18 +616,22 @@ fn autopilot_state_file_persists_launch_counts_and_pending_tombstones() {
             },
         );
     }
+
     assert!(mgr.out_of_tries(&pr, AutopilotRule::FixFailingCi).is_some());
 
     // Queue a pending plan, then drain it and ensure cross-instance reload honors the tombstone.
     mgr.enqueue_pending(pr.clone(), plan(AutopilotRule::ReviewPr));
+
     let other = AutopilotManager::new(Some(history_path.clone()));
     assert_eq!(other.pending_len(), 1);
+
     let drained = mgr.take_pending();
     assert_eq!(drained.len(), 1);
     assert_eq!(other.pending_len(), 0);
 
     // After restart, launch counts survive in autopilot-state.json even if history is truncated.
     std::fs::write(&history_path, r#"{"version":1,"entries":[]}"#).unwrap();
+
     let reloaded = AutopilotManager::new(Some(history_path));
     assert_eq!(
         reloaded.launches_for(&pr, AutopilotRule::FixFailingCi),
@@ -612,14 +653,18 @@ fn an_entry_waits_for_the_history_file_s_lock_to_be_written() {
     first.number = 1;
     let mut second = first.clone();
     second.number = 2;
+
     // Another process holds the lock past the wait: nothing is written over its file.
     let held = crate::files::lock(&file.with_extension("lock")).unwrap();
+
     launched(&mgr, &first, AutopilotOutcome::Launched);
     assert!(!file.exists());
     assert!(mgr.has_launched_revision(&first, AutopilotRule::ReviewPr));
     drop(held);
+
     // The next entry, written under the lock, takes the first with it.
     launched(&mgr, &second, AutopilotOutcome::Launched);
+
     let reread = AutopilotManager::new(Some(file));
     assert_eq!(reread.view(true, 0).entries.len(), 2);
 }
@@ -632,17 +677,21 @@ fn two_processes_writing_the_history_keep_each_other_s_entries() {
         AutopilotManager::new(Some(file.clone())),
         AutopilotManager::new(Some(file.clone())),
     );
+
     let mut first = sample_pr("bob", &[], false);
     first.number = 1;
     let mut second = first.clone();
     second.number = 2;
     launched(&one, &first, AutopilotOutcome::Launched);
+
     // Before writing anything of its own, the second knows the first's launch.
     assert!(two.has_launched_revision(&first, AutopilotRule::ReviewPr));
     assert!(!two.has_launched_revision(&second, AutopilotRule::ReviewPr));
     launched(&two, &second, AutopilotOutcome::Launched);
+
     // The second writer read the first's launch back in, and knows it was made.
     assert!(two.has_launched_revision(&first, AutopilotRule::ReviewPr));
+
     let reread = AutopilotManager::new(Some(file.clone()));
     let numbers: Vec<u64> = reread
         .view(true, 0)
@@ -652,8 +701,10 @@ fn two_processes_writing_the_history_keep_each_other_s_entries() {
         .collect();
     assert_eq!(numbers.len(), 2, "{numbers:?}");
     assert!(numbers.contains(&1) && numbers.contains(&2), "{numbers:?}");
+
     // The first writes again: the second's entry stays, and nothing is doubled.
     launched(&one, &first, AutopilotOutcome::Failed);
+
     let reread = AutopilotManager::new(Some(file));
     assert_eq!(reread.view(true, 0).entries.len(), 3);
 }
@@ -668,6 +719,7 @@ fn the_same_deferral_from_two_windows_or_threads_is_recorded_once() {
         AutopilotManager::new(Some(file.clone())),
         AutopilotManager::new(Some(file.clone())),
     );
+
     let pr = sample_pr("bob", &[], false);
     let deferred = || AutopilotRecord {
         rule: AutopilotRule::ReviewPr,
@@ -675,6 +727,7 @@ fn the_same_deferral_from_two_windows_or_threads_is_recorded_once() {
         detail: "Deferred: PR #1's checks are still running".to_owned(),
         pipeline_id: None,
     };
+
     // The second window has read the file already, before the first records.
     assert_eq!(two.view(true, 0).entries.len(), 0);
     assert!(one.record(&pr, deferred()));
@@ -682,12 +735,14 @@ fn the_same_deferral_from_two_windows_or_threads_is_recorded_once() {
         !two.record(&pr, deferred()),
         "the first window's entry is read in"
     );
+
     let reread = AutopilotManager::new(Some(file.clone()));
     assert_eq!(reread.view(true, 0).entries.len(), 1);
 
     // One window's threads at once (the ready event and the queue's retry).
     let mut other = pr.clone();
     other.number += 1;
+
     let shared = std::sync::Arc::new(AutopilotManager::new(Some(file.clone())));
     let recorded: usize = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..4)
@@ -700,6 +755,7 @@ fn the_same_deferral_from_two_windows_or_threads_is_recorded_once() {
         handles.into_iter().map(|h| h.join().unwrap()).sum()
     });
     assert_eq!(recorded, 1);
+
     let reread = AutopilotManager::new(Some(file));
     assert_eq!(reread.view(true, 0).entries.len(), 2);
 }
@@ -707,6 +763,7 @@ fn the_same_deferral_from_two_windows_or_threads_is_recorded_once() {
 #[test]
 fn the_gh_user_is_asked_once_and_a_failure_is_retried_later() {
     use std::os::unix::fs::PermissionsExt as _;
+
     let dir = crate::testing::TempDir::new("autopilot-gh-user");
     let gh = dir.path().join("gh");
     let calls = dir.path().join("calls");
@@ -720,6 +777,7 @@ fn the_gh_user_is_asked_once_and_a_failure_is_retried_later() {
     )
     .unwrap();
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
     let path = dir.path().as_os_str().to_owned();
     let agents = crate::agents::Scanner::new(move || path.clone());
     let mgr = AutopilotManager::new(None);
@@ -770,6 +828,7 @@ fn the_gh_user_is_asked_once_and_a_failure_is_retried_later() {
             std::time::Instant::now().checked_sub(GH_USER_KEPT).unwrap(),
         ),
     );
+
     let got = mgr.cached_gh_user(&agents, dir.path(), "github.com");
     assert_eq!(got.as_deref(), Some("hubot"));
     assert_eq!(count(), 3);
@@ -780,6 +839,7 @@ fn deduplication_ledger_blocks_repeat_launch_for_same_revision() {
     let mgr = AutopilotManager::new(None);
     let pr = sample_pr("bob", &[], false);
     assert!(!mgr.has_launched_revision(&pr, AutopilotRule::ReviewPr));
+
     mgr.record(
         &pr,
         AutopilotRecord {
@@ -801,6 +861,7 @@ fn launches_are_counted_per_item_and_rule_across_revisions_and_processes() {
         AutopilotManager::new(Some(file.clone())),
         AutopilotManager::new(Some(file)),
     );
+
     let mut pr = sample_pr("bob", &[], false);
     let mut other = pr.clone();
     other.number += 1;
@@ -808,18 +869,22 @@ fn launches_are_counted_per_item_and_rule_across_revisions_and_processes() {
         pr.revision = head.to_owned();
         launched(&one, &pr, AutopilotOutcome::Launched);
     }
+
     launched(&one, &pr, AutopilotOutcome::Failed);
     launched(&one, &other, AutopilotOutcome::Launched);
     assert_eq!(two.launches_for(&pr, AutopilotRule::ReviewPr), 2);
     assert_eq!(two.launches_for(&pr, AutopilotRule::FixFailingCi), 0);
+
     // Only a CI fix runs out of tries, and only once it has had them all.
     assert_eq!(two.out_of_tries(&pr, AutopilotRule::FixFailingCi), None);
     launched(&one, &pr, AutopilotOutcome::Launched);
     assert_eq!(two.launches_for(&pr, AutopilotRule::ReviewPr), MAX_CI_FIXES);
     assert_eq!(two.out_of_tries(&pr, AutopilotRule::ReviewPr), None);
+
     let mut elsewhere = pr.clone();
     elsewhere.repo_path = "/elsewhere".to_owned();
     assert_eq!(two.launches_for(&elsewhere, AutopilotRule::ReviewPr), 0);
+
     let mut issue = pr.clone();
     issue.kind = WorkKind::Issue;
     assert_eq!(two.launches_for(&issue, AutopilotRule::ReviewPr), 0);
@@ -849,10 +914,12 @@ fn a_deferred_plan_applies_while_what_planned_it_stands() {
     let applies = |pending: &PendingAutopilot, now: &HubItem| {
         pending_still_applies(pending, now, &settings, false)
     };
+
     let mut pr = sample_pr("alice", &[], false);
     pr.checks_state = Some("failing".to_owned());
     pr.head_oid = Some("abc".to_owned());
     pr.settled_checks = crate::hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
+
     let pending = |item: &HubItem, rule| PendingAutopilot {
         item: item.clone(),
         plan: plan(rule),
@@ -861,6 +928,7 @@ fn a_deferred_plan_applies_while_what_planned_it_stands() {
     };
     let review = pending(&pr, AutopilotRule::ReviewPr);
     let fix = pending(&pr, AutopilotRule::FixFailingCi);
+
     assert!(applies(&review, &pr));
     assert!(applies(&fix, &pr));
 
@@ -869,26 +937,32 @@ fn a_deferred_plan_applies_while_what_planned_it_stands() {
     passing.settled_checks = crate::hub::SettledChecks::of(Some("passing"), pr.head_oid.as_ref());
     assert!(applies(&review, &passing), "a review still applies");
     assert!(!applies(&fix, &passing), "a rerun passed");
+
     // A rerun under way: the checks last settled failing, and the fix still stands.
     let mut rerunning = pr.clone();
     rerunning.checks_state = Some("pending".to_owned());
     assert!(applies(&fix, &rerunning), "a rerun under way");
+
     // A comment moves the revision on, not the commit: no new event would plan either.
     let mut commented = pr.clone();
     commented.revision = format!("{}-new", pr.revision);
     assert!(applies(&review, &commented));
     assert!(applies(&fix, &commented));
+
     let mut pushed = commented.clone();
     pushed.head_oid = Some("def".to_owned());
     assert!(!applies(&review, &pushed), "the new commit plans its own");
     assert!(!applies(&fix, &pushed), "its own failure comes");
+
     let mut unknown = pr.clone();
     unknown.head_oid = None;
     assert!(!applies(&review, &unknown));
     assert!(!applies(&fix, &unknown));
+
     let mut drafted = pr.clone();
     drafted.is_draft = true;
     assert!(!applies(&review, &drafted));
+
     let mut ignored = commented.clone();
     ignored.labels.push("wontfix".to_owned());
     assert!(!applies(&review, &ignored));
@@ -900,13 +974,16 @@ fn a_deferred_plan_applies_while_what_planned_it_stands() {
     let mut edited = easy.clone();
     edited.revision = format!("{}-new", easy.revision);
     assert!(applies(&implement, &edited));
+
     let mut unlabeled = edited.clone();
     unlabeled.labels.retain(|label| label != "postil:auto");
     assert!(!applies(&implement, &unlabeled));
+
     let critical = sample_issue("Crash on empty workspace", &["bug", "critical"]);
     let plan_it = pending(&critical, AutopilotRule::PlanIssue);
     assert!(applies(&plan_it, &critical));
     assert!(!applies(&plan_it, &easy), "the rule no longer picks it");
+
     let mut ignored = critical.clone();
     ignored.labels.push("wontfix".to_owned());
     assert!(!applies(&plan_it, &ignored));
@@ -962,6 +1039,7 @@ fn a_repeated_deferral_is_recorded_once_per_item_revision_and_rule() {
             },
         );
     };
+
     let count = || mgr.view(true, 0).entries.len();
 
     defer(&pr, AutopilotRule::ReviewPr);
@@ -971,18 +1049,22 @@ fn a_repeated_deferral_is_recorded_once_per_item_revision_and_rule() {
     // Each differing part makes it another item's or another rule's deferral.
     defer(&pr, AutopilotRule::FixFailingCi);
     assert_eq!(count(), 2);
+
     let mut other = pr.clone();
     other.number += 1;
     defer(&other, AutopilotRule::ReviewPr);
     assert_eq!(count(), 3);
+
     let mut elsewhere = pr.clone();
     elsewhere.repo_path = "/tmp/other".to_owned();
     defer(&elsewhere, AutopilotRule::ReviewPr);
     assert_eq!(count(), 4);
+
     let mut pushed = pr.clone();
     pushed.revision = format!("{}-new", pr.revision);
     defer(&pushed, AutopilotRule::ReviewPr);
     assert_eq!(count(), 5);
+
     let mut issue = pr.clone();
     issue.kind = WorkKind::Issue;
     defer(&issue, AutopilotRule::ReviewPr);
@@ -1002,6 +1084,7 @@ fn a_pause_is_saved_until_it_is_resumed() {
     let history_path = dir.path().join("autopilot-history.json");
     let mgr = AutopilotManager::new(Some(history_path.clone()));
     let elsewhere = AutopilotManager::new(Some(history_path.clone()));
+
     assert!(!mgr.is_paused());
     mgr.set_paused(true);
     mgr.enqueue_pending(
@@ -1013,6 +1096,7 @@ fn a_pause_is_saved_until_it_is_resumed() {
     assert!(restarted.is_paused(), "a restart while paused stays paused");
     assert!(restarted.view(true, 0).paused);
     assert_eq!(restarted.pending_len(), 1);
+
     let mut other = sample_pr("bob", &[], false);
     other.number = 2;
     elsewhere.enqueue_pending(other, plan(AutopilotRule::ReviewPr));
@@ -1022,6 +1106,7 @@ fn a_pause_is_saved_until_it_is_resumed() {
 
     restarted.set_paused(false);
     assert!(!mgr.is_paused(), "resumed in another window");
+
     let resumed = AutopilotManager::new(Some(history_path));
     assert!(!resumed.is_paused(), "Resume is saved too");
     assert_eq!(resumed.pending_len(), 2);
@@ -1034,10 +1119,12 @@ fn a_state_file_of_another_version_and_the_pause() {
     let dir = crate::testing::TempDir::new("autopilot-pause-versions");
     let history_path = dir.path().join("autopilot-history.json");
     let state_path = state_file_for(&history_path);
+
     AutopilotManager::new(Some(history_path.clone())).enqueue_pending(
         sample_pr("alice", &[], false),
         plan(AutopilotRule::ReviewPr),
     );
+
     let mut old: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert_eq!(old["version"], STATE_VERSION);
@@ -1049,6 +1136,7 @@ fn a_state_file_of_another_version_and_the_pause() {
     assert!(!upgraded.is_paused());
     assert_eq!(upgraded.pending_len(), 1, "the queue is kept");
     upgraded.set_paused(true);
+
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     assert_eq!(saved["version"], STATE_VERSION);
@@ -1057,6 +1145,7 @@ fn a_state_file_of_another_version_and_the_pause() {
 
     let newer = r#"{"version":99,"paused":false}"#;
     std::fs::write(&state_path, newer).unwrap();
+
     let mgr = AutopilotManager::new(Some(history_path));
     mgr.set_paused(true);
     assert!(mgr.is_paused(), "paused in this window at least");
@@ -1081,9 +1170,11 @@ fn the_pending_queue_says_whether_anything_waits_until_it_is_taken() {
         pr.number = number + 1;
         mgr.enqueue_pending(pr, plan(AutopilotRule::ReviewPr));
     }
+
     let waiting = mgr.take_pending();
     assert_eq!(waiting.len(), MAX_PENDING_ENTRIES);
     assert_eq!(waiting[0].item.number, 2, "the first queued went");
+
     let entries = mgr.view(true, 0).entries;
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].outcome, AutopilotOutcome::DroppedPending);
@@ -1093,12 +1184,14 @@ fn the_pending_queue_says_whether_anything_waits_until_it_is_taken() {
     // place, and the others stay.
     let other = sample_pr("bob", &[], false);
     mgr.enqueue_pending(other, plan(AutopilotRule::ReviewPr));
+
     let mut pushed = sample_pr("alice", &[], false);
     pushed.number = 77;
     for push in 0..=MAX_PENDING_ENTRIES {
         pushed.revision = format!("rev-{push}");
         mgr.enqueue_pending(pushed.clone(), plan(AutopilotRule::ReviewPr));
     }
+
     let waiting = mgr.take_pending();
     assert_eq!(waiting.len(), 2);
     assert_eq!(
@@ -1200,6 +1293,7 @@ fn plan_issue_triggers_on_upgrade_update_and_is_capped_at_once_per_issue() {
         auto_plan_high_priority_issues: true,
         ..AutopilotSettings::default()
     };
+
     let upgraded = sample_issue("Regression in cache", &["p1", "bug"]);
     assert_eq!(upgraded.priority, Priority::P1);
     assert!(matches!(
@@ -1229,6 +1323,7 @@ fn plan_issue_triggers_on_upgrade_update_and_is_capped_at_once_per_issue() {
             pipeline_id: Some("R1".to_owned()),
         },
     );
+
     // Even on a brand-new revision (e.g. a later comment), already_launched_for_item prevents
     // re-planning.
     let mut commented = upgraded;
@@ -1248,6 +1343,7 @@ fn plan_issue_triggers_on_upgrade_update_and_is_capped_at_once_per_issue() {
             pipeline_id: Some("R2".to_owned()),
         },
     );
+
     let mut commented_easy = easy;
     commented_easy.revision = "2026-12-14T13:00:00Z".to_owned();
     assert!(!mgr.has_launched_revision(&commented_easy, AutopilotRule::ImplementEasyIssue));
@@ -1269,6 +1365,7 @@ fn what_came_of_a_pipeline_s_step_is_recorded_about_the_item_it_was_launched_for
             pipeline_id: Some("R4".to_owned()),
         },
     );
+
     // A deferral that names the same pipeline is no launch of it.
     let step = |repo: &Path, pipeline: &str| {
         mgr.record_step(
@@ -1279,6 +1376,7 @@ fn what_came_of_a_pipeline_s_step_is_recorded_about_the_item_it_was_launched_for
         )
     };
     assert!(!step(dir.path(), "R5"), "no launch of that pipeline");
+
     let elsewhere = crate::testing::TempDir::new("autopilot-step-elsewhere");
     assert!(!step(elsewhere.path(), "R4"), "another repository's R4");
     assert_eq!(mgr.view(true, 0).entries.len(), 1);
@@ -1286,8 +1384,10 @@ fn what_came_of_a_pipeline_s_step_is_recorded_about_the_item_it_was_launched_for
     // By another way to the same folder too.
     let other_way = dir.path().join(".");
     assert!(step(&other_way, "R4"));
+
     let entries = mgr.view(true, 0).entries;
     assert_eq!(entries.len(), 2);
+
     let (recorded, launched) = (&entries[0], &entries[1]);
     assert_eq!(recorded.outcome, AutopilotOutcome::OpenedPullRequest);
     assert_eq!(recorded.detail, "Opened the draft pull request");
@@ -1302,6 +1402,7 @@ fn what_came_of_a_pipeline_s_step_is_recorded_about_the_item_it_was_launched_for
         (issue.number, &issue.title, &issue.revision)
     );
     assert_ne!(recorded.id, launched.id);
+
     // Its end told again, by another window or start, is not recorded twice, whatever it
     // says; a launch entry of the same pipeline is no end of its step.
     assert!(!step(dir.path(), "R4"));
@@ -1312,11 +1413,13 @@ fn what_came_of_a_pipeline_s_step_is_recorded_about_the_item_it_was_launched_for
         "Could not open".to_owned()
     ));
     assert_eq!(mgr.view(true, 0).entries.len(), 2);
+
     // It is no launch: the issue was launched for once.
     assert_eq!(
         mgr.launches_for(&issue, AutopilotRule::ImplementEasyIssue),
         1
     );
+
     // None of the outcomes of a step waits in the queue.
     for outcome in [
         AutopilotOutcome::OpenedPullRequest,
@@ -1336,9 +1439,11 @@ fn a_review_waits_for_a_fix_that_is_coming_and_not_for_one_that_would_be() {
         ignore_labels: vec!["wontfix".to_owned()],
         ..Default::default()
     };
+
     let mut pr = sample_pr("alice", &[], false);
     pr.checks_state = Some("failing".to_owned());
     pr.settled_checks = hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
+
     let coming = ReviewContext {
         fix_coming: true,
         ..ReviewContext::default()
@@ -1347,15 +1452,18 @@ fn a_review_waits_for_a_fix_that_is_coming_and_not_for_one_that_would_be() {
         review_waits(&pr, &on, Some("alice"), coming),
         Some(ReviewWaits::ForTheFix)
     );
+
     // Whoever's it is: the fix is there.
     assert_eq!(
         review_waits(&pr, &on, Some("bob"), coming),
         Some(ReviewWaits::ForTheFix)
     );
+
     // Failing, and no fix coming (one ran, was refused, or the rule came on after): no wait.
     for me in [Some("alice"), None, Some("bob")] {
         assert_eq!(review_waits(&pr, &on, me, ReviewContext::default()), None);
     }
+
     assert!(AutopilotOutcome::DeferredCiFix.is_deferral());
     assert!(AutopilotOutcome::DeferredChecks.is_deferral());
 
@@ -1365,6 +1473,7 @@ fn a_review_waits_for_a_fix_that_is_coming_and_not_for_one_that_would_be() {
         ..on.clone()
     };
     assert_eq!(review_waits(&pr, &off, Some("alice"), coming), None);
+
     let mut issue = pr.clone();
     issue.kind = WorkKind::Issue;
     assert_eq!(review_waits(&issue, &on, Some("alice"), coming), None);
@@ -1379,21 +1488,25 @@ fn a_review_waits_for_starting_checks_the_rule_would_fix_for_the_hold_at_most() 
         ignore_labels: vec!["wontfix".to_owned()],
         ..Default::default()
     };
+
     let starting = || {
         let mut pr = sample_pr("alice", &[], false);
         pr.checks_state = Some("pending".to_owned());
         pr
     };
+
     let now = 10_000;
     let fresh = ReviewContext {
         now,
         ..ReviewContext::default()
     };
+
     let pr = starting();
     assert_eq!(
         review_waits(&pr, &on, Some("alice"), fresh),
         Some(ReviewWaits::ForItsChecks)
     );
+
     // Whose it is not known yet: a fix may come.
     assert_eq!(
         review_waits(&pr, &on, None, fresh),
@@ -1404,6 +1517,7 @@ fn a_review_waits_for_starting_checks_the_rule_would_fix_for_the_hold_at_most() 
     // Settling: marked ready here, and no fetch has shown what that started.
     let mut told_passing = starting();
     told_passing.checks_state = Some("passing".to_owned());
+
     let settling = ReviewContext {
         settling: true,
         ..fresh
@@ -1435,10 +1549,13 @@ fn a_review_waits_for_starting_checks_the_rule_would_fix_for_the_hold_at_most() 
     // Pull requests the rule leaves alone, and the rule off.
     let mut fork = starting();
     fork.is_fork = true;
+
     let mut conflicting = starting();
     conflicting.mergeable = Some("CONFLICTING".to_owned());
+
     let mut ignored = starting();
     ignored.labels = vec!["wontfix".to_owned()];
+
     let mut decision = starting();
     decision.labels = vec!["needs-decision".to_owned()];
     assert!(hub::decision_label_match(&decision.labels).is_some());
@@ -1454,6 +1571,7 @@ fn a_review_waits_for_starting_checks_the_rule_would_fix_for_the_hold_at_most() 
             "{why}"
         );
     }
+
     let off = AutopilotSettings {
         auto_fix_my_failing_ci: false,
         ..on.clone()
@@ -1469,12 +1587,15 @@ fn a_plan_in_the_queue_is_found_by_its_rule_and_item() {
     mgr.enqueue_pending(pr.clone(), plan(AutopilotRule::FixFailingCi));
     assert!(mgr.is_pending(&pr, AutopilotRule::FixFailingCi));
     assert!(!mgr.is_pending(&pr, AutopilotRule::ReviewPr));
+
     let mut other = pr.clone();
     other.number += 1;
     assert!(!mgr.is_pending(&other, AutopilotRule::FixFailingCi));
+
     let mut elsewhere = pr.clone();
     elsewhere.repo_path = "/tmp/other".to_owned();
     assert!(!mgr.is_pending(&elsewhere, AutopilotRule::FixFailingCi));
+
     let mut issue = pr;
     issue.kind = WorkKind::Issue;
     assert!(!mgr.is_pending(&issue, AutopilotRule::FixFailingCi));
@@ -1487,6 +1608,7 @@ fn queued_reviews_ask_for_the_signed_in_user_only_when_ci_fixes_are_on() {
         sample_pr("alice", &[], false),
         plan(AutopilotRule::ReviewPr),
     );
+
     let mut issue = sample_issue("Plan me", &[]);
     issue.url = "https://github.com/org/repo/issues/7".to_owned();
     mgr.enqueue_pending(issue, plan(AutopilotRule::PlanIssue));
@@ -1532,14 +1654,17 @@ fn the_first_record_of_an_outcome_is_of_the_item_s_rule_and_revision() {
             },
         );
     };
+
     let waits = AutopilotOutcome::DeferredEvaluation;
     let implement = AutopilotRule::ImplementEasyIssue;
     assert_eq!(mgr.first_recorded(&issue, implement, waits), None);
 
     record(&issue, implement, waits);
+
     let first = mgr
         .first_recorded(&issue, implement, waits)
         .expect("recorded");
+
     assert_eq!(
         mgr.first_recorded(&issue, AutopilotRule::PlanIssue, waits),
         None
@@ -1548,9 +1673,11 @@ fn the_first_record_of_an_outcome_is_of_the_item_s_rule_and_revision() {
         mgr.first_recorded(&issue, implement, AutopilotOutcome::DeferredQuota),
         None
     );
+
     let mut edited = issue.clone();
     edited.revision = format!("{}-new", issue.revision);
     assert_eq!(mgr.first_recorded(&edited, implement, waits), None);
+
     let mut other = issue.clone();
     other.number += 1;
     assert_eq!(mgr.first_recorded(&other, implement, waits), None);
@@ -1573,9 +1700,11 @@ fn a_queued_review_of_a_draft_applies_only_to_one_postil_opened() {
         auto_review_prs: true,
         ..Default::default()
     };
+
     let ready = sample_pr("alice", &[], false);
     let mut draft = ready.clone();
     draft.is_draft = true;
+
     let review = PendingAutopilot {
         item: ready,
         plan: plan(AutopilotRule::ReviewPr),
@@ -1594,14 +1723,17 @@ fn a_draft_s_review_waits_for_a_coming_fix_and_not_for_its_checks() {
         auto_fix_my_failing_ci: true,
         ..Default::default()
     };
+
     let mut draft = sample_pr("alice", &[], true);
     draft.checks_state = Some("pending".to_owned());
+
     let fresh = ReviewContext {
         now: 10_000,
         settling: true,
         ..ReviewContext::default()
     };
     assert_eq!(review_waits(&draft, &on, Some("alice"), fresh), None);
+
     let fix = ReviewContext {
         fix_coming: true,
         ..fresh
@@ -1610,6 +1742,7 @@ fn a_draft_s_review_waits_for_a_coming_fix_and_not_for_its_checks() {
         review_waits(&draft, &on, Some("alice"), fix),
         Some(ReviewWaits::ForTheFix)
     );
+
     // Marked ready, the same pull request waits for the checks that starts.
     draft.is_draft = false;
     assert_eq!(
@@ -1626,6 +1759,7 @@ fn a_review_launched_at_a_commit_counts_at_any_revision_of_it_and_across_process
         AutopilotManager::new(Some(file.clone())),
         AutopilotManager::new(Some(file)),
     );
+
     let draft = sample_pr("alice", &[], true);
     assert!(!two.has_reviewed_head(&draft));
     launched(&one, &draft, AutopilotOutcome::DeferredConcurrency);
@@ -1649,6 +1783,7 @@ fn a_review_launched_at_a_commit_counts_at_any_revision_of_it_and_across_process
     pushed.head_oid = Some("sha2".to_owned());
     pushed.revision = "t3:sha2".to_owned();
     assert!(!two.has_reviewed_head(&pushed));
+
     let mut other = ready.clone();
     other.number += 1;
     assert!(!two.has_reviewed_head(&other));
@@ -1662,18 +1797,23 @@ fn a_review_launched_at_a_commit_counts_at_any_revision_of_it_and_across_process
         },
     );
     assert!(!two.has_reviewed_head(&pushed));
+
     // A head the revision only ends in part with is another commit.
     let mut prefix = ready.clone();
     prefix.head_oid = Some("ha1".to_owned());
     assert!(!two.has_reviewed_head(&prefix));
+
     let mut no_head = ready.clone();
     no_head.head_oid = None;
     assert!(!two.has_reviewed_head(&no_head));
+
     // The same number and commit in another repository, or an issue, is not this pull request.
     let mut elsewhere = draft.clone();
     elsewhere.repo_path = "/elsewhere".to_owned();
+
     let mut issue = draft.clone();
     issue.kind = WorkKind::Issue;
+
     let fresh = |name: &str| {
         let dir = crate::testing::TempDir::new(name);
         let manager = AutopilotManager::new(Some(dir.path().join("autopilot.json")));
@@ -1689,6 +1829,7 @@ fn a_review_launched_at_a_commit_counts_at_any_revision_of_it_and_across_process
     launched(&kept, &draft, AutopilotOutcome::Launched);
     drop(kept);
     std::fs::remove_file(dir.path().join("autopilot.json")).unwrap();
+
     let later = AutopilotManager::new(Some(dir.path().join("autopilot.json")));
     assert!(later.has_reviewed_head(&ready));
 }
@@ -1745,6 +1886,7 @@ fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request(
             "An agent asks you: \u{201c}Return 400 or 422?\u{201d}".to_owned()
         ))
     );
+
     let permission = asked(
         RequestKind::Permission,
         &"é".repeat(100),
@@ -1758,6 +1900,7 @@ fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request(
             "é".repeat(80)
         )
     );
+
     let stopped = asked(
         RequestKind::Question,
         "Which one?",
@@ -1770,9 +1913,11 @@ fn a_run_that_waits_for_the_engineer_is_urgent_and_said_in_words_of_its_request(
             "Stopped: nobody answered \u{201c}Which one?\u{201d} within 30 min".to_owned()
         ))
     );
+
     // Closed, it is news of nothing.
     let closed = asked(RequestKind::Question, "Which one?", RequestState::Closed);
     assert_eq!(request_summary(&closed), None);
+
     // A call the agent ran without asking is said by the call (issue #316).
     let unasked = asked(
         RequestKind::Permission,
@@ -1847,6 +1992,7 @@ fn a_blocked_issue_is_left_until_it_is_ready() {
             false,
         )
     };
+
     let easy = sample_issue("Fix typo in tooltip", &["typo", "postil:auto"]);
     let held = blocked(easy.clone(), "api#4");
     let Some(RuleMatch::Skip {
@@ -1882,6 +2028,7 @@ fn a_blocked_issue_is_left_until_it_is_ready() {
             ref detail,
         }) if detail.contains("its `blocked` label")
     ));
+
     // One no rule takes up says nothing.
     let plain = blocked(sample_issue("Rename a field", &[]), "#3");
     assert!(evaluate(&plain).is_none());
@@ -1890,6 +2037,7 @@ fn a_blocked_issue_is_left_until_it_is_ready() {
     let applies = |pending: &PendingAutopilot, now: &HubItem| {
         pending_still_applies(pending, now, &settings, false)
     };
+
     let implement = PendingAutopilot {
         item: easy.clone(),
         plan: plan(AutopilotRule::ImplementEasyIssue),
@@ -1898,6 +2046,7 @@ fn a_blocked_issue_is_left_until_it_is_ready() {
     };
     assert!(applies(&implement, &easy));
     assert!(!applies(&implement, &held));
+
     let plan_it = PendingAutopilot {
         item: critical.clone(),
         plan: plan(AutopilotRule::PlanIssue),
@@ -1917,6 +2066,7 @@ fn a_retry_takes_out_of_the_queue_only_what_was_not_queued_again() {
     let mgr = AutopilotManager::new(None);
     let pr = sample_pr("alice", &[], false);
     mgr.enqueue_pending(pr.clone(), plan(AutopilotRule::ReviewPr));
+
     let mut other = pr.clone();
     other.number = 8;
     mgr.enqueue_pending(other.clone(), plan(AutopilotRule::ReviewPr));
@@ -1924,14 +2074,17 @@ fn a_retry_takes_out_of_the_queue_only_what_was_not_queued_again() {
     let read = mgr.pending_entries();
     assert_eq!(read.len(), 2);
     assert_eq!(mgr.pending_len(), 2, "read, not taken");
+
     let since = mgr.view(true, 0).pending[0].queued_at;
 
     // The first waits on: queued again, its time kept, it stays.
     mgr.enqueue_pending(pr.clone(), plan(AutopilotRule::ReviewPr));
     assert!(!mgr.settle_pending(&read[0]));
+
     // The second launched: taken out, and not put back by a stale copy.
     assert!(mgr.settle_pending(&read[1]));
     assert!(!mgr.settle_pending(&read[1]));
+
     let view = mgr.view(true, 0);
     assert_eq!(view.pending_count, 1);
     assert_eq!(view.pending[0].number, pr.number);
