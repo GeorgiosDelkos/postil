@@ -148,7 +148,7 @@ start() {
     exit 1
   fi
   rm -f "$state/pid" "$state/identity"
-  curl -s -o /dev/null "http://127.0.0.1:$port/" &&
+  curl -s -m 2 -o /dev/null "http://127.0.0.1:$port/" &&
     { echo "port $port is in use: set VERIFY_PORT" >&2; exit 1; }
   [ -d "$root/tests/e2e/node_modules/playwright-core" ] ||
     { echo "no Playwright: (cd tests/e2e && npm ci --ignore-scripts && npx --no-install playwright-core install webkit)" >&2; exit 1; }
@@ -170,6 +170,8 @@ start() {
   rm -rf "$dir"
   if [ -n "${1:-}" ]; then
     HOME=$home git clone -q "$1" "$dir"
+    # Without a remote, nothing in the instance can push back into DIR.
+    HOME=$home git -C "$dir" remote remove origin
   else
     mkdir -p "$dir/src"
     printf '# Sample\n\nA project for verify.sh.\n' >"$dir/README.md"
@@ -215,7 +217,7 @@ EOF
 
   local up=false
   for _ in $(seq 50); do
-    curl -s -o /dev/null "$(cat "$state/url")" && { up=true; break; }
+    curl -s -m 2 -o /dev/null "$(cat "$state/url")" && { up=true; break; }
     sleep 0.2
   done
   if [ "$up" != true ]; then

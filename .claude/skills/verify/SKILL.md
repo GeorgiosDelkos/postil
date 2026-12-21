@@ -26,7 +26,7 @@ From the repository root, outside the sandbox (`stop` must see every process it 
 .claude/skills/verify/verify.sh stop           # always, also after a failure
 ```
 
-`start DIR` opens a clone of DIR's commits (no uncommitted changes, no GitHub remote), so
+`start DIR` opens a clone of DIR's commits (no uncommitted changes, no remote at all), so
 nothing is written to DIR. `stop` asks Postil to close, then signals what is left. It checks
 that no process of the instance survives before it deletes the state.
 

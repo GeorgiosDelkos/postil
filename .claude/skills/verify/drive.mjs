@@ -51,12 +51,6 @@ await page.addInitScript(() => {
     event.data === "hub" ? window.postil?.hubChanged?.() : window.postil?.runChanged?.();
 });
 await page.goto(url);
-// Ready once the project is drawn: its name in the repository pill, and its files listed.
-await page.waitForFunction(
-  () =>
-    document.getElementById("repo-name")?.textContent.trim() &&
-    document.querySelector("#files [data-path]"),
-);
 
 const log = (...values) =>
   console.log(
@@ -86,6 +80,12 @@ const sleep = (ms) => page.waitForTimeout(ms);
 
 let failed = false;
 try {
+  // Ready once the project is drawn: its name in the repository pill, and its files listed.
+  await page.waitForFunction(
+    () =>
+      document.getElementById("repo-name")?.textContent.trim() &&
+      document.querySelector("#files [data-path]"),
+  );
   const run = new (async () => {}).constructor("page", "shot", "api", "log", "sleep", body);
   const result = await run(page, shot, api, log, sleep);
   if (result !== undefined) log(result);
