@@ -44,6 +44,7 @@ fn a_claude_transcript_skips_an_over_long_line_and_a_field_of_another_type() {
     let (records, _) = parse_claude_from(&path, &test_session(), 0, None, false);
 
     assert_eq!(records.len(), 1, "{records:?}");
+
     let record = &records[0];
     assert_eq!(
         record.repo, "/Users/me/repo",
@@ -73,6 +74,7 @@ fn an_over_long_assistant_line_counts_its_usage_and_tool_calls() {
         "",
     ];
     fs::write(&path, lines.join("\n")).unwrap();
+
     let (records, _) = parse_claude_from(&path, &test_session(), 0, None, false);
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0].tokens.total_tokens, Some(18));
@@ -101,6 +103,7 @@ fn a_postil_session_s_transcript_stays_uncounted_as_it_grows() {
         postil.join("worktree").display()
     );
     fs::write(&path, format!("{first}\n{assistant}\n")).unwrap();
+
     let (prev, mut next) = (HashMap::new(), HashMap::new());
     assert!(cached_claude(&path, &session, false, &prev, &mut next).is_empty());
     assert!(resume_of::<ClaudeAccum>(&next[&path]).is_some_and(|resume| resume.skipped));
@@ -122,19 +125,23 @@ fn a_grown_claude_transcript_is_read_on_from_where_it_stopped() {
             r#"{{"type":"assistant","requestId":"{id}","timestamp":"2026-11-26T{hour:02}:00:00Z","message":{{"model":"m","content":[{{"type":"tool_use"}}],"usage":{{"input_tokens":{input},"output_tokens":1}}}}}}"#
         )
     };
+
     let first = line("r1", 8, 3);
     let second = line("r2", 9, 5);
     // The second line is being written: no newline yet.
     let (half, rest) = second.split_at(40);
     fs::write(&path, format!("{first}\n{half}")).unwrap();
+
     let mut prev = HashMap::new();
     let mut next = HashMap::new();
     let scan = |prev: &HashMap<PathBuf, FileStamp>, next: &mut HashMap<PathBuf, FileStamp>| {
         cached_claude(&path, &test_session(), false, prev, next)
     };
+
     let records = scan(&prev, &mut next);
     assert_eq!(records[0].tokens.total_tokens, Some(4));
     assert_eq!(records[0].tool_calls, 1);
+
     let resume = resume_of::<ClaudeAccum>(&next[&path]).unwrap();
     assert_eq!(
         resume.offset,
@@ -152,11 +159,13 @@ fn a_grown_claude_transcript_is_read_on_from_where_it_stopped() {
     )
     .unwrap();
     drop(file);
+
     let text =
         fs::read_to_string(&path)
             .unwrap()
             .replacen("\"input_tokens\":3", "\"input_tokens\":9", 1);
     fs::write(&path, text).unwrap();
+
     let records = scan(&prev, &mut next);
     assert_eq!(
         records[0].tokens.total_tokens,
@@ -176,10 +185,12 @@ fn a_grown_claude_transcript_is_read_on_from_where_it_stopped() {
     // whole again.
     std::mem::swap(&mut prev, &mut next);
     next.clear();
+
     let replacement = dir.path().join("new.jsonl");
     let padding = format!(r#"{{"type":"user","note":"{}"}}"#, "x".repeat(400));
     fs::write(&replacement, format!("{}\n{padding}\n", line("r9", 8, 1))).unwrap();
     fs::rename(&replacement, &path).unwrap();
+
     let records = scan(&prev, &mut next);
     assert_eq!(records[0].tokens.total_tokens, Some(2));
     assert_eq!(records[0].tool_calls, 1);
@@ -208,6 +219,7 @@ fn seed_claude_and_codex_fixtures(root: &Path) {
         ),
     )
     .unwrap();
+
     // A subagent of `sess-stream`: its requests are in no line of the session's own file.
     let subagents = claude_dir.join("sess-stream/subagents");
     fs::create_dir_all(&subagents).unwrap();
@@ -219,6 +231,7 @@ fn seed_claude_and_codex_fixtures(root: &Path) {
         ),
     )
     .unwrap();
+
     // Beside the transcripts, files that are not `.jsonl` are not read, though they hold
     // what would parse as a request: the counts below would show one.
     let decoy = concat!(
@@ -227,10 +240,12 @@ fn seed_claude_and_codex_fixtures(root: &Path) {
     );
     fs::write(subagents.join("agent-a1.meta.json"), decoy).unwrap();
     fs::write(claude_dir.join("sess-stream.json"), decoy).unwrap();
+
     // A subagent of `sess-cost`, whose cost-state already counts it: not read again.
     let priced_subagents = claude_dir.join("sess-cost/subagents");
     fs::create_dir_all(&priced_subagents).unwrap();
     fs::write(priced_subagents.join("agent-b1.jsonl"), decoy).unwrap();
+
     // A cost-state that priced nothing (a cost of 0) still counts its subagents already.
     fs::write(
         claude_dir.join("sess-free.jsonl"),
@@ -240,6 +255,7 @@ fn seed_claude_and_codex_fixtures(root: &Path) {
     let free_subagents = claude_dir.join("sess-free/subagents");
     fs::create_dir_all(&free_subagents).unwrap();
     fs::write(free_subagents.join("agent-c1.jsonl"), decoy).unwrap();
+
     let postil_cwd = root.join(".postil/worktrees/R1");
     fs::write(
         claude_dir.join("sess-postil.jsonl"),
@@ -279,6 +295,7 @@ fn a_refresh_during_a_scan_has_it_go_again_and_a_failed_start_waits_for_nothing(
         !lock(&scanner.state).again,
         "a cached read asks for nothing"
     );
+
     scanner.query(QuotaFetch::Refresh);
     assert!(
         lock(&scanner.state).again,
@@ -396,6 +413,7 @@ fn a_grok_session_is_parsed_again_when_its_signals_or_summary_appear() {
         r#"{"session":{"primaryModelId":"grok-4","totalTokens":10}}"#,
     )
     .unwrap();
+
     let mut cache = HashMap::new();
     let tool_calls = |cache: &mut HashMap<PathBuf, FileStamp>| -> Vec<(u64, String)> {
         scan_home(home.path(), cache)
@@ -408,6 +426,7 @@ fn a_grok_session_is_parsed_again_when_its_signals_or_summary_appear() {
     // Written as the session ends, with usage.json unchanged: the record is read again.
     fs::write(session.join("signals.json"), r#"{"toolCallCount":3}"#).unwrap();
     assert_eq!(tool_calls(&mut cache), [(3, "/Users/me/repo".to_owned())]);
+
     fs::write(
         session.join("summary.json"),
         r#"{"info":{"cwd":"/Users/me/other"}}"#,
@@ -442,8 +461,10 @@ fn a_codex_transcript_counts_tool_calls_and_its_last_token_count_from_line_heads
         ),
     )
     .unwrap();
+
     let (records, _) = parse_codex_from(&file, &dir.path().join(".postil"), 0, None, false);
     assert_eq!(records.len(), 1);
+
     let record = &records[0];
     assert_eq!(record.tool_calls, 2);
     assert_eq!(record.tokens.total_tokens, Some(10));
@@ -480,14 +501,17 @@ fn a_grown_codex_transcript_is_read_on_with_what_its_early_lines_set() {
     let second = tokens(4, 250);
     let (half, rest) = second.split_at(30);
     fs::write(&path, format!("{first}{half}")).unwrap();
+
     let scan = |prev: &HashMap<PathBuf, FileStamp>, next: &mut HashMap<PathBuf, FileStamp>| {
         cached_resumable(&path, prev, next, |fallback_ts, from, keep| {
             parse_codex_from(&path, &postil, fallback_ts, from, keep)
         })
     };
+
     let (mut prev, mut next) = (HashMap::new(), HashMap::new());
     let records = scan(&prev, &mut next);
     assert_eq!(records[0].tokens.total_tokens, Some(100));
+
     let offset = resume_of::<CodexAccum>(&next[&path]).unwrap().offset;
     assert_eq!(offset, first.len() as u64, "the end of the whole lines");
 
@@ -495,7 +519,9 @@ fn a_grown_codex_transcript_is_read_on_with_what_its_early_lines_set() {
     let more = format!("{rest}\n{}\n{}\n", call(5), tokens(6, 400));
     std::io::Write::write_all(&mut file, more.as_bytes()).unwrap();
     drop(file);
+
     let (whole, _) = parse_codex_from(&path, &postil, 0, None, false);
+
     // The model changed in place, at the same length, shows the read went on from where it
     // stopped rather than from the start: the transcript only grows.
     let text = fs::read_to_string(&path).unwrap();
@@ -503,6 +529,7 @@ fn a_grown_codex_transcript_is_read_on_with_what_its_early_lines_set() {
     std::mem::swap(&mut prev, &mut next);
     let records = scan(&prev, &mut next);
     assert_eq!(format!("{records:?}"), format!("{whole:?}"));
+
     let record = &records[0];
     assert_eq!(
         record.tokens.total_tokens,
@@ -526,9 +553,11 @@ fn a_grown_codex_transcript_is_read_on_with_what_its_early_lines_set() {
 #[test]
 fn records_from_a_read_that_failed_are_used_but_not_kept() {
     use std::os::unix::fs::PermissionsExt;
+
     let dir = TempDir::new("cli-scanner-read-failed");
     let file = dir.path().join("a.jsonl");
     fs::write(&file, "{}\n").unwrap();
+
     let prev = HashMap::new();
     let mut next = HashMap::new();
     let records = cached_or_parse(&file, &[], &prev, &mut next, |_| {
@@ -554,6 +583,7 @@ fn records_from_a_read_that_failed_are_used_but_not_kept() {
     fs::write(&json, "{}").unwrap();
     assert_eq!(read_small_json(&json), Some(serde_json::json!({})));
     assert!(!READ_FAILED.get());
+
     fs::set_permissions(&json, fs::Permissions::from_mode(0o000)).unwrap();
     assert_eq!(read_small_json(&json), None);
     assert!(READ_FAILED.replace(false));
@@ -576,15 +606,18 @@ fn disarmed_scan_ended_guard_never_clears_a_newer_scan_while_armed_recovers_unwi
         // `guard` drops.
         guard.disarm();
     }
+
     {
         let state = lock(&shared);
         assert!(state.in_flight, "disarmed guard cleared newer scan");
         assert!(state.again, "disarmed guard cleared newer again flag");
     }
+
     // An armed guard (as on unwind) clears `in_flight` and `again` without poisoning `updated`.
     {
         let _armed = ScanEnded::new(&shared);
     }
+
     let state = lock(&shared);
     assert!(!state.in_flight);
     assert!(!state.again);
@@ -596,6 +629,7 @@ fn claude_line_preserves_usage_with_malformed_content_and_skips_user_message() {
     let postil_dir = Path::new("/tmp/postil-test-dir");
     let mut acc = ClaudeAccum::default();
     let mut skipped = false;
+
     // A user line with a deeply nested non-assistant payload must not affect usage.
     let user_line = br#"{"type":"user","cwd":"/tmp/work","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"huge text"}]}}"#;
     assert!(read_claude_line(
@@ -606,6 +640,7 @@ fn claude_line_preserves_usage_with_malformed_content_and_skips_user_message() {
     ));
     assert!(!skipped);
     assert_eq!(acc.tool_calls, 0);
+
     // Assistant message whose `content` is an object instead of an array still keeps usage.
     let obj_content = br#"{"type":"assistant","requestId":"req-1","message":{"model":"claude-sonnet-4-6","content":{"unexpected":true},"usage":{"input_tokens":100,"output_tokens":25}}}"#;
     assert!(read_claude_line(
@@ -616,6 +651,7 @@ fn claude_line_preserves_usage_with_malformed_content_and_skips_user_message() {
     ));
     assert_eq!(acc.requests.len(), 1);
     assert_eq!(acc.tool_calls, 0);
+
     // Assistant message whose `content` array mixes strings, nulls, and valid tool_use blocks
     // keeps usage and counts only the valid tool_use blocks.
     let mixed_content = br#"{"type":"assistant","requestId":"req-2","message":{"model":"claude-sonnet-4-6","content":["str",null,42,{"type":123},{"type":"tool_use","input":{"a":1}},{"type":"text","text":"ok"}],"usage":{"input_tokens":200,"output_tokens":50}}}"#;

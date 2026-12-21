@@ -104,6 +104,7 @@ pub(crate) fn merge(
     let failed = |error| error_chain(&error);
     // The commit the run read: its thread's fork, which a read-only run leaves checked out.
     let fork = CommitId::of_head(worktree).map_err(failed)?;
+
     let file = repo.analysis_file();
     let _lock = lock(&file).map_err(failed)?;
     let mut analysis = load(&file).map_err(failed)?.unwrap_or(Analysis {
@@ -113,6 +114,7 @@ pub(crate) fn merge(
     });
     let had_architecture = has_architecture(&analysis);
     apply(&mut analysis, checked, run, asked)?;
+
     // `checked` is the commit the Architecture was compared with: a run that stored an
     // Architecture diagram drew it at its fork, when it is Analyze, which draws the whole
     // Architecture again, or when there was none before. Any other run leaves `checked` where
@@ -125,6 +127,7 @@ pub(crate) fn merge(
     if stored_architecture && (asked.kind == AnalysisKind::Analyze || !had_architecture) {
         analysis.checked = fork;
     }
+
     save(&file, &analysis).map_err(failed)
 }
 
@@ -207,6 +210,7 @@ fn cited_lines(lines: Option<&Value>) -> Option<CitedLines> {
         Some([start, end]) => positive(start).zip(positive(end)),
         _ => None,
     };
+
     Some(match read {
         Some((start, end)) if start > 0 => CitedLines { start, end },
         _ => CitedLines { start: 0, end: 0 },
@@ -271,10 +275,12 @@ fn check_reply(reply: &str, worktree: &Repo) -> Result<Checked, String> {
     })?;
     let raw: RawReply = serde_json::from_value(Value::Object(object))
         .map_err(|error| format!("the reply's last json block holds no diagrams: {error}"))?;
+
     let mut files = CitedFiles {
         worktree,
         read: ReadFiles::default(),
     };
+
     // Past the cap, a diagram's nodes are counted on the first one kept, so the pane says
     // that something was left out.
     let past: usize = raw
@@ -292,6 +298,7 @@ fn check_reply(reply: &str, worktree: &Repo) -> Result<Checked, String> {
     if let Some(first) = diagrams.first_mut() {
         first.dropped.nodes += past;
     }
+
     Ok(Checked { diagrams })
 }
 
@@ -329,6 +336,7 @@ fn checked_diagram(raw: RawDiagram, files: &mut CitedFiles<'_>, reply_cut: bool)
         ..Dropped::default()
     };
     let title = shorten(raw.title.unwrap_or_default(), MAX_LABEL, &mut dropped);
+
     // Counted before the cut, which keeps the citations of nodes past it from being read.
     dropped.nodes += raw.nodes.len().saturating_sub(MAX_NODES);
     let nodes = raw
@@ -356,6 +364,7 @@ fn checked_diagram(raw: RawDiagram, files: &mut CitedFiles<'_>, reply_cut: bool)
             }
         })
         .collect();
+
     dropped.edges += raw.edges.len().saturating_sub(MAX_EDGES);
     let edges = raw
         .edges
@@ -368,6 +377,7 @@ fn checked_diagram(raw: RawDiagram, files: &mut CitedFiles<'_>, reply_cut: bool)
             anchor: edge.anchor.map(|cite| checked_cite(cite, files)),
         })
         .collect();
+
     CheckedDiagram {
         id: raw.id,
         kind: raw.kind,
@@ -397,6 +407,7 @@ fn shorten(text: String, max: usize, dropped: &mut Dropped) -> String {
     dropped.shortened += 1;
     let mut kept: String = text.chars().take(max - 1).collect();
     kept.push('…');
+
     kept
 }
 
@@ -418,6 +429,7 @@ fn checked_cite(cite: RawCite, files: &mut CitedFiles<'_>) -> CodeRef {
         })
         .unwrap_or(cite.path);
     let lines = cited_lines(cite.lines.as_ref());
+
     check_in(
         Cited {
             path,
@@ -452,6 +464,7 @@ fn apply(
         .checked_add(1)
         .filter(|next| next.checked_add(id_offset(MAX_DIAGRAMS)).is_some())
         .ok_or_else(|| "the analysis has no diagram id left: delete it".to_owned())?;
+
     match asked.kind {
         AnalysisKind::Analyze => {
             let mut made = Vec::new();
@@ -465,9 +478,11 @@ fn apply(
                 let id = DiagramId(next + id_offset(made.len()));
                 made.extend(build(id, kind, None, run, diagram));
             }
+
             if made.is_empty() {
                 return Err(EMPTY.to_owned());
             }
+
             let kinds: Vec<DiagramKind> = made.iter().map(|diagram| diagram.kind).collect();
             analysis
                 .diagrams
@@ -483,6 +498,7 @@ fn apply(
                 parent,
                 run,
             )?;
+
             if let Some(parent) = parent {
                 analysis
                     .diagrams
@@ -497,6 +513,7 @@ fn apply(
                         .retain(|diagram| diagram.parent.is_some() || diagram.of != made.of);
                 }
             }
+
             analysis.diagrams.push(made);
         }
         AnalysisKind::Flow => {
@@ -505,13 +522,16 @@ fn apply(
         }
         AnalysisKind::Update => update(analysis, checked, asked)?,
     }
+
     // An update may delete every node of a diagram: one with none is no diagram.
     analysis
         .diagrams
         .retain(|diagram| !diagram.nodes.is_empty());
     prune_orphans(&mut analysis.diagrams);
+
     let highest = analysis.diagrams.iter().map(|diagram| diagram.id.0).max();
     analysis.last_diagram = analysis.last_diagram.max(highest.unwrap_or(0));
+
     Ok(())
 }
 
@@ -582,6 +602,7 @@ fn deeper_parent(analysis: &Analysis, of: Option<&str>) -> Result<Option<NodeId>
                 best
             }
         });
+
     Ok(covering.map(|covering| covering.node))
 }
 
@@ -617,6 +638,7 @@ fn build(
             dropped.nodes += 1;
             continue;
         };
+
         let number = u32::try_from(nodes.len() + 1).expect("at most MAX_NODES nodes are kept");
         let node_id = NodeId {
             diagram: id,
@@ -626,9 +648,11 @@ fn build(
         groups.push(node.group);
         nodes.push(node_of(node_id, node.body));
     }
+
     if nodes.is_empty() {
         return None;
     }
+
     for (node, group) in nodes.iter_mut().zip(groups) {
         let Some(group) = group else { continue };
         match by_key.get(&group) {
@@ -638,6 +662,7 @@ fn build(
         }
     }
     dropped.groups += break_group_loops(&mut nodes);
+
     let mut edges = Vec::new();
     for edge in raw.edges {
         match (by_key.get(&edge.from), by_key.get(&edge.to)) {
@@ -650,6 +675,7 @@ fn build(
             _ => dropped.edges += 1,
         }
     }
+
     Some(Diagram {
         id,
         kind,
@@ -711,6 +737,7 @@ fn break_group_loops(nodes: &mut [Node]) -> usize {
             cleared += 1;
         }
     }
+
     cleared
 }
 
@@ -730,9 +757,11 @@ fn update(analysis: &mut Analysis, checked: Checked, asked: &AnalysisRun) -> Res
         let Some(id) = raw.id.as_deref().and_then(DiagramId::parse) else {
             continue;
         };
+
         if scope.is_some_and(|scope| scope != id) {
             continue;
         }
+
         let Some(diagram) = analysis
             .diagrams
             .iter_mut()
@@ -740,22 +769,27 @@ fn update(analysis: &mut Analysis, checked: Checked, asked: &AnalysisRun) -> Res
         else {
             continue;
         };
+
         // A forced update asked about the Architecture alone; a reply that also redraws a
         // Flow or User Flow diagram is passed over there, which waits for the engineer's Update.
         if asked.architecture_only && diagram.kind != DiagramKind::Architecture {
             passed_over = true;
             continue;
         }
+
         changed |= update_one(diagram, raw, &asked.nodes);
     }
+
     if !changed {
         let why = if passed_over {
             OUTSIDE_ARCHITECTURE
         } else {
             EMPTY
         };
+
         return Err(why.to_owned());
     }
+
     Ok(())
 }
 
@@ -786,6 +820,7 @@ fn update_one(diagram: &mut Diagram, raw: CheckedDiagram, outdated: &[NodeId]) -
     else {
         return false;
     };
+
     let mut changed = delete_nodes(diagram, &raw.deleted, outdated, &mut dropped);
 
     let mut by_key: HashMap<String, NodeId> = HashMap::new();
@@ -801,6 +836,7 @@ fn update_one(diagram: &mut Diagram, raw: CheckedDiagram, outdated: &[NodeId]) -
                 dropped.nodes += 1;
                 continue;
             };
+
             let id = existing.id;
             // The prompt names no node's group, so a reply rarely gives one back: with none,
             // the node stays in the boundary it was drawn in, and a group it names replaces it.
@@ -809,6 +845,7 @@ fn update_one(diagram: &mut Diagram, raw: CheckedDiagram, outdated: &[NodeId]) -
                 group,
                 ..node_of(id, node.body)
             };
+
             replaced.insert(id);
             // Its edges out go with it: the prompt lists them, and the reply gives back those
             // that still hold. Kept, an edge whose citation broke would stay outdated, and
@@ -820,6 +857,7 @@ fn update_one(diagram: &mut Diagram, raw: CheckedDiagram, outdated: &[NodeId]) -
                 dropped.nodes += 1;
                 continue;
             };
+
             // No number left past the last one given (a hand-edited `lastNode`): not added.
             let Some(after) = next
                 .checked_add(1)
@@ -828,6 +866,7 @@ fn update_one(diagram: &mut Diagram, raw: CheckedDiagram, outdated: &[NodeId]) -
                 dropped.nodes += 1;
                 continue;
             };
+
             let id = NodeId {
                 diagram: diagram.id,
                 node: next,
@@ -837,14 +876,17 @@ fn update_one(diagram: &mut Diagram, raw: CheckedDiagram, outdated: &[NodeId]) -
             diagram.nodes.push(node_of(id, node.body));
             id
         };
+
         if let Some(group) = node.group {
             groups.push(PendingGroup { node: id, group });
         }
         changed = true;
     }
+
     changed |= join(diagram, &by_key, groups, raw.edges, &mut dropped);
     diagram.dropped.add(dropped);
     diagram.last_node = next - 1;
+
     changed
 }
 
@@ -921,6 +963,7 @@ fn join(
             None => dropped.groups += 1,
         }
     }
+
     let mut seen_edges: HashSet<(NodeId, NodeId, String)> = diagram
         .edges
         .iter()
@@ -934,22 +977,26 @@ fn join(
             dropped.edges += 1;
             continue;
         };
+
         if from == to {
             dropped.edges += 1;
             continue;
         }
+
         // An edge the diagram has already (the same ends and label) is not drawn twice: an
         // update can give back the edges out of a node whose replacement it dropped.
         let key = (from, to, edge.label);
         if seen_edges.contains(&key) {
             continue;
         }
+
         // As a first reply's edges are (`MAX_EDGES`): updates do not grow a diagram past it,
         // each reply adding its own.
         if diagram.edges.len() >= MAX_EDGES {
             dropped.edges += 1;
             continue;
         }
+
         diagram.edges.push(Edge {
             from,
             to,
@@ -959,6 +1006,7 @@ fn join(
         seen_edges.insert(key);
         added = true;
     }
+
     added
 }
 

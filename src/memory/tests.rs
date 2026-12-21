@@ -8,6 +8,7 @@ fn a_pipe_held_open_after_a_command_exits_does_not_turn_its_answer_into_a_timeou
     // when the command exits, as when another process inherited them.
     let mut command = Command::new("/bin/sh");
     command.args(["-c", "/bin/sleep 20 & echo said; exit 3"]);
+
     let started = Instant::now();
     let outcome = run(command, Duration::from_secs(10), &Mutex::default());
     assert!(
@@ -33,6 +34,7 @@ fn the_engineer_s_own_value_wins_then_xdg_then_home() {
         cwd,
     );
     assert_eq!(config, Ok(PathBuf::from("/mine.toml")));
+
     let config = user_config_from(
         None,
         Some(OsString::from("/xdg")),
@@ -40,6 +42,7 @@ fn the_engineer_s_own_value_wins_then_xdg_then_home() {
         cwd,
     );
     assert_eq!(config, Ok(Path::new("/xdg").join(FILE)));
+
     // Blank counts as unset, as hippius-mem reads it.
     let config = user_config_from(
         Some(OsString::from(" ")),
@@ -60,6 +63,7 @@ fn a_relative_value_never_names_a_file_in_the_repository() {
         cwd,
     );
     assert_eq!(config, Ok(PathBuf::from("/launch/mine.toml")));
+
     let config = user_config_from(
         None,
         Some(OsString::from("xdg")),
@@ -67,6 +71,7 @@ fn a_relative_value_never_names_a_file_in_the_repository() {
         cwd,
     );
     assert_eq!(config, Ok(Path::new("/home/.config").join(FILE)));
+
     let error = user_config_from(
         Some(OsString::from("mine.toml")),
         None,
@@ -75,6 +80,7 @@ fn a_relative_value_never_names_a_file_in_the_repository() {
     )
     .unwrap_err();
     assert!(error.contains("set it to an absolute path"), "{error}");
+
     let error = user_config_from(
         None,
         Some(OsString::from("xdg")),
@@ -90,6 +96,7 @@ fn no_home_and_a_path_that_is_not_utf_8_are_refused() {
     let cwd = Some(Path::new("/launch"));
     let error = user_config_from(None, None, None, cwd).unwrap_err();
     assert!(error.contains("set HOME"), "{error}");
+
     let latin1 = Some(OsString::from_vec(b"/caf\xe9.toml".to_vec()));
     let error = user_config_from(latin1, None, Some(OsString::from("/home")), cwd).unwrap_err();
     assert!(error.contains("is not UTF-8"), "{error}");
@@ -173,10 +180,12 @@ fn the_kept_save_endings_stop_at_their_cap_oldest_first() {
         repo: "global".to_owned(),
         force: false,
     };
+
     let mut calls = Calls::default();
     for n in 0..=REMEMBERED_CAP {
         calls.insert_remembered(job(n), Err(String::new()));
     }
+
     // Kept again under the same key, an ending is not counted twice.
     calls.insert_remembered(job(REMEMBERED_CAP), Err("again".to_owned()));
     assert_eq!(calls.remembered.len(), REMEMBERED_CAP);
@@ -198,6 +207,7 @@ fn every_review_s_recall_is_queued_and_never_dropped() {
             cancelled: Arc::new(AtomicBool::new(false)),
         })
     };
+
     let mut calls = Calls::default();
     assert!(calls.enqueue(review(1)));
     assert!(calls.enqueue(review(2)));
@@ -210,6 +220,7 @@ fn every_review_s_recall_is_queued_and_never_dropped() {
             file: None,
         })
     };
+
     for n in 2..QUEUE_CAP {
         assert!(calls.enqueue(recall(n)));
     }

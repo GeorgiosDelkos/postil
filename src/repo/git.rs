@@ -34,8 +34,10 @@ pub(super) fn rev_parse_root_and_git_dir(dir: &Path) -> Result<(PathBuf, PathBuf
             ));
         }
     }
+
     let root = rev_parse_path(dir, Search::Up, "--show-toplevel")?;
     let git_dir = rev_parse_path(dir, Search::Up, "--absolute-git-dir")?;
+
     Ok((root, git_dir))
 }
 
@@ -53,6 +55,7 @@ pub(super) fn rev_parse_path(dir: &Path, search: Search, option: &str) -> Result
             stderr: "(no error output, and stdout is not one path ending in a newline)".to_owned(),
         });
     }
+
     Ok(PathBuf::from(OsString::from_vec(path)))
 }
 
@@ -81,6 +84,7 @@ pub(super) fn read_bounded_line(
 ) -> io::Result<(usize, bool)> {
     use std::io::Read as _;
     const MAX_GREP_LINE_BYTES: u64 = 16 * 1024;
+
     let n = {
         let mut limited = reader.by_ref().take(MAX_GREP_LINE_BYTES);
         io::BufRead::read_until(&mut limited, b'\n', line)?
@@ -88,6 +92,7 @@ pub(super) fn read_bounded_line(
     if n == 0 || line.ends_with(b"\n") {
         return Ok((n, false));
     }
+
     loop {
         let buf = reader.fill_buf()?;
         if buf.is_empty() {
@@ -100,6 +105,7 @@ pub(super) fn read_bounded_line(
         let len = buf.len();
         reader.consume(len);
     }
+
     Ok((n, true))
 }
 
@@ -114,6 +120,7 @@ pub(super) fn parse_grep_line(raw: &[u8]) -> Option<SearchMatch> {
     let line = number(fields.next())?;
     let column = number(fields.next())?;
     let text = String::from_utf8_lossy(fields.next()?);
+
     Some(SearchMatch {
         path: String::from_utf8_lossy(path).into_owned(),
         line,
@@ -164,6 +171,7 @@ pub(super) fn run_git_with(
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
+
     output_of(command, args, input)
 }
 
@@ -182,6 +190,7 @@ pub(super) fn status_entries(status: &str) -> Vec<(&str, &str, Option<&str>)> {
         let source = if renamed { fields.next() } else { None };
         entries.push((columns, path, source));
     }
+
     entries
 }
 
@@ -236,6 +245,7 @@ pub(super) fn git_command(dir: &Path, search: Search) -> Command {
         .env_remove("GIT_OBJECT_DIRECTORY")
         .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
         .env_remove("GIT_NAMESPACE");
+
     command
 }
 
@@ -275,6 +285,7 @@ pub(super) fn output_within(
             .collect::<Vec<_>>()
             .join(" ")
     };
+
     match outcome {
         child::Outcome::NotStarted(err) => Err(Error::SpawnGit(err)),
         child::Outcome::TimedOut => Err(Error::Git {

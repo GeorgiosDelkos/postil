@@ -123,6 +123,7 @@ pub(crate) fn at(repo: &Repo, commit: &str) -> Result<Option<Analysis>> {
         return Ok(None);
     };
     place_at(&mut analysis, repo, commit, &files, |_, _| true);
+
     Ok(Some(analysis))
 }
 
@@ -211,11 +212,13 @@ pub(crate) fn load(file: &Path) -> Result<Option<Analysis>> {
         }
         Err(Versioned::Other(_)) => {
             files::keep_unreadable(file, json.as_bytes());
+
             return Ok(None);
         }
         Err(Versioned::Parse(error)) => return Err(parse_error(error)),
     };
     check_graph(&stored.diagrams).map_err(invalid)?;
+
     Ok(Some(Analysis {
         checked: stored.checked,
         last_diagram: stored.last_diagram,
@@ -252,6 +255,7 @@ pub(crate) fn node_labels(repo: &Repo) -> Vec<String> {
             }
         }
     }
+
     names
 }
 
@@ -303,6 +307,7 @@ pub(crate) fn save(file: &Path, analysis: &Analysis) -> Result<()> {
         last_diagram: analysis.last_diagram,
         diagrams: &analysis.diagrams,
     };
+
     save_json(file, &stored).map_err(|source| Error::WriteRecord {
         record: Record::Analysis,
         path: file.to_owned(),
@@ -417,6 +422,7 @@ fn line_hash(line: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     line.hash(&mut hasher);
+
     hasher.finish()
 }
 
@@ -471,6 +477,7 @@ fn check_cached(cited: Cited, cached: &CachedFileLines, left: usize) -> CodeRef 
     let Some(lines) = lines else {
         return CodeRef::found(path, Target::Path(PathKind::File));
     };
+
     let span = lines.end.saturating_sub(lines.start).saturating_add(1);
     if span > MAX_CITED_LINES {
         return CodeRef::unverified(
@@ -481,9 +488,11 @@ fn check_cached(cited: Cited, cached: &CachedFileLines, left: usize) -> CodeRef 
             )),
         );
     }
+
     let Some(range) = first.and_then(|first| cited_range_cached(cached, lines, &first)) else {
         return CodeRef::unverified(path, None);
     };
+
     let (from, to) = (
         cached.ranges[range.start - 1].0,
         cached.ranges[range.end - 1].1,
@@ -499,6 +508,7 @@ fn check_cached(cited: Cited, cached: &CachedFileLines, left: usize) -> CodeRef 
             )),
         );
     }
+
     if bytes > left {
         return CodeRef::unverified(
             path,
@@ -508,6 +518,7 @@ fn check_cached(cited: Cited, cached: &CachedFileLines, left: usize) -> CodeRef 
             )),
         );
     }
+
     let mut snippet = String::with_capacity(bytes);
     for (index, &(start, end)) in cached.ranges[range.start - 1..range.end].iter().enumerate() {
         if index > 0 {
@@ -515,6 +526,7 @@ fn check_cached(cited: Cited, cached: &CachedFileLines, left: usize) -> CodeRef 
         }
         snippet.push_str(&cached.text[start..end]);
     }
+
     CodeRef::found(
         path,
         Target::Lines {
@@ -534,17 +546,21 @@ fn cited_range_cached(
     if start == 0 || start > end || end > cached.ranges.len() {
         return None;
     }
+
     let count = end - start + 1;
     let first = first.trim();
     if cached.line(start - 1).trim() == first {
         return Some(LineRange { start, end });
     }
+
     if first.is_empty() {
         return None;
     }
+
     let at = cached.only_line(first)?;
     let shifted_start = at + 1;
     let shifted_end = shifted_start + count - 1;
+
     (shifted_end <= cached.ranges.len()).then_some(LineRange {
         start: shifted_start,
         end: shifted_end,
@@ -692,6 +708,7 @@ fn check_diagram(diagram: &Diagram) -> std::result::Result<(), String> {
     for node in &diagram.nodes {
         check_group(node.id, &groups, diagram.id)?;
     }
+
     Ok(())
 }
 
@@ -736,6 +753,7 @@ fn check_parents(diagrams: &[Diagram]) -> std::result::Result<(), String> {
             return Err(format!("diagram {}: its parents loop", diagram.id));
         }
     }
+
     Ok(())
 }
 
@@ -770,6 +788,7 @@ pub(crate) fn start_over(repo: &Repo) -> Result<Option<PathBuf>> {
     if !file.exists() {
         return Ok(None);
     }
+
     files::move_to_trash(&file)
         .map(Some)
         .map_err(|source| Error::TrashAnalysis { path: file, source })
@@ -788,6 +807,7 @@ pub(crate) fn delete(repo: &Repo, id: &str) -> Result<Analysis> {
     let wanted = DiagramId::parse(id)
         .ok_or_else(|| Error::BadRequest(format!("diagram id {id:?}: expected D and a number")))?;
     let missing = || Error::NoSuchDiagram { id: id.to_owned() };
+
     let file = repo.analysis_file();
     let held = lock(&file)?;
     let mut analysis = load(&file)?.ok_or_else(missing)?;
@@ -796,11 +816,14 @@ pub(crate) fn delete(repo: &Repo, id: &str) -> Result<Analysis> {
     if analysis.diagrams.len() == count {
         return Err(missing());
     }
+
     prune_orphans(&mut analysis.diagrams);
     save(&file, &analysis)?;
+
     // Placing reads the working tree, which needs no lock: another writer may go on.
     drop(held);
     place(&mut analysis, repo);
+
     Ok(analysis)
 }
 
@@ -834,6 +857,7 @@ fn unmapped(repo: &Repo, analysis: &Analysis) -> Result<BTreeMap<DiagramId, Unma
     // The file list, files not committed yet included: they are what the map is missing,
     // though an update can place only those it can see (`off_the_map`).
     let uncovered = uncovered(analysis, repo.files()?);
+
     Ok(seen
         .into_iter()
         .filter_map(|Seen { diagram, files }| {
@@ -866,6 +890,7 @@ fn off_the_map(repo: &Repo, analysis: &Analysis, scope: Option<DiagramId>) -> Re
         return Ok(Vec::new());
     };
     let files = repo.files_at(head.as_str())?;
+
     Ok(new_files(analysis, &seen, &files, &[]))
 }
 
@@ -930,6 +955,7 @@ fn seen_by(repo: &Repo, analysis: &Analysis, scope: Option<DiagramId>) -> Result
     if roots.is_empty() {
         return Ok(Vec::new());
     }
+
     let threads = thread::all(repo)?;
     let mut seen = Vec::new();
     for diagram in roots {
@@ -937,6 +963,7 @@ fn seen_by(repo: &Repo, analysis: &Analysis, scope: Option<DiagramId>) -> Result
         let Some(thread) = threads.iter().find(|thread| thread.id == run) else {
             continue;
         };
+
         // A commit gone from the repository (a history rewritten since) gives no list, so
         // nothing reads as new.
         let Ok(files) = repo.files_at(&thread.fork) else {
@@ -947,6 +974,7 @@ fn seen_by(repo: &Repo, analysis: &Analysis, scope: Option<DiagramId>) -> Result
             files,
         });
     }
+
     Ok(seen)
 }
 
@@ -1540,14 +1568,17 @@ impl TryFrom<StoredCodeRef> for CodeRef {
                          `lines` or `snippet`"
                     ));
                 }
+
                 return Ok(Self::unverified(path, reason));
             }
         };
+
         if reason.is_some() {
             return Err(format!(
                 "reference to {path}: only an unverified reference has a `reason`"
             ));
         }
+
         let Some(kind) = target else {
             return Err(format!(
                 "reference to {path}: a found or outdated reference needs a `target`"
@@ -1555,6 +1586,7 @@ impl TryFrom<StoredCodeRef> for CodeRef {
         };
         let target = Target::read(kind, lines, snippet, "reference")
             .map_err(|problem| format!("reference to {path}: {problem}"))?;
+
         Ok(Self {
             path,
             detail: RefDetail::Verified { target, placed },
@@ -1594,6 +1626,7 @@ impl Serialize for CodeRef {
                 }
             }
         }
+
         out.end()
     }
 }

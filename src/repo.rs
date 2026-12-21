@@ -288,8 +288,10 @@ impl<T: Clone> Shared<T> {
             if let Some(flight) = running.as_ref() {
                 let flight = Arc::clone(flight);
                 drop(running);
+
                 return flight.wait();
             }
+
             let flight = Arc::new(Flight {
                 done: Mutex::new(None),
                 ready: Condvar::new(),
@@ -300,11 +302,13 @@ impl<T: Clone> Shared<T> {
                 flight,
             }
         };
+
         let result = list();
         leader.end(|| match &result {
             Ok(listed) => Ok(listed.clone()),
             Err(error) => Err(error.to_string()),
         });
+
         result
     }
 }
@@ -436,6 +440,7 @@ struct IgnoredCheck {
 /// existing ancestor and re-appending the remaining lexical components (collapsing `.` and `..`).
 fn normalize_missing_path(path: &Path) -> PathBuf {
     use std::path::Component;
+
     // Collapse `.` and `..` lexically first so relative `gitdir` paths (e.g. `../../wt/.git`)
     // resolve against their parent before walking ancestors.
     let mut normalized = PathBuf::new();
@@ -450,16 +455,20 @@ fn normalize_missing_path(path: &Path) -> PathBuf {
             other => normalized.push(other),
         }
     }
+
     let mut tail = Vec::new();
     let mut probe = normalized.as_path();
+
     loop {
         if let Ok(canon) = fs::canonicalize(probe) {
             let mut out = canon;
             for part in tail.into_iter().rev() {
                 out.push(part);
             }
+
             return out;
         }
+
         let Some(name) = probe.file_name() else {
             return normalized;
         };
@@ -543,12 +552,14 @@ fn names_the_query(stderr: &str) -> bool {
         // A path filter that climbs out: "'../x' is outside repository at …".
         "outside repository",
     ];
+
     // Only git's last fatal line, the one that ended it: the warnings before it, and the paths
     // a message about the repository names, can hold any of these words.
     let Some(fatal) = stderr.lines().rev().find(|line| line.starts_with("fatal:")) else {
         return false;
     };
     let said = fatal.to_ascii_lowercase();
+
     ABOUT_THE_QUERY.iter().any(|word| said.contains(word))
 }
 
@@ -590,6 +601,7 @@ impl Repo {
                 path: dir.to_owned(),
             });
         }
+
         // One `git rev-parse` call for both paths in the common case (no embedded newlines);
         // fall back to two separate calls if the output does not have exactly two newlines.
         let (root, git_dir) = match rev_parse_root_and_git_dir(dir) {
@@ -602,6 +614,7 @@ impl Repo {
                 if stderr.contains("not a git repository") && !dir.join(".git").exists() =>
             {
                 let path = dir.to_owned();
+
                 // Offering `git init` for these would put every folder below them in one
                 // repository, and listing its files would walk the whole disk.
                 return Err(if is_home_or_root(dir) {
@@ -612,6 +625,7 @@ impl Repo {
             }
             Err(error) => return Err(error),
         };
+
         Ok(Self {
             root,
             git_dir,
@@ -748,6 +762,7 @@ impl Repo {
                 return (cached.name.clone(), cached.host.clone());
             }
         }
+
         // Fails when there is no `origin`: no name then, as for hippius-mem.
         let url = git(&self.root, &["remote", "get-url", "origin"]).ok();
         let name = url
@@ -756,6 +771,7 @@ impl Repo {
         let host = url
             .as_deref()
             .and_then(|u| crate::github::remote_url_host(u).map(str::to_owned));
+
         if let Some(stamp) = stamp {
             *lock(&self.memory_name_cache) = Some(MemoryNameCache {
                 stamp,
@@ -763,6 +779,7 @@ impl Repo {
                 host: host.clone(),
             });
         }
+
         (name, host)
     }
 
@@ -828,11 +845,13 @@ impl Repo {
             let untracked = untracked_handle
                 .join()
                 .expect("git ls-files worker does not panic");
+
             (tracked, untracked)
         });
         let tracked = tracked?;
         let untracked = untracked?;
         let mut files = parse_tracked_files(&self.root, &tracked)?;
+
         // git lists an untracked repository as its directory, with a trailing slash.
         files.extend(
             untracked
@@ -843,6 +862,7 @@ impl Repo {
         files.sort_unstable();
         // During a merge conflict git lists a conflicted path once per stage.
         files.dedup();
+
         Ok(files)
     }
 
@@ -864,12 +884,14 @@ impl Repo {
             "--untracked-files=all",
             "--ignore-submodules=all",
         ];
+
         let (tracked, status_raw) = std::thread::scope(|scope| {
             let status_handle = scope.spawn(|| git(&self.root, &status_args));
             let tracked = git(&self.root, &TRACKED_ARGS);
             let status_raw = status_handle
                 .join()
                 .expect("git status worker does not panic");
+
             (tracked, status_raw)
         });
         let tracked = tracked?;
@@ -881,12 +903,14 @@ impl Repo {
                 HashMap::new(),
             ));
         };
+
         let mut files = parse_tracked_files(&self.root, &tracked)?;
         let mut map = HashMap::new();
         for (xy, path, source) in status_entries(&raw) {
             if path.is_empty() {
                 continue;
             }
+
             // The page's diff shows a rename as a deletion and an addition (`PAGE_DIFF`), so
             // the name the file left has a status too, deleted, as a file removed with
             // `git rm` has: the two count the same files.
@@ -894,6 +918,7 @@ impl Repo {
                 map.entry(source.to_owned())
                     .or_insert_with(|| "D".to_owned());
             }
+
             if xy == "??" {
                 // git lists an untracked repository as its directory, with a trailing slash.
                 if path.ends_with('/') {
@@ -903,8 +928,10 @@ impl Repo {
             }
             map.insert(path.to_owned(), status_code(xy).to_owned());
         }
+
         files.sort_unstable();
         files.dedup();
+
         Ok((files, map))
     }
 
@@ -918,15 +945,18 @@ impl Repo {
     /// [`Error::NoSuchCommit`] when the repository has no such commit or tree, and the git error.
     pub(crate) fn files_at(&self, commit: &str) -> Result<Arc<HashSet<String>>> {
         check_object_id("commit", commit)?;
+
         {
             let mut cache = lock(&self.files_at_cache);
             if let Some(pos) = cache.iter().position(|(id, _)| id == commit) {
                 let entry = cache.remove(pos);
                 let set = Arc::clone(&entry.1);
                 cache.push(entry);
+
                 return Ok(set);
             }
         }
+
         let listed =
             git(&self.root, &["ls-tree", "-r", "-z", "--full-tree", commit]).map_err(|error| {
                 // Asked only once listing failed: a commit gone (a history rewritten, or one
@@ -957,6 +987,7 @@ impl Repo {
                 .map(|(_, path)| path.to_owned())
                 .collect(),
         );
+
         {
             let mut cache = lock(&self.files_at_cache);
             if let Some(pos) = cache.iter().position(|(id, _)| id == commit) {
@@ -966,6 +997,7 @@ impl Repo {
             }
             cache.push((commit.to_owned(), Arc::clone(&set)));
         }
+
         Ok(set)
     }
 
@@ -1014,12 +1046,14 @@ impl Repo {
                 can_cache = false;
             }
         }
+
         // `--sparse`: a file written outside a sparse checkout's patterns is the run's work
         // too, which git otherwise refuses to add. No hook runs (`post-index-change`): this
         // index is Postil's, not the engineer's.
         let add = ["-c", "core.hooksPath=/dev/null", "add", "--all", "--sparse"];
         let mut tree = run_git(&self.root, Some(&index), &add)
             .and_then(|_| run_git(&self.root, Some(&index), &["write-tree"]));
+
         // If `git add` changed the snapshot index while we skipped `ignored_differ`, check
         // whether a new nested `.gitignore` appeared that makes an already-snapshotted path
         // newly ignored; if so, rebuild once from the real index.
@@ -1037,6 +1071,7 @@ impl Repo {
             }
             fresh_ignore_paths = Some(now_paths);
         }
+
         // An index git cannot use would fail every later snapshot too. One another window's
         // snapshot holds git's lock on is not that: copied again, every untracked file would be
         // hashed again in full.
@@ -1059,6 +1094,7 @@ impl Repo {
                 *lock(&self.snapshot_stamps) = None;
             }
         }
+
         Ok(tree?.trim_end().to_owned())
     }
 
@@ -1071,6 +1107,7 @@ impl Repo {
             self.root.join(".gitignore"),
             common.join("info").join("exclude"),
         ];
+
         if let Ok(out) = git(
             &self.root,
             &[
@@ -1089,6 +1126,7 @@ impl Repo {
                 }
             }
         }
+
         paths
     }
 
@@ -1098,6 +1136,7 @@ impl Repo {
     fn copy_index(&self, index: &Path) -> Result<()> {
         // A unique name only: nothing is ordered by it.
         static COPIES: AtomicU64 = AtomicU64::new(0);
+
         let real = self.git_dir.join("index");
         // Beside `index`, so the rename into place stays within one directory.
         let copy = index.with_file_name(format!(
@@ -1105,8 +1144,10 @@ impl Repo {
             std::process::id(),
             COPIES.fetch_add(1, Ordering::Relaxed)
         ));
+
         #[cfg(test)]
         self.copies.fetch_add(1, Ordering::Relaxed);
+
         // Made even when there is no index to copy: git then writes ours there from nothing.
         let dir = index
             .parent()
@@ -1118,11 +1159,13 @@ impl Repo {
                 source,
             });
         }
+
         let copied = match fs::copy(&real, &copy) {
             // A repository with nothing staged yet has no index: git starts an empty one.
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             copied => copied.and_then(|_| fs::rename(&copy, index)),
         };
+
         copied.map_err(|source| {
             drop(fs::remove_file(&copy));
             Error::CopyIndex {
@@ -1154,6 +1197,7 @@ impl Repo {
             let real = real_handle
                 .join()
                 .expect("git ls-files worker does not panic");
+
             (ours, real)
         });
         match (ours_raw, real_raw) {
@@ -1165,12 +1209,14 @@ impl Repo {
                         any_mismatch: false,
                     };
                 }
+
                 // During a merge conflict a path is listed once per stage.
                 let ours: HashSet<&str> = ours.split_terminator('\0').collect();
                 let real: HashSet<&str> = real.split_terminator('\0').collect();
                 let must_copy = ours
                     .symmetric_difference(&real)
                     .any(|path| self.root.join(path).symlink_metadata().is_ok());
+
                 IgnoredCheck {
                     must_copy,
                     any_mismatch: true,
@@ -1218,6 +1264,7 @@ impl Repo {
         if limit == 0 {
             return Vec::new();
         }
+
         let max = limit.to_string();
         let Ok(out) = git(
             &self.root,
@@ -1232,6 +1279,7 @@ impl Repo {
         ) else {
             return Vec::new();
         };
+
         out.lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
@@ -1250,6 +1298,7 @@ impl Repo {
             if ref_name.is_empty() || ref_name.starts_with('/') || ref_name.contains("..") {
                 return None;
             }
+
             // A branch is shared by every worktree, so a linked worktree's (a thread's, where
             // each commit asks for `HEAD`) is in the common git dir, not its own.
             let refs = if ref_name.starts_with("refs/heads/") {
@@ -1262,6 +1311,7 @@ impl Repo {
         } else {
             trimmed.to_owned()
         };
+
         if matches!(candidate.len(), 40 | 64)
             && candidate
                 .bytes()
@@ -1314,6 +1364,7 @@ impl Repo {
             path: lock_path.clone(),
             source,
         };
+
         fs::create_dir_all(lock_path.parent().expect("the lock is in a folder"))
             .map_err(lock_error)?;
         let lock = fs::File::options()
@@ -1325,6 +1376,7 @@ impl Repo {
         // Waits as long as the other add takes, a checkout; released when `lock` is dropped,
         // or its process ends.
         lock.lock().map_err(lock_error)?;
+
         // No hooks: the checkout runs `post-checkout`, which may install or build, and the
         // worktree is Postil's, not a checkout the engineer made.
         // Absolute pointers between the worktree and git's record of it, whatever the
@@ -1346,6 +1398,7 @@ impl Repo {
                 OsStr::new("filter.lfs.required=false"),
             ]);
         }
+
         args.extend([
             OsStr::new("worktree"),
             OsStr::new("add"),
@@ -1354,6 +1407,7 @@ impl Repo {
             OsStr::new("--reason"),
             OsStr::new("Postil's worktree of a thread: end the thread in Postil to remove it"),
         ]);
+
         match checkout {
             Checkout::New { branch, fork } => {
                 args.extend([
@@ -1367,6 +1421,7 @@ impl Repo {
                 args.extend([path.as_os_str(), OsStr::new(branch)]);
             }
         }
+
         run_git_with(&self.root, Search::Here, None, &args, None).map(drop)
     }
 
@@ -1399,6 +1454,7 @@ impl Repo {
         let not_ours = || Error::NotAWorktree {
             path: path.to_owned(),
         };
+
         let records = self.common_dir()?.join("worktrees");
         let pointer = match fs::read_to_string(path.join(".git")) {
             Ok(pointer) => pointer,
@@ -1407,6 +1463,7 @@ impl Repo {
                 if path.symlink_metadata().is_ok() {
                     return Err(not_ours());
                 }
+
                 // `gitdir` holds the worktree's `.git` path as `git worktree add` wrote it
                 // (possibly relative to `record` under `worktree.useRelativePaths=true`, or with
                 // a symlinked ancestor such as `/var` vs `/private/var`).
@@ -1422,9 +1479,11 @@ impl Repo {
                         normalize_missing_path(&resolved) == wanted
                     })
                 };
+
                 let Ok(entries) = fs::read_dir(&records) else {
                     return Ok(None);
                 };
+
                 return Ok(entries
                     .flatten()
                     .map(|entry| entry.path())
@@ -1436,6 +1495,7 @@ impl Repo {
             .strip_prefix("gitdir: ")
             .map(|record| PathBuf::from(record.trim_end_matches('\n')))
             .ok_or_else(not_ours)?;
+
         let records = fs::canonicalize(&records).map_err(|_| not_ours())?;
         // Relative to the worktree when `worktree.useRelativePaths` wrote it; `join` keeps an
         // absolute pointer as it is.
@@ -1443,6 +1503,7 @@ impl Repo {
         if record.parent() != Some(records.as_path()) {
             return Err(not_ours());
         }
+
         // And the record names this folder back, as git itself checks: a `.git` rewritten to
         // name another worktree's record (the engineer's own linked worktree) would otherwise
         // pass, and git would act on that worktree's index and branch.
@@ -1452,6 +1513,7 @@ impl Repo {
         if fs::canonicalize(back).ok() != Some(ours) {
             return Err(not_ours());
         }
+
         // And the record's `commondir` resolves back to this repository's common git dir: a
         // tampered `commondir` pointing inside the worktree would redirect git's config and
         // hooks away from the real repository.
@@ -1462,6 +1524,7 @@ impl Repo {
         if record_common != expected_common {
             return Err(not_ours());
         }
+
         Ok(Some(record))
     }
 
@@ -1504,12 +1567,15 @@ impl Repo {
                 .as_deref()
                 .and_then(|merge| merge.strip_prefix("refs/heads/"))
                 .unwrap_or(branch);
+
             return Ok(Some(Upstream {
                 remote,
                 branch: name.to_owned(),
             }));
         }
+
         let remotes = git(&self.root, &["remote"])?;
+
         Ok(remotes
             .lines()
             .any(|remote| remote == "origin")
@@ -1538,10 +1604,12 @@ impl Repo {
     pub(crate) fn commits_between(&self, from: &str, to: &str, most: usize) -> Result<Vec<String>> {
         let range = format!("{from}..{to}");
         let count = format!("--max-count={most}");
+
         // With `log.showSignature` set, git writes a line or more about each signed commit's
         // signature before the commit's own.
         let log = ["log", "--no-show-signature", &count, "--format=%h %s"];
         let log = git(&self.root, &[&log[..], &[&range, "--"]].concat())?;
+
         Ok(log.lines().map(str::to_owned).collect())
     }
 
@@ -1556,6 +1624,7 @@ impl Repo {
         if self.head()?.is_none() {
             return Ok(Vec::new());
         }
+
         let count = format!("--max-count={FILE_COMMITS}");
         // NUL between the fields and after each commit: no name or subject holds one.
         let format = "--format=%H%x00%an%x00%cI%x00%s%x00";
@@ -1573,6 +1642,7 @@ impl Repo {
         ];
         let log = git(&self.root, &log)?;
         let fields: Vec<&str> = log.split('\0').collect();
+
         Ok(fields
             .as_chunks::<4>()
             .0
@@ -1596,6 +1666,7 @@ impl Repo {
     pub(crate) fn file_commit_diff(&self, file: &str, id: &str) -> Result<PageDiff> {
         check_object_id("commit", id)?;
         self.check_path(file)?;
+
         let parents = git(
             &self.root,
             &["log", "--no-show-signature", "-1", "--format=%P", id, "--"],
@@ -1605,6 +1676,7 @@ impl Repo {
             None => self.empty_tree()?,
         };
         let file = format!(":(literal){file}");
+
         page_diff(&self.root, &[&before, id, "--", &file], DiffLimits::PAGE)
     }
 
@@ -1642,14 +1714,17 @@ impl Repo {
             branch: remote_branch,
             expected,
         } = *target;
+
         let refspec = format!("{commit}:refs/heads/{remote_branch}");
         let lease =
             expected.map(|sha| format!("--force-with-lease=refs/heads/{remote_branch}:{sha}"));
         let mut args = vec![OsStr::new("push"), OsStr::new("--quiet")];
         args.extend(lease.as_deref().map(OsStr::new));
         args.extend([OsStr::new(remote), OsStr::new(refspec.as_str())]);
+
         let mut command = git_command(&self.root, Search::Here);
         command.args(&args).env("PATH", search_path);
+
         output_of(command, &args, None).map(drop)
     }
 
@@ -1681,6 +1756,7 @@ impl Repo {
         {
             return Ok(Some(remote));
         }
+
         let remotes = git(&self.root, &["remote"])?;
         let mut first: Option<String> = None;
         for line in remotes.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -1691,6 +1767,7 @@ impl Repo {
                 first = Some(line.to_owned());
             }
         }
+
         Ok(first)
     }
 
@@ -1719,12 +1796,14 @@ impl Repo {
             refspec.as_str(),
         ]
         .map(OsStr::new);
+
         let mut command = git_command(&self.root, Search::Here);
         command
             .args(args)
             .env("PATH", search_path)
             .env("GIT_TERMINAL_PROMPT", "0");
         drop(output_of(command, &args, None)?);
+
         self.ref_commit(&local_ref)?.ok_or_else(|| Error::Git {
             command: format!("git fetch {remote} {refspec}"),
             stderr: format!("{local_ref} did not resolve to a commit"),
@@ -1760,6 +1839,7 @@ impl Repo {
                 "invalid PR base branch name {base_branch:?}"
             )));
         }
+
         let local_ref = format!("refs/postil/pr/{number}-base");
         let refspec = format!("+refs/heads/{trimmed}:{local_ref}");
         let args = [
@@ -1771,12 +1851,14 @@ impl Repo {
             refspec.as_str(),
         ]
         .map(OsStr::new);
+
         let mut command = git_command(&self.root, Search::Here);
         command
             .args(args)
             .env("PATH", search_path)
             .env("GIT_TERMINAL_PROMPT", "0");
         drop(output_of(command, &args, None)?);
+
         self.ref_commit(&local_ref)?.ok_or_else(|| Error::Git {
             command: format!("git fetch {remote} {refspec}"),
             stderr: format!("{local_ref} did not resolve to a commit"),
@@ -1806,12 +1888,14 @@ impl Repo {
             .ok()
             .flatten()
             .filter(|upstream| self.is_ancestor(&head, upstream).unwrap_or(false));
+
         // The engineer may have switched branches or committed during the fetch: the thread's
         // pull request goes to the branch checked out once this returns.
         let now = self.head()?;
         if now.as_ref() != Some(&head) || self.branch()? != branch {
             return Ok(now);
         }
+
         Ok(Some(ahead.unwrap_or(head)))
     }
 
@@ -1825,6 +1909,7 @@ impl Repo {
         let Some(Upstream { remote, branch }) = self.upstream(local)? else {
             return Ok(None);
         };
+
         let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
         let args = [
             "fetch",
@@ -1838,10 +1923,12 @@ impl Repo {
             refspec.as_str(),
         ]
         .map(OsStr::new);
+
         let mut command = git_command(&self.root, Search::Here);
         command.args(args).env("PATH", search_path);
         // It may fail with no network, or lose the ref's lock to another start's fetch.
         drop(output_within(command, &args, None, UPSTREAM_TIMEOUT));
+
         self.remote_branch_commit(&remote, &branch)
     }
 
@@ -1880,6 +1967,7 @@ impl Repo {
         if head == start && tree.trim() == started.trim() {
             return Ok(None);
         }
+
         let message = "Postil: what was in the worktree before it was put back";
         let kept = git(
             &self.root,
@@ -1895,6 +1983,7 @@ impl Repo {
             ],
         )?;
         let kept = kept.trim();
+
         let name: String = name
             .chars()
             .map(|c| {
@@ -1908,6 +1997,7 @@ impl Repo {
         let short = kept.get(..12).unwrap_or(kept);
         let kept_at = format!("refs/postil/taken-back/{name}/{short}");
         git(&self.root, &["update-ref", &kept_at, kept])?;
+
         Ok(Some(kept_at))
     }
 
@@ -1961,6 +2051,7 @@ impl Repo {
                 paths.push(path.to_owned());
             }
         }
+
         Ok(paths)
     }
 
@@ -1996,6 +2087,7 @@ impl Repo {
         // failures do.
         let merging = self.has_merge_head()?;
         let unmerged = self.unmerged_paths()?;
+
         match merged {
             Ok(_) if !merging => Ok(MergeStart::UpToDate),
             Ok(_) => Ok(MergeStart::Clean),
@@ -2042,6 +2134,7 @@ impl Repo {
             "--",
         ];
         args.extend(paths.iter().map(String::as_str));
+
         git(&self.root, &args).map(drop)
     }
 
@@ -2110,6 +2203,7 @@ impl Repo {
     pub(crate) fn changed_paths(&self, from: &str, to: &str) -> Result<Vec<ChangedPath>> {
         check_object_id("commit", from)?;
         check_object_id("commit", to)?;
+
         let args = [
             "diff",
             "--name-status",
@@ -2122,6 +2216,7 @@ impl Repo {
             "--",
         ];
         let listed = git(&self.root, &args)?;
+
         // `<status>\0<path>\0` for each path: with `-z` the path is written as it is, unquoted.
         let mut fields = listed.split_terminator('\0');
         let mut changed = Vec::new();
@@ -2139,6 +2234,7 @@ impl Repo {
                     });
                 }
             };
+
             let Some(path) = fields.next() else {
                 return Err(Error::Git {
                     command: args.join(" "),
@@ -2150,6 +2246,7 @@ impl Repo {
                 path: path.to_owned(),
             });
         }
+
         Ok(changed)
     }
 
@@ -2162,6 +2259,7 @@ impl Repo {
         if paths.is_empty() {
             return HashSet::new();
         }
+
         // Paths on standard input, each ended by a NUL, as git writes back the ignored ones: no
         // path is read as an option, and a newline in one is no separator.
         let mut input = Vec::new();
@@ -2169,6 +2267,7 @@ impl Repo {
             input.extend_from_slice(path.as_bytes());
             input.push(0);
         }
+
         let args = ["check-ignore", "--stdin", "-z"].map(OsStr::new);
         let listed = match run_git_with(&self.root, Search::Here, None, &args, Some(&input)) {
             Ok(listed) => listed,
@@ -2182,6 +2281,7 @@ impl Repo {
             }
             Err(_) => return HashSet::new(),
         };
+
         String::from_utf8_lossy(&listed)
             .split_terminator('\0')
             .map(str::to_owned)
@@ -2202,8 +2302,10 @@ impl Repo {
         let no_hooks = ["-c", "core.hooksPath=/dev/null"];
         let checkout = ["checkout", "--quiet", "--force", "-B", branch, commit];
         git(&self.root, &[&no_hooks[..], &checkout[..]].concat())?;
+
         // Forced twice: a repository an agent cloned inside the worktree goes too.
         let clean = ["clean", "-d", "--force", "--force", "--quiet"];
+
         git(&self.root, &[&no_hooks[..], &clean[..]].concat()).map(drop)
     }
 
@@ -2219,6 +2321,7 @@ impl Repo {
     /// The git errors.
     pub(crate) fn delete_branch_at(&self, branch: &str, expected: &str) -> Result<()> {
         let name = format!("refs/heads/{branch}");
+
         // One line per branch: its commit, then the folder that has it checked out, empty when
         // none does. No line: no such branch.
         let format = "--format=%(objectname) %(worktreepath)";
@@ -2230,6 +2333,7 @@ impl Repo {
             // Kept.
             return Ok(());
         }
+
         match git(&self.root, &["update-ref", "-d", &name, expected]) {
             Ok(_) => Ok(()),
             // Refused: when the branch moved between the two calls, it is kept, which is the
@@ -2352,6 +2456,7 @@ impl Repo {
                 stderr: format!("unresolved merge conflicts in {}", unmerged.join(", ")),
             });
         }
+
         let merging = self.has_merge_head()?;
         // No hooks: writing the index runs `post-index-change`. `--sparse` (git 2.34): in a
         // worktree with a sparse checkout, which it takes from the engineer's, a file the agent
@@ -2361,6 +2466,7 @@ impl Repo {
             &self.root,
             &["-c", "core.hooksPath=/dev/null", "add", "--all", "--sparse"],
         )?;
+
         // What was staged, not what `git status` lists: a submodule or a repository inside
         // the worktree with changes of its own is listed, but `git add` stages nothing for it,
         // and a commit of nothing fails. `diff --cached --quiet` exits 1 when there is any.
@@ -2395,6 +2501,7 @@ impl Repo {
                 ],
             )?;
         }
+
         self.head()?.ok_or_else(|| Error::Git {
             command: "rev-parse HEAD".to_owned(),
             stderr: "the worktree has no commit".to_owned(),
@@ -2461,8 +2568,10 @@ impl Repo {
         if patch.is_empty() {
             return Ok(());
         }
+
         let args = ["apply", "--whitespace=nowarn", "-"].map(OsStr::new);
         let kept = self.keep(&changes)?;
+
         match run_git_with(&self.root, Search::Here, None, &args, Some(&patch)) {
             Ok(_) => {
                 kept.forget();
@@ -2518,6 +2627,7 @@ impl Repo {
     pub(crate) fn apply_three_way(&self, from: &str, to: &str) -> Result<Clashes> {
         let changes = self.file_changes(from, to)?;
         self.check_room(&changes)?;
+
         let written = &changes.written;
         let renames = if written.iter().any(|file| self.renamed_onto(file)) {
             "--no-renames"
@@ -2528,9 +2638,11 @@ impl Repo {
         if patch.is_empty() {
             return Ok(Clashes::default());
         }
+
         let index = self.apply_scratch("index");
         let _removed = RemovedOnDrop(index.clone());
         self.copy_index(&index)?;
+
         // Told apart from the apply's own failure: a tracked file git cannot read here is no
         // conflict of the patch's.
         let no_hooks = ["-c", "core.hooksPath=/dev/null"];
@@ -2540,10 +2652,12 @@ impl Repo {
             error => error,
         })?;
         self.add_untracked(written, &index)?;
+
         let unmerged = || {
             run_git(&self.root, Some(&index), &["ls-files", "--unmerged", "-z"]).unwrap_or_default()
         };
         let before = unmerged();
+
         let args = [
             "-c",
             "core.hooksPath=/dev/null",
@@ -2554,6 +2668,7 @@ impl Repo {
         ]
         .map(OsStr::new);
         let kept = self.keep(&changes)?;
+
         match run_git_with(&self.root, Search::Here, Some(&index), &args, Some(&patch)) {
             Ok(_) => {
                 kept.forget();
@@ -2565,6 +2680,7 @@ impl Repo {
                 // later file in a multi-file patch fails `check_patch_list`, git aborts before
                 // writing anything to disk even though stderr still mentions "with conflicts".
                 let before: HashSet<&str> = before.split('\0').collect();
+
                 // Each `<mode> <object> <stage>\t<path>`, a path's stages one after the other.
                 let mut clashed: Vec<String> = unmerged()
                     .split('\0')
@@ -2572,11 +2688,13 @@ impl Repo {
                     .filter_map(|entry| Some(entry.split_once('\t')?.1.to_owned()))
                     .collect();
                 clashed.dedup();
+
                 let says = matches!(&error, Error::Git { stderr, .. }
                     if stderr.contains("with conflicts"));
                 if !says || clashed.is_empty() {
                     return Err(kept.restore(error));
                 }
+
                 kept.forget();
                 Ok(self.clashes(clashed))
             }
@@ -2599,6 +2717,7 @@ impl Repo {
         ];
         let raw = run_git_bytes(&self.root, None, &args)?;
         let path = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
+
         // Each `:<old mode> <new mode> <old id> <new id> <status>`, then its path, or for a
         // rename the old one and the new one.
         let mut fields = raw.split(|&byte| byte == 0);
@@ -2608,10 +2727,12 @@ impl Repo {
             let [_, mode, old, new, status] = words[..] else {
                 break;
             };
+
             if status == b"D" {
                 changes.removed.insert(path(first));
                 continue;
             }
+
             let renamed = if status.starts_with(b"R") {
                 changes.removed.insert(path(first));
                 fields.next()
@@ -2630,6 +2751,7 @@ impl Repo {
                 edited: old != new,
             });
         }
+
         Ok(changes)
     }
 
@@ -2650,6 +2772,7 @@ impl Repo {
                 let taken = found(folder).is_some_and(|there| !there.is_dir());
                 if taken && !changes.removed.contains(folder) {
                     let (folder, path) = (folder.display(), path.display());
+
                     return Err(refused(format!(
                         "{folder} is a file here, and {path} needs a folder of that name"
                     )));
@@ -2672,6 +2795,7 @@ impl Repo {
                 )));
             }
         }
+
         Ok(())
     }
 
@@ -2725,6 +2849,7 @@ impl Repo {
     fn add_untracked(&self, written: &[Written], index: &Path) -> Result<()> {
         let tracked = run_git_bytes(&self.root, Some(index), &["ls-files", "-z"])?;
         let tracked: HashSet<&[u8]> = tracked.split(|&byte| byte == 0).collect();
+
         let mut add = Vec::new();
         for file in written.iter().filter(|file| file.kind == FileKind::Regular) {
             let name = file.path.as_os_str().as_bytes();
@@ -2734,10 +2859,12 @@ impl Repo {
                 add.push(0);
             }
         }
+
         if add.is_empty() {
             return Ok(());
         }
         let args = ["update-index", "--add", "-z", "--stdin"].map(OsStr::new);
+
         run_git_with(&self.root, Search::Here, Some(index), &args, Some(&add))
             .map(drop)
             .map_err(|error| match error {
@@ -2774,6 +2901,7 @@ impl Repo {
         if query.is_empty() {
             return Err(Error::BadRequest("search query cannot be empty".to_owned()));
         }
+
         let mut args: Vec<&str> = vec!["grep", "-z", "-n", "--column", "-I", "--no-color"];
         if !case_sensitive {
             args.push("--ignore-case");
@@ -2789,6 +2917,7 @@ impl Repo {
             args.push("--");
             args.push(glob);
         }
+
         let mut command = git_command(&self.root, Search::Here);
         command
             .args(&args)
@@ -2803,10 +2932,12 @@ impl Repo {
             // read; bounded, since only its first lines are shown. The rest is read and let go:
             // a pipe closed early would kill git with SIGPIPE at its next warning.
             let message = scope.spawn(move || read_stderr(stderr));
+
             let mut matches = Vec::new();
             let mut reader = io::BufReader::new(stdout);
             let mut line = Vec::new();
             let mut capped = false;
+
             // Streamed: a query that matches most of a large repository stops git at the
             // cap instead of holding all of its output first. Bound each line so a single
             // multi-MB minified line never allocates unbounded memory (matches truncate at 300
@@ -2839,12 +2970,15 @@ impl Repo {
                     line.shrink_to(16 * 1024);
                 }
             }
+
             (matches, message.join().unwrap_or_default(), capped)
         });
+
         let status = child.wait().map_err(Error::SpawnGit)?;
         if capped || status.success() {
             return Ok(matches);
         }
+
         match status.code() {
             // Exit 1 with nothing said means zero matches.
             Some(1) if stderr.trim().is_empty() => Ok(Vec::new()),
@@ -2879,6 +3013,7 @@ impl Repo {
         if let Some(file) = file {
             self.check_path(file)?;
         }
+
         let file = file.map(|file| format!(":(literal){file}"));
         let before = match self.head()? {
             Some(head) => head,
@@ -2896,12 +3031,14 @@ impl Repo {
         against.push("--");
         against.extend(file.as_deref());
         let diff = page_diff(&self.root, &against, limits)?;
+
         // The diff of one file git tracks is whole without the new ones.
         let new_files_left_out = after.is_none()
             && match file.as_deref() {
                 Some(file) => git(&self.root, &["ls-files", "--", file])?.is_empty(),
                 None => true,
             };
+
         Ok(PageDiff {
             new_files_left_out,
             ..diff
@@ -2949,6 +3086,7 @@ impl Repo {
             .map(str::to_owned)
             .collect();
         let ignored = self.ignored_among(&listed);
+
         Ok(listed
             .into_iter()
             .filter(|entry| ignored.contains(entry))
@@ -2995,10 +3133,12 @@ impl Repo {
                 source: io::Error::new(io::ErrorKind::InvalidData, "not a regular file"),
             });
         }
+
         let opened = File::open(&path).map_err(|source| Error::Read {
             path: path.clone(),
             source,
         })?;
+
         // Check size from the already-open fd before reading so oversized regular files are
         // rejected without reading 20 MB, and valid files allocate once instead of doubling.
         let mut capacity = 0usize;
@@ -3021,11 +3161,13 @@ impl Repo {
                 capacity = meta.len() as usize;
             }
         }
+
         // At most one byte past the limit is read, so a file that grows after `fstat` (or a
         // special file) is still refused without reading more than that. Bytes, then text: the
         // limit can cut a character in two, and a large file must be refused as large, not as
         // "not text".
         let mut bytes = Vec::with_capacity(capacity);
+
         match opened.take(MAX_READ + 1).read_to_end(&mut bytes) {
             Ok(read) if read as u64 > MAX_READ => {
                 // The size on disk says how far past the limit it is, and one past the limit is
@@ -3054,6 +3196,7 @@ impl Repo {
         if paths.is_empty() || check_object_id("commit", commit).is_err() {
             return results;
         }
+
         let valid_paths: Vec<&str> = paths
             .iter()
             .copied()
@@ -3062,6 +3205,7 @@ impl Repo {
         if valid_paths.is_empty() {
             return results;
         }
+
         let Ok(mut child) = git_command(&self.root, Search::Here)
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
@@ -3074,13 +3218,16 @@ impl Repo {
         let Some(mut stdin) = child.stdin.take() else {
             drop(child.kill());
             drop(child.wait());
+
             return results;
         };
         let Some(stdout) = child.stdout.take() else {
             drop(child.kill());
             drop(child.wait());
+
             return results;
         };
+
         // Write all object specs on a scoped thread so large batches never deadlock on pipe
         // buffers while the main thread drains stdout.
         let valid_slice = valid_paths.as_slice();
@@ -3154,7 +3301,9 @@ impl Repo {
                 }
             }
         });
+
         drop(child.wait());
+
         results
     }
 
@@ -3221,6 +3370,7 @@ impl Repo {
                 path: file.to_owned(),
             });
         }
+
         Ok(full)
     }
 
@@ -3353,11 +3503,13 @@ fn memory_repo_name(url: &str) -> Option<&str> {
     if host.len() < 2 {
         return None;
     }
+
     let path = path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
     let mut segments = path.split('/').filter(|segment| !segment.is_empty());
     // The org; the name is the last segment after it.
     segments.next()?;
+
     segments.next_back()
 }
 

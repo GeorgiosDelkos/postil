@@ -96,6 +96,7 @@ fn every_kind() -> Analysis {
             Target::Path(PathKind::Folder),
         ))),
     ));
+
     let mut user_flow = diagram(
         2,
         DiagramKind::UserFlow,
@@ -111,6 +112,7 @@ fn every_kind() -> Analysis {
         ],
     );
     user_flow.edges.push(edge("D2.1", "D2.2", None));
+
     let mut flow = diagram(3, DiagramKind::Flow, None, Vec::new());
     flow.dropped = Dropped {
         nodes: 1,
@@ -120,6 +122,7 @@ fn every_kind() -> Analysis {
         anchors: 5,
         reply_cut: true,
     };
+
     Analysis {
         checked: Some(CommitId(
             "0123456789abcdef0123456789abcdef01234567".to_owned(),
@@ -272,6 +275,7 @@ fn an_analysis_of_another_version_reads_as_absent_and_is_written_over() {
     let dir = TempDir::new("analysis-other-version");
     let file = dir.path().join("postil/analysis.json");
     let _lock = lock(&file).unwrap();
+
     let newer = r#"{"version": 7, "later": "abc1234", "diagrams": []}"#;
     fs::write(&file, newer).unwrap();
     assert!(load(&file).is_err(), "newer version must be refused");
@@ -338,6 +342,7 @@ fn the_lock_reports_a_stuck_lock_and_save_an_unwritable_dir() {
     let dir = TempDir::new("analysis-lock");
     let file = dir.path().join("analysis.json");
     let lock_file = dir.path().join("analysis.lock");
+
     // A lock on a file of its own, as another process's would be: `flock` locks belong to the
     // open file, so this one conflicts with `lock`'s in the same process.
     let held = File::create(&lock_file).unwrap();
@@ -352,6 +357,7 @@ fn the_lock_reports_a_stuck_lock_and_save_an_unwritable_dir() {
     if skip_as_root() {
         return;
     }
+
     // The lock file is there, but nothing new can be made beside it.
     let _lock = lock(&file).unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
@@ -515,6 +521,7 @@ fn a_citation_spans_at_most_400_lines_wherever_it_lands() {
         longest.unwrap(),
         found("a.rs", 2, 401, &lines[1..].join("\n"))
     );
+
     let over = serde_json::to_value(check(cite("a.rs", at(1, 401), Some("l1")), &text));
     assert_eq!(
         over.unwrap(),
@@ -535,6 +542,7 @@ fn citations_are_checked_against_the_repository() {
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("src/a.rs"), "x\ny\n").unwrap();
     make_fifo(&root.join("pipe"));
+
     let mut at_limit = vec![b'a'; usize::try_from(MAX_READ).unwrap()];
     at_limit[1] = b'\n';
     fs::write(root.join("limit.txt"), &at_limit).unwrap();
@@ -640,6 +648,7 @@ fn check_finds_exact_and_shifted_citations_and_never_leaves_the_file() {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
+
         usize::try_from(state % below).unwrap()
     };
     for case in 0..5_000 {
@@ -660,6 +669,7 @@ fn check_finds_exact_and_shifted_citations_and_never_leaves_the_file() {
         let Some((range, snippet)) = placed(&checked) else {
             continue;
         };
+
         assert!(
             1 <= range.start && range.start <= range.end && range.end <= file.len(),
             "{debug}: {range:?}"
@@ -670,6 +680,7 @@ fn check_finds_exact_and_shifted_citations_and_never_leaves_the_file() {
             file[range.start - 1..range.end].join("\n"),
             "{debug}"
         );
+
         let first = first.expect("a citation without `first` is never found");
         assert_eq!(file[range.start - 1].trim(), first.trim(), "{debug}");
     }
@@ -685,6 +696,7 @@ fn a_citation_of_too_many_bytes_and_a_reply_quoting_too_much_are_unverified() {
         RefDetail::Unverified { reason } => reason.clone(),
         RefDetail::Verified { .. } => None,
     };
+
     // The line alone fits; with the line before it, one byte too many.
     assert!(placed(&check(cite("a", at(2, 2), Some(&long)), &text)).is_some());
     let over = check(cite("a", at(1, 2), Some("short")), &text);
@@ -701,6 +713,7 @@ fn a_citation_of_too_many_bytes_and_a_reply_quoting_too_much_are_unverified() {
         file
     });
     fs::write(dir.path().join("big.js"), &file).unwrap();
+
     let mut read = ReadFiles::default();
     let mut found = 0;
     let mut refused = 0;
@@ -719,6 +732,7 @@ fn a_citation_of_too_many_bytes_and_a_reply_quoting_too_much_are_unverified() {
             None => found += 1,
         }
     }
+
     assert_eq!(
         found,
         MAX_QUOTED / (line.len() + 3),
@@ -735,6 +749,7 @@ fn a_snippet_may_fill_the_reply_s_quota_exactly() {
     let cached = CachedFileLines::new(text.to_owned());
     let cited = || cite("a", at(1, 1), Some("fn a() {}"));
     assert!(placed(&check_cached(cited(), &cached, 9)).is_some());
+
     let over = check_cached(cited(), &cached, 8);
     assert!(
         matches!(&over.detail, RefDetail::Unverified { reason: Some(why) } if why.contains("4 MiB")),
@@ -772,6 +787,7 @@ fn place_finds_outdated_anchors_again_keeps_unverified_ones_and_scales_to_200() 
     for file in 0..60 {
         write(file, 0);
     }
+
     let start_of = |n: usize| 1 + n * 7 % 990;
 
     // 200 anchors of three lines each, spread over the 60 files.
@@ -780,6 +796,7 @@ fn place_finds_outdated_anchors_again_keeps_unverified_ones_and_scales_to_200() 
             let file = n % 60;
             let start = start_of(n);
             let snippet: Vec<String> = (start..start + 3).map(|at| line(file, at)).collect();
+
             on_lines(
                 &format!("f{file}.rs"),
                 start,
@@ -788,10 +805,12 @@ fn place_finds_outdated_anchors_again_keeps_unverified_ones_and_scales_to_200() 
             )
         })
         .collect();
+
     // An anchor stored as outdated whose snippet is in its file is placed and found again, as
     // a found one is; an unverified one stays unverified.
     anchors.push(outdated(on_lines("f0.rs", 1, 1, &line(0, 1))));
     anchors.push(CodeRef::unverified("f0.rs".to_owned(), None));
+
     let mut analysis = Analysis {
         checked: None,
         last_diagram: 0,
@@ -819,12 +838,14 @@ fn place_finds_outdated_anchors_again_keeps_unverified_ones_and_scales_to_200() 
             let start = start_of(n) + 2;
             expected["lines"] = json!({"start": start, "end": start + 2});
         }
+
         if n == 200 {
             expected["lines"] = json!({"start": 3, "end": 3});
             expected["state"] = json!("found");
         }
         assert_eq!(after[n], expected, "anchor {n}");
     }
+
     assert_eq!(after[201]["state"], "unverified");
 }
 
@@ -842,9 +863,11 @@ fn debug_output_hides_code_and_prose_text() {
     ] {
         assert!(debug.contains(shown), "{shown} in {debug}");
     }
+
     for hidden in ["secret", "b\\nc", "21 MB"] {
         assert!(!debug.contains(hidden), "{hidden} in {debug}");
     }
+
     let cited = format!("{:?}", cite("a.rs", at(1, 2), Some("secret first")));
     assert_eq!(
         cited,
@@ -883,6 +906,7 @@ fn plain_node(key: &str, group: Option<&str>) -> serde_json::Value {
 fn merge_keeps_invariants_and_counts_limits() {
     let dir = TempDir::new("analysis-merge-limits");
     let worktree = Repo::init(dir.path()).unwrap();
+
     // Two bytes each, so a cut that counted bytes would split one.
     let long = |count: usize| "é".repeat(count);
     let mut nodes = vec![
@@ -917,6 +941,7 @@ fn merge_keeps_invariants_and_counts_limits() {
     .unwrap();
 
     check_graph(&analysis.diagrams).unwrap();
+
     let [diagram] = analysis.diagrams.as_slice() else {
         panic!("one diagram: {analysis:?}");
     };
@@ -938,6 +963,7 @@ fn merge_keeps_invariants_and_counts_limits() {
             reply_cut: false,
         }
     );
+
     let a = &diagram.nodes[0];
     assert_eq!(a.label, format!("{}…", long(59)));
     assert_eq!(a.summary.chars().count(), 160);
@@ -968,9 +994,11 @@ fn a_reply_over_2_mib_is_read_from_its_end_and_never_split_inside_a_character() 
     if block.len().is_multiple_of(2) {
         block.push(' ');
     }
+
     let words = format!("x{}", "é".repeat(1 << 20));
     let whole = format!("{words}{block}");
     assert!(!whole.is_char_boundary(whole.len() - (2 << 20)));
+
     let mut analysis = empty();
     let analyze = asked(AnalysisKind::Analyze, None, &[]);
 
@@ -984,6 +1012,7 @@ fn a_reply_over_2_mib_is_read_from_its_end_and_never_split_inside_a_character() 
     .unwrap();
 
     assert!(analysis.diagrams[0].dropped.reply_cut);
+
     let error = merge::merge_into(
         &mut empty(),
         &format!("{block}{words}"),
@@ -1004,6 +1033,7 @@ impl Draws {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
+
         usize::try_from(self.0 % u64::try_from(bound).unwrap()).unwrap()
     }
 
@@ -1039,6 +1069,7 @@ fn random_reply(draws: &mut Draws, ids: &[String]) -> serde_json::Value {
                     if draws.below(3) == 0 {
                         node["id"] = json!(draws.pick(&names));
                     }
+
                     node
                 })
                 .collect();
@@ -1048,10 +1079,12 @@ fn random_reply(draws: &mut Draws, ids: &[String]) -> serde_json::Value {
                 )
                 .collect();
             let deleted: Vec<&str> = (0..draws.below(3)).map(|_| draws.pick(&names)).collect();
+
             json!({"id": format!("D{}", draws.below(6) + 1), "kind": draws.pick(&kinds),
                    "title": "t", "nodes": nodes, "edges": edges, "deleted": deleted})
         })
         .collect();
+
     json!({ "diagrams": diagrams })
 }
 
@@ -1071,6 +1104,7 @@ fn every_stored_edge_joins_two_stored_nodes_and_parents_never_loop() {
                 .map(String::as_str)
                 .filter(|_| draws.below(2) == 0)
                 .collect();
+
             let asked = match draws.below(5) {
                 0 => asked(AnalysisKind::Analyze, None, &[]),
                 1 => asked(AnalysisKind::Deeper, Some(&of), &[]),
@@ -1083,11 +1117,13 @@ fn every_stored_edge_joins_two_stored_nodes_and_parents_never_loop() {
                         analysis.diagrams.retain(|diagram| diagram.id != gone);
                         prune_orphans(&mut analysis.diagrams);
                     }
+
                     check_graph(&analysis.diagrams)
                         .unwrap_or_else(|problem| panic!("seed {seed} step {step}: {problem}"));
                     continue;
                 }
             };
+
             // A merge that stores nothing leaves the analysis as it was, which holds.
             drop(merge::merge_into(
                 &mut analysis,
@@ -1138,6 +1174,7 @@ fn nulls_and_malformed_lines_cost_only_their_citation() {
     let dir = TempDir::new("analysis-merge-lenient");
     let worktree = Repo::init(dir.path()).unwrap();
     fs::write(dir.path().join("a.rs"), "fn a() {}\n").unwrap();
+
     let cite =
         |lines: serde_json::Value| json!({"path": "a.rs", "lines": lines, "first": "fn a() {}"});
     let reply = json!({"diagrams": [{"kind": "architecture", "edges": null, "deleted": null,
@@ -1164,6 +1201,7 @@ fn nulls_and_malformed_lines_cost_only_their_citation() {
 
     let nodes = &analysis.diagrams[0].nodes;
     assert!(nodes[0].anchors.is_empty());
+
     let states: Vec<serde_json::Value> = nodes[1]
         .anchors
         .iter()
@@ -1197,6 +1235,7 @@ fn an_update_keeps_the_groups_of_nodes_it_does_not_change() {
         &asked(AnalysisKind::Analyze, None, &[]),
     )
     .unwrap();
+
     // D1.1, healthy, is grouped in D1.2; D1.2, outdated, comes back grouped in D1.1, twice;
     // a node with an empty id beside its key is a new node.
     let mut again = plain_node("ignored", Some("D1.1"));
@@ -1256,6 +1295,7 @@ fn a_replaced_node_stays_in_its_boundary_unless_the_reply_names_another() {
         &asked(AnalysisKind::Analyze, None, &[]),
     )
     .unwrap();
+
     let mut a = plain_node("ignored", None);
     a["id"] = json!("D1.3");
     let mut b = plain_node("ignored", Some("D1.2"));
@@ -1298,6 +1338,7 @@ fn an_update_that_gives_back_an_edge_the_diagram_has_does_not_draw_it_twice() {
         &asked(AnalysisKind::Analyze, None, &[]),
     )
     .unwrap();
+
     // The reply sends back D1.1's edge out, and one more with another label.
     let update = json!({"diagrams": [{"id": "D1", "nodes": [],
         "edges": [{"from": "D1.1", "to": "D1.2", "label": "calls"},
@@ -1311,12 +1352,14 @@ fn an_update_that_gives_back_an_edge_the_diagram_has_does_not_draw_it_twice() {
         &asked(AnalysisKind::Update, None, &["D1.1"]),
     )
     .unwrap();
+
     let labels: Vec<&str> = analysis.diagrams[0]
         .edges
         .iter()
         .map(|edge| edge.label.as_str())
         .collect();
     assert_eq!(labels, ["calls", "reads"]);
+
     // An edge to itself is dropped and counted; the one given back is no loss, and is not.
     assert_eq!(analysis.diagrams[0].dropped.edges, 1);
 }
@@ -1338,6 +1381,7 @@ fn a_scoped_update_changes_only_its_diagram() {
         &asked(AnalysisKind::Analyze, None, &[]),
     )
     .unwrap();
+
     let scoped = AnalysisRun {
         of: Some("D1".to_owned()),
         ..asked(AnalysisKind::Update, None, &[])
@@ -1378,6 +1422,7 @@ fn a_forced_update_changes_no_diagram_but_the_architecture() {
         &asked(AnalysisKind::Analyze, None, &[]),
     )
     .unwrap();
+
     let forced = AnalysisRun {
         architecture_only: true,
         ..asked(AnalysisKind::Update, None, &[])
@@ -1393,6 +1438,7 @@ fn a_forced_update_changes_no_diagram_but_the_architecture() {
     )
     .unwrap_err();
     assert!(error.contains("only Flow or User Flow"), "{error}");
+
     // A reply naming no diagram it holds is still empty.
     let unknown = json!({"diagrams": [{"id": "D9", "nodes": [plain_node("x", None)]}]});
     let error =
@@ -1456,6 +1502,7 @@ fn a_deeper_analysis_of_a_node_gone_meanwhile_stores_nothing() {
         &asked(AnalysisKind::Analyze, None, &[]),
     )
     .unwrap();
+
     let inner = json!({"diagrams": [{"kind": "architecture", "nodes": [plain_node("x", None)]}]});
 
     // D1.3 is not there, though D1.1 and D1.2 are.
@@ -1488,6 +1535,7 @@ fn an_update_keeps_a_diagram_at_200_nodes_and_counts_what_it_passes_over() {
         &asked(AnalysisKind::Analyze, None, &[]),
     )
     .unwrap();
+
     let update = json!({"diagrams": [{"id": "D1", "deleted": ["D1.2", "D1.2"], "nodes": [
         {"kind": "component", "label": "no key, no id"},
         plain_node("x", None),
@@ -1508,6 +1556,7 @@ fn an_update_keeps_a_diagram_at_200_nodes_and_counts_what_it_passes_over() {
     // One deleted makes room for x; y would be the 201st.
     assert_eq!(diagram.nodes.len(), 200);
     assert_eq!(diagram.nodes[199].id, NodeId::parse("D1.201").unwrap());
+
     // D1.2 deleted again, no key, x again, and y past the limit.
     assert_eq!(diagram.dropped.nodes, 4);
     assert_eq!(diagram.run, RunId(1), "still the run that made it");
@@ -1524,9 +1573,11 @@ fn a_reply_s_edges_citations_and_diagrams_are_capped() {
     first["anchors"] = (0..25)
         .map(|n| json!({"path": format!("missing{n}.rs")}))
         .collect();
+
     // 850 edges, each between its own pair of 30 nodes: 50 past the cap.
     let mut nodes = vec![first];
     nodes.extend((1..30).map(|n| plain_node(&format!("n{n}"), None)));
+
     let key = |n: usize| {
         if n == 0 {
             "a".to_owned()
@@ -1549,6 +1600,7 @@ fn a_reply_s_edges_citations_and_diagrams_are_capped() {
         json!({"kind": "user_flow", "title": format!("U{n}"),
                "nodes": [plain_node("u", None), plain_node("v", None)]})
     }));
+
     let mut analysis = empty();
     merge::merge_into(
         &mut analysis,
@@ -1568,6 +1620,7 @@ fn a_reply_s_edges_citations_and_diagrams_are_capped() {
         5 * 2,
         "the five diagrams past the cap, two nodes each"
     );
+
     // The 25th citation is dropped, not kept unverified: only the count says it was sent.
     let kept: Vec<&str> = architecture.nodes[0]
         .anchors
@@ -1590,6 +1643,7 @@ fn citations_past_the_cap_are_dropped_and_counted_on_an_update_too() {
         node["anchors"] = (0..count).map(|_| json!({})).collect();
         node
     };
+
     let mut analysis = empty();
     merge::merge_into(
         &mut analysis,
@@ -1619,6 +1673,7 @@ fn citations_past_the_cap_are_dropped_and_counted_on_an_update_too() {
         &asked(AnalysisKind::Update, None, &[]),
     )
     .unwrap();
+
     let diagram = &analysis.diagrams[0];
     assert_eq!(diagram.nodes[3].anchors.len(), 20);
     assert_eq!(diagram.dropped.anchors, 4_981 + 10);
@@ -1633,16 +1688,19 @@ fn an_absolute_citation_through_a_link_is_checked_and_one_outside_is_not() {
     let worktree = Repo::init(dir.path()).unwrap();
     fs::create_dir_all(dir.path().join("src")).unwrap();
     fs::write(dir.path().join("src/a.rs"), "fn a() {}\n").unwrap();
+
     let links = TempDir::new("analysis-merge-absolute-link");
     let link = links.path().join("checkout");
     std::os::unix::fs::symlink(worktree.root(), &link).unwrap();
     let through = link.join("src/a.rs").display().to_string();
+
     let mut node = plain_node("a", None);
     node["anchors"] = json!([
         {"path": through, "lines": [1, 1], "first": "fn a() {}"},
         {"path": "/etc/hosts", "lines": [1, 1], "first": "x"},
         {"path": "relative/../../escape.rs"},
     ]);
+
     let mut analysis = empty();
     merge::merge_into(
         &mut analysis,
@@ -1652,6 +1710,7 @@ fn an_absolute_citation_through_a_link_is_checked_and_one_outside_is_not() {
         &asked(AnalysisKind::Analyze, None, &[]),
     )
     .unwrap();
+
     let anchors = &analysis.diagrams[0].nodes[0].anchors;
     assert_eq!(anchors[0].path, "src/a.rs");
     assert!(
@@ -1687,6 +1746,7 @@ fn a_deeper_of_an_uncovered_path_again_replaces_its_diagram() {
         &asked(AnalysisKind::Analyze, None, &[]),
     )
     .unwrap();
+
     for (run, of) in [(2, "vendor/a"), (3, "vendor/b"), (4, "vendor/a")] {
         merge::merge_into(
             &mut analysis,
@@ -1697,6 +1757,7 @@ fn a_deeper_of_an_uncovered_path_again_replaces_its_diagram() {
         )
         .unwrap();
     }
+
     let drawn: Vec<(u32, Option<&str>)> = analysis
         .diagrams
         .iter()
@@ -1718,6 +1779,7 @@ fn deleted_diagram_and_node_ids_are_not_given_again() {
     let merge = |analysis: &mut Analysis, reply: serde_json::Value, run, asked| {
         merge::merge_into(analysis, &replied(&reply), &worktree, run, &asked).unwrap();
     };
+
     let architecture = json!({"diagrams": [{"kind": "architecture",
         "nodes": [plain_node("a", None), plain_node("b", None)]}]});
     merge(
@@ -1726,6 +1788,7 @@ fn deleted_diagram_and_node_ids_are_not_given_again() {
         1,
         asked(AnalysisKind::Analyze, None, &[]),
     );
+
     let flow = || json!({"diagrams": [{"kind": "flow", "nodes": [plain_node("s", None)]}]});
     merge(
         &mut analysis,
@@ -1756,6 +1819,7 @@ fn deleted_diagram_and_node_ids_are_not_given_again() {
         asked(AnalysisKind::Update, None, &["D1.2"]),
     );
     assert_eq!(analysis.diagrams[0].nodes.len(), 1);
+
     let add = json!({"diagrams": [{"id": "D1", "nodes": [plain_node("c", None)]}]});
     merge(
         &mut analysis,
@@ -1763,6 +1827,7 @@ fn deleted_diagram_and_node_ids_are_not_given_again() {
         5,
         asked(AnalysisKind::Update, None, &["D1.1"]),
     );
+
     let ids: Vec<String> = analysis.diagrams[0]
         .nodes
         .iter()
@@ -1812,6 +1877,7 @@ fn an_update_counts_groups_that_name_no_node_or_loop() {
         &asked(AnalysisKind::Analyze, None, &[]),
     )
     .unwrap();
+
     let update = json!({"diagrams": [{"id": "D1", "nodes": [
         plain_node("p", Some("q")),
         plain_node("q", Some("p")),
@@ -1852,6 +1918,7 @@ fn an_update_prompt_keeps_each_written_name_on_its_line() {
     top.nodes[0].label = forged.to_owned();
     top.nodes[0].summary = forged.to_owned();
     top.nodes[0].anchors = vec![outdated(on_lines(forged, 2, 3, "b\nc"))];
+
     let outdated_id = top.nodes[0].id;
     top.edges = vec![Edge {
         from: outdated_id,
@@ -1859,6 +1926,7 @@ fn an_update_prompt_keeps_each_written_name_on_its_line() {
         label: forged.to_owned(),
         anchor: None,
     }];
+
     let prompt = prompt::update_prompt(
         &analysis,
         |diagram| diagram.id == DiagramId(1),
@@ -1883,6 +1951,7 @@ fn an_update_keeps_a_diagram_at_800_edges_and_adds_no_node_past_the_last_number(
             .map(|n| json!({"from": from, "to": to, "label": format!("e{n}")}))
             .collect()
     };
+
     let mut analysis = empty();
     merge::merge_into(
         &mut analysis,
@@ -1895,6 +1964,7 @@ fn an_update_keeps_a_diagram_at_800_edges_and_adds_no_node_past_the_last_number(
     )
     .unwrap();
     assert_eq!(analysis.diagrams[0].edges.len(), 799);
+
     let update = json!({"diagrams": [{"id": "D1", "nodes": [],
         "edges": edges(3, "D1.2", "D1.1")}]});
     merge::merge_into(
@@ -1905,6 +1975,7 @@ fn an_update_keeps_a_diagram_at_800_edges_and_adds_no_node_past_the_last_number(
         &asked(AnalysisKind::Update, None, &["D1.1"]),
     )
     .unwrap();
+
     let diagram = &analysis.diagrams[0];
     assert_eq!(diagram.edges.len(), 800, "one more fits, two do not");
     assert_eq!(diagram.dropped.edges, 2);
@@ -1929,13 +2000,16 @@ fn node_labels_lists_each_label_once_in_order() {
     let dir = TempDir::new("analysis-node-labels");
     let repo = Repo::init(dir.path()).unwrap();
     assert_eq!(node_labels(&repo), Vec::<String>::new());
+
     let mut analysis = every_kind();
     let labels = ["Store", "", "Store", "Page"];
     for (node, label) in analysis.diagrams[0].nodes.iter_mut().zip(labels) {
         node.label = label.to_owned();
     }
+
     let more = analysis.diagrams[0].nodes.len();
     assert!(more >= 2, "every_kind's top diagram has nodes");
+
     save(&repo.analysis_file(), &analysis).unwrap();
     let found = node_labels(&repo);
     assert_eq!(
@@ -1959,6 +2033,7 @@ fn an_update_prompt_quotes_outdated_code_up_to_its_total() {
         node.anchors = vec![outdated(on_lines(&format!("big{n}.rs"), 1, 1, &big))];
         outdated_ids.push(node.id);
     }
+
     assert_eq!(outdated_ids.len(), 2);
     let prompt = prompt::update_prompt(
         &analysis,
@@ -1988,10 +2063,12 @@ fn an_update_prompt_quotes_snippets_that_fill_its_total_exactly() {
         node.anchors = vec![outdated(on_lines(&format!("part{n}.rs"), 1, 1, &half))];
         outdated_ids.push(node.id);
     }
+
     assert_eq!(outdated_ids.len(), 2);
     top.nodes[1]
         .anchors
         .push(outdated(on_lines("part2.rs", 1, 1, "y")));
+
     let prompt = prompt::update_prompt(
         &analysis,
         |diagram| diagram.id == DiagramId(1),

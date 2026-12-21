@@ -148,6 +148,7 @@ fn plan_new(repo: &Repo, request: AnalyzeRequest) -> Result<Planned> {
     if question.is_some() && kind != AnalysisKind::Flow {
         return bad("only a flow takes a question");
     }
+
     match kind {
         AnalysisKind::Analyze => {
             if of.is_some() {
@@ -257,6 +258,7 @@ fn plan_update(repo: &Repo, request: UpdateRequest) -> Result<Plan> {
             })
         })
         .transpose()?;
+
     let Some(analysis) = current(repo)? else {
         return Err(Error::BadRequest(
             "there is no analysis to update: analyze first".to_owned(),
@@ -267,9 +269,11 @@ fn plan_update(repo: &Repo, request: UpdateRequest) -> Result<Plan> {
     {
         return Err(Error::NoSuchDiagram { id: id.to_string() });
     }
+
     let in_scope = |diagram: &Diagram| scope.is_none_or(|id| diagram.id == id);
     let outdated = outdated_nodes(&analysis, in_scope);
     let new_files = super::off_the_map(repo, &analysis, scope)?;
+
     // Only an update of every diagram brings the whole Architecture up to the commit it starts
     // from: one of a single diagram leaves the others' outdated nodes to the forced update.
     let moves_checked = super::has_architecture(&analysis) && scope.is_none();
@@ -280,13 +284,16 @@ fn plan_update(repo: &Repo, request: UpdateRequest) -> Result<Plan> {
         {
             return Ok(Plan::MoveChecked(head));
         }
+
         return Err(Error::BadRequest(
             "nothing is outdated and no file was added since the analysis: there is nothing to \
              update"
                 .to_owned(),
         ));
     }
+
     let prompt = update_prompt(&analysis, in_scope, &outdated, &new_files);
+
     Ok(Plan::Run {
         planned: Planned {
             run: AnalysisRun {
@@ -320,6 +327,7 @@ pub(super) fn plan_architecture_update(
     let architecture = |diagram: &Diagram| diagram.kind == DiagramKind::Architecture;
     let outdated = outdated_nodes(analysis, architecture);
     let new_files = super::off_the_map_at(repo, analysis, files, added)?;
+
     Ok(Planned {
         prompt: update_prompt(analysis, architecture, &outdated, &new_files),
         run: AnalysisRun {
@@ -431,6 +439,7 @@ pub(super) fn update_prompt(
          date. Only the nodes marked outdated may change: their code is no longer where they \
          cite it.\n",
     );
+
     let line = "writing to a String cannot fail";
     let mut quotable = MAX_QUOTED_BYTES;
     // A set: every node of every diagram in scope is looked up in it, twice.
@@ -446,6 +455,7 @@ pub(super) fn update_prompt(
         if stale.is_empty() && !lists_files {
             continue;
         }
+
         write!(
             text,
             "\nDiagram {} ({:?}), \"{}\". Its nodes:\n",
@@ -454,6 +464,7 @@ pub(super) fn update_prompt(
             one_line(&diagram.title)
         )
         .expect(line);
+
         for node in &diagram.nodes {
             let mark = if outdated.contains(&node.id) {
                 " (outdated)"
@@ -462,6 +473,7 @@ pub(super) fn update_prompt(
             };
             writeln!(text, "- {} \"{}\"{mark}", node.id, one_line(&node.label)).expect(line);
         }
+
         for node in stale {
             write!(
                 text,
@@ -471,9 +483,11 @@ pub(super) fn update_prompt(
                 one_line(&node.summary)
             )
             .expect(line);
+
             for anchor in &node.anchors {
                 write_outdated(&mut text, "It cited", anchor, &mut quotable);
             }
+
             // A replaced node loses its edges out (`merge::update_one`): the reply gives back
             // those that still hold, an outdated one cited anew.
             let edges: Vec<&Edge> = diagram
@@ -492,6 +506,7 @@ pub(super) fn update_prompt(
             }
         }
     }
+
     if !new_files.is_empty() {
         text.push_str(
             "\nThese files were added since and no node covers them; place each in the \
@@ -501,6 +516,7 @@ pub(super) fn update_prompt(
             // A file's name may hold a line break (git keeps it whole).
             writeln!(text, "- {}", one_line(file)).expect(line);
         }
+
         if new_files.len() > MAX_NEW_FILES {
             writeln!(
                 text,
@@ -510,6 +526,7 @@ pub(super) fn update_prompt(
             .expect(line);
         }
     }
+
     text.push_str(
         "\nEnd your reply with one JSON object in a code block fenced as json, the last thing \
          in your reply. Its field diagrams is a list, one object per diagram you change, with \
@@ -525,6 +542,7 @@ pub(super) fn update_prompt(
          path.\n\n",
     );
     text.push_str(ASK_RULES);
+
     text
 }
 
@@ -576,6 +594,7 @@ fn write_edge(text: &mut String, edge: &Edge, quotable: &mut usize) {
     write!(text, "- to {}, \"{}\"", edge.to, one_line(&edge.label)).expect(line);
     let Some(anchor) = &edge.anchor else {
         text.push_str(".\n");
+
         return;
     };
     match &anchor.detail {

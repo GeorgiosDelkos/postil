@@ -59,6 +59,7 @@ pub(super) fn strong_by_rank(recalls: &[Recall]) -> Vec<MemoryId> {
             }
         }
     }
+
     ids
 }
 
@@ -185,6 +186,7 @@ pub(super) fn user_config_from(
             path.display()
         ));
     }
+
     Ok(path)
 }
 
@@ -257,6 +259,7 @@ pub(super) fn validate_cli_arg(label: &str, raw: &str, required: bool) -> Result
                 "{label} is required to upgrade to remote S3"
             )));
         }
+
         return Ok(());
     }
     if trimmed.starts_with('-') {
@@ -269,6 +272,7 @@ pub(super) fn validate_cli_arg(label: &str, raw: &str, required: bool) -> Result
             "{label} must not contain newlines or control characters"
         )));
     }
+
     Ok(())
 }
 
@@ -290,6 +294,7 @@ pub(super) fn strip_toml_comment(line: &str) -> &str {
             _ => {}
         }
     }
+
     line
 }
 
@@ -300,11 +305,13 @@ pub(super) fn parse_backend_toml(text: &str, config_path: Option<String>) -> Bac
     let mut bucket = None;
     let mut endpoint = None;
     let mut section = String::new();
+
     for raw_line in text.lines() {
         let line = strip_toml_comment(raw_line).trim();
         if line.is_empty() {
             continue;
         }
+
         if line.starts_with('[') && line.ends_with(']') {
             section = line
                 .trim_matches(|c| c == '[' || c == ']')
@@ -312,10 +319,12 @@ pub(super) fn parse_backend_toml(text: &str, config_path: Option<String>) -> Bac
                 .to_ascii_lowercase();
             continue;
         }
+
         // Only inspect top-level keys or `[storage]` / `[s3]` / `[hippius]` sections.
         if !section.is_empty() && !matches!(section.as_str(), "storage" | "s3" | "hippius") {
             continue;
         }
+
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
@@ -324,6 +333,7 @@ pub(super) fn parse_backend_toml(text: &str, config_path: Option<String>) -> Bac
         if val.is_empty() {
             continue;
         }
+
         match key {
             "storage" | "backend" => {
                 if val.eq_ignore_ascii_case("s3") || val.eq_ignore_ascii_case("hippius") {
@@ -337,9 +347,11 @@ pub(super) fn parse_backend_toml(text: &str, config_path: Option<String>) -> Bac
             _ => {}
         }
     }
+
     if kind == BackendKind::Unknown && bucket.is_some() {
         kind = BackendKind::S3;
     }
+
     BackendInfo {
         kind,
         bucket,
@@ -390,6 +402,7 @@ pub(super) fn parse_cli_recall(stdout: &str) -> Vec<HubMemoryHit> {
                 kind,
             });
         }
+
         return hits;
     }
     let mut hits = Vec::new();
@@ -418,6 +431,7 @@ pub(super) fn parse_cli_recall(stdout: &str) -> Vec<HubMemoryHit> {
             cursor = &after["mem_".len()..];
         }
     }
+
     hits
 }
 
