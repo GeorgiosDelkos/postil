@@ -104,7 +104,6 @@ fn read_file(path: &Path) -> Result<Option<String>, ()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(()),
     };
-
     if !file.metadata().is_ok_and(|meta| meta.is_file()) {
         return Err(());
     }
@@ -1592,7 +1591,6 @@ fn instruction_files(sources: &Sources) -> Vec<String> {
             .filter(|path| path.is_file() && in_repository(path, &sources.top))
             .filter_map(|path| path.to_str().map(str::to_owned))
             .collect();
-
         if !found.is_empty() {
             return found
                 .into_iter()

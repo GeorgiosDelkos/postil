@@ -521,7 +521,6 @@ impl Starting {
         let reply =
             self.process
                 .call::<_, NewSessionResult>("session/new", &params, self.timeout)?;
-
         let params = CloseSessionParams {
             session_id: &reply.session_id,
         };
@@ -916,7 +915,6 @@ impl Agent {
                 .mode_settled
                 .wait_timeout_while(state, MODE_REPLY_LIMIT, held)
                 .unwrap_or_else(PoisonError::into_inner);
-
             if !held(&mut state) {
                 return;
             }
@@ -2107,7 +2105,6 @@ impl<F: FnMut(Event)> Reader<F> {
             state.requests.clear();
             (state.closed, unprompted_why)
         };
-
         if !closed && let Some(why) = unprompted_why {
             (self.on_event)(Event::TurnEnded(TurnEnd::Failed(unprompted(Some(&why)))));
         }
@@ -2319,7 +2316,6 @@ impl<F: FnMut(Event)> Reader<F> {
             id: id.clone(),
             kind: Kind::Permission { offered },
         };
-
         let Some(number) = self.open(open) else {
             return;
         };
