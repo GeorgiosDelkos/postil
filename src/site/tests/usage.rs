@@ -73,6 +73,7 @@ fn usage_lists_installed_built_in_agents_with_live_quotas_and_refresh() {
     assert_eq!(agents[0]["quota"]["plan"], "Max");
     assert_eq!(agents[0]["quota"]["windows"][0]["usedPercent"], 42.0);
     assert_eq!(agents[1]["quota"]["plan"], "Plus");
+
     let before_refresh = calls.load(Ordering::SeqCst);
     assert_eq!(before_refresh, 2);
 
@@ -89,6 +90,7 @@ fn usage_lists_installed_built_in_agents_with_live_quotas_and_refresh() {
         4,
         "refresh re-runs both probes"
     );
+
     // The two refresh probes run at once, so either may be call 3.
     let refreshed = get_json(&site, usage);
     let mut details: Vec<&str> = refreshed["agents"]
@@ -110,6 +112,7 @@ fn a_built_in_agent_with_history_but_no_program_is_not_probed_and_says_not_insta
     let repo = TempRepo::new("usage-uninstalled");
     let bin = repo.root.join(".git/empty-bin");
     fs::create_dir_all(&bin).unwrap();
+
     let config = repo.config();
     fs::create_dir_all(&config).unwrap();
     fs::write(
@@ -128,6 +131,7 @@ fn a_built_in_agent_with_history_but_no_program_is_not_probed_and_says_not_insta
         probe_calls.fetch_add(1, Ordering::SeqCst);
         QuotaReport::unavailable("probed")
     });
+
     let search = OsString::from(&bin);
     let scanner = Scanner::new(move || search.clone());
     let _ = scanner.wait();
@@ -155,8 +159,10 @@ fn a_finished_run_records_model_tokens_and_cost_that_survive_note_deletion() {
     }));
 
     post_note(&site, "src/a.rs", 1, 1, "check this");
+
     let (status, body) = send(&site, &["N1"]);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let run = wait_for(&site, &nudges, "ended");
     assert_eq!(run["id"], "R1");
 
@@ -174,6 +180,7 @@ fn a_finished_run_records_model_tokens_and_cost_that_survive_note_deletion() {
     assert_eq!(usage["summary"]["cachedReadTokens"], 40);
     assert_eq!(usage["summary"]["thoughtTokens"], 10);
     assert_eq!(usage["summary"]["cost"]["currency"], "USD");
+
     let cost = usage["summary"]["cost"]["amount"].as_f64().unwrap();
     assert!((cost - 0.02).abs() < 1e-9, "cost={cost}");
 
@@ -216,6 +223,7 @@ fn a_kept_agent_follow_up_records_only_its_session_cost_delta() {
 
     post_note(&site, "src/a.rs", 1, 1, "check this");
     assert_eq!(send(&site, &["N1"]).0, StatusCode::OK);
+
     let first = wait_for_run(&site, &nudges, "R1");
     assert_eq!(first["status"], "ended");
 
@@ -227,6 +235,7 @@ fn a_kept_agent_follow_up_records_only_its_session_cost_delta() {
         &serde_json::json!({ "of": "R1", "text": "one more tweak" }).to_string(),
     );
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let second = wait_for_run(&site, &nudges, "R2");
     assert_eq!(second["status"], "ended");
 
@@ -234,6 +243,7 @@ fn a_kept_agent_follow_up_records_only_its_session_cost_delta() {
     let usage = wait_for_usage_runs(&site, 2);
 
     assert_eq!(usage["summary"]["runs"], 2);
+
     let cost = usage["summary"]["cost"]["amount"].as_f64().unwrap();
     assert!(
         (cost - 0.04).abs() < 1e-9,
@@ -272,6 +282,7 @@ fn grok_meta_usage_records_tokens_and_per_turn_cost_across_follow_ups() {
     assert_eq!(usage["summary"]["cachedWriteTokens"], 20);
     assert_eq!(usage["summary"]["thoughtTokens"], 50);
     assert_eq!(usage["summary"]["totalTokens"], 3100);
+
     let cost = usage["summary"]["cost"]["amount"].as_f64().unwrap();
     assert!(
         (cost - 0.03).abs() < 1e-9,
@@ -284,6 +295,7 @@ fn an_unreadable_ledger_is_an_error_naming_the_file() {
     let repo = TempRepo::new("usage-unreadable");
     // A directory where the ledger should be: it exists, and reading it fails.
     fs::create_dir_all(repo.config().join("usage.jsonl")).unwrap();
+
     let site = repo.empty_site();
     let (status, body) = get(&site, "postil://localhost/api/usage");
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -322,6 +334,7 @@ fn usage_without_a_project_covers_every_project_whatever_scope_is_asked() {
         body["scope"], "project",
         "a project defaults to itself: {body}"
     );
+
     let body = get_json(&site, "postil://localhost/api/usage?scope=all");
     assert_eq!(body["scope"], "all", "{body}");
 }
@@ -332,8 +345,10 @@ fn usage_lists_an_agent_only_when_it_is_installed_or_has_history() {
     let bin = repo.root.join(".git/fake-bin");
     fs::create_dir_all(&bin).unwrap();
     make_executable(&bin, "installed-tool");
+
     let config = repo.config();
     fs::create_dir_all(&config).unwrap();
+
     let record = |agent: &str| {
         serde_json::json!({
             "version": 1, "runId": "R1", "repo": "/elsewhere", "agent": agent,
@@ -393,6 +408,7 @@ fn usage_combines_postil_ledger_with_local_cli_transcripts_without_double_counti
     // 1. A Postil ledger record on this repo.
     let config = repo.config();
     fs::create_dir_all(&config).unwrap();
+
     let repo_root = repo.root.to_string_lossy().into_owned();
     let ledger_line = serde_json::json!({
         "version": 1,
@@ -451,6 +467,7 @@ fn usage_combines_postil_ledger_with_local_cli_transcripts_without_double_counti
     let bin = repo.root.join(".git/fake-bin");
     fs::create_dir_all(&bin).unwrap();
     make_executable(&bin, "agy");
+
     let search = OsString::from(&bin);
     let scanner = Scanner::new(move || search.clone());
     let _ = scanner.wait();
@@ -476,6 +493,7 @@ fn usage_combines_postil_ledger_with_local_cli_transcripts_without_double_counti
     assert_eq!(merged["polling"], false);
     assert_eq!(merged["summary"]["runs"], 2);
     assert_eq!(merged["summary"]["totalTokens"], 1800);
+
     let agy = merged["agents"]
         .as_array()
         .unwrap()
@@ -493,6 +511,7 @@ fn the_ledger_cache_reads_appends_waits_out_a_torn_line_and_rereads_a_replaced_f
     let repo = TempRepo::new("usage-ledger-cache");
     let config = repo.config();
     fs::create_dir_all(&config).unwrap();
+
     let file = config.join("usage.jsonl");
     let line = |id: &str| {
         serde_json::json!({
@@ -501,9 +520,11 @@ fn the_ledger_cache_reads_appends_waits_out_a_torn_line_and_rereads_a_replaced_f
         })
         .to_string()
     };
+
     let ids = |records: &[crate::usage::ledger::LedgerRecord]| -> Vec<String> {
         records.iter().map(|record| record.run_id.clone()).collect()
     };
+
     let site = Site::new(
         Some(&config),
         None,
@@ -517,12 +538,14 @@ fn the_ledger_cache_reads_appends_waits_out_a_torn_line_and_rereads_a_replaced_f
         Vec::<String>::new()
     );
     fs::write(&file, format!("{}\n", line("R1"))).unwrap();
+
     let first = site.read_ledger_cached(&file).unwrap();
     assert_eq!(ids(&first), ["R1"]);
     assert!(
         Arc::ptr_eq(&first, &site.read_ledger_cached(&file).unwrap()),
         "unchanged: the cached records, not a copy"
     );
+
     // Unchanged in length and time, the file is not even opened: one that cannot be read now
     // (`chmod` changes neither) still answers from the cache.
     let mode = |mode| {
@@ -540,6 +563,7 @@ fn the_ledger_cache_reads_appends_waits_out_a_torn_line_and_rereads_a_replaced_f
     let (head, tail) = torn.split_at(10);
     let mut append = fs::OpenOptions::new().append(true).open(&file).unwrap();
     append.write_all(head.as_bytes()).unwrap();
+
     let during = site.read_ledger_cached(&file).unwrap();
     assert_eq!(ids(&during), ["R1"]);
     assert!(Arc::ptr_eq(

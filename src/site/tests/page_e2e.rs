@@ -70,6 +70,7 @@ fn page_end_to_end() {
     let (requests, received) = mpsc::channel();
     // Blocks in `accept` until the test process ends: nothing waits for it.
     thread::spawn(move || accept(&listener, &requests));
+
     let serving = thread::spawn(move || serve(received));
 
     let status = Command::new("node")
@@ -99,11 +100,13 @@ fn the_bridge_passes_a_request_s_headers_on_as_the_window_does() {
           Content-Length: 2\r\n\r\n{}",
     )
     .unwrap();
+
     let (stream, _) = listener.accept().unwrap();
     let request = read_request(&stream).expect("a whole request");
     assert_eq!(request.method(), Method::POST);
     assert_eq!(request.uri().path(), "/s0/api/memory/refresh");
     assert_eq!(request.body(), b"{}");
+
     // Without the header every poll of a save or a refresh would read as a new click.
     assert!(again(&request), "X-Postil-Again was dropped");
 }
@@ -149,7 +152,9 @@ fn drop_site(sites: &mut [Option<Bridged>], path: &str, stream: &mut TcpStream) 
     if let Some(slot) = sites.get_mut(number) {
         drop(slot.take());
     }
+
     write_reply(stream, &reply(StatusCode::OK, "text/plain", &b""[..]));
+
     true
 }
 
@@ -168,8 +173,10 @@ fn answer(sites: &mut Vec<Option<Bridged>>, mut request: Request<Vec<u8>>, mut s
                     &mut stream,
                     &reply(StatusCode::BAD_REQUEST, "text/plain", body),
                 );
+
                 return;
             };
+
             // Refused when not a map of path to text, for the reason above.
             let files = match asked.get("files") {
                 None => None,
@@ -181,6 +188,7 @@ fn answer(sites: &mut Vec<Option<Bridged>>, mut request: Request<Vec<u8>>, mut s
                             &mut stream,
                             &reply(StatusCode::BAD_REQUEST, "text/plain", body.into_bytes()),
                         );
+
                         return;
                     }
                 },
@@ -217,16 +225,20 @@ fn answer(sites: &mut Vec<Option<Bridged>>, mut request: Request<Vec<u8>>, mut s
     if let Some(start) = start {
         let base = format!("/s{}/", sites.len());
         sites.push(Some(bridged(sites.len(), start)));
+
         let body = serde_json::json!({ "base": base }).to_string();
         write_reply(
             &mut stream,
             &reply(StatusCode::OK, "application/json", body.into_bytes()),
         );
+
         return;
     }
+
     if *request.method() == Method::DELETE && drop_site(sites, path, &mut stream) {
         return;
     }
+
     let found = path
         .strip_prefix("/s")
         .and_then(|path| path.split_once('/'))
@@ -236,6 +248,7 @@ fn answer(sites: &mut Vec<Option<Bridged>>, mut request: Request<Vec<u8>>, mut s
     let Some((bridged, rest)) = found else {
         let missing = reply(StatusCode::NOT_FOUND, "text/plain", &b"no such site"[..]);
         write_reply(&mut stream, &missing);
+
         return;
     };
     if rest == "events" {
@@ -248,8 +261,10 @@ fn answer(sites: &mut Vec<Option<Bridged>>, mut request: Request<Vec<u8>>, mut s
             let mut listeners = lock(&bridged.listeners);
             listeners.push(stream);
         }
+
         return;
     }
+
     let query = request
         .uri()
         .query()
@@ -305,6 +320,7 @@ fn bridged(number: usize, start: Start) -> Bridged {
         repo.write("src/b.rs", "bee\n");
         repo.write("src/c.rs", "sea\n");
     }
+
     let listeners = Listeners::default();
     let nudge = |event: &'static [u8]| -> Notify {
         let listeners = Arc::clone(&listeners);
@@ -335,9 +351,11 @@ fn bridged(number: usize, start: Start) -> Bridged {
             // model select offers only the agent's default.
             let bin = repo.root.join(".git/test-bin");
             fs::create_dir_all(&bin).unwrap();
+
             let agy = bin.join("agy");
             fs::write(&agy, "#!/bin/sh\n").unwrap();
             fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
+
             let search_path = bin.into_os_string();
             Site::new(
                 Some(&repo.config()),
@@ -371,6 +389,7 @@ fn bridged(number: usize, start: Start) -> Bridged {
             site
         }
     };
+
     Bridged {
         // A stub quota source: a live one would read the developer's real credentials and
         // call the providers with them from a test.
@@ -386,13 +405,16 @@ fn bridged(number: usize, start: Start) -> Bridged {
 /// agent in `scenario`.
 fn opencode_site(repo: &TempRepo, scenario: &str, signals: Signals) -> Site {
     repo.commit();
+
     // OpenCode starts as `opencode acp`; the script drops the `acp` and runs the fake agent.
     let bin = repo.root.join(".git/test-bin");
     fs::create_dir_all(&bin).unwrap();
+
     let opencode = bin.join("opencode");
     let fake = fake_agent(scenario);
     fs::write(&opencode, format!("#!/bin/sh\nexec {fake}\n")).unwrap();
     fs::set_permissions(&opencode, fs::Permissions::from_mode(0o755)).unwrap();
+
     // This process's PATH after it, for the script to find `node`.
     let path = std::env::var_os("PATH").expect("PATH is set");
     let search_path =
@@ -408,6 +430,7 @@ fn opencode_site(repo: &TempRepo, scenario: &str, signals: Signals) -> Site {
     );
     site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
         .unwrap();
+
     let settings = serde_json::json!({
         "customAgents": [{ "name": "Fake", "command": fake_agent("plain") }],
         "enabledAgents": ["OpenCode", "Fake"],
@@ -416,6 +439,7 @@ fn opencode_site(repo: &TempRepo, scenario: &str, signals: Signals) -> Site {
     });
     let (status, body) = save(&site, &settings.to_string());
     assert_eq!(status, StatusCode::OK, "{body}");
+
     site
 }
 
@@ -445,10 +469,13 @@ esac
 fn fake_memory(repo: &TempRepo, script: &str) -> crate::memory::Memory {
     let bin = repo.root.join(".git/memory-bin");
     fs::create_dir_all(&bin).unwrap();
+
     let program = bin.join(crate::memory::PROGRAM);
     fs::write(&program, script).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
     let search_path = bin.into_os_string();
+
     crate::memory::Memory::new(Scanner::new(move || search_path.clone()))
         .with_home(&repo.home(), None)
 }
@@ -460,6 +487,7 @@ fn read_request(stream: &TcpStream) -> Option<Request<Vec<u8>>> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
+
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next()?, parts.next()?);
     let mut request = Request::builder().method(method).uri(target);
@@ -469,19 +497,24 @@ fn read_request(stream: &TcpStream) -> Option<Request<Vec<u8>>> {
         if reader.read_line(&mut header).ok()? == 0 {
             return None;
         }
+
         let header = header.trim_end();
         if header.is_empty() {
             break;
         }
+
         let (name, value) = header.split_once(':')?;
         let value = value.trim();
         if name.eq_ignore_ascii_case("content-length") {
             length = value.parse().ok()?;
         }
+
         request = request.header(name, value);
     }
+
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
+
     request.body(body).ok()
 }
 
@@ -492,10 +525,12 @@ fn write_reply(stream: &mut TcpStream, reply: &Reply) {
         let value = value.to_str().expect("the site sends ASCII headers");
         head.push_str(&format!("{name}: {value}\r\n"));
     }
+
     let length = reply.body().len();
     head.push_str(&format!(
         "cache-control: no-store\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
     ));
+
     // A page that closed while it waited is not the test's failure: the tests assert on what
     // the page shows.
     drop(

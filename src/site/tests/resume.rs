@@ -22,6 +22,7 @@ pub(super) fn follow_up(
     let body = serde_json::json!({ "of": of, "text": text }).to_string();
     let (status, body) = post(site, &format!("{RUN}/follow"), &body);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     wait_for_run(site, nudges, id)
 }
 
@@ -71,6 +72,7 @@ fn after_a_restart_a_follow_up_reopens_the_thread_s_session() {
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
+
     let session = kept_session(&repo, "R1");
     assert_eq!(session["run"], "R1");
     assert_eq!(session["agent"], "Fake");
@@ -94,6 +96,7 @@ fn after_a_restart_a_follow_up_reopens_the_thread_s_session() {
         "{second}"
     );
     assert_eq!(second["sessionNotice"], serde_json::Value::Null);
+
     let again = kept_session(&repo, "R1");
     assert_eq!(again["id"], session["id"], "the same session");
     assert_eq!(again["run"], "R2");
@@ -153,6 +156,7 @@ fn a_follow_up_reopens_the_session_of_an_agent_the_window_let_go() {
         send(&site, &[&format!("N{line}")]);
         wait_for_run(&site, &nudges, &format!("R{line}"));
     }
+
     let second = follow_up(&site, &nudges, "R1", "still there?", "R4");
     assert_eq!(
         kinds(&second)[1..4],
@@ -210,6 +214,7 @@ fn a_session_that_cannot_be_reopened_falls_back_to_a_fresh_agent_and_says_why() 
         let second = follow_up(&site, &nudges, "R1", "and more", "R2");
         assert_eq!(second["status"], "ended", "{scenario}: {second}");
         assert_told_the_thread(&second, "and more");
+
         let notice = second["sessionNotice"].as_str().unwrap_or_default();
         assert!(
             notice.starts_with(
@@ -219,10 +224,13 @@ fn a_session_that_cannot_be_reopened_falls_back_to_a_fresh_agent_and_says_why() 
             "{notice}"
         );
         assert!(notice.contains(why), "{scenario}: {notice}");
+
         // The new session is the one kept now.
         assert_eq!(kept_session(&repo, "R1")["run"], "R2", "{scenario}");
+
         // The log says so: read back after a restart, the follow-up still says why.
         drop(site);
+
         let (site, _nudges) = run_site(&repo, &scenario);
         let read = get_json(&site, &format!("{RUN}?id=R2"));
         assert_eq!(read["sessionNotice"], notice, "{scenario}: {read}");
@@ -250,6 +258,7 @@ fn another_model_in_the_settings_starts_a_fresh_agent() {
     });
     let (status, body) = save(&site, &settings.to_string());
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let second = follow_up(&site, &nudges, "R1", "and more", "R2");
     assert_told_the_thread(&second, "and more");
     assert_eq!(second["sessionNotice"], serde_json::Value::Null);
@@ -268,6 +277,7 @@ fn a_reviewer_s_session_is_never_kept_and_a_follow_up_reopens_the_author_s() {
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
+
     let author = kept_session(&repo, "R1");
     let settings = serde_json::json!({
         "customAgents": [{ "name": "Fake", "command": fake_agent(&scenario) }],
@@ -276,6 +286,7 @@ fn a_reviewer_s_session_is_never_kept_and_a_follow_up_reopens_the_author_s() {
         "reviewers": [{ "name": "Fake" }],
     });
     assert_eq!(save(&site, &settings.to_string()).0, StatusCode::OK);
+
     let body = serde_json::json!({ "of": "R1" }).to_string();
     assert_eq!(
         post(&site, &format!("{RUN}/review"), &body).0,
@@ -291,6 +302,7 @@ fn a_reviewer_s_session_is_never_kept_and_a_follow_up_reopens_the_author_s() {
     // Past a restart the parked author is gone: the follow-up reopens its session, told the
     // review ran since.
     drop(site);
+
     let (site, nudges) = run_site(&repo, &scenario);
     let next = follow_up(&site, &nudges, "R1", "and more", "R3");
     assert_eq!(
@@ -310,6 +322,7 @@ fn a_reviewer_s_session_is_never_kept_and_a_follow_up_reopens_the_author_s() {
 
     // The review is older than the session's last turn now: the next reopen is not told it.
     drop(site);
+
     let (site, nudges) = run_site(&repo, &scenario);
     let last = follow_up(&site, &nudges, "R3", "once more", "R4");
     assert_eq!(kinds(&last)[2], reminded("once more"), "{last}");
@@ -364,11 +377,13 @@ fn a_memory_draft_leaves_the_author_s_session_as_the_author_left_it() {
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
+
     let session = kept_session(&repo, "R1");
     let draft = |note: &str, id: &str, of: &str| {
         let body = serde_json::json!({ "note": note }).to_string();
         let (status, reply) = post(&site, "postil://localhost/api/memory/draft", &body);
         assert_eq!(status, StatusCode::OK, "{reply}");
+
         let draft = super::memory::run_ended(&site, &nudges, id);
         assert_eq!(
             draft["remember"],
@@ -396,6 +411,7 @@ fn a_memory_draft_leaves_the_author_s_session_as_the_author_left_it() {
     // Another draft parks the author again; then the window goes, and with it the author.
     draft("N1", "R4", "R3");
     drop(site);
+
     let (site, nudges) = run_site(&repo, &scenario);
     let reopened = follow_up(&site, &nudges, "R3", "once more", "R5");
     assert_eq!(
@@ -421,6 +437,7 @@ fn a_session_opened_under_another_sandbox_is_not_reopened() {
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
     drop(site);
+
     // As a session of an untrusted checkout's agent would say.
     let file = repo.root.join(".git/postil/threads.json");
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -448,8 +465,10 @@ fn an_author_that_exits_beside_a_memory_draft_leaves_its_session_to_reopen() {
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
+
     let session = kept_session(&repo, "R1");
     assert_eq!(session["run"], "R1");
+
     let body = serde_json::json!({ "note": "N1" }).to_string();
     let (status, reply) = post(&site, "postil://localhost/api/memory/draft", &body);
     assert_eq!(status, StatusCode::OK, "{reply}");
@@ -483,6 +502,7 @@ fn a_kept_author_that_goes_before_the_follow_up_reaches_it_has_its_session_reope
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
+
     let session = kept_session(&repo, "R1");
     let runner = site.runner().unwrap();
     let (release, held) = runner.hold_kept_launch();
@@ -491,6 +511,7 @@ fn a_kept_author_that_goes_before_the_follow_up_reaches_it_has_its_session_reope
             let body = serde_json::json!({ "of": "R1", "text": "and more" }).to_string();
             post(&site, &format!("{RUN}/follow"), &body)
         });
+
         held.recv_timeout(WAIT).expect("the launch got to the gate");
         assert_eq!(
             kept_session(&repo, "R1")["run"],
@@ -499,9 +520,11 @@ fn a_kept_author_that_goes_before_the_follow_up_reaches_it_has_its_session_reope
         );
         runner.let_thread_agents_go("R1");
         drop(release);
+
         let (status, body) = posted.join().unwrap();
         assert_eq!(status, StatusCode::OK, "{body}");
     });
+
     let next = wait_for_run(&site, &nudges, "R2");
     assert_eq!(
         kinds(&next)[1..4],
@@ -528,6 +551,7 @@ fn a_kept_author_is_told_of_a_review_another_window_ran() {
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
+
     // Another window's review of R1: its log's header names the run it reviews.
     let runs = repo.root.join(".git/postil/runs");
     let first = fs::read_to_string(runs.join("R1.jsonl")).unwrap();
@@ -564,12 +588,14 @@ fn a_reopen_that_fails_for_another_reason_than_the_session_fails_the_follow_up()
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
+
     let session = kept_session(&repo, "R1");
     drop(site);
 
     let (site, nudges) = run_site(&repo, &scenario);
     let second = follow_up(&site, &nudges, "R1", "and more", "R2");
     assert_eq!(second["status"], "failed", "{second}");
+
     let failed = second["entries"]
         .as_array()
         .unwrap()
@@ -598,6 +624,7 @@ fn a_kept_agent_that_goes_before_the_follow_up_reaches_it_and_cannot_be_reopened
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
+
     let runner = site.runner().unwrap();
     let (release, held) = runner.hold_kept_launch();
     std::thread::scope(|scope| {
@@ -605,13 +632,16 @@ fn a_kept_agent_that_goes_before_the_follow_up_reaches_it_and_cannot_be_reopened
             let body = serde_json::json!({ "of": "R1", "text": "and more" }).to_string();
             post(&site, &format!("{RUN}/follow"), &body)
         });
+
         held.recv_timeout(WAIT).expect("the launch got to the gate");
         runner.let_thread_agents_go("R1");
         drop(release);
+
         let (status, body) = posted.join().unwrap();
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(body.contains("send it again"), "{body}");
     });
+
     let failed = get_json(&site, &format!("{RUN}?id=R2"));
     assert_eq!(failed["status"], "failed", "{failed}");
 }
