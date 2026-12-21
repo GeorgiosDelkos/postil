@@ -937,7 +937,6 @@ mod tests {
     #[test]
     fn debug_names_the_grammars_built_so_far() {
         let highlighter = Highlighter::new();
-
         assert_eq!(format!("{highlighter:?}"), "Highlighter { built: [], .. }");
         highlighter.lines("a.rs", "fn a() {}\n").unwrap();
         highlighter.lines("a.txt", "plain\n").unwrap();

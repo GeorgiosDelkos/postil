@@ -1440,7 +1440,6 @@ fn push_line(out: &mut String, args: std::fmt::Arguments<'_>) {
 
 fn append_fenced_block(out: &mut String, lang: &str, body: &str) {
     let fence = crate::standards::fence_for(body);
-
     push_line(out, format_args!("{fence}{lang}"));
     out.push_str(body);
     if !body.ends_with('\n') {

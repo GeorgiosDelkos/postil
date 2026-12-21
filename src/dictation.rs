@@ -1380,7 +1380,6 @@ mod macos {
         let Some(total) = frames.checked_mul(stride) else {
             return 0.0;
         };
-
         if stride == 0 || total == 0 {
             return 0.0;
         }
@@ -1648,7 +1647,6 @@ mod tests {
         assert!(format!("{callbacks:?}").contains("Callbacks"));
 
         let mut dictation = Dictation::new(callbacks);
-
         assert!(format!("{dictation:?}").contains("Dictation"));
         dictation.on_focus_lost();
         dictation.cancel();

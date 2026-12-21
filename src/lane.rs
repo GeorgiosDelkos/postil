@@ -1476,7 +1476,6 @@ fn write_pr_diff(text: &mut String, task: &TaskContext) {
         &diff[..cut]
     };
     let fence = crate::standards::fence_for(slice);
-
     writeln!(text, "Pull request diff:\n{fence}diff").expect("writing to String cannot fail");
     text.push_str(slice);
     if diff.len() > MAX_PROMPT_DIFF_BYTES {
