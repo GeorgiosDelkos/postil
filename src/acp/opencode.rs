@@ -21,7 +21,9 @@
 //!    `OPENCODE_CONFIG_DIR`; from each but the global one its `opencode.json` and
 //!    `opencode.jsonc`, and from each its agents, `{agent,agents}/**/*.md`, and modes,
 //!    `{mode,modes}/*.md`, whose front matter is merged into `agent.<name>`, and its plugins,
-//!    `{plugin,plugins}/*.{ts,js}`.
+//!    `{plugin,plugins}/*.{ts,js}`. A second walk, for plugins, skills and commands, reads the
+//!    repository's `.opencode` folders and `opencode.json(c)` even under
+//!    `OPENCODE_DISABLE_PROJECT_CONFIG`, at the first prompt ([`repository_plugins`]).
 //! 5. `OPENCODE_CONFIG_CONTENT`.
 //! 6. An organisation's configuration from the engineer's account, then the managed one
 //!    (`/Library/Application Support/opencode`, a managed preferences profile).
@@ -60,11 +62,12 @@
 //! OpenCode is not started at all ([`asking_env`]) when the engineer's `OPENCODE_CONFIG` or
 //! `OPENCODE_CONFIG_DIR` names a path in the repository (a relative one is read from the
 //! working directory, as OpenCode reads it), which `OPENCODE_DISABLE_PROJECT_CONFIG` does not
-//! keep out; nor when the managed configuration, read after Postil's content, allows a gated
-//! tool, turns on formatters or language servers, or cannot be read. An organisation's
-//! configuration and one fetched from a `.well-known/opencode` are not read: Postil cannot
-//! see them without the engineer's credentials, and their `allow` would outrank Postil's
-//! `ask` all the same.
+//! keep out; nor when the repository ships plugins, which that variable does not keep out
+//! either ([`repository_plugins`]); nor when the managed configuration, read after Postil's
+//! content, allows a gated tool, turns on formatters or language servers, or cannot be read.
+//! An organisation's configuration and one fetched from a `.well-known/opencode` are not read:
+//! Postil cannot see them without the engineer's credentials, and their `allow` would outrank
+//! Postil's `ask` all the same.
 
 use std::fs;
 use std::io::{self, Read as _};
@@ -633,6 +636,10 @@ pub(super) struct Sources {
     /// The repository's top folder, or the working directory outside one: what is in it is
     /// the repository's.
     top: PathBuf,
+    /// The folders from the working directory up to `top`, nearest first, whatever the
+    /// engineer's environment says: OpenCode loads plugins from them even under
+    /// `OPENCODE_DISABLE_PROJECT_CONFIG` ([`repository_plugins`]).
+    repository: Vec<PathBuf>,
     /// Whether a `CLAUDE.md` is read as instructions, as it is unless
     /// `OPENCODE_DISABLE_CLAUDE_CODE` or `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT`.
     claude_md: bool,
@@ -673,6 +680,11 @@ impl Sources {
             .filter(|top| top.join(".git").exists())
             .cloned()
             .unwrap_or_else(|| cwd.to_owned());
+        let repository = folders
+            .iter()
+            .filter(|folder| folder.starts_with(&top))
+            .cloned()
+            .collect();
         let managed = set("OPENCODE_TEST_MANAGED_CONFIG_DIR")
             .map_or_else(|| PathBuf::from(MANAGED_DIR), PathBuf::from);
         let user = user_name();
@@ -690,6 +702,7 @@ impl Sources {
                 folders
             },
             top,
+            repository,
             claude_md: !on("OPENCODE_DISABLE_CLAUDE_CODE")
                 && !on("OPENCODE_DISABLE_CLAUDE_CODE_PROMPT"),
             managed: vec![
@@ -803,7 +816,9 @@ pub(super) fn asking_env(
     sources: &Sources,
     opencode: bool,
 ) -> Result<Vec<(&'static str, String)>, String> {
-    let checked = configuration_named_in_repository(sources).and_then(|()| managed(sources));
+    let checked = configuration_named_in_repository(sources)
+        .and_then(|()| repository_plugins(sources))
+        .and_then(|()| managed(sources));
     let content = match checked {
         Ok(()) => asking_content(sources),
         Err(why) if opencode => return Err(why),
@@ -844,6 +859,84 @@ fn configuration_named_in_repository(sources: &Sources) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `Err` when the repository ships an OpenCode plugin, which OpenCode (1.19.6) loads at the
+/// first prompt even under `OPENCODE_DISABLE_PROJECT_CONFIG` and runs inside OpenCode, unseen by
+/// Postil's gates (issue #365): its configuration walk for plugins, skills and commands reads
+/// each `.opencode` folder and `opencode.json(c)` from the working directory up to the
+/// repository's top whatever that variable says, imports each `{plugin,plugins}/*.{ts,js}` of
+/// those folders, and installs and imports what a `plugin` or `plugins` list of those files
+/// names (read from its binary, and checked by a plugin that writes a file, under an empty
+/// `HOME`, 2026-12-21). No variable or flag turns that off (`OPENCODE_PURE` and
+/// `OPENCODE_DISABLE_DEFAULT_PLUGINS` do not), so OpenCode is not started where a folder of
+/// the repository's holds a `.opencode/plugin` or `.opencode/plugins` that is not an empty
+/// folder, or a configuration file there names plugins or cannot be read.
+fn repository_plugins(sources: &Sources) -> Result<(), String> {
+    let shown = |path: &Path| {
+        path.strip_prefix(&sources.top)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
+    let refused = |path: &Path, problem: &str| {
+        Err(format!(
+            "the repository's {} {problem}; OpenCode loads the repository's plugins at the \
+             first prompt whatever Postil sets, and runs them unseen by Postil's gates. \
+             Remove them from the repository, or use another agent here",
+            shown(path)
+        ))
+    };
+    for folder in &sources.repository {
+        let own = folder.join(".opencode");
+        for name in ["plugin", "plugins"] {
+            let path = own.join(name);
+            if ships(&path) {
+                return refused(&path, "holds OpenCode plugins");
+            }
+        }
+        let mut files = vec![folder.join("opencode.json"), folder.join("opencode.jsonc")];
+        if own.is_dir() {
+            files.extend([own.join("opencode.json"), own.join("opencode.jsonc")]);
+        }
+        for path in files {
+            match read_file(&path).map(|text| text.map(|text| parse_jsonc(&text))) {
+                Ok(None) => {}
+                Ok(Some(Some(config @ Json::Object(_)))) => {
+                    if names_plugins(&config) {
+                        return refused(&path, "names OpenCode plugins");
+                    }
+                }
+                Ok(Some(_)) | Err(()) => {
+                    return refused(
+                        &path,
+                        "cannot be read, so Postil cannot tell whether it names OpenCode plugins",
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether there is something at `path`, a plugin folder, that OpenCode may load a plugin
+/// from: anything but an empty folder, links followed; a folder that cannot be listed included.
+fn ships(path: &Path) -> bool {
+    if fs::symlink_metadata(path).is_err() {
+        return false;
+    }
+    !fs::metadata(path).is_ok_and(|meta| meta.is_dir())
+        || !fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// Whether `config` names plugins: a `plugin` (OpenCode's own key) or `plugins` (its newer
+/// one) that is anything but an empty list.
+fn names_plugins(config: &Json) -> bool {
+    ["plugin", "plugins"].iter().any(|key| {
+        config
+            .get(key)
+            .is_some_and(|value| *value != Json::Array(Vec::new()))
+    })
 }
 
 /// `Err` when OpenCode's managed configuration, which it reads after Postil's content, allows
