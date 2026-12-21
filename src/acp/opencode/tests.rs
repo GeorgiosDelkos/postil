@@ -996,3 +996,43 @@ Md.
         r#"{"permission":{"read":"ask","external_directory":"ask"},"tools":{},"prompt":"Md."}"#
     );
 }
+
+/// OpenCode is known under any name that starts it (issue #372): its program in any case, as
+/// macOS's file system ignores case, and its package run by `npx`, `bunx` or `pnpm dlx`; the
+/// other agents' commands are not taken for it.
+#[test]
+fn opencode_is_known_under_any_name_that_starts_it() {
+    let words = |command: &'static str| {
+        let mut words = command.split_whitespace();
+        let program = words.next().unwrap();
+        (program, words.collect::<Vec<_>>())
+    };
+    for command in [
+        "opencode acp",
+        "OpenCode acp",
+        "OPENCODE acp",
+        "/opt/homebrew/bin/OpenCode acp",
+        "npx opencode-ai acp",
+        "npx -y opencode-ai@latest acp",
+        "npx --package=opencode-ai opencode acp",
+        "bunx opencode-ai acp",
+        "bun x OpenCode-AI acp",
+        "pnpm dlx opencode-ai acp",
+        "env OPENCODE_LOG=1 opencode acp",
+    ] {
+        let (program, args) = words(command);
+        assert!(launches_opencode(program, &args), "{command}");
+    }
+    for command in [
+        "claude-agent-acp",
+        "npx @zed-industries/claude-code-acp",
+        "codex-acp",
+        "gemini --experimental-acp",
+        "agy acp",
+        "grok agent stdio",
+        "npx @google/gemini-cli --experimental-acp",
+    ] {
+        let (program, args) = words(command);
+        assert!(!launches_opencode(program, &args), "{command}");
+    }
+}

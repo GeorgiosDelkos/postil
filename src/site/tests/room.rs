@@ -604,3 +604,78 @@ fn an_autopilot_disk_hold_frees_idle_threads_and_keeps_work_not_committed() {
     );
     assert!(second.join("target/debug/app").is_file());
 }
+
+/// A disk hold's cleanup takes no further step once Autopilot is paused or turned off while
+/// it runs (issue #372): the idle thread it would free next keeps its build folder and its
+/// worktree, and the other repositories are not asked.
+#[test]
+fn an_autopilot_disk_hold_s_cleanup_stops_when_autopilot_is_paused_or_turned_off() {
+    use super::hub::{enable_autopilot, sample_auto_issue, sample_opened_event};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for turned_off in [false, true] {
+        let repo = TempRepo::new(if turned_off {
+            "room-autopilot-off"
+        } else {
+            "room-autopilot-paused"
+        });
+        repo.write(".gitignore", "target/\n");
+        repo.write("a.txt", "a\n");
+        fs::create_dir_all(repo.root.join("target/debug")).unwrap();
+        repo.write("target/debug/app", "built\n");
+        let (site, nudges) = run_site(&repo, "writes");
+        send_ended(&site, &nudges, "one", "R1");
+        let first = worktree(&site, "R1");
+        let built = first.join("target");
+        assert!(built.is_dir());
+        enable_autopilot(&site, &[]);
+        let asked = Arc::new(AtomicBool::new(false));
+        let asked_here = Arc::clone(&asked);
+        site.runner().unwrap().set_space_reclaimer(Arc::new(
+            move |_: &Path, _: &dyn Fn() -> bool| {
+                asked_here.store(true, Ordering::SeqCst);
+            },
+        ));
+        // Short of space whatever goes; the first measure is the hold's, and the cleanup's
+        // first turns Autopilot off or pauses it, as the engineer would meanwhile.
+        let autopilot = site.autopilot.clone();
+        let settings_file = site.settings_file.clone().unwrap();
+        let measured = AtomicUsize::new(0);
+        site.runner().unwrap().set_test_disk(TestDisk {
+            free_space: Some(Box::new(move || {
+                if measured.fetch_add(1, Ordering::SeqCst) == 1 {
+                    if turned_off {
+                        let text = fs::read_to_string(&settings_file).unwrap();
+                        let mut settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        settings["autopilot"]["enabled"] = serde_json::json!(false);
+                        fs::write(&settings_file, settings.to_string()).unwrap();
+                    } else {
+                        autopilot.set_paused(true);
+                    }
+                }
+                FLOOR - 1
+            })),
+            ..TestDisk::default()
+        });
+        let path = repo.root.to_string_lossy().into_owned();
+        let item = sample_auto_issue(&path, 41, "Fix typo in tooltip");
+        site.hub.seed_snapshot(&path, vec![item.clone()]);
+        site.process_autopilot_events(
+            &[sample_opened_event("ev-41", &item)],
+            std::slice::from_ref(&item),
+        );
+
+        let view = get_json(&site, "postil://localhost/api/autopilot");
+        assert_eq!(view["entries"][0]["outcome"], "deferredDisk", "{view}");
+        assert!(
+            built.join("debug/app").is_file(),
+            "R1's build folder is kept"
+        );
+        assert_eq!(thread(&site, "R1")["state"], "open");
+        assert!(
+            !asked.load(Ordering::SeqCst),
+            "no other repository is asked"
+        );
+        site.runner().unwrap().close();
+    }
+}

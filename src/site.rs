@@ -1238,9 +1238,9 @@ impl Site {
                     site.on_run_request(repo_root, request);
                 }
             }));
-            runner.set_space_reclaimer(Arc::new(move |requesting_root| {
+            runner.set_space_reclaimer(Arc::new(move |requesting_root, stop| {
                 if let Some(site) = weak_space.upgrade() {
-                    site.reclaim_space_from_other_repos(requesting_root);
+                    site.reclaim_space_from_other_repos(requesting_root, stop);
                 }
             }));
             runner.set_pr_merged_callback(Arc::new(move |repo_root, pr_num, issues, skip_id| {
@@ -1276,9 +1276,9 @@ impl Site {
     fn attach_space_reclaimer_to_existing(self: &Arc<Self>) {
         let make_cb = || {
             let weak_site = Arc::downgrade(self);
-            Arc::new(move |requesting_root: &Path| {
+            Arc::new(move |requesting_root: &Path, stop: &dyn Fn() -> bool| {
                 if let Some(site) = weak_site.upgrade() {
-                    site.reclaim_space_from_other_repos(requesting_root);
+                    site.reclaim_space_from_other_repos(requesting_root, stop);
                 }
             }) as crate::run::SpaceReclaimer
         };
@@ -1366,8 +1366,9 @@ impl Site {
     }
 
     /// Asks sibling pooled projects (and the open project when different from `requesting_root`)
-    /// to evict build folders / idle worktrees when the shared volume drops below `room::FLOOR`.
-    fn reclaim_space_from_other_repos(&self, requesting_root: &Path) {
+    /// to evict build folders / idle worktrees when the shared volume drops below `room::FLOOR`,
+    /// until `stop` says to stop ([`Runner::make_room_on_disk`]).
+    fn reclaim_space_from_other_repos(&self, requesting_root: &Path, stop: &dyn Fn() -> bool) {
         let mut runners: Vec<Arc<Runner>> = lock(&self.background_projects)
             .iter()
             .filter(|(root, _)| root.as_path() != requesting_root)
@@ -1380,7 +1381,7 @@ impl Site {
             runners.push(runner);
         }
         for runner in runners {
-            if runner.evict_idle_for_space() {
+            if stop() || runner.evict_idle_for_space(stop) {
                 break;
             }
         }

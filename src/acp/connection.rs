@@ -1435,7 +1435,7 @@ impl State {
     }
 }
 
-/// The environment that makes `program`, an agent started in `cwd`, ask for its tool calls
+/// The environment that makes `program` `args`, an agent started in `cwd`, ask for its tool calls
 /// whatever the engineer's own settings say, and run no code of the repository's
 /// ([`Process::spawn`]; docs/design.md, "Agents that ask"). Each variable is read by one agent
 /// and ignored by the others.
@@ -1444,8 +1444,8 @@ impl State {
 ///
 /// [`Error::AgentProtocol`] for OpenCode where it cannot be made to ask, or to keep the
 /// repository's code out ([`opencode::asking_env`]).
-fn asking_env(cwd: &Path, program: &str) -> Result<Vec<(&'static str, String)>> {
-    let opencode = Path::new(program).file_name() == Some(OsStr::new("opencode"));
+fn asking_env(cwd: &Path, program: &str, args: &[&str]) -> Result<Vec<(&'static str, String)>> {
+    let opencode = opencode::launches_opencode(program, args);
     // OpenCode (1.19.6) allows every tool call by default, and asks only where a permission
     // rule of its configuration says `ask`: the engineer's configuration is read, and its
     // rules for edits, commands and fetches laid over it with `allow` made `ask` and `deny`
@@ -1513,6 +1513,7 @@ impl Process {
                 program: program.to_owned(),
             }
         })?;
+        let asking = asking_env(launch.cwd, program, &words)?;
         let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox)
             .map_err(|source| Error::StartAgent {
             command: launch.command.to_owned(),
@@ -1524,7 +1525,7 @@ impl Process {
             // path its program was found on.
             .env("PATH", launch.search_path)
             // Made to ask for its tool calls, whatever the engineer's own settings say.
-            .envs(asking_env(launch.cwd, program)?)
+            .envs(asking)
             // Its git works in the worktree it starts in: these, inherited from a terminal a
             // script or a hook left them set in, would point it at another repository or
             // index, as for Postil's own git (`repo::git_command`).

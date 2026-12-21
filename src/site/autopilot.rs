@@ -779,7 +779,9 @@ impl Site {
     /// sheet says why ([`autopilot::AutopilotManager::note_disk_hold`]); meanwhile a thread of
     /// its own frees the idle threads' build folders and worktrees, as a run would before it
     /// gave up, so that the queue's next retry may find room. Space that cannot be measured
-    /// holds nothing, as it holds no run.
+    /// holds nothing, as it holds no run. The cleanup stops at its next step once Autopilot is
+    /// paused or turned off, or the window closes ([`Self::autopilot_stopped`]): off means no
+    /// further automated step (issue #372).
     pub(super) fn autopilot_disk_block(&self, item: &HubItem) -> Option<autopilot::DiskHold> {
         let runner = self.runner_for_repo(Path::new(&item.repo_path)).ok()?;
         let hold = runner
@@ -790,22 +792,38 @@ impl Site {
         }
         if hold.is_some() && !self.making_disk_room.swap(true, Ordering::SeqCst) {
             let busy = std::sync::Arc::clone(&self.making_disk_room);
-            let make_room = move || {
-                runner.make_room_on_disk();
+            let make_room = move |stop: &dyn Fn() -> bool| {
+                runner.make_room_on_disk(stop);
                 busy.store(false, Ordering::SeqCst);
             };
+            // A site already gone stops it too.
+            let site = self.self_weak.get().cloned();
             // A test sees what was freed when it asks next.
             if cfg!(test) {
-                make_room();
+                make_room(&|| self.autopilot_stopped());
             } else if std::thread::Builder::new()
                 .name("autopilot-disk-room".to_owned())
-                .spawn(make_room)
+                .spawn(move || {
+                    make_room(&|| {
+                        site.as_ref()
+                            .and_then(std::sync::Weak::upgrade)
+                            .is_none_or(|site| site.autopilot_stopped())
+                    });
+                })
                 .is_err()
             {
                 self.making_disk_room.store(false, Ordering::SeqCst);
             }
         }
         hold
+    }
+
+    /// Whether Autopilot takes no further step: the window closes, or Autopilot is turned off
+    /// or paused, in this window or another.
+    fn autopilot_stopped(&self) -> bool {
+        self.is_closing()
+            || !self.current_settings().autopilot().enabled
+            || self.autopilot.is_paused()
     }
 
     /// The hold of agent `name`, whose quota is not known: why, as its last check left it,
