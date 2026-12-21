@@ -705,13 +705,16 @@ impl fmt::Display for Error {
                 if offered.is_empty() {
                     write!(f, "none")?;
                 }
+
                 for (index, value) in offered.iter().take(MODELS_LISTED).enumerate() {
                     let comma = if index == 0 { "" } else { ", " };
                     write!(f, "{comma}{value}")?;
                 }
+
                 if offered.len() > MODELS_LISTED {
                     write!(f, ", and {} more", offered.len() - MODELS_LISTED)?;
                 }
+
                 write!(f, ")")
             }
             Self::ModelNotChoosable { model } => write!(
@@ -910,6 +913,7 @@ pub fn error_chain(error: &Error) -> String {
         text.push_str(&cause.to_string());
         source = cause.source();
     }
+
     text
 }
 
@@ -1017,8 +1021,10 @@ mod tests {
             model: "old".to_owned(),
             offered: (1..=count).map(|n| format!("m{n}")).collect(),
         };
+
         let start = "the agent does not offer the model \"old\"; choose another for it in \
                      Settings (offered: ";
+
         assert_eq!(offered(0).to_string(), format!("{start}none)"));
         assert_eq!(
             offered(8).to_string(),

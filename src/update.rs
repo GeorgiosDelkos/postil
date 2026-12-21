@@ -167,12 +167,15 @@ pub(crate) fn parse_release(json: &[u8]) -> Result<Release, String> {
     if raw.draft || raw.prerelease {
         return Err("GitHub's latest release is a draft or a prerelease".to_owned());
     }
+
     let version = Version::from_tag(&raw.tag_name)
         .ok_or_else(|| "GitHub's latest release has a tag that is not vX.Y.Z".to_owned())?;
+
     let mut notes: String = raw.body.unwrap_or_default();
     if let Some((cut, _)) = notes.char_indices().nth(MAX_NOTES) {
         notes.truncate(cut);
     }
+
     Ok(Release {
         version,
         notes,
@@ -221,6 +224,7 @@ fn downloads(release: &Release, arch: &str) -> Result<Downloads, String> {
             ))
         }
     };
+
     Ok(Downloads {
         zip: address(&zip_name)?,
         sums: address(SUMS)?,
@@ -243,6 +247,7 @@ fn parse_digest(text: &str) -> Option<Digest> {
         let low = char::from(*low).to_digit(16)?;
         *byte = u8::try_from(high * 16 + low).ok()?;
     }
+
     Some(digest)
 }
 
@@ -338,10 +343,12 @@ impl Sha256 {
             self.update(&[0]);
         }
         self.update(&bits.to_be_bytes());
+
         let mut digest = [0; 32];
         for (bytes, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
             *bytes = word.to_be_bytes();
         }
+
         digest
     }
 }
@@ -355,6 +362,7 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
         *word = u32::from_be_bytes(*bytes);
     }
+
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
         let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
@@ -363,6 +371,7 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
             .wrapping_add(w[i - 7])
             .wrapping_add(s1);
     }
+
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
     for (k, w) in K.iter().zip(w) {
         let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
@@ -372,9 +381,11 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
             .wrapping_add(ch)
             .wrapping_add(*k)
             .wrapping_add(w);
+
         let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
         let maj = (a & b) ^ (a & c) ^ (b & c);
         let t2 = s0.wrapping_add(maj);
+
         h = g;
         g = f;
         f = e;
@@ -384,6 +395,7 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         b = a;
         a = t1.wrapping_add(t2);
     }
+
     for (word, add) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
         *word = word.wrapping_add(add);
     }
@@ -401,10 +413,12 @@ fn sha256_file(path: &Path) -> io::Result<(Digest, u64)> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 1 << 16];
+
     loop {
         let read = file.read(&mut buffer)?;
         if read == 0 {
             let size = hash.len;
+
             return Ok((hash.finish(), size));
         }
         hash.update(&buffer[..read]);
@@ -522,6 +536,7 @@ fn may_install(evidence: &Evidence, team: &str, version: Version) -> Result<(), 
                 .to_owned(),
         );
     }
+
     let notarized = evidence
         .gatekeeper
         .as_deref()
@@ -529,9 +544,11 @@ fn may_install(evidence: &Evidence, team: &str, version: Version) -> Result<(), 
     if !notarized {
         return Err("Gatekeeper does not see the update as notarized".to_owned());
     }
+
     if evidence.version.as_deref().map(str::trim) != Some(version.to_string().as_str()) {
         return Err(format!("the update is not version {version}"));
     }
+
     Ok(())
 }
 
@@ -611,6 +628,7 @@ impl Tools for System {
         };
         let mut command = std::process::Command::new(program);
         command.args(args);
+
         match run(&mut command, None, &limits, Some(&self.groups)) {
             Outcome::NotStarted(error) => Err(format!("{program} could not be started: {error}")),
             Outcome::TimedOut => Err(format!(
@@ -707,6 +725,7 @@ fn curl(url: &str, max_seconds: u32, max_bytes: u64) -> Result<Vec<OsString>, St
     if url == LATEST {
         args.extend(words(&["--header", "Accept: application/vnd.github+json"]));
     }
+
     Ok(args)
 }
 
@@ -720,11 +739,14 @@ fn fetch(tools: &dyn Tools, url: &str) -> Result<Option<Vec<u8>>, String> {
         if ran.stderr.contains("error: 404") {
             return Ok(None);
         }
+
         return Err(format!("GitHub could not be reached: {}", ran.stderr));
     }
+
     if ran.cut {
         return Err("GitHub's reply is too long to be a release".to_owned());
     }
+
     Ok(Some(ran.stdout))
 }
 
@@ -740,6 +762,7 @@ fn show_signature(tools: &dyn Tools, app: &Path) -> Result<Signature, String> {
     let mut args = words(&["--display", "--verbose=2"]);
     args.push(app.into());
     let ran = tools.run(CODESIGN, &args, Duration::from_secs(60), 0)?;
+
     // An unsigned app is a failure of codesign's, and reads as no signature.
     Ok(parse_signature(&ran.stderr))
 }
@@ -758,6 +781,7 @@ fn meets_requirement(
     }
     args.push(format!("-R={}", requirement(team)).into());
     args.push(app.into());
+
     Ok(tools.run(CODESIGN, &args, Duration::from_secs(120), 0)?.ok)
 }
 
@@ -766,6 +790,7 @@ fn meets_requirement(
 fn examine(tools: &dyn Tools, app: &Path, team: &str) -> Result<Evidence, String> {
     let signed = meets_requirement(tools, app, team, true)?;
     let signature = show_signature(tools, app)?;
+
     let mut args = words(&["--assess", "--type", "execute", "--verbose=2"]);
     args.push(app.into());
     let assessed = tools.run(SPCTL, &args, Duration::from_secs(120), 4096)?;
@@ -776,12 +801,14 @@ fn examine(tools: &dyn Tools, app: &Path, team: &str) -> Result<Evidence, String
             assessed.stderr
         )
     });
+
     let mut args = words(&["-extract", "CFBundleShortVersionString", "raw", "-o", "-"]);
     args.push(app.join("Contents/Info.plist").into());
     let plist = tools.run(PLUTIL, &args, Duration::from_secs(30), 256)?;
     let version = plist
         .ok
         .then(|| String::from_utf8_lossy(&plist.stdout).into_owned());
+
     Ok(Evidence {
         signed,
         signature,
@@ -804,6 +831,7 @@ fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let translocated = bundle
         .components()
         .any(|part| part.as_os_str() == "AppTranslocation");
+
     (shaped && !translocated).then(|| bundle.to_owned())
 }
 
@@ -888,10 +916,12 @@ fn find_host(tools: &dyn Tools, exe: Option<&Path>) -> Result<Host, Refused> {
     if !meets_requirement(tools, &bundle, team, false).map_err(Refused::for_now)? {
         return Err(Refused::lasting(NOT_SIGNED));
     }
+
     let folder = bundle
         .parent()
         .ok_or_else(|| Refused::lasting(NOT_BUNDLED))?;
     check_writable(folder).map_err(Refused::for_now)?;
+
     Ok(Host {
         team: team.to_owned(),
         bundle,
@@ -970,8 +1000,10 @@ fn only_app(unpacked: &Path) -> Result<PathBuf, String> {
     if entries.next().is_some() || first.file_name() != "Postil.app" {
         return Err(no_app());
     }
+
     let app = first.path();
     let is_folder = fs::symlink_metadata(&app).is_ok_and(|found| found.is_dir());
+
     if is_folder { Ok(app) } else { Err(no_app()) }
 }
 
@@ -990,16 +1022,19 @@ fn check_size(root: &Path, max_bytes: u64, max_entries: usize) -> Result<(), Str
             let entry = entry.map_err(|error| format!("the update cannot be read: {error}"))?;
             let found = fs::symlink_metadata(entry.path())
                 .map_err(|error| format!("the update cannot be read: {error}"))?;
+
             entries += 1;
             bytes = bytes.saturating_add(found.len());
             if entries > max_entries || bytes > max_bytes {
                 return Err(too_large());
             }
+
             if found.is_dir() {
                 folders.push(entry.path());
             }
         }
     }
+
     Ok(())
 }
 
@@ -1068,6 +1103,7 @@ impl Install<'_> {
         let Self { tools, host, .. } = *self;
         let files = downloads(self.release, self.arch)?;
         let folder = host.bundle.parent().ok_or_else(|| NOT_BUNDLED.to_owned())?;
+
         // Beside the installed app, so the swap is a rename; only this user may look inside.
         let path = folder.join(format!("{WORK_PREFIX}{}", std::process::id()));
         if holds_app(&path) {
@@ -1076,6 +1112,7 @@ impl Install<'_> {
                 path.display()
             ));
         }
+
         drop(fs::remove_dir_all(&path));
         let mut work = WorkDir { path, keep: false };
         make_private(&work.path)
@@ -1099,6 +1136,7 @@ impl Install<'_> {
                 ran.stderr
             ));
         }
+
         check_digest(&zip, &expected)?;
 
         // The zip is not proven yet: whoever published the release wrote it and its checksum
@@ -1113,6 +1151,7 @@ impl Install<'_> {
         if !ran.ok {
             return Err(format!("the update could not be unpacked: {}", ran.stderr));
         }
+
         let app = only_app(&unpacked)?;
         check_size(&app, MAX_UNPACKED, MAX_ENTRIES)?;
         may_install(
@@ -1127,14 +1166,18 @@ impl Install<'_> {
             if *closing {
                 return Err("Postil is closing: the update was not installed".to_owned());
             }
+
             if let Err((why, restored)) = swap_with(rename, &host.bundle, &app, &previous) {
                 work.keep = !restored;
+
                 return Err(why);
             }
         }
+
         // The update is in place. The old app goes to the Trash under its version's name;
         // one the Trash refuses is removed with the folder.
         drop(tools.trash(&previous));
+
         Ok(())
     }
 }
@@ -1347,6 +1390,7 @@ impl Updater {
                     let tried = known.tried.is_some_and(|at| at.elapsed() < RETRY_AFTER);
                     !tried && background_due(enabled, self.checked_at(&known), now)
                 };
+
                 let free = match self.working.try_lock() {
                     Ok(one) => Some(one),
                     Err(TryLockError::Poisoned(one)) => Some(one.into_inner()),
@@ -1359,10 +1403,12 @@ impl Updater {
                 one
             }
         };
+
         let current = self
             .current
             .ok_or_else(|| "this build's version is not X.Y.Z, so none is newer".to_owned())?;
         let release = latest(&*self.tools)?.filter(|release| release.version > current);
+
         if let Some(file) = &self.state_file {
             // Not kept in the file: the time is still known for as long as this run lasts.
             drop(crate::files::save_json_relaxed(
@@ -1370,6 +1416,7 @@ impl Updater {
                 &Checked { checked_at: now },
             ));
         }
+
         // Signatures are read only once there is something to install, and what was found
         // before stays in view until the answer is in.
         let kept = lock(&self.known).host.clone().filter(|host| {
@@ -1381,6 +1428,7 @@ impl Updater {
             (Some(_), None) => Some(find_host(&*self.tools, self.exe.as_deref())),
             (None, None) => None,
         };
+
         {
             let mut known = lock(&self.known);
             known.checked_at = now;
@@ -1389,6 +1437,7 @@ impl Updater {
                 known.host = host;
             }
         }
+
         Ok(self.view_of(true))
     }
 
@@ -1401,11 +1450,13 @@ impl Updater {
     /// The installed app is then as it was.
     pub(crate) fn install(&self) -> Result<UpdateView, String> {
         let _one = lock(&self.working);
+
         let (release, host) = {
             let known = lock(&self.known);
             if known.installed.is_some() {
                 return Err("The update is installed: relaunch Postil to use it.".to_owned());
             }
+
             let release = known
                 .release
                 .clone()
@@ -1415,8 +1466,10 @@ impl Updater {
                 Some(Err(refused)) => return Err(refused.why),
                 None => return Err(NOT_BUNDLED.to_owned()),
             };
+
             (release, host)
         };
+
         self.installing.store(true, Ordering::SeqCst);
         let installing = Installing(&self.installing);
         Install {
@@ -1428,8 +1481,10 @@ impl Updater {
             closing: &self.closing,
         }
         .run()?;
+
         lock(&self.known).installed = Some(release.version);
         drop(installing);
+
         Ok(self.view_of(false))
     }
 
@@ -1460,10 +1515,12 @@ impl Updater {
         {
             return Ok(());
         }
+
         self.tools
             .relaunch(&host.bundle)
             .map_err(|error| format!("Postil could not be set to reopen: {error}"))?;
         known.relaunch = Some(Instant::now());
+
         Ok(())
     }
 }

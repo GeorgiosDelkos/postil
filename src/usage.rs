@@ -45,6 +45,7 @@ pub(crate) fn parse_rfc3339_secs(input: &str) -> Option<u64> {
     {
         return None;
     }
+
     let parse_digits = |slice: &str| -> Option<u32> {
         slice
             .bytes()
@@ -58,6 +59,7 @@ pub(crate) fn parse_rfc3339_secs(input: &str) -> Option<u64> {
     let hour = parse_digits(input.get(11..13)?)?;
     let minute = parse_digits(input.get(14..16)?)?;
     let second = parse_digits(input.get(17..19)?)?;
+
     if bytes[13] != b':' || bytes[16] != b':' {
         return None;
     }
@@ -79,6 +81,7 @@ pub(crate) fn parse_rfc3339_secs(input: &str) -> Option<u64> {
         }
         rest = &after_dot[digits..];
     }
+
     let offset_secs: i64 = if rest == "Z" || rest == "z" {
         0
     } else if rest.len() == 6 && rest.as_bytes()[3] == b':' {
@@ -100,6 +103,7 @@ pub(crate) fn parse_rfc3339_secs(input: &str) -> Option<u64> {
     let days = days_from_civil(year, month, day);
     let secs = days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second)
         - offset_secs;
+
     u64::try_from(secs).ok()
 }
 
@@ -121,6 +125,7 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let mp = i64::from(month) + if month > 2 { -3 } else { 9 };
     let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+
     era * 146_097 + doe - 719_468
 }
 
@@ -149,19 +154,23 @@ mod tests {
         let local = secs + offset_mins * 60;
         let days = local.div_euclid(86_400);
         let time = local.rem_euclid(86_400);
+
         let mut year = 1969;
         while days_from_civil(year + 1, 1, 1) <= days {
             year += 1;
         }
+
         let mut month = 1;
         while month < 12 && days_from_civil(year, month + 1, 1) <= days {
             month += 1;
         }
+
         let day = days - days_from_civil(year, month, 1) + 1;
         let (hour, minute, second) = (time / 3600, time / 60 % 60, time % 60);
         let sign = if offset_mins < 0 { '-' } else { '+' };
         let (off_h, off_m) = (offset_mins.abs() / 60, offset_mins.abs() % 60);
         let frac = if fraction { ".250" } else { "" };
+
         format!(
             "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{frac}\
              {sign}{off_h:02}:{off_m:02}"

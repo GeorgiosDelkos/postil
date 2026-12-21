@@ -105,6 +105,7 @@ impl Watchdog {
                     .name("ts-budget-watchdog".to_owned())
                     .spawn(move || watchdog_loop(&worker)),
             );
+
             Self {
                 state,
                 next_id: AtomicU64::new(1),
@@ -122,6 +123,7 @@ impl Watchdog {
             .heap
             .peek()
             .is_none_or(|Reverse(top)| deadline < top.deadline);
+
         guard.heap.push(Reverse(WatchdogEntry {
             deadline,
             id,
@@ -130,6 +132,7 @@ impl Watchdog {
         if earlier {
             cv.notify_one();
         }
+
         (id, flag)
     }
 
@@ -137,6 +140,7 @@ impl Watchdog {
         let (mutex, _) = &*self.state;
         let mut guard = lock(mutex);
         guard.cancelled.insert(id);
+
         // Compact canceled entries eagerly when half or more of the heap is stale.
         if guard.cancelled.len() > 256 && guard.cancelled.len() * 2 >= guard.heap.len() {
             let cancelled = std::mem::take(&mut guard.cancelled);
@@ -161,6 +165,7 @@ fn watchdog_loop(state: &(Mutex<WatchdogState>, Condvar)) {
                 guard.heap.pop();
                 continue;
             }
+
             let now = Instant::now();
             if top_deadline <= now {
                 if let Some(Reverse(entry)) = guard.heap.pop() {
@@ -168,6 +173,7 @@ fn watchdog_loop(state: &(Mutex<WatchdogState>, Condvar)) {
                 }
                 continue;
             }
+
             let wait = top_deadline.saturating_duration_since(now);
             guard = cv
                 .wait_timeout(guard, wait)
@@ -524,8 +530,10 @@ fn configured<E: std::fmt::Debug>(
         "every row of GRAMMARS builds: the test \
              `every_grammar_colors_its_language_and_keeps_the_text` opens a file of each",
     );
+
     let names: Vec<&str> = STYLES.iter().map(|(name, _)| *name).collect();
     configuration.configure(&names);
+
     configuration
 }
 
@@ -603,7 +611,9 @@ impl Highlighter {
             };
             HIGHLIGHTER.with(|cell| {
                 const WATCHDOG_MIN_BYTES: usize = 32 * 1024;
+
                 let mut highlighter = cell.borrow_mut();
+
                 // The budget counts the parse, which `highlight` does whole before it returns.
                 // Skip spawning a watchdog OS thread for small inputs (unless the budget is very
                 // tight, as in tests): the per-event clock check still bounds pathological inputs.
@@ -611,6 +621,7 @@ impl Highlighter {
                 let cancel = (text.len() >= WATCHDOG_MIN_BYTES
                     || budget < Duration::from_millis(50))
                 .then(|| Cancel::after(budget));
+
                 let plain = |lines: &mut Lines<'a>| {
                     *lines = Lines::new(text, false);
                     lines.push("", 0..text.len());
@@ -625,6 +636,7 @@ impl Highlighter {
                     Ok(events) => events,
                     Err(tree_sitter_highlight::Error::Cancelled) => {
                         plain(&mut lines);
+
                         return Ok(());
                     }
                     Err(error) => return Err(failed(error)),
@@ -640,13 +652,16 @@ impl Highlighter {
                         until_check = EVENTS_PER_CHECK;
                         if started.elapsed() > budget {
                             plain(&mut lines);
+
                             return Ok(());
                         }
                     }
+
                     let event = match event {
                         Ok(event) => event,
                         Err(tree_sitter_highlight::Error::Cancelled) => {
                             plain(&mut lines);
+
                             return Ok(());
                         }
                         Err(error) => return Err(failed(error)),
@@ -663,6 +678,7 @@ impl Highlighter {
                         }
                     }
                 }
+
                 Ok::<(), Error>(())
             })?;
         } else {
@@ -779,6 +795,7 @@ impl<'a> Lines<'a> {
             if piece.ends_with('\n') {
                 self.end_line();
             }
+
             start = end;
         }
     }
@@ -798,6 +815,7 @@ impl<'a> Lines<'a> {
                 *last = stripped;
             }
         }
+
         let end = self.tokens.len();
         self.line_ends.push(end);
         self.line_start = end;
@@ -906,6 +924,7 @@ mod tests {
                         "{path} {text:?}: a blank line, and only one, has no tokens"
                     );
                 }
+
                 // Adjacent text of one class is one token: fewer elements for the page.
                 for line in lines.iter() {
                     let repeated = line.windows(2).any(|pair| pair[0].0 == pair[1].0);
@@ -945,6 +964,7 @@ mod tests {
     #[test]
     fn a_file_over_the_limit_comes_back_plain_and_one_at_it_colored() {
         let highlighter = Highlighter::new();
+
         // Exactly the limit: lines of `fn a() {}`, padded with slashes when the limit is not a
         // whole number of them.
         let line = "fn a() {}\n";
@@ -959,6 +979,7 @@ mod tests {
         assert_eq!(at[0][0], ("k", "fn"), "at the limit the file is colored");
 
         text.push('/');
+
         let over = highlighter.lines("big.rs", &text).unwrap();
         assert_eq!(over[0], [("", "fn a() {}")], "over it, plain");
     }
@@ -999,6 +1020,7 @@ mod tests {
     #[test]
     fn every_grammar_colors_its_language_and_keeps_the_text() {
         let highlighter = Highlighter::new();
+
         // A file for every row of GRAMMARS, with tokens only that row's own queries color:
         // a JSX tag needs the JSX query, a type annotation needs the TypeScript one.
         let cases: [(&str, &str, &[Token<'_>]); 10] = [
@@ -1066,6 +1088,7 @@ mod tests {
             .flat_map(|grammar| grammar.extensions.iter().copied())
             .collect();
         let count = extensions.len();
+
         extensions.sort_unstable();
         extensions.dedup();
         assert_eq!(extensions.len(), count);

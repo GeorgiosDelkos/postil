@@ -136,6 +136,7 @@ impl From<DiskCachedRecord> for LedgerRecord {
         let mut record = cached.record;
         record.secondary_model = cached.secondary_model;
         record.whole_process = cached.whole_process;
+
         record
     }
 }
@@ -210,6 +211,7 @@ fn load_disk_scan_cache(path: &Path) -> (HashMap<PathBuf, FileStamp>, Vec<Ledger
             },
         );
     }
+
     (cache, records, false)
 }
 
@@ -314,6 +316,7 @@ impl SessionScanner {
         if should_scan {
             self.spawn_scan(home.clone());
         }
+
         (records, in_flight)
     }
 
@@ -433,6 +436,7 @@ fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<Ledger
         let mut next = HashMap::new();
         let mut out = Vec::new();
         scan(dir, &postil_dir, prev, &mut next, &mut out);
+
         (next, out)
     };
     let (claude, codex, grok, agy) = std::thread::scope(|scope| {
@@ -440,6 +444,7 @@ fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<Ledger
         let h_codex = scope.spawn(|| run(scan_codex_dir, &codex_dir));
         let h_grok = scope.spawn(|| run(scan_grok_projects, &grok_dir));
         let agy = run(scan_antigravity_brain, &agy_dir);
+
         (
             h_claude.join().expect("claude scanner does not panic"),
             h_codex.join().expect("codex scanner does not panic"),
@@ -455,7 +460,9 @@ fn scan_home(home: &Path, cache: &mut HashMap<PathBuf, FileStamp>) -> Vec<Ledger
         next_cache.extend(part_cache);
         out.append(&mut part_out);
     }
+
     *cache = next_cache;
+
     out
 }
 
@@ -481,6 +488,7 @@ fn cached_or_parse(
     if !meta.is_file() {
         return Arc::from([]);
     }
+
     let modified = meta.modified().ok();
     let len = meta.len();
     let companions = companion_stamps(companions);
@@ -491,8 +499,10 @@ fn cached_or_parse(
     {
         let records = Arc::clone(&hit.records);
         next.insert(stamp_file.to_owned(), hit.clone());
+
         return records;
     }
+
     let fallback_ts = modified
         .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
@@ -503,6 +513,7 @@ fn cached_or_parse(
     if READ_FAILED.replace(false) {
         return records;
     }
+
     next.insert(
         stamp_file.to_owned(),
         FileStamp {
@@ -513,6 +524,7 @@ fn cached_or_parse(
             resume: None,
         },
     );
+
     records
 }
 
@@ -562,6 +574,7 @@ fn read_on<A: Clone + Default>(
         },
         oversize,
     );
+
     // No read goes on from a skipped transcript (`cached_resumable`): its cwd, on the first
     // line that has one, was read here.
     let resume = keep.then(|| Resume {
@@ -570,6 +583,7 @@ fn read_on<A: Clone + Default>(
         acc: before_partial.unwrap_or_else(|| acc.clone()),
         skipped,
     });
+
     (acc, skipped, resume)
 }
 
@@ -584,12 +598,14 @@ fn cached_resumable<A: Clone + Send + Sync + 'static>(
     parse: impl FnOnce(u64, Option<Resume<A>>, bool) -> (Vec<LedgerRecord>, Option<Resume<A>>),
 ) -> Arc<[LedgerRecord]> {
     use std::os::unix::fs::MetadataExt;
+
     let Ok(meta) = fs::metadata(path) else {
         return Arc::from([]);
     };
     if !meta.is_file() {
         return Arc::from([]);
     }
+
     let modified = meta.modified().ok();
     let len = meta.len();
     let file = (meta.dev(), meta.ino());
@@ -600,8 +616,10 @@ fn cached_resumable<A: Clone + Send + Sync + 'static>(
     {
         let records = Arc::clone(&hit.records);
         next.insert(path.to_owned(), hit.clone());
+
         return records;
     }
+
     let fallback_ts = modified
         .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
@@ -619,6 +637,7 @@ fn cached_resumable<A: Clone + Send + Sync + 'static>(
     if READ_FAILED.replace(false) {
         return records;
     }
+
     let resume = resume
         .map(|resume| Arc::new(Resume { file, ..resume }) as Arc<dyn std::any::Any + Send + Sync>);
     next.insert(
@@ -631,6 +650,7 @@ fn cached_resumable<A: Clone + Send + Sync + 'static>(
             resume,
         },
     );
+
     records
 }
 
@@ -679,6 +699,7 @@ fn normalize_cwd(cwd: &str) -> String {
             return real_base.join(rel).to_string_lossy().into_owned();
         }
     }
+
     cwd.to_owned()
 }
 
@@ -689,15 +710,18 @@ fn should_skip_cwd(cwd: &str, postil_dir: &Path) -> bool {
     if cwd.is_empty() {
         return false;
     }
+
     let path = Path::new(cwd);
     if path.starts_with(postil_dir) {
         return true;
     }
+
     let norm_cwd = Path::new(strip_macos_private(cwd));
     let norm_postil = postil_dir.to_str().map(strip_macos_private).map(Path::new);
     if norm_postil.is_some_and(|base| norm_cwd.starts_with(base)) {
         return true;
     }
+
     let mut prev_was_postil = false;
     for comp in path.components() {
         let part = comp.as_os_str().to_str();
@@ -706,6 +730,7 @@ fn should_skip_cwd(cwd: &str, postil_dir: &Path) -> bool {
         }
         prev_was_postil = part == Some(".postil");
     }
+
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
@@ -745,6 +770,7 @@ fn read_lines(
     mut oversize: impl FnMut(&mut dyn Read) -> Option<Vec<u8>>,
 ) -> u64 {
     use std::io::{Seek, SeekFrom};
+
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(error) => {
@@ -752,11 +778,13 @@ fn read_lines(
             if error.kind() != std::io::ErrorKind::NotFound {
                 READ_FAILED.set(true);
             }
+
             return start;
         }
     };
     let Ok(meta) = file.metadata() else {
         READ_FAILED.set(true);
+
         return start;
     };
     if !meta.is_file() {
@@ -764,8 +792,10 @@ fn read_lines(
     }
     if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
         READ_FAILED.set(true);
+
         return start;
     }
+
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     // The offset after the last whole line read.
@@ -791,6 +821,7 @@ fn read_lines(
                 let mut rest = line.as_slice().chain(UntilNewline(&mut reader));
                 oversize(&mut rest)
             };
+
             let Ok(ended) = skip_line(&mut reader) else {
                 READ_FAILED.set(true);
                 break;
@@ -802,6 +833,7 @@ fn read_lines(
                 };
                 whole = at;
             }
+
             if let Some(short) = short
                 && !visit(&short, ended)
             {
@@ -809,18 +841,21 @@ fn read_lines(
             }
             continue;
         }
+
         if ends {
             whole += read as u64;
         }
         if !visit(&line, ends) {
             break;
         }
+
         // Release peak line buffer capacity after giant transcript entries so the scanner stays
         // light.
         if line.capacity() > 64 * 1024 {
             line.shrink_to(64 * 1024);
         }
     }
+
     whole
 }
 
@@ -836,8 +871,10 @@ impl<R: BufRead> Read for UntilNewline<'_, R> {
             .iter()
             .position(|&byte| byte == b'\n')
             .unwrap_or(capped.len());
+
         out[..n].copy_from_slice(&capped[..n]);
         self.0.consume(n);
+
         Ok(n)
     }
 }
@@ -866,6 +903,7 @@ fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.len() > haystack.len() {
         return false;
     }
+
     let last_start = haystack.len() - needle.len();
     let mut i = 0;
     while i <= last_start {
@@ -879,6 +917,7 @@ fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
             return false;
         }
     }
+
     false
 }
 
@@ -889,14 +928,17 @@ fn read_small_json(path: &Path) -> Option<Value> {
             READ_FAILED.set(true);
         }
     };
+
     let meta = fs::metadata(path).map_err(failed).ok()?;
     if !meta.is_file() || meta.len() > MAX_JSON_FILE_BYTES {
         return None;
     }
+
     let file = File::open(path).map_err(failed).ok()?;
     if !file.metadata().map_err(failed).ok()?.is_file() {
         return None;
     }
+
     let mut bytes = Vec::new();
     file.take(MAX_JSON_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -905,6 +947,7 @@ fn read_small_json(path: &Path) -> Option<Value> {
     if bytes.len() as u64 > MAX_JSON_FILE_BYTES {
         return None;
     }
+
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -918,6 +961,7 @@ fn add_prompt_usage(acc: &mut PromptUsage, step: &PromptUsage) {
             *target = Some(target.unwrap_or(0).saturating_add(n));
         }
     };
+
     sum(&mut acc.input_tokens, step.input_tokens);
     sum(&mut acc.output_tokens, step.output_tokens);
     sum(&mut acc.cached_read_tokens, step.cached_read_tokens);
@@ -946,6 +990,7 @@ fn percent_decode_path(encoded: &str) -> String {
     if !encoded.contains('%') {
         return String::new();
     }
+
     let bytes = encoded.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut idx = 0;
@@ -958,9 +1003,11 @@ fn percent_decode_path(encoded: &str) -> String {
             idx += 3;
             continue;
         }
+
         out.push(bytes[idx]);
         idx += 1;
     }
+
     String::from_utf8(out)
         .ok()
         .filter(|s| s.starts_with('/'))

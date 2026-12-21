@@ -117,6 +117,7 @@ impl Server {
                 stderr_closed.recv_timeout(STDERR_GRACE).ok();
             })
         });
+
         let server = Self {
             child,
             stdin,
@@ -124,6 +125,7 @@ impl Server {
             stderr,
             next_id: 1,
         };
+
         // On failure `server` is dropped here, which stops the process.
         started.map(|()| server)
     }
@@ -142,10 +144,12 @@ impl Server {
             "capabilities": {},
             "clientInfo": { "name": "postil", "version": env!("CARGO_PKG_VERSION") },
         });
+
         let initialized: Initialized = self
             .request("initialize", &params, deadline)
             .and_then(read)
             .map_err(StartError::Failed)?;
+
         self.notify("notifications/initialized");
         let tools: ToolList = self
             .request("tools/list", &serde_json::json!({}), deadline)
@@ -158,7 +162,9 @@ impl Server {
         if missing.is_empty() {
             return Ok(());
         }
+
         let info = initialized.server_info;
+
         Err(StartError::Incompatible {
             missing,
             server: format!("{} {}", info.name, info.version),
@@ -185,6 +191,7 @@ impl Server {
         if result.is_error {
             return Err(CallError::Refused(text));
         }
+
         serde_json::from_str(&text)
             .map_err(|error| CallError::Unreadable(format!("hippius-mem's {name}: {error}")))
     }
@@ -200,9 +207,11 @@ impl Server {
         self.next_id += 1;
         let line =
             serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+
         // Anything still queued answers a request given up on: the next reply is this one's.
         while self.replies.try_recv().is_ok() {}
         let sent = self.send(&line);
+
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.replies.recv_timeout(left) {
@@ -213,6 +222,7 @@ impl Server {
                 Err(RecvTimeoutError::Timeout) => return Err(CallError::TimedOut),
                 Err(RecvTimeoutError::Disconnected) => {
                     let stderr = self.last_words();
+
                     return Err(if sent {
                         CallError::Exited { stderr }
                     } else {
@@ -589,6 +599,7 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel(16);
         read_replies(output, &sender);
         drop(sender);
+
         receiver.into_iter().collect()
     }
 
@@ -598,6 +609,7 @@ mod tests {
         output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n");
         output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n");
         output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{}}\n");
+
         // A number that is no request's id names none, and is no answer to the one waiting.
         output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":-1,\"result\":{}}\n");
         output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1.5,\"result\":{}}\n");
@@ -605,15 +617,19 @@ mod tests {
         output.extend_from_slice(
             b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}\n",
         );
+
         output.resize(
             output.len() + usize::try_from(LINE_LIMIT).unwrap() + 5,
             b' ',
         );
         output.extend_from_slice(b"\n{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"a\":1}}\n");
+
         // The last line, which the output's end ends instead of a line break, is still read.
         output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":2}");
+
         let replies = replies_to(&output);
         assert_eq!(replies.len(), 4, "{replies:?}");
+
         assert!(
             matches!(&replies[0], Reply { id: None, result: Err(CallError::Refused(m)) } if m == "parse error"),
             "{replies:?}"

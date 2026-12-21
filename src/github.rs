@@ -116,13 +116,16 @@ pub(crate) fn state(
             #[serde(default)]
             is_draft: Option<bool>,
         }
+
         let parsed: RawState = serde_json::from_str(trimmed).map_err(|source| Error::GitHub {
             command: "gh pr view".to_owned(),
             message: format!("invalid JSON: {source}"),
         })?;
         let pull_state = parse_pull_state(&parsed.state)?;
+
         return Ok((pull_state, parsed.is_draft));
     }
+
     Ok((parse_pull_state(trimmed)?, None))
 }
 
@@ -474,6 +477,7 @@ pub(crate) fn create_issue(
         args.push("--label");
         args.push(label);
     }
+
     let printed = run(program, dir, search_path, &args, Some(new.body))?;
     let url = issue_url(&printed).ok_or_else(|| Error::GitHub {
         command: "gh issue create".to_owned(),
@@ -522,6 +526,7 @@ pub(crate) fn edit_issue_body(
     let num = number.to_string();
     let args = ["issue", "edit", num.as_str(), "--body-file", "-"];
     drop(run(program, dir, search_path, &args, Some(body))?);
+
     Ok(())
 }
 
@@ -540,6 +545,7 @@ pub(crate) fn comment_issue(
     let num = number.to_string();
     let args = ["issue", "comment", num.as_str(), "--body-file", "-"];
     let printed = run(program, dir, search_path, &args, Some(body))?;
+
     Ok(printed.trim().to_owned())
 }
 
@@ -584,6 +590,7 @@ pub(crate) fn close_issue(
         reason.as_gh_arg(),
     ];
     drop(run(program, dir, search_path, &args, None)?);
+
     Ok(())
 }
 
@@ -636,6 +643,7 @@ pub(crate) fn check_repo_events_etag(
         args.push("-H");
         args.push(&header_value);
     }
+
     match run(program, dir, search_path, &args, None) {
         Ok(stdout) => parse_events_etag_response(&stdout),
         // `gh api` exits non-zero for any status above 299, 304 included.
@@ -678,6 +686,7 @@ fn parse_events_etag_response(raw: &str) -> EtagCheck {
     if is_not_modified_status(status_line.trim()) {
         return EtagCheck::Unchanged;
     }
+
     let mut etag = None;
     for line in lines {
         let trimmed = line.trim();
@@ -694,6 +703,7 @@ fn parse_events_etag_response(raw: &str) -> EtagCheck {
             break;
         }
     }
+
     EtagCheck::Changed(etag)
 }
 
@@ -724,6 +734,7 @@ pub(crate) fn list_issues(program: &Path, dir: &Path, search_path: &OsStr) -> Re
         ISSUE_FIELDS,
     ];
     let stdout = run(program, dir, search_path, &args, None)?;
+
     parse_issues_json(&stdout).map_err(|message| Error::GitHub {
         command: "gh issue list".to_owned(),
         message,
@@ -748,6 +759,7 @@ pub(crate) fn list_prs(program: &Path, dir: &Path, search_path: &OsStr) -> Resul
         "number,title,body,url,labels,assignees,author,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,mergeable,reviewDecision,statusCheckRollup,additions,deletions,changedFiles,createdAt,updatedAt",
     ];
     let stdout = run(program, dir, search_path, &args, None)?;
+
     parse_prs_json(&stdout).map_err(|message| Error::GitHub {
         command: "gh pr list".to_owned(),
         message,
@@ -789,6 +801,7 @@ pub(crate) fn graphql(
         .then(|| serde_json::from_slice::<Value>(&exit.stdout).ok())
         .flatten()
         .filter(|reply| reply.get("data").is_some() || reply.get("errors").is_some());
+
     reply.ok_or_else(|| {
         let stderr = String::from_utf8_lossy(&exit.stderr);
         let said = message_end(stderr.trim());
@@ -864,6 +877,7 @@ pub(crate) fn pr_head(
             .filter(|text| !text.is_empty())
             .map(str::to_owned)
     };
+
     Ok(PrHead {
         oid: text("headRefOid"),
         branch: text("headRefName"),
@@ -879,12 +893,14 @@ pub(crate) fn pr_head(
 pub(crate) fn pr_number_from_url(url: &str) -> Option<u64> {
     let trimmed = url.trim();
     url_host(trimmed)?;
+
     let mut parts = trimmed.split('/').skip(3);
     let (owner, name, pull, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
     if owner.is_empty() || name.is_empty() {
         return None;
     }
     let number = number.split(['?', '#']).next()?.parse::<u64>().ok()?;
+
     (pull == "pull" && number >= 1).then_some(number)
 }
 
@@ -897,6 +913,7 @@ fn validate_pr_target(target: &str) -> Result<&str> {
             "invalid PR target {target:?}: expected a positive PR number or https://.../pull/<n> URL"
         )));
     }
+
     Ok(trimmed)
 }
 
@@ -908,11 +925,13 @@ fn pr_target_here(program: &Path, dir: &Path, search_path: &OsStr, target: &str)
     if trimmed.parse::<u64>().is_ok() {
         return Ok(trimmed.to_owned());
     }
+
     let named = url_host(trimmed).and_then(|host| {
         let mut parts = trimmed.split('/').skip(3);
         let (owner, name, pull, number) =
             (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
         let number = number.split(['?', '#']).next()?.parse::<u64>().ok()?;
+
         (pull == "pull" && number >= 1).then(|| (host, format!("{owner}/{name}"), number))
     });
     let Some((host, slug, number)) = named else {
@@ -920,6 +939,7 @@ fn pr_target_here(program: &Path, dir: &Path, search_path: &OsStr, target: &str)
             "invalid PR target {target:?}: expected https://<host>/<owner>/<repo>/pull/<n>"
         )));
     };
+
     let here = resolve_repo(program, dir, search_path)?;
     let same = |slug: &str| here.slug.eq_ignore_ascii_case(slug);
     let ours = here.host.eq_ignore_ascii_case(host)
@@ -931,6 +951,7 @@ fn pr_target_here(program: &Path, dir: &Path, search_path: &OsStr, target: &str)
             here.host, here.slug
         )));
     }
+
     Ok(number.to_string())
 }
 
@@ -954,6 +975,7 @@ fn renamed_to(
     if !plain || slug.matches('/').count() != 1 {
         return None;
     }
+
     let path = format!("repos/{slug}");
     let args = ["api", &path, "--hostname", host, "--jq", ".html_url"];
     let url = run(program, dir, search_path, &args, None).ok()?;
@@ -962,6 +984,7 @@ fn renamed_to(
     let rest = &url[url.find(now)? + now.len()..];
     let mut parts = rest.trim_start_matches('/').split('/');
     let (owner, name) = (parts.next()?, parts.next()?);
+
     (!owner.is_empty() && !name.is_empty() && parts.next().is_none())
         .then(|| format!("{owner}/{name}"))
 }
@@ -975,6 +998,7 @@ pub(crate) fn pr_ready(program: &Path, dir: &Path, search_path: &OsStr, url: &st
     let target = pr_target_here(program, dir, search_path, url)?;
     let args = ["pr", "ready", &target];
     drop(run(program, dir, search_path, &args, None)?);
+
     Ok(())
 }
 
@@ -1007,7 +1031,9 @@ pub(crate) fn pr_merge(
     if let Some(head) = head.map(str::trim).filter(|head| !head.is_empty()) {
         args.extend(["--match-head-commit", head]);
     }
+
     drop(run(program, dir, search_path, &args, None)?);
+
     Ok(())
 }
 
@@ -1026,6 +1052,7 @@ pub(crate) fn pr_checks(
     let target = pr_target_here(program, dir, search_path, target)?;
     let args = ["pr", "view", &target, "--json", "statusCheckRollup"];
     let val = pr_view_json(&run(program, dir, search_path, &args, None)?)?;
+
     Ok(parse_checks(val.get("statusCheckRollup")))
 }
 
@@ -1069,6 +1096,7 @@ pub(crate) fn run_failed_log(
     if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
         return Err(Error::BadRequest(format!("invalid run_id {run_id:?}")));
     }
+
     let args = ["run", "view", trimmed, "--log-failed"];
     // Only its end is kept, so a log past what `gh` output may hold still gives that end.
     let raw = run_keeping(
@@ -1082,7 +1110,9 @@ pub(crate) fn run_failed_log(
     if raw.len() <= MAX_CHECK_LOG_BYTES {
         return Ok(raw);
     }
+
     let start = raw.ceil_char_boundary(raw.len() - MAX_CHECK_LOG_BYTES);
+
     Ok(format!("... (log truncated) ...\n{}", &raw[start..]))
 }
 
@@ -1105,6 +1135,7 @@ pub(crate) fn pr_comments(
             .join()
             .expect("the inline comments thread does not panic")?;
         out.extend(conversation?);
+
         Ok(out)
     })
 }
@@ -1123,6 +1154,7 @@ fn fetch_inline_pr_comments(
         command: "gh api".to_owned(),
         message: format!("the inline comments of #{number} did not read as lists"),
     })?;
+
     Ok(pages
         .into_iter()
         .filter_map(|item| {
@@ -1177,6 +1209,7 @@ fn fetch_conversation_pr_comments(
     let num = number.to_string();
     let args = ["pr", "view", &num, "--json", "comments,reviews"];
     let val = pr_view_json(&run(program, dir, search_path, &args, None)?)?;
+
     Ok(parse_conversation_pr_comments(&val))
 }
 
@@ -1288,6 +1321,7 @@ pub(crate) fn pr_detail(
         });
         let inline_handle =
             scope.spawn(move || fetch_inline_pr_comments(program, dir, search_path, number));
+
         let args = [
             "pr",
             "view",
@@ -1302,6 +1336,7 @@ pub(crate) fn pr_detail(
         let inline = inline_handle
             .join()
             .expect("the inline comments thread does not panic");
+
         (view_res, diff_res, inline)
     });
     let val = pr_view_json(&view_res?)?;
@@ -1313,6 +1348,7 @@ pub(crate) fn pr_detail(
     };
     comments.extend(parse_conversation_pr_comments(&val));
     let checks = parse_checks(val.get("statusCheckRollup"));
+
     Ok(GhPrDetail {
         number: val.get("number").and_then(Value::as_u64).unwrap_or(number),
         title: str_field("title"),
@@ -1426,6 +1462,7 @@ fn parse_checks(rollup: Option<&Value>) -> Vec<GhCheck> {
             workflow_name: text(entry, "workflowName"),
         });
     }
+
     out
 }
 
@@ -1436,6 +1473,7 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
     if items.is_empty() {
         return String::new();
     }
+
     let (mut saw_pending, mut saw_failure, mut saw_pass) = (false, false, false);
     // Pending on someone's approval (a deployment's protection rule): it may wait for days,
     // and hides no failure meanwhile.
@@ -1458,6 +1496,7 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
             }
             continue;
         }
+
         let state = non_empty("conclusion")
             .or_else(|| non_empty("state"))
             .unwrap_or("");
@@ -1468,6 +1507,7 @@ fn summarize_checks(rollup: Option<&Value>) -> String {
             CheckOutcome::Neither => {}
         }
     }
+
     // Failing only once the checks settle: one that fails while others run is reported with
     // them all, so a fix sees every failure and its log is of a finished run. A check that
     // waits on an approval is not running, and does not hold a failure back.
@@ -1527,10 +1567,12 @@ fn run_keeping(
         command: format!("gh {}", args[..args.len().min(2)].join(" ")),
         message,
     };
+
     let exit = run_exit(program, dir, search_path, args, input, keep)?;
     let Some(status) = exit.status else {
         return Err(failed("could not wait for it to exit".to_owned()));
     };
+
     let stdout = String::from_utf8_lossy(&exit.stdout).into_owned();
     // A failure says why first, though it printed too much as well (a diff cut off by a 502):
     // its words, then what it printed. Output that long is no message, and is left out of one;
@@ -1545,14 +1587,17 @@ fn run_keeping(
             (true, false) => out.into_owned(),
             (true, true) => format!("exited with status {status}"),
         };
+
         return Err(failed(combined));
     }
+
     if exit.cut && matches!(keep, Keep::Head(_)) {
         return Err(failed(format!(
             "it printed more than {} MiB",
             MAX_GH_OUTPUT / (1024 * 1024)
         )));
     }
+
     Ok(stdout)
 }
 
@@ -1596,6 +1641,7 @@ fn run_exit(
         stderr: Some(Keep::Head(max_output())),
         end_group: false,
     };
+
     match child::run(&mut command, input.map(str::as_bytes), &limits, None) {
         child::Outcome::Exited(exit) => Ok(exit),
         child::Outcome::NotStarted(error) => Err(failed(error.to_string())),

@@ -250,12 +250,14 @@ where
     let Ok(agent) = serde_json::from_str::<Value>(raw.get()) else {
         return Ok(SessionCapabilities::default());
     };
+
     let session = agent.get("sessionCapabilities");
     let offers = |name: &str| {
         session
             .and_then(|session| session.get(name))
             .is_some_and(Value::is_object)
     };
+
     Ok(SessionCapabilities {
         load: agent.get("loadSession").and_then(Value::as_bool) == Some(true),
         resume: offers("resume"),
@@ -413,6 +415,7 @@ pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
             .iter()
             .filter(|option| has(option, "type", "select"))
     };
+
     let select = selects()
         .find(|option| has(option, "category", "model"))
         .or_else(|| selects().find(|option| has(option, "id", "model")))?;
@@ -423,6 +426,7 @@ pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+
     let entries = select.get("options").and_then(Value::as_array);
     let read = |entry: &Value| ModelOption::deserialize(entry).ok();
     let options = entries
@@ -435,6 +439,7 @@ pub(crate) fn model_config(options: &[Value]) -> Option<ModelConfig> {
             },
         )
         .collect();
+
     Some(ModelConfig {
         id,
         current,
@@ -454,6 +459,7 @@ pub(crate) fn mode_config(options: &[Value]) -> Option<(String, Option<String>, 
             .iter()
             .filter(|option| has(option, "type", "select"))
     };
+
     let select = selects()
         .find(|option| has(option, "category", "mode"))
         .or_else(|| selects().find(|option| has(option, "id", "mode")))?;
@@ -470,6 +476,7 @@ pub(crate) fn mode_config(options: &[Value]) -> Option<(String, Option<String>, 
         .filter_map(|option| option.get("value").and_then(Value::as_str))
         .map(str::to_owned)
         .collect();
+
     Some((id, current, values))
 }
 
@@ -486,6 +493,7 @@ pub(crate) fn session_modes(modes: &Value) -> Option<(Option<String>, Vec<String
         .filter_map(|mode| mode.get("id").and_then(Value::as_str))
         .map(str::to_owned)
         .collect();
+
     Some((current, ids))
 }
 
@@ -614,6 +622,7 @@ impl NewSessionResult {
         fn given(model: Option<&str>) -> Option<&str> {
             model.map(str::trim).filter(|model| !model.is_empty())
         }
+
         let from_config = self.model_config().and_then(|config| config.current);
         let from_models = self
             .models
@@ -629,6 +638,7 @@ impl NewSessionResult {
                 })
                 .and_then(Value::as_str)
         };
+
         given(from_config.as_deref())
             .or_else(|| given(from_models))
             .or_else(|| given(from_meta()))
@@ -670,6 +680,7 @@ impl PromptResult {
         if let Some(usage) = self.usage.filter(|u| *u != PromptUsage::default()) {
             return Some(usage);
         }
+
         let count = |keys: &[&str]| self.meta_count(keys);
         let usage = PromptUsage {
             input_tokens: count(&["inputTokens", "input_tokens"]),
@@ -683,6 +694,7 @@ impl PromptResult {
             ]),
             total_tokens: count(&["totalTokens", "total_tokens"]),
         };
+
         (usage != PromptUsage::default()).then_some(usage)
     }
 
@@ -1125,6 +1137,7 @@ mod tests {
                 serde_json::from_str(&format!(r#"{{"protocolVersion": 1{meta}}}"#)).unwrap();
             reply.grok
         };
+
         assert!(read(
             r#", "_meta": {"grokShell": true, "agentVersion": "1.0.116"}"#
         ));
@@ -1150,6 +1163,7 @@ mod tests {
                 "options": values.iter().map(|value| serde_json::json!({ "value": value, "name": value })).collect::<Vec<_>>(),
             })
         };
+
         let model = serde_json::json!({
             "id": "model", "category": "model", "type": "select", "currentValue": "m",
             "options": [{ "value": "default", "name": "Default" }],
@@ -1163,6 +1177,7 @@ mod tests {
         ];
         let agy = ["default", "accept-edits", "auto", "plan"];
         let codex = ["read-only", "auto", "full-access"];
+
         // The mode to set, as `(select id, value)`, where the session is on another.
         let asks = |options: &[Value], read_only| {
             asking_mode(options, None, read_only)
@@ -1173,11 +1188,13 @@ mod tests {
                 })
         };
         let mode = |value: &'static str| Some(("mode".to_owned(), value));
+
         for current in ["auto", "bypassPermissions", "acceptEdits", "plan"] {
             let options = [model.clone(), select("mode", "mode", current, &claude)];
             assert_eq!(asks(&options, false), mode("default"), "{current}");
             assert_eq!(asks(&options, true), mode("default"), "{current}");
         }
+
         assert_eq!(
             asks(&[select("mode", "mode", "default", &claude)], false),
             None
@@ -1202,6 +1219,7 @@ mod tests {
             ),
             None
         );
+
         // The model select's `default` is no mode; one found by its id alone is.
         assert_eq!(asks(std::slice::from_ref(&model), false), None);
         assert_eq!(
@@ -1232,6 +1250,7 @@ mod tests {
             "bypassPermissions",
             &["default", "acceptEdits", "bypassPermissions"],
         );
+
         assert_eq!(
             asking_mode(&[], Some(&claude), false),
             Some(AskingMode {
@@ -1240,10 +1259,12 @@ mod tests {
                 current: Some("bypassPermissions".to_owned()),
             })
         );
+
         let codex = modes("full-access", &["read-only", "auto", "full-access"]);
         let read_only = asking_mode(&[], Some(&codex), true).unwrap();
         assert_eq!(read_only.wanted, "read-only");
         assert!(read_only.drifted());
+
         let on_it = asking_mode(&[], Some(&modes("default", &["default"])), false).unwrap();
         assert!(!on_it.drifted());
         assert_eq!(
@@ -1258,6 +1279,7 @@ mod tests {
             asking_mode(&[], Some(&serde_json::json!("auto")), false),
             None
         );
+
         let select = serde_json::json!({
             "id": "mode", "category": "mode", "type": "select", "currentValue": "build",
             "options": [{ "value": "build", "name": "Build" }, { "value": "plan", "name": "Plan" }],
@@ -1273,6 +1295,7 @@ mod tests {
         let mode = read(
             r#"{"sessionId": "S1", "update": {"sessionUpdate": "current_mode_update", "currentModeId": "auto"}}"#,
         );
+
         assert_eq!(mode.session_id.as_deref(), Some("S1"));
         assert_eq!(
             mode.update,
@@ -1280,6 +1303,7 @@ mod tests {
                 current_mode_id: Some("auto".to_owned())
             }
         );
+
         let odd =
             read(r#"{"update": {"sessionUpdate": "current_mode_update", "currentModeId": 3}}"#);
         assert_eq!(odd.session_id, None);
@@ -1289,6 +1313,7 @@ mod tests {
                 current_mode_id: None
             }
         );
+
         let options = read(
             r#"{"sessionId": "S1", "update": {"sessionUpdate": "config_option_update", "configOptions": [{"id": "mode", "type": "select", "currentValue": "auto", "options": []}]}}"#,
         );
@@ -1323,6 +1348,7 @@ mod tests {
             close: true,
             delete: false,
         };
+
         assert_eq!(
             read(serde_json::json!({"sessionCapabilities": {"delete": {}}})),
             SessionCapabilities {
@@ -1342,6 +1368,7 @@ mod tests {
             })),
             all
         );
+
         // Each one stands alone.
         assert_eq!(
             read(serde_json::json!({"loadSession": true})),
@@ -1412,6 +1439,7 @@ mod tests {
             .unwrap()
         };
         let current = |config, models, meta| session(config, models, meta).current_model();
+
         assert_eq!(current(" opus ", "sonnet", "x").as_deref(), Some("opus"));
         assert_eq!(current("", "sonnet", "x").as_deref(), Some("sonnet"));
         assert_eq!(current("  ", " ", "grok-5").as_deref(), Some("grok-5"));
@@ -1424,6 +1452,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "stopReason": "end_turn", "usage": usage }))
                 .unwrap()
         };
+
         // A count as a string is read; a negative or fractional one is unknown.
         let usage = read(serde_json::json!({
             "inputTokens": "22137",
@@ -1440,6 +1469,7 @@ mod tests {
                 ..PromptUsage::default()
             })
         );
+
         // Not an object at all: no usage, and the turn's stop reason still reads.
         let odd = read(serde_json::json!("lots"));
         assert_eq!(odd.stop_reason, StopReason::EndTurn);
@@ -1483,6 +1513,7 @@ mod tests {
                 ..PromptUsage::default()
             })
         );
+
         let cost = standard.turn_cost().unwrap();
         assert!((cost.amount - 0.005).abs() < 1e-9);
         assert_eq!(cost.currency, "USD");
@@ -1514,6 +1545,7 @@ mod tests {
                 total_tokens: Some(22251),
             })
         );
+
         let grok_cost = grok.turn_cost().unwrap();
         assert!((grok_cost.amount - 0.014_437_08).abs() < 1e-12);
 
@@ -1556,6 +1588,7 @@ mod tests {
                 total_tokens: Some(15),
             })
         );
+
         let fallback_cost = fallback.turn_cost().unwrap();
         assert!((fallback_cost.amount - 0.025).abs() < 1e-12);
     }

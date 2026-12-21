@@ -17,9 +17,11 @@ impl TempDir {
     /// `name` must differ between tests: they run in parallel in one process.
     pub(crate) fn new(name: &str) -> Self {
         sweep_leftovers();
+
         let dir = std::env::temp_dir().join(format!("postil-{}-tmp-{name}", std::process::id()));
         drop(fs::remove_dir_all(&dir));
         fs::create_dir_all(&dir).expect("the temporary directory is writable");
+
         Self(dir)
     }
 
@@ -69,6 +71,7 @@ fn remove_leftovers(dir: &Path, running: &std::collections::HashSet<u32>) {
         let Some(name) = name.to_str() else {
             continue;
         };
+
         // The fake agent's sessions of before they were named for their test process.
         let unowned = name.starts_with("postil-fake-sessions-");
         let gone = leftover_pid(name).is_some_and(|pid| !running.contains(&pid));
@@ -79,6 +82,7 @@ fn remove_leftovers(dir: &Path, running: &std::collections::HashSet<u32>) {
         if !(unowned || gone) || !settled {
             continue;
         }
+
         // A link is removed, never what it points at.
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             drop(fs::remove_dir_all(entry.path()));
@@ -102,6 +106,7 @@ fn leftover_pid(name: &str) -> Option<u32> {
             .then(|| part.parse().ok())
             .flatten()
     };
+
     let rest = name.strip_prefix("postil-")?;
     let (first, after) = rest.split_once('-')?;
     if let Some(pid) = pid(first) {
@@ -111,9 +116,11 @@ fn leftover_pid(name: &str) -> Option<u32> {
             .is_some_and(|byte| !byte.is_ascii_digit())
             .then_some(pid);
     }
+
     if !LEFTOVER_KINDS.contains(&first) {
         return None;
     }
+
     after.split('-').find_map(pid)
 }
 
@@ -131,11 +138,13 @@ fn running_pids() -> Option<std::collections::HashSet<u32>> {
     if !output.status.success() {
         return None;
     }
+
     let mut pids: std::collections::HashSet<u32> = String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
         .filter_map(|pid| pid.parse().ok())
         .collect();
     pids.insert(std::process::id());
+
     Some(pids)
 }
 
@@ -161,6 +170,7 @@ pub(crate) fn read_fifo(path: &Path, wait: Duration) -> String {
     // and the wait is bounded here. A read still blocked after a timeout ends with the test
     // process.
     thread::spawn(move || drop(sender.send(fs::read_to_string(fifo))));
+
     receiver
         .recv_timeout(wait)
         .unwrap_or_else(|_| panic!("nothing wrote {} in {wait:?}", path.display()))
@@ -175,6 +185,7 @@ pub(crate) fn skip_as_root() -> bool {
     if root {
         eprintln!("skipped: running as root, which file modes do not stop");
     }
+
     root
 }
 
@@ -206,6 +217,7 @@ mod tests {
         assert_eq!(leftover_pid("postil-cli-10595-3-config"), Some(10595));
         assert_eq!(leftover_pid("postil-window-repo-77"), Some(77));
         assert_eq!(leftover_pid("postil-notes-12-bytes"), Some(12));
+
         // Not a test's, or no pid in it.
         assert_eq!(leftover_pid("main-00015c"), None);
         assert_eq!(leftover_pid("postil-42-fake-sessions-0a1b.json"), Some(42));
@@ -213,6 +225,7 @@ mod tests {
         assert_eq!(leftover_pid("postil-no-such-folder"), None);
         assert_eq!(leftover_pid("postil-12345678-x"), None);
         assert_eq!(leftover_pid("other-123-x"), None);
+
         // Another program's, or the engineer's, `postil-` entry with digits in its name.
         assert_eq!(leftover_pid("postil-2026-12-21.log"), None);
         assert_eq!(leftover_pid("postil-backup-2024"), None);
@@ -250,6 +263,7 @@ mod tests {
         make("main-00015c", true, true);
         make("postil-no-pid", true, true);
         make("postil-backup-11", true, true);
+
         // A link of a gone process's name, made now: kept, as what it points at.
         let target = dir.join("kept-target");
         fs::create_dir(&target).unwrap();

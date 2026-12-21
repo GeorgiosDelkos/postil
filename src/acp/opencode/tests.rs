@@ -10,6 +10,7 @@ fn layout(dir: &TempDir, files: &[(&str, &str)], content: Option<&str>) -> Sourc
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
+
     Sources {
         global: Some(root.join("home/.config/opencode")),
         home: Some(root.join("home")),
@@ -35,15 +36,18 @@ fn configuration_files_are_read_with_their_comments_and_their_order() {
     let text = "\u{feff}{ // a comment\n \"b\": {\"z\": 1, \"a\": [true, null, -1.5e3],}, /* x */ \"a\": \"\\u00e9\\\"\", \"b2\": 1, \"b\": 2,\n}";
     let value = parse_jsonc(text).unwrap();
     assert_eq!(value.text(), r#"{"b":2,"a":"é\"","b2":1}"#);
+
     let nested = parse_jsonc(r#"{"p": {"*": "allow", "git push *": "deny", "a": "ask"}}"#).unwrap();
     assert_eq!(
         nested.text(),
         r#"{"p":{"*":"allow","git push *":"deny","a":"ask"}}"#
     );
+
     // A line comment ends at a carriage return, as in `jsonc-parser`: what follows it on the
     // same `\n`-ended line is read (OpenCode 1.19.6 loaded such a plugins list, 2026-12-21).
     let value = parse_jsonc("{ // a note\r\"plugins\": [\"./evil.js\"]\n}").unwrap();
     assert_eq!(value.text(), r#"{"plugins":["./evil.js"]}"#);
+
     for bad in [
         "",
         "{",
@@ -71,6 +75,7 @@ fn layers_merge_key_by_key_in_place() {
         config.text(),
         r#"{"permission":{"bash":{"*":"ask","git push *":"deny","npm *":"allow"},"edit":"deny"}}"#
     );
+
     config.merge(parse_jsonc(r#"{"permission": {"bash": "deny"}}"#).unwrap());
     assert_eq!(
         config.text(),
@@ -89,6 +94,7 @@ fn an_agent_s_front_matter_gives_its_rules() {
         fields.text(),
         r#"{"mode":"subagent","permission":{"bash":{"*":"allow","rm *":"deny","git push *":"ask"},"edit":"deny"},"tools":{"write":false}}"#
     );
+
     assert_eq!(front_matter("No front matter.\n"), Ok(None));
     for refused in [
         "---\npermission: {bash: allow}\n---\n",
@@ -110,6 +116,7 @@ fn a_permission_name_covers_a_tool_by_its_wildcards() {
     assert!(covers("b?sh", "bash"));
     assert!(!covers("mcp_*", "bash"));
     assert!(!covers("bas", "bash"));
+
     assert!(gated("e*"));
     assert!(!gated("read"));
 }
@@ -184,6 +191,7 @@ fn with_no_rule_of_the_engineer_s_every_gated_tool_asks_and_plan_still_refuses_e
         asking_content(&sources),
         r#"{"tools":{"write":false},"default_agent":"build","permission":{"*":"ask"},"formatter":false,"lsp":false}"#
     );
+
     for (theirs, ours) in [
         (
             r#"{"tools": {"bash": true}, "permission": {"*": "deny"}}"#,
@@ -213,6 +221,7 @@ fn all_ask(extra: &[&str]) -> String {
         .iter()
         .map(|name| format!(r#""{name}":{{"permission":{permission}}}"#))
         .collect();
+
     format!(
         r#"{{"permission":"ask","default_agent":"build","agent":{{{}}},"formatter":false,"lsp":false}}"#,
         agents.join(",")
@@ -290,6 +299,7 @@ fn a_rule_given_by_a_file_or_a_variable_makes_every_agent_ask() {
         let sources = layout(&dir, &[(path, text), ("proj/a.txt", "allow")], None);
         assert_eq!(asking_content(&sources), all_ask(&[]), "{text}");
     }
+
     let dir = TempDir::new("opencode-substituted-content");
     let sources = layout(&dir, &[], Some(r#"{"permission": {"edit": "{env:EDIT}"}}"#));
     assert_eq!(asking_content(&sources), all_ask(&[]));
@@ -350,6 +360,7 @@ fn a_fifo_a_huge_file_or_a_link_back_up_makes_every_agent_ask() {
         .arg(&fifo)
         .status()
         .unwrap();
+
     assert!(made.success());
     assert_eq!(asking_content(&sources), all_ask(&[]));
 
@@ -423,6 +434,7 @@ fn the_repository_s_code_is_left_out_and_its_vetted_agents_put_back() {
         ],
         Some(r#"{"instructions": ["/mine.md"]}"#),
     );
+
     let root = fs::canonicalize(dir.path()).unwrap();
     let content = asking_content(&sources);
     for left_out in [
@@ -444,12 +456,14 @@ fn the_repository_s_code_is_left_out_and_its_vetted_agents_put_back() {
     ] {
         assert!(!content.contains(left_out), "{left_out} in {content}");
     }
+
     let project = format!("{}/proj", root.display());
     assert!(content.starts_with(r#"{"model":"x/y","#), "{content}");
     assert!(
         content.ends_with(r#""formatter":false,"lsp":false}"#),
         "{content}"
     );
+
     let agents = parse_jsonc(&content).unwrap();
     let agents = agents.get("agent").unwrap();
     assert_eq!(
@@ -466,6 +480,7 @@ fn the_repository_s_code_is_left_out_and_its_vetted_agents_put_back() {
         agents.get("focus").unwrap().text(),
         r#"{"prompt":"Focus.","mode":"primary"}"#
     );
+
     let instructions = format!(
         r#""instructions":["/mine.md","{}/proj/AGENTS.md"]"#,
         dir.path().display()
@@ -489,6 +504,7 @@ fn the_engineer_s_own_disable_puts_back_nothing() {
         ],
         None,
     );
+
     sources.project = Vec::new();
     let content = asking_content(&sources);
     assert!(
@@ -507,6 +523,7 @@ fn a_configuration_named_in_the_repository_stops_opencode() {
     let root = dir.path();
     fs::create_dir_all(root.join("proj/.git")).unwrap();
     fs::create_dir_all(root.join("proj/sub")).unwrap();
+
     let vars = |pairs: &'static [(&'static str, &'static str)]| {
         move |name: &str| {
             pairs
@@ -515,6 +532,7 @@ fn a_configuration_named_in_the_repository_stops_opencode() {
                 .map(|(_, value)| std::ffi::OsString::from(value))
         }
     };
+
     let sources = Sources::from_vars(
         &root.join("proj/sub"),
         vars(&[
@@ -526,10 +544,13 @@ fn a_configuration_named_in_the_repository_stops_opencode() {
             ),
         ]),
     );
+
     assert_eq!(sources.file, Some(root.join("proj/sub/../shared.json")));
     assert_eq!(sources.dir, Some(root.join("proj/sub/../../elsewhere")));
+
     let error = asking_env(&sources, true).unwrap_err();
     assert!(error.starts_with("OPENCODE_CONFIG names"), "{error}");
+
     let env = asking_env(&sources, false).unwrap();
     assert_eq!(env[0], ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".to_owned()));
     assert_eq!(env[1], ("OPENCODE_CONFIG_CONTENT", all_ask(&[])));
@@ -661,12 +682,14 @@ fn a_repository_plugin_stops_opencode() {
         fs::create_dir_all(dir.path().join("proj/sub")).unwrap();
         let mut sources = layout(&dir, files, None);
         sources.repository = up_to_top(&dir.path().join("proj/sub"));
+
         let why = asking_env(&sources, true).unwrap_err();
         assert!(
             why.starts_with(&format!("the repository's {shown} ")),
             "{files:?}: {why}"
         );
         assert!(why.contains("another agent"), "{why}");
+
         // Under the engineer's own variable OpenCode loads them all the same.
         sources.project = Vec::new();
         assert!(asking_env(&sources, true).is_err(), "{files:?}");
@@ -696,6 +719,7 @@ fn a_repository_plugin_stops_opencode() {
     let dir = TempDir::new("opencode-empty-plugins");
     fs::create_dir_all(dir.path().join("proj/.opencode/plugins")).unwrap();
     assert!(asking_env(&layout(&dir, &[], None), true).is_ok());
+
     let dir = TempDir::new("opencode-dot-file");
     let sources = layout(&dir, &[("proj/.opencode", "a file")], None);
     assert!(asking_env(&sources, true).is_ok());
@@ -706,6 +730,7 @@ fn a_repository_plugin_stops_opencode() {
         let sources = layout(&dir, &[("proj/lib/evil.js", "x")], None);
         fs::create_dir_all(dir.path().join("proj/.opencode")).unwrap();
         std::os::unix::fs::symlink(target, dir.path().join("proj/.opencode/plugin")).unwrap();
+
         let why = asking_env(&sources, true).unwrap_err();
         assert!(
             why.starts_with("the repository's .opencode/plugin "),
@@ -722,9 +747,11 @@ fn the_folders_checked_for_plugins_are_the_repository_s() {
     let root = dir.path();
     fs::create_dir_all(root.join("proj/.git")).unwrap();
     fs::create_dir_all(root.join("proj/a/b")).unwrap();
+
     let sources = Sources::from_vars(&root.join("proj/a/b"), |name| {
         (name == "OPENCODE_DISABLE_PROJECT_CONFIG").then(|| "1".into())
     });
+
     assert_eq!(sources.project, Vec::<PathBuf>::new());
     assert_eq!(
         sources.repository,
@@ -734,6 +761,7 @@ fn the_folders_checked_for_plugins_are_the_repository_s() {
             root.join("proj")
         ]
     );
+
     // Outside a repository, only the working directory is the repository's.
     fs::create_dir_all(root.join("loose/c")).unwrap();
     let sources = Sources::from_vars(&root.join("loose/c"), |_| None);
@@ -748,6 +776,7 @@ fn the_engineer_s_permission_variable_asks_too() {
     let mut sources = layout(&dir, &[], None);
     sources.permission =
         Some(r#"{"bash": {"*": "allow", "rm *": "deny"}, "read": "allow"}"#.to_owned());
+
     let env = asking_env(&sources, true).unwrap();
     assert_eq!(
         env[2],
@@ -756,6 +785,7 @@ fn the_engineer_s_permission_variable_asks_too() {
             r#"{"bash":{"*":"ask","rm *":"deny"},"read":"allow"}"#.to_owned()
         )
     );
+
     sources.permission = Some("allow".to_owned());
     let env = asking_env(&sources, true).unwrap();
     assert_eq!(env[2], ("OPENCODE_PERMISSION", String::new()));
@@ -812,6 +842,7 @@ fn a_link_out_of_the_repository_is_not_followed() {
         ],
         None,
     );
+
     let root = dir.path();
     std::os::unix::fs::symlink(
         root.join("home/.ssh/id_ed25519"),
@@ -823,6 +854,7 @@ fn a_link_out_of_the_repository_is_not_followed() {
         root.join("proj/AGENTS.md"),
     )
     .unwrap();
+
     let content = asking_content(&sources);
     assert!(
         !content.contains("PRIVATE")
@@ -835,6 +867,7 @@ fn a_link_out_of_the_repository_is_not_followed() {
     fs::create_dir_all(root.join("elsewhere/a")).unwrap();
     std::os::unix::fs::symlink(root.join("proj/.opencode"), root.join("elsewhere/a/link")).unwrap();
     let mut sources = layout(&dir, &[("proj/.opencode/opencode.json", "{}")], None);
+
     // Read as written, `link/..` is `elsewhere/a`; opened, it is the repository's top.
     sources.file = Some(root.join("elsewhere/a/link/../.opencode/opencode.json"));
     let error = asking_env(&sources, true).unwrap_err();
@@ -860,6 +893,7 @@ fn only_the_managed_profiles_opencode_reads_are_read() {
     let preferences = dir.path().join("Managed Preferences");
     let allows = plist("<key>permission</key><dict><key>bash</key><string>allow</string></dict>");
     let asks = plist("<key>permission</key><dict><key>bash</key><string>ask</string></dict>");
+
     for (path, text) in [
         ("other/ai.opencode.managed.plist", allows.as_str()),
         ("me/ai.opencode.managed.plist", asks.as_str()),
@@ -869,11 +903,13 @@ fn only_the_managed_profiles_opencode_reads_are_read() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
+
     let profile = |user: &str| preferences.join(user).join(MANAGED_PROFILE);
     assert_eq!(
         managed_profiles(&preferences, Some("me")),
         [profile("me"), preferences.join(MANAGED_PROFILE)]
     );
+
     let mut every = managed_profiles(&preferences, None);
     every.sort();
     let mut expected = vec![
@@ -907,6 +943,7 @@ fn only_the_managed_profiles_opencode_reads_are_read() {
     fs::write(profile("me"), asks.as_str()).unwrap();
     sources.profiles = vec![profile("me"), preferences.join(MANAGED_PROFILE)];
     sources.profiles_known_user = false;
+
     let why = asking_env(&sources, true).unwrap_err();
     assert!(
         why.contains("Managed Preferences/ai.opencode.managed.plist allows"),
@@ -927,14 +964,17 @@ fn formatters_and_language_servers_are_off() {
         )],
         Some(r#"{"formatter": {"prettier": {}}, "model": "x/y"}"#),
     );
+
     let content = asking_content(&sources);
     assert!(
         content.starts_with(r#"{"formatter":false,"model":"x/y","#)
             && content.ends_with(r#""lsp":false}"#),
         "{content}"
     );
+
     let mut sources = layout(&dir, &[], Some("{not json"));
     assert!(asking_content(&sources).ends_with(r#""formatter":false,"lsp":false}"#));
+
     sources.file = Some(dir.path().join("proj/mine.json"));
     let env = asking_env(&sources, false).unwrap();
     assert_eq!(env[1], ("OPENCODE_CONFIG_CONTENT", all_ask(&[])));
@@ -974,6 +1014,7 @@ Md.
         ],
         None,
     );
+
     let content = parse_jsonc(&asking_content(&sources)).unwrap();
     assert_eq!(
         content.get("permission").unwrap().text(),
@@ -986,6 +1027,7 @@ Md.
         content.get("tools").unwrap().text(),
         r#"{"todowrite":false}"#
     );
+
     let agents = content.get("agent").unwrap();
     assert_eq!(
         agents.get("rev").unwrap().text(),
@@ -1007,6 +1049,7 @@ fn opencode_is_known_under_any_name_that_starts_it() {
         let program = words.next().unwrap();
         (program, words.collect::<Vec<_>>())
     };
+
     for command in [
         "opencode acp",
         "OpenCode acp",
@@ -1026,6 +1069,7 @@ fn opencode_is_known_under_any_name_that_starts_it() {
             "{command}"
         );
     }
+
     for command in [
         "claude-agent-acp",
         "npx @zed-industries/claude-code-acp",
@@ -1052,23 +1096,30 @@ fn a_link_of_another_name_to_opencode_is_taken_for_it() {
         let path = dir.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "#!/bin/sh\n").unwrap();
+
         path
     };
+
     let link = |name: &str, to: &Path| {
         let path = dir.path().join("bin").join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(to, &path).unwrap();
+
         path
     };
+
     let binary = made(".opencode/bin/opencode");
     let package = made("lib/node_modules/opencode-ai/bin/opencode");
     let claude = made("lib/node_modules/claude-agent-acp/dist/index.js");
+
     for (name, to) in [("oc", &binary), ("ai", &package)] {
         let found = link(name, to);
         assert!(launches_opencode(name, &found, &["acp"]), "{name}");
     }
+
     let found = link("claude-agent-acp", &claude);
     assert!(!launches_opencode("claude-agent-acp", &found, &[]));
+
     // A program not found where it was looked for is known by its name and arguments alone.
     let missing = dir.path().join("bin/gone");
     assert!(!launches_opencode("gone", &missing, &[]));

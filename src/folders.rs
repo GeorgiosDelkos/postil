@@ -96,11 +96,13 @@ mod tests {
         let dir = TempDir::new("folders-round");
         let file = dir.path().join("postil").join("folders.json");
         assert_eq!(load(&file), Folders::default(), "no file");
+
         let folders = || Folders {
             open: vec!["src".to_owned(), "src/acp".to_owned()],
         };
         save(&file, folders()).unwrap();
         assert_eq!(load(&file), folders());
+
         let json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(
             json,
@@ -136,6 +138,7 @@ mod tests {
         let dir = TempDir::new("folders-newer");
         let file = dir.path().join("postil").join("folders.json");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
+
         let newer = r#"{"version": 2, "open": ["src"], "closed": ["docs"]}"#;
         fs::write(&file, newer).unwrap();
         assert_eq!(load(&file), Folders::default());
@@ -151,6 +154,7 @@ mod tests {
             open: vec!["src".to_owned(), "src/acp".to_owned()],
         };
         save(&file, folders).unwrap();
+
         let expected =
             "{\n  \"version\": 1,\n  \"open\": [\n    \"src\",\n    \"src/acp\"\n  ]\n}\n";
         assert_eq!(fs::read_to_string(&file).unwrap(), expected);

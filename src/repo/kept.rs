@@ -133,13 +133,16 @@ impl Kept {
                     Was::Link(target, _) => format!("it was a link to {}", target.display()),
                 };
                 let path = file.path.display();
+
                 Some(format!("{path} could not be put back ({error}): {was}"))
             })
             .collect();
         if lost.is_empty() {
             self.forget();
+
             return error;
         }
+
         match error {
             Error::Git { command, stderr } => Error::Git {
                 command,
@@ -163,13 +166,16 @@ fn put_back(path: &Path, was: &Was) -> io::Result<()> {
     if still {
         return Ok(());
     }
+
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
+
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
+
     match was {
         Was::Nothing(_) => Ok(()),
         Was::Folder => fs::create_dir(path),
@@ -188,5 +194,6 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
         .mode(0o600)
         .open(to)?;
     io::copy(&mut source, &mut copy)?;
+
     copy.set_permissions(source.metadata()?.permissions())
 }

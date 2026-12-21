@@ -96,6 +96,7 @@ fn submit_pr_review_once(
         not_recorded: None,
         effective_verdict: None,
     };
+
     // GitHub requires a body with a comment or a request for changes, inline comments or not.
     let combined_body = posted_body(verdict, &combined_body).to_owned();
 
@@ -107,6 +108,7 @@ fn submit_pr_review_once(
             verdict,
             &combined_body,
         )?;
+
         return Ok(outcome(0));
     }
 
@@ -124,6 +126,7 @@ fn submit_pr_review_once(
         "--input",
         "-",
     ];
+
     match run(program, dir, search_path, &args, Some(&input)) {
         Ok(_) => Ok(outcome(inline.len())),
         Err(error) if verdict != PrReviewVerdict::Comment && is_own_pr_verdict_error(&error) => {
@@ -231,6 +234,7 @@ impl Landing {
         ) else {
             return false;
         };
+
         reviews.iter().any(|posted| {
             let text = |key: &str| posted.get(key).and_then(Value::as_str);
             posted
@@ -255,6 +259,7 @@ fn list_reviews(
     let endpoint = format!("repos/{}/pulls/{number}/reviews?per_page=100", repo.slug);
     let args = ["api", "--paginate", &endpoint, "--hostname", &repo.host];
     let printed = run(program, dir, search_path, &args, None).ok()?;
+
     json_pages(&printed)
 }
 
@@ -324,6 +329,7 @@ pub(super) fn resolve_repo(program: &Path, dir: &Path, search_path: &OsStr) -> R
     {
         return Ok(repo.clone());
     }
+
     let url = run(
         program,
         dir,
@@ -336,6 +342,7 @@ pub(super) fn resolve_repo(program: &Path, dir: &Path, search_path: &OsStr) -> R
         let mut parts = url.split('/').skip(3);
         let (owner, name) = (parts.next()?, parts.next()?);
         let whole = !owner.is_empty() && !name.is_empty() && parts.next().is_none();
+
         whole.then(|| GhRepo {
             host: host.to_owned(),
             slug: format!("{owner}/{name}"),
@@ -345,14 +352,17 @@ pub(super) fn resolve_repo(program: &Path, dir: &Path, search_path: &OsStr) -> R
         command: "gh repo view".to_owned(),
         message: format!("could not read the repository from its address: {url:?}"),
     })?;
+
     if let Some(current_stamp) = stamp
         && let Ok(mut cache) = resolved_repo_cache().lock()
     {
         if cache.len() >= 128 {
             cache.clear();
         }
+
         cache.insert(key, (current_stamp, repo.clone()));
     }
+
     Ok(repo)
 }
 
@@ -425,6 +435,7 @@ pub(super) fn build_review_payload(
             obj.insert("line".to_owned(), Value::from(c.line));
             obj.insert("side".to_owned(), Value::String(side.to_owned()));
             obj.insert("body".to_owned(), Value::String(c.body.trim().to_owned()));
+
             if let Some(start) = c.start_line
                 && start >= 1
                 && start < c.line
@@ -432,6 +443,7 @@ pub(super) fn build_review_payload(
                 obj.insert("start_line".to_owned(), Value::from(start));
                 obj.insert("start_side".to_owned(), Value::String(side.to_owned()));
             }
+
             Value::Object(obj)
         })
         .collect();
@@ -443,9 +455,11 @@ pub(super) fn build_review_payload(
     );
     payload.insert("body".to_owned(), Value::String(body));
     payload.insert("comments".to_owned(), Value::Array(api_comments));
+
     if let Some(oid) = review.commit_id.map(str::trim).filter(|s| !s.is_empty()) {
         payload.insert("commit_id".to_owned(), Value::String(oid.to_owned()));
     }
+
     Value::Object(payload).to_string()
 }
 
@@ -516,9 +530,11 @@ pub(super) fn partition_comments<'a>(
     let (comments, mut folded): (Vec<_>, Vec<_>) = comments
         .iter()
         .partition(|c| !on_another_commit(c, commit_id));
+
     let Some(diff) = diff else {
         return (comments, folded);
     };
+
     let index = diff_commentable_hunks(diff);
     let mut inline = Vec::new();
     for c in comments {
@@ -539,6 +555,7 @@ pub(super) fn partition_comments<'a>(
             folded.push(c);
         }
     }
+
     (inline, folded)
 }
 
@@ -586,9 +603,11 @@ pub(super) fn fold_comments(
         text.push_str(CUT_NOTE);
     }
     let length = text.chars().count();
+
     if folded.is_empty() {
         return (text, 0);
     }
+
     let heading = "### Line comments\n";
     let mut section = String::from(heading);
     let mut section_length = heading.len();
@@ -604,17 +623,20 @@ pub(super) fn fold_comments(
             left_out += 1;
         }
     }
+
     if left_out > 0 {
         section.push_str(&format!(
             "- ({left_out} more comment{} did not fit in the review)\n",
             if left_out == 1 { "" } else { "s" }
         ));
     }
+
     let text = if text.is_empty() {
         section
     } else {
         format!("{text}\n\n{section}")
     };
+
     (text, left_out)
 }
 
@@ -630,6 +652,7 @@ pub(super) fn folded_line(c: &PrReviewComment, commit_id: Option<&str>, naming: 
     if c.side == PrCommentSide::Left {
         loc.push_str(", removed");
     }
+
     let written = match naming {
         Naming::Others if on_another_commit(c, commit_id) => c.commit.as_deref(),
         Naming::Others => None,
@@ -638,7 +661,9 @@ pub(super) fn folded_line(c: &PrReviewComment, commit_id: Option<&str>, naming: 
     let commit = written.map_or_else(String::new, |written| {
         format!(" (on {})", written.get(..7).unwrap_or(written))
     });
+
     let words = c.body.trim().replace('\n', "\n  ");
+
     format!("- **`{loc}`**{commit}: {words}\n")
 }
 
@@ -674,6 +699,7 @@ pub(super) fn unquote_c_style(raw: &str) -> Option<String> {
             bytes.push(byte);
             continue;
         }
+
         let escaped = chars.next()?;
         bytes.push(match escaped {
             b'0'..=b'7' => {
@@ -694,6 +720,7 @@ pub(super) fn unquote_c_style(raw: &str) -> Option<String> {
             other => other,
         });
     }
+
     String::from_utf8(bytes).ok()
 }
 
@@ -740,6 +767,7 @@ pub(super) fn diff_commentable_hunks(diff: &str) -> HashMap<String, Vec<HunkLine
                     consumed = false;
                 }
             }
+
             if consumed {
                 continue;
             }
@@ -771,6 +799,7 @@ pub(super) fn diff_commentable_hunks(diff: &str) -> HashMap<String, Vec<HunkLine
                 .push(Default::default());
         }
     }
+
     map
 }
 
@@ -778,6 +807,7 @@ pub(super) fn parse_hunk_header(line: &str) -> Option<(u64, u64, u64, u64)> {
     let rest = line.strip_prefix("@@ -")?;
     let (left_part, after_left) = rest.split_once(" +")?;
     let (right_part, _) = after_left.split_once(" @@")?;
+
     let parse_pair = |part: &str| -> Option<(u64, u64)> {
         if let Some((start, count)) = part.split_once(',') {
             Some((start.parse().ok()?, count.parse().ok()?))
@@ -787,5 +817,6 @@ pub(super) fn parse_hunk_header(line: &str) -> Option<(u64, u64, u64, u64)> {
     };
     let (l_start, l_count) = parse_pair(left_part)?;
     let (r_start, r_count) = parse_pair(right_part)?;
+
     Some((l_start, l_count, r_start, r_count))
 }

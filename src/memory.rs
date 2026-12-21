@@ -576,6 +576,7 @@ impl Memory {
     pub(crate) fn upgrade_s3(&self, request: UpgradeS3Request) -> Result<()> {
         validate_cli_arg("bucket", &request.bucket, true)?;
         validate_cli_arg("access key ID", &request.access_key_id, true)?;
+
         let secret = request.secret_access_key.trim();
         if secret.is_empty() {
             return Err(Error::BadRequest(
@@ -588,12 +589,14 @@ impl Memory {
                 "secret access key must not contain newlines or control characters".to_owned(),
             ));
         }
+
         if let Some(endpoint) = request.endpoint.as_deref() {
             validate_cli_arg("endpoint", endpoint, false)?;
         }
         if let Some(team) = request.team.as_deref() {
             validate_cli_arg("team", team, false)?;
         }
+
         self.start_unless_setting_up(Job::UpgradeS3(request))
     }
 
@@ -621,6 +624,7 @@ impl Memory {
             .and_then(|path| std::fs::read_to_string(path).ok())
             .unwrap_or_default();
         let config_path = config.map(|path| path.to_string_lossy().into_owned());
+
         parse_backend_toml(&text, config_path)
     }
 
@@ -634,6 +638,7 @@ impl Memory {
             repo: repo.memory_name(),
             handle: Arc::clone(repo),
         };
+
         let mut inner = self.lock();
         let same_project = inner
             .project
@@ -642,13 +647,16 @@ impl Memory {
         if same_project {
             return;
         }
+
         inner.project = Some(project);
         inner.calls.switch();
         inner.told_not_given = false;
         self.shared.work.notify_all();
+
         if inner.job == 0 || inner.setup == Some(Setup::Running) {
             return;
         }
+
         // Check silently in the new project's root without clearing the known state, so opening
         // a project when switching from Hub to Code/Work never flashes "Checking…" in the rail.
         drop(self.start(&mut inner, Job::Check { clear_state: false }));
@@ -661,6 +669,7 @@ impl Memory {
         let number = inner.job + 1;
         let memory = self.clone();
         let dir = inner.dir();
+
         let name = match job {
             Job::Check { .. } => "memory-check",
             Job::Setup | Job::UpgradeS3(_) | Job::JoinBundle(_) => "memory-setup",
@@ -669,11 +678,13 @@ impl Memory {
             Job::Check { clear_state } => Some(clear_state),
             Job::Setup | Job::UpgradeS3(_) | Job::JoinBundle(_) => None,
         };
+
         let started = Instant::now();
         std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || memory.run(&job, number, &dir, started))
             .map_err(Error::StartMemory)?;
+
         inner.job = number;
         if let Some(clear_state) = check_clear {
             if clear_state {
@@ -689,6 +700,7 @@ impl Memory {
             inner.setup = Some(Setup::Running);
             self.shared.changed.notify_all();
         }
+
         Ok(())
     }
 
@@ -702,6 +714,7 @@ impl Memory {
             search_path: &search_path,
             dir,
         };
+
         let setup = match (job, &program) {
             (Job::Check { .. }, _) => None,
             (_, None) => Some(Setup::Failed {
@@ -711,6 +724,7 @@ impl Memory {
             (Job::UpgradeS3(request), Some(path)) => Some(self.run_upgrade_s3(path, &at, request)),
             (Job::JoinBundle(bundle), Some(path)) => Some(self.run_join_bundle(path, &at, bundle)),
         };
+
         let state = match program {
             None => State::Missing,
             Some(path) => self.doctor(path, &at),
@@ -729,6 +743,7 @@ impl Memory {
             }
             inner.state = Some(state);
             inner.done_job = number;
+
             // The state the engineer sees is new, so the memory server's is too: what it found
             // unusable is asked again. Here, at the end, and not only when the check starts:
             // a server start that fails during the check would otherwise latch its finding
@@ -741,16 +756,19 @@ impl Memory {
             }
             self.shared.work.notify_all();
         }
+
         // A project opened while the set up ran was not checked ([`Memory::open_project`]),
         // and the state above is the old directory's: check the one now open quietly.
         if set_up && inner.job == number && inner.dir() != dir {
             // Fails only when the process is out of threads, as in `open_project`.
             drop(self.start(&mut inner, Job::Check { clear_state: false }));
         }
+
         #[cfg(test)]
         {
             inner.finished += 1;
         }
+
         self.shared.changed.notify_all();
     }
 
@@ -816,6 +834,7 @@ impl Memory {
             args.push(team);
         }
         let secret = format!("{}\n", req.secret_access_key.trim());
+
         self.set_up(path, at, &args, Some(secret.as_bytes()))
     }
 
@@ -879,12 +898,15 @@ impl Memory {
             .current_dir(at.dir)
             .env("PATH", at.search_path)
             .env("NO_COLOR", "1");
+
         #[cfg(test)]
         if let Some(isolation) = &self.isolation {
             isolation.apply(&mut command);
         }
+
         // After the isolation, which removes every `HIPPIUS_MEM_*` variable.
         command.env("HIPPIUS_MEM_CONFIG", config);
+
         Ok(command)
     }
 
@@ -931,6 +953,7 @@ impl Memory {
         if wanted == TeamMemory::Off {
             return RunMemory::None { notice: None };
         }
+
         let path = match self.checked_state() {
             Some(State::Ready { path }) => path,
             other => {
@@ -938,13 +961,16 @@ impl Memory {
                     return RunMemory::None { notice: None };
                 }
                 let why = not_ready(other.as_ref()).expect("a state that is not Ready says why");
+
                 return self.not_given(&why);
             }
         };
+
         let config = match &self.config {
             Ok(config) => config,
             Err(why) => return self.not_given(why),
         };
+
         match stdio_server(&path, &self.agents.wait(), config) {
             Some(server) => RunMemory::Server(server),
             None => self.not_given(&format!(
@@ -961,6 +987,7 @@ impl Memory {
     fn checked_state(&self) -> Option<State> {
         // Trigger the initial check when `job == 0` before waiting on `changed`.
         drop(self.state());
+
         let deadline = Instant::now() + self.doctor_timeout.min(CHECK_WAIT);
         let mut inner = self.lock();
         // Wait for both initial checks (`state.is_none()`) and quiet project-switch checks
@@ -973,6 +1000,7 @@ impl Memory {
             if left.is_zero() {
                 break;
             }
+
             inner = self
                 .shared
                 .changed
@@ -980,12 +1008,14 @@ impl Memory {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
+
         let still_checking = inner.setup != Some(Setup::Running)
             && (inner.state.is_none() || inner.done_job != inner.job);
         drop(inner);
         if still_checking {
             return None;
         }
+
         // Read again: a program removed while doctor ran is Missing now.
         self.state()
     }
@@ -1019,6 +1049,7 @@ impl Memory {
             file: Some(path.to_owned()),
         };
         self.lock().calls.open_file = Some(path.to_owned());
+
         self.recall(query)
     }
 
@@ -1156,6 +1187,7 @@ impl Memory {
         if queries.is_empty() {
             return Ok(Vec::new());
         }
+
         let (reply, answer) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let id;
@@ -1175,6 +1207,7 @@ impl Memory {
                 // persistent MCP server would query the wrong profile vault.
                 return Err(NOT_THE_OPEN_PROJECT.to_owned());
             }
+
             inner.calls.reviews += 1;
             id = inner.calls.reviews;
             let task = ReviewRecall {
@@ -1186,6 +1219,7 @@ impl Memory {
             self.queue(&mut inner, Task::Review(task))
                 .map_err(|error| error_chain(&error))?;
         }
+
         match answer.recv_timeout(self.review_wait) {
             Ok(found) => found,
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -1231,15 +1265,18 @@ impl Memory {
         let Some(State::Ready { path }) = state else {
             return Err(format!("{PROGRAM} is not ready"));
         };
+
         let cut_query = cut(req.query.to_owned());
         if cut_query.trim().is_empty() {
             return Err("nothing to recall by".to_owned());
         }
+
         let safe_repo = req
             .repo_name
             .map(str::trim)
             .filter(|r| !r.is_empty() && !r.starts_with('-') && !r.chars().any(char::is_control));
         let limit = req.limit.clamp(1, 10);
+
         // Prefer Postil's persistent stdio MCP server when we either have an explicit `repo`
         // name or the Hub request targets the currently open project, avoiding a per-item CLI
         // subprocess and eliminating the need for a separate `hippius-mem serve` daemon.
@@ -1248,22 +1285,26 @@ impl Memory {
         {
             return mcp_result;
         }
+
         let search_path = self.agents.wait();
         let at = Place {
             search_path: &search_path,
             dir: req.repo_dir,
         };
+
         let k_str = limit.to_string();
         let mut args: Vec<&str> = vec!["recall", "--k", &k_str];
         if let Some(repo) = safe_repo {
             args.push("--repo");
             args.push(repo);
         }
+
         // End-of-options separator so untrusted external GitHub issue/PR titles beginning with
         // `-` are never parsed as CLI flags by `hippius-mem`.
         args.push("--");
         args.push(&cut_query);
         let command = self.command(&path, &at, &args)?;
+
         match run(command, self.call_timeout, &self.shared.children) {
             Outcome::Exited {
                 code: Some(0),
@@ -1381,6 +1422,7 @@ impl Memory {
         inner.calls.queue.clear();
         inner.calls.kill_server();
         self.shared.work.notify_all();
+
         drop(inner);
         lock(&self.shared.children).close();
     }
@@ -1407,7 +1449,9 @@ impl Memory {
         if let Some(reply) = inner.calls.health.reply() {
             return Ok(reply);
         }
+
         self.queue(&mut inner, task)?;
+
         Ok(Reply::Pending)
     }
 
@@ -1425,6 +1469,7 @@ impl Memory {
         if inner.project.is_none() {
             return Err(Error::NoProject);
         }
+
         if !inner.calls.worker {
             let memory = self.clone();
             std::thread::Builder::new()
@@ -1433,10 +1478,12 @@ impl Memory {
                 .map_err(Error::StartMemory)?;
             inner.calls.worker = true;
         }
+
         if !inner.calls.enqueue(task) {
             return Err(Error::MemoryBusy);
         }
         self.shared.work.notify_all();
+
         Ok(())
     }
 
@@ -1567,6 +1614,7 @@ impl Memory {
                             if summary.is_empty() || !seen.insert(id.0.clone()) {
                                 return None;
                             }
+
                             Some(HubMemoryHit {
                                 id: id.0,
                                 summary: summary.to_owned(),
@@ -1699,6 +1747,7 @@ impl Memory {
                 return None;
             }
         }
+
         match answer.recv_timeout(self.call_timeout) {
             Ok(result) => Some(result),
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -1769,6 +1818,7 @@ impl Memory {
                 });
             }
         }
+
         Ok(notes)
     }
 
@@ -1792,6 +1842,7 @@ impl Memory {
         if let Some(recall) = kept {
             return Ok(recall);
         }
+
         let arguments = RecallArguments {
             text: query,
             repo: next.project.repo.as_deref(),
@@ -1800,12 +1851,14 @@ impl Memory {
             server.call_tool("recall", &arguments, deadline)
         });
         let recall: Recall = self.found(done)?;
+
         let mut inner = self.lock();
         if inner.calls.epoch == next.epoch {
             inner
                 .calls
                 .insert_recall(query.to_owned(), Ok(recall.clone()));
         }
+
         Ok(recall)
     }
 
@@ -1830,6 +1883,7 @@ impl Memory {
             repo: &job.repo,
             force: job.force,
         };
+
         let mut done = self.perform(server, next, Resend::Never, |server, deadline| {
             let raw: RawRemembered = server.call_tool("remember", &arguments, deadline)?;
             let id = MemoryId::parse(&raw.id).map_err(|_| {
@@ -1960,6 +2014,7 @@ impl Memory {
             self.call_timeout
         };
         let deadline = Instant::now() + limit;
+
         let failure = |error| match error {
             // Exited before the request reached it, while idle: a death before the call, which
             // a save survives too, sent once more to a new server.
@@ -1969,11 +2024,13 @@ impl Memory {
                 Failure::Done(Done::Failed(message))
             }
         };
+
         if fresh {
             let running = self.spawn_server(next)?;
             let running = server.insert(running);
             if let Err(error) = self.handshake(running, next, deadline) {
                 self.stop(server.take());
+
                 return Err(match error {
                     None => Failure::Done(Done::Unusable),
                     Some(error @ (CallError::Exited { .. } | CallError::NotSent { .. })) => {
@@ -1994,7 +2051,9 @@ impl Memory {
                 });
             }
         }
+
         let running = server.as_mut().expect("a server was started above");
+
         call(&mut running.server, deadline).map_err(|error| match error {
             // Told apart from an exit or a timeout before the call: the request may have
             // reached the server.
@@ -2011,8 +2070,10 @@ impl Memory {
         let search_path = self.agents.wait();
         let Some(path) = find(&search_path) else {
             self.unusable(next, Health::Missing);
+
             return Err(Failure::Done(Done::Unusable));
         };
+
         let at = Place {
             search_path: &search_path,
             dir: &next.project.root,
@@ -2021,28 +2082,36 @@ impl Memory {
             Ok(command) => command,
             Err(why) => {
                 self.unusable(next, Health::Unconfigured(why));
+
                 return Err(Failure::Done(Done::Unusable));
             }
         };
+
         let server = match Server::spawn(command) {
             Ok(server) => server,
             // Removed between the search and the start.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 self.unusable(next, Health::Missing);
+
                 return Err(Failure::Done(Done::Unusable));
             }
             Err(error) => {
                 let error = format!("cannot start {}: {error}", path.display());
+
                 return Err(Failure::Done(Done::Failed(error)));
             }
         };
+
         let mut inner = self.lock();
         if inner.calls.closed || inner.calls.epoch != next.epoch {
             drop(inner);
             drop(server);
+
             return Err(Failure::Done(Done::Unusable));
         }
+
         inner.calls.server = Some(server.pid());
+
         Ok(Running {
             server,
             epoch: next.epoch,
@@ -2098,6 +2167,7 @@ impl Memory {
             return None;
         };
         let version = stdout.strip_prefix(PROGRAM).unwrap_or(&stdout).trim();
+
         (!version.is_empty()).then(|| version.to_owned())
     }
 
@@ -2119,6 +2189,7 @@ impl Memory {
         if calls.closed || calls.epoch != epoch {
             return Death::Stopped;
         }
+
         let now = Instant::now();
         let again = calls
             .last_death
@@ -2127,6 +2198,7 @@ impl Memory {
         if !again {
             return Death::Restart;
         }
+
         let error = format!(
             "{PROGRAM} {how} twice within {}, and is not started again until Rescan in \
              Settings{}",
@@ -2135,6 +2207,7 @@ impl Memory {
         );
         calls.health = Health::Halted(error.clone());
         calls.queue.clear();
+
         Death::Halted(error)
     }
 
@@ -2146,10 +2219,12 @@ impl Memory {
         if calls.closed || calls.epoch != epoch {
             return None;
         }
+
         calls.cold_timeouts += 1;
         if calls.cold_timeouts < 2 {
             return None;
         }
+
         let error = format!(
             "{PROGRAM} did not answer within {} twice in a row on starting, and is not started \
              again until Rescan in Settings",
@@ -2157,6 +2232,7 @@ impl Memory {
         );
         calls.health = Health::Halted(error.clone());
         calls.queue.clear();
+
         Some(error)
     }
 
@@ -2301,6 +2377,7 @@ impl RememberRequest {
             })?,
             MemoryScope::Global => "global".to_owned(),
         };
+
         Ok(RememberJob {
             note: self.note,
             note_type: self.note_type,
@@ -2671,6 +2748,7 @@ impl Calls {
             self.queue.remove(index);
         }
         self.queue.push_back(task);
+
         true
     }
 }
@@ -2994,12 +3072,14 @@ impl Memory {
         struct Remembered {
             id: String,
         }
+
         let search_path = self.agents.wait();
         let path = find(&search_path).expect("the test checked that hippius-mem is installed");
         let at = Place {
             search_path: &search_path,
             dir,
         };
+
         let deadline = Instant::now() + self.call_timeout;
         let command = self
             .command(&path, &at, &[])
@@ -3011,6 +3091,7 @@ impl Memory {
         let remembered: Remembered = server
             .call_tool("remember", note, deadline)
             .expect("hippius-mem remembers the note");
+
         remembered.id
     }
 

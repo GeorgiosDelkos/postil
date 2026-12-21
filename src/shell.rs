@@ -198,12 +198,14 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
         hub: hub_changed,
     };
     let (site, settings) = start_site(dir, bench, signals)?;
+
     // tao unwraps the main screen when it makes the window: without one it would panic. Asked
     // only now, so a folder or a file that cannot be opened is named first, and before the
     // site's worker starts, so nothing runs for a window that will not open.
     if !has_screen() {
         return Err(Error::NoScreen);
     }
+
     let closed = event_loop.create_proxy();
     let jobs = spawn_site_worker(site, move || {
         // Fails only once the event loop is gone, when nobody waits for it.
@@ -213,6 +215,7 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
         Ok(window) => window,
         Err(error) => {
             drop(jobs.send(Job::Close));
+
             return Err(error);
         }
     };
@@ -225,6 +228,7 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
         // at its limit.
         window.set_always_on_top(true);
         window.set_focus();
+
         let proxy = event_loop.create_proxy();
         drop(
             std::thread::Builder::new()
@@ -257,12 +261,15 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
         Ok(webview) => webview,
         Err(error) => {
             drop(jobs.send(Job::Close));
+
             return Err(error);
         }
     };
+
     // Start background Hub/Autopilot services only after both window and webview succeed so an
     // early creation failure never leaves orphaned background subprocesses.
     drop(jobs.send(Job::StartBackground));
+
     let dict_event_proxy = event_loop.create_proxy();
     let dict_internal_proxy = event_loop.create_proxy();
     let dictation = Dictation::new(dictation::Callbacks {
@@ -295,6 +302,7 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
     };
     event_loop.run_return(|event, _, control_flow| on_event(&mut app, event, control_flow));
     app.dictation.cancel();
+
     let report = app.report;
     let timed_out = app.bench_timed_out && report.is_none();
 
@@ -316,6 +324,7 @@ fn serve(dir: Option<&Path>, bench: Option<&str>) -> Result<Option<BenchReport>>
             limit: BENCH_LIMIT.as_secs(),
         });
     }
+
     Ok(report)
 }
 
@@ -335,6 +344,7 @@ fn nudger(proxy: EventLoopProxy<AppEvent>, event: fn() -> AppEvent) -> (Notify, 
             drop(proxy.send_event(event()));
         }
     });
+
     (notify, pending)
 }
 
@@ -528,15 +538,19 @@ impl fmt::Debug for Job {
 fn is_slow_route(request: &Request<Vec<u8>>) -> bool {
     let path = request.uri().path();
     let method = request.method();
+
     if (path.starts_with("/api/pr/") && path != "/api/pr/draft-comments")
         || path.starts_with("/api/thread/pr")
     {
         return true;
     }
+
     if method == wry::http::Method::DELETE && path == "/api/notes" {
         return true;
     }
+
     let is_post = method == wry::http::Method::POST;
+
     matches!(
         (is_post, path),
         (
@@ -636,6 +650,7 @@ fn spawn_worker_pool(
             })
             .map_err(Error::SpawnWorker)?;
     }
+
     Ok((tx, done))
 }
 
@@ -675,6 +690,7 @@ fn wait_for_workers(done: &Receiver<()>, deadline: Instant) {
 fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<Sender<Job>> {
     const FAST_WORKERS: usize = 4;
     const SLOW_WORKERS: usize = 4;
+
     let site = Arc::new(site);
     let (fast_tx, fast_done) = spawn_worker_pool(&site, "page-worker", FAST_WORKERS)?;
     let (slow_tx, slow_done) = spawn_worker_pool(&site, "page-io-worker", SLOW_WORKERS)?;
@@ -708,23 +724,27 @@ fn spawn_site_worker(site: Site, closed: impl Fn() + Send + 'static) -> Result<S
                     Job::Close => {
                         drop(fast_tx.take());
                         drop(slow_tx.take());
+
                         // Bound draining of BOTH pools so a stuck worker on either cannot
                         // prevent `site.shutdown()` from terminating live agents and
                         // `hippius-mem` well within `QUIT_WAIT`.
                         let deadline = Instant::now() + WORKER_DRAIN_WAIT;
                         wait_for_workers(&fast_done, deadline);
                         wait_for_workers(&slow_done, deadline);
+
                         // Closed here, not by the drop: a background service may hold the
                         // site a moment longer, past the app's exit.
                         if let Some(site) = site.take() {
                             site.shutdown();
                         }
+
                         closed();
                     }
                 }
             }
         })
         .map_err(Error::SpawnWorker)?;
+
     Ok(sender)
 }
 
@@ -850,6 +870,7 @@ fn build_webview(
     let drop_proxy = event_loop.create_proxy();
     let load_proxy = event_loop.create_proxy();
     let file_drag = RefCell::new(FileDrag::default());
+
     WebViewBuilder::new()
         .with_background_color(canvas_color(window.theme()))
         .with_asynchronous_custom_protocol("postil".to_owned(), move |_webview, request, answer| {
@@ -986,6 +1007,7 @@ fn decides_to_quit(decided: &AtomicBool, done: bool, unanswered: Unanswered) -> 
 /// unanswered quits after [`PAGE_ANSWER_WAIT`] with no answer.
 fn ask_page(page: &Page<'_>, id: &'static str, unanswered: Unanswered) {
     let proxy = page.quit.clone();
+
     // Set by whichever comes first, the answer or the wait's end; the other does nothing.
     let decided = Arc::new(AtomicBool::new(false));
     let carried_out = {
@@ -999,8 +1021,10 @@ fn ask_page(page: &Page<'_>, id: &'static str, unanswered: Unanswered) {
     };
     if !page.committed.get() {
         carried_out(false);
+
         return;
     }
+
     if matches!(unanswered, Unanswered::Quit) {
         let proxy = page.quit.clone();
         let decided = Arc::clone(&decided);
@@ -1016,6 +1040,7 @@ fn ask_page(page: &Page<'_>, id: &'static str, unanswered: Unanswered) {
                 }),
         );
     }
+
     // `id` is one of the fixed ASCII command names, safe inside quotes.
     let script = format!("window.postil.menu(\"{id}\"); true");
     let err_proxy = page.quit.clone();
@@ -1106,11 +1131,13 @@ mod tests {
         let decided = fresh(false);
         assert!(!decides_to_quit(&decided, true, Unanswered::Quit));
         assert!(!decides_to_quit(&decided, false, Unanswered::Quit));
+
         // No answer, or one that failed: Quit quits, once.
         let decided = fresh(false);
         assert!(decides_to_quit(&decided, false, Unanswered::Quit));
         assert!(!decides_to_quit(&decided, false, Unanswered::Quit));
         assert!(!decides_to_quit(&decided, true, Unanswered::Quit));
+
         // A command that is only a convenience never quits.
         assert!(!decides_to_quit(&fresh(false), false, Unanswered::Ignore));
     }
@@ -1128,8 +1155,10 @@ mod tests {
             launch_to_paint: Duration::ZERO,
             page: page.to_owned(),
         };
+
         let within = r#"{"diagram": {"layoutMs": 31, "budgetMs": 150, "withinBudget": true}}"#;
         assert_eq!(report(within).over_budget(), None);
+
         let over = r#"{"diagram": {"layoutMs": 180, "budgetMs": 150, "withinBudget": false}}"#;
         assert_eq!(
             report(over).over_budget().as_deref(),
@@ -1147,6 +1176,7 @@ mod tests {
         let folder = plain_folder("drag");
         let file = folder.join("a.txt");
         fs::write(&file, "x").unwrap();
+
         let position = (0, 0);
         let mut drags = FileDrag::default();
         let over = DragDropEvent::Over { position };
@@ -1266,6 +1296,7 @@ mod tests {
             let Some(AppEvent::SetTheme(parsed)) = AppEvent::parse(&message) else {
                 panic!("{message} is not a theme message");
             };
+
             assert_eq!(serde_json::to_value(parsed).unwrap(), name);
         }
     }
@@ -1277,8 +1308,10 @@ mod tests {
             ControlFlow::Wait,
             "not quitting: wait for events"
         );
+
         let ahead = Instant::now() + Duration::from_secs(60);
         assert_eq!(waiting(Some(ahead)), ControlFlow::WaitUntil(ahead));
+
         // A deadline of now has passed: the clock `waiting` reads is at or after it.
         let now = Instant::now();
         assert_eq!(waiting(Some(now)), ControlFlow::Exit);
@@ -1290,6 +1323,7 @@ mod tests {
         let mut quit_by = None;
         let mut flow = ControlFlow::Wait;
         close_site(&jobs, &mut quit_by, &mut flow);
+
         let deadline = quit_by.expect("a deadline is set");
         assert_eq!(flow, ControlFlow::WaitUntil(deadline));
         assert!(deadline + Duration::from_secs(1) > Instant::now() + QUIT_WAIT);
@@ -1318,6 +1352,7 @@ mod tests {
     fn the_request_thread_answers_in_order_then_closes_the_site_before_saying_so() {
         let repo = TempRepo::new("worker-close");
         repo.write("a.txt", "a\n");
+
         let (site, nudges) = run_site(&repo, "ask");
         post_note(&site, "a.txt", 1, 1, "one");
         send(&site, &["N1"]);
@@ -1338,6 +1373,7 @@ mod tests {
         ask("postil://localhost/api/notes", "second");
         jobs.send(Job::Close).unwrap();
         ask("postil://localhost/api/repo", "after");
+
         // Every answer now held is the request thread's: once it has answered or dropped each,
         // the channel closes.
         drop(answer_sender);
@@ -1345,6 +1381,7 @@ mod tests {
         closed
             .recv_timeout(Duration::from_secs(60))
             .expect("the request thread says it closed the site");
+
         // Said only once the site is gone: the live run has already ended, stopped.
         let log = fs::read_to_string(repo.root.join(".git/postil/runs/R1.jsonl")).unwrap();
         let end = log.lines().last().unwrap();
@@ -1352,6 +1389,7 @@ mod tests {
             end.contains("Postil closed the project while it ran"),
             "{end}"
         );
+
         // The request after the close is dropped unanswered: answering it could wait on a
         // main run loop that has stopped. The two requests before the close run on the worker
         // pool and may finish in either order.
@@ -1372,6 +1410,7 @@ mod tests {
                 .body(Vec::new())
                 .unwrap()
         };
+
         let slow = [
             ("GET", "postil://localhost/api/hub"),
             ("GET", "postil://localhost/api/search?q=foo"),
@@ -1406,6 +1445,7 @@ mod tests {
                 "expected slow: {method} {uri}"
             );
         }
+
         let fast = [
             ("GET", "postil://localhost/api/repo"),
             ("GET", "postil://localhost/api/notes"),
