@@ -365,6 +365,10 @@ impl Site {
             Some(IssueWaits::ForItsEvaluation) => return Taken::Waits,
             None => {}
         }
+        // Low on disk, nothing launches: what is left waits for room.
+        if self.autopilot_disk_block(item).is_some() {
+            return Taken::NoRoom;
+        }
         if self
             .autopilot_quota_block(item, &plan, settings)
             .is_some_and(|(outcome, _)| outcome == AutopilotOutcome::DeferredQuota)

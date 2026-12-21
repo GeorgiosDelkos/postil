@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::TryLockError;
+use std::sync::atomic::Ordering;
 
 use super::Site;
 use crate::autopilot::{
@@ -39,6 +40,27 @@ struct LaunchRoom {
     /// urgent issues would otherwise be planned twenty times over before the first is read.
     /// Anything else launches there.
     gated_repos: HashSet<PathBuf>,
+}
+
+impl LaunchRoom {
+    /// Why a launch in the repository at `repo_root` waits for room, if it does: one already
+    /// runs there, or as many as Autopilot runs at once run over every repository. Each is
+    /// said as it is, so that the global limit is not taken for the per-repository one.
+    fn no_room_for(&self, repo_root: &Path) -> Option<String> {
+        if self.running_repos.contains(repo_root) {
+            return Some(
+                "Deferred: a pipeline already runs in this repository (one at a time in each)"
+                    .to_owned(),
+            );
+        }
+        (self.running >= self.max).then(|| {
+            format!(
+                "Deferred: {}/{} pipelines run, the most Autopilot runs at once over every \
+                 repository",
+                self.running, self.max
+            )
+        })
+    }
 }
 
 /// How the events of a batch came to Autopilot.
@@ -751,6 +773,41 @@ impl Site {
         blocked.map(|said| (AutopilotOutcome::DeferredQuota, said))
     }
 
+    /// The disk's hold on a launch for `item`: `Some` while the worktrees' volume of its
+    /// repository has less free than Postil keeps ([`crate::run::FLOOR`]), where a run started
+    /// now would fail making its worktree (issue #368). The plan then waits, queued, and the
+    /// sheet says why ([`autopilot::AutopilotManager::note_disk_hold`]); meanwhile a thread of
+    /// its own frees the idle threads' build folders and worktrees, as a run would before it
+    /// gave up, so that the queue's next retry may find room. Space that cannot be measured
+    /// holds nothing, as it holds no run.
+    pub(super) fn autopilot_disk_block(&self, item: &HubItem) -> Option<autopilot::DiskHold> {
+        let runner = self.runner_for_repo(Path::new(&item.repo_path)).ok()?;
+        let hold = runner
+            .short_of_disk()
+            .map(|free| autopilot::DiskHold::new(free, crate::run::FLOOR));
+        if self.autopilot.note_disk_hold(&item.repo_path, hold.clone()) {
+            (self.signals.hub)();
+        }
+        if hold.is_some() && !self.making_disk_room.swap(true, Ordering::SeqCst) {
+            let busy = std::sync::Arc::clone(&self.making_disk_room);
+            let make_room = move || {
+                runner.make_room_on_disk();
+                busy.store(false, Ordering::SeqCst);
+            };
+            // A test sees what was freed when it asks next.
+            if cfg!(test) {
+                make_room();
+            } else if std::thread::Builder::new()
+                .name("autopilot-disk-room".to_owned())
+                .spawn(make_room)
+                .is_err()
+            {
+                self.making_disk_room.store(false, Ordering::SeqCst);
+            }
+        }
+        hold
+    }
+
     /// The hold of agent `name`, whose quota is not known: why, as its last check left it,
     /// and when it is checked again after a failed one.
     pub(in crate::site) fn unknown_quota_hold(&self, name: &str) -> autopilot::QuotaHold {
@@ -1081,14 +1138,19 @@ impl Site {
             let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
             Some(record_outcome(AutopilotOutcome::DeferredConcurrency, detail, None) || dropped)
         };
-        if room.running_repos.contains(&repo_root) || room.running >= room.max {
-            return defer(format!(
-                "Deferred: {}/{} running pipelines (max 1 per repo)",
-                room.running, room.max
-            ));
+        if let Some(why) = room.no_room_for(&repo_root) {
+            return defer(why);
         }
         if plan.human_gate && room.gated_repos.contains(&repo_root) {
             return defer("Deferred: a plan in this repository waits for your approval".to_owned());
+        }
+        if let Some(hold) = self.autopilot_disk_block(item) {
+            if !queues {
+                return None;
+            }
+            let dropped = self.autopilot.enqueue_pending(item.clone(), plan.clone());
+            let detail = format!("Deferred: {}", hold.detail);
+            return Some(record_outcome(AutopilotOutcome::DeferredDisk, detail, None) || dropped);
         }
         if let Some((outcome, detail)) = self.autopilot_quota_block(item, plan, settings) {
             let waits = outcome == AutopilotOutcome::DeferredQuota;

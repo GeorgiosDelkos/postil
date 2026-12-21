@@ -219,6 +219,29 @@ impl Runner {
         !short()
     }
 
+    /// The bytes free on the worktrees' volume when they are under [`FLOOR`], so that a run
+    /// started now would make room first and, finding none, fail ([`Self::free_disk`]);
+    /// `None` when there is room, or the space cannot be measured. Measured only: nothing is
+    /// freed, so it may be asked on any thread. Autopilot holds its launches while it is
+    /// `Some` (issue #368).
+    pub(crate) fn short_of_disk(&self) -> Option<u64> {
+        let home = self.home.as_deref()?;
+        self.free_space(home).filter(|free| *free < FLOOR)
+    }
+
+    /// Makes room on the worktrees' volume as a run starting now would ([`Self::free_disk`]):
+    /// frees this repository's idle threads, their build folders first, then asks the site to
+    /// free the other repositories' on the volume. Takes seconds: for a thread of its own.
+    pub(crate) fn make_room_on_disk(&self) {
+        if self.evict_idle_for_space() {
+            return;
+        }
+        let reclaimer = crate::sync::lock(&self.space_reclaimer).clone();
+        if let Some(reclaim) = reclaimer {
+            reclaim(self.repo.root());
+        }
+    }
+
     /// Thread `other`, taken for eviction when it is idle: not busy in this window (a review
     /// between two stages holds no lock), its lock free (no run in any window), and its
     /// worktree holding nothing freeing would lose ([`thread::check`]). Read again under the

@@ -334,6 +334,9 @@ pub(crate) struct Site {
     /// The catch-up of the rules a save in this window turned on, and the evaluated issues
     /// that wait for Autopilot's lock ([`Site::catch_up_autopilot`]).
     autopilot_catch_up: Mutex<autopilot::CatchUp>,
+    /// Whether a thread of Autopilot's is making room on the worktrees' disk, for the
+    /// launches the disk holds ([`Site::autopilot_disk_block`]): one at a time.
+    making_disk_room: Arc<AtomicBool>,
     /// The new issues agents are writing, by the id the page follows each with
     /// (`site/issue_routes.rs`). Shared with each run's end, which has no `Site`.
     issue_drafts: Arc<Mutex<std::collections::HashMap<String, issue_routes::IssueDraft>>>,
@@ -454,6 +457,7 @@ impl Site {
             issue_eval: crate::hub::eval::IssueEvaluator::new(),
             autopilot_lock: Mutex::new(()),
             autopilot_catch_up: Mutex::new(autopilot::CatchUp::default()),
+            making_disk_room: Arc::new(AtomicBool::new(false)),
             issue_drafts: Arc::new(Mutex::new(std::collections::HashMap::new())),
             issue_draft_seq: AtomicU64::new(0),
             closing: AtomicBool::new(false),

@@ -82,8 +82,9 @@ pub(crate) use events::{go_on_prompt, is_read_only_tool_call};
 pub(crate) use log::{GO_ON_LIMIT, OpenRequest, RequestKind, sanitize_denied_label};
 pub(crate) use pull::{OpenedPullRequest, ThreadView};
 use resume::ReopenFrom;
+pub(crate) use room::FLOOR;
 #[cfg(test)]
-pub(crate) use room::{FLOOR, TestDisk};
+pub(crate) use room::TestDisk;
 pub(crate) use slots::StartedUpdate;
 use slots::{
     Chain, Content, Conversation, Created, Held, NewRun, Pending, Place, Released, ReviewSnapshots,

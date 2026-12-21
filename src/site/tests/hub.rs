@@ -1725,7 +1725,8 @@ fn a_running_pipeline_holds_its_repository_and_a_slot() {
         "{view}"
     );
     assert_eq!(
-        view["entries"][0]["detail"], "Deferred: 1/2 running pipelines (max 1 per repo)",
+        view["entries"][0]["detail"],
+        "Deferred: a pipeline already runs in this repository (one at a time in each)",
         "{view}"
     );
     assert_eq!(view["pendingCount"], 1, "{view}");
@@ -1740,7 +1741,182 @@ fn a_running_pipeline_holds_its_repository_and_a_slot() {
         "{view}"
     );
     assert_eq!(
-        view["entries"][0]["detail"], "Deferred: 2/2 running pipelines (max 1 per repo)",
+        view["entries"][0]["detail"],
+        "Deferred: 2/2 pipelines run, the most Autopilot runs at once over every repository",
+        "{view}"
+    );
+}
+
+/// Short of disk, every launch would fail making its worktree (issue #368): Autopilot holds
+/// its launches while the worktrees' disk has less free than Postil keeps, the plans stay
+/// queued, nothing is recorded as started, and the sheet says why; once there is room the
+/// queue launches them.
+#[test]
+fn low_disk_holds_autopilot_launches_and_keeps_them_queued() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let repo_a = TempRepo::new("autopilot-disk-a");
+    repo_a.write("a.txt", "open repo\n");
+    let repo_b = TempRepo::new("autopilot-disk-b");
+    repo_b.write("b.txt", "background repo\n");
+    repo_b.commit();
+    let repo_c = TempRepo::new("autopilot-disk-c");
+    repo_c.write("c.txt", "background repo\n");
+    repo_c.commit();
+    let (site, _nudges) = run_site(&repo_a, "cancel");
+    enable_autopilot(&site, &[]);
+    autopilot_limits(&site, 4, false);
+
+    let free = Arc::new(AtomicU64::new(5_000_000_000));
+    let repos = [&repo_a, &repo_b, &repo_c];
+    for repo in repos {
+        let measured = Arc::clone(&free);
+        site.runner_for_repo(&repo.root)
+            .unwrap()
+            .set_test_disk(crate::run::TestDisk {
+                free_space: Some(Box::new(move || measured.load(Ordering::SeqCst))),
+                ..crate::run::TestDisk::default()
+            });
+    }
+    // Queued while paused, as the issue's were; then Autopilot runs again.
+    pause_autopilot(&site, true);
+    let mut items = Vec::new();
+    for (repo, number) in repos.iter().zip([21, 19, 56]) {
+        let path = repo.root.to_string_lossy().into_owned();
+        let item = sample_auto_issue(&path, number, "Fix typo in tooltip");
+        site.hub.seed_snapshot(&path, vec![item.clone()]);
+        site.process_autopilot_events(
+            &[sample_opened_event(&format!("ev-{number}"), &item)],
+            std::slice::from_ref(&item),
+        );
+        items.push(item);
+    }
+    assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 3);
+    pause_autopilot(&site, false);
+
+    assert!(site.drain_pending_autopilot(), "the plans wait on");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 3, "{view}");
+    assert_eq!(view["activeCount"], 0, "{view}");
+    let said = "5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free";
+    let entries = view["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3, "{view}");
+    for entry in entries {
+        assert_eq!(entry["outcome"], "deferredDisk", "{view}");
+        assert_eq!(entry["detail"], format!("Deferred: {said}"), "{view}");
+    }
+    assert_eq!(view["diskHold"]["detail"], said, "{view}");
+    assert_eq!(view["diskHold"]["free"], 5_000_000_000_u64, "{view}");
+    assert_eq!(view["diskHold"]["floor"], crate::run::FLOOR, "{view}");
+    // Retried while still short: they wait on, and the history does not grow.
+    assert!(site.drain_pending_autopilot(), "the plans wait on");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 3, "{view}");
+    assert_eq!(view["entries"].as_array().unwrap().len(), 3, "{view}");
+    // Paused, the sheet says no hold: nothing is tried.
+    pause_autopilot(&site, true);
+    assert!(get_json(&site, AUTOPILOT).get("diskHold").is_none());
+    pause_autopilot(&site, false);
+
+    // Room again: the queue launches them, and the hold is no longer said.
+    free.store(30_000_000_000, Ordering::SeqCst);
+    site.drain_pending_autopilot();
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 0, "{view}");
+    assert!(view.get("diskHold").is_none(), "{view}");
+    let launched: Vec<_> = view["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["outcome"] == "launched")
+        .map(|entry| entry["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(launched.len(), 3, "{view}");
+    for item in &items {
+        assert!(launched.contains(&item.number), "{view}");
+    }
+}
+
+/// A catch-up when Autopilot is turned on launches nothing while the disk is short, and
+/// records nothing, as for the quota; the sheet says why, and the catch-up takes the issue up
+/// once there is room.
+#[test]
+fn low_disk_holds_a_catch_up_too() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let repo = TempRepo::new("autopilot-disk-catch-up");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    let free = Arc::new(AtomicU64::new(2_000_000_000));
+    let measured = Arc::clone(&free);
+    site.runner().unwrap().set_test_disk(crate::run::TestDisk {
+        free_space: Some(Box::new(move || measured.load(Ordering::SeqCst))),
+        ..crate::run::TestDisk::default()
+    });
+    enable_autopilot(&site, &[]);
+    turn_autopilot(&site, false);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 8, "Fix the typo");
+    site.hub.seed_snapshot(&path, vec![issue]);
+
+    turn_autopilot(&site, true);
+    assert!(site.catch_up_autopilot(), "#8 is left for the next tick");
+    assert_eq!(said_of(&site, 8), [], "a catch-up records no wait");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["activeCount"], 0, "{view}");
+    assert_eq!(
+        view["diskHold"]["detail"],
+        "2 GB is free on the worktrees' disk, under the 20 GB Postil keeps free",
+        "{view}"
+    );
+
+    free.store(30_000_000_000, Ordering::SeqCst);
+    site.catch_up_autopilot();
+    assert_eq!(launches_of(&site, 8), 1, "{}", get_json(&site, AUTOPILOT));
+    let runner = site.runner_for_repo(&repo.root).unwrap();
+    wait_until_completed(&runner, 8);
+}
+
+/// Each repository's worktrees may be on a volume of their own: a launch held for one's disk
+/// stays said while another repository, with room on its own, launches after it.
+#[test]
+fn a_disk_hold_is_said_while_another_volume_has_room() {
+    let short = TempRepo::new("autopilot-disk-short");
+    short.write("a.txt", "short volume\n");
+    let roomy = TempRepo::new("autopilot-disk-roomy");
+    roomy.write("b.txt", "roomy volume\n");
+    roomy.commit();
+    let (site, _nudges) = run_site(&short, "cancel");
+    enable_autopilot(&site, &[]);
+    autopilot_limits(&site, 4, false);
+    for (repo, free) in [(&short, 5_000_000_000_u64), (&roomy, 30_000_000_000)] {
+        site.runner_for_repo(&repo.root)
+            .unwrap()
+            .set_test_disk(crate::run::TestDisk {
+                free_space: Some(Box::new(move || free)),
+                ..crate::run::TestDisk::default()
+            });
+    }
+    pause_autopilot(&site, true);
+    // The held one first, so the launch that finds room comes after it.
+    for (repo, number) in [(&short, 31), (&roomy, 32)] {
+        let path = repo.root.to_string_lossy().into_owned();
+        let item = sample_auto_issue(&path, number, "Fix typo in tooltip");
+        site.hub.seed_snapshot(&path, vec![item.clone()]);
+        site.process_autopilot_events(
+            &[sample_opened_event(&format!("ev-{number}"), &item)],
+            std::slice::from_ref(&item),
+        );
+    }
+    pause_autopilot(&site, false);
+
+    site.drain_pending_autopilot();
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(launches_of(&site, 32), 1, "{view}");
+    assert_eq!(
+        view["diskHold"]["detail"],
+        "5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free",
         "{view}"
     );
 }
@@ -1881,7 +2057,8 @@ fn a_plan_approved_beside_autopilot_s_pipeline_runs_and_holds_the_next_launch() 
         "{view}"
     );
     assert_eq!(
-        view["entries"][0]["detail"], "Deferred: 2/3 running pipelines (max 1 per repo)",
+        view["entries"][0]["detail"],
+        "Deferred: a pipeline already runs in this repository (one at a time in each)",
         "{view}"
     );
 }

@@ -2699,6 +2699,19 @@ engineer turns on one by one.
   its check said and when it is made again (`retryAt`), or how far past the limit it is. It is
   said there because a catch-up records no wait. A hold is said for a minute after the last
   launch it held back, and the next check that lets one through ends it (issue #346).
+  A launch while the worktrees' disk of its repository has less free than the 20 GB floor
+  ("Keeping the disk in bounds") waits too (`Runner::short_of_disk`, issue #368): started, it
+  would fail making its worktree in the same second, be recorded as started, and leave the
+  queue for good, as each queued plan did, one after another. It is queued as `deferredDisk`
+  ("Deferred: 5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free"), a
+  catch-up launches nothing then, and the sheet says why while Autopilot runs
+  (`api/autopilot`'s `diskHold`, `autopilotDiskHoldSays`), said and ended as a quota hold is.
+  Meanwhile a thread of its own (one at a time) frees the idle threads' build folders and
+  worktrees, this repository's then the other repositories' on the volume, as a run would
+  before giving up, so that the queue's next retry may find room. A launch that waits for a
+  slot says which limit holds it: "a pipeline already runs in this repository" or "N/M
+  pipelines run, the most Autopilot runs at once over every repository"; it said "max 1 per
+  repo" for both.
 - **The queue.** A launch that waits is queued, at most 16 (a 17th drops the oldest, which the
   history records), and tried again on the scheduler's thread every 30 seconds while any wait.
   The plans are retried in place. Only one that launches, is passed over or is dropped leaves
