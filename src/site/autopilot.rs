@@ -499,6 +499,7 @@ impl Site {
         let waited = pending.len();
         let mut room = self.launch_room(ap);
         let mut changed = false;
+        let mut stopped = false;
         for entry in pending {
             // Closing, turned off, or paused while this drain launched: what is left stays
             // queued, on disk, so shutdown or turning Autopilot off never launches or drops
@@ -506,8 +507,10 @@ impl Site {
             let settings = self.current_settings();
             let ap = settings.autopilot();
             if self.is_closing() || !ap.enabled || self.autopilot.is_paused() {
+                stopped = true;
                 break;
             }
+            room.max = usize::from(ap.max_concurrent_pipelines.clamp(1, 4));
             // The queue holds the item as it was when deferred. Launch on what the Hub holds
             // now, and drop a plan whose repository is no longer monitored, or whose item is
             // gone (closed, merged) or no longer calls for it
@@ -566,7 +569,7 @@ impl Site {
         if changed || self.autopilot.pending_len() != waited {
             (self.signals.hub)();
         }
-        self.autopilot.has_pending()
+        !stopped && self.autopilot.has_pending()
     }
 
     /// The item a queued plan `entry` launches on: as the Hub holds it now, or as it was queued

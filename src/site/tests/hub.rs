@@ -1367,7 +1367,7 @@ fn turning_autopilot_off_mid_drain_leaves_the_rest_queued() {
     assert_eq!(queued["pendingCount"], 2, "{queued}");
 
     pause_autopilot(&site, false);
-    assert!(site.drain_pending_with_hook(|| turn_autopilot(&site, false)));
+    assert!(!site.drain_pending_with_hook(|| turn_autopilot(&site, false)));
 
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
