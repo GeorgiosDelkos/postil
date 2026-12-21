@@ -204,6 +204,7 @@ impl Totals {
                 RunOutcome::Cancelled => {}
             }
         }
+
         let add = |total: &mut u64, count: Option<u64>| {
             *total = total.saturating_add(count.unwrap_or(0));
         };
@@ -219,6 +220,7 @@ impl Totals {
         );
         add(&mut self.thought_tokens, record.tokens.thought_tokens);
         add(&mut self.total_tokens, Some(record.total_tokens()));
+
         // A session's time is counted once; its subagents' tool calls are calls all the same.
         if count_session {
             add(
@@ -299,6 +301,7 @@ pub(crate) fn append(file: &Path, record: &LedgerRecord) -> io::Result<()> {
         ),
         fs::TryLockError::Error(source) => source,
     })?;
+
     let mut line = serde_json::to_vec(record).expect("a ledger record always serializes");
     line.push(b'\n');
     let mut out = File::options()
@@ -306,6 +309,7 @@ pub(crate) fn append(file: &Path, record: &LedgerRecord) -> io::Result<()> {
         .read(true)
         .append(true)
         .open(file)?;
+
     // A file that does not end in a newline ends in a torn line; starting this record on a
     // new line keeps it from being joined to that line and skipped with it.
     let len = out.metadata()?.len();
@@ -316,6 +320,7 @@ pub(crate) fn append(file: &Path, record: &LedgerRecord) -> io::Result<()> {
             line.insert(0, b'\n');
         }
     }
+
     out.write_all(&line)
 }
 
@@ -379,6 +384,7 @@ pub(crate) fn read_tail(
     if (meta.dev(), meta.ino()) != expected_id || meta.len() < offset {
         return Ok(None);
     }
+
     read_from(opened, &meta, offset).map(Some)
 }
 
@@ -390,6 +396,7 @@ fn read_from(mut opened: fs::File, meta: &fs::Metadata, offset: u64) -> io::Resu
     if offset > 0 {
         opened.seek(SeekFrom::Start(offset))?;
     }
+
     let mut bytes = Vec::new();
     opened.read_to_end(&mut bytes)?;
     // Only parse and advance through the last complete `\n`-terminated line so a mid-write
@@ -398,6 +405,7 @@ fn read_from(mut opened: fs::File, meta: &fs::Metadata, offset: u64) -> io::Resu
         .iter()
         .rposition(|&b| b == b'\n')
         .map_or(0, |pos| pos + 1);
+
     Ok(ReadChunk {
         records: parse_records(&bytes[..complete_len]),
         parsed_offset: offset.saturating_add(complete_len as u64),
@@ -427,6 +435,7 @@ pub(crate) fn repo_matches_project(session_repo: &str, project_root: &str) -> bo
     }
     let norm_session = strip_macos_private(session_repo);
     let norm_root = strip_macos_private(project_root);
+
     Path::new(norm_session).starts_with(Path::new(norm_root))
 }
 
@@ -465,6 +474,7 @@ pub(crate) fn aggregate<'a>(
     // A session's own records first, so a model row counts the session once, with its time,
     // before its subagents' and other models' slices of it add to that row.
     kept.sort_by_key(|record| record.secondary_model);
+
     let mut session_runs: HashSet<(&str, &str, &str)> = HashSet::new();
     let mut model_runs: HashSet<(&str, &str, &str, &str)> = HashSet::new();
     for record in kept {
@@ -477,6 +487,7 @@ pub(crate) fn aggregate<'a>(
         } else {
             record.repo.as_str()
         };
+
         // A run's or session's own record always counts. A slice of a session counts it only
         // where nothing else of that session has: Postil's run ids start again at `R1` once a
         // repository's logs are deleted with their notes, so two runs may share one.
@@ -486,6 +497,7 @@ pub(crate) fn aggregate<'a>(
         summary.add(record, count_session);
         let (agent_totals, models) = by_agent.entry(agent_name).or_default();
         agent_totals.add(record, count_session);
+
         // A model row's runs are the sessions that used the model: a session whose three
         // subagents ran on its model is one run of it, not four.
         let model = record.model_label();
@@ -564,6 +576,7 @@ mod tests {
             amount,
             currency: "USD".to_owned(),
         });
+
         record
     }
 
@@ -578,14 +591,17 @@ mod tests {
         for slice in &mut slices {
             slice.secondary_model = true;
         }
+
         let records: Vec<LedgerRecord> = slices.into_iter().chain([main]).collect();
         let (summary, agents) = aggregate(records.iter(), None, Range::All, 2000);
         assert_eq!(summary.runs, 1);
         assert_eq!(summary.tool_calls, 10, "every record's 2 calls");
         assert_eq!(summary.duration_secs, 30, "the session's time once");
+
         let claude = &agents["Claude"];
         assert_eq!(claude.totals.runs, 1);
         assert_eq!(claude.totals.tool_calls, 10);
+
         let row = |name: &str| {
             &claude
                 .models
@@ -611,6 +627,7 @@ mod tests {
         ];
         let (summary, agents) = aggregate(&records, None, Range::All, 2000);
         assert_eq!(summary.runs, 2);
+
         let claude = &agents["Claude"];
         assert_eq!(claude.totals.runs, 2);
         let sonnet = &claude.models[0].totals;
@@ -629,6 +646,7 @@ mod tests {
             Some(0.1),
         );
         append(&file, &first).unwrap();
+
         let mut raw = fs::read_to_string(&file).unwrap();
         raw.push_str("{broken json\n");
         let newer = serde_json::json!({
@@ -637,6 +655,7 @@ mod tests {
         });
         raw.push_str(&format!("{newer}\n"));
         fs::write(&file, raw).unwrap();
+
         let second = with_usage(sample("R3", "/b", "Codex", None, 2000), 50, 10, None);
         append(&file, &second).unwrap();
 
@@ -652,6 +671,7 @@ mod tests {
         let file = dir.path().join("usage.jsonl");
         append(&file, &sample("R1", "/a", "Claude", None, 1000)).unwrap();
         append(&file, &sample("R2", "/a", "Claude", None, 1001)).unwrap();
+
         // A crash in the middle of writing R2: the file ends inside its line.
         let whole = fs::read(&file).unwrap();
         let torn = whole.len() - 10;
@@ -673,6 +693,7 @@ mod tests {
         let file = dir.path().join("usage.jsonl");
         append(&file, &sample("R1", "/a", "Claude", None, 1000)).unwrap();
         append(&file, &sample("R2", "/a", "Claude", None, 1001)).unwrap();
+
         // A crash after the file grew but before its data reached the disk: the new length
         // reads back as zero bytes.
         let mut whole = fs::read(&file).unwrap();
@@ -732,6 +753,7 @@ mod tests {
                 currency: currency.to_owned(),
             })
         };
+
         let records: Vec<_> = [
             (RunOutcome::Ended, cost(0.0, "USD")),
             (RunOutcome::Ended, cost(-1.0, "USD")),
@@ -750,6 +772,7 @@ mod tests {
 
         let (summary, _) = aggregate(&records, None, Range::All, 2000);
         assert_eq!((summary.runs, summary.ended, summary.failed), (6, 2, 3));
+
         // Only the zero cost is valid: it still makes the total known, unlike no cost at all.
         let CostTotal::Same(total) = &summary.cost else {
             panic!("a zero cost counts: {:?}", summary.cost);
@@ -763,9 +786,11 @@ mod tests {
         let mut record = sample("R1", "/a", "Claude", None, 1000);
         record.context_used = Some(40_000);
         assert_eq!(record.total_tokens(), 0, "context fill is not tokens spent");
+
         record.tokens.thought_tokens = Some(5);
         record.tokens.output_tokens = Some(7);
         assert_eq!(record.total_tokens(), 12);
+
         record.tokens.total_tokens = Some(100);
         assert_eq!(record.total_tokens(), 100);
     }
@@ -818,11 +843,13 @@ mod tests {
         assert_eq!(summary.runs, 3);
         assert_eq!(summary.total_tokens, 990);
         assert_eq!(summary.cached_write_tokens, 5);
+
         let CostTotal::Same(cost) = &summary.cost else {
             panic!("one currency sums: {:?}", summary.cost);
         };
         assert!((cost.amount - 0.80).abs() < 1e-9);
         assert_eq!(cost.currency, "USD");
+
         let claude = &agents["Claude"];
         assert_eq!(claude.models.len(), 2);
         assert_eq!(claude.models[0].model, "sonnet");
@@ -871,6 +898,7 @@ mod tests {
         sub_a.secondary_model = true;
         let mut sub_b = sample("cli:S2", "/a", "Claude", Some("sonnet"), 1910);
         sub_b.secondary_model = true;
+
         let (sub_summary, sub_agents) = aggregate([&sub_a, &sub_b], None, Range::Day, 2000);
         assert_eq!(
             sub_summary.runs, 1,

@@ -144,8 +144,10 @@ impl Tools for std::sync::Arc<Fake> {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         lock(&self.calls).push(format!("{program} {}", args.join(" ")));
+
         let last = args.last().unwrap().as_str();
         let of_host = Path::new(last) == self.host;
+
         match program {
             CURL if !self.online => out(false, b"", "curl: (6) Could not resolve host"),
             CURL if last == LATEST => match &self.latest {
@@ -169,6 +171,7 @@ impl Tools for std::sync::Arc<Fake> {
                 } else {
                     into.join("Postil.app")
                 };
+
                 fs::create_dir_all(into).unwrap();
                 fs::create_dir_all(app.join("Contents")).unwrap();
                 fs::write(app.join("Contents/Info.plist"), "new").unwrap();
@@ -179,6 +182,7 @@ impl Tools for std::sync::Arc<Fake> {
                     }
                     Unpack::Extra => fs::write(into.join("extra"), "more").unwrap(),
                 }
+
                 out(true, b"", "")
             }
             CODESIGN if args[0] == "--display" => {
@@ -228,11 +232,13 @@ struct Installed {
 impl Installed {
     fn new(name: &str, change: impl FnOnce(&mut Fake)) -> Self {
         let dir = TempDir::new(name);
+
         // The temporary directory is behind a link on macOS; the updater follows links.
         let root = fs::canonicalize(dir.path()).unwrap();
         let bundle = root.join("Applications/Postil.app");
         fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
         fs::write(bundle.join("Contents/Info.plist"), "old").unwrap();
+
         let mut fake = Fake::new(&bundle);
         change(&mut fake);
         let fake = std::sync::Arc::new(fake);
@@ -243,6 +249,7 @@ impl Installed {
             "aarch64",
             "0.1.0",
         );
+
         Self { dir, fake, updater }
     }
 
@@ -276,6 +283,7 @@ impl Installed {
     fn refused(&self, why: &str) {
         let error = self.check_and_install().unwrap_err();
         assert!(error.contains(why), "{error}");
+
         assert_eq!(self.installed(), "old");
         assert_eq!(self.beside(), ["Postil.app"]);
         assert!(lock(&self.fake.trashed).is_empty());
@@ -293,6 +301,7 @@ fn versions_are_three_plain_numbers_and_compare_as_numbers() {
     assert!(v("1.2.4") > v("1.2.3"));
     assert_eq!(v("1.2.3"), Version::from_tag("v1.2.3").unwrap());
     assert_eq!(v("10.20.30").to_string(), "10.20.30");
+
     for not_one in [
         "",
         "1",
@@ -312,9 +321,11 @@ fn versions_are_three_plain_numbers_and_compare_as_numbers() {
     ] {
         assert_eq!(Version::parse(not_one), None, "{not_one:?}");
     }
+
     for not_a_tag in ["1.2.3", "V1.2.3", "v1.2.3-beta", "vv1.2.3", "latest"] {
         assert_eq!(Version::from_tag(not_a_tag), None, "{not_a_tag:?}");
     }
+
     assert!(
         Version::parse(env!("CARGO_PKG_VERSION")).is_some(),
         "the app's own version must be X.Y.Z, or no release is ever newer"
@@ -333,11 +344,13 @@ fn a_release_is_read_and_drafts_prereleases_and_odd_tags_are_refused() {
         change(&mut json);
         parse_release(&serde_json::to_vec(&json).unwrap())
     };
+
     assert!(with(|json| json["draft"] = true.into()).is_err());
     assert!(with(|json| json["prerelease"] = true.into()).is_err());
     assert!(with(|json| json["tag_name"] = "v1.2.3-rc.1".into()).is_err());
     assert!(with(|json| json["tag_name"] = "v1.2.3/../../x".into()).is_err());
     assert!(with(|json| json["tag_name"] = 3.into()).is_err());
+
     // No notes and no assets is still a release: one to tell about, not to install.
     let bare = with(|json| {
         json["body"] = serde_json::Value::Null;
@@ -389,6 +402,7 @@ fn downloads_come_only_from_the_release_s_own_https_address() {
     let zip_at = format!("{DOWNLOADS}v1.2.3/{zip}");
     let json = release_json("v1.2.3", &[(zip, &zip_at)]);
     assert!(downloads(&parse_release(&json).unwrap(), "aarch64").is_err());
+
     let json = release_json(
         "v1.2.3",
         &[
@@ -416,8 +430,10 @@ fn curl_is_sent_to_the_two_origins_only_over_https_and_says_nothing_of_the_user(
         "{text}"
     );
     assert!(text.contains("--fail"), "{text}");
+
     let agent = format!("--user-agent postil/{}", env!("CARGO_PKG_VERSION"));
     assert!(text.contains(&agent), "{text}");
+
     assert!(curl(&format!("{DOWNLOADS}v1.2.3/x.zip"), 30, 1).is_ok());
     for elsewhere in [
         "https://api.github.com/repos/Someone/postil/releases/latest",
@@ -453,6 +469,7 @@ fn sha_256_gives_the_standard_s_digests() {
     ] {
         assert_eq!(hex(&sha256(message.as_bytes())), digest, "{message:?}");
     }
+
     // As `shasum -a 256` gives them, for lengths on each side of where the padding takes one
     // block more: 55 and 56 bytes, and a block later.
     for (length, digest) in [
@@ -479,9 +496,11 @@ fn sha_256_gives_the_standard_s_digests() {
     ] {
         assert_eq!(hex(&sha256(&vec![b'a'; length])), digest, "{length}");
     }
+
     let million = vec![b'a'; 1_000_000];
     let digest = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
     assert_eq!(hex(&sha256(&million)), digest);
+
     // Fed in pieces of every size around a block, the digest is the same.
     for piece in [1, 55, 56, 63, 64, 65, 119] {
         let mut hash = Sha256::new();
@@ -497,6 +516,7 @@ fn the_checksum_list_must_name_the_file_once_with_a_whole_digest() {
     let a = "a".repeat(64);
     let b = "B".repeat(64);
     let sums = format!("{a}  Postil-v1.zip\n{b} *other.zip\n\nnot a line\n");
+
     assert_eq!(checksum_for(&sums, "Postil-v1.zip").unwrap(), [0xaa; 32]);
     assert_eq!(checksum_for(&sums, "other.zip").unwrap(), [0xbb; 32]);
     assert!(checksum_for(&sums, "missing.zip").is_err());
@@ -505,12 +525,15 @@ fn the_checksum_list_must_name_the_file_once_with_a_whole_digest() {
         "a name's end is not the name"
     );
     assert!(checksum_for("", "Postil-v1.zip").is_err());
+
     // A list saved with Windows' line ends reads the same.
     let crlf = format!("{a}  Postil-v1.zip\r\n{b} *other.zip\r\n");
     assert_eq!(checksum_for(&crlf, "Postil-v1.zip").unwrap(), [0xaa; 32]);
     assert_eq!(checksum_for(&crlf, "other.zip").unwrap(), [0xbb; 32]);
+
     let twice = format!("{a}  Postil-v1.zip\n{b}  Postil-v1.zip\n");
     assert!(checksum_for(&twice, "Postil-v1.zip").is_err());
+
     for digest in [&a[..63], &format!("{a}a"), &format!("{}g", &a[..63]), ""] {
         let sums = format!("{digest}  Postil-v1.zip\n");
         assert!(checksum_for(&sums, "Postil-v1.zip").is_err(), "{digest:?}");
@@ -523,7 +546,9 @@ fn a_file_is_held_to_its_digest() {
     let file = dir.path().join("a.zip");
     fs::write(&file, b"abc").unwrap();
     let digest = sha256(b"abc");
+
     assert_eq!(check_digest(&file, &digest), Ok(()));
+
     fs::write(&file, b"abd").unwrap();
     assert!(check_digest(&file, &digest).is_err());
     assert!(check_digest(&dir.path().join("none.zip"), &digest).is_err());
@@ -547,13 +572,16 @@ fn only_a_developer_id_signature_of_postil_names_a_team() {
         )),
         None
     );
+
     let other_app = developer_id(TEAM).replace(BUNDLE_ID, "com.example.other");
     assert_eq!(developer_team(&parse_signature(&other_app)), None);
     let development = developer_id(TEAM).replace("Developer ID Application", "Apple Development");
     assert_eq!(developer_team(&parse_signature(&development)), None);
+
     // The leaf is the first authority: a later line cannot stand in for it.
     let late = format!("Authority=Apple Development: X\n{}", developer_id(TEAM));
     assert_eq!(developer_team(&parse_signature(&late)), None);
+
     for team in [
         "not set",
         "",
@@ -599,6 +627,7 @@ fn an_update_may_be_installed_only_when_every_check_holds() {
     assert!(refused(
         |evidence| evidence.version = Some("0.1.9".to_owned())
     ));
+
     // A running app without a team holds an update to nothing, so nothing passes.
     assert!(may_install(&good(), "not set", version).is_err());
     assert!(may_install(&good(), "", version).is_err());
@@ -641,6 +670,7 @@ fn a_swap_replaces_the_app_or_puts_it_back() {
 
     app("Postil.app", "old");
     app("new.app", "new");
+
     swap_with(
         rename,
         &at("Postil.app"),
@@ -648,6 +678,7 @@ fn a_swap_replaces_the_app_or_puts_it_back() {
         &at("previous.app"),
     )
     .unwrap();
+
     assert_eq!(mark("Postil.app"), "new");
     assert_eq!(mark("previous.app"), "old");
     assert!(!at("new.app").exists());
@@ -676,6 +707,7 @@ fn a_swap_replaces_the_app_or_puts_it_back() {
             Err(io::Error::from(io::ErrorKind::PermissionDenied))
         }
     };
+
     app("next.app", "next");
     let (why, restored) =
         swap_with(once, &at("Postil.app"), &at("next.app"), &at("held.app")).unwrap_err();
@@ -714,8 +746,10 @@ fn what_was_unpacked_must_be_postil_s_app_alone_and_of_an_app_s_size() {
     let app = at("good/Postil.app");
     fs::write(app.join("Contents/a"), [0u8; 10]).unwrap();
     fs::write(app.join("Contents/b"), [0u8; 20]).unwrap();
+
     assert_eq!(check_size(&app, MAX_UNPACKED, 3), Ok(()));
     assert!(check_size(&app, MAX_UNPACKED, 2).is_err());
+
     let folder = fs::symlink_metadata(app.join("Contents")).unwrap().len();
     assert_eq!(check_size(&app, folder + 30, MAX_ENTRIES), Ok(()));
     assert!(check_size(&app, folder + 29, MAX_ENTRIES).is_err());
@@ -747,11 +781,13 @@ fn zip_of(entries: &[Entry<'_>]) -> Vec<u8> {
             zip.extend(value.to_le_bytes());
         }
     }
+
     fn le32(zip: &mut Vec<u8>, values: &[u32]) {
         for value in values {
             zip.extend(value.to_le_bytes());
         }
     }
+
     let short = |length: usize| u16::try_from(length).unwrap();
     let long = |length: usize| u32::try_from(length).unwrap();
 
@@ -760,6 +796,7 @@ fn zip_of(entries: &[Entry<'_>]) -> Vec<u8> {
     for (name, mode, contents) in entries {
         let offset = long(zip.len());
         let sizes = [crc32(contents), long(contents.len()), long(contents.len())];
+
         // A local header: version needed, flags, method (stored), time, date.
         le32(&mut zip, &[0x0403_4b50]);
         le16(&mut zip, &[10, 0, 0, 0, 0x21]);
@@ -767,6 +804,7 @@ fn zip_of(entries: &[Entry<'_>]) -> Vec<u8> {
         le16(&mut zip, &[short(name.len()), 0]);
         zip.extend(name.as_bytes());
         zip.extend(*contents);
+
         // Its entry in the directory, made on Unix (3), which is what gives it a mode.
         le32(&mut directory, &[0x0201_4b50]);
         le16(&mut directory, &[0x0314, 10, 0, 0, 0, 0x21]);
@@ -775,6 +813,7 @@ fn zip_of(entries: &[Entry<'_>]) -> Vec<u8> {
         le32(&mut directory, &[mode << 16, offset]);
         directory.extend(name.as_bytes());
     }
+
     let (start, length) = (long(zip.len()), long(directory.len()));
     zip.extend(directory);
     le32(&mut zip, &[0x0605_4b50]);
@@ -784,6 +823,7 @@ fn zip_of(entries: &[Entry<'_>]) -> Vec<u8> {
     );
     le32(&mut zip, &[length, start]);
     le16(&mut zip, &[0]);
+
     zip
 }
 
@@ -802,7 +842,9 @@ fn tree(root: &Path) -> Vec<String> {
             }
         }
     }
+
     found.sort();
+
     found
 }
 
@@ -842,12 +884,15 @@ fn ditto_keeps_a_hostile_zip_inside_its_folder() {
         ),
         ("absolute", vec![(&absolute, FILE, b"absolute")]),
     ];
+
     let mut done = Vec::new();
     for (name, entries) in zips {
         let work = root.join(name);
         fs::create_dir(&work).unwrap();
+
         let zip = work.join("update.zip");
         fs::write(&zip, zip_of(&entries)).unwrap();
+
         let unpacked = work.join("unpacked");
         let mut args = words(&["-x", "-k"]);
         args.push((&zip).into());
@@ -859,8 +904,10 @@ fn ditto_keeps_a_hostile_zip_inside_its_folder() {
             assert!(ran.ok, "{}", ran.stderr);
             assert_eq!(tree(&unpacked), ["Postil.app/ok"]);
         }
+
         // Whether it refused the zip or unpacked it, nothing is outside the folder.
         assert_eq!(tree(&outside), ["kept"], "{name}");
+
         done.push(format!("{name}/update.zip"));
         let mut expected = done.clone();
         expected.push("outside/kept".to_owned());
@@ -884,6 +931,7 @@ fn work_folders_a_crash_left_are_removed_once_stale() {
     fs::write(at(".Postil-update-4"), "a file").unwrap();
     fs::create_dir(at("Other")).unwrap();
     std::os::unix::fs::symlink(at("Other"), at(".Postil-update-5")).unwrap();
+
     let names = || {
         let mut names: Vec<String> = fs::read_dir(dir.path())
             .unwrap()
@@ -892,6 +940,7 @@ fn work_folders_a_crash_left_are_removed_once_stale() {
         names.sort();
         names
     };
+
     let all = names();
     assert_eq!(all.len(), 6);
 
@@ -925,9 +974,11 @@ fn a_background_check_is_due_once_a_day_and_never_when_off() {
 fn a_check_offers_a_newer_release_and_nothing_else() {
     let app = Installed::new("update-check", |_| {});
     assert_eq!(app.updater.view().update, None);
+
     let view = app.updater.check(Asked::Manual, 1000).unwrap();
     assert!(view.checked);
     assert_eq!(view.current, env!("CARGO_PKG_VERSION"));
+
     let offer = view.update.unwrap();
     assert_eq!(offer.version, "0.2.0");
     assert_eq!(offer.notes, "What is new");
@@ -939,6 +990,7 @@ fn a_check_offers_a_newer_release_and_nothing_else() {
         let app = Installed::new("update-check-same", |fake| {
             fake.latest = Some(good_release(tag));
         });
+
         let view = app.updater.check(Asked::Manual, 1000).unwrap();
         assert_eq!(view.update, None, "{why}");
         assert!(view.checked);
@@ -992,6 +1044,7 @@ fn a_background_check_asks_github_once_a_day_and_only_when_on() {
     );
     assert!(!again.check(on, 11 * day - 1).unwrap().checked);
     assert_eq!(app.fake.ran(CURL), 1);
+
     // A day later it asks; this copy runs from no bundle, so it only tells.
     let view = again.check(on, 11 * day).unwrap();
     assert_eq!(app.fake.ran(CURL), 2);
@@ -1013,6 +1066,7 @@ fn a_background_check_asks_github_once_a_day_and_only_when_on() {
         assert!(view.installing && !view.checked);
         busy.updater.installing.store(false, Ordering::SeqCst);
     }
+
     assert_eq!(busy.fake.ran(CURL), 0);
     assert!(busy.updater.check(on, 10 * day).unwrap().checked);
 
@@ -1043,6 +1097,7 @@ fn a_verified_update_replaces_the_app_and_the_old_one_goes_to_the_trash() {
     assert_eq!(view.installed.as_deref(), Some("0.2.0"));
     assert_eq!(app.installed(), "new");
     assert_eq!(app.beside(), ["Postil.app"], "the work folder is removed");
+
     let trashed = lock(&app.fake.trashed).clone();
     assert_eq!(trashed.len(), 1);
     assert!(trashed[0].ends_with("Postil 0.1.0.app"), "{trashed:?}");
@@ -1060,6 +1115,7 @@ fn nothing_is_swapped_once_the_app_closes_and_closing_waits_for_a_swap() {
     let app = Installed::new("update-closing", |_| {});
     assert!(app.updater.check(Asked::Manual, 1000).is_ok());
     app.updater.close();
+
     let error = app.updater.install().unwrap_err();
     assert!(error.contains("closing"), "{error}");
     assert_eq!(app.installed(), "old");
@@ -1078,6 +1134,7 @@ fn nothing_is_swapped_once_the_app_closes_and_closing_waits_for_a_swap() {
         assert!(!closed.load(Ordering::SeqCst));
         drop(swapping);
     });
+
     assert!(closed.load(Ordering::SeqCst));
     assert!(*lock(&app.updater.closing));
 }
@@ -1089,6 +1146,7 @@ fn an_app_in_a_folder_it_cannot_write_to_only_tells_of_an_update() {
     if crate::testing::skip_as_root() {
         return;
     }
+
     let app = Installed::new("update-read-only", |_| {});
     let folder = app.bundle().parent().unwrap().to_owned();
     let allow = |mode: u32| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
@@ -1097,6 +1155,7 @@ fn an_app_in_a_folder_it_cannot_write_to_only_tells_of_an_update() {
     let offer = app.updater.check(Asked::Manual, 1000).unwrap().update;
     let install = app.updater.install();
     allow(0o755);
+
     let offer = offer.unwrap();
     assert!(!offer.can_install);
     let why = offer.why.unwrap();
@@ -1130,6 +1189,7 @@ fn an_update_that_fails_a_check_is_never_installed() {
         fake.gatekeeper = Some((false, "rejected\nsource=Notarized Developer ID"));
     })
     .refused("notarized");
+
     // A check that cannot run is a check that failed.
     Installed::new("update-no-spctl", |fake| fake.gatekeeper = None).refused("spctl");
     Installed::new("update-old-build", |fake| fake.version = "0.1.0").refused("version 0.2.0");
@@ -1161,6 +1221,7 @@ fn a_copy_without_a_developer_id_only_tells_of_an_update() {
             fake.host_signature = developer_id(TEAM).replace(BUNDLE_ID, "com.example.other");
         }),
     ];
+
     for (name, change) in unsigned {
         let app = Installed::new(name, change);
         let offer = app
@@ -1169,10 +1230,12 @@ fn a_copy_without_a_developer_id_only_tells_of_an_update() {
             .unwrap()
             .update
             .unwrap();
+
         assert_eq!(offer.version, "0.2.0");
         assert!(!offer.can_install);
         assert_eq!(offer.why.as_deref(), Some(NOT_SIGNED));
         assert_eq!(app.updater.install().unwrap_err(), NOT_SIGNED);
+
         // How it is signed does not change while it runs: it is not asked again.
         let signatures = app.fake.ran(CODESIGN);
         assert!(app.updater.check(Asked::Manual, 2000).is_ok());
@@ -1212,12 +1275,15 @@ fn the_system_s_tools_run_a_program_to_its_end_and_say_how_it_went() {
     let run = |program: &str, args: &[&str]| {
         System::default().run(program, &words(args), Duration::from_secs(30), 64)
     };
+
     let said = run("/bin/echo", &["one", "two"]).unwrap();
     assert!(said.ok && !said.cut);
     assert_eq!(said.stdout, b"one two\n");
+
     let failed = run("/bin/sh", &["-c", "echo why >&2; exit 3"]).unwrap();
     assert!(!failed.ok);
     assert_eq!(failed.stderr, "why");
+
     assert!(run("/bin/echo", &[&"x".repeat(100)]).unwrap().cut);
     assert!(run("/nonexistent/postil-tool", &[]).is_err());
 
@@ -1228,6 +1294,7 @@ fn the_system_s_tools_run_a_program_to_its_end_and_say_how_it_went() {
     let ended = closed
         .run("/bin/sleep", &words(&["30"]), Duration::from_secs(60), 0)
         .unwrap();
+
     assert!(!ended.ok);
     assert!(began.elapsed() < Duration::from_secs(20));
 }

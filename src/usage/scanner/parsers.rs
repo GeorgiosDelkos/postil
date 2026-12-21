@@ -295,6 +295,7 @@ pub(super) fn parse_claude_from(
     {
         return (records, resume);
     }
+
     (claude_from_requests(acc, session.id, fallback_ts), resume)
 }
 
@@ -318,6 +319,7 @@ pub(super) fn read_claude_line(
         acc.cwd = normalize_cwd(cwd);
         if should_skip_cwd(&acc.cwd, postil_dir) {
             *skipped = true;
+
             return false;
         }
     }
@@ -340,6 +342,7 @@ pub(super) fn read_claude_line(
         }
         _ => {}
     }
+
     true
 }
 
@@ -403,6 +406,7 @@ impl<'de> serde::Deserialize<'de> for OptLongClaudeMessage {
                 Ok(None)
             }
         }
+
         deserializer.deserialize_any(V).map(Self)
     }
 }
@@ -458,6 +462,7 @@ fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
             deserializer.deserialize_map(LineVisitor)
         }
     }
+
     let mut stream = serde_json::Deserializer::from_reader(line);
     let read = <Line as serde::Deserialize>::deserialize(&mut stream).ok()?;
     let message = read.message.map(|message| {
@@ -469,6 +474,7 @@ fn claude_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
             "content": vec![serde_json::json!({ "type": "tool_use" }); blocks],
         })
     });
+
     serde_json::to_vec(&serde_json::json!({
         "type": read.kind,
         "timestamp": read.timestamp,
@@ -651,14 +657,17 @@ fn record_claude_assistant(
         .as_deref()
         .filter(|m| !m.is_empty() && !m.starts_with('<'))
         .unwrap_or("Default");
+
     if msg.content > 0 {
         acc.tool_calls = acc.tool_calls.saturating_add(msg.content);
         let entry = acc.tool_calls_by_model.entry(model.to_owned()).or_insert(0);
         *entry = entry.saturating_add(msg.content);
     }
+
     let Some(usage) = msg.usage.as_ref() else {
         return;
     };
+
     let raw_in = usage.input_tokens.unwrap_or(0);
     let cache_r = usage.cache_read_input_tokens.unwrap_or(0);
     let cache_w = usage.cache_creation_input_tokens.unwrap_or(0);
@@ -672,6 +681,7 @@ fn record_claude_assistant(
     if total == 0 {
         return;
     }
+
     let req_key = request_id
         .or(msg.id.as_deref())
         .filter(|s| !s.is_empty())
@@ -730,6 +740,7 @@ fn claude_from_cost_state(
         if total == 0 && cost_usd.is_none() {
             continue;
         }
+
         entries.push((
             model_name.clone(),
             PromptUsage {
@@ -743,9 +754,11 @@ fn claude_from_cost_state(
             cost_usd,
         ));
     }
+
     if entries.is_empty() {
         return None;
     }
+
     let session = ModelSession {
         agent: "Claude",
         session_id,
@@ -756,6 +769,7 @@ fn claude_from_cost_state(
         tool_calls_by_model: &acc.tool_calls_by_model,
         whole_process: true,
     };
+
     Some(session.records(entries))
 }
 
@@ -764,9 +778,11 @@ fn claude_from_requests(acc: ClaudeAccum, session_id: &str, fallback_ts: u64) ->
     for (model, usage) in acc.requests.into_values() {
         add_prompt_usage(by_model.entry(model).or_default(), &usage);
     }
+
     if by_model.is_empty() {
         return Vec::new();
     }
+
     let started_at = acc.first_ts.unwrap_or(fallback_ts);
     let ended_at = acc.last_ts.unwrap_or(started_at).max(started_at);
     let session = ModelSession {
@@ -779,6 +795,7 @@ fn claude_from_requests(acc: ClaudeAccum, session_id: &str, fallback_ts: u64) ->
         tool_calls_by_model: &acc.tool_calls_by_model,
         whole_process: false,
     };
+
     session.records(
         by_model
             .into_iter()
@@ -819,6 +836,7 @@ impl ModelSession<'_> {
         let tools_of = |model: &str| self.tool_calls_by_model.get(model).copied().unwrap_or(0);
         let assigned_tools: u64 = entries.iter().map(|(name, _, _)| tools_of(name)).sum();
         let leftover_tools = self.tool_calls.saturating_sub(assigned_tools);
+
         entries
             .into_iter()
             .enumerate()
@@ -968,6 +986,7 @@ pub(super) fn parse_codex_from(
     let Some(tokens) = acc.last_usage else {
         return (Vec::new(), resume);
     };
+
     let started_at = acc.first_ts.unwrap_or(fallback_ts);
     let ended_at = acc.last_ts.unwrap_or(started_at).max(started_at);
     let record = LedgerRecord {
@@ -988,6 +1007,7 @@ pub(super) fn parse_codex_from(
         secondary_model: false,
         whole_process: false,
     };
+
     (vec![record], resume)
 }
 
@@ -1022,6 +1042,7 @@ fn read_codex_line(
                 acc.cwd = normalize_cwd(dir);
                 if should_skip_cwd(&acc.cwd, postil_dir) {
                     *skipped = true;
+
                     return false;
                 }
             }
@@ -1054,6 +1075,7 @@ fn read_codex_line(
         }
         _ => {}
     }
+
     true
 }
 
@@ -1063,6 +1085,7 @@ fn parse_codex_token_usage(obj: &Value) -> Option<PromptUsage> {
     let out_tok = u64_of(obj, "output_tokens").unwrap_or(0);
     let thought = u64_of(obj, "reasoning_output_tokens").unwrap_or(0);
     let total = u64_of(obj, "total_tokens").unwrap_or_else(|| in_tok.saturating_add(out_tok));
+
     (total > 0).then_some(PromptUsage {
         input_tokens: Some(in_tok),
         output_tokens: Some(out_tok),
@@ -1167,6 +1190,7 @@ fn parse_grok_session(
         .as_ref()
         .and_then(|s| u64_of(s, "toolCallCount"))
         .unwrap_or(0);
+
     let session_id = file_stem_id(session_dir, "grok");
     let Some(session_obj) = usage_json.get("session").filter(|v| v.is_object()) else {
         return Vec::new();
@@ -1176,6 +1200,7 @@ fn parse_grok_session(
         .get("primaryModelId")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
+
     // The session's own record, with its time and its tool calls, which no model is told for.
     let own = |record: &mut LedgerRecord| {
         record.secondary_model = false;
@@ -1211,6 +1236,7 @@ fn parse_grok_session(
             own(&mut out[primary_idx]);
         }
     }
+
     if out.is_empty()
         && let Some(mut rec) =
             grok_model_slice(&session_id, &cwd, primary_model, session_obj, started_at)
@@ -1218,6 +1244,7 @@ fn parse_grok_session(
         own(&mut rec);
         out.push(rec);
     }
+
     out
 }
 
@@ -1237,6 +1264,7 @@ fn grok_model_slice(
     let cache_w = u64_of(bucket, "cacheCreationTokens").unwrap_or(0);
     let thought = u64_of(bucket, "reasoningTokens").unwrap_or(0);
     let total = u64_of(bucket, "totalTokens").unwrap_or_else(|| in_tok.saturating_add(out_tok));
+
     let cost = bucket
         .get("costUsdTicks")
         .and_then(|v| {
@@ -1248,6 +1276,7 @@ fn grok_model_slice(
     if total == 0 && cost.is_none() {
         return None;
     }
+
     Some(LedgerRecord {
         version: RECORD_VERSION,
         run_id: format!("cli:{session_id}"),
@@ -1359,6 +1388,7 @@ fn parse_antigravity_from(
     if skipped || acc.by_model.is_empty() {
         return (Vec::new(), resume);
     }
+
     let started_at = acc.first_ts.unwrap_or(fallback_ts);
     let ended_at = acc.last_ts.unwrap_or(started_at).max(started_at);
     let model_session = ModelSession {
@@ -1377,6 +1407,7 @@ fn parse_antigravity_from(
             .map(|(model, tokens)| (model, tokens, None))
             .collect(),
     );
+
     (out, resume)
 }
 
@@ -1393,6 +1424,7 @@ fn read_antigravity_line(
     if !maybe_planner && !maybe_context {
         return true;
     }
+
     let Ok(entry) = serde_json::from_slice::<AntigravityLine<'_>>(line) else {
         return true;
     };
@@ -1405,16 +1437,20 @@ fn read_antigravity_line(
         acc.cwd = normalize_cwd(&found);
         if should_skip_cwd(&acc.cwd, postil_dir) {
             *skipped = true;
+
             return false;
         }
     }
+
     if entry_type != Some("PLANNER_RESPONSE") {
         return true;
     }
+
     if let Some(ts) = entry.created_at.as_deref().and_then(parse_rfc3339_secs) {
         acc.first_ts = Some(acc.first_ts.map_or(ts, |prev| prev.min(ts)));
         acc.last_ts = Some(acc.last_ts.map_or(ts, |prev| prev.max(ts)));
     }
+
     let model = entry
         .model
         .as_deref()
@@ -1425,6 +1461,7 @@ fn read_antigravity_line(
         let count = acc.tool_calls_by_model.entry(model.to_owned()).or_insert(0);
         *count = count.saturating_add(entry.tool_calls);
     }
+
     let in_tok = entry.input_tokens.unwrap_or(0);
     let cache_r = entry.cache_read_tokens.unwrap_or(0);
     let out_tok = entry.output_tokens.unwrap_or(0);
@@ -1432,6 +1469,7 @@ fn read_antigravity_line(
     if total == 0 {
         return true;
     }
+
     let step_usage = PromptUsage {
         input_tokens: Some(in_tok),
         output_tokens: Some(out_tok),
@@ -1444,6 +1482,7 @@ fn read_antigravity_line(
         acc.by_model.entry(model.to_owned()).or_default(),
         &step_usage,
     );
+
     true
 }
 
@@ -1465,6 +1504,7 @@ fn antigravity_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
             Ok(n)
         }
     }
+
     // Omit `content` so serde skips arbitrary multi-MB string payloads in O(1) memory via
     // `IgnoredAny`; workspace markers for `USER_INPUT`/`SYSTEM` are extracted from the bounded
     // prefix captured above.
@@ -1485,6 +1525,7 @@ fn antigravity_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
         #[serde(default, deserialize_with = "seq_len_or_zero")]
         tool_calls: u64,
     }
+
     let mut capture = PrefixCapture {
         inner: line,
         prefix: Vec::new(),
@@ -1493,6 +1534,7 @@ fn antigravity_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
     let read = <Line as serde::Deserialize>::deserialize(&mut stream).ok()?;
     if matches!(read.entry_type.as_deref(), Some("USER_INPUT" | "SYSTEM")) {
         let workspace = extract_antigravity_workspace_from_json_prefix(&capture.prefix)?;
+
         return serde_json::to_vec(&serde_json::json!({
             "type": read.entry_type,
             "created_at": read.created_at,
@@ -1500,10 +1542,12 @@ fn antigravity_long_line(line: &mut dyn Read) -> Option<Vec<u8>> {
         }))
         .ok();
     }
+
     if read.entry_type.as_deref() != Some("PLANNER_RESPONSE") {
         return None;
     }
     let calls = usize::try_from(read.tool_calls.min(4_096)).unwrap_or(4_096);
+
     serde_json::to_vec(&serde_json::json!({
         "type": read.entry_type,
         "created_at": read.created_at,
@@ -1521,6 +1565,7 @@ fn extract_antigravity_workspace_from_json_prefix(raw: &[u8]) -> Option<String> 
     let normalized = text.replace("\\n", "\n").replace("\\/", "/");
     let workspace = extract_antigravity_workspace(&normalized)?;
     let cleaned = workspace.split('"').next().unwrap_or(&workspace).trim();
+
     cleaned.starts_with('/').then(|| cleaned.to_owned())
 }
 

@@ -31,11 +31,13 @@ fn summarize_checks_handles_null_conclusion_and_startup_failure() {
         ]);
         assert_eq!(summarize_checks(Some(&waiting)), "pending", "{status}");
     }
+
     // A commit status (no `status` key) goes by its `state`.
     let statuses = serde_json::json!([{ "state": "PENDING" }, { "state": "SUCCESS" }]);
     assert_eq!(summarize_checks(Some(&statuses)), "pending");
     let passed = serde_json::json!([{ "state": "SUCCESS" }]);
     assert_eq!(summarize_checks(Some(&passed)), "passing");
+
     // A failure while another check runs is not settled yet; once it ends, it fails.
     let failed_early = serde_json::json!([
         { "conclusion": "FAILURE", "status": "COMPLETED" },
@@ -47,12 +49,14 @@ fn summarize_checks_handles_null_conclusion_and_startup_failure() {
         { "conclusion": "SUCCESS", "status": "COMPLETED" }
     ]);
     assert_eq!(summarize_checks(Some(&failed)), "failing");
+
     // Beside a check that waits on an approval only, a failure is a failure now.
     let failed_waiting = serde_json::json!([
         { "conclusion": "FAILURE", "status": "COMPLETED" },
         { "conclusion": "", "status": "WAITING" }
     ]);
     assert_eq!(summarize_checks(Some(&failed_waiting)), "failing");
+
     // A run cancelled, or one awaiting a maintainer's approval, fails nothing.
     for conclusion in ["CANCELLED", "ACTION_REQUIRED"] {
         let checks = serde_json::json!([
@@ -60,6 +64,7 @@ fn summarize_checks_handles_null_conclusion_and_startup_failure() {
             { "conclusion": "SUCCESS", "status": "COMPLETED" }
         ]);
         assert_eq!(summarize_checks(Some(&checks)), "passing", "{conclusion}");
+
         let check = GhCheck {
             name: String::new(),
             status: "COMPLETED".to_owned(),
@@ -77,6 +82,7 @@ fn issue_url_and_number_parsing() {
     let url = issue_url(output).expect("extracts issue URL");
     assert_eq!(url, "https://github.com/org/repo/issues/42");
     assert_eq!(issue_number_from_url(&url), Some(42));
+
     assert_eq!(
         issue_number_from_url("https://github.com/org/repo/issues/107?ref=hub#top"),
         Some(107)
@@ -106,6 +112,7 @@ fn a_comment_written_on_another_commit_is_folded_naming_it_and_one_left_out_is_t
         |list: &[&PrReviewComment]| list.iter().map(|c| c.body.clone()).collect::<Vec<_>>();
     assert_eq!(bodies(&inline), ["here", "saved before a commit was"]);
     assert_eq!(bodies(&folded), ["first\n\nsecond", "removed"]);
+
     // With no commit to compare, every comment is placed by the diff alone.
     assert_eq!(partition_comments(&comments, Some(diff), None).0.len(), 4);
 
@@ -137,6 +144,7 @@ fn a_comment_written_on_another_commit_is_folded_naming_it_and_one_left_out_is_t
         "S\n\n### Line comments\n- **`x.rs:1`** (on 0ld0000): first\n  \n  second\n\
              - **`x.rs:1, removed`** (on 0ld0000): removed\n"
     );
+
     // One written on the review's own commit names none.
     assert_eq!(
         folded_line(&comments[0], Some("abc1234567"), Naming::Others),
@@ -147,6 +155,7 @@ fn a_comment_written_on_another_commit_is_folded_naming_it_and_one_left_out_is_t
     let long = "x".repeat(MAX_REVIEW_BODY);
     let (_, left) = append_folded_comments(&long, &folded, Some("abc1234567"));
     assert_eq!(left, 0, "room is kept for them");
+
     let many: Vec<PrReviewComment> = (0..40)
         .map(|n| {
             on(
@@ -175,6 +184,7 @@ fn a_draft_s_commit_is_kept_with_it_and_never_sent_to_github() {
         "abc",
         "saved with the draft"
     );
+
     let review = PrReviewSubmission {
         number: 1,
         verdict: PrReviewVerdict::Comment,
@@ -239,6 +249,7 @@ diff --git a/gone.rs b/gone.rs
     let mut paths: Vec<&str> = index.keys().map(String::as_str).collect();
     paths.sort_unstable();
     assert_eq!(paths, ["a/x.rs", "b/gone.rs", "spéc \"q\".rs"]);
+
     let on = |path: &str, line, side| PrReviewComment {
         path: path.to_owned(),
         line,
@@ -291,6 +302,7 @@ diff --git a/src/lib.rs b/src/lib.rs
 +let c = 4;
  let d = 5;
 ";
+
     let comments = vec![
         PrReviewComment {
             path: "src/lib.rs".to_owned(),
@@ -346,6 +358,7 @@ fn a_review_body_stays_under_github_s_limit() {
     let length = body.chars().count();
     assert!(length <= MAX_REVIEW_BODY, "{length}");
     assert!(body.starts_with("Summary\n\n### Line comments\n"));
+
     let kept = body.matches("- **`src/lib.rs:").count();
     assert!((25..40).contains(&kept), "{kept}");
     assert!(
@@ -356,12 +369,14 @@ fn a_review_body_stays_under_github_s_limit() {
         "{}",
         &body[body.len() - 80..]
     );
+
     // A long summary, not cut, leaves room for fewer: 50,000 characters and 2,000 a finding.
     let summary = "s".repeat(50_000);
     let body = append_folded_comments(&summary, &folded, None).0;
     assert!(body.chars().count() <= MAX_REVIEW_BODY);
     assert_eq!(body.matches("- **`").count(), 4);
     assert!(body.ends_with("- (36 more comments did not fit in the review)\n"));
+
     // To the character: a finding that ends the body at the limit fits, one more does not.
     let sized = |body_length: usize| PrReviewComment {
         path: "src/lib.rs".to_owned(),
@@ -371,14 +386,17 @@ fn a_review_body_stays_under_github_s_limit() {
         body: "x".repeat(body_length),
         commit: None,
     };
+
     let fixed = "S\n\n### Line comments\n- **`src/lib.rs:1`**: \n".len();
     let exact = sized(MAX_REVIEW_BODY - fixed);
     let body = append_folded_comments("S", &[&exact], None).0;
     assert_eq!(body.chars().count(), MAX_REVIEW_BODY);
     assert!(!body.contains("did not fit"));
+
     let over = sized(MAX_REVIEW_BODY - fixed + 1);
     let body = append_folded_comments("S", &[&over], None).0;
     assert!(body.ends_with("- (1 more comment did not fit in the review)\n"));
+
     // Every finding that fits, and no note, when all do.
     let body = append_folded_comments("Summary", &folded[..3], None).0;
     assert_eq!(body.matches("- **`").count(), 3);
@@ -392,6 +410,7 @@ fn a_review_body_stays_under_github_s_limit() {
         body.ends_with("- (1 more comment did not fit in the review)\n"),
         "{body:.0}"
     );
+
     assert_eq!(append_folded_comments(" ok ", &[], None).0, "ok");
     assert_eq!(
         append_folded_comments(&long, &[], None).0.chars().count(),
@@ -422,6 +441,7 @@ fn parse_checks_and_extract_actions_run_id() {
         extract_actions_run_id(&checks[0].details_url).as_deref(),
         Some("987654321")
     );
+
     assert!(!checks[1].is_failing());
     assert_eq!(extract_actions_run_id(&checks[1].details_url), None);
 }
@@ -450,6 +470,7 @@ fn only_an_http_304_status_counts_as_not_modified() {
         "gh: HTTP 304 (HTTP/2.0 304 Not Modified\nEtag: W/\"1\")"
     ));
     assert!(says_not_modified("HTTP/1.1 304 Not Modified"));
+
     assert!(!says_not_modified("gh: HTTP 502 (request id 3049A:12304)"));
     assert!(!says_not_modified("error connecting to api.github.com:304"));
     assert!(!says_not_modified("HTTP/2.0 200 OK (run 304)"));
@@ -478,10 +499,12 @@ exit "$(cat "$dir/code-$key" 2>/dev/null || echo 0)"
 impl FakeGh {
     fn new(name: &str) -> Self {
         use std::os::unix::fs::PermissionsExt as _;
+
         let dir = crate::testing::TempDir::new(name);
         let program = dir.path().join("gh");
         std::fs::write(&program, FAKE_GH).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
         Self(dir)
     }
 
@@ -523,6 +546,7 @@ fn create_opens_a_draft_and_returns_the_pull_request_url() {
         "",
         0,
     );
+
     let new = NewPullRequest {
         base: "trunk",
         head: "-feature",
@@ -550,6 +574,7 @@ fn create_opens_a_draft_and_returns_the_pull_request_url() {
     gh.answer("pr-create", "done, no link\n", "", 0);
     let error = create(&gh.program(), gh.dir(), search(), &new).unwrap_err();
     assert!(error.to_string().contains("no pull request URL"), "{error}");
+
     gh.answer("pr-create", "", "gh: not logged in\n", 1);
     let error = create(&gh.program(), gh.dir(), search(), &new).unwrap_err();
     assert!(error.to_string().contains("not logged in"), "{error}");
@@ -560,21 +585,27 @@ fn state_reads_json_or_a_bare_word_and_refuses_one_it_does_not_know() {
     let gh = FakeGh::new("gh-state");
     let url = "https://github.com/o/r/pull/7";
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
+
     // A hand-edited record is not followed to another repository, nor read as a flag.
     for other in ["https://github.com/o/other/pull/7", "--repo=o/other"] {
         let refused = state(&gh.program(), gh.dir(), search(), other);
         assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
     }
+
     gh.answer("pr-view", r#"{"state":"MERGED","isDraft":false}"#, "", 0);
     let read = state(&gh.program(), gh.dir(), search(), url).unwrap();
     assert_eq!(read, (PullState::Merged, Some(false)));
+
     gh.answer("pr-view", "CLOSED\n", "", 0);
     let read = state(&gh.program(), gh.dir(), search(), url).unwrap();
     assert_eq!(read, (PullState::Closed, None));
+
     gh.answer("pr-view", "REOPENED\n", "", 0);
     assert!(state(&gh.program(), gh.dir(), search(), url).is_err());
+
     gh.answer("pr-view", "{not json", "", 0);
     assert!(state(&gh.program(), gh.dir(), search(), url).is_err());
+
     assert!(
         !gh.calls()
             .iter()
@@ -600,6 +631,7 @@ fn create_issue_hydrates_from_view_and_falls_back_to_what_was_sent() {
         "",
         0,
     );
+
     let labels = vec![" bug ".to_owned(), "  ".to_owned()];
     let new = NewIssue {
         title: "T",
@@ -685,6 +717,7 @@ fn list_prs_reads_checks_and_list_issues_refuses_what_is_not_json() {
     gh.answer("issue-list", "<html>", "", 0);
     let error = list_issues(&gh.program(), gh.dir(), search()).unwrap_err();
     assert!(error.to_string().contains("invalid JSON"), "{error}");
+
     gh.answer("issue-list", "[]", "", 0);
     let none = list_issues(&gh.program(), gh.dir(), search()).unwrap();
     assert_eq!(none, []);
@@ -694,6 +727,7 @@ fn list_prs_reads_checks_and_list_issues_refuses_what_is_not_json() {
 fn a_pull_request_of_a_renamed_repository_is_still_its_own() {
     let gh = FakeGh::new("gh-renamed");
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
+
     // A pull request opened before its repository was renamed or moved still names the
     // old repository; GitHub's answer for the old name is what decides.
     gh.answer("api-repos_old_r", "https://github.com/o/r\n", "", 0);
@@ -715,6 +749,7 @@ fn a_pull_request_of_a_renamed_repository_is_still_its_own() {
         },
     )
     .unwrap();
+
     // A blank head is no head to match.
     assert!(
         gh.calls().last().unwrap().ends_with("--rebase"),
@@ -725,6 +760,7 @@ fn a_pull_request_of_a_renamed_repository_is_still_its_own() {
         gh.calls()
             .contains(&"api repos/old/r --hostname github.com --jq .html_url".to_owned())
     );
+
     // An answer that is not a repository's address is no answer.
     for answer in [
         "https://github.com/o/r/x\n",
@@ -747,6 +783,7 @@ fn a_pull_request_of_a_renamed_repository_is_still_its_own() {
             "{answer}: {refused:?}"
         );
     }
+
     let other = "https://github.com/o/elsewhere/pull/12";
     let refused = pr_merge(
         &gh.program(),
@@ -759,6 +796,7 @@ fn a_pull_request_of_a_renamed_repository_is_still_its_own() {
         },
     );
     assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
+
     // A name that could be read as a flag or a path is never asked about.
     let calls = gh.calls().len();
     let odd = "https://github.com/-x/r/pull/12";
@@ -795,8 +833,10 @@ fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
             "{bad:?}"
         );
     }
+
     assert!(gh.calls().is_empty(), "nothing reached gh");
     pr_ready(&gh.program(), gh.dir(), search(), " 12 ").unwrap();
+
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
     // Another repository's pull request, or a URL that names none, is refused.
     for other in [
@@ -820,6 +860,7 @@ fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
             "{other}: {refused:?}"
         );
     }
+
     let url = "https://github.com/O/R/pull/12/files";
     pr_merge(
         &gh.program(),
@@ -840,6 +881,7 @@ fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
         "{:?}",
         gh.calls()
     );
+
     gh.answer(
         "pr-view",
         r#"{"statusCheckRollup":[{"name":"ci","conclusion":"FAILURE",
@@ -853,6 +895,7 @@ fn ready_merge_and_checks_take_only_a_number_or_a_pull_request_url() {
         extract_actions_run_id(&checks[0].details_url).as_deref(),
         Some("99")
     );
+
     assert_eq!(
         gh.calls(),
         [
@@ -876,9 +919,11 @@ fn run_failed_log_keeps_the_tail_on_a_character_boundary() {
         run_failed_log(&gh.program(), gh.dir(), search(), "12a"),
         Err(Error::BadRequest(_))
     ));
+
     gh.answer("run-view", "short log\n", "", 0);
     let log = run_failed_log(&gh.program(), gh.dir(), search(), "7").unwrap();
     assert_eq!(log, "short log\n");
+
     let long = format!("{}the error at the end\n", "é".repeat(MAX_CHECK_LOG_BYTES));
     gh.answer("run-view", &long, "", 0);
     let log = run_failed_log(&gh.program(), gh.dir(), search(), "7").unwrap();
@@ -902,6 +947,7 @@ fn run_failed_log_keeps_the_tail_on_a_character_boundary() {
 #[test]
 fn a_pipe_held_open_after_gh_exits_does_not_turn_its_answer_into_a_timeout() {
     use std::os::unix::fs::PermissionsExt as _;
+
     // A `gh` that leaves a process running with its standard output and error: the pipes
     // do not end when it exits, as when another process inherited them.
     let dir = crate::testing::TempDir::new("gh-held-pipe");
@@ -912,6 +958,7 @@ fn a_pipe_held_open_after_gh_exits_does_not_turn_its_answer_into_a_timeout() {
     let started = Instant::now();
     let said = run(&program, dir.path(), search(), &["0", "x"], None).unwrap();
     assert_eq!(said, "said\n");
+
     let error = run(&program, dir.path(), search(), &["3", "x"], None)
         .unwrap_err()
         .to_string();
@@ -938,11 +985,13 @@ fn run_reports_gh_s_words_and_refuses_output_past_its_limit() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("exited with status"), "{error}");
+
     gh.answer("api-user", "out words", "err words", 1);
     let error = run(&gh.program(), gh.dir(), search(), &["api", "user"], None)
         .unwrap_err()
         .to_string();
     assert!(error.contains("err words (out words)"), "{error}");
+
     // Pages of JSON before a failure are no message: only their end is kept.
     let pages = format!("{}the end", "[{}],".repeat(4000));
     gh.answer("api-user", &pages, "HTTP 502", 1);
@@ -956,6 +1005,7 @@ fn run_reports_gh_s_words_and_refuses_output_past_its_limit() {
         "the last 4 KiB: {}",
         error.len()
     );
+
     assert_eq!(
         current_user(&gh.program(), gh.dir(), search(), "h.io"),
         None
@@ -970,6 +1020,7 @@ fn run_reports_gh_s_words_and_refuses_output_past_its_limit() {
         current_user(&gh.program(), gh.dir(), search(), "h.io").as_deref(),
         Some("octocat")
     );
+
     assert_eq!(
         gh.calls().last().unwrap(),
         "api user --hostname h.io --jq .login"
@@ -981,6 +1032,7 @@ fn run_reports_gh_s_words_and_refuses_output_past_its_limit() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("more than 16 MiB"), "{error}");
+
     // Failing as well, it says why, and not with all it printed.
     gh.answer("api-user", &"a".repeat(size), "HTTP 502", 1);
     let error = run(&gh.program(), gh.dir(), search(), &["api", "user"], None)
@@ -1000,10 +1052,13 @@ fn the_events_check_sends_the_etag_and_reads_a_304_from_either_stream() {
     gh.answer(key, "HTTP/2.0 200 OK\nEtag: W/\"2\"\n\n[]", "", 0);
     let check = |etag| check_repo_events_etag(&gh.program(), gh.dir(), search(), "h.io", etag);
     assert_eq!(check(None), EtagCheck::Changed(Some("W/\"2\"".to_owned())));
+
     gh.answer(key, "HTTP/2.0 304 Not Modified\n\n", "gh: HTTP 304\n", 1);
     assert_eq!(check(Some("W/\"2\"")), EtagCheck::Unchanged);
+
     gh.answer(key, "", "gh: HTTP 502 (id 304)\n", 1);
     assert_eq!(check(Some(" ")), EtagCheck::Changed(None));
+
     let call = "api -i repos/{owner}/{repo}/events?per_page=1 --hostname h.io";
     assert_eq!(
         gh.calls(),
@@ -1033,6 +1088,7 @@ fn a_review_posts_inline_what_the_diff_holds_and_folds_the_rest() {
     let gh = FakeGh::new("gh-review");
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
     gh.answer("api-repos_o_r_pulls_9_reviews", "{}", "", 0);
+
     let comments = [
         comment("src/a.rs", 2, "inline"),
         comment("src/a.rs", 40, "far"),
@@ -1056,6 +1112,7 @@ fn a_review_posts_inline_what_the_diff_holds_and_folds_the_rest() {
             effective_verdict: None,
         }
     );
+
     let sent: Value = serde_json::from_str(&gh.stdin("api-repos_o_r_pulls_9_reviews")).unwrap();
     assert_eq!(sent["event"], "REQUEST_CHANGES");
     assert_eq!(sent["commit_id"], "abc");
@@ -1084,6 +1141,7 @@ fn a_review_posts_inline_what_the_diff_holds_and_folds_the_rest() {
     );
     let outcome = submit_pr_review(&gh.program(), gh.dir(), search(), &review).unwrap();
     assert_eq!(outcome.folded_into_body, 2);
+
     let body = gh.stdin("pr-review");
     assert!(body.contains("inline") && body.contains("far"), "{body}");
     // Posted on the head, which may have moved: each line names the commit it is on.
@@ -1168,6 +1226,7 @@ exit 0
     assert_eq!(outcome.inline_posted, 1);
     assert_eq!(outcome.folded_into_body, 0);
     assert_eq!(outcome.effective_verdict, Some(PrReviewVerdict::Comment));
+
     let sent: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join("last-api-body")).unwrap())
             .unwrap();
@@ -1186,6 +1245,7 @@ exit 0
     let outcome = submit_pr_review(&program, dir.path(), search(), &approve_only).unwrap();
     assert_eq!(outcome.inline_posted, 0);
     assert_eq!(outcome.effective_verdict, Some(PrReviewVerdict::Comment));
+
     let cli_body = std::fs::read_to_string(dir.path().join("last-cli-body")).unwrap();
     assert_eq!(cli_body, "Reviewed via Postil.");
 }
@@ -1225,6 +1285,7 @@ exit 0
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+
     let comments = [comment("src/a.rs", 2, "inline")];
     let inline_review = PrReviewSubmission {
         number: 9,
@@ -1238,6 +1299,7 @@ exit 0
     assert_eq!(outcome.inline_posted, 0);
     assert_eq!(outcome.folded_into_body, 1);
     assert_eq!(outcome.effective_verdict, Some(PrReviewVerdict::Comment));
+
     let cli_args = std::fs::read_to_string(dir.path().join("last-cli-args")).unwrap();
     assert!(cli_args.contains("--comment"), "{cli_args}");
 }
@@ -1247,6 +1309,7 @@ fn a_review_whose_body_has_no_room_tells_which_comments_were_left_out() {
     let gh = FakeGh::new("gh-review-left-out");
     gh.answer("repo-view", "https://github.com/o/r\n", "", 0);
     gh.answer("api-repos_o_r_pulls_9_reviews", "{}", "", 0);
+
     let long = "x".repeat(MAX_REVIEW_BODY);
     // The first is on the diff; the 40 after it are not, and only some fit in the room
     // the cut body keeps.
@@ -1297,8 +1360,10 @@ fn a_review_a_timed_out_post_left_is_only_a_new_one_with_its_author_verdict_and_
     let gh = FakeGh::new("gh-review-landed");
     gh.answer("repo-view", "https://ghe.example.com/o/r\n", "", 0);
     gh.answer("api-user", "ann\n", "", 0);
+
     let old = r#"{"id":1,"user":{"login":"ann"},"state":"APPROVED","body":"LGTM"}"#;
     gh.answer("api---paginate", &format!("[{old}]"), "", 0);
+
     let landing = Landing::before(&gh.program(), gh.dir(), search(), None, 9).unwrap();
     assert_eq!(
         gh.calls(),
@@ -1307,9 +1372,11 @@ fn a_review_a_timed_out_post_left_is_only_a_new_one_with_its_author_verdict_and_
             "api --paginate repos/o/r/pulls/9/reviews?per_page=100 --hostname ghe.example.com"
         ]
     );
+
     let landed = |verdict, body: &str| landing.landed(verdict, body, Duration::ZERO);
     // The review that was there before is not the post's, however alike.
     assert!(!landed(PrReviewVerdict::Approve, "LGTM"));
+
     gh.answer(
         "api---paginate",
         &format!(
@@ -1325,6 +1392,7 @@ fn a_review_a_timed_out_post_left_is_only_a_new_one_with_its_author_verdict_and_
     );
     assert!(landed(PrReviewVerdict::Comment, "LGTM"));
     assert!(!landed(PrReviewVerdict::Comment, "Other"));
+
     // A post that timed out stands as posted only once its review is found.
     let timeout = || {
         Err(Error::GitHub {
@@ -1336,11 +1404,13 @@ fn a_review_a_timed_out_post_left_is_only_a_new_one_with_its_author_verdict_and_
     assert!(settle(timeout(), Some(&landing), comment, "LGTM").is_ok());
     assert!(settle(timeout(), Some(&landing), comment, "Other").is_err());
     assert!(settle(timeout(), None, comment, "LGTM").is_err());
+
     let refused = Err(Error::GitHub {
         command: "gh".to_owned(),
         message: "HTTP 502".to_owned(),
     });
     assert!(settle(refused, Some(&landing), comment, "LGTM").is_err());
+
     gh.answer("api---paginate", "", "gh: HTTP 502\n", 1);
     assert!(
         !landed(PrReviewVerdict::Comment, "LGTM"),
@@ -1386,6 +1456,7 @@ fn a_review_with_no_inline_comment_and_no_body_says_what_it_did() {
     let outcome = submit_pr_review(&gh.program(), gh.dir(), search(), &review).unwrap();
     assert_eq!(outcome.inline_posted, 0);
     assert_eq!(gh.stdin("pr-review"), "Approved via Postil.");
+
     // With no repository to read the reviews of first, a post that times out fails as it is.
     // Only the post and the reviews' read are asserted: a machine under load can fail to start
     // the fake for the repository's read, which leaves it out of the calls the same way.
@@ -1418,15 +1489,19 @@ fn pr_detail_gathers_the_view_the_diff_and_every_page_of_comments() {
         "",
         0,
     );
+
     let detail = pr_detail(&gh.program(), gh.dir(), search(), 9, None).unwrap();
     assert_eq!((detail.title.as_str(), detail.is_draft), ("T", true));
     assert_eq!(detail.diff, ONE_HUNK);
+
     let ids: Vec<&str> = detail.comments.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["rc-1", "rc-2", "ic-0", "R1"]);
     assert_eq!(detail.comments[1].line, Some(5));
+
     // On code changed since: GitHub gives its line in an older version only.
     assert!(detail.comments[1].outdated);
     assert!(!detail.comments[0].outdated);
+
     // On a line the change removes: its line is in the file before it.
     assert!(detail.comments[0].before);
     assert!(!detail.comments[1].before);
@@ -1441,6 +1516,7 @@ fn pr_detail_gathers_the_view_the_diff_and_every_page_of_comments() {
     assert!(detail.comments.iter().all(|c| !c.is_review_comment));
     assert!(detail.comments_error.unwrap().contains("502"));
     assert!(pr_comments(&gh.program(), gh.dir(), search(), 9).is_err());
+
     // Nor a list that a page GitHub sent as an error cut short.
     gh.answer(
         "api---paginate",
@@ -1449,9 +1525,11 @@ fn pr_detail_gathers_the_view_the_diff_and_every_page_of_comments() {
         0,
     );
     assert!(pr_comments(&gh.program(), gh.dir(), search(), 9).is_err());
+
     gh.answer("api---paginate", "[]", "", 0);
     gh.answer("pr-view", "not json", "", 0);
     assert!(pr_comments(&gh.program(), gh.dir(), search(), 9).is_err());
+
     gh.answer(
         "pr-view",
         r#"{"comments":[{"body":"talk"}],"reviews":[]}"#,
@@ -1467,6 +1545,7 @@ fn pr_detail_gathers_the_view_the_diff_and_every_page_of_comments() {
 
     gh.answer("pr-diff", "", "gh: HTTP 406\n", 1);
     assert!(pr_detail(&gh.program(), gh.dir(), search(), 9, None).is_err());
+
     // The diff a review read is not asked for again: GitHub's refusal does not matter.
     let detail = pr_detail(
         &gh.program(),
@@ -1504,6 +1583,7 @@ fn a_repository_is_resolved_with_its_host_and_only_from_a_whole_address() {
         });
         assert_eq!(got, want, "{url:?}");
     }
+
     gh.answer("repo-view", "", "no repo", 1);
     assert!(resolve_repo(&gh.program(), gh.dir(), search()).is_err());
     assert_eq!(gh.calls().last().unwrap(), "repo view --json url --jq .url");
@@ -1515,6 +1595,7 @@ fn an_enterprise_repository_s_review_and_comments_go_to_its_host() {
     gh.answer("repo-view", "https://ghe.example.com/o/r\n", "", 0);
     gh.answer("api-repos_o_r_pulls_9_reviews", "{}", "", 0);
     gh.answer("api---paginate", "[]", "", 0);
+
     let comments = [comment("src/a.rs", 2, "inline")];
     let review = PrReviewSubmission {
         number: 9,
@@ -1529,6 +1610,7 @@ fn an_enterprise_repository_s_review_and_comments_go_to_its_host() {
         fetch_inline_pr_comments(&gh.program(), gh.dir(), search(), 9).unwrap(),
         []
     );
+
     let api: Vec<String> = gh
         .calls()
         .into_iter()
@@ -1572,6 +1654,7 @@ fn remote_url_host_parses_https_ssh_scp_and_ipv6_urls() {
         Some("[::1]")
     );
     assert_eq!(remote_url_host("git@[::1]:org/repo.git"), Some("[::1]"));
+
     assert_eq!(remote_url_host("/local/path/repo"), None);
     assert_eq!(remote_url_host("/Users/a@corp/repo"), None);
 }

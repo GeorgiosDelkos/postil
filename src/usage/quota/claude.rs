@@ -77,12 +77,14 @@ impl TokenRateLimitBackoff {
             self.token_hash = Some(fp);
             self.attempts = 1;
         }
+
         let shift = self.attempts.saturating_sub(1).min(4);
         let secs = RATE_LIMIT_CACHE_TTL
             .as_secs()
             .saturating_mul(1_u64 << shift);
         let wait = Duration::from_secs(secs).min(RATE_LIMIT_MAX_BACKOFF);
         self.until = Some(now + wait);
+
         wait
     }
 
@@ -192,6 +194,7 @@ pub(super) fn probe_claude() -> QuotaReport {
             if std::env::var_os("ANTHROPIC_API_KEY").is_some_and(|val| !val.is_empty()) {
                 return QuotaReport::unavailable("API key mode — no subscription quota window");
             }
+
             return QuotaReport::unavailable(
                 "Not signed in — run `claude /login` in a terminal to sign in",
             );
@@ -205,6 +208,7 @@ pub(super) fn probe_claude() -> QuotaReport {
                 "Claude access token expired — run a Claude turn to refresh it",
             );
         }
+
         return RefreshOutcome::ReauthRequired.into_report();
     }
 
@@ -221,6 +225,7 @@ pub(super) fn probe_claude() -> QuotaReport {
     {
         return report;
     }
+
     RefreshOutcome::ReauthRequired.into_report()
 }
 
@@ -278,11 +283,13 @@ fn fetch_claude_usage_checked(token: &str) -> Result<(u16, String), Box<QuotaRep
         fetch_claude_usage(token).map_err(|err| Box::new(QuotaReport::error(err)))?;
     if status == 429 {
         let wait = lock(claude_usage_backoff()).record_rate_limit(token, Instant::now());
+
         return Err(Box::new(QuotaReport::rate_limited(
             format_claude_usage_rate_limit(wait),
             wait,
         )));
     }
+
     Ok((status, body))
 }
 
@@ -360,6 +367,7 @@ fn refresh_unless_refreshed(
     {
         return Ok(());
     }
+
     match refresh(creds) {
         Err(RefreshOutcome::ReauthRequired)
             if read_stored()
@@ -401,6 +409,7 @@ fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), Refre
             retry_after: remaining,
         });
     }
+
     let payload = serde_json::json!({
         "grant_type": "refresh_token",
         "refresh_token": refresh_token,
@@ -415,6 +424,7 @@ fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), Refre
         .map_err(|err| {
             RefreshOutcome::Transient(format!("Could not refresh Claude session: {err}"))
         })?;
+
     match status {
         200 => {
             lock(claude_refresh_backoff()).clear();
@@ -423,12 +433,14 @@ fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), Refre
                     "Could not refresh Claude session (unreadable OAuth reply)".to_owned(),
                 )
             })?;
+
             let prev_refresh_token = creds.refresh_token.clone();
             let replaced = {
                 let unsaved = lock(unsaved_sign_in());
                 stored_token(unsaved.as_ref(), creds)
             };
             apply_claude_refresh(creds, &refreshed);
+
             // Written back so Claude Code and later probes share the rotated refresh token. The
             // old one is spent: when the write fails, the new sign-in is kept here until it is
             // saved, or the next probe would refresh with a token the server has revoked. Run
@@ -448,6 +460,7 @@ fn refresh_claude_credentials(creds: &mut ClaudeCredentials) -> Result<(), Refre
             } else if let Some(replaced) = replaced {
                 *unsaved = Some((replaced, creds.clone()));
             }
+
             Ok(())
         }
         400 | 401 | 403 => {
@@ -479,6 +492,7 @@ fn parse_claude_refresh_response(body: &str, now_secs: u64) -> Option<ClaudeToke
     if access_token.is_empty() {
         return None;
     }
+
     let refresh_token = json
         .get("refresh_token")
         .or_else(|| json.get("refreshToken"))
@@ -491,6 +505,7 @@ fn parse_claude_refresh_response(body: &str, now_secs: u64) -> Option<ClaudeToke
         .or_else(|| json.get("expiresIn"))
         .and_then(Value::as_u64)
         .map(|secs| now_secs.saturating_add(secs).saturating_mul(1000));
+
     Some(ClaudeTokenRefresh {
         access_token: access_token.to_owned(),
         refresh_token,
@@ -621,6 +636,7 @@ fn take_up_unsaved_sign_in(
             *unsaved = None;
         }
     }
+
     true
 }
 
@@ -675,6 +691,7 @@ fn read_claude_credentials() -> Result<Option<ClaudeCredentials>, String> {
             source: ClaudeCredentialSource::Env,
         }));
     }
+
     match keychain {
         Err(why) => Err(format!("Claude's sign-in could not be read: {why}")),
         Ok(_) => Ok(None),
@@ -728,6 +745,7 @@ fn read_credentials_file(path: &Path) -> Result<Option<String>, String> {
             "{shown} is larger than {MAX_CREDENTIALS_BYTES} bytes"
         ));
     }
+
     Ok(Some(raw))
 }
 
@@ -752,6 +770,7 @@ fn parse_claude_credentials(
     if token.is_empty() {
         return None;
     }
+
     let refresh_token = oauth
         .get("refreshToken")
         .or_else(|| oauth.get("refresh_token"))
@@ -769,6 +788,7 @@ fn parse_claude_credentials(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(title_case);
+
     Some(ClaudeCredentials {
         access_token: token.to_owned(),
         refresh_token,
@@ -787,10 +807,12 @@ fn decode_hex_utf8(hex: &str) -> Option<String> {
     if pairs.is_empty() || !remainder.is_empty() {
         return None;
     }
+
     let mut bytes = Vec::with_capacity(pairs.len());
     for &[hi, lo] in pairs {
         bytes.push((hex_nibble(hi)? << 4) | hex_nibble(lo)?);
     }
+
     String::from_utf8(bytes).ok()
 }
 
@@ -860,6 +882,7 @@ fn parse_claude_quota(body: &str, plan: Option<String>) -> QuotaReport {
     if windows.is_empty() && credits.is_none() {
         return QuotaReport::unavailable("Claude reported no active quota windows");
     }
+
     QuotaReport::ok(plan, windows, credits)
 }
 
@@ -888,6 +911,7 @@ fn keychain_secret(output: &Output) -> Result<Option<String>, String> {
     }
     if !output.status.success() {
         let why = String::from_utf8_lossy(&output.stderr);
+
         return Err(format!(
             "the Keychain could not be read ({}): {}",
             output.status,
@@ -897,6 +921,7 @@ fn keychain_secret(output: &Output) -> Result<Option<String>, String> {
     let secret = String::from_utf8(output.stdout.clone())
         .map_err(|_| "the Keychain item is not UTF-8".to_owned())?;
     let trimmed = secret.trim();
+
     Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
@@ -919,6 +944,7 @@ fn read_keychain_account(service: &str) -> Option<String> {
         return None;
     }
     let stdout = String::from_utf8(output.stdout).ok()?;
+
     parse_keychain_account(&stdout)
 }
 
@@ -970,6 +996,7 @@ fn keychain_write_command(
 ) -> Result<String, String> {
     let fallback_user = std::env::var("USER").unwrap_or_default();
     let acct = account.unwrap_or(fallback_user.as_str());
+
     let mut cmd = format!("add-generic-password -U -s {}", curl_quote(service));
     if !acct.is_empty() {
         cmd.push_str(&format!(" -a {}", curl_quote(acct)));
@@ -982,6 +1009,7 @@ fn keychain_write_command(
             cmd.len()
         ));
     }
+
     Ok(cmd)
 }
 
@@ -997,6 +1025,7 @@ fn unsavable_after_refresh(creds: &ClaudeCredentials) -> Option<String> {
     let serialized = serde_json::to_string(&creds.raw_json).ok()?;
     let fits = keychain_write_command(service, account.as_deref(), &serialized)
         .is_ok_and(|cmd| cmd.len() + REFRESH_GROWTH_BYTES <= MAX_SECURITY_COMMAND_BYTES);
+
     (!fits).then(|| {
         "Claude's sign-in is too large for Postil to save after a refresh — run `claude` in a \
          terminal to refresh it"
@@ -1015,6 +1044,7 @@ fn write_keychain_secret(service: &str, account: Option<&str>, secret: &str) -> 
         Some(cmd.as_bytes()),
         PROBE_TIMEOUT,
     )?;
+
     keychain_written(&output)
 }
 
@@ -1057,6 +1087,7 @@ mod tests {
         let kept = Mutex::new(slot.take());
         let taken = take_up_unsaved_sign_in(&kept, creds, save);
         *slot = kept.into_inner().expect("no holder of the lock panicked");
+
         taken
     }
 
@@ -1075,6 +1106,7 @@ mod tests {
         assert_eq!(report.windows[0].label, "5-hour session");
         assert!((report.windows[0].used_percent - 62.4).abs() < 1e-6);
         assert_eq!(report.windows[2].model.as_deref(), Some("opus"));
+
         let credits = report.credits.unwrap();
         assert!((credits.used.unwrap() - 4.20).abs() < 1e-6);
         assert!((credits.limit.unwrap() - 50.0).abs() < 1e-6);
@@ -1200,13 +1232,16 @@ mod tests {
             raw_json: Value::Null,
             source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
         };
+
         // The store holds rt0; rt1 replaced it and was not saved.
         let slot = ("rt0".to_owned(), creds("rt1"));
+
         // Taken up, rt1 is refreshed again: the store still holds rt0, not rt1.
         assert_eq!(
             stored_token(Some(&slot), &creds("rt1")).as_deref(),
             Some("rt0")
         );
+
         // A sign-in read from the store replaces its own token.
         assert_eq!(
             stored_token(Some(&slot), &creds("rt0")).as_deref(),
@@ -1232,6 +1267,7 @@ mod tests {
                 raw_json: Value::Null,
                 source: ClaudeCredentialSource::File(PathBuf::from("/nowhere")),
             };
+
         let now = 1_000_000;
         let later_ms = Some((now + 3_600) * 1000);
         let past_ms = Some((now - 10) * 1000);
@@ -1251,6 +1287,7 @@ mod tests {
             creds(Some("rt-old"), "at-old", past_ms),
             now
         ));
+
         // Rotated but already expired, or with no refresh token: not worth taking.
         assert!(!adopt_newer_sign_in(
             &mut held,
@@ -1277,6 +1314,7 @@ mod tests {
             backoff.remaining("rt-1", t0 + Duration::from_secs(60)),
             Some(Duration::from_secs(240))
         );
+
         // A fresh token (e.g. from `claude` CLI) bypasses the old cooldown immediately.
         assert_eq!(
             backoff.remaining("rt-2", t0 + Duration::from_secs(60)),
@@ -1358,6 +1396,7 @@ mod tests {
         for byte in json.bytes() {
             write!(hex, "{byte:02x}").unwrap();
         }
+
         let parsed = parse_claude_credentials(&hex, ClaudeCredentialSource::Env)
             .expect("hex-encoded keychain JSON parses");
         assert_eq!(parsed.access_token, "sk-ant-test");
@@ -1385,6 +1424,7 @@ mod tests {
         let initial = r#"{"claudeAiOauth":{"accessToken":"old-at","refreshToken":"old-rt","expiresAt":1000,"subscriptionType":"max","scopes":["user:profile","user:inference"]},"extraFlag":true}"#;
         let mut creds =
             parse_claude_credentials(initial, ClaudeCredentialSource::Env).expect("initial parses");
+
         let reply = r#"{"access_token":"new-at","refresh_token":"new-rt","expires_in":3600}"#;
         let refreshed = parse_claude_refresh_response(reply, 10_000).expect("refresh parses");
         assert_eq!(refreshed.access_token, "new-at");
@@ -1408,6 +1448,7 @@ mod tests {
             creds.raw_json["claudeAiOauth"]["scopes"],
             serde_json::json!(["user:profile", "user:inference"])
         );
+
         assert_eq!(
             parse_claude_refresh_response(r#"{"access_token":""}"#, 0),
             None
@@ -1493,9 +1534,11 @@ mod tests {
             })
             .to_string()
         };
+
         let report = parse_claude_quota(&extra(true), None);
         assert_eq!(report.status, QuotaStatus::Ok);
         assert_eq!(report.windows.len(), 0);
+
         let credits = report.credits.unwrap();
         assert!((credits.remaining.unwrap() - 45.8).abs() < 1e-6);
         assert!(!credits.unlimited);
@@ -1530,11 +1573,13 @@ mod tests {
     fn a_keychain_that_cannot_be_read_is_told_from_one_without_the_item() {
         use std::os::unix::process::ExitStatusExt;
         use std::process::ExitStatus;
+
         let output = |code: i32, stdout: &str, stderr: &str| Output {
             status: ExitStatus::from_raw(code << 8),
             stdout: stdout.as_bytes().to_vec(),
             stderr: stderr.as_bytes().to_vec(),
         };
+
         assert_eq!(
             keychain_secret(&output(0, " {\"a\":1}\n", "")),
             Ok(Some("{\"a\":1}".to_owned()))
@@ -1544,12 +1589,14 @@ mod tests {
             keychain_secret(&output(KEYCHAIN_ITEM_NOT_FOUND, "", "not found")),
             Ok(None)
         );
+
         let denied =
             keychain_secret(&output(128, "", " User canceled the operation.\n")).unwrap_err();
         assert!(
             denied.ends_with("): User canceled the operation."),
             "{denied}"
         );
+
         let bytes = Output {
             stdout: vec![0xff],
             ..output(0, "", "")
@@ -1579,6 +1626,7 @@ mod tests {
             ]);
             cmd
         };
+
         let output = run_timed_keeping_stderr(
             &mut failing(),
             Some(b"add-generic-password\n"),
@@ -1618,6 +1666,7 @@ mod tests {
             "{}",
             &longest[..60]
         );
+
         let refused = command(room + 1).unwrap_err();
         assert!(refused.contains("4096 bytes of at most 4095"), "{refused}");
 
@@ -1633,9 +1682,11 @@ mod tests {
             service: "svc",
             account: Some("me".to_owned()),
         };
+
         let fits = room - REFRESH_GROWTH_BYTES;
         assert_eq!(unsavable_after_refresh(&creds(fits, keychain())), None);
         assert!(unsavable_after_refresh(&creds(fits + 1, keychain())).is_some());
+
         // A file takes any length.
         let file = ClaudeCredentialSource::File(PathBuf::from("/nowhere"));
         assert_eq!(unsavable_after_refresh(&creds(room + 1, file)), None);
@@ -1658,11 +1709,13 @@ mod tests {
             read_credentials_file(&dir.path().join("absent.json")),
             Ok(None)
         );
+
         let unreadable = dir.path().join("unreadable.json");
         fs::write(&unreadable, "{}").unwrap();
         fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
         let error = read_credentials_file(&unreadable).unwrap_err();
         assert!(error.starts_with("cannot read "), "{error}");
+
         // A path through a file fails before the file is opened, and is not "missing" either.
         let through_a_file = unreadable.join("credentials.json");
         let error = read_credentials_file(&through_a_file).unwrap_err();
@@ -1683,6 +1736,7 @@ mod tests {
         let at_limit = dir.path().join("at-limit.json");
         fs::write(&at_limit, vec![b' '; limit]).unwrap();
         assert!(read_credentials_file(&at_limit).is_ok_and(|raw| raw.unwrap().len() == limit));
+
         let huge = dir.path().join("huge.json");
         fs::write(&huge, vec![b' '; limit + 1]).unwrap();
         let error = read_credentials_file(&huge).unwrap_err();
@@ -1695,6 +1749,7 @@ mod tests {
         assert!(made.success());
         let error = read_credentials_file(&fifo).unwrap_err();
         assert!(error.ends_with("is not a regular file"), "{error}");
+
         let error = read_credentials_file(dir.path()).unwrap_err();
         assert!(error.ends_with("is not a regular file"), "{error}");
     }

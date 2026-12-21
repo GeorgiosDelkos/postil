@@ -55,6 +55,7 @@ pub(crate) fn defuse(text: &str, keep: Option<u64>, markup: Markup) -> String {
         }
         defuse_line(line, keep, markup, &mut out);
     }
+
     out
 }
 
@@ -129,20 +130,25 @@ fn closing_target(after: &str) -> Option<Target> {
     if !colon && blanks == 0 {
         return None;
     }
+
     let target = &sep[blanks..];
     if let Some(digits) = target.strip_prefix('#') {
         return issue_number(digits).map(|n| Target::Bare(Some(n)));
     }
+
     let token = target.split(char::is_whitespace).next().unwrap_or_default();
     if token.starts_with("https://") || token.starts_with("http://") {
         let (_, number) = token.split_once("/issues/")?;
+
         return issue_number(number).map(|_| Target::Other);
     }
+
     let (slug, number) = token.split_once('#')?;
     let mut parts = slug.split('/');
     let named = parts.next().is_some_and(|s| !s.is_empty())
         && parts.next().is_some_and(|s| !s.is_empty())
         && parts.next().is_none();
+
     (named && issue_number(number).is_some()).then_some(Target::Other)
 }
 
@@ -164,15 +170,18 @@ pub(crate) fn parse_opening_fence(trimmed: &str) -> Option<(u8, usize)> {
     if first != b'`' && first != b'~' {
         return None;
     }
+
     let len = trimmed.bytes().take_while(|&b| b == first).count();
     if len < 3 {
         return None;
     }
+
     // CommonMark forbids backticks in a backtick fence's info string, so inline code like
     // ```` ```Closes #42``` ```` does not open a fenced block.
     if first == b'`' && trimmed[len..].contains('`') {
         return None;
     }
+
     Some((first, len))
 }
 
@@ -197,6 +206,7 @@ pub(crate) fn skip_inline_code_span(bytes: &[u8], start: usize) -> usize {
             j += 1;
         }
     }
+
     start + ticks
 }
 
@@ -304,13 +314,16 @@ mod tests {
             md("`` a`b `` fixes #1 ``fixes #2``", None),
             format!("`` a`b `` f{J}ixes #1 ``fixes #2``")
         );
+
         // A span ends after its closing backtick, not before it.
         assert_eq!(
             md("`x` fixes #1 `fixes #2`", None),
             format!("`x` f{J}ixes #1 `fixes #2`")
         );
+
         // A backtick that nothing closes is a backtick.
         assert_eq!(md("see `fixes #1", None), format!("see `f{J}ixes #1"));
+
         // Two backticks open no fence, four do, and a fence ends only on a bare run.
         assert_eq!(
             md("`` a `` fixes #1\nfixes #2\n", None),
@@ -324,6 +337,7 @@ mod tests {
             md("```\n``` fixes #1\n```\nfixes #2", None),
             format!("```\n``` fixes #1\n```\nf{J}ixes #2")
         );
+
         // A word that runs on from an underscore is no keyword.
         assert_eq!(md("_fixes #1", None), "_fixes #1");
     }
@@ -375,12 +389,14 @@ mod tests {
         let text = "Fixes #1, closes owner/repo#2, resolves https://github.com/owner/repo/issues/3";
         let repo = Some(("github.com", "owner/repo"));
         assert_eq!(crate::hub::closing_issue_numbers(text, repo), vec![1, 2, 3]);
+
         let defused = md(text, None);
         assert_eq!(
             crate::hub::closing_issue_numbers(&defused, repo),
             Vec::<u64>::new()
         );
         assert_eq!(defused.replace(J, ""), text);
+
         // Twice is once.
         assert_eq!(md(&defused, None), defused);
     }

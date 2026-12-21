@@ -20,6 +20,7 @@ fn parses_codex_app_server_rate_limits() {
             }
         }
     });
+
     let report = parse_codex_quota(Some(&account), Some(&limits));
     assert_eq!(report.status, QuotaStatus::Ok);
     assert_eq!(report.plan.as_deref(), Some("Plus"));
@@ -36,19 +37,23 @@ fn gated_poller() -> (QuotaPoller, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (entered, started) = mpsc::channel::<()>();
     let gate = Mutex::new(Some((gate, entered)));
     let calls = Mutex::new(0_u32);
+
     let poller = QuotaPoller::new(move |_, _| {
         let call = {
             let mut calls = lock(&calls);
             *calls += 1;
             *calls
         };
+
         let first = lock(&gate).take();
         if let Some((gate, entered)) = first {
             entered.send(()).unwrap();
             gate.recv().unwrap();
         }
+
         QuotaReport::unavailable(format!("call {call}"))
     });
+
     (poller, started, release)
 }
 
@@ -70,6 +75,7 @@ fn poller_drops_the_result_of_a_probe_that_a_newer_one_replaced() {
         QuotaStatus::Loading
     );
     started.recv().unwrap();
+
     // The first probe is still in flight, and a zero loading timeout lets this poll
     // start a second one.
     let _ = claude(&poller, QuotaFetch::Cached);
@@ -94,6 +100,7 @@ fn refresh_keeps_a_probe_in_flight_and_reprobes_a_finished_entry() {
     started.recv().unwrap();
     let during = claude(&poller, QuotaFetch::Refresh);
     assert_eq!(during.status, QuotaStatus::Loading);
+
     release.send(()).unwrap();
     poller.join_probes();
     let first = claude(&poller, QuotaFetch::Cached);
@@ -350,6 +357,7 @@ fn a_failed_check_says_when_it_is_made_again_and_is_made_again_then() {
         .expect("a failed check says when it is retried");
     assert!((before + 15 * 60..=after + 15 * 60).contains(&at), "{at}");
     assert_eq!(*lock(&calls), 1, "kept until then");
+
     let said = serde_json::to_value(&limited).unwrap();
     assert_eq!(said["retryAt"], at);
 
@@ -542,21 +550,25 @@ fn a_failed_limits_call_is_an_error_that_keeps_the_last_numbers_not_a_sign_out()
         let report = parse_codex_quota(None, limits.as_ref());
         assert_eq!(report.status, QuotaStatus::Error, "{limits:?}");
     }
+
     let report = parse_codex_quota(None, Some(&serde_json::json!({ "id": 3, "error": {} })));
     assert_eq!(
         report.message.as_deref(),
         Some("Codex could not read its rate limits")
     );
+
     // Signed in: the same failure keeps the last numbers.
     let signed_in = serde_json::json!({ "id": 2, "result": { "account": { "type": "chatgpt" } } });
     let offline = serde_json::json!({ "id": 3, "error": { "message": "offline" } });
     let report = parse_codex_quota(Some(&signed_in), Some(&offline));
     assert_eq!(report.status, QuotaStatus::Error);
+
     // An account read that names no account is a sign-out: no quota to read.
     let signed_out = serde_json::json!({ "id": 2, "result": { "account": null } });
     let report = parse_codex_quota(Some(&signed_out), Some(&offline));
     assert_eq!(report.status, QuotaStatus::Unavailable, "{report:?}");
     assert!(report.message.unwrap().contains("codex login"));
+
     // Signed in, with limits that name no window: no quota to read, and no sign-out said.
     let empty = serde_json::json!({ "id": 3, "result": { "rateLimits": null } });
     let report = parse_codex_quota(Some(&signed_in), Some(&empty));
@@ -565,6 +577,7 @@ fn a_failed_limits_call_is_an_error_that_keeps_the_last_numbers_not_a_sign_out()
         report.message.as_deref(),
         Some("Codex reported no active quota windows")
     );
+
     for billing in [None, Some(serde_json::json!({ "id": 2, "result": null }))] {
         let report = parse_grok_quota(billing.as_ref(), false);
         assert_eq!(report.status, QuotaStatus::Error, "{billing:?}");
@@ -599,6 +612,7 @@ fn a_probe_s_helper_left_in_its_group_ends_with_it() {
             .unwrap()
             .success()
     };
+
     let deadline = Instant::now() + Duration::from_secs(5);
     while alive() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
@@ -731,6 +745,7 @@ fn parses_grok_weekly_quota_credits_and_missing_percent() {
     assert_eq!(report.status, QuotaStatus::Ok);
     assert_eq!(report.plan.as_deref(), Some("Free tier"));
     assert_eq!(report.windows.len(), 0);
+
     let credits = report.credits.unwrap();
     assert_eq!(credits.label, "On-demand");
     assert_eq!(credits.currency.as_deref(), Some("USD"));
@@ -768,6 +783,7 @@ fn a_grok_billing_error_keeps_the_last_reading_unless_it_says_signed_out() {
             "data": "Billing service error: Invalid or expired credentials"
         }
     });
+
     let report = parse_grok_quota(Some(&internal), false);
     assert_eq!(
         report.status,
@@ -778,6 +794,7 @@ fn a_grok_billing_error_keeps_the_last_reading_unless_it_says_signed_out() {
         parse_grok_quota(Some(&blank_err), false).status,
         QuotaStatus::Unavailable
     );
+
     // A billing service that failed keeps the last reading, and is asked again soon.
     let upstream = serde_json::json!({
         "id": 2,
@@ -824,6 +841,7 @@ fn grok_quota_handles_fallbacks_errors_and_api_key_modes() {
         parse_grok_quota(Some(&blank_err), false).message.as_deref(),
         Some("Not signed in — run `grok login` in a terminal")
     );
+
     let internal = serde_json::json!({
         "id": 2,
         "error": {
@@ -837,6 +855,7 @@ fn grok_quota_handles_fallbacks_errors_and_api_key_modes() {
         report.message.as_deref(),
         Some("Billing service error: Invalid or expired credentials")
     );
+
     let long_msg = "x".repeat(MAX_PROVIDER_TEXT_CHARS + 5);
     let auth_err = serde_json::json!({ "id": 2, "error": { "code": -32000, "message": long_msg } });
     assert_eq!(
@@ -1130,6 +1149,7 @@ fn probe_grok_handles_init_refusal_and_fast_exit() {
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
     let report = probe_grok(dir.path().as_os_str());
     assert_eq!(report.status, QuotaStatus::Error);
     assert_eq!(
@@ -1325,15 +1345,18 @@ fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
         unverified_unavailable: false,
         retry_at: None,
     });
+
     let _ = poller.query(&["Claude"], OsStr::new(""), QuotaFetch::Refresh);
     poller.join_probes();
 
     // Before the 5-hour window resets, it is the highest.
     let (_, pct) = poller.max_used_percent_at(&["Claude"], 999).unwrap();
     assert!((pct - 92.0).abs() < 1e-6, "{pct}");
+
     // Once it has reset its 92% is gone; the weekly window still holds.
     let (_, pct) = poller.max_used_percent_at(&["Claude"], 1_000).unwrap();
     assert!((pct - 40.0).abs() < 1e-6, "{pct}");
+
     // A report as old as the limit is still acted on; one older is not.
     let limit = GATE_MAX_AGE.as_secs();
     assert!(
@@ -1342,6 +1365,7 @@ fn the_quota_gate_skips_windows_that_reset_and_reports_too_old_to_trust() {
             .is_some()
     );
     assert_eq!(poller.max_used_percent_at(&["Claude"], 901 + limit), None);
+
     // Fetched ten minutes "later" than now: the clock went back, and its age is unknown.
     assert_eq!(poller.max_used_percent_at(&["Claude"], 900 - 600), None);
     let skew = CLOCK_SKEW.as_secs();

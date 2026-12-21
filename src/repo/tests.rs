@@ -27,8 +27,10 @@ fn shared_by_two(
                 list()
             })
         });
+
         is_started.recv().unwrap();
         let waiter = scope.spawn(|| shared.get(|| Ok(vec!["a run of its own".to_owned()])));
+
         // The slot, the leader and the waiter each hold the run.
         while shared
             .0
@@ -40,6 +42,7 @@ fn shared_by_two(
             std::thread::yield_now();
         }
         release.send(()).unwrap();
+
         (leader.join().ok(), waiter.join().unwrap())
     })
 }
@@ -51,6 +54,7 @@ fn callers_at_once_share_one_run_of_a_listing_and_the_next_caller_starts_another
     let (led, waited) = shared_by_two(&shared, listed);
     assert_eq!(led.unwrap().unwrap(), ["a.rs"]);
     assert_eq!(waited.unwrap(), ["a.rs"]);
+
     // The run ended: nothing of it is kept for the next caller.
     assert!(shared.0.lock().unwrap().is_none());
     assert_eq!(
@@ -82,6 +86,7 @@ fn a_folder_named_like_an_option_is_still_asked_about_as_a_path() {
     let dir = TempDir::new("repo-ignored-dash");
     let repo = Repo::init(dir.path()).unwrap();
     fs::write(dir.path().join(".gitignore"), "-build/\ntarget/\n").unwrap();
+
     let asked = ["-build/", "target/", "src/"].map(str::to_owned);
     let ignored = repo.ignored_among(&asked);
     assert!(ignored.contains("-build/"), "not read as an option");
@@ -108,6 +113,7 @@ fn a_folder_that_only_holds_ignored_files_is_not_an_ignored_folder() {
         fs::write(dir.path().join(folder).join(file), "x").unwrap();
     }
     fs::write(dir.path().join("src/a.rs"), "x").unwrap();
+
     assert_eq!(
         repo.ignored_folders().unwrap(),
         ["target", "web/node_modules"]
@@ -121,6 +127,7 @@ fn a_path_git_cannot_judge_loses_only_itself_not_the_folders_after_it() {
     fs::write(dir.path().join(".gitignore"), "target/\nnode_modules/\n").unwrap();
     fs::create_dir(dir.path().join("real")).unwrap();
     std::os::unix::fs::symlink("real", dir.path().join("link")).unwrap();
+
     // git stops the whole batch at a path beyond a symbolic link (exit 128).
     let asked = ["target/", "link/x/", "node_modules/"].map(str::to_owned);
     let ignored = repo.ignored_among(&asked);
@@ -166,6 +173,7 @@ fn the_memory_name_comes_from_origin_and_not_from_the_folder() {
     let root = dir.path().join("agent-worktree");
     fs::create_dir(&root).unwrap();
     git(&root, &["init", "--quiet"]).unwrap();
+
     let repo = Repo::open(&root).unwrap();
     assert_eq!(repo.memory_name(), None, "no origin: no name");
 
@@ -185,6 +193,7 @@ fn a_working_tree_whose_git_folder_is_gone_fails_instead_of_reaching_the_one_abo
     fs::create_dir(&inner).unwrap();
     git(&inner, &["init", "--quiet"]).unwrap();
     fs::write(inner.join("a.txt"), "a\n").unwrap();
+
     let repo = Repo::open(&inner).unwrap();
     assert_eq!(repo.changed().unwrap(), ["a.txt"]);
 
@@ -210,6 +219,7 @@ fn worktrees_added_at_once_are_all_made() {
     let repo = Repo::open(&root).unwrap();
     let fork = repo.commit_all("first").unwrap();
     let fork = fork.as_str();
+
     for round in 0..8 {
         std::thread::scope(|scope| {
             let adds: Vec<_> = (0..16)
@@ -246,6 +256,7 @@ fn a_linked_worktree_s_head_is_read_from_the_common_git_dir() {
     fs::write(root.join("a.txt"), "one\n").unwrap();
     let repo = Repo::open(&root).unwrap();
     let fork = repo.commit_all("first").unwrap();
+
     let path = dir.path().join("linked");
     let checkout = Checkout::New {
         branch: "postil/r1",
@@ -272,6 +283,7 @@ fn working_diff_is_against_head_or_nothing_and_shows_new_files() {
         assert_eq!(diff.too_large, []);
         diff.patch
     };
+
     fs::write(dir.path().join("a.txt"), "one\n").unwrap();
     git(dir.path(), &["add", "a.txt"]).unwrap();
     // No commit yet: all of it is new, staged or not.
@@ -282,11 +294,13 @@ fn working_diff_is_against_head_or_nothing_and_shows_new_files() {
 
     repo.commit_all("first").unwrap();
     assert_eq!(working_diff(), "");
+
     // Staged and unstaged changes alike are against HEAD.
     fs::write(dir.path().join("a.txt"), "three\n").unwrap();
     git(dir.path(), &["add", "a.txt"]).unwrap();
     let staged = working_diff();
     assert!(staged.contains("-two\n+three\n"), "{staged}");
+
     // The format is the page's whatever the config: a rename is a removal and an addition,
     // under `a/` and `b/`.
     repo.commit_all("second").unwrap();
@@ -295,6 +309,7 @@ fn working_diff_is_against_head_or_nothing_and_shows_new_files() {
     git(dir.path(), &["mv", "a.txt", "b.txt"]).unwrap();
     let moved = working_diff();
     assert!(!moved.contains("rename from"), "{moved}");
+
     // An untracked file is new, also one named like the revision; an ignored one is not shown.
     fs::write(dir.path().join("head"), "a file\n").unwrap();
     fs::write(dir.path().join(".git/info/exclude"), "secret\n").unwrap();
@@ -302,9 +317,11 @@ fn working_diff_is_against_head_or_nothing_and_shows_new_files() {
     let new = working_diff();
     assert!(new.contains("--- /dev/null\n+++ b/head\n"), "{new}");
     assert!(!new.contains("secret"), "{new}");
+
     let alone = repo.working_diff(Some("head")).unwrap();
     assert!(alone.patch.contains("+a file\n"), "{alone:?}");
     assert!(!alone.patch.contains("b.txt"), "{alone:?}");
+
     fs::remove_file(dir.path().join("head")).unwrap();
     assert!(moved.contains("--- a/a.txt\n+++ /dev/null\n"), "{moved}");
     assert!(moved.contains("--- /dev/null\n+++ b/b.txt\n"), "{moved}");
@@ -319,6 +336,7 @@ fn a_file_s_commits_are_its_own_and_each_shows_what_it_changed() {
     write("a[1].txt", "one\n");
     assert_eq!(repo.file_commits("a[1].txt").unwrap(), []);
     repo.commit_all("first").unwrap();
+
     // `a[1].txt` as a pattern names this file.
     write("a1.txt", "other\n");
     repo.commit_all("another file").unwrap();
@@ -335,6 +353,7 @@ fn a_file_s_commits_are_its_own_and_each_shows_what_it_changed() {
     let second = repo.file_commit_diff("a[1].txt", &commits[0].id).unwrap();
     assert!(second.patch.contains("-one\n+two\n"), "{}", second.patch);
     assert!(!second.patch.contains("a1.txt"), "{}", second.patch);
+
     write("a[1].txt", "three\n");
     write("a1.txt", "most\n");
     let uncommitted = repo.working_diff(Some("a[1].txt")).unwrap();
@@ -343,6 +362,7 @@ fn a_file_s_commits_are_its_own_and_each_shows_what_it_changed() {
         "{uncommitted:?}"
     );
     assert!(!uncommitted.patch.contains("a1.txt"), "{uncommitted:?}");
+
     // The first commit has no parent: the file is new in it.
     let first = repo.file_commit_diff("a[1].txt", &commits[1].id).unwrap();
     assert!(
@@ -371,16 +391,19 @@ fn working_diff_leaves_the_index_alone_when_only_a_file_s_time_changed() {
     let file = dir.path().join("a.txt");
     fs::write(&file, "one\n").unwrap();
     repo.commit_all("first").unwrap();
+
     let index = dir.path().join(".git/index");
     for against_head in [true, false] {
         if !against_head {
             fs::remove_dir_all(dir.path().join(".git/refs/heads")).unwrap();
             assert_eq!(repo.head().unwrap(), None);
         }
+
         let touched = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
         let opened = File::options().write(true).open(&file).unwrap();
         opened.set_modified(touched).unwrap();
         drop(opened);
+
         let before = fs::read(&index).unwrap();
         let diff = repo.working_diff(None).unwrap();
         assert_eq!(diff.patch.is_empty(), against_head, "{diff:?}");
@@ -397,6 +420,7 @@ fn working_diff_shows_the_tracked_changes_beside_what_git_cannot_add() {
     fs::write(dir.path().join("a.txt"), "one\n").unwrap();
     repo.commit_all("first").unwrap();
     fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+
     let nested = dir.path().join("nested");
     fs::create_dir(&nested).unwrap();
     git(&nested, &["init", "--quiet"]).unwrap();
@@ -408,11 +432,13 @@ fn working_diff_shows_the_tracked_changes_beside_what_git_cannot_add() {
         assert!(diff.patch.contains("-one\n+two\n"), "{diff:?}");
         assert_eq!(diff.new_files_left_out, file.is_none());
     }
+
     // A new file asked for by name is not said to be committed.
     fs::write(dir.path().join("new.txt"), "new\n").unwrap();
     let diff = repo.working_diff(Some("new.txt")).unwrap();
     assert_eq!(diff.patch, "");
     assert!(diff.new_files_left_out);
+
     // Once git can read it all again, so are the new files.
     fs::remove_dir_all(nested.join(".git")).unwrap();
     let diff = repo.working_diff(None).unwrap();
@@ -434,6 +460,7 @@ fn repo_with_a_large_change(name: &str) -> (TempDir, Repo) {
     write("old.txt", b"moved\n");
     write("image.bin", b"\0\x01\x02");
     repo.commit_all("first").unwrap();
+
     write(
         "large.txt",
         format!("{}\n", "x".repeat(99)).repeat(400).as_bytes(),
@@ -442,6 +469,7 @@ fn repo_with_a_large_change(name: &str) -> (TempDir, Repo) {
     write("tiny.txt", b"two\n");
     write("image.bin", b"\0\x03\x04");
     git(dir.path(), &["mv", "old.txt", "new.txt"]).unwrap();
+
     (dir, repo)
 }
 
@@ -458,6 +486,7 @@ fn files_with_hunks(patch: &str) -> Vec<&str> {
 #[test]
 fn a_diff_within_the_total_is_whole_whatever_one_file_takes() {
     let (_dir, repo) = repo_with_a_large_change("repo-diff-fits");
+
     // The large file's diff is some 40 kB: over the bound of one file, within the total.
     let limits = DiffLimits {
         total: 1_000_000,
@@ -471,6 +500,7 @@ fn a_diff_within_the_total_is_whole_whatever_one_file_takes() {
         files_with_hunks(&diff.patch),
         ["large.txt", "new.txt", "old.txt", "small.txt", "tiny.txt"]
     );
+
     // A binary file has its header and no hunk, and a rename is a removal and an addition.
     assert!(
         diff.patch
@@ -480,6 +510,7 @@ fn a_diff_within_the_total_is_whole_whatever_one_file_takes() {
     );
     assert!(diff.patch.contains("--- a/old.txt\n+++ /dev/null\n"));
     assert!(diff.patch.contains("--- /dev/null\n+++ b/new.txt\n"));
+
     // The run's diff is read the same way.
     let before = repo.head().unwrap().unwrap();
     let after = repo.snapshot().unwrap();
@@ -489,6 +520,7 @@ fn a_diff_within_the_total_is_whole_whatever_one_file_takes() {
 #[test]
 fn a_diff_over_the_total_drops_the_hunks_of_the_file_over_its_bound() {
     let (_dir, repo) = repo_with_a_large_change("repo-diff-one-large");
+
     // The total is passed in the large file, the second of the six; the others fit.
     let limits = DiffLimits {
         total: 20_000,
@@ -505,6 +537,7 @@ fn a_diff_over_the_total_drops_the_hunks_of_the_file_over_its_bound() {
         }]
     );
     assert!(diff.patch.len() < 5_000, "{}", diff.patch.len());
+
     // Every file is still listed, the large one with its header lines alone.
     assert_eq!(diff.patch.matches("diff --git ").count(), 6);
     assert!(
@@ -522,6 +555,7 @@ fn a_diff_over_the_total_drops_the_hunks_of_the_file_over_its_bound() {
             .contains("Binary files a/image.bin and b/image.bin differ\n")
     );
     assert!(diff.patch.contains("-one\n+two\n"), "{}", diff.patch);
+
     // As the page reads it (`ui/patch.js`, `parsePatch`).
     assert_eq!(
         serde_json::to_value(&diff).unwrap()["tooLarge"],
@@ -537,6 +571,7 @@ fn a_file_read_before_the_total_was_passed_is_held_to_its_bound_too() {
     let line = format!("{}\n", "y".repeat(99));
     fs::write(dir.path().join("small.txt"), line.repeat(30)).unwrap();
     fs::write(dir.path().join("tiny.txt"), line.repeat(30)).unwrap();
+
     // The large file (some 40 kB) fits the total alone, not with the two after it
     // (some 3 kB each), which fit once it is dropped.
     let limits = DiffLimits {
@@ -565,6 +600,7 @@ fn a_file_read_before_the_total_was_passed_is_held_to_its_bound_too() {
 fn a_diff_over_the_total_in_small_files_keeps_those_that_fit_and_lists_the_rest() {
     let (dir, repo) = repo_with_a_large_change("repo-diff-total");
     fs::write(dir.path().join("large.txt"), "third\n").unwrap();
+
     // No file is over its bound, and the total is passed at the end of `old.txt`: the
     // files before it keep their hunks, and it and those after it their counts alone.
     let whole = repo.working_diff(None).unwrap().patch;
@@ -575,6 +611,7 @@ fn a_diff_over_the_total_in_small_files_keeps_those_that_fit_and_lists_the_rest(
     };
     let diff = repo.working_diff_within(None, limits).unwrap();
     assert_eq!(files_with_hunks(&diff.patch), ["large.txt", "new.txt"]);
+
     let counts = |file, added, removed| TooLarge {
         file,
         added,
@@ -595,14 +632,17 @@ fn a_line_longer_than_a_piece_is_one_line() {
     let long = format!("{}diff --git a/x b/x\n", "z".repeat(DIFF_CHUNK - "+".len()));
     let output =
         format!("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+{long}");
+
     let read = |limits| {
         let mut filter = DiffFilter::new(limits);
         filter.read(output.as_bytes()).unwrap();
         filter.finish()
     };
+
     let whole = read(DiffLimits::PAGE);
     assert_eq!(whole.patch, output);
     assert_eq!(whole.too_large, []);
+
     let cut = read(DiffLimits {
         total: 100,
         file: 100,
@@ -630,6 +670,7 @@ fn a_diff_past_what_is_read_is_cut_short_and_says_so() {
     let dir = TempDir::new("repo-working-diff-cut-short");
     init_repo(dir.path());
     let repo = Repo::open(dir.path()).unwrap();
+
     // Three files that each grow by 2 MiB, more than a pipe holds, so git is still
     // writing when the reading stops in the second.
     let names = ["a.txt", "b.txt", "c.txt"];
@@ -637,10 +678,12 @@ fn a_diff_past_what_is_read_is_cut_short_and_says_so() {
         fs::write(dir.path().join(name), "one\n").unwrap();
     }
     repo.commit_all("first").unwrap();
+
     let text = "a line of the file\n".repeat(2 * 1024 * 1024 / 19);
     for name in names {
         fs::write(dir.path().join(name), &text).unwrap();
     }
+
     let limits = DiffLimits {
         total: u64::MAX,
         file: u64::MAX,
@@ -676,6 +719,7 @@ fn working_diff_shows_a_latin_1_change_and_outlasts_a_warning_for_every_file() {
         fs::write(dir.path().join(format!("f{file}.txt")), "one\n").unwrap();
     }
     repo.commit_all("first").unwrap();
+
     fs::write(dir.path().join("latin.txt"), b"th\xe9\n").unwrap();
     let diff = repo.working_diff(None).unwrap().patch;
     assert!(diff.contains("+th\u{fffd}\n"), "{diff}");
@@ -685,6 +729,7 @@ fn working_diff_shows_a_latin_1_change_and_outlasts_a_warning_for_every_file() {
     for file in 0..files {
         fs::write(dir.path().join(format!("f{file}.txt")), "two\n").unwrap();
     }
+
     let (done, finished) = std::sync::mpsc::channel();
     let root = dir.path().to_owned();
     std::thread::spawn(move || {
@@ -711,6 +756,7 @@ fn a_snapshot_in_a_sparse_checkout_holds_a_file_outside_its_patterns() {
     git(root, &["init", "--quiet"]).unwrap();
     git(root, &["config", "user.name", "Postil Test"]).unwrap();
     git(root, &["config", "user.email", "test@example.invalid"]).unwrap();
+
     fs::create_dir_all(root.join("a")).unwrap();
     fs::create_dir_all(root.join("b")).unwrap();
     fs::write(root.join("a/x"), "x\n").unwrap();
@@ -718,9 +764,11 @@ fn a_snapshot_in_a_sparse_checkout_holds_a_file_outside_its_patterns() {
     git(root, &["add", "--all"]).unwrap();
     git(root, &["commit", "--quiet", "-m", "first"]).unwrap();
     git(root, &["sparse-checkout", "set", "a"]).unwrap();
+
     let repo = Repo::open(root).unwrap();
     fs::create_dir_all(root.join("b")).unwrap();
     fs::write(root.join("b/z"), "z\n").unwrap();
+
     let tree = repo.snapshot().unwrap();
     let listed = git(root, &["ls-tree", "-r", "--name-only", &tree]).unwrap();
     assert!(listed.lines().any(|path| path == "b/z"), "{listed}");
@@ -739,11 +787,13 @@ fn a_patch_holds_a_submodule_s_move_whatever_the_config() {
     git(root, &["add", "--all"]).unwrap();
     git(root, &["commit", "--quiet", "-m", "first"]).unwrap();
     let first = git(root, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+
     let second = "1111111111111111111111111111111111111111";
     let gitlink = format!("160000,{second},sub");
     git(root, &["update-index", "--add", "--cacheinfo", &gitlink]).unwrap();
     git(root, &["commit", "--quiet", "-m", "sub"]).unwrap();
     let moved = git(root, &["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+
     git(root, &["config", "diff.submodule", "log"]).unwrap();
     git(root, &["config", "diff.ignoreSubmodules", "all"]).unwrap();
     let repo = Repo::open(root).unwrap();
@@ -752,6 +802,7 @@ fn a_patch_holds_a_submodule_s_move_whatever_the_config() {
         patch.contains(&format!("+Subproject commit {second}")),
         "{patch}"
     );
+
     // Its folder, with its files, is no file's place taken.
     fs::create_dir(root.join("sub")).unwrap();
     fs::write(root.join("sub/in.txt"), "in\n").unwrap();
@@ -769,9 +820,11 @@ fn a_patch_applies_whatever_context_the_config_asks_for() {
     let repo = Repo::open(root).unwrap();
     fs::write(root.join("a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
     let fork = repo.commit_all("first").unwrap();
+
     let changed = "1\n2\nnew\n3\n4\n5\n7\n8\n";
     fs::write(root.join("a.txt"), changed).unwrap();
     let tip = repo.commit_all("second").unwrap();
+
     git(root, &["config", "diff.context", "0"]).unwrap();
     git(root, &["checkout", "--quiet", &fork, "--", "a.txt"]).unwrap();
     repo.apply(&fork, &tip).unwrap();
@@ -785,15 +838,18 @@ fn a_snapshot_another_holds_the_lock_on_keeps_its_index() {
     let repo = Repo::open(dir.path()).unwrap();
     fs::write(dir.path().join("a.txt"), "a\n").unwrap();
     repo.snapshot().unwrap();
+
     let copies = repo.index_copies();
     let index = repo.snapshot_dir().join("index");
     let lock = repo.snapshot_dir().join("index.lock");
+
     fs::write(dir.path().join("a.txt"), "b\n").unwrap();
     fs::write(&lock, "").unwrap();
 
     let error = repo.snapshot().unwrap_err();
     assert!(matches!(&error, Error::Git { stderr, .. } if stderr.contains("index.lock")));
     assert!(index.exists(), "kept for the next snapshot");
+
     fs::remove_file(&lock).unwrap();
     repo.snapshot().unwrap();
     assert_eq!(repo.index_copies(), copies, "not copied again");
@@ -810,11 +866,13 @@ fn changed_paths_lists_added_deleted_modified_and_type_changed_files() {
         &["config", "user.email", "postil-test@example.invalid"],
     )
     .unwrap();
+
     let commit = || {
         git(root, &["add", "--all"]).unwrap();
         git(root, &["commit", "--quiet", "--message", "c"]).unwrap();
         Repo::open(root).unwrap().head().unwrap().unwrap()
     };
+
     fs::write(root.join("old.txt"), "the same text\n").unwrap();
     fs::write(root.join("edited.txt"), "before\n").unwrap();
     fs::write(root.join("link"), "a file\n").unwrap();
@@ -856,6 +914,7 @@ fn changed_paths_lists_added_deleted_modified_and_type_changed_files() {
         repo.changed_paths(&to, &with_sub).unwrap().is_empty(),
         "a submodule is left out"
     );
+
     let named = repo.changed_paths("HEAD~1", &to).unwrap_err();
     assert!(matches!(named, Error::BadRequest(_)), "{named:?}");
 }
@@ -865,6 +924,7 @@ fn grep_keeps_paths_whole_caps_its_matches_and_refuses_a_bad_expression() {
     let dir = TempDir::new("repo-grep");
     let root = dir.path();
     git(root, &["init", "--quiet"]).unwrap();
+
     // Names git quotes without `-z` (a letter that is not ASCII) or that hold the field
     // separator git uses without it (a colon).
     fs::write(root.join("café.rs"), "let needle = 1;\n").unwrap();
@@ -890,6 +950,7 @@ fn grep_keeps_paths_whole_caps_its_matches_and_refuses_a_bad_expression() {
     let newline = repo.grep("a needle", true, false, None).unwrap();
     assert_eq!(newline.len(), 1, "{newline:?}");
     assert_eq!(newline[0].path, "new\nline.txt");
+
     let colon = repo.grep("needle:", true, false, None).unwrap();
     assert_eq!(colon.len(), 1);
     assert_eq!((colon[0].path.as_str(), colon[0].line), ("a:b.txt", 2));
@@ -898,12 +959,14 @@ fn grep_keeps_paths_whole_caps_its_matches_and_refuses_a_bad_expression() {
     assert_eq!(capped.len(), MAX_SEARCH_MATCHES);
 
     assert_eq!(repo.grep("absent", true, false, None).unwrap(), []);
+
     let bad = repo.grep("(", true, true, None).unwrap_err();
     assert!(matches!(bad, Error::BadRequest(_)), "{bad:?}");
     let bad = repo.grep("a{99999}", true, true, None).unwrap_err();
     assert!(matches!(bad, Error::BadRequest(_)), "{bad:?}");
     let empty = repo.grep("", true, false, None).unwrap_err();
     assert!(matches!(empty, Error::BadRequest(_)), "{empty:?}");
+
     // A broken repository fails git as fatally (128), but is no fault of the query.
     fs::write(root.join(".git/index"), "not an index").unwrap();
     let broken = repo.grep("needle", true, false, None).unwrap_err();
@@ -918,6 +981,7 @@ fn a_search_that_could_not_read_a_file_and_found_nothing_says_so() {
     if crate::testing::skip_as_root() {
         return;
     }
+
     let dir = TempDir::new("repo-grep-unreadable");
     let root = dir.path();
     git(root, &["init", "--quiet"]).unwrap();
@@ -926,6 +990,7 @@ fn a_search_that_could_not_read_a_file_and_found_nothing_says_so() {
     fs::write(root.join("a.txt"), "hay\n").unwrap();
     git(root, &["add", "--all"]).unwrap();
     let repo = Repo::open(root).unwrap();
+
     let locked = root.join("locked");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
 
@@ -936,6 +1001,7 @@ fn a_search_that_could_not_read_a_file_and_found_nothing_says_so() {
     let error = missing.unwrap_err();
     assert!(matches!(error, Error::Git { .. }), "{error:?}");
     assert!(error.to_string().contains("b.txt"), "{error}");
+
     // What it did find is still worth showing.
     let found = found.unwrap();
     assert_eq!(found.len(), 1);
@@ -950,10 +1016,12 @@ fn a_search_past_a_flood_of_warnings_still_finds_its_matches() {
     if crate::testing::skip_as_root() {
         return;
     }
+
     let dir = TempDir::new("repo-grep-flood");
     let root = dir.path();
     git(root, &["init", "--quiet"]).unwrap();
     fs::create_dir(root.join("locked")).unwrap();
+
     // Each unreadable file is a warning of about 200 bytes: 600 of them pass 64 KiB.
     let long = "x".repeat(160);
     for n in 0..600 {
@@ -962,6 +1030,7 @@ fn a_search_past_a_flood_of_warnings_still_finds_its_matches() {
     fs::write(root.join("z.txt"), "hay\n").unwrap();
     git(root, &["add", "--all"]).unwrap();
     let repo = Repo::open(root).unwrap();
+
     let locked = root.join("locked");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
 
@@ -972,6 +1041,7 @@ fn a_search_past_a_flood_of_warnings_still_finds_its_matches() {
     let found = found.unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].path, "z.txt");
+
     // With nothing found, git's words are the error: as much of them as is kept.
     let Err(Error::Git { stderr, .. }) = missing else {
         panic!("{missing:?}");
@@ -1004,6 +1074,7 @@ fn a_commit_gone_is_no_such_commit_and_a_repository_gone_is_git_s_error() {
     fs::write(dir.path().join("a.txt"), "one\n").unwrap();
     let repo = Repo::open(dir.path()).unwrap();
     repo.commit_all("first").unwrap();
+
     let head = repo.head().unwrap().unwrap();
     assert!(repo.files_at(&head).unwrap().contains("a.txt"));
 
@@ -1027,6 +1098,7 @@ fn a_three_way_apply_that_cannot_read_the_working_tree_says_so_apart_from_a_conf
     if crate::testing::skip_as_root() {
         return;
     }
+
     let dir = TempDir::new("repo-apply-three-way");
     let root = dir.path();
     init_repo(root);
@@ -1035,6 +1107,7 @@ fn a_three_way_apply_that_cannot_read_the_working_tree_says_so_apart_from_a_conf
     let repo = Repo::open(root).unwrap();
     repo.commit_all("first").unwrap();
     let fork = repo.head().unwrap().unwrap();
+
     fs::write(root.join("a.txt"), "two\n").unwrap();
     repo.commit_all("second").unwrap();
     let tip = repo.head().unwrap().unwrap();
@@ -1045,6 +1118,7 @@ fn a_three_way_apply_that_cannot_read_the_working_tree_says_so_apart_from_a_conf
     fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
     let refused = repo.apply_three_way(&fork, &tip);
     fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+
     let error = refused.unwrap_err();
     assert!(matches!(error, Error::ReadWorkingTree { .. }), "{error:?}");
     assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "one\n");
@@ -1063,6 +1137,7 @@ fn a_three_way_apply_merges_with_an_untracked_file() {
     fs::write(root.join("a.txt"), "one\n").unwrap();
     let repo = Repo::open(root).unwrap();
     let fork = repo.commit_all("first").unwrap();
+
     fs::write(root.join("a.txt"), "two\n").unwrap();
     fs::create_dir(root.join("tests")).unwrap();
     fs::write(root.join("tests/new é.txt"), "theirs\n").unwrap();
@@ -1076,14 +1151,17 @@ fn a_three_way_apply_merges_with_an_untracked_file() {
     let clashes = repo.apply_three_way(&fork, &tip).unwrap();
     assert_eq!(clashes.conflicts, ["tests/new é.txt"]);
     assert_eq!(clashes.kept, [""; 0]);
+
     let merged = fs::read_to_string(&new).unwrap();
     assert!(
         merged.contains("<<<<<<<") && merged.contains("mine\n") && merged.contains("theirs\n"),
         "{merged}"
     );
+
     let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
     assert_eq!(read("a.txt"), "two\n");
     assert_eq!(read("tests/other.txt"), "other\n");
+
     let staged = git(root, &["diff", "--cached", "--name-only"]).unwrap();
     assert_eq!(staged, "", "the engineer's index stays");
 
@@ -1108,6 +1186,7 @@ fn a_three_way_apply_renames_nothing_over_the_engineer_s_file() {
     fs::write(root.join("old.txt"), text).unwrap();
     let repo = Repo::open(root).unwrap();
     let fork = repo.commit_all("first").unwrap();
+
     git(root, &["mv", "old.txt", "new.txt"]).unwrap();
     fs::write(root.join("new.txt"), text.replace("h\n", "thread\n")).unwrap();
     let tip = repo.commit_all("second").unwrap();
@@ -1118,6 +1197,7 @@ fn a_three_way_apply_renames_nothing_over_the_engineer_s_file() {
         if tracked {
             git(root, &["add", "new.txt"]).unwrap();
         }
+
         let clashes = repo.apply_three_way(&fork, &tip).unwrap();
         assert_eq!(clashes.conflicts, ["new.txt"], "tracked: {tracked}");
         let merged = fs::read_to_string(root.join("new.txt")).unwrap();
@@ -1148,10 +1228,12 @@ fn a_three_way_apply_renames_nothing_over_the_engineer_s_file() {
         git(root, &["mv", "old.txt", "Old.txt"]).unwrap();
         fs::write(root.join("Old.txt"), text.replace("h\n", edit)).unwrap();
         let cased = repo.commit_all("cased").unwrap();
+
         git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
         fs::write(root.join("old.txt"), text.replace("a\n", mine)).unwrap();
         let clashes = repo.apply_three_way(&fork, &cased).unwrap();
         assert_eq!(clashes, Clashes::default(), "{edit}{mine}");
+
         let found: Vec<_> = fs::read_dir(root)
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
@@ -1174,8 +1256,10 @@ fn a_three_way_apply_keeps_the_engineer_s_where_nothing_can_be_merged() {
     fs::write(root.join("a.txt"), "one\n").unwrap();
     let repo = Repo::open(root).unwrap();
     let fork = repo.commit_all("first").unwrap();
+
     fs::write(root.join("new.png"), b"\0theirs").unwrap();
     let tip = repo.commit_all("second").unwrap();
+
     std::os::unix::fs::symlink("a.txt", root.join("link")).unwrap();
     let linked = repo.commit_all("third").unwrap();
     git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
@@ -1195,9 +1279,11 @@ fn a_three_way_apply_keeps_the_engineer_s_where_nothing_can_be_merged() {
     git(root, &["reset", "--hard", "--quiet", &linked]).unwrap();
     git(root, &["mv", "link", "moved"]).unwrap();
     let moved = repo.commit_all("fourth").unwrap();
+
     git(root, &["reset", "--hard", "--quiet", &linked]).unwrap();
     fs::write(root.join("moved"), "mine\n").unwrap();
     git(root, &["add", "moved"]).unwrap();
+
     let refused = repo.apply_three_way(&linked, &moved);
     assert!(link(&refused), "{refused:?}");
     assert_eq!(fs::read_to_string(root.join("moved")).unwrap(), "mine\n");
@@ -1216,14 +1302,17 @@ fn an_apply_into_a_folder_s_or_a_file_s_place_is_refused_before_anything_is_writ
     fs::write(root.join("old/in/one.txt"), "one\n").unwrap();
     let repo = Repo::open(root).unwrap();
     let fork = repo.commit_all("first").unwrap();
+
     let commit = |write: &dyn Fn()| {
         git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
         fs::write(root.join("z.txt"), text.replace("h\n", "thread\n")).unwrap();
         write();
         let tip = repo.commit_all("tip").unwrap();
         git(root, &["reset", "--hard", "--quiet", &fork]).unwrap();
+
         tip
     };
+
     let mine = text.replace("a\n", "mine\n");
     let refused = |tip: &str, why: &str| {
         for result in [
@@ -1273,6 +1362,7 @@ fn an_apply_into_a_folder_s_or_a_file_s_place_is_refused_before_anything_is_writ
             fs::remove_file(root.join(more)).unwrap();
         }
     }
+
     repo.apply(&fork, &instead).unwrap();
     assert_eq!(fs::read_to_string(root.join("old")).unwrap(), "file\n");
 
@@ -1298,11 +1388,14 @@ fn an_apply_over_a_pipe_is_refused() {
     fs::write(root.join("a.txt"), "one\n").unwrap();
     let repo = Repo::open(root).unwrap();
     let fork = repo.commit_all("first").unwrap();
+
     fs::write(root.join("a.txt"), "two\n").unwrap();
     let tip = repo.commit_all("second").unwrap();
+
     fs::remove_file(root.join("a.txt")).unwrap();
     let mut mkfifo = std::process::Command::new("mkfifo");
     assert!(mkfifo.arg(root.join("a.txt")).status().unwrap().success());
+
     let piped = repo.keep(&repo.file_changes(&fork, &tip).unwrap());
     assert!(matches!(piped, Err(Error::ReadWorkingTree { .. })));
 }
@@ -1315,6 +1408,7 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
     if crate::testing::skip_as_root() {
         return;
     }
+
     let dir = TempDir::new("repo-apply-undo");
     let root = dir.path();
     init_repo(root);
@@ -1329,6 +1423,7 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
     std::os::unix::fs::symlink("a.txt", path("link")).unwrap();
     let repo = Repo::open(root).unwrap();
     let fork = repo.commit_all("first").unwrap();
+
     let edited = text.replace("h\n", "thread\n");
     fs::write(path("a.txt"), &edited).unwrap();
     fs::write(path("z.txt"), &edited).unwrap();
@@ -1350,6 +1445,7 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
     fs::write(path("z.txt"), &mine).unwrap();
     fs::create_dir(path("empty")).unwrap();
     fs::set_permissions(path("z.txt"), fs::Permissions::from_mode(0o755)).unwrap();
+
     // Each on its own: a second failure would clear what the first left.
     for three_way in [false, true] {
         fs::set_permissions(path("ro"), fs::Permissions::from_mode(0o555)).unwrap();
@@ -1366,6 +1462,7 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
         for name in ["a.txt", "z.txt"] {
             assert_eq!(fs::read_to_string(path(name)).unwrap(), mine, "{name}");
         }
+
         let mode = fs::metadata(path("z.txt")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
         assert_eq!(fs::read_to_string(path("gone.txt")).unwrap(), text);
@@ -1373,6 +1470,7 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
         assert_eq!(fs::read_to_string(path("old/in/one.txt")).unwrap(), text);
         assert!(!path("made").exists());
         assert_eq!(fs::read_dir(path("empty")).unwrap().count(), 0);
+
         let scratch = repo.postil_dir().join("apply");
         let left: Vec<_> = fs::read_dir(scratch).unwrap().collect();
         assert_eq!(left.len(), 0, "{left:?}");
@@ -1386,12 +1484,14 @@ fn an_apply_git_fails_halfway_puts_every_file_back() {
             let status = chflags.arg(flag).arg(path("a.txt")).status().unwrap();
             assert!(status.success());
         };
+
         lock("uchg");
         let refused = repo.apply(&fork, &tip);
         lock("nouchg");
         assert!(matches!(refused, Err(Error::Git { .. })), "{refused:?}");
         assert_eq!(fs::read_to_string(path("a.txt")).unwrap(), mine);
         assert_eq!(fs::read_to_string(path("z.txt")).unwrap(), mine);
+
         let left = fs::read_dir(repo.postil_dir().join("apply")).unwrap();
         assert_eq!(left.count(), 0);
     }
@@ -1422,9 +1522,11 @@ fn parse_grep_line_needs_all_four_fields() {
         ),
         ("a b", 3, 7, "text: with\u{0}nul")
     );
+
     assert!(parse_grep_line(b"path\x003\n").is_none());
     assert!(parse_grep_line(b"\x003\x007\x00t\n").is_none());
     assert!(parse_grep_line(b"p\x00x\x007\x00t\n").is_none());
+
     let long = [b"p\x001\x001\x00".as_slice(), "é".repeat(400).as_bytes()].concat();
     assert_eq!(parse_grep_line(&long).unwrap().text.chars().count(), 300);
 }
@@ -1440,6 +1542,7 @@ fn statuses_list_a_rename_s_source_as_deleted_in_either_column() {
         &["config", "user.email", "postil-test@example.invalid"],
     )
     .unwrap();
+
     // A source name whose third byte is inside a character: read as an entry of its own,
     // it was once sliced there and panicked.
     fs::write(root.join("aé.txt"), "the same text\n").unwrap();
@@ -1486,17 +1589,20 @@ fn resolve_commit_gives_the_full_id_or_none_for_a_commit_the_repository_lacks() 
         &["config", "user.email", "postil-test@example.invalid"],
     )
     .unwrap();
+
     git(
         root,
         &["commit", "--quiet", "--allow-empty", "--message", "c"],
     )
     .unwrap();
+
     let repo = Repo::open(root).unwrap();
     let head = repo.head().unwrap().unwrap();
 
     assert_eq!(repo.resolve_commit(&head[..7]).unwrap(), Some(head.clone()));
     let missing = "0".repeat(head.len());
     assert_eq!(repo.resolve_commit(&missing).unwrap(), None);
+
     let tree = git(root, &["rev-parse", "HEAD^{tree}"]).unwrap();
     let tree = repo.resolve_commit(tree.trim_end()).unwrap_err();
     assert!(matches!(tree, Error::Git { .. }), "not a commit: {tree:?}");
@@ -1511,6 +1617,7 @@ fn commits_between_lists_signed_commits_alone_whatever_the_config() {
     let dir = TempDir::new("repo-commits-signed");
     let root = dir.path().join("repo");
     fs::create_dir(&root).unwrap();
+
     let key = dir.path().join("key");
     let made = Command::new("ssh-keygen")
         .args(["-t", "ed25519", "-N", "", "-q", "-f"])
@@ -1518,11 +1625,14 @@ fn commits_between_lists_signed_commits_alone_whatever_the_config() {
         .status();
     if !made.is_ok_and(|status| status.success()) {
         eprintln!("skipped: no ssh-keygen to make a signing key with");
+
         return;
     }
+
     let public = fs::read_to_string(key.with_extension("pub")).unwrap();
     let signers = dir.path().join("signers");
     fs::write(&signers, format!("postil-test@example.invalid {public}")).unwrap();
+
     git(&root, &["init", "--quiet"]).unwrap();
     for (name, value) in [
         ("user.name", "Postil Test"),
@@ -1536,20 +1646,25 @@ fn commits_between_lists_signed_commits_alone_whatever_the_config() {
     ] {
         git(&root, &["config", name, value]).unwrap();
     }
+
     let repo = Repo::open(&root).unwrap();
     let signed = |message: &str| {
         let args = ["commit", "--quiet", "--allow-empty", "-S", "-m", message];
         git(&root, &args)
     };
+
     // A git that cannot sign with an ssh key (before 2.34) has nothing to show here.
     if let Err(error) = signed("first") {
         eprintln!("skipped: git cannot sign with an ssh key: {error}");
+
         return;
     }
+
     let commit = |message: &str| {
         signed(message).unwrap();
         repo.head().unwrap().unwrap()
     };
+
     let first = repo.head().unwrap().unwrap();
     commit("second");
     let third = commit("third");
@@ -1573,6 +1688,7 @@ fn files_and_statuses_matches_files_across_renames_and_untracked() {
         &["config", "user.email", "postil-test@example.invalid"],
     )
     .unwrap();
+
     fs::write(root.join("kept.txt"), "hello\n").unwrap();
     fs::write(root.join("old.txt"), "move me\n").unwrap();
     git(root, &["add", "."]).unwrap();
@@ -1586,6 +1702,7 @@ fn files_and_statuses_matches_files_across_renames_and_untracked() {
     let expected_files = repo.files().unwrap();
     let (files, statuses) = repo.files_and_statuses().unwrap();
     assert_eq!(files, expected_files);
+
     let mut found: Vec<(&str, &str)> = statuses
         .iter()
         .map(|(path, code)| (path.as_str(), code.as_str()))
@@ -1614,9 +1731,11 @@ fn worktree_record_refuses_tampered_commondir_pointing_outside_common_dir() {
         &["config", "user.email", "postil-test@example.invalid"],
     )
     .unwrap();
+
     fs::write(root.join("a.txt"), "one\n").unwrap();
     let repo = Repo::open(&root).unwrap();
     let fork = repo.commit_all("first").unwrap();
+
     let wt = dir.path().join("wt");
     repo.add_worktree(
         &wt,
@@ -1651,6 +1770,7 @@ fn commit_all_refuses_unmerged_conflicts_and_finishes_all_ours_merge_head() {
         &["config", "user.email", "postil-test@example.invalid"],
     )
     .unwrap();
+
     fs::write(root.join("shared.txt"), "base\n").unwrap();
     let repo = Repo::open(root).unwrap();
     let base = repo.commit_all("base").unwrap();
@@ -1701,6 +1821,7 @@ fn fetch_pr_base_fetches_remote_branch_into_scoped_ref_and_rejects_bad_names() {
         &["init", "--bare", "--quiet", remote_dir.to_str().unwrap()],
     )
     .unwrap();
+
     fs::create_dir_all(&work_dir).unwrap();
     git(&work_dir, &["init", "--quiet", "-b", "main"]).unwrap();
     git(&work_dir, &["config", "user.name", "Postil Test"]).unwrap();
@@ -1709,9 +1830,11 @@ fn fetch_pr_base_fetches_remote_branch_into_scoped_ref_and_rejects_bad_names() {
         &["config", "user.email", "postil-test@example.invalid"],
     )
     .unwrap();
+
     fs::write(work_dir.join("a.txt"), "one\n").unwrap();
     let repo = Repo::open(&work_dir).unwrap();
     let main_oid = repo.commit_all("init").unwrap();
+
     git(
         &work_dir,
         &["remote", "add", "origin", remote_dir.to_str().unwrap()],
@@ -1739,6 +1862,7 @@ fn newest_base_is_the_upstream_only_when_it_adds_to_head() {
     let remote_dir = dir.path().join("remote.git");
     let mine = dir.path().join("mine");
     let theirs = dir.path().join("theirs");
+
     let path = std::env::var_os("PATH").unwrap_or_default();
     let run = |at: &Path, args: &[&str]| git(at, args).unwrap();
     run(
@@ -1751,8 +1875,10 @@ fn newest_base_is_the_upstream_only_when_it_adds_to_head() {
         run(at, &["config", "user.name", "Postil Test"]);
         run(at, &["config", "user.email", "postil-test@example.invalid"]);
     }
+
     let repo = Repo::open(&mine).unwrap();
     assert_eq!(repo.newest_base(&path).unwrap(), None, "no commit yet");
+
     fs::write(mine.join("a.txt"), "one\n").unwrap();
     let first = repo.commit_all("first").unwrap();
     assert_eq!(
@@ -1760,6 +1886,7 @@ fn newest_base_is_the_upstream_only_when_it_adds_to_head() {
         Some(first.clone()),
         "no remote"
     );
+
     let url = remote_dir.to_str().unwrap();
     run(&mine, &["remote", "add", "origin", url]);
     run(&mine, &["push", "--quiet", "origin", "main"]);
@@ -1769,6 +1896,7 @@ fn newest_base_is_the_upstream_only_when_it_adds_to_head() {
     fs::write(theirs.join("b.txt"), "two\n").unwrap();
     let merged = Repo::open(&theirs).unwrap().commit_all("second").unwrap();
     run(&theirs, &["push", "--quiet", url, "main"]);
+
     assert_eq!(repo.newest_base(&path).unwrap(), Some(merged.clone()));
     assert_eq!(repo.head().unwrap(), Some(first.clone()), "HEAD stays");
     assert_eq!(
@@ -1812,6 +1940,7 @@ fn newest_base_is_the_upstream_only_when_it_adds_to_head() {
         Some(merged),
         "the remote does not answer: as last fetched"
     );
+
     run(&mine, &["update-ref", "-d", "refs/remotes/origin/main"]);
     assert_eq!(
         repo.newest_base(&path).unwrap(),
@@ -1841,6 +1970,7 @@ fn a_commit_s_message_closes_no_issue() {
     let dir = TempDir::new("repo-commit-defused");
     init_repo(dir.path());
     let repo = Repo::open(dir.path()).unwrap();
+
     fs::write(dir.path().join("a.txt"), "one\n").unwrap();
     let message = "Postil R1: follow-up of R0\n\nWhoever fixes #1 should say so; `closes #2`.\n";
     let commit = repo.commit_all(message).unwrap();
@@ -1860,6 +1990,7 @@ fn the_tree_lists_staged_deletions_and_rename_sources_as_it_lists_unstaged_ones(
     let dir = TempDir::new("repo-staged-deletions");
     let root = dir.path();
     init_repo(root);
+
     for dir in ["web", "tests", "scripts"] {
         fs::create_dir(root.join(dir)).unwrap();
     }
@@ -1874,6 +2005,7 @@ fn the_tree_lists_staged_deletions_and_rename_sources_as_it_lists_unstaged_ones(
     }
     git(root, &["add", "--all"]).unwrap();
     git(root, &["commit", "--quiet", "--message", "c"]).unwrap();
+
     let head = git(root, &["rev-parse", "HEAD"]).unwrap();
     let gitlink = format!("160000,{},vendor/sub", head.trim());
     git(root, &["update-index", "--add", "--cacheinfo", &gitlink]).unwrap();
@@ -1913,6 +2045,7 @@ fn staged_deletions_join_the_files_in_order_and_only_once() {
             .map(|&path| path.to_owned())
             .collect::<Vec<_>>()
     };
+
     let statuses: HashMap<String, String> = [("b", "D"), ("d", "D"), ("c", "M"), ("e", "?")]
         .into_iter()
         .map(|(path, code)| (path.to_owned(), code.to_owned()))
@@ -1921,6 +2054,7 @@ fn staged_deletions_join_the_files_in_order_and_only_once() {
         with_staged_deletions(files(&["a", "b", "c", "e"]), &statuses),
         ["a", "b", "c", "d", "e"]
     );
+
     // Every deleted path already listed: the list as it was.
     let listed = files(&["b", "c", "d", "e"]);
     assert_eq!(with_staged_deletions(listed.clone(), &statuses), listed);

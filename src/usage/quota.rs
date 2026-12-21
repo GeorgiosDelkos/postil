@@ -387,6 +387,7 @@ impl QuotaPoller {
                 }
             }
         }
+
         worst
     }
 
@@ -403,6 +404,7 @@ impl QuotaPoller {
         let state = lock(&self.state);
         let mut worst: Option<(String, f64)> = None;
         let mut stale: Vec<String> = Vec::new();
+
         for &name in names {
             let entry = state.entries.get(name);
             let fresh_ok = entry.and_then(|entry| {
@@ -435,6 +437,7 @@ impl QuotaPoller {
                 }
                 continue;
             }
+
             let fresh_unavailable = entry.is_some_and(|entry| {
                 entry.report.status == QuotaStatus::Unavailable
                     && !entry.report.unverified_unavailable
@@ -448,6 +451,7 @@ impl QuotaPoller {
                 stale.push(name.to_owned());
             }
         }
+
         if let Some((agent, used_percent)) = worst
             && used_percent >= threshold
         {
@@ -459,6 +463,7 @@ impl QuotaPoller {
         if !stale.is_empty() {
             return QuotaGate::NeedsRefresh(stale);
         }
+
         QuotaGate::Allowed
     }
 
@@ -527,6 +532,7 @@ impl QuotaPoller {
         for (name, probe) in to_spawn {
             self.spawn_probe(&name, probe, search_path);
         }
+
         results
     }
 
@@ -537,6 +543,7 @@ impl QuotaPoller {
         let path = search_path.to_owned();
         let agent_name = name.to_owned();
         let error_ttl = self.error_cache_ttl;
+
         let spawned = std::thread::Builder::new()
             .name(format!("quota-{name}"))
             .spawn(move || {
@@ -694,6 +701,7 @@ impl QuotaProbeDir {
         use std::os::unix::fs::DirBuilderExt as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
+
         let pid = std::process::id();
         for _ in 0..16 {
             let seq = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -706,6 +714,7 @@ impl QuotaProbeDir {
                 Err(error) => return Err(error),
             }
         }
+
         Err(std::io::Error::new(
             ErrorKind::AlreadyExists,
             "could not create a unique quota probe directory",
@@ -727,10 +736,12 @@ fn probe_codex(search_path: &OsStr) -> QuotaReport {
     let Some(program) = agents::find_program("codex", search_path) else {
         return QuotaReport::unavailable("Codex CLI not found on PATH");
     };
+
     let cwd = match QuotaProbeDir::create() {
         Ok(dir) => dir,
         Err(error) => return QuotaReport::error(format!("cannot make the probe folder: {error}")),
     };
+
     let mut child = match Command::new(&program)
         .arg("app-server")
         .current_dir(cwd.path())
@@ -795,6 +806,7 @@ fn query_stdio_server<T: Send + 'static>(
         .name("quota-stdio-read".to_owned())
         .spawn(move || drop(sender.send(collect(&mut stdin, stdout))))
         .map_err(|error| format!("cannot start a thread to read {server_name}: {error}"))?;
+
     receiver.recv_timeout(PROBE_TIMEOUT).map_err(|_| {
         format!(
             "{server_name} did not answer within {} s",
@@ -856,6 +868,7 @@ fn read_jsonrpc_replies(
             break;
         }
     }
+
     Ok(())
 }
 
@@ -892,6 +905,7 @@ fn collect_codex_replies(stdout: ChildStdout) -> Result<(Option<Value>, Option<V
         }
         Ok(account.is_some() && limits.is_some())
     })?;
+
     Ok((account, limits))
 }
 
@@ -936,6 +950,7 @@ fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaRe
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("Codex could not read its rate limits");
+
         return QuotaReport::error(bounded_provider_text(message));
     }
     let Some(result) = limits_msg.get("result") else {
@@ -970,6 +985,7 @@ fn parse_codex_quota(account: Option<&Value>, limits: Option<&Value>) -> QuotaRe
     if windows.is_empty() && credits.is_none() {
         return QuotaReport::unavailable("Codex reported no active quota windows");
     }
+
     QuotaReport::ok(plan, windows, credits)
 }
 
@@ -1041,6 +1057,7 @@ fn parse_codex_credits(bucket: &Value) -> Option<CreditInfo> {
     if !has_credits && !unlimited {
         return None;
     }
+
     let balance = credits
         .get("balance")
         .and_then(|val| {
@@ -1048,6 +1065,7 @@ fn parse_codex_credits(bucket: &Value) -> Option<CreditInfo> {
                 .or_else(|| val.as_str().and_then(|s| s.parse::<f64>().ok()))
         })
         .filter(|v| v.is_finite());
+
     Some(CreditInfo {
         label: "Credits".to_owned(),
         used: None,
@@ -1085,6 +1103,7 @@ fn probe_antigravity(search_path: &OsStr) -> QuotaReport {
         Err(message) => return QuotaReport::error(message),
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
+
     parse_antigravity_quota(&stdout, output.status.success())
 }
 
@@ -1133,8 +1152,10 @@ fn parse_antigravity_quota(stdout: &str, exit_ok: bool) -> QuotaReport {
         } else {
             "Not signed in — run `agy login` in a terminal"
         };
+
         return QuotaReport::unavailable(message);
     }
+
     QuotaReport::ok(None, windows, None)
 }
 
@@ -1159,6 +1180,7 @@ fn extract_antigravity_json(stdout: &str) -> Option<Value> {
     {
         return Some(val);
     }
+
     // Fallback for multi-line pretty JSON preceded by startup banner lines.
     trimmed
         .rmatch_indices("\n{")
@@ -1176,6 +1198,7 @@ fn antigravity_error_report(json: &Value) -> Option<QuotaReport> {
     if !failed_status && err_val.is_none() {
         return None;
     }
+
     let message = err_val
         .and_then(|err| {
             err.as_str()
@@ -1190,6 +1213,7 @@ fn antigravity_error_report(json: &Value) -> Option<QuotaReport> {
     };
     // `says_signed_out`, not any "auth": "OAuth server unavailable" is a failed call.
     let bounded = bounded_provider_text(msg);
+
     Some(if says_signed_out(msg) {
         QuotaReport::unavailable(bounded)
     } else {
@@ -1201,6 +1225,7 @@ fn collect_antigravity_group(group: &Value, is_primary: bool, out: &mut Vec<Quot
     let Some(buckets) = group.get("buckets").and_then(Value::as_array) else {
         return;
     };
+
     let raw_group = group
         .get("name")
         .and_then(Value::as_str)
@@ -1231,6 +1256,7 @@ fn collect_antigravity_group(group: &Value, is_primary: bool, out: &mut Vec<Quot
         let Some(used) = used else {
             continue;
         };
+
         let (suffix, short, rank) = antigravity_window_labels(
             bucket.get("window").and_then(Value::as_str),
             bucket.get("name").and_then(Value::as_str),
@@ -1254,6 +1280,7 @@ fn collect_antigravity_group(group: &Value, is_primary: bool, out: &mut Vec<Quot
             },
         ));
     }
+
     group_windows.sort_by_key(|(rank, _)| *rank);
     out.extend(group_windows.into_iter().map(|(_, win)| win));
 }
@@ -1291,6 +1318,7 @@ fn probe_grok(search_path: &OsStr) -> QuotaReport {
     if let Some(report) = probe_grok_usage_cli(&program, cwd.path(), search_path, has_api_key) {
         return report;
     }
+
     // Never mutate the user's installed `grok` binary from a read-only quota probe: return the
     // report as-is so the user can choose to run `grok update` manually.
     probe_grok_stdio(&program, cwd.path(), search_path, has_api_key)
@@ -1320,7 +1348,9 @@ fn probe_grok_usage_cli(
     if trimmed.is_empty() {
         return None;
     }
+
     let parsed: Value = serde_json::from_str(trimmed).ok()?;
+
     parse_grok_usage_cli(&parsed, has_api_key)
 }
 
@@ -1356,6 +1386,7 @@ fn parse_grok_usage_cli(value: &Value, has_api_key: bool) -> Option<QuotaReport>
         } else {
             "Grok CLI reported a quota error"
         });
+
         return Some(if is_unauth {
             QuotaReport::unavailable(bounded_provider_text(message))
         } else {
@@ -1400,11 +1431,13 @@ fn parse_grok_usage_cli(value: &Value, has_api_key: bool) -> Option<QuotaReport>
         } else {
             "Grok reported no active quota windows"
         };
+
         return Some(QuotaReport {
             plan,
             ..QuotaReport::unavailable(message)
         });
     }
+
     Some(QuotaReport::ok(plan, windows, credits))
 }
 
@@ -1417,6 +1450,7 @@ fn parse_grok_pay_as_you_go(payg: &serde_json::Map<String, Value>) -> Option<Cre
             .map(|c| c / 100.0)
     };
     let used = cents(&["usedCents", "used_cents"]);
+
     if mode.eq_ignore_ascii_case("unlimited") {
         return Some(CreditInfo {
             label: "Pay-as-you-go".to_owned(),
@@ -1427,8 +1461,10 @@ fn parse_grok_pay_as_you_go(payg: &serde_json::Map<String, Value>) -> Option<Cre
             unlimited: true,
         });
     }
+
     if let Some(limit) = cents(&["limitCents", "limit_cents"]).filter(|&cap| cap > 0.0) {
         let spent = used.unwrap_or(0.0);
+
         return Some(CreditInfo {
             label: "Pay-as-you-go".to_owned(),
             used: Some(spent),
@@ -1438,7 +1474,9 @@ fn parse_grok_pay_as_you_go(payg: &serde_json::Map<String, Value>) -> Option<Cre
             unlimited: false,
         });
     }
+
     let remaining = cents(&["remainingCents", "remaining_cents"]).filter(|&bal| bal > 0.0)?;
+
     Some(CreditInfo {
         label: "Pay-as-you-go".to_owned(),
         used,
@@ -1518,6 +1556,7 @@ fn collect_grok_reply(
         }
         _ => Ok(false),
     })?;
+
     Ok(billing)
 }
 
@@ -1560,6 +1599,7 @@ fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
             .map(str::trim)
             .find(|s| !s.is_empty())
             .unwrap_or("Not signed in — run `grok login` in a terminal");
+
         // Only signing in again ends an error about credentials: there is no quota to read.
         // Another (a billing service that timed out, say) keeps the last reading.
         return if says_signed_out(message) || message.starts_with("Not signed in") {
@@ -1617,11 +1657,13 @@ fn parse_grok_quota(billing: Option<&Value>, has_api_key: bool) -> QuotaReport {
         } else {
             "Grok reported no active quota windows"
         };
+
         return QuotaReport {
             plan,
             ..QuotaReport::unavailable(message)
         };
     }
+
     QuotaReport::ok(plan, windows, credits)
 }
 
@@ -1641,6 +1683,7 @@ fn parse_grok_credits(config: &Value) -> Option<CreditInfo> {
     let amount = |keys: &[&str]| keys.iter().find_map(|key| cents_usd(config.get(*key)));
     if let Some(limit) = amount(&["onDemandCap", "on_demand_cap"]).filter(|&cap| cap > 0.0) {
         let used = amount(&["onDemandUsed", "on_demand_used"]).unwrap_or(0.0);
+
         return Some(CreditInfo {
             label: "On-demand".to_owned(),
             used: Some(used),
@@ -1651,6 +1694,7 @@ fn parse_grok_credits(config: &Value) -> Option<CreditInfo> {
         });
     }
     let remaining = amount(&["prepaidBalance", "prepaid_balance"]).filter(|&bal| bal > 0.0)?;
+
     Some(CreditInfo {
         label: "Prepaid credits".to_owned(),
         used: None,
@@ -1726,6 +1770,7 @@ fn curl_json(
         .trim()
         .parse::<u16>()
         .map_err(|_| "curl gave no HTTP status for the quota request".to_owned())?;
+
     Ok((status, response_body.to_owned()))
 }
 
@@ -1756,6 +1801,7 @@ fn curl_quote(value: &str) -> String {
         }
     }
     out.push('"');
+
     out
 }
 

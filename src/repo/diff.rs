@@ -16,6 +16,7 @@ pub(super) fn read_stderr(mut stderr: std::process::ChildStderr) -> String {
     let mut text = Vec::new();
     drop((&mut stderr).take(64 * 1024).read_to_end(&mut text));
     drop(io::copy(&mut stderr, &mut io::sink()));
+
     String::from_utf8_lossy(&text).into_owned()
 }
 
@@ -44,23 +45,29 @@ pub(super) fn page_diff(dir: &Path, revisions: &[&str], limits: DiffLimits) -> R
         if filter.cut_short || read.is_err() {
             drop(child.kill());
         }
+
         (read, message.join().unwrap_or_default())
     });
+
     let status = child.wait().map_err(Error::SpawnGit)?;
     let command = args.join(" ");
+
     // Stopped at the bound, git ended at a write to the closed pipe: that is no failure.
     if filter.cut_short {
         return Ok(filter.finish());
     }
+
     if let Err(source) = read {
         return Err(Error::Git {
             command,
             stderr: format!("its output could not be read: {source}"),
         });
     }
+
     if !status.success() {
         return Err(Error::Git { command, stderr });
     }
+
     Ok(filter.finish())
 }
 
@@ -202,6 +209,7 @@ impl DiffFilter {
         }
         let Some(mut file) = self.current else {
             self.patch.extend_from_slice(piece);
+
             return;
         };
         if starts_line {
@@ -274,9 +282,11 @@ impl DiffFilter {
             write += keep - read;
             read = file.end;
         }
+
         let len = self.patch.len();
         self.patch.copy_within(read..len, write);
         self.patch.truncate(write + len - read);
+
         read - write
     }
 

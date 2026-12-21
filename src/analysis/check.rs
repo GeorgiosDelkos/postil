@@ -84,11 +84,13 @@ pub(crate) fn check_head(repo: &Repo) -> Result<Verdict> {
     let Some(mut analysis) = load(&repo.analysis_file())? else {
         return Ok(Verdict::Same);
     };
+
     // `checked` is about the Architecture: with none, nothing is compared or written. The
     // next run that draws one sets it (`merge`).
     if !has_architecture(&analysis) {
         return Ok(Verdict::Same);
     }
+
     let Some(head) = CommitId::of_head(repo)? else {
         return Ok(Verdict::Same);
     };
@@ -100,14 +102,18 @@ pub(crate) fn check_head(repo: &Repo) -> Result<Verdict> {
     let Some(baseline) = &expected else {
         return moved(repo, None, &head);
     };
+
     let Some(from) = repo.resolve_commit(baseline.as_str())? else {
         return Ok(Verdict::Diverged);
     };
+
     if from == head.as_str() {
         // An abbreviated `checked` (a hand edit) that names `HEAD`: stored in full.
         moved(repo, expected.as_ref(), &head)?;
+
         return Ok(Verdict::Same);
     }
+
     if !repo.is_ancestor(&from, head.as_str())? {
         return Ok(Verdict::Diverged);
     }
@@ -128,17 +134,20 @@ pub(crate) fn check_head(repo: &Repo) -> Result<Verdict> {
             architecture(kind) && touched.contains(path)
         });
     }
+
     let broken = architecture_anchors(&analysis)
         .any(|anchor| touched.contains(anchor.path.as_str()) && anchor.is_outdated());
     if !broken && added.is_empty() {
         return moved(repo, expected.as_ref(), &head);
     }
+
     // An update is needed: place the Architecture anchors not placed above, which
     // `plan_architecture_update` reads too (still skipping the other diagrams).
     place_at(&mut analysis, repo, head.as_str(), &files, |kind, path| {
         architecture(kind) && !touched.contains(path)
     });
     let planned = prompt::plan_architecture_update(repo, &analysis, &files, &added)?;
+
     Ok(Verdict::Update {
         expected,
         head,
@@ -178,7 +187,9 @@ pub(crate) fn claim_check(
     if analysis.checked.as_ref() != expected || !has_architecture(&analysis) {
         return Ok(false);
     }
+
     store_checked(&file, &mut analysis, head)?;
+
     Ok(true)
 }
 
@@ -207,8 +218,10 @@ pub(crate) fn move_checked(repo: &Repo, head: &CommitId) -> Result<CheckedMove> 
         }
         let previous = analysis.checked.clone();
         store_checked(&file, &mut analysis, head)?;
+
         return Ok(CheckedMove::Moved { previous });
     }
+
     Ok(CheckedMove::Unchanged)
 }
 
@@ -298,6 +311,7 @@ fn added_off_the_map(analysis: &Analysis, changes: &[ChangedPath]) -> Vec<String
         return Vec::new();
     }
     let cited = cited_paths(analysis);
+
     changes
         .iter()
         .filter(|changed| changed.change == Change::Added && !covered(&cited, &changed.path))
