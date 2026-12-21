@@ -277,9 +277,11 @@ fn an_agent_writes_the_new_issue_and_postil_opens_it() {
 #[test]
 fn the_written_issue_is_opened_unasked_and_not_stopped_while_gh_opens_it() {
     let repo = TempRepo::new("hub-write-issue-unasked");
-    let waits = "cat > \"$d/body\"; while [ ! -e \"$d/go\" ]; do sleep 0.02; done; \
-                 echo https://github.com/org/shelf/issues/7; exit 0";
-    let (site, nudges, gh) = site_opening_issues(&repo, "writes-issue", waits);
+    let waits = format!(
+        "cat > \"$d/body\"; {}; echo https://github.com/org/shelf/issues/7; exit 0",
+        crate::testing::wait_while_in_stub(r#"[ ! -e "$d/go" ]"#)
+    );
+    let (site, nudges, gh) = site_opening_issues(&repo, "writes-issue", &waits);
     let site = Arc::new(site);
     site.start_background_services();
 
@@ -2799,9 +2801,12 @@ fn closing_the_window_does_not_wait_for_a_ci_fix_s_log() {
     fs::create_dir_all(&gh).unwrap();
     fs::write(
         gh.join("gh"),
-        "#!/bin/sh\nd=$(dirname \"$0\")\n\
-         if [ \"$1 $2\" = \"run view\" ]; then\n\
-         : > \"$d/started\"\nwhile [ -f \"$d/hold\" ]; do sleep 0.01; done\nfi\nexit 1\n",
+        format!(
+            "#!/bin/sh\nd=$(dirname \"$0\")\n\
+             if [ \"$1 $2\" = \"run view\" ]; then\n\
+             : > \"$d/started\"\n{}\nfi\nexit 1\n",
+            crate::testing::wait_while_in_stub(r#"[ -f "$d/hold" ]"#)
+        ),
     )
     .unwrap();
     fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();

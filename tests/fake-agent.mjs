@@ -26,6 +26,36 @@ import { createInterface } from "node:readline";
 
 const [scenario, ...extra] = process.argv.slice(2);
 
+// The test process that started this agent: Postil, in the test, starts it itself. Its pid is
+// not in the environment: a test cannot set a variable while others run beside it. A parent of
+// 1 is no test's: the test process was gone before this one asked, and it was re-parented.
+const testProcess = process.ppid;
+
+// Whether the test process `test` runs. Pid 1 is no test's, and the one process `kill` may
+// refuse with EPERM here. It names nothing but its argument and globals, so the grandchild of
+// "exit-leaving-stderr" runs its text too.
+function testAlive(test) {
+  if (test <= 1) return false;
+
+  try {
+    process.kill(test, 0);
+
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+// Runs `tick` every `ms` ms for as long as the test process runs, and exits once it is gone: a
+// timer that never ends would keep an agent whose test process was killed running for good
+// (issue #409).
+const everyWhileTestRuns = (ms, tick) =>
+  setInterval(() => {
+    if (!testAlive(testProcess)) process.exit(0);
+
+    tick();
+  }, ms);
+
 // "grok-cli": Grok 1.0.116's command line, as a `grok` wrapper passes it on (`extra`). Whether
 // web search is on, as its flags leave it. `--disable-web-search` is a flag of `grok` itself,
 // before `agent`, and `agent stdio` refuses it; `--leader` and `--no-leader` are flags of
@@ -1891,7 +1921,7 @@ async function prompt(id, params) {
       });
       let stopped = false;
       onCancel.then(() => (stopped = true));
-      for (let part = 0; part < 3000 && !stopped; part += 1) {
+      for (let part = 0; part < 3000 && !stopped && testAlive(testProcess); part += 1) {
         await new Promise((resolve) => setTimeout(resolve, 20));
         update({
           sessionUpdate: "agent_message_chunk",
@@ -1994,14 +2024,14 @@ async function prompt(id, params) {
       say("N1: done");
       send({ id, result: { stopReason: "end_turn" } });
       if (prompts === 1) {
-        setInterval(() => {
+        everyWhileTestRuns(20, () => {
           try {
             renameSync(die, `${die}.taken`);
           } catch {
             return;
           }
           process.exit(0);
-        }, 20);
+        });
       }
 
       return;
@@ -2032,11 +2062,17 @@ async function prompt(id, params) {
       // has exited, the grandchild writes `<pid file>.exited`, which a test cannot learn from
       // the pid: an exited agent stays a zombie until it is reaped. The grandchild learns it
       // from its standard input, a pipe only the agent writes to: the pipe ends when the
-      // agent exits. It then stays, holding standard error, until its group is killed.
+      // agent exits. It then stays, holding standard error, until its group is killed, or at
+      // most a minute should its test process be gone and kill nothing.
       const exited = JSON.stringify(`${extra[0]}.exited`);
-      const watch = `process.stdin.on("end", () => {
-          require("node:fs").writeFileSync(${exited}, "x");
-          setInterval(() => {}, 1000);
+      const watch = `const testAlive = ${testAlive};
+        const tellTest = ${tellTest};
+        process.stdin.on("end", () => {
+          tellTest(${testProcess}, ${exited}, "x");
+          const since = Date.now();
+          setInterval(() => {
+            if (!testAlive(${testProcess}) || Date.now() - since > 60_000) process.exit(0);
+          }, 100);
         }).resume();`;
       spawn(process.execPath, ["-e", watch], { stdio: ["pipe", "ignore", "inherit"] });
       send({ id, result: { stopReason: "end_turn" } });
@@ -2219,10 +2255,39 @@ async function prompt(id, params) {
   }
 }
 
+// Writes `text` to the file at `path` for the test process `test`, as `writeFileSync` does. A
+// test that waits for it made it a named pipe, which opens only once the test opens its end to
+// read: until then this asks again every 20 ms, and gives up once the test process is gone or
+// after a minute, far longer than any test waits. Waiting in the open itself, an agent whose
+// test process was killed would wait there for good (issue #409), as `src/testing.rs`'s
+// `bounded_in_stub` keeps the shell stubs from doing. It names nothing but its arguments,
+// `testAlive` and globals, so the grandchild of "exit-leaving-stderr" runs its text too.
+function tellTest(test, path, text) {
+  const fs = process.getBuiltinModule("node:fs");
+  const { O_CREAT, O_NONBLOCK, O_TRUNC, O_WRONLY } = fs.constants;
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    try {
+      const fd = fs.openSync(path, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK);
+      fs.writeSync(fd, text);
+      fs.closeSync(fd);
+
+      return;
+    } catch (error) {
+      // ENXIO: a named pipe no one reads yet.
+      if (error.code !== "ENXIO") throw error;
+    }
+
+    if (Date.now() > deadline || !testAlive(test)) return;
+
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+}
+
 // These agents say who they are, so a test can check that they are gone.
 const tellsPid = ["silent", "exit-after-turn", "exit-leaving-stderr", "reviewer-silent"];
 if (tellsPid.includes(scenario) && extra[0]) {
-  writeFileSync(extra[0], String(process.pid));
+  tellTest(testProcess, extra[0], String(process.pid));
 }
 
 // "close-stdin": answers `initialize` and `session/new`, then closes its standard input and
@@ -2253,7 +2318,7 @@ const closeStdinAndRunOn = () => {
   closeSync(0);
   reply(id, { sessionId: "S1" });
 
-  setInterval(() => {}, 1000);
+  everyWhileTestRuns(100, () => {});
 };
 
 const handle = (line) => {
@@ -2311,8 +2376,9 @@ const handle = (line) => {
 
       if (scenario === "spawns-child") {
         // A grandchild in the agent's process group, as `npx` leaves `node` running. Its pid
-        // goes to the file the test named, so the test can check it is gone after the drop.
-        const child = spawn("sleep", ["1000"], { stdio: "ignore" });
+        // goes to the file the test named, so the test can check it is gone after the drop. It
+        // sleeps a minute, far longer than the test, and no longer when its test was killed.
+        const child = spawn("sleep", ["60"], { stdio: "ignore" });
         writeFileSync(extra[0], String(child.pid));
       }
 
