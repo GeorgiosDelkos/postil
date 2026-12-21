@@ -20,9 +20,11 @@ fn follow(site: &Site, of: &str) -> (StatusCode, String) {
 /// Adds note `body` on `a.txt`, sends it as `note`, and waits for its run `id` to end well.
 fn send_ended(site: &Site, nudges: &mpsc::Receiver<()>, note: &str, id: &str) {
     post_note(site, "a.txt", 1, 1, note);
+
     let ids = get_json(site, NOTES)["notes"].as_array().unwrap().len();
     let (status, body) = send(site, &[&format!("N{ids}")]);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let run = wait_for_run(site, nudges, id);
     assert_eq!(run["status"], "ended", "{run}");
 }
@@ -47,6 +49,7 @@ fn over_the_cap_an_idle_thread_is_evicted_and_its_follow_up_makes_it_again() {
         max_worktrees: Some(1),
         ..TestDisk::default()
     });
+
     let porcelain = git_out(&repo.root, &["worktree", "list", "--porcelain"]);
     assert!(
         porcelain.contains("locked Postil's worktree"),
@@ -62,6 +65,7 @@ fn over_the_cap_an_idle_thread_is_evicted_and_its_follow_up_makes_it_again() {
         !git_out(&repo.root, &["worktree", "list"]).contains("/r1"),
         "git forgot it"
     );
+
     let branch = evicted["branch"].as_str().unwrap();
     assert_eq!(git_out(&repo.root, &["branch", "--list", branch]), branch);
 
@@ -69,8 +73,10 @@ fn over_the_cap_an_idle_thread_is_evicted_and_its_follow_up_makes_it_again() {
     let second = worktree(&site, "R2");
     let (status, body) = follow(&site, "R1");
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let run = wait_for_run(&site, &nudges, "R3");
     assert_eq!(run["status"], "ended", "{run}");
+
     // Its changes view starts at the branch's commit the worktree was made at.
     let tip = git_out(&first, &["rev-parse", "HEAD"]);
     assert!(
@@ -114,12 +120,14 @@ fn a_follow_up_in_a_thread_another_window_evicted_makes_its_worktree_again() {
     assert!(!first.exists());
 
     assert_eq!(follow(&a, "R1").0, StatusCode::OK);
+
     let run = wait_for_run(&a, &a_nudges, "R3");
 
     // A fresh agent, in a worktree made again; A's kept one would work in the deleted folder.
     assert_eq!(run["status"], "ended", "{run}");
     assert!(first.is_dir(), "made again");
     assert_eq!(thread(&a, "R1")["state"], "open");
+
     let prompt = run["prompt"].as_str().unwrap();
     assert!(
         prompt.contains("R1 was asked")
@@ -135,6 +143,7 @@ fn a_follow_up_in_a_thread_another_window_evicted_makes_its_worktree_again() {
 fn the_idle_thread_whose_latest_run_is_oldest_is_evicted_first() {
     let (_repo, site, nudges, first) = written("room-order");
     send_ended(&site, &nudges, "two", "R2");
+
     // R1's follow-up makes R2's run the older of the two.
     assert_eq!(follow(&site, "R1").0, StatusCode::OK);
     wait_for_run(&site, &nudges, "R3");
@@ -161,6 +170,7 @@ fn a_thread_with_work_not_committed_is_kept_and_a_send_past_the_cap_is_refused()
     post_note(&site, "a.txt", 1, 1, "two");
 
     send(&site, &["N2"]);
+
     let failed = wait_for(&site, &nudges, "failed");
 
     let error = failure(&failed);
@@ -192,10 +202,13 @@ fn short_of_space_an_idle_thread_loses_its_build_folders_then_its_worktree() {
     repo.write("target/debug/app", "built\n");
     let (site, nudges) = run_site(&repo, "writes");
     send_ended(&site, &nudges, "one", "R1");
+
     let first = worktree(&site, "R1");
     let built = first.join("target");
     assert!(built.is_dir(), "cloned into the worktree");
+
     let runner = site.runner().unwrap();
+
     // Short of space until R1's build folder is gone.
     let watched = built.clone();
     runner.set_test_disk(TestDisk {
@@ -210,6 +223,7 @@ fn short_of_space_an_idle_thread_loses_its_build_folders_then_its_worktree() {
     send_ended(&site, &nudges, "two", "R2");
 
     assert!(!built.exists());
+
     let trash: Vec<_> = fs::read_dir(repo.home().join("trash"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -220,12 +234,14 @@ fn short_of_space_an_idle_thread_loses_its_build_folders_then_its_worktree() {
 
     // Short whatever goes: every idle thread is evicted, then the run is refused.
     let second = worktree(&site, "R2");
+
     runner.set_test_disk(TestDisk {
         free_space: Some(Box::new(|| FLOOR - 1)),
         ..TestDisk::default()
     });
     post_note(&site, "a.txt", 1, 1, "three");
     send(&site, &["N3"]);
+
     let failed = wait_for(&site, &nudges, "failed");
 
     let error = failure(&failed);
@@ -252,6 +268,7 @@ fn short_of_space_a_thread_with_work_not_committed_keeps_its_build_folders_and_i
     post_note(&site, "a.txt", 1, 1, "two");
 
     send(&site, &["N2"]);
+
     let failed = wait_for(&site, &nudges, "failed");
 
     let error = failure(&failed);
@@ -283,6 +300,7 @@ fn a_run_in_a_worktree_on_disk_evicts_nothing_under_the_floor() {
 
     // R2's follow-up makes no worktree, so it takes none of R1's space.
     assert_eq!(follow(&site, "R2").0, StatusCode::OK);
+
     let run = wait_for_run(&site, &nudges, "R3");
 
     assert_eq!(run["status"], "ended", "{run}");
@@ -298,11 +316,13 @@ fn an_evicted_thread_whose_worktree_cannot_be_made_again_stays_evicted() {
         ..TestDisk::default()
     });
     send_ended(&site, &nudges, "two", "R2");
+
     let branch = thread(&site, "R1")["branch"].as_str().unwrap().to_owned();
     // Checked out in the engineer's tree: git makes no worktree on it.
     repo.git(&["checkout", "--quiet", &branch]);
 
     assert_eq!(follow(&site, "R1").0, StatusCode::OK);
+
     let run = wait_for_run(&site, &nudges, "R3");
 
     assert_eq!(run["status"], "failed", "{run}");
@@ -344,6 +364,7 @@ fn a_thread_marked_evicted_whose_worktree_is_still_there_takes_it_back() {
     fs::write(worktree.join("kept.txt"), "kept\n").unwrap();
 
     assert_eq!(follow(&site, "R1").0, StatusCode::OK);
+
     let run = wait_for_run(&site, &nudges, "R2");
     assert_eq!(run["status"], "ended", "{run}");
     assert_eq!(thread(&site, "R1")["state"], "open");
@@ -352,6 +373,7 @@ fn a_thread_marked_evicted_whose_worktree_is_still_there_takes_it_back() {
         "kept\n",
         "the worktree as it was, not made again"
     );
+
     // Taken back as open, the agent this window kept goes on: no thread so far retold.
     let prompt = run["prompt"].as_str().unwrap();
     assert!(!prompt.contains("R1 was asked"), "{prompt}");
@@ -368,6 +390,7 @@ fn a_follow_up_refused_during_an_eviction_leaves_the_thread_marked_evicted() {
     let lock = repo.root.join(".git/postil/threads/R1.lock");
     let held = fs::File::create(&lock).unwrap();
     crate::testing::lock_when_free(&held);
+
     let file = repo.root.join(".git/postil/threads.json");
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     record["threads"][0]["state"] = "evicted".into();
@@ -393,6 +416,7 @@ fn an_evicted_thread_whose_folder_went_but_not_git_s_record_is_made_again() {
     assert!(git_out(&repo.root, &["worktree", "list"]).contains("/r1"));
 
     assert_eq!(follow(&site, "R1").0, StatusCode::OK);
+
     let run = wait_for_run(&site, &nudges, "R2");
     assert_eq!(run["status"], "ended", "{run}");
     assert!(worktree.is_dir(), "made again");
@@ -403,13 +427,17 @@ fn an_evicted_thread_whose_folder_went_but_not_git_s_record_is_made_again() {
 fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_work() {
     let (repo, site, nudges, first) = written("room-sweep");
     send_ended(&site, &nudges, "two", "R2");
+
     let second = worktree(&site, "R2");
     let branch = thread(&site, "R1")["branch"].as_str().unwrap().to_owned();
+
     fs::write(second.join("mine.txt"), "mine\n").unwrap();
+
     // Both threads taken out of the record by hand.
     let record = repo.root.join(".git/postil/threads.json");
     fs::write(&record, r#"{"version": 6, "threads": []}"#).unwrap();
     drop(site);
+
     // The first in a folder of another id, as one made before a toolchain update changed the
     // hash that names it: swept all the same.
     let group = first.parent().unwrap();
@@ -418,6 +446,7 @@ fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_w
         .with_file_name(format!("{}-00000000", &name[..name.len() - 9]))
         .join("r1");
     fs::create_dir_all(older.parent().unwrap()).unwrap();
+
     // Postil locks its worktrees: moving a locked one takes the force twice.
     repo.git(&[
         "worktree",
@@ -427,6 +456,7 @@ fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_w
         first.to_str().unwrap(),
         older.to_str().unwrap(),
     ]);
+
     let first = older;
 
     let (_site, _nudges) = run_site(&repo, "plain");
@@ -437,11 +467,13 @@ fn opening_a_project_frees_a_clean_worktree_no_thread_names_and_keeps_one_with_w
             .lines()
             .any(|line| line.ends_with("/r1"))
     };
+
     let deadline = Instant::now() + WAIT;
     while first.exists() || listed() {
         assert!(Instant::now() < deadline, "{first:?} was not freed");
         std::thread::sleep(Duration::from_millis(20));
     }
+
     assert_eq!(
         fs::read_to_string(second.join("mine.txt")).unwrap(),
         "mine\n"
@@ -462,12 +494,14 @@ fn a_sweep_keeps_a_thread_a_linked_worktree_of_the_repository_records() {
     let (repo, site, _nudges, first) = written("room-sweep-linked");
     let record = repo.root.join(".git/postil/threads.json");
     let threads = fs::read_to_string(&record).unwrap();
+
     drop(site);
     repo.git(&["worktree", "add", "--detach", "linked"]);
     let linked_record = repo.root.join(".git/worktrees/linked/postil/threads.json");
     fs::create_dir_all(linked_record.parent().unwrap()).unwrap();
     fs::write(&linked_record, threads).unwrap();
     fs::write(&record, r#"{"version": 6, "threads": []}"#).unwrap();
+
     // `<home>/worktrees/<repo>-<id>/r1`, home and the repository on one volume.
     let home = first.ancestors().nth(3).unwrap();
     let opened = crate::repo::Repo::open(&repo.root).unwrap();
@@ -487,15 +521,18 @@ fn a_thread_another_window_is_running_in_is_kept_and_a_send_past_the_cap_is_refu
         max_worktrees: Some(1),
         ..TestDisk::default()
     });
+
     // Another window's run holds R1's lock.
     let lock = repo.root.join(".git/postil/threads/R1.lock");
     fs::create_dir_all(lock.parent().unwrap()).unwrap();
+
     let held = fs::File::create(&lock).unwrap();
     // The first run let go of it, though a child another test forked may hold it a moment.
     crate::testing::lock_when_free(&held);
     post_note(&site, "a.txt", 1, 1, "two");
 
     send(&site, &["N2"]);
+
     let failed = wait_for(&site, &nudges, "failed");
     let error = failure(&failed);
     assert!(
@@ -520,12 +557,16 @@ fn a_thread_at_work_in_this_window_is_kept_and_a_send_past_the_cap_is_refused() 
     post_note(&site, "a.txt", 1, 1, "one");
     send(&site, &["N1"]);
     assert_eq!(wait_for(&site, &nudges, "running")["id"], "R1");
+
     let first = worktree(&site, "R1");
+
     post_note(&site, "a.txt", 1, 1, "two");
 
     send(&site, &["N2"]);
+
     let failed = wait_for(&site, &nudges, "failed");
     assert_eq!(failed["id"], "R2");
+
     let error = failure(&failed);
     assert!(
         error.contains("kept: R1 (at work in this window)"),
@@ -550,12 +591,16 @@ fn an_autopilot_disk_hold_frees_idle_threads_and_keeps_work_not_committed() {
     let (site, nudges) = run_site(&repo, "writes");
     send_ended(&site, &nudges, "one", "R1");
     send_ended(&site, &nudges, "two", "R2");
+
     let first = worktree(&site, "R1");
     let second = worktree(&site, "R2");
     fs::write(second.join("mine.txt"), "mine\n").unwrap();
+
     let built = first.join("target");
     assert!(built.is_dir() && second.join("target").is_dir());
+
     let runner = site.runner().unwrap();
+
     // Short of space until R1's build folder is gone.
     let watched = built.clone();
     runner.set_test_disk(TestDisk {
@@ -567,6 +612,7 @@ fn an_autopilot_disk_hold_frees_idle_threads_and_keeps_work_not_committed() {
         ..TestDisk::default()
     });
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let hold = |number: u64| {
         let item = sample_auto_issue(&path, number, "Fix typo in tooltip");
@@ -578,6 +624,7 @@ fn an_autopilot_disk_hold_frees_idle_threads_and_keeps_work_not_committed() {
     };
 
     hold(41);
+
     let view = get_json(&site, "postil://localhost/api/autopilot");
     assert_eq!(view["pendingCount"], 1, "{view}");
     assert_eq!(view["entries"][0]["outcome"], "deferredDisk", "{view}");
@@ -625,10 +672,12 @@ fn an_autopilot_disk_hold_s_cleanup_stops_when_autopilot_is_paused_or_turned_off
         repo.write("target/debug/app", "built\n");
         let (site, nudges) = run_site(&repo, "writes");
         send_ended(&site, &nudges, "one", "R1");
+
         let first = worktree(&site, "R1");
         let built = first.join("target");
         assert!(built.is_dir());
         enable_autopilot(&site, &[]);
+
         let asked = Arc::new(AtomicBool::new(false));
         let asked_here = Arc::clone(&asked);
         site.runner().unwrap().set_space_reclaimer(Arc::new(
@@ -636,6 +685,7 @@ fn an_autopilot_disk_hold_s_cleanup_stops_when_autopilot_is_paused_or_turned_off
                 asked_here.store(true, Ordering::SeqCst);
             },
         ));
+
         // Short of space whatever goes; the first measure is the hold's, and the cleanup's
         // first turns Autopilot off or pauses it, as the engineer would meanwhile.
         let autopilot = site.autopilot.clone();
@@ -657,6 +707,7 @@ fn an_autopilot_disk_hold_s_cleanup_stops_when_autopilot_is_paused_or_turned_off
             })),
             ..TestDisk::default()
         });
+
         let path = repo.root.to_string_lossy().into_owned();
         let item = sample_auto_issue(&path, 41, "Fix typo in tooltip");
         site.hub.seed_snapshot(&path, vec![item.clone()]);
