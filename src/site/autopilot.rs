@@ -785,7 +785,7 @@ impl Site {
         let hold = runner
             .short_of_disk()
             .map(|free| autopilot::DiskHold::new(free, crate::run::FLOOR));
-        if self.autopilot.note_disk_hold(hold.clone()) {
+        if self.autopilot.note_disk_hold(&item.repo_path, hold.clone()) {
             (self.signals.hub)();
         }
         if hold.is_some() && !self.making_disk_room.swap(true, Ordering::SeqCst) {

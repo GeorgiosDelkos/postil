@@ -534,3 +534,73 @@ fn a_thread_at_work_in_this_window_is_kept_and_a_send_past_the_cap_is_refused() 
     assert!(first.is_dir(), "its worktree is left as it is");
     site.runner().unwrap().close();
 }
+
+/// A launch Autopilot holds for the disk makes room as a run would (issue #368): an idle
+/// thread loses its build folders, then its worktree, oldest first, and a thread with work
+/// Postil did not commit keeps everything; the plan stays queued.
+#[test]
+fn an_autopilot_disk_hold_frees_idle_threads_and_keeps_work_not_committed() {
+    use super::hub::{enable_autopilot, sample_auto_issue, sample_opened_event};
+
+    let repo = TempRepo::new("room-autopilot-hold");
+    repo.write(".gitignore", "target/\n");
+    repo.write("a.txt", "a\n");
+    fs::create_dir_all(repo.root.join("target/debug")).unwrap();
+    repo.write("target/debug/app", "built\n");
+    let (site, nudges) = run_site(&repo, "writes");
+    send_ended(&site, &nudges, "one", "R1");
+    send_ended(&site, &nudges, "two", "R2");
+    let first = worktree(&site, "R1");
+    let second = worktree(&site, "R2");
+    fs::write(second.join("mine.txt"), "mine\n").unwrap();
+    let built = first.join("target");
+    assert!(built.is_dir() && second.join("target").is_dir());
+    let runner = site.runner().unwrap();
+    // Short of space until R1's build folder is gone.
+    let watched = built.clone();
+    runner.set_test_disk(TestDisk {
+        free_space: Some(Box::new(
+            move || {
+                if watched.exists() { FLOOR - 1 } else { FLOOR }
+            },
+        )),
+        ..TestDisk::default()
+    });
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let hold = |number: u64| {
+        let item = sample_auto_issue(&path, number, "Fix typo in tooltip");
+        site.hub.seed_snapshot(&path, vec![item.clone()]);
+        site.process_autopilot_events(
+            &[sample_opened_event(&format!("ev-{number}"), &item)],
+            std::slice::from_ref(&item),
+        );
+    };
+
+    hold(41);
+    let view = get_json(&site, "postil://localhost/api/autopilot");
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(view["entries"][0]["outcome"], "deferredDisk", "{view}");
+    assert!(!built.exists(), "R1's build folder is freed");
+    assert!(first.join("a.txt").is_file(), "R1's worktree stays");
+    assert_eq!(thread(&site, "R1")["state"], "open");
+
+    // Short whatever goes: the idle R1 is evicted, R2, with work not committed, kept whole.
+    runner.set_test_disk(TestDisk {
+        free_space: Some(Box::new(|| FLOOR - 1)),
+        ..TestDisk::default()
+    });
+    hold(42);
+    assert_eq!(
+        get_json(&site, "postil://localhost/api/autopilot")["pendingCount"],
+        2
+    );
+    assert!(!first.exists());
+    assert_eq!(thread(&site, "R1")["state"], "evicted");
+    assert_eq!(thread(&site, "R2")["state"], "open");
+    assert_eq!(
+        fs::read_to_string(second.join("mine.txt")).unwrap(),
+        "mine\n"
+    );
+    assert!(second.join("target/debug/app").is_file());
+}

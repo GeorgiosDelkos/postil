@@ -243,6 +243,16 @@ impl DiskHold {
 /// asks about any more (its plan launched on another agent, or was let go) is not news.
 const QUOTA_HOLD_SAYS_SECS: u64 = 60;
 
+/// The disk hold the sheet says of `holds`, those seen lately: the one with the least free, as
+/// repositories whose worktrees are on other volumes may each be held.
+fn said_disk_hold(holds: &HashMap<String, DiskHold>, now: u64) -> Option<DiskHold> {
+    holds
+        .values()
+        .filter(|hold| now.saturating_sub(hold.seen_at) <= QUOTA_HOLD_SAYS_SECS)
+        .min_by_key(|hold| hold.free)
+        .cloned()
+}
+
 /// An agent whose quota holds Autopilot's launches back.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -667,9 +677,10 @@ struct HistoryState {
     /// The agents whose quota holds launches back, by name: as this window's last quota
     /// check of a launch found them. Kept in memory only, as it holds only while checked.
     quota_holds: HashMap<String, QuotaHold>,
-    /// The disk's hold on launches, as this window's last look at a launch found it; in
-    /// memory only, as a quota hold is.
-    disk_hold: Option<DiskHold>,
+    /// The disk's holds on launches, by the repository whose launch was held, as this window's
+    /// last look at a launch there found them; in memory only, as a quota hold is. By
+    /// repository, as each has its worktrees' volume: room on one does not end another's hold.
+    disk_holds: HashMap<String, DiskHold>,
 }
 
 /// Manages Autopilot's saved pause, deduplication ledger, and persisted audit trail.
@@ -718,7 +729,7 @@ impl AutopilotManager {
             gh_users: HashMap::new(),
             paused,
             quota_holds: HashMap::new(),
-            disk_hold: None,
+            disk_holds: HashMap::new(),
         };
         for key in persisted.launched_keys {
             record_launched_key(&mut history, key);
@@ -1432,9 +1443,11 @@ impl AutopilotManager {
             Vec::new()
         };
         quota_holds.sort_by(|a, b| a.agent.cmp(&b.agent));
-        let disk_hold = state.disk_hold.clone().filter(|hold| {
-            enabled && !state.paused && now.saturating_sub(hold.seen_at) <= QUOTA_HOLD_SAYS_SECS
-        });
+        let disk_hold = if enabled && !state.paused {
+            said_disk_hold(&state.disk_holds, now)
+        } else {
+            None
+        };
         AutopilotView {
             enabled,
             paused: state.paused,
@@ -1476,23 +1489,29 @@ impl AutopilotManager {
         changed
     }
 
-    /// Notes that a launch was held back for the disk (`Some`), or found room on it (`None`).
-    /// Returns whether what the sheet says of it changed: held, let go, or held at another
-    /// count of gigabytes.
-    pub(crate) fn note_disk_hold(&self, hold: Option<DiskHold>) -> bool {
+    /// Notes that a launch in the repository at `repo` was held back for the disk (`Some`), or
+    /// found room on it (`None`). Returns whether what the sheet says of it changed: held, let
+    /// go, or held at another count of gigabytes.
+    pub(crate) fn note_disk_hold(&self, repo: &str, hold: Option<DiskHold>) -> bool {
         let now = now_secs();
         let mut state = lock(&self.state);
-        let Some(hold) = hold else {
-            return state.disk_hold.take().is_some();
-        };
-        let said = state.disk_hold.as_ref().is_some_and(|was| {
-            now.saturating_sub(was.seen_at) <= QUOTA_HOLD_SAYS_SECS && was.detail == hold.detail
-        });
-        state.disk_hold = Some(DiskHold {
-            seen_at: now,
-            ..hold
-        });
-        !said
+        let before = said_disk_hold(&state.disk_holds, now);
+        match hold {
+            Some(hold) => {
+                state.disk_holds.insert(
+                    repo.to_owned(),
+                    DiskHold {
+                        seen_at: now,
+                        ..hold
+                    },
+                );
+            }
+            None => {
+                state.disk_holds.remove(repo);
+            }
+        }
+        let after = said_disk_hold(&state.disk_holds, now);
+        before.map(|hold| hold.detail) != after.map(|hold| hold.detail)
     }
 
     /// Sets what [`Self::cached_gh_user`] answers for `host`: `login`, or no user, found just

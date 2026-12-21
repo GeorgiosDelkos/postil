@@ -1877,6 +1877,50 @@ fn low_disk_holds_a_catch_up_too() {
     wait_until_completed(&runner, 8);
 }
 
+/// Each repository's worktrees may be on a volume of their own: a launch held for one's disk
+/// stays said while another repository, with room on its own, launches after it.
+#[test]
+fn a_disk_hold_is_said_while_another_volume_has_room() {
+    let short = TempRepo::new("autopilot-disk-short");
+    short.write("a.txt", "short volume\n");
+    let roomy = TempRepo::new("autopilot-disk-roomy");
+    roomy.write("b.txt", "roomy volume\n");
+    roomy.commit();
+    let (site, _nudges) = run_site(&short, "cancel");
+    enable_autopilot(&site, &[]);
+    autopilot_limits(&site, 4, false);
+    for (repo, free) in [(&short, 5_000_000_000_u64), (&roomy, 30_000_000_000)] {
+        site.runner_for_repo(&repo.root)
+            .unwrap()
+            .set_test_disk(crate::run::TestDisk {
+                free_space: Some(Box::new(move || free)),
+                ..crate::run::TestDisk::default()
+            });
+    }
+    pause_autopilot(&site, true);
+    // The held one first, so the launch that finds room comes after it.
+    for (repo, number) in [(&short, 31), (&roomy, 32)] {
+        let path = repo.root.to_string_lossy().into_owned();
+        let item = sample_auto_issue(&path, number, "Fix typo in tooltip");
+        site.hub.seed_snapshot(&path, vec![item.clone()]);
+        site.process_autopilot_events(
+            &[sample_opened_event(&format!("ev-{number}"), &item)],
+            std::slice::from_ref(&item),
+        );
+    }
+    pause_autopilot(&site, false);
+
+    site.drain_pending_autopilot();
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(launches_of(&site, 32), 1, "{view}");
+    assert_eq!(
+        view["diskHold"]["detail"],
+        "5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free",
+        "{view}"
+    );
+}
+
 /// An issue the planning rule picks: urgent, and without the label the build rule goes by.
 fn sample_urgent_issue(repo_path: &str, number: u64, title: &str) -> crate::hub::HubItem {
     let mut item = sample_auto_issue(repo_path, number, title);
