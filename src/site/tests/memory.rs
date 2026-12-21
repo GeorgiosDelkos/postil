@@ -32,6 +32,7 @@ fn program(bin: &TempDir, body: &str) -> PathBuf {
     let path = bin.path().join(memory::PROGRAM);
     fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+
     path
 }
 
@@ -65,6 +66,7 @@ fn the_state_follows_the_search_path_doctor_s_exit_code_and_the_program_s_remova
     // Exit 1 with nothing printed: no reason to show.
     let path = program(&bin, "exit 1");
     let path = path.to_str().unwrap();
+
     assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
     assert_eq!(
         settled(&site)["state"],
@@ -96,6 +98,7 @@ fn the_state_follows_the_search_path_doctor_s_exit_code_and_the_program_s_remova
 
     // Removed while Postil runs: the next read says so, with no check.
     fs::remove_file(path).unwrap();
+
     let view = get_json(&site, SETTINGS)["memory"].clone();
     assert_eq!(view["state"], serde_json::json!({ "kind": "missing" }));
     assert_eq!(view["pending"], false);
@@ -111,6 +114,7 @@ fn a_doctor_that_hangs_is_killed_at_the_limit_with_what_it_left_running() {
         &bin,
         &format!("/bin/sleep 30 &\necho $! > {}\nwait", pid_file.display()),
     );
+
     let site = memory_site(&repo, &bin, |memory| {
         memory.with_doctor_timeout(Duration::from_secs(1))
     });
@@ -130,6 +134,7 @@ fn a_doctor_that_hangs_is_killed_at_the_limit_with_what_it_left_running() {
 
     let pid = fs::read_to_string(&pid_file).unwrap();
     assert!(!pid.trim().is_empty(), "doctor wrote its child's pid");
+
     // Killed with the group; launchd reaps it a moment later.
     let deadline = Instant::now() + WAIT;
     while alive(pid.trim()) {
@@ -145,8 +150,10 @@ fn an_older_check_that_ends_after_a_newer_one_does_not_replace_its_state() {
     let entered = bin.path().join("entered");
     let gate = bin.path().join("gate");
     let first = bin.path().join("first");
+
     make_fifo(&entered);
     make_fifo(&gate);
+
     // The first check says it started, waits for the gate and fails; any later one passes.
     program(
         &bin,
@@ -158,6 +165,7 @@ fn an_older_check_that_ends_after_a_newer_one_does_not_replace_its_state() {
             gate = gate.display(),
         ),
     );
+
     let site = memory_site(&repo, &bin, |memory| memory);
 
     get_json(&site, SETTINGS);
@@ -181,12 +189,14 @@ fn doctor_runs_in_the_open_project_and_again_when_another_opens() {
     let bin = TempDir::new("memory-cwd-bin");
     let cwd = bin.path().join("cwd");
     program(&bin, &format!("/bin/pwd -P > {}\nexit 0", cwd.display()));
+
     let site = memory_site(&repo, &bin, |memory| memory);
     let ran_in = || fs::read_to_string(&cwd).unwrap().trim().to_owned();
     let root = |repo: &TempRepo| fs::canonicalize(&repo.root).unwrap().display().to_string();
 
     // No project: the temporary directory, never Postil's own working directory.
     site.memory.wait();
+
     let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
     assert_eq!(ran_in(), temp.display().to_string());
 
@@ -217,8 +227,10 @@ fn set_up_runs_quickstart_no_wire_once_and_shows_what_it_printed_as_it_printed_i
     let dir = bin.path().display();
     let started = bin.path().join("started");
     let gate = bin.path().join("gate");
+
     make_fifo(&started);
     make_fifo(&gate);
+
     // `cat` ends only once standard input is closed; the first set up then says it started
     // and waits for the gate, so the test can ask again while it runs.
     program(
@@ -243,6 +255,7 @@ doctor) echo >> {dir}/doctors; [ -f {dir}/configured ] && exit 0; exit 1 ;;
 esac"#
         ),
     );
+
     let site = memory_site(&repo, &bin, |memory| memory);
     assert!(matches!(site.memory.wait(), State::Unconfigured { .. }));
 
@@ -262,6 +275,7 @@ esac"#
         assert_eq!(status, StatusCode::CONFLICT, "{uri}: {reply}");
         assert!(reply.contains("set up is still running"), "{reply}");
     }
+
     assert_eq!(
         post(&site, RESCAN, "").0,
         StatusCode::OK,
@@ -279,6 +293,7 @@ esac"#
         }),
         "its standard output, which names the paths, and nothing else"
     );
+
     let doctors = || {
         fs::read_to_string(bin.path().join("doctors"))
             .unwrap()
@@ -293,6 +308,7 @@ esac"#
 
     // A second set up is refused by quickstart itself, in its own words.
     assert_eq!(post(&site, SETUP, "").0, StatusCode::OK);
+
     let view = settled(&site);
     assert_eq!(
         view["setup"],
@@ -311,6 +327,7 @@ fn set_up_without_the_program_says_it_is_not_installed() {
     let site = memory_site(&repo, &bin, |memory| memory);
 
     assert_eq!(post(&site, SETUP, "").0, StatusCode::OK);
+
     let view = settled(&site);
     assert_eq!(view["state"], serde_json::json!({ "kind": "missing" }));
     assert_eq!(
@@ -323,6 +340,7 @@ fn set_up_without_the_program_says_it_is_not_installed() {
 fn upgrade_and_join_pass_secrets_on_standard_input_and_refuse_what_could_be_read_as_flags() {
     const UPGRADE: &str = "postil://localhost/api/memory/upgrade";
     const JOIN: &str = "postil://localhost/api/memory/join";
+
     let repo = TempRepo::new("memory-upgrade");
     let bin = TempDir::new("memory-upgrade-bin");
     let dir = bin.path().display();
@@ -344,6 +362,7 @@ upgrade|join)
 esac"#
         ),
     );
+
     let site = memory_site(&repo, &bin, |memory| memory);
     site.memory.wait();
     let upgrade = |body: serde_json::Value| post(&site, UPGRADE, &body.to_string());
@@ -373,6 +392,7 @@ esac"#
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
         assert!(reply.contains(why), "{body}: {reply}");
     }
+
     let (status, reply) = post(&site, JOIN, r#"{"bundle": " \n "}"#);
     assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
     assert!(
@@ -448,6 +468,7 @@ fn team_memory_turns_on_only_when_ready_and_stays_on_when_the_program_goes() {
 
     let (status, reply) = save(&site, r#"{"agentMemory": true}"#);
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     let stored: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(stored["version"], 6);
@@ -455,8 +476,10 @@ fn team_memory_turns_on_only_when_ready_and_stays_on_when_the_program_goes() {
 
     // Uninstalled later: other changes still save, and it can be turned off, not on again.
     fs::remove_file(bin.path().join(memory::PROGRAM)).unwrap();
+
     let (status, reply) = save(&site, r#"{"agentMemory": true, "theme": "dark"}"#);
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     let (status, reply) = save(&site, r#"{"agentMemory": false}"#);
     assert_eq!(status, StatusCode::OK, "{reply}");
     refused("hippius-mem is not installed on PATH");
@@ -467,8 +490,10 @@ fn the_real_hippius_mem_sets_up_a_trial_vault_in_a_temporary_home_that_doctor_re
     let path = std::env::var_os("PATH").unwrap_or_default();
     let Some(installed) = agents::find_program(memory::PROGRAM, &path) else {
         eprintln!("skipped: hippius-mem is not installed on PATH");
+
         return;
     };
+
     let repo = TempRepo::new("memory-real");
     let home = TempDir::new("memory-real-home");
     // The engineer's copy of the embedding model, when there is one, so the test does not
@@ -477,6 +502,7 @@ fn the_real_hippius_mem_sets_up_a_trial_vault_in_a_temporary_home_that_doctor_re
     let model_cache = std::env::var_os("HOME")
         .map(|home| PathBuf::from(home).join(".cache/hippius-mem/fastembed"))
         .filter(|cache| cache.is_dir());
+
     let scanner = Scanner::new(move || path.clone());
     let site = Site::new(Some(&repo.config()), None, None, scanner.clone(), quiet())
         .with_memory(Memory::new(scanner).with_home(home.path(), model_cache.as_deref()));
@@ -485,6 +511,7 @@ fn the_real_hippius_mem_sets_up_a_trial_vault_in_a_temporary_home_that_doctor_re
         panic!("a fresh home has no configuration");
     };
     assert_eq!(path, installed);
+
     // The words the page offers Set up on (`canSetUp` in ui/settings.js).
     let problem = problem.unwrap_or_default();
     assert!(
@@ -493,13 +520,17 @@ fn the_real_hippius_mem_sets_up_a_trial_vault_in_a_temporary_home_that_doctor_re
     );
 
     assert_eq!(post(&site, SETUP, "").0, StatusCode::OK);
+
     let view = settled(&site);
     let error = view["setup"]["error"].as_str().unwrap_or("");
     if error.contains("embedding model") {
         eprintln!("skipped: hippius-mem could not get its embedding model (no network?): {error}");
+
         return;
     }
+
     assert_eq!(view["setup"]["status"], "succeeded", "{view}");
+
     let output = view["setup"]["output"].as_str().unwrap();
     assert!(
         output.contains(home.path().to_str().unwrap()),
@@ -515,8 +546,10 @@ fn the_real_hippius_mem_sets_up_a_trial_vault_in_a_temporary_home_that_doctor_re
     assert_eq!(settled(&site)["state"]["kind"], "ready");
 
     assert_eq!(post(&site, SETUP, "").0, StatusCode::OK);
+
     let view = settled(&site);
     assert_eq!(view["setup"]["status"], "failed");
+
     let error = view["setup"]["error"].as_str().unwrap();
     assert!(error.contains("a config already exists"), "{error}");
 }
@@ -556,15 +589,18 @@ fn note_and_history() -> (String, String) {
         "created": 1, "updated": 2, "tags": [], "summary": "a.rs parses lazily",
         "body": "It *is* lazy.", "version": "ab",
     });
+
     let op = |id: &str, lamport: u64, kind: &str, anchor: serde_json::Value| {
         serde_json::json!({
             "op_id": id, "author": "5CrAuthor", "author_key": "22", "lamport": lamport,
             "kind": kind, "cid": "ab", "op_hash": "cd", "anchor": anchor,
         })
     };
+
     let anchored = serde_json::json!({
         "root": "00", "reference": { "Local": { "seq": 3 } }, "proof": {},
     });
+
     let on_chain = serde_json::json!({
         "root": "00",
         "reference": { "OnChain": { "block_hash": "0x1", "extrinsic_hash": "0x2" } },
@@ -578,6 +614,7 @@ fn note_and_history() -> (String, String) {
             op("03", 3, "Link", on_chain),
         ],
     });
+
     (tool_text(&note), tool_text(&history))
 }
 
@@ -609,11 +646,13 @@ pub(super) fn server_script(dir: &Path, version: &str, arms: &str) -> String {
         "capabilities": { "tools": {} },
         "serverInfo": { "name": "rmcp", "version": "3.9.0" },
     });
+
     let tools = tool_list(&["recall", "get", "history", "remember", "refresh"]);
     let (note, history) = note_and_history();
     let pointers = pointers();
     let refreshed = tool_text(&serde_json::json!({ "indexed": 3 }));
     let no_taste = tool_text(&serde_json::json!({ "profiles": [], "personal_profiles": [] }));
+
     format!(
         r#"case "$*" in
 --version) echo "{version}"; exit 0 ;;
@@ -653,6 +692,7 @@ fn server_site(repo: &TempRepo, bin: &TempDir, memory: impl FnOnce(Memory) -> Me
     site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
         .unwrap();
     site.memory.wait();
+
     site
 }
 
@@ -666,6 +706,7 @@ fn settle(site: &Site, method: &Method, uri: &str) -> serde_json::Value {
         if reply["state"] != "pending" {
             return reply;
         }
+
         assert!(Instant::now() < deadline, "{uri}: stayed pending: {body}");
         site.memory.wait_idle();
     }
@@ -702,8 +743,10 @@ fn wait_gone(pid: &str) {
 fn a_file_s_recall_is_pending_then_kept_and_names_the_repository_as_hippius_mem_does() {
     let repo = TempRepo::new("memory-recall");
     repo.git(&["remote", "add", "origin", "git@github.com:Owner/postil.git"]);
+
     let bin = TempDir::new("memory-recall-bin");
     server(&bin, "hippius-mem 0.7.1", "");
+
     let site = server_site(&repo, &bin, |memory| memory);
 
     // A path with a space and a character outside ASCII, as the page encodes it.
@@ -711,6 +754,7 @@ fn a_file_s_recall_is_pending_then_kept_and_names_the_repository_as_hippius_mem_
     let (status, body) = get(&site, &uri);
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, r#"{"state":"pending"}"#);
+
     let reply = settle(&site, &Method::GET, &uri);
     assert_eq!(
         reply,
@@ -724,6 +768,7 @@ fn a_file_s_recall_is_pending_then_kept_and_names_the_repository_as_hippius_mem_
             ],
         })
     );
+
     let sent = calls(&bin);
     assert!(
         sent.contains(r#""arguments":{"repo":"postil","text":"src/café notes.rs"}"#),
@@ -745,6 +790,7 @@ fn a_memory_is_read_with_its_history_and_refresh_drops_what_was_kept() {
     let repo = TempRepo::new("memory-detail");
     let bin = TempDir::new("memory-detail-bin");
     server(&bin, "hippius-mem 0.7.1", "");
+
     let site = server_site(&repo, &bin, |memory| memory);
 
     let reply = settle(&site, &Method::GET, &format!("{MEMORY}?id=mem_01A"));
@@ -767,9 +813,11 @@ fn a_memory_is_read_with_its_history_and_refresh_drops_what_was_kept() {
             ],
         })
     );
+
     // No repository is named without an origin, as hippius-mem binds none.
     assert_eq!(recall(&site, "a.rs")["state"], "ready");
     assert!(calls(&bin).contains(r#""arguments":{"text":"a.rs"}"#));
+
     // An empty node is none: the same recall, kept. A node's label joins the path.
     assert_eq!(recall(&site, "a.rs&node=")["state"], "ready");
     assert_eq!(calls(&bin).matches(r#""name":"recall""#).count(), 1);
@@ -781,11 +829,13 @@ fn a_memory_is_read_with_its_history_and_refresh_drops_what_was_kept() {
         (status, body.as_str()),
         (StatusCode::OK, r#"{"state":"pending"}"#)
     );
+
     let refreshed = settle(&site, &Method::POST, REFRESH);
     assert_eq!(
         refreshed,
         serde_json::json!({ "state": "ready", "indexed": 3 })
     );
+
     // Read once: the next Refresh pulls again.
     assert_eq!(post(&site, REFRESH, "").1, r#"{"state":"pending"}"#);
     site.memory.wait_idle();
@@ -812,6 +862,7 @@ fn a_dead_memory_server_restarts_once_and_halts_on_a_second_death_until_rescan()
             pointers()
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
 
     assert_eq!(recall(&site, "a.rs")["state"], "ready");
@@ -820,6 +871,7 @@ fn a_dead_memory_server_restarts_once_and_halts_on_a_second_death_until_rescan()
 
     let reply = recall(&site, "c.rs");
     assert_eq!(reply["state"], "failed", "{reply}");
+
     let error = reply["error"].as_str().unwrap();
     assert!(
         error.contains("hippius-mem exited twice within 60 s"),
@@ -829,6 +881,7 @@ fn a_dead_memory_server_restarts_once_and_halts_on_a_second_death_until_rescan()
     assert_eq!(servers(&bin).len(), 2, "no third server");
 
     assert_eq!(post(&site, RESCAN, "").0, StatusCode::OK);
+
     // The rescan's check clears the halt when it ends.
     site.memory.wait();
     assert_eq!(recall(&site, "d.rs")["state"], "ready");
@@ -847,6 +900,7 @@ fn deaths_further_apart_than_the_window_each_restart_the_server() {
             pointers()
         ),
     );
+
     // No two deaths fall within an empty window.
     let site = server_site(&repo, &bin, |memory| {
         memory.with_restart_window(Duration::ZERO)
@@ -855,6 +909,7 @@ fn deaths_further_apart_than_the_window_each_restart_the_server() {
     for path in ["a.rs", "b.rs", "c.rs", "d.rs"] {
         assert_eq!(recall(&site, path)["state"], "ready", "{path}");
     }
+
     assert_eq!(servers(&bin).len(), 4);
 }
 
@@ -868,6 +923,7 @@ fn a_call_that_kills_every_server_is_reported_after_one_restart() {
         "hippius-mem 0.7.1",
         "  *'\"name\":\"recall\"'*) echo 'Error: index corrupt' >&2; exit 1 ;;",
     );
+
     // Deaths far apart never halt; the call still ends.
     let site = server_site(&repo, &bin, |memory| {
         memory.with_restart_window(Duration::ZERO)
@@ -892,6 +948,7 @@ fn a_server_that_exits_before_its_handshake_is_a_death_and_not_a_missing_configu
         "hippius-mem 0.7.1",
         "  *'\"method\":\"initialize\"'*) echo 'Error: vault locked' >&2; exit 1 ;;",
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
 
     assert_eq!(
@@ -915,6 +972,7 @@ fn the_first_call_on_a_new_server_may_wait_out_its_warmup_and_later_ones_may_not
         "hippius-mem 0.7.1",
         &format!("  *slow*) /bin/sleep 1.5; text \"$id\" '{}' ;;", pointers()),
     );
+
     let site = server_site(&repo, &bin, |memory| {
         memory
             .with_call_timeout(Duration::from_secs(1))
@@ -949,6 +1007,7 @@ fn a_tool_error_a_json_rpc_error_and_an_unreadable_result_are_each_reported() {
              *not-json*) text \"$id\" 'not JSON' ;;"
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
 
     let error = |path: &str| {
@@ -962,6 +1021,7 @@ fn a_tool_error_a_json_rpc_error_and_an_unreadable_result_are_each_reported() {
         error("not-json.rs").starts_with("hippius-mem's recall: "),
         "names the tool"
     );
+
     // None of them is a death: the one server answers on.
     assert_eq!(recall(&site, "a.rs")["state"], "ready");
     assert_eq!(servers(&bin).len(), 1);
@@ -973,6 +1033,7 @@ fn a_server_started_while_a_check_runs_is_kept_once_it_ends() {
     let bin = TempDir::new("memory-check-keeps-bin");
     let gate = bin.path().join("gate");
     fs::write(&gate, "").unwrap();
+
     // `doctor` waits for the gate, as a production vault's takes seconds.
     let script = server_script(bin.path(), "hippius-mem 0.7.1", "").replace(
         "doctor) exit 0 ;;",
@@ -982,8 +1043,10 @@ fn a_server_started_while_a_check_runs_is_kept_once_it_ends() {
         ),
     );
     program(&bin, &script);
+
     let site = server_site(&repo, &bin, |memory| memory);
     assert!(matches!(site.memory.wait(), State::Ready { .. }));
+
     let ready = |path: &str| {
         let deadline = Instant::now() + WAIT;
         while get_json(&site, &format!("{RECALL}?path={path}"))["state"] != "ready" {
@@ -994,11 +1057,13 @@ fn a_server_started_while_a_check_runs_is_kept_once_it_ends() {
 
     fs::remove_file(&gate).unwrap();
     assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
+
     // Recalled while the check runs: its server starts then.
     ready("a.rs");
     assert_eq!(servers(&bin).len(), 1);
     fs::write(&gate, "").unwrap();
     assert!(matches!(site.memory.wait(), State::Ready { .. }));
+
     // The check found what it found before: the server goes on serving.
     ready("b.rs");
     assert_eq!(servers(&bin).len(), 1, "started again");
@@ -1011,8 +1076,10 @@ fn a_start_that_fails_after_a_new_check_does_not_mark_the_server_unusable() {
     let entered = bin.path().join("entered");
     let gate = bin.path().join("gate");
     let first = bin.path().join("first");
+
     make_fifo(&entered);
     make_fifo(&gate);
+
     // The first server holds its handshake at the gate, then exits as one with no
     // configuration does; every later one answers.
     server(
@@ -1031,6 +1098,7 @@ fn a_start_that_fails_after_a_new_check_does_not_mark_the_server_unusable() {
             gate = gate.display(),
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
     site.memory.wait();
 
@@ -1039,6 +1107,7 @@ fn a_start_that_fails_after_a_new_check_does_not_mark_the_server_unusable() {
         "pending"
     );
     read_fifo(&entered, WAIT);
+
     // The engineer set the configuration up meanwhile, and checks again.
     assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
     assert!(matches!(site.memory.wait(), State::Ready { .. }));
@@ -1061,6 +1130,7 @@ fn closing_the_window_stops_a_server_whose_handshake_hangs() {
             entered.display()
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
 
     assert_eq!(
@@ -1068,9 +1138,11 @@ fn closing_the_window_stops_a_server_whose_handshake_hangs() {
         "pending"
     );
     read_fifo(&entered, WAIT);
+
     let started = Instant::now();
     drop(site);
     wait_gone(&servers(&bin)[0]);
+
     // Far below the start's limit of 120 s: the close stopped it, not the limit.
     assert!(started.elapsed() < WAIT, "{:?}", started.elapsed());
 }
@@ -1091,6 +1163,7 @@ fn a_call_over_the_time_limit_is_reported_kills_the_hung_server_and_the_queue_mo
             pointers = pointers(),
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| {
         memory
             .with_call_timeout(Duration::from_secs(2))
@@ -1099,6 +1172,7 @@ fn a_call_over_the_time_limit_is_reported_kills_the_hung_server_and_the_queue_mo
 
     let slow = format!("{RECALL}?path=slow.rs");
     let fast = format!("{RECALL}?path=fast.rs");
+
     assert_eq!(get_json(&site, &slow)["state"], "pending");
     assert_eq!(get_json(&site, &fast)["state"], "pending");
     site.memory.wait_idle();
@@ -1110,6 +1184,7 @@ fn a_call_over_the_time_limit_is_reported_kills_the_hung_server_and_the_queue_mo
         })
     );
     assert_eq!(get_json(&site, &fast)["state"], "ready");
+
     let started = servers(&bin);
     assert_eq!(started.len(), 2, "a fresh server answered fast.rs");
     wait_gone(&started[0]);
@@ -1132,6 +1207,7 @@ fn a_server_missing_a_required_tool_reports_both_versions() {
             tool_list(&["recall", "get", "refresh"])
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
 
     let reply = recall(&site, "a.rs");
@@ -1163,6 +1239,7 @@ fn a_refresh_asked_again_after_its_server_proved_incompatible_says_so() {
             tool_list(&["recall", "get", "refresh"])
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
     let (status, body) = post(&site, REFRESH, "");
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1219,6 +1296,7 @@ fn a_full_queue_drops_the_oldest_recall_for_a_closed_file_and_keeps_the_open_fil
     let bin = TempDir::new("memory-full-bin");
     let entered = bin.path().join("entered");
     let gate = bin.path().join("gate");
+
     make_fifo(&entered);
     make_fifo(&gate);
     server(
@@ -1232,18 +1310,22 @@ fn a_full_queue_drops_the_oldest_recall_for_a_closed_file_and_keeps_the_open_fil
             pointers = pointers(),
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
     let ask = |uri: String| assert_eq!(get_json(&site, &uri)["state"], "pending", "{uri}");
 
     ask(format!("{RECALL}?path=first.rs"));
     read_fifo(&entered, WAIT);
+
     // The engineer opens open.rs, then 31 more files, which fills the queue; then comes back
     // to open.rs, whose recall is the oldest queued.
     ask(format!("{RECALL}?path=open.rs"));
     for number in 1..=31 {
         ask(format!("{RECALL}?path=f{number}.rs"));
     }
+
     ask(format!("{RECALL}?path=open.rs"));
+
     // One more task: the oldest recall for a file that is not open goes.
     ask(format!("{MEMORY}?id=mem_01A"));
     fs::write(&gate, "go").unwrap();
@@ -1257,6 +1339,7 @@ fn a_full_queue_drops_the_oldest_recall_for_a_closed_file_and_keeps_the_open_fil
             "{kept}: {sent}"
         );
     }
+
     assert!(sent.contains(r#""name":"get""#));
     assert_eq!(
         sent.matches(r#""text":"open.rs""#).count(),
@@ -1271,6 +1354,7 @@ fn memory_ids_and_paths_are_checked_before_use() {
     let repo = TempRepo::new("memory-ids");
     let bin = TempDir::new("memory-ids-bin");
     server(&bin, "hippius-mem 0.7.1", "");
+
     let site = server_site(&repo, &bin, |memory| memory);
 
     for query in [
@@ -1285,10 +1369,12 @@ fn memory_ids_and_paths_are_checked_before_use() {
         let (status, body) = get(&site, &format!("{MEMORY}{query}"));
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
     }
+
     for query in ["?path=..%2Fsecret", "?path=%2Fetc%2Fpasswd", "?path=", ""] {
         let (status, body) = get(&site, &format!("{RECALL}{query}"));
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
     }
+
     assert!(servers(&bin).is_empty(), "no server started");
 }
 
@@ -1298,6 +1384,7 @@ fn switching_the_project_or_closing_the_window_stops_the_memory_server() {
     let other = TempRepo::new("memory-stop-other");
     let bin = TempDir::new("memory-stop-bin");
     server(&bin, "hippius-mem 0.7.1", "");
+
     let site = server_site(&repo, &bin, |memory| memory);
 
     assert_eq!(recall(&site, "a.rs")["state"], "ready");
@@ -1307,6 +1394,7 @@ fn switching_the_project_or_closing_the_window_stops_the_memory_server() {
 
     // The other project's recalls are its own, from a server started there.
     assert_eq!(recall(&site, "a.rs")["state"], "ready");
+
     let started = servers(&bin);
     assert_eq!(started.len(), 2);
     drop(site);
@@ -1317,18 +1405,22 @@ fn switching_the_project_or_closing_the_window_stops_the_memory_server() {
 fn a_run_s_recall_is_for_its_notes_and_the_files_it_edited() {
     let repo = TempRepo::new("memory-run");
     repo.write("a.txt", "a\n");
+
     let bin = TempDir::new("memory-run-bin");
     server(&bin, "hippius-mem 0.7.1", "");
+
     let (site, nudges) = run_site(&repo, "checks");
     let path = bin.path().as_os_str().to_owned();
     let site = site.with_memory(Memory::new(Scanner::new(move || path.clone())));
     post_note(&site, "a.txt", 1, 1, "check it");
+
     let (status, body) = send(&site, &["N1"]);
     assert_eq!(status, StatusCode::OK, "{body}");
     wait_for(&site, &nudges, "ended");
 
     let reply = settle(&site, &Method::GET, &format!("{RECALL}?run=R1"));
     assert_eq!(reply["state"], "ready", "{reply}");
+
     let sent = calls(&bin);
     let text = sent
         .lines()
@@ -1353,8 +1445,10 @@ fn the_real_hippius_mem_recalls_by_path_and_reads_a_memory_and_its_history() {
     let path = std::env::var_os("PATH").unwrap_or_default();
     if agents::find_program(memory::PROGRAM, &path).is_none() {
         eprintln!("skipped: hippius-mem is not installed on PATH");
+
         return;
     }
+
     let repo = TempRepo::new("memory-real-server");
     // hippius-mem names the repository from its origin: memory-real.
     repo.git(&[
@@ -1363,10 +1457,12 @@ fn the_real_hippius_mem_recalls_by_path_and_reads_a_memory_and_its_history() {
         "origin",
         "https://example.invalid/team/memory-real.git",
     ]);
+
     let home = TempDir::new("memory-real-server-home");
     let model_cache = std::env::var_os("HOME")
         .map(|home| PathBuf::from(home).join(".cache/hippius-mem/fastembed"))
         .filter(|cache| cache.is_dir());
+
     let scanner = Scanner::new(move || path.clone());
     // A first start loads the embedding model: allow more than a call has in the app.
     let memory = Memory::new(scanner.clone())
@@ -1377,12 +1473,15 @@ fn the_real_hippius_mem_recalls_by_path_and_reads_a_memory_and_its_history() {
         .unwrap();
     site.memory.wait();
     assert_eq!(post(&site, SETUP, "").0, StatusCode::OK);
+
     let view = settled(&site);
     let error = view["setup"]["error"].as_str().unwrap_or("");
     if error.contains("embedding model") {
         eprintln!("skipped: hippius-mem could not get its embedding model (no network?): {error}");
+
         return;
     }
+
     assert_eq!(view["state"]["kind"], "ready", "{view}");
 
     // hippius-mem 0.7.1 has no remember command: the notes go in through its server, before
@@ -1396,11 +1495,13 @@ fn the_real_hippius_mem_recalls_by_path_and_reads_a_memory_and_its_history() {
         });
         site.memory.seed_vault(&repo.root, &note)
     };
+
     let body = "# Lazy\n\nThe *parser* in `src/café notes.rs` waits for the first read.";
     let id = remember(
         "src/café notes.rs parses its notes lazily, on first use",
         body,
     );
+
     remember(
         "the build script regenerates icons.svg from the assets folder",
         "Run it after adding an icon.",
@@ -1415,6 +1516,7 @@ fn the_real_hippius_mem_recalls_by_path_and_reads_a_memory_and_its_history() {
 
     let reply = recall(&site, "src%2Fcaf%C3%A9%20notes.rs");
     assert_eq!(reply["state"], "ready", "{reply}");
+
     let pointers = reply["pointers"].as_array().unwrap();
     assert!(
         pointers.iter().any(|pointer| pointer["id"] == id.as_str()),
@@ -1424,6 +1526,7 @@ fn the_real_hippius_mem_recalls_by_path_and_reads_a_memory_and_its_history() {
     let detail = settle(&site, &Method::GET, &format!("{MEMORY}?id={id}"));
     assert_eq!(detail["state"], "ready", "{detail}");
     assert_eq!(detail["body"], body);
+
     let history = detail["history"].as_array().unwrap();
     assert_eq!(history[0]["kind"], "Remember", "{detail}");
     assert_eq!(history[0]["author"], detail["author"]);
@@ -1511,6 +1614,7 @@ fn memory_runs_with(
     let dir = TempDir::new(&format!("{name}-tools"));
     let tools = dir.path().join("team tools");
     fs::create_dir_all(&tools).unwrap();
+
     let agents = Agents {
         program: tools.join(memory::PROGRAM),
         log: TempDir::new(&format!("{name}-log")),
@@ -1518,6 +1622,7 @@ fn memory_runs_with(
         _dir: dir,
     };
     agents.write(&agents.serving());
+
     let (site, nudges) = run_site(repo, scenario);
     let search_path = tools.into_os_string();
     let scanner = Scanner::new(move || search_path.clone());
@@ -1526,6 +1631,7 @@ fn memory_runs_with(
     ));
     assert!(matches!(site.memory.wait(), State::Ready { .. }));
     set_memory_agent(&site, scenario, memory);
+
     (site, nudges, agents)
 }
 
@@ -1584,7 +1690,9 @@ pub(super) fn run_ended(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> s
 fn sent(site: &Site, nudges: &mpsc::Receiver<()>, note: &str) -> serde_json::Value {
     let (status, body) = send(site, &[note]);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let id = get_json(site, RUN)["id"].as_str().unwrap().to_owned();
+
     run_ended(site, nudges, &id)
 }
 
@@ -1615,8 +1723,10 @@ fn a_run_gives_the_agent_team_memory() {
         "the preview is the prompt sent"
     );
     assert!(said(&run, "got ").contains(notes::TEAM_MEMORY), "{run}");
+
     let sessions = sessions(&run);
     assert_eq!(sessions.len(), 1, "{run}");
+
     let keys: Vec<&String> = sessions[0].as_object().unwrap().keys().collect();
     assert_eq!(keys, ["cwd", "mcpServers"], "{run}");
     assert_eq!(
@@ -1628,6 +1738,7 @@ fn a_run_gives_the_agent_team_memory() {
     // The run dialog's recall leaves the line out, as it leaves out the introduction.
     let reply = settle(&site, &Method::GET, &format!("{RECALL}?run=R1"));
     assert_eq!(reply["state"], "ready", "{reply}");
+
     let recalled = calls(&agents.log);
     let recalled = recalled
         .lines()
@@ -1645,6 +1756,7 @@ fn a_run_gives_the_agent_team_memory() {
             "{starts}"
         );
     }
+
     assert!(
         starts
             .lines()
@@ -1678,6 +1790,7 @@ fn readers_reviewers_and_fresh_follow_ups_get_it_too() {
     });
     let (status, body) = post(&site, &format!("{RUN}/ask"), &ask.to_string());
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let asked = run_ended(&site, &nudges, "R2");
     assert_eq!(servers_of(&asked), serde_json::json!([agents.server()]));
 
@@ -1688,6 +1801,7 @@ fn readers_reviewers_and_fresh_follow_ups_get_it_too() {
         r#"{"kind": "analyze"}"#,
     );
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let analysis = run_ended(&site, &nudges, "R3");
     assert_eq!(servers_of(&analysis), serde_json::json!([agents.server()]));
 
@@ -1695,8 +1809,10 @@ fn readers_reviewers_and_fresh_follow_ups_get_it_too() {
     let of = serde_json::json!({ "of": "R1" }).to_string();
     let (status, body) = post(&site, &format!("{RUN}/review"), &of);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let reviewer = run_ended(&site, &nudges, "R4");
     assert_eq!(servers_of(&reviewer), serde_json::json!([agents.server()]));
+
     // Up to the author's reply, in which the fake author echoes its whole prompt.
     let (quoted, _) = reviewer["prompt"]
         .as_str()
@@ -1711,8 +1827,10 @@ fn readers_reviewers_and_fresh_follow_ups_get_it_too() {
     let follow = serde_json::json!({ "of": "R1", "text": "And b?" }).to_string();
     let (status, body) = post(&site, &format!("{RUN}/follow"), &follow);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let followed = run_ended(&site, &nudges, "R5");
     assert_eq!(servers_of(&followed), serde_json::json!([agents.server()]));
+
     let (fresh, _) = followed["prompt"]
         .as_str()
         .unwrap()
@@ -1736,6 +1854,7 @@ fn the_forced_update_gets_it_too() {
     );
     assert_eq!(status, StatusCode::OK, "{body}");
     run_ended(&site, &nudges, "R1");
+
     // The check refuses an update while the analysis's thread is still open.
     let deadline = Instant::now() + 3 * WAIT;
     while super::threads::thread(&site, "R1")["state"] == "open" {
@@ -1747,10 +1866,12 @@ fn the_forced_update_gets_it_too() {
     // A commit that changes a cited line (src/a.rs line 2) starts the forced update.
     repo.write("src/a.rs", "fn a() {\n    two();\n}\n");
     repo.commit();
+
     let (status, body) = post(&site, "postil://localhost/api/analysis/check", "");
     assert_eq!(status, StatusCode::OK, "{body}");
     let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(answer["state"], "updated", "{answer}");
+
     let update = run_ended(&site, &nudges, answer["run"].as_str().unwrap());
     assert_eq!(servers_of(&update), serde_json::json!([agents.server()]));
 }
@@ -1769,6 +1890,7 @@ fn the_setting_off_gives_none_and_no_prompt_line() {
     let run = sent(&site, &nudges, "N1");
     assert_eq!(servers_of(&run), serde_json::json!([]));
     assert!(!said(&run, "got ").contains(notes::TEAM_MEMORY), "{run}");
+
     // Off is the engineer's choice: nothing to say about it.
     assert_eq!(run["memoryNotice"], serde_json::Value::Null, "{run}");
 }
@@ -1778,6 +1900,7 @@ fn an_unset_team_memory_setting_automatically_attaches_hippius_mem_when_ready() 
     let repo = TempRepo::new("memory-agents-auto");
     repo.write("a.txt", "a\nb\n");
     let (site, nudges, agents) = memory_runs(&repo, "echo-session", TeamMemory::Off);
+
     // Save agents without `agentMemory` (`None` -> `TeamMemory::Auto`).
     let unset = serde_json::json!({
         "customAgents": [{ "name": "Fake", "command": fake_agent("echo-session") }],
@@ -1792,6 +1915,7 @@ fn an_unset_team_memory_setting_automatically_attaches_hippius_mem_when_ready() 
     assert_eq!(view["settings"]["agentMemory"], true, "{view}");
 
     post_note(&site, "a.txt", 1, 1, "auto attach");
+
     let run = sent(&site, &nudges, "N1");
     assert_eq!(servers_of(&run), serde_json::json!([agents.server()]));
     assert!(said(&run, "got ").contains(notes::TEAM_MEMORY), "{run}");
@@ -1800,6 +1924,7 @@ fn an_unset_team_memory_setting_automatically_attaches_hippius_mem_when_ready() 
     // Explicitly turning `agentMemory` off opts back out.
     set_memory_agent(&site, "echo-session", TeamMemory::Off);
     post_note(&site, "a.txt", 2, 2, "explicit opt out");
+
     let run2 = sent(&site, &nudges, "N2");
     assert_eq!(servers_of(&run2), serde_json::json!([]));
 }
@@ -1814,6 +1939,7 @@ fn a_refused_server_list_is_retried_without() {
 
     let run = sent(&site, &nudges, "N1");
     assert_eq!(run["status"], "ended", "the run goes on without: {run}");
+
     let sessions = sessions(&run);
     assert_eq!(sessions.len(), 2, "one retry: {run}");
     assert_eq!(
@@ -1826,16 +1952,20 @@ fn a_refused_server_list_is_retried_without() {
         "team memory was not given: the agent refused session/new with its MCP servers: MCP \
          servers are disabled (-32602)"
     );
+
     // The agent without memory is not told to recall it. The run's record keeps the prompt as
     // it was built when the run was sent.
     assert!(!said(&run, "got ").contains(notes::TEAM_MEMORY), "{run}");
+
     let recorded = run["prompt"].as_str().unwrap();
     assert!(recorded.contains(notes::TEAM_MEMORY), "{recorded}");
 
     // Refused again without servers: the run fails with the agent's refusal.
     set_memory_agent(&site, "refuse-sessions", TeamMemory::On);
+
     let run = sent(&site, &nudges, "N2");
     assert_eq!(run["status"], "failed", "{run}");
+
     let failed = run["entries"]
         .as_array()
         .unwrap()
@@ -1856,9 +1986,11 @@ fn unready_or_removed_memory_starts_runs_without_it_and_warns_once() {
     for body in ["one", "two", "three", "four", "five"] {
         post_note(&site, "a.txt", 1, 1, body);
     }
+
     let not_given = |run: &serde_json::Value| {
         assert_eq!(servers_of(run), serde_json::json!([]));
         assert!(!said(run, "got ").contains(notes::TEAM_MEMORY), "{run}");
+
         let recorded = run["prompt"].as_str().unwrap();
         assert!(!recorded.contains(notes::TEAM_MEMORY), "{recorded}");
     };
@@ -1867,12 +1999,14 @@ fn unready_or_removed_memory_starts_runs_without_it_and_warns_once() {
     agents.write("echo 'Error: failed to load configuration' >&2\nexit 1");
     assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
     assert!(matches!(site.memory.wait(), State::Unconfigured { .. }));
+
     let run = sent(&site, &nudges, "N1");
     not_given(&run);
     assert_eq!(
         run["memoryNotice"],
         "team memory was not given: Error: failed to load configuration"
     );
+
     let run = sent(&site, &nudges, "N2");
     not_given(&run);
     assert_eq!(
@@ -1885,15 +2019,18 @@ fn unready_or_removed_memory_starts_runs_without_it_and_warns_once() {
     agents.write(&agents.serving());
     assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
     assert!(matches!(site.memory.wait(), State::Ready { .. }));
+
     let run = sent(&site, &nudges, "N3");
     assert_eq!(servers_of(&run), serde_json::json!([agents.server()]));
     fs::remove_file(&agents.program).unwrap();
+
     let run = sent(&site, &nudges, "N4");
     not_given(&run);
     assert_eq!(
         run["memoryNotice"],
         "team memory was not given: hippius-mem is not installed on PATH"
     );
+
     let run = sent(&site, &nudges, "N5");
     not_given(&run);
     assert_eq!(
@@ -1923,6 +2060,7 @@ fn closing_the_window_ends_a_doctor_under_way() {
     let entered = agents.log.path().join("entered");
     let pid_file = agents.log.path().join("doctor.pid");
     let gate = agents.log.path().join("gate");
+
     make_fifo(&entered);
     agents.write(&format!(
         "case \"$*\" in\ndoctor)\n  /bin/sleep 60 &\n  echo $! > {pid}\n  \
@@ -1933,6 +2071,7 @@ fn closing_the_window_ends_a_doctor_under_way() {
     ));
     assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
     read_fifo(&entered, WAIT);
+
     let pid = fs::read_to_string(&pid_file).unwrap();
     assert!(!pid.trim().is_empty(), "doctor recorded its child pid");
 
@@ -1944,11 +2083,13 @@ fn closing_the_window_ends_a_doctor_under_way() {
         "the doctor ran on past the close: {:?}",
         started.elapsed()
     );
+
     let deadline = Instant::now() + WAIT;
     while alive(pid.trim()) {
         assert!(Instant::now() < deadline, "doctor's child still runs");
         std::thread::sleep(Duration::from_millis(20));
     }
+
     assert!(!gate.exists());
 }
 
@@ -1958,6 +2099,7 @@ fn a_run_sent_while_a_check_runs_gets_the_line_with_the_server() {
     repo.write("a.txt", "a\n");
     let (site, nudges, agents) = memory_runs(&repo, "echo-session", TeamMemory::On);
     post_note(&site, "a.txt", 1, 1, "check it");
+
     let gate = agents.log.path().join("gate");
     agents.write(&gated(&agents, &gate));
     assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
@@ -1970,10 +2112,13 @@ fn a_run_sent_while_a_check_runs_gets_the_line_with_the_server() {
             .unwrap()
             .contains(notes::TEAM_MEMORY)
     );
+
     let (status, body) = send(&site, &["N1"]);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     // The start waits for the check, which then finds it Ready.
     fs::write(&gate, "").unwrap();
+
     let id = get_json(&site, RUN)["id"].as_str().unwrap().to_owned();
     let run = run_ended(&site, &nudges, &id);
     assert_eq!(servers_of(&run), serde_json::json!([agents.server()]));
@@ -1990,14 +2135,17 @@ fn a_run_does_not_wait_for_a_set_up() {
     repo.write("a.txt", "a\n");
     let (site, nudges, agents) = memory_runs(&repo, "echo-session", TeamMemory::On);
     post_note(&site, "a.txt", 1, 1, "check it");
+
     let gate = agents.log.path().join("gate");
     agents.write(&gated(&agents, &gate));
+
     // A check runs, then a set up, whose quickstart may take minutes and drops the check.
     assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
     assert_eq!(post(&site, SETUP, "").0, StatusCode::OK);
 
     let started = Instant::now();
     let run = sent(&site, &nudges, "N1");
+
     // The gate never opened while `sent` ran; generous bound avoids flaking on loaded CI.
     assert!(
         !gate.exists(),
@@ -2022,6 +2170,7 @@ fn an_agent_that_asks_for_a_sign_in_is_not_asked_again_without_servers() {
 
     let run = sent(&site, &nudges, "N1");
     assert_eq!(run["status"], "failed", "{run}");
+
     let failed = run["entries"]
         .as_array()
         .unwrap()
@@ -2038,16 +2187,20 @@ fn a_repository_s_configuration_file_does_not_override_the_engineer_s() {
     let path = std::env::var_os("PATH").unwrap_or_default();
     if agents::find_program(memory::PROGRAM, &path).is_none() {
         eprintln!("skipped: hippius-mem is not installed on PATH");
+
         return;
     }
+
     let repo = TempRepo::new("memory-real-config");
     // hippius-mem reads a hippius-mem.toml in its working directory first, unless told which
     // file to read; one with a key it does not know fails every command that reads it.
     repo.write("hippius-mem.toml", "chosen_by_the_repository = true\n");
+
     let home = TempDir::new("memory-real-config-home");
     let model_cache = std::env::var_os("HOME")
         .map(|home| PathBuf::from(home).join(".cache/hippius-mem/fastembed"))
         .filter(|cache| cache.is_dir());
+
     let scanner = Scanner::new(move || path.clone());
     let memory = Memory::new(scanner.clone()).with_home(home.path(), model_cache.as_deref());
     let site = Site::new(Some(&repo.config()), None, None, scanner, quiet()).with_memory(memory);
@@ -2066,13 +2219,17 @@ fn a_repository_s_configuration_file_does_not_override_the_engineer_s() {
     assert!(!problem.contains("chosen_by_the_repository"), "{problem}");
 
     assert_eq!(post(&site, SETUP, "").0, StatusCode::OK);
+
     let view = settled(&site);
     let error = view["setup"]["error"].as_str().unwrap_or("");
     if error.contains("embedding model") {
         eprintln!("skipped: hippius-mem could not get its embedding model (no network?): {error}");
+
         return;
     }
+
     assert_eq!(view["state"]["kind"], "ready", "{view}");
+
     let written = home.path().join(".config/hippius-mem/hippius-mem.toml");
     assert!(
         written.is_file(),
@@ -2111,6 +2268,7 @@ fn remember(site: &Site, request: &serde_json::Value) -> serde_json::Value {
         if reply["state"] != "pending" {
             return reply;
         }
+
         assert!(
             Instant::now() < deadline,
             "{REMEMBER}: stayed pending: {body}"
@@ -2146,8 +2304,10 @@ fn drafting_and_remembering_writes_to_hippius_mem_recalls_it_and_records_the_id_
     let path = std::env::var_os("PATH").unwrap_or_default();
     if agents::find_program(memory::PROGRAM, &path).is_none() {
         eprintln!("skipped: hippius-mem is not installed on PATH");
+
         return;
     }
+
     let repo = TempRepo::new("memory-real-remember");
     repo.git(&[
         "remote",
@@ -2156,11 +2316,14 @@ fn drafting_and_remembering_writes_to_hippius_mem_recalls_it_and_records_the_id_
         "https://example.invalid/team/memory-remember.git",
     ]);
     repo.write("a.txt", "a\n");
+
     let home = TempDir::new("memory-real-remember-home");
     let model_cache = std::env::var_os("HOME")
         .map(|home| PathBuf::from(home).join(".cache/hippius-mem/fastembed"))
         .filter(|cache| cache.is_dir());
+
     let (site, nudges) = run_site(&repo, "memory-draft");
+
     // A first start loads the embedding model: allow more than a call has in the app.
     let memory = Memory::new(Scanner::new(move || path.clone()))
         .with_home(home.path(), model_cache.as_deref())
@@ -2168,22 +2331,28 @@ fn drafting_and_remembering_writes_to_hippius_mem_recalls_it_and_records_the_id_
     let site = site.with_memory(memory);
     site.memory.wait();
     assert_eq!(post(&site, SETUP, "").0, StatusCode::OK);
+
     let view = settled(&site);
     let error = view["setup"]["error"].as_str().unwrap_or("");
     if error.contains("embedding model") {
         eprintln!("skipped: hippius-mem could not get its embedding model (no network?): {error}");
+
         return;
     }
+
     assert_eq!(view["state"]["kind"], "ready", "{view}");
 
     post_note(&site, "a.txt", 1, 1, "keep a.txt to one line");
     assert_eq!(send(&site, &["N1"]).0, StatusCode::OK);
     wait_for(&site, &nudges, "ended");
+
     let reply = draft(&site, "N1");
     assert_eq!(reply["kind"], "run", "{reply}");
     assert_eq!(reply["fallback"], "keep a.txt to one line");
+
     let run = run_ended(&site, &nudges, reply["run"].as_str().unwrap());
     assert_eq!(run["remember"], serde_json::json!({ "of": "R1" }), "{run}");
+
     let drafted = &run["draft"];
     assert_eq!(drafted["state"], "ready", "{run}");
 
@@ -2199,6 +2368,7 @@ fn drafting_and_remembering_writes_to_hippius_mem_recalls_it_and_records_the_id_
     );
     assert_eq!(saved["state"], "ready", "{saved}");
     assert_eq!(saved["repo"], "memory-remember", "{saved}");
+
     let id = saved["id"].as_str().unwrap().to_owned();
     assert_eq!(note_of(&site, "N1")["memory"], id.as_str());
 
@@ -2218,6 +2388,7 @@ fn drafting_and_remembering_writes_to_hippius_mem_recalls_it_and_records_the_id_
 
     // Deleting the note leaves the memory: nothing in Postil forgets one.
     assert_eq!(delete(&site, &format!("{NOTES}?id=N1")).0, StatusCode::OK);
+
     let detail = settle(&site, &Method::GET, &format!("{MEMORY}?id={id}"));
     assert_eq!(detail["state"], "ready", "{detail}");
     assert_eq!(detail["noteType"], "gotcha");
@@ -2228,6 +2399,7 @@ fn drafting_and_remembering_writes_to_hippius_mem_recalls_it_and_records_the_id_
 fn a_failed_save_keeps_the_note_unmarked_and_a_near_duplicate_can_retry_with_force() {
     let repo = TempRepo::new("memory-save-fails");
     repo.write("a.txt", "a\n");
+
     let bin = TempDir::new("memory-save-fails-bin");
     // The request line holds the arguments, keys sorted, before the tool's name.
     server(
@@ -2244,10 +2416,14 @@ fn a_failed_save_keeps_the_note_unmarked_and_a_near_duplicate_can_retry_with_for
             r#"with force"}],"isError":true}' ;;"#,
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
     post_note(&site, "a.txt", 1, 1, "keep it short");
+
     let review = repo.root.join(".git/postil/review.json");
+
     post_note(&site, "a.txt", 1, 1, "and this one");
+
     let request = |note: &str, summary: &str, force: bool| {
         serde_json::json!({
             "note": note,
@@ -2269,6 +2445,7 @@ fn a_failed_save_keeps_the_note_unmarked_and_a_near_duplicate_can_retry_with_for
         "{refused}"
     );
     assert!(!fs::read_to_string(&review).unwrap().contains("\"memory\""));
+
     // A failure is read once: the same Save again is a new call, not the failure kept.
     let again = remember(&site, &request("N1", "a.txt is one line", false));
     assert_eq!(again["state"], "failed", "{again}");
@@ -2279,6 +2456,7 @@ fn a_failed_save_keeps_the_note_unmarked_and_a_near_duplicate_can_retry_with_for
     assert_eq!(forced["state"], "ready", "{forced}");
     assert_eq!(forced["id"], "mem_01FORCED");
     assert_eq!(note_of(&site, "N1")["memory"], "mem_01FORCED");
+
     let sent = remembered(&bin);
     let forces: Vec<_> = sent
         .iter()
@@ -2305,10 +2483,13 @@ fn a_failed_save_keeps_the_note_unmarked_and_a_near_duplicate_can_retry_with_for
 fn remember_validates_inputs_and_sends_only_the_shown_fields() {
     let repo = TempRepo::new("memory-fields");
     repo.write("a.txt", "a\n");
+
     let bin = TempDir::new("memory-fields-bin");
     server(&bin, "hippius-mem 0.7.1", "");
+
     let site = server_site(&repo, &bin, |memory| memory);
     post_note(&site, "a.txt", 1, 1, "keep it short");
+
     let request = |changes: serde_json::Value| {
         let mut request = serde_json::json!({
             "note": "N1",
@@ -2322,6 +2503,7 @@ fn remember_validates_inputs_and_sends_only_the_shown_fields() {
         }
         request.to_string()
     };
+
     // 16 KiB of two-byte characters, at the limit by bytes and far below it by characters.
     let at_limit = "é".repeat(8 * 1024);
 
@@ -2381,6 +2563,7 @@ fn remember_validates_inputs_and_sends_only_the_shown_fields() {
         assert_eq!(got, status, "{changes}: {body}");
         assert!(body.contains(why), "{changes}: {body}");
     }
+
     assert!(
         servers(&bin).is_empty(),
         "refused before any server started"
@@ -2418,8 +2601,10 @@ fn the_repository_s_scope_names_it_as_hippius_mem_does_and_marks_the_note() {
         "origin",
         "git@github.com:Owner/memory-scope.git",
     ]);
+
     let bin = TempDir::new("memory-scope-bin");
     server(&bin, "hippius-mem 0.7.1", "");
+
     let site = server_site(&repo, &bin, |memory| memory);
     post_note(&site, "a.txt", 1, 1, "keep it short");
     assert_eq!(
@@ -2450,6 +2635,7 @@ fn two_remember_polls_while_running_call_the_server_once_and_a_full_queue_keeps_
     let bin = TempDir::new("memory-queue-writes-bin");
     let entered = bin.path().join("entered");
     let gate = bin.path().join("gate");
+
     make_fifo(&entered);
     make_fifo(&gate);
     server(
@@ -2463,10 +2649,12 @@ fn two_remember_polls_while_running_call_the_server_once_and_a_full_queue_keeps_
             gate = gate.display(),
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
     let write = |summary: &str| {
         serde_json::json!({ "summary": summary, "body": "b", "scope": "global" }).to_string()
     };
+
     let pending = |uri: &str, body: &str| {
         let (status, reply) = call(&site, Method::POST, uri, body);
         assert_eq!(
@@ -2478,16 +2666,20 @@ fn two_remember_polls_while_running_call_the_server_once_and_a_full_queue_keeps_
 
     pending(REMEMBER, &write("slow one"));
     read_fifo(&entered, WAIT);
+
     // Asked again while it runs, as the dialog's poll does: still the one call.
     pending(REMEMBER, &write("slow one"));
     pending(REMEMBER, &write("queued behind it"));
+
     // 32 files opened fill the queue; each recall over it drops a recall, never the write.
     for number in 1..=32 {
         let (status, body) = get(&site, &format!("{RECALL}?path=f{number}.rs"));
         assert_eq!(status, StatusCode::OK, "{body}");
     }
+
     fs::write(&gate, "go").unwrap();
     site.memory.wait_idle();
+
     let summaries: Vec<_> = remembered(&bin)
         .iter()
         .map(|arguments| arguments["summary"].clone())
@@ -2508,6 +2700,7 @@ fn two_remember_polls_while_running_call_the_server_once_and_a_full_queue_keeps_
     for number in 1..=32 {
         pending(REMEMBER, &write(&format!("write {number}")));
     }
+
     let (status, body) = post(&site, REMEMBER, &write("one too many"));
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(
@@ -2527,6 +2720,7 @@ fn a_draft_run_cannot_edit() {
     post_note(&site, "a.txt", 1, 1, "check it");
     assert_eq!(send(&site, &["N1"]).0, StatusCode::OK);
     wait_for(&site, &nudges, "ended");
+
     // The engineer's own work in the thread's worktree, left uncommitted.
     let worktree = PathBuf::from(
         super::threads::thread(&site, "R1")["path"]
@@ -2540,6 +2734,7 @@ fn a_draft_run_cannot_edit() {
         reply,
         serde_json::json!({ "kind": "run", "run": "R2", "fallback": "check it" })
     );
+
     let run = run_ended(&site, &nudges, "R2");
     assert_eq!(
         run["readOnly"], true,
@@ -2576,9 +2771,11 @@ fn a_draft_run_cannot_edit() {
     // Never the Run tab's latest; and the thread's next turn goes on with the thread's own
     // agent, which may edit, with no word of the draft.
     assert_eq!(get_json(&site, RUN)["id"], "R1");
+
     let follow = serde_json::json!({ "of": "R1", "text": "and b" }).to_string();
     let (status, body) = post(&site, &format!("{RUN}/follow"), &follow);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let run = wait_for_run(&site, &nudges, "R3");
     let prompt = run["prompt"].as_str().unwrap();
     assert!(prompt.starts_with("and b"), "{prompt}");
@@ -2614,9 +2811,11 @@ fn a_never_sent_note_drafts_from_its_text() {
             git_out(&worktree, &["add", "--all"]);
             git_out(&worktree, &["commit", "--quiet", "--message", "mine"]);
         }
+
         let (status, body) = super::threads::end(&site, ending, run);
         assert_eq!(status, StatusCode::OK, "{body}");
     }
+
     let runs = get_json(&site, RUNS)["runs"].clone();
 
     for (note, text) in [
@@ -2631,7 +2830,9 @@ fn a_never_sent_note_drafts_from_its_text() {
             "{note}"
         );
     }
+
     assert_eq!(get_json(&site, RUNS)["runs"], runs, "no draft run was made");
+
     let (status, body) = post(&site, DRAFT, r#"{"note": "N9"}"#);
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
@@ -2642,9 +2843,11 @@ fn a_never_sent_note_drafts_from_its_text() {
     post_note(&site, "a.txt", 1, 1, "check it");
     assert_eq!(send(&site, &["N1"]).0, StatusCode::OK);
     wait_for(&site, &nudges, "ended");
+
     let reply = draft(&site, "N1");
     let run = run_ended(&site, &nudges, reply["run"].as_str().unwrap());
     assert_eq!(run["draft"]["state"], "failed", "{run}");
+
     let problem = run["draft"]["problem"].as_str().unwrap();
     assert!(
         problem.starts_with("the agent's reply holds no draft"),
@@ -2661,7 +2864,9 @@ fn followed_up(
     let body = serde_json::json!({ "of": of, "text": text }).to_string();
     let (status, reply) = post(site, &format!("{RUN}/follow"), &body);
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     let id = get_json(site, RUN)["id"].as_str().unwrap().to_owned();
+
     run_ended(site, nudges, &id)
 }
 
@@ -2671,6 +2876,7 @@ fn a_draft_runs_beside_the_thread_s_agent_which_the_next_follow_up_goes_on_with(
     repo.write("a.txt", "a\nb\n");
     let (site, nudges, agents) = memory_runs(&repo, "echo-session", TeamMemory::On);
     post_note(&site, "a.txt", 1, 1, "check it");
+
     let run = sent(&site, &nudges, "N1");
     assert_eq!(servers_of(&run), serde_json::json!([agents.server()]));
 
@@ -2684,6 +2890,7 @@ fn a_draft_runs_beside_the_thread_s_agent_which_the_next_follow_up_goes_on_with(
         said(&drafted, "got ").starts_with("You are continuing"),
         "{drafted}"
     );
+
     let more = followed_up(&site, &nudges, "R1", "and b");
     assert_eq!(
         said(&more, "prompt "),
@@ -2695,12 +2902,15 @@ fn a_draft_runs_beside_the_thread_s_agent_which_the_next_follow_up_goes_on_with(
     // An agent given none is no different: the draft is a sidecar all the same.
     set_memory_agent(&site, "echo-session", TeamMemory::Off);
     post_note(&site, "a.txt", 2, 2, "and this");
+
     let run = sent(&site, &nudges, "N2");
     assert_eq!(servers_of(&run), serde_json::json!([]));
+
     let of = run["id"].as_str().unwrap().to_owned();
     let reply = draft(&site, "N2");
     let drafted = run_ended(&site, &nudges, reply["run"].as_str().unwrap());
     assert_eq!(said(&drafted, "prompt "), "1", "a fresh agent: {drafted}");
+
     let more = followed_up(&site, &nudges, &of, "and more");
     assert_eq!(
         said(&more, "prompt "),
@@ -2718,6 +2928,7 @@ fn a_check_that_ends_while_a_save_runs_keeps_its_answer_and_writes_once() {
     let bin = TempDir::new("memory-check-during-save-bin");
     let entered = bin.path().join("entered");
     let gate = bin.path().join("gate");
+
     make_fifo(&entered);
     make_fifo(&gate);
     server(
@@ -2731,8 +2942,10 @@ fn a_check_that_ends_while_a_save_runs_keeps_its_answer_and_writes_once() {
             gate = gate.display(),
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
     site.memory.wait();
+
     let write = serde_json::json!({ "summary": "slow one", "body": "b", "scope": "global" });
     let (status, body) = post(&site, REMEMBER, &write.to_string());
     assert_eq!(
@@ -2740,6 +2953,7 @@ fn a_check_that_ends_while_a_save_runs_keeps_its_answer_and_writes_once() {
         (StatusCode::OK, r#"{"state":"pending"}"#)
     );
     read_fifo(&entered, WAIT);
+
     // Check in Settings while the write runs, which ends first: a new epoch.
     assert_eq!(post(&site, CHECK, "").0, StatusCode::OK);
     site.memory.wait();
@@ -2767,6 +2981,7 @@ fn a_server_that_exits_during_a_save_is_not_asked_to_write_again() {
             m = marker.display()
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
     let write = serde_json::json!({ "summary": "s", "body": "b", "scope": "global" });
 
@@ -2798,11 +3013,13 @@ fn a_save_that_times_out_says_it_may_have_been_written() {
         "  *'\"name\":\"remember\"'*) /bin/sleep 3; \
          text \"$id\" '{\\\"id\\\":\\\"mem_01LATE\\\",\\\"repo\\\":\\\"global\\\"}' ;;",
     );
+
     let site = server_site(&repo, &bin, |memory| {
         memory
             .with_call_timeout(Duration::from_secs(1))
             .with_first_call_timeout(Duration::from_secs(1))
     });
+
     let write = serde_json::json!({ "summary": "s", "body": "b", "scope": "global" });
     assert_eq!(
         remember(&site, &write),
@@ -2824,6 +3041,7 @@ fn a_save_that_halts_the_server_still_says_it_may_have_been_written() {
         "hippius-mem 0.7.1",
         "  *'\"name\":\"recall\"'*|*'\"name\":\"remember\"'*) /bin/sleep 3 ;;",
     );
+
     let site = server_site(&repo, &bin, |memory| {
         memory
             .with_first_call_timeout(Duration::from_secs(1))
@@ -2834,6 +3052,7 @@ fn a_save_that_halts_the_server_still_says_it_may_have_been_written() {
         first["error"].as_str().unwrap().contains("did not answer"),
         "{first}"
     );
+
     // The second cold call in a row, a save to a server started for it: both are said.
     let write = serde_json::json!({ "summary": "s", "body": "b", "scope": "global" });
     let reply = remember(&site, &write);
@@ -2859,12 +3078,14 @@ fn a_draft_or_a_follow_up_while_a_draft_runs_is_refused() {
 
     let (status, body) = post(&site, DRAFT, r#"{"note":"N1"}"#);
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
     let follow = |of: &str| {
         let body = serde_json::json!({ "of": of, "text": "and b" }).to_string();
         post(&site, &format!("{RUN}/follow"), &body)
     };
     let (status, body) = follow("R1");
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
     // A draft is no turn of the thread: nothing follows it.
     let (status, body) = follow("R2");
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -2890,6 +3111,7 @@ fn an_answered_ask_drafts_in_its_thread() {
 
     let reply = draft(&site, "N1");
     assert_eq!(reply["fallback"], "why one line?", "{reply}");
+
     let run = run_ended(&site, &nudges, reply["run"].as_str().unwrap());
     assert_eq!(run["remember"], serde_json::json!({ "of": "R1" }));
     assert_eq!(run["readOnly"], true);
@@ -2904,6 +3126,7 @@ fn a_draft_after_a_follow_up_drafts_after_the_thread_s_latest_turn() {
     post_note(&site, "a.txt", 1, 1, "check it");
     assert_eq!(send(&site, &["N1"]).0, StatusCode::OK);
     wait_for(&site, &nudges, "ended");
+
     let follow = serde_json::json!({ "of": "R1", "text": "and b" }).to_string();
     assert_eq!(
         post(&site, &format!("{RUN}/follow"), &follow).0,
@@ -2914,6 +3137,7 @@ fn a_draft_after_a_follow_up_drafts_after_the_thread_s_latest_turn() {
     let reply = draft(&site, "N1");
     let run = run_ended(&site, &nudges, reply["run"].as_str().unwrap());
     assert_eq!(run["remember"], serde_json::json!({ "of": "R2" }), "{run}");
+
     // A second draft after the first: the first is no turn, so it drafts after R2 again.
     let again = draft(&site, "N1");
     let run = run_ended(&site, &nudges, again["run"].as_str().unwrap());
@@ -3015,6 +3239,7 @@ fn a_review_carries_recalled_memories() {
     repo.git(&["remote", "add", "origin", "git@github.com:Owner/postil.git"]);
     let (site, nudges, agents) = memory_runs(&repo, "review-memory", TeamMemory::On);
     set_reviewing_agent(&site, "review-memory", 2);
+
     let gate = agents.log.path().join("gate");
     let arms = recalling_arms(&gate);
     agents.write(&server_script(
@@ -3023,6 +3248,7 @@ fn a_review_carries_recalled_memories() {
         &arms,
     ));
     post_note(&site, "a.txt", 1, 1, "check it");
+
     let author = sent(&site, &nudges, "N1");
     assert_eq!(author["status"], "ended", "{author}");
 
@@ -3041,6 +3267,7 @@ fn a_review_carries_recalled_memories() {
     for stage in [&proposer, &judge] {
         assert_eq!(stage["status"], "ended", "{stage}");
         assert_eq!(stage["memoryNotice"], serde_json::Value::Null, "{stage}");
+
         let prompt = said(stage, "got ");
         assert!(prompt.contains(MEMORY_LABEL), "both stages: {prompt}");
         assert!(
@@ -3064,6 +3291,7 @@ fn a_review_carries_recalled_memories() {
             "a redacted memory: {prompt}"
         );
     }
+
     assert!(said(&judge, "got ").contains("F1 [N1] [mem_01A] a.txt:1"));
 
     let findings = findings_of(&proposer);
@@ -3092,6 +3320,7 @@ fn a_review_carries_recalled_memories() {
     assert!(recalls[0].contains("check it") && !recalls[0].contains("These are review notes"));
     assert!(recalls[1].contains(r#""text":"a.txt"}"#), "{lines}");
     assert!(recalls[2].contains(r#""text":"b.txt"}"#), "{lines}");
+
     let gets = |id: &str| {
         let get = format!(r#""id":"{id}"}},"name":"get""#);
         lines.lines().filter(|line| line.contains(&get)).count()
@@ -3105,8 +3334,10 @@ fn a_review_carries_recalled_memories() {
     // A second review reuses the recalls kept, and reads the memories again.
     let (status, body) = post(&site, &format!("{RUN}/review"), &of);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let again = stage_ended(&site, &nudges, "R4");
     assert!(said(&again, "got ").contains(MEMORY_LABEL), "{again}");
+
     let lines = calls(&agents.log);
     let recalls = lines
         .lines()
@@ -3122,8 +3353,10 @@ fn a_review_with_team_memory_off_recalls_nothing() {
     let (site, nudges, agents) = memory_runs(&repo, "review-memory", TeamMemory::Off);
     post_note(&site, "a.txt", 1, 1, "check it");
     sent(&site, &nudges, "N1");
+
     let of = serde_json::json!({ "of": "R1" }).to_string();
     assert_eq!(post(&site, &format!("{RUN}/review"), &of).0, StatusCode::OK);
+
     let proposer = stage_ended(&site, &nudges, "R2");
     assert!(
         !said(&proposer, "got ").contains(MEMORY_LABEL),
@@ -3213,7 +3446,9 @@ fn a_review_runs_without_memory_when_recall_fails() {
         if case.removed {
             fs::remove_file(&agents.program).unwrap();
         }
+
         post_note(&site, "a.txt", 1, 1, "check it");
+
         let author = sent(&site, &nudges, "N1");
         if case.removed {
             // The author's run said it; a run after it would not (`Memory::for_run`).
@@ -3222,6 +3457,7 @@ fn a_review_runs_without_memory_when_recall_fails() {
                 "team memory was not given: hippius-mem is not installed on PATH"
             );
         }
+
         let of = serde_json::json!({ "of": "R1" }).to_string();
         let (status, body) = post(&site, &format!("{RUN}/review"), &of);
         assert_eq!(status, StatusCode::OK, "{}: {body}", case.name);
@@ -3234,6 +3470,7 @@ fn a_review_runs_without_memory_when_recall_fails() {
             "{}",
             case.name
         );
+
         let notice = proposer["memoryNotice"].as_str().unwrap_or_default();
         assert!(notice.starts_with(case.notice), "{}: {notice}", case.name);
         assert!(
@@ -3256,8 +3493,10 @@ fn a_review_recalls_from_a_real_hippius_mem_vault() {
     let path = std::env::var_os("PATH").unwrap_or_default();
     if agents::find_program(memory::PROGRAM, &path).is_none() {
         eprintln!("skipped: hippius-mem is not installed on PATH");
+
         return;
     }
+
     let repo = TempRepo::new("memory-review-real");
     repo.write("a.txt", "a\n");
     repo.git(&[
@@ -3266,11 +3505,14 @@ fn a_review_recalls_from_a_real_hippius_mem_vault() {
         "origin",
         "https://example.invalid/team/memory-review-real.git",
     ]);
+
     let home = TempDir::new("memory-review-real-home");
     let model_cache = std::env::var_os("HOME")
         .map(|home| PathBuf::from(home).join(".cache/hippius-mem/fastembed"))
         .filter(|cache| cache.is_dir());
+
     let (site, nudges) = run_site(&repo, "review-memory");
+
     // A first start loads the embedding model: allow more than a call has in the app.
     let memory = Memory::new(Scanner::new(move || path.clone()))
         .with_home(home.path(), model_cache.as_deref())
@@ -3279,12 +3521,15 @@ fn a_review_recalls_from_a_real_hippius_mem_vault() {
     let site = site.with_memory(memory);
     site.memory.wait();
     assert_eq!(post(&site, SETUP, "").0, StatusCode::OK);
+
     let view = settled(&site);
     let error = view["setup"]["error"].as_str().unwrap_or("");
     if error.contains("embedding model") {
         eprintln!("skipped: hippius-mem could not get its embedding model (no network?): {error}");
+
         return;
     }
+
     assert_eq!(view["state"]["kind"], "ready", "{view}");
     set_reviewing_agent(&site, "review-memory", 1);
 
@@ -3300,14 +3545,17 @@ fn a_review_recalls_from_a_real_hippius_mem_vault() {
 
     post_note(&site, "a.txt", 1, 1, "check it");
     sent(&site, &nudges, "N1");
+
     let of = serde_json::json!({ "of": "R1" }).to_string();
     assert_eq!(post(&site, &format!("{RUN}/review"), &of).0, StatusCode::OK);
+
     let proposer = stage_ended(&site, &nudges, "R2");
     assert_eq!(
         proposer["memoryNotice"],
         serde_json::Value::Null,
         "{proposer}"
     );
+
     let prompt = said(&proposer, "got ");
     assert!(prompt.contains(MEMORY_LABEL), "{prompt}");
     assert!(
@@ -3329,6 +3577,7 @@ fn a_slow_recall_is_kept_for_the_next_review() {
             memory.with_review_wait(Duration::from_secs(1))
         });
     set_reviewing_agent(&site, "review-memory", 1);
+
     // Three recalls (the prompt, a.txt, b.txt) answer within 6 s: a wait much longer than the
     // 1 s set would get their answer.
     let arms = format!(
@@ -3342,8 +3591,10 @@ fn a_slow_recall_is_kept_for_the_next_review() {
     ));
     post_note(&site, "a.txt", 1, 1, "check it");
     sent(&site, &nudges, "N1");
+
     let of = serde_json::json!({ "of": "R1" }).to_string();
     assert_eq!(post(&site, &format!("{RUN}/review"), &of).0, StatusCode::OK);
+
     let first = stage_ended(&site, &nudges, "R2");
     assert_eq!(
         first["memoryNotice"],
@@ -3354,9 +3605,11 @@ fn a_slow_recall_is_kept_for_the_next_review() {
     // The recall ran on and kept its answers: the next review has them at once.
     site.memory.wait_idle();
     assert_eq!(post(&site, &format!("{RUN}/review"), &of).0, StatusCode::OK);
+
     let second = stage_ended(&site, &nudges, "R3");
     assert_eq!(second["memoryNotice"], serde_json::Value::Null, "{second}");
     assert!(said(&second, "got ").contains(MEMORY_LABEL), "{second}");
+
     let lines = calls(&agents.log);
     let recalls = lines
         .lines()
@@ -3384,12 +3637,14 @@ fn two_reviews_at_once_each_get_their_memories() {
     repo.write("a.txt", "a\n");
     let (site, nudges, agents) = memory_runs(&repo, "review-memory", TeamMemory::On);
     set_reviewing_agent(&site, "review-memory", 1);
+
     let gate = agents.log.path().join("gate");
     agents.write(&server_script(
         agents.log.path(),
         "hippius-mem 0.7.1",
         &held_arms(&gate),
     ));
+
     // Each send starts a thread of its own.
     post_note(&site, "a.txt", 1, 1, "check it");
     post_note(&site, "a.txt", 1, 1, "and this");
@@ -3399,6 +3654,7 @@ fn two_reviews_at_once_each_get_their_memories() {
         let of = serde_json::json!({ "of": of }).to_string();
         assert_eq!(post(&site, &format!("{RUN}/review"), &of).0, StatusCode::OK);
     }
+
     // One recall runs, held; the other review's waits its turn.
     site.memory.wait_queued(1);
     fs::write(&gate, "").unwrap();
@@ -3420,6 +3676,7 @@ fn two_reviews_at_once_each_get_their_memories() {
 fn a_review_outside_the_open_project_reads_no_memory_and_says_why() {
     let repo = TempRepo::new("memory-review-elsewhere");
     let elsewhere = TempRepo::new("memory-review-elsewhere-other");
+
     repo.write("a.txt", "a\n");
     let (site, _nudges, agents) = memory_runs(&repo, "review-memory", TeamMemory::On);
     let arms = format!(
@@ -3431,6 +3688,7 @@ fn a_review_outside_the_open_project_reads_no_memory_and_says_why() {
         "hippius-mem 0.7.1",
         &arms,
     ));
+
     let open = site.repo().unwrap().root().to_owned();
     let other = site_root(&elsewhere.root);
 
@@ -3467,10 +3725,12 @@ fn closing_the_window_answers_a_review_s_recall_at_once() {
         "hippius-mem 0.7.1",
         &held_arms(&agents.log.path().join("gate")),
     ));
+
     let ask = |query: &str| {
         let memory = site.memory.clone();
         let query = query.to_owned();
         let root = site.repo().unwrap().root().to_owned();
+
         std::thread::spawn(move || memory.recall_review(&root, vec![query]))
     };
     let running = ask("first");
@@ -3482,13 +3742,16 @@ fn closing_the_window_answers_a_review_s_recall_at_once() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+
     let queued = ask("second");
     site.memory.wait_queued(1);
+
     let closed = Instant::now();
     site.memory.close();
     for answer in [queued.join().unwrap(), running.join().unwrap()] {
         assert_eq!(answer.unwrap_err(), "the window closed");
     }
+
     assert!(
         closed.elapsed() < Duration::from_secs(10),
         "not the 30 s wait"
@@ -3521,6 +3784,7 @@ recall)
 esac"#
         ),
     );
+
     let site = memory_site(&repo, &bin, |memory| memory);
     let recall = |repo_name: Option<&str>, query: &str, limit: usize| {
         site.memory.recall_for_hub_repo(&memory::HubRecallRequest {
@@ -3537,9 +3801,11 @@ esac"#
     assert_eq!(hits[0].id, "mem_01J00000000000000000000001");
     assert_eq!(hits[0].summary, "Retry on 429");
     assert_eq!(hits[0].kind.as_deref(), Some("gotcha"));
+
     // A repository name that could be read as a flag is left out; an empty query asks nothing.
     assert_eq!(recall(Some("--all"), "flaky", 0).unwrap().len(), 1);
     assert!(recall(None, "   ", 3).is_err());
+
     // A recall the CLI could not make (no `hippius-mem serve` runs, say) is an error, not a
     // recall that found nothing: the Hub then asks again rather than call the item checked.
     let failed = recall(None, "no daemon", 3);
@@ -3569,10 +3835,12 @@ fn a_review_that_gives_up_leaves_the_other_queued_recalls_to_run() {
         "hippius-mem 0.7.1",
         &held_arms(&gate),
     ));
+
     let review = |query: &str| {
         let memory = site.memory.clone();
         let query = query.to_owned();
         let root = site.repo().unwrap().root().to_owned();
+
         std::thread::spawn(move || memory.recall_review(&root, vec![query]))
     };
     let running = review("first");
@@ -3584,10 +3852,12 @@ fn a_review_that_gives_up_leaves_the_other_queued_recalls_to_run() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+
     assert!(matches!(
         site.memory.recall_run("the page's".to_owned()).unwrap(),
         memory::Reply::Pending
     ));
+
     let gives_up = review("second");
     site.memory.wait_queued(2);
 
@@ -3614,6 +3884,7 @@ fn a_review_that_gives_up_leaves_the_other_queued_recalls_to_run() {
 fn a_save_after_the_server_died_while_idle_goes_to_a_new_server_once() {
     let repo = TempRepo::new("memory-save-after-death");
     repo.write("a.txt", "a\n");
+
     let bin = TempDir::new("memory-save-after-death-bin");
     // The first server closes its input, answers a recall and exits: once Postil has the
     // answer, a write to it can only fail. The next server saves.
@@ -3625,9 +3896,11 @@ fn a_save_after_the_server_died_while_idle_goes_to_a_new_server_once() {
             pointers()
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
     post_note(&site, "a.txt", 1, 1, "keep it short");
     assert_eq!(recall(&site, "a.rs")["state"], "ready");
+
     let request = serde_json::json!({
         "note": "N1",
         "summary": "a.txt is one line",
@@ -3650,6 +3923,7 @@ fn a_refresh_ending_left_unread_does_not_answer_the_next_click() {
     let repo = TempRepo::new("memory-refresh-unread");
     let bin = TempDir::new("memory-refresh-unread-bin");
     server(&bin, "hippius-mem 0.7.1", "");
+
     // An ending kept no time at all is always one the page gave up on.
     let site = server_site(&repo, &bin, |memory| {
         memory.with_unread_limit(Duration::ZERO)
@@ -3657,6 +3931,7 @@ fn a_refresh_ending_left_unread_does_not_answer_the_next_click() {
 
     assert_eq!(post(&site, REFRESH, "").1, r#"{"state":"pending"}"#);
     site.memory.wait_idle();
+
     // The page stopped asking: its ending is not this click's, which pulls again.
     assert_eq!(post(&site, REFRESH, "").1, r#"{"state":"pending"}"#);
     site.memory.wait_idle();
@@ -3672,6 +3947,7 @@ fn a_server_that_refuses_its_handshake_twice_is_not_started_again_until_rescan()
         "hippius-mem 0.7.1",
         r#"  *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"vault locked"}}\n' "$id" ;;"#,
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
 
     let first = recall(&site, "a.rs");
@@ -3680,12 +3956,14 @@ fn a_server_that_refuses_its_handshake_twice_is_not_started_again_until_rescan()
         first["error"].as_str().unwrap().contains("vault locked"),
         "{first}"
     );
+
     let second = recall(&site, "b.rs");
     let error = second["error"].as_str().unwrap();
     assert!(
         error.contains("hippius-mem failed to start twice within 60 s"),
         "{second}"
     );
+
     // Not retried: no third server for the next ask.
     assert_eq!(recall(&site, "c.rs")["error"], second["error"]);
     assert_eq!(servers(&bin).len(), 2);
@@ -3698,6 +3976,7 @@ fn a_project_opened_during_a_set_up_is_checked_once_it_ends() {
     let dir = bin.path().display();
     let started = bin.path().join("started");
     let gate = bin.path().join("gate");
+
     make_fifo(&started);
     make_fifo(&gate);
     program(
@@ -3713,6 +3992,7 @@ doctor) /bin/pwd -P > {dir}/cwd; exit 0 ;;
 esac"#
         ),
     );
+
     let site = memory_site(&repo, &bin, |memory| memory);
     site.memory.wait();
 
@@ -3723,6 +4003,7 @@ esac"#
     fs::write(&gate, "go").unwrap();
 
     assert_eq!(settled(&site)["setup"]["status"], "succeeded");
+
     let ran_in = fs::read_to_string(bin.path().join("cwd")).unwrap();
     assert_eq!(
         ran_in.trim(),
@@ -3742,6 +4023,7 @@ fn post_again(site: &Site, uri: &str, body: &str) -> serde_json::Value {
     let reply = site.respond(&request);
     let body = String::from_utf8(reply.body().to_vec()).unwrap();
     assert_eq!(reply.status(), StatusCode::OK, "{body}");
+
     serde_json::from_str(&body).unwrap()
 }
 
@@ -3749,17 +4031,20 @@ fn post_again(site: &Site, uri: &str, body: &str) -> serde_json::Value {
 fn a_page_asking_again_after_its_window_was_hidden_reads_the_save_and_never_writes_it_twice() {
     let repo = TempRepo::new("memory-save-again");
     repo.write("a.txt", "a\n");
+
     let bin = TempDir::new("memory-save-again-bin");
     server(
         &bin,
         "hippius-mem 0.7.1",
         r#"  *'"name":"remember"'*) text "$id" '{\"id\":\"mem_01SAVED\",\"repo\":\"global\"}' ;;"#,
     );
+
     // An ending kept no time at all is one a new click never reads.
     let site = server_site(&repo, &bin, |memory| {
         memory.with_unread_limit(Duration::ZERO)
     });
     post_note(&site, "a.txt", 1, 1, "keep it short");
+
     let request = serde_json::json!({
         "note": "N1",
         "summary": "a.txt is one line",
@@ -3770,9 +4055,11 @@ fn a_page_asking_again_after_its_window_was_hidden_reads_the_save_and_never_writ
 
     assert_eq!(post(&site, REMEMBER, &request).1, r#"{"state":"pending"}"#);
     site.memory.wait_idle();
+
     // The window was hidden past the limit; shown again, the page asks again and is told.
     let saved = post_again(&site, REMEMBER, &request);
     assert_eq!(saved["state"], "ready", "{saved}");
+
     // Read once: a page asking yet again is told the ending is gone, and nothing is written.
     let gone = post_again(&site, REMEMBER, &request);
     assert_eq!(gone["state"], "failed", "{gone}");
@@ -3795,10 +4082,12 @@ fn a_page_asking_again_after_its_window_was_hidden_reads_the_save_and_never_writ
 fn a_page_asking_again_while_its_save_runs_is_told_to_wait() {
     let repo = TempRepo::new("memory-save-again-running");
     repo.write("a.txt", "a\n");
+
     let bin = TempDir::new("memory-save-again-running-bin");
     let dir = bin.path().display();
     let started = bin.path().join("started");
     let gate = bin.path().join("gate");
+
     make_fifo(&started);
     make_fifo(&gate);
     server(
@@ -3808,8 +4097,10 @@ fn a_page_asking_again_while_its_save_runs_is_told_to_wait() {
             r#"  *'"name":"remember"'*) echo started > {dir}/started; /bin/cat {dir}/gate > /dev/null; text "$id" '{{\"id\":\"mem_01SAVED\",\"repo\":\"global\"}}' ;;"#
         ),
     );
+
     let site = server_site(&repo, &bin, |memory| memory);
     post_note(&site, "a.txt", 1, 1, "keep it short");
+
     let request = serde_json::json!({
         "note": "N1",
         "summary": "a.txt is one line",
@@ -3820,6 +4111,7 @@ fn a_page_asking_again_while_its_save_runs_is_told_to_wait() {
 
     assert_eq!(post(&site, REMEMBER, &request).1, r#"{"state":"pending"}"#);
     read_fifo(&started, WAIT);
+
     let waiting = post_again(&site, REMEMBER, &request);
     assert_eq!(waiting["state"], "pending", "{waiting}");
     fs::write(&gate, "go").unwrap();
@@ -3838,6 +4130,7 @@ fn a_server_whose_warmup_hangs_twice_in_a_row_is_not_started_again_until_rescan(
         "hippius-mem 0.7.1",
         &format!("  *'\"name\":\"recall\"'*) /bin/sleep 30 & echo $! >> {dir}/sleepers; wait ;;"),
     );
+
     // Each first call runs out of its limit, far apart from the last: no window holds two.
     let site = server_site(&repo, &bin, |memory| {
         memory
@@ -3850,12 +4143,15 @@ fn a_server_whose_warmup_hangs_twice_in_a_row_is_not_started_again_until_rescan(
         first["error"].as_str().unwrap().contains("did not answer"),
         "{first}"
     );
+
     let second = recall(&site, "b.rs");
     let error = second["error"].as_str().unwrap();
     assert!(error.contains("twice in a row on starting"), "{second}");
+
     // Not started again for the next ask. A server killed before its first line under load is
     // not counted, so the count is only bounded.
     let started = servers(&bin).len();
+
     assert_eq!(recall(&site, "c.rs")["error"], second["error"]);
     assert_eq!(servers(&bin).len(), started);
     assert!(started <= 2, "{started}");
@@ -3875,11 +4171,13 @@ fn a_server_whose_warmup_hangs_twice_in_a_row_is_not_started_again_until_rescan(
 #[test]
 fn a_session_with_team_memory_is_reopened_only_while_team_memory_is_on() {
     use super::resume::{assert_told_the_thread, follow_up, keeping, kept_session};
+
     let repo = TempRepo::new("memory-reopen");
     repo.write("a.txt", "a\n");
     let scenario = keeping(&repo, "resumable-exits");
     let (site, nudges, agents) = memory_runs(&repo, &scenario, TeamMemory::On);
     post_note(&site, "a.txt", 1, 1, "one");
+
     let first = sent(&site, &nudges, "N1");
     assert_eq!(servers_of(&first), serde_json::json!([agents.server()]));
     assert_eq!(kept_session(&repo, "R1")["mcp"], true);
@@ -3889,6 +4187,7 @@ fn a_session_with_team_memory_is_reopened_only_while_team_memory_is_on() {
         super::runs::kinds(&second).contains(&"message:reopened by session/resume".to_owned()),
         "{second}"
     );
+
     let reopened = sessions(&second);
     assert_eq!(
         reopened.last().unwrap()["mcpServers"],
@@ -3897,6 +4196,7 @@ fn a_session_with_team_memory_is_reopened_only_while_team_memory_is_on() {
     );
 
     set_memory_agent(&site, &scenario, TeamMemory::Off);
+
     let third = follow_up(&site, &nudges, "R2", "once more", "R3");
     assert_told_the_thread(&third, "once more");
     assert_eq!(third["sessionNotice"], serde_json::Value::Null, "{third}");
@@ -3909,11 +4209,13 @@ fn a_session_with_team_memory_is_reopened_only_while_team_memory_is_on() {
 #[test]
 fn an_agent_that_refused_team_memory_is_asked_again_and_says_why_it_starts_fresh() {
     use super::resume::{assert_told_the_thread, follow_up, keeping, kept_session};
+
     let repo = TempRepo::new("memory-reopen-refused");
     repo.write("a.txt", "a\n");
     let scenario = keeping(&repo, "resumable-refuses-servers");
     let (site, nudges, _agents) = memory_runs(&repo, &scenario, TeamMemory::On);
     post_note(&site, "a.txt", 1, 1, "one");
+
     let first = sent(&site, &nudges, "N1");
     assert_ne!(first["memoryNotice"], serde_json::Value::Null, "{first}");
     assert_eq!(kept_session(&repo, "R1")["mcp"], true, "asked with it");
@@ -3921,6 +4223,7 @@ fn an_agent_that_refused_team_memory_is_asked_again_and_says_why_it_starts_fresh
     let second = follow_up(&site, &nudges, "R1", "and more", "R2");
     assert_eq!(second["status"], "ended", "{second}");
     assert_told_the_thread(&second, "and more");
+
     let notice = second["sessionNotice"].as_str().unwrap_or_default();
     assert!(
         notice.contains("session/resume failed: the agent refused session/resume: MCP servers"),
@@ -3954,6 +4257,7 @@ fn a_draft_and_the_author_beside_it_count_as_two_of_the_window_s_agents() {
         "1",
         "R1's agent was let go: {fresh}"
     );
+
     let kept = followed_up(&site, &nudges, "R2", "more");
     assert_eq!(said(&kept, "prompt "), "2", "R2's own agent: {kept}");
 }
@@ -3975,6 +4279,7 @@ fn a_parked_author_that_exits_leaves_room_for_another_thread_s() {
 
     // R2, a draft that never ends, beside R1's parked author, which exits.
     assert_eq!(draft(&site, "N1")["run"], "R2");
+
     let deadline = Instant::now() + 3 * WAIT;
     while get_json(&site, CONTEXTS) != serde_json::json!([]) {
         nudged(&nudges, deadline, || "R1's author never went".to_owned());
@@ -3984,10 +4289,12 @@ fn a_parked_author_that_exits_leaves_room_for_another_thread_s() {
     assert_eq!(send(&site, &["N2"]).0, StatusCode::OK);
     run_ended(&site, &nudges, "R3");
     assert_eq!(draft(&site, "N2")["run"], "R4");
+
     let cancel = serde_json::json!({ "run": "R4" }).to_string();
     let (status, body) = post(&site, &format!("{RUN}/cancel"), &cancel);
     assert_eq!(status, StatusCode::OK, "{body}");
     run_ended(&site, &nudges, "R4");
+
     let kept = followed_up(&site, &nudges, "R3", "more");
     assert_eq!(said(&kept, "prompt "), "2", "R3's own agent: {kept}");
 }
@@ -4030,12 +4337,14 @@ fn a_draft_lets_its_author_go_when_busy_threads_leave_no_room_beside_it() {
     post_note(&site, "a.txt", 1, 1, "two");
     assert_eq!(send(&site, &["N1"]).0, StatusCode::OK);
     run_ended(&site, &nudges, "R1");
+
     // R1's thread holds two busy agents: its parked author and its draft, which never ends.
     assert_eq!(draft(&site, "N1")["run"], "R2");
     assert_eq!(send(&site, &["N2"]).0, StatusCode::OK);
     run_ended(&site, &nudges, "R3");
 
     assert_eq!(draft(&site, "N2")["run"], "R4");
+
     let cancel = serde_json::json!({ "run": "R4" }).to_string();
     let (status, body) = post(&site, &format!("{RUN}/cancel"), &cancel);
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -4099,6 +4408,7 @@ fn the_team_s_taste_is_asked_per_language_and_fails_open() {
     let repo = TempRepo::new("memory-taste");
     let bin = TempDir::new("memory-taste-bin");
     server(&bin, "hippius-mem 0.7.1", &taste_arms());
+
     let site = server_site(&repo, &bin, |memory| {
         memory.with_taste_wait(Duration::from_secs(1))
     });
@@ -4113,6 +4423,7 @@ fn the_team_s_taste_is_asked_per_language_and_fails_open() {
              # structure (personal)\n## Layout\n- Blank lines between blocks."
         )
     );
+
     let asked = calls(&bin);
     assert!(
         asked.contains(r#""arguments":{"action":"get","file_path":"sample.rs""#),
@@ -4122,6 +4433,7 @@ fn the_team_s_taste_is_asked_per_language_and_fails_open() {
     // Absent: no profile, no languages, or another repository than the open project's.
     assert_eq!(site.memory.taste(&root, &["sample.js"]), None);
     assert_eq!(site.memory.taste(&root, &[]), None);
+
     let other = TempDir::new("memory-taste-other");
     assert_eq!(site.memory.taste(other.path(), &["sample.rs"]), None);
 
@@ -4130,6 +4442,7 @@ fn the_team_s_taste_is_asked_per_language_and_fails_open() {
 
     // Slow: given up on after the wait, long before the answer comes.
     let started = Instant::now();
+
     assert_eq!(site.memory.taste(&root, &["sample.go"]), None);
     assert!(
         started.elapsed() < Duration::from_millis(2500),
@@ -4149,6 +4462,7 @@ fn a_taste_found_is_kept_and_a_preview_never_waits_for_one() {
     let repo = TempRepo::new("memory-taste-kept");
     let bin = TempDir::new("memory-taste-kept-bin");
     server(&bin, "hippius-mem 0.7.1", &taste_arms());
+
     let site = server_site(&repo, &bin, |memory| {
         memory.with_taste_wait(Duration::from_secs(10))
     });
@@ -4167,6 +4481,7 @@ fn a_taste_found_is_kept_and_a_preview_never_waits_for_one() {
     // Slow and not kept: the preview's ask returns at once, and a second one while the first
     // is under way asks nothing more.
     let started = Instant::now();
+
     assert_eq!(site.memory.kept_taste(&root, &["sample.go"]), None);
     assert_eq!(site.memory.kept_taste(&root, &["sample.go"]), None);
     assert!(
@@ -4230,6 +4545,7 @@ fn a_run_s_prompt_carries_the_team_s_taste_when_team_memory_is_on() {
     );
 
     set_memory_agent(&site, "echo-session", TeamMemory::Off);
+
     let before = calls(&agents.log).matches(r#""name":"taste""#).count();
     let preview = get_json(&site, &format!("{RUN}/preview?notes=N1"));
     let prompt = preview["prompt"].as_str().unwrap();

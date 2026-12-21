@@ -34,11 +34,13 @@ pub(super) fn wait_for_pipeline_status(
                 "pipeline {pipeline_id} ended unexpectedly in status {status:?}: {found}"
             );
         }
+
         let left = deadline.saturating_duration_since(Instant::now());
         assert!(
             !left.is_zero(),
             "timed out waiting for pipeline {pipeline_id} to reach {target}"
         );
+
         let _ = nudges
             .recv_timeout(left.min(Duration::from_millis(200)))
             .ok();
@@ -108,6 +110,7 @@ fn a_new_issue_needs_what_it_is_and_a_repository_of_the_hub() {
     let add = serde_json::json!({ "action": "add", "path": other.root }).to_string();
     let (status, body) = post(&site, HUB_REPOS, &add);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let unmonitored = serde_json::json!({ "repo": repo.root, "context": "The fee is wrong" });
     let (status, body) = post(&site, HUB_ISSUES, &unmonitored.to_string());
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -125,6 +128,7 @@ fn a_new_issue_needs_what_it_is_and_a_repository_of_the_hub() {
         let (status, body) = post(&site, HUB_ISSUES, &refused.to_string());
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {body}");
     }
+
     let (status, body) = get(&site, &format!("{HUB_ISSUES}/draft?id=I9"));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
@@ -151,10 +155,12 @@ fn site_opening_issues(
     )
     .unwrap();
     fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+
     let (site, nudges) = super::pipeline::site_with(repo, scenario, std::slice::from_ref(&gh));
     let add = serde_json::json!({ "action": "add", "path": repo.root }).to_string();
     let (status, body) = post(&site, HUB_REPOS, &add);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     (site, nudges, gh)
 }
 
@@ -164,6 +170,7 @@ fn ask_for_issue(site: &Site, repo: &TempRepo, context: &str, labels: &[&str]) -
     let (status, body) = post(site, HUB_ISSUES, &ask.to_string());
     assert_eq!(status, StatusCode::OK, "{body}");
     let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+
     started["id"].as_str().unwrap().to_owned()
 }
 
@@ -175,9 +182,12 @@ fn issue_draft_end(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_
         if draft["state"] != "writing" {
             return draft;
         }
+
         assert!(draft["activity"].is_string(), "{draft}");
+
         let left = deadline.saturating_duration_since(Instant::now());
         assert!(!left.is_zero(), "the issue was never written: {draft}");
+
         let _ = nudges
             .recv_timeout(left.min(Duration::from_millis(100)))
             .ok();
@@ -189,6 +199,7 @@ fn stop_issue_draft(site: &Site, id: &str) -> serde_json::Value {
     let stop = serde_json::json!({ "id": id }).to_string();
     let (status, body) = post(site, &format!("{HUB_ISSUES}/draft/stop"), &stop);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     serde_json::from_str(&body).unwrap()
 }
 
@@ -212,6 +223,7 @@ fn an_agent_writes_the_new_issue_and_postil_opens_it() {
         "Somewhere in the fees.\nThe late fee is never capped",
         &["bug"],
     );
+
     // A page loaded meanwhile finds it, with what was said of it.
     let under_way = get_json(&site, &format!("{HUB_ISSUES}/drafts"));
     assert_eq!(under_way["drafts"][0]["id"], id.as_str(), "{under_way}");
@@ -227,6 +239,7 @@ fn an_agent_writes_the_new_issue_and_postil_opens_it() {
     assert_eq!(done["item"]["number"], 7, "{done}");
     assert_eq!(done["item"]["title"], "The late fee is never capped");
     assert!(done["hub"]["items"].is_array(), "{done}");
+
     let calls = gh_calls(&gh);
     assert!(
         calls.contains(
@@ -234,6 +247,7 @@ fn an_agent_writes_the_new_issue_and_postil_opens_it() {
         ),
         "{calls}"
     );
+
     let sent = fs::read_to_string(gh.join("body")).unwrap();
     assert!(sent.starts_with("## What is wrong"), "{sent}");
     assert!(sent.ends_with("`</body>` is text here."), "{sent}");
@@ -244,10 +258,13 @@ fn an_agent_writes_the_new_issue_and_postil_opens_it() {
     assert_eq!(again["item"]["number"], 7, "{again}");
     assert_eq!(gh_calls(&gh).matches("issue create").count(), 1);
     assert_eq!(stop_issue_draft(&site, &id)["opening"], false);
+
     let (status, body) = get(&site, &format!("{HUB_ISSUES}/draft?id={id}"));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
     let none = get_json(&site, &format!("{HUB_ISSUES}/drafts"));
     assert_eq!(none["drafts"], serde_json::json!([]));
+
     // The run that wrote it is no work of its own.
     let runs = get_json(&site, "postil://localhost/api/runs");
     let index = runs["index"].as_array().unwrap();
@@ -267,15 +284,18 @@ fn the_written_issue_is_opened_unasked_and_not_stopped_while_gh_opens_it() {
     site.start_background_services();
 
     let id = ask_for_issue(&site, &repo, "The late fee is never capped", &[]);
+
     wait_until("gh was never asked for the issue", || {
         gh_calls(&gh).contains("issue create")
     });
+
     let draft = get_json(&site, &format!("{HUB_ISSUES}/draft?id={id}"));
     assert_eq!(draft["state"], "writing", "{draft}");
     assert_eq!(draft["activity"], "Opening the issue on GitHub…", "{draft}");
     assert_eq!(stop_issue_draft(&site, &id)["opening"], true);
 
     fs::write(gh.join("go"), "").unwrap();
+
     let done = issue_draft_end(&site, &nudges, &id);
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(gh_calls(&gh).matches("issue create").count(), 1);
@@ -305,10 +325,12 @@ fn an_issue_github_refuses_is_said_so_without_its_text() {
     let id = ask_for_issue(&site, &repo, "The late fee is never capped", &["bug"]);
     let failed = issue_draft_end(&site, &nudges, &id);
     assert_eq!(failed["state"], "failed", "{failed}");
+
     let error = failed["error"].as_str().unwrap();
     assert!(error.contains("403"), "{error}");
     assert!(!error.contains("What is wrong"), "{error}");
     assert_eq!(gh_calls(&gh).matches("issue create").count(), 1);
+
     // The failure, too, is told until the page forgets it.
     let again = get_json(&site, &format!("{HUB_ISSUES}/draft?id={id}"));
     assert_eq!(again["state"], "failed", "{again}");
@@ -338,6 +360,7 @@ fn an_issue_stopped_while_it_is_written_is_never_opened() {
     assert_eq!(writing["state"], "writing", "{writing}");
 
     assert_eq!(stop_issue_draft(&site, &id)["opening"], false);
+
     let (status, body) = get(&site, &format!("{HUB_ISSUES}/draft?id={id}"));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     wait_until("the run was never stopped", || {
@@ -370,10 +393,12 @@ fn easy_lane_issue_runs_single_stage_and_completes() {
     let started: serde_json::Value = serde_json::from_str(&body).unwrap();
     // Team memory is off: what the page sent of it is not given to the agent.
     assert_eq!(started["memories"], serde_json::json!([]), "{started}");
+
     let pipeline_id = started["id"].as_str().unwrap().to_owned();
 
     let finished = wait_for_pipeline_status(&site, &nudges, &pipeline_id, "completed");
     assert_eq!(finished["lane"], "easy");
+
     let stages = finished["stages"].as_array().unwrap();
     assert_eq!(stages.len(), 1);
     assert_eq!(stages[0]["kind"], "implement");
@@ -428,6 +453,7 @@ fn hard_lane_issue_pauses_at_plan_gate_and_completes_after_approval() {
             "stage {idx} unexpected status: {stage}"
         );
     }
+
     assert!(
         repo.root.join(".git/postil/pipelines.json").is_file(),
         "pipeline state persisted to disk"
@@ -464,8 +490,10 @@ fn hard_lane_stage_fails_when_plan_output_is_unparseable() {
         {
             break found.clone();
         }
+
         let left = deadline.saturating_duration_since(Instant::now());
         assert!(!left.is_zero(), "timed out waiting for pipeline to fail");
+
         let _ = nudges
             .recv_timeout(left.min(Duration::from_millis(200)))
             .ok();
@@ -506,8 +534,10 @@ fn pr_draft_comments_round_trip_and_clear() {
 
     let (status, _) = call(&site, Method::DELETE, draft_url, "");
     assert_eq!(status, StatusCode::OK);
+
     let after_clear = get_json(&site, draft_url);
     assert_eq!(after_clear.as_array().unwrap().len(), 0);
+
     // Clearing what is already gone is no error.
     let (status, body) = call(&site, Method::DELETE, draft_url, "");
     assert_eq!((status, body.as_str()), (StatusCode::OK, "[]"));
@@ -516,6 +546,7 @@ fn pr_draft_comments_round_trip_and_clear() {
     let store = site.repo().unwrap().postil_dir().join("pr-reviews");
     std::fs::remove_dir_all(&store).unwrap();
     std::fs::write(&store, "not a folder").unwrap();
+
     let (status, body) = post(
         &site,
         "postil://localhost/api/pr/draft-comments",
@@ -526,6 +557,7 @@ fn pr_draft_comments_round_trip_and_clear() {
         body.contains("cannot save the pull request's draft comments"),
         "{body}"
     );
+
     let (status, body) = call(&site, Method::DELETE, draft_url, "");
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
 }
@@ -556,6 +588,7 @@ fn pr_draft_comments_keep_their_commit_and_a_newer_postil_s_are_left_alone() {
     let (status, body) = post(&site, "postil://localhost/api/pr/draft-comments", &save);
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(get_json(&site, draft_url)[0]["commit"], "abc");
+
     let saved: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(saved["version"], 2, "{saved}");
@@ -563,9 +596,11 @@ fn pr_draft_comments_keep_their_commit_and_a_newer_postil_s_are_left_alone() {
     // A newer Postil's: neither read as none nor written over.
     let newer = r#"{"version":3,"comments":[],"more":true}"#;
     fs::write(&file, newer).unwrap();
+
     let (status, body) = get(&site, draft_url);
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body.contains("saved by a newer Postil"), "{body}");
+
     let (status, body) = post(&site, "postil://localhost/api/pr/draft-comments", &save);
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(fs::read_to_string(&file).unwrap(), newer);
@@ -590,6 +625,7 @@ fn search_working_diff_and_file_status_routes_work() {
     let info = get_json(&site, "postil://localhost/api/repo");
     assert_eq!(info["fileStatus"]["src/demo.rs"], "M");
     assert_eq!(info["fileStatus"]["notes.txt"], "?");
+
     // A staged deletion stays in the tree's files, as one only on the disk does.
     assert_eq!(info["fileStatus"]["gone.txt"], "D");
     assert!(
@@ -613,6 +649,7 @@ fn search_working_diff_and_file_status_routes_work() {
         "postil://localhost/api/search?q=NEEDLE_TARGET&case=1&path=src",
     );
     assert_eq!(search["matches"].as_array().unwrap().len(), 0, "{search}");
+
     let search = get_json(
         &site,
         "postil://localhost/api/search?q=needle&path=notes.txt",
@@ -669,8 +706,10 @@ fn a_retry_restarts_a_failed_pipeline_s_failed_stage() {
             {
                 break found["stages"][0]["runId"].as_str().unwrap().to_owned();
             }
+
             let left = deadline.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "timed out waiting for pipeline to fail");
+
             let _ = nudges
                 .recv_timeout(left.min(Duration::from_millis(200)))
                 .ok();
@@ -689,16 +728,19 @@ fn a_retry_restarts_a_failed_pipeline_s_failed_stage() {
             .any(|id| id == &first_run_id),
         "old failed run id should be archived in historyRunIds: {retried}"
     );
+
     // With its stage and its failure, for the page to name and show it.
     let earlier = &retried["earlierTries"][0];
     assert_eq!(earlier["runId"], first_run_id.as_str(), "{retried}");
     assert_eq!(earlier["stage"], 0, "{retried}");
     assert!(earlier["error"].is_string(), "{retried}");
+
     let second_run_id = retried["stages"][0]["runId"].as_str().unwrap().to_owned();
     assert_ne!(
         second_run_id, first_run_id,
         "retry should allocate a new run id for stage 0"
     );
+
     // Wait for the retried stage 0 run to actually finish before dropping the site.
     let deadline = Instant::now() + 3 * WAIT;
     loop {
@@ -711,8 +753,10 @@ fn a_retry_restarts_a_failed_pipeline_s_failed_stage() {
         {
             break;
         }
+
         let left = deadline.saturating_duration_since(Instant::now());
         assert!(!left.is_zero(), "timed out waiting for retried stage 0");
+
         let _ = nudges
             .recv_timeout(left.min(Duration::from_millis(200)))
             .ok();
@@ -770,6 +814,7 @@ fn custom_lane_applies_stage_overrides_and_rejects_mismatched_length() {
 
     let finished = wait_for_pipeline_status(&site, &nudges, &pipeline_id, "completed");
     assert_eq!(finished["lane"], "custom");
+
     let stages = finished["stages"].as_array().unwrap();
     assert_eq!(stages.len(), 1);
     assert_eq!(stages[0]["agent"], enabled);
@@ -821,6 +866,7 @@ fn autopilot_routes_pause_toggle_and_settings_validation() {
         r#"{"autopilot":{"enabled":true,"syncIntervalSecs":60,"maxConcurrentPipelines":1,"quotaPauseThresholdPercent":75,"autoReviewPrs":true}}"#,
     );
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let after = get_json(&site, AUTOPILOT);
     assert_eq!(after["enabled"], true);
 }
@@ -829,6 +875,7 @@ fn autopilot_routes_pause_toggle_and_settings_validation() {
 fn hub_badge_and_events_mark_read_round_trip() {
     let repo = TempRepo::new("hub-events-badge");
     fs::create_dir_all(repo.config()).unwrap();
+
     let events_json = serde_json::json!({
         "version": 1,
         "events": [
@@ -969,11 +1016,13 @@ pub(super) fn enable_autopilot(site: &Site, ignore_labels: &[&str]) {
         "autoImplementLabel": "postil:auto",
         "ignoreLabels": ignore_labels,
     });
+
     // With automatic triage on, an issue's plan waits for the issue's evaluation first; the
     // tests of that turn it on again (`triage_automatically`).
     settings["lanes"]["autoTriage"] = serde_json::json!(false);
     let (status, reply) = save(site, &settings.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     // Tests using `sample_auto_issue` author issues as `alice`.
     site.autopilot.set_gh_user("github.com", Some("alice"));
 }
@@ -1030,6 +1079,7 @@ fn a_ci_fix_waits_while_the_signed_in_user_is_unknown_and_is_skipped_once_it_is_
     pr.settled_checks = crate::hub::SettledChecks::of(Some("failing"), pr.head_oid.as_ref());
     pr.author = "alice".to_owned();
     site.hub.seed_snapshot(&path, vec![pr.clone()]);
+
     let mut failed = sample_opened_event("ev-ci", &pr);
     failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
 
@@ -1040,6 +1090,7 @@ fn a_ci_fix_waits_while_the_signed_in_user_is_unknown_and_is_skipped_once_it_is_
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
     assert!(site.hub.take_wake(), "the scheduler retries it soon");
+
     // Resumed with it still waiting: the scheduler is woken again, as it slept while paused.
     pause_autopilot(&site, true);
     site.hub.take_wake();
@@ -1049,8 +1100,10 @@ fn a_ci_fix_waits_while_the_signed_in_user_is_unknown_and_is_skipped_once_it_is_
         view["entries"][0]["outcome"], "deferredUnknownUser",
         "{view}"
     );
+
     // Still not known: it keeps waiting, and the history does not grow.
     assert!(site.drain_pending_autopilot(), "still waits");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
     assert_eq!(view["entries"].as_array().unwrap().len(), 1, "{view}");
@@ -1058,6 +1111,7 @@ fn a_ci_fix_waits_while_the_signed_in_user_is_unknown_and_is_skipped_once_it_is_
     // Known, and someone else: passed over, and the queue lets it go.
     site.autopilot.set_gh_user("github.com", Some("bob"));
     assert!(!site.drain_pending_autopilot(), "nothing waits");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 0, "{view}");
     assert_eq!(view["entries"][0]["outcome"], "skippedNotMyPr", "{view}");
@@ -1072,6 +1126,7 @@ fn a_retry_of_the_queue_does_not_wait_for_a_launch_under_way() {
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 5, "Fix the typo");
     site.hub.seed_snapshot(&path, vec![issue.clone()]);
@@ -1084,9 +1139,11 @@ fn a_retry_of_the_queue_does_not_wait_for_a_launch_under_way() {
 
     let launching = lock(&site.autopilot_lock);
     assert!(site.drain_pending_autopilot(), "retried on the next tick");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
     assert_eq!(view["entries"], serde_json::json!([]), "nothing launched");
+
     // The page lists what waits, and what it would do.
     let queued = &view["pending"][0];
     assert_eq!(queued["number"], 5, "{view}");
@@ -1124,6 +1181,7 @@ fn an_event_while_autopilot_is_paused_is_queued_and_launched_once_resumed() {
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 5, "Fix the typo");
     site.hub.seed_snapshot(&path, vec![issue.clone()]);
@@ -1159,6 +1217,7 @@ fn a_pause_holds_in_another_window_and_after_a_restart_until_resumed() {
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 7, "Fix the typo");
     site.hub.seed_snapshot(&path, vec![issue.clone()]);
@@ -1194,6 +1253,7 @@ fn a_queued_plan_another_window_took_to_launch_is_not_launched_again() {
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 7, "Fix the typo");
     site.hub.seed_snapshot(&path, vec![issue.clone()]);
@@ -1208,6 +1268,7 @@ fn a_queued_plan_another_window_took_to_launch_is_not_launched_again() {
     other.hub.seed_snapshot(&path, vec![issue.clone()]);
     let read = other.autopilot.pending_entries();
     assert_eq!(read.len(), 1);
+
     // The first window takes it, as its launch does before the pipeline starts.
     let taken = site.autopilot.pending_entries();
     assert!(site.autopilot.settle_pending(&taken[0]));
@@ -1219,6 +1280,7 @@ fn a_queued_plan_another_window_took_to_launch_is_not_launched_again() {
     // Still queued, the same retry launches it.
     site.autopilot
         .enqueue_pending(issue.clone(), read[0].plan.clone());
+
     let fresh = other.autopilot.pending_entries();
     assert!(other.retry_queued(&fresh[0], &issue));
     assert_eq!(launches_of(&other, 7), 1, "{}", get_json(&other, AUTOPILOT));
@@ -1253,6 +1315,7 @@ fn turning_autopilot_on_or_resetting_it_ends_its_pause() {
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
     pause_autopilot(&site, true);
+
     let revision = get_json(&site, SETTINGS)["revision"]
         .as_str()
         .unwrap()
@@ -1260,6 +1323,7 @@ fn turning_autopilot_on_or_resetting_it_ends_its_pause() {
     let body = serde_json::json!({ "revision": revision }).to_string();
     let (status, reply) = post(&site, "postil://localhost/api/settings/reset", &body);
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["enabled"], false, "the defaults have it off: {view}");
     assert_eq!(view["paused"], false, "{view}");
@@ -1278,6 +1342,7 @@ fn an_event_in_another_window_waits_for_its_pause() {
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 9, "Fix the typo");
     let other = another_window(&repo);
@@ -1301,6 +1366,7 @@ fn a_launch_queued_while_paused_waits_through_a_turn_off() {
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 6, "Fix the typo");
     site.hub.seed_snapshot(&path, vec![issue.clone()]);
@@ -1315,6 +1381,7 @@ fn a_launch_queued_while_paused_waits_through_a_turn_off() {
     turn_autopilot(&site, false);
     pause_autopilot(&site, false);
     assert!(!site.drain_pending_autopilot(), "off: nothing launched");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pending"][0]["number"], 6, "{view}");
 
@@ -1337,11 +1404,14 @@ fn a_launch_queued_while_paused_waits_through_a_turn_off() {
 fn turning_autopilot_off_mid_drain_leaves_the_rest_queued() {
     let repo_a = TempRepo::new("autopilot-off-drain-a");
     repo_a.write("a.txt", "a\n");
+
     let repo_b = TempRepo::new("autopilot-off-drain-b");
     repo_b.write("b.txt", "b\n");
     repo_b.commit();
+
     let (site, _nudges) = run_site(&repo_a, "writes");
     enable_autopilot(&site, &[]);
+
     let mut settings = get_json(&site, SETTINGS)["settings"].clone();
     settings["autopilot"]["maxConcurrentPipelines"] = serde_json::json!(2);
     let (status, reply) = save(&site, &settings.to_string());
@@ -1351,6 +1421,7 @@ fn turning_autopilot_off_mid_drain_leaves_the_rest_queued() {
     let path_b = repo_b.root.to_string_lossy().into_owned();
     let issue_a = sample_auto_issue(&path_a, 11, "Fix the typo A");
     let issue_b = sample_auto_issue(&path_b, 12, "Fix the typo B");
+
     site.hub.seed_snapshot(&path_a, vec![issue_a.clone()]);
     site.hub.seed_snapshot(&path_b, vec![issue_b.clone()]);
 
@@ -1390,6 +1461,7 @@ fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
     repo.commit();
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &["wontfix"]);
+
     let path = repo.root.to_string_lossy().into_owned();
     // The Hub's list is full, and newer than the queued issue: it may be open past its end.
     let listed: Vec<_> = (0..=crate::github::LIST_LIMIT as u64)
@@ -1400,6 +1472,7 @@ fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
         })
         .collect();
     site.hub.seed_snapshot(&path, listed);
+
     let queued = sample_auto_issue(&path, 500, "Fix typo in tooltip");
     let plan = crate::autopilot::AutopilotPlan {
         rule: crate::autopilot::AutopilotRule::ImplementEasyIssue,
@@ -1409,6 +1482,7 @@ fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
         reason: "queued".to_owned(),
     };
     site.autopilot.enqueue_pending(queued, plan.clone());
+
     // One past the end too, queued with a label to ignore: its rule passes it over still.
     let mut ignored = sample_auto_issue(&path, 501, "Fix typo in footer");
     ignored.labels.push("wontfix".to_owned());
@@ -1433,6 +1507,7 @@ fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
         Some(serde_json::json!("droppedPending")),
         "{view}"
     );
+
     let runner = site.runner_for_repo(&repo.root).unwrap();
     wait_until_completed(&runner, 500);
 }
@@ -1443,11 +1518,14 @@ fn a_queued_plan_whose_item_is_past_the_end_of_a_full_list_still_launches() {
 fn autopilot_skips_an_item_another_window_has_a_pipeline_for() {
     let repo_a = TempRepo::new("autopilot-other-open");
     repo_a.write("a.txt", "open repo\n");
+
     let repo_b = TempRepo::new("autopilot-other-bg");
     repo_b.write("b.txt", "background repo\n");
     repo_b.commit();
+
     let (site, _nudges) = run_site(&repo_a, "writes");
     enable_autopilot(&site, &[]);
+
     let bg_path = repo_b.root.to_string_lossy().into_owned();
     let first = sample_auto_issue(&bg_path, 101, "Fix typo in tooltip");
     site.process_autopilot_events(
@@ -1497,6 +1575,7 @@ fn autopilot_skips_an_item_another_window_has_a_pipeline_for() {
 fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
     let repo_a = TempRepo::new("autopilot-open-a");
     repo_a.write("a.txt", "open repo\n");
+
     let repo_b = TempRepo::new("autopilot-bg-b");
     repo_b.write("b.txt", "background repo\n");
     repo_b.commit();
@@ -1517,6 +1596,7 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
         sample_opened_event("ev-101", &item1),
         sample_opened_event("ev-102", &item2),
     ];
+
     let items = vec![item1.clone(), item2.clone()];
     site.process_autopilot_events(&events, &items);
 
@@ -1605,6 +1685,7 @@ fn autopilot_runner_pool_launches_background_repo_pipeline_and_enforces_caps() {
 
     // Once the site is closing, a new event starts nothing: its projects are being closed.
     site.shutdown();
+
     let late = sample_auto_issue(&bg_path, 103, "Fix typo in footer");
     site.process_autopilot_events(&[sample_opened_event("ev-103", &late)], &[late]);
     let entries = get_json(&site, AUTOPILOT)["entries"]
@@ -1640,9 +1721,11 @@ fn a_plan_waiting_at_its_gate_leaves_autopilot_its_room() {
     // One pipeline at a time, and the one at its gate is not it.
     enable_autopilot(&site, &[]);
     assert_eq!(get_json(&site, AUTOPILOT)["activeCount"], 0);
+
     let path = repo.root.to_string_lossy().into_owned();
     let other = sample_auto_issue(&path, 101, "Fix typo in tooltip");
     let same = sample_auto_issue(&path, 99, "Fix typo in footer");
+
     site.process_autopilot_events(
         &[sample_opened_event("ev-101", &other)],
         std::slice::from_ref(&other),
@@ -1656,6 +1739,7 @@ fn a_plan_waiting_at_its_gate_leaves_autopilot_its_room() {
         view["entries"][0]["detail"], "Easy issue #101 carries `postil:auto` (Easy lane)",
         "{view}"
     );
+
     let runner = site.runner_for_repo(&repo.root).unwrap();
     wait_until_completed(&runner, 101);
 
@@ -1691,12 +1775,15 @@ fn a_plan_waiting_at_its_gate_leaves_autopilot_its_room() {
 fn a_running_pipeline_holds_its_repository_and_a_slot() {
     let repo_a = TempRepo::new("autopilot-running-a");
     repo_a.write("a.txt", "open repo\n");
+
     let repo_b = TempRepo::new("autopilot-running-b");
     repo_b.write("b.txt", "background repo\n");
     repo_b.commit();
+
     let repo_c = TempRepo::new("autopilot-running-c");
     repo_c.write("c.txt", "background repo\n");
     repo_c.commit();
+
     // The agent asks a question and waits: its pipelines run for as long as the test does.
     let (site, _nudges) = run_site(&repo_a, "cancel");
     enable_autopilot(&site, &[]);
@@ -1711,6 +1798,7 @@ fn a_running_pipeline_holds_its_repository_and_a_slot() {
         );
         let view = get_json(&site, AUTOPILOT);
         assert_eq!(view["entries"][0]["number"], number, "{view}");
+
         view
     };
 
@@ -1735,6 +1823,7 @@ fn a_running_pipeline_holds_its_repository_and_a_slot() {
     let view = launch(&repo_a, 203);
     assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
     assert_eq!(view["activeCount"], 2, "{view}");
+
     let view = launch(&repo_c, 204);
     assert_eq!(
         view["entries"][0]["outcome"], "deferredConcurrency",
@@ -1757,12 +1846,15 @@ fn low_disk_holds_autopilot_launches_and_keeps_them_queued() {
 
     let repo_a = TempRepo::new("autopilot-disk-a");
     repo_a.write("a.txt", "open repo\n");
+
     let repo_b = TempRepo::new("autopilot-disk-b");
     repo_b.write("b.txt", "background repo\n");
     repo_b.commit();
+
     let repo_c = TempRepo::new("autopilot-disk-c");
     repo_c.write("c.txt", "background repo\n");
     repo_c.commit();
+
     let (site, _nudges) = run_site(&repo_a, "cancel");
     enable_autopilot(&site, &[]);
     autopilot_limits(&site, 4, false);
@@ -1778,8 +1870,10 @@ fn low_disk_holds_autopilot_launches_and_keeps_them_queued() {
                 ..crate::run::TestDisk::default()
             });
     }
+
     // Queued while paused, as the issue's were; then Autopilot runs again.
     pause_autopilot(&site, true);
+
     let mut items = Vec::new();
     for (repo, number) in repos.iter().zip([21, 19, 56]) {
         let path = repo.root.to_string_lossy().into_owned();
@@ -1791,13 +1885,16 @@ fn low_disk_holds_autopilot_launches_and_keeps_them_queued() {
         );
         items.push(item);
     }
+
     assert_eq!(get_json(&site, AUTOPILOT)["pendingCount"], 3);
     pause_autopilot(&site, false);
 
     assert!(site.drain_pending_autopilot(), "the plans wait on");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 3, "{view}");
     assert_eq!(view["activeCount"], 0, "{view}");
+
     let said = "5 GB is free on the worktrees' disk, under the 20 GB Postil keeps free";
     let entries = view["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 3, "{view}");
@@ -1805,14 +1902,18 @@ fn low_disk_holds_autopilot_launches_and_keeps_them_queued() {
         assert_eq!(entry["outcome"], "deferredDisk", "{view}");
         assert_eq!(entry["detail"], format!("Deferred: {said}"), "{view}");
     }
+
     assert_eq!(view["diskHold"]["detail"], said, "{view}");
     assert_eq!(view["diskHold"]["free"], 5_000_000_000_u64, "{view}");
     assert_eq!(view["diskHold"]["floor"], crate::run::FLOOR, "{view}");
+
     // Retried while still short: they wait on, and the history does not grow.
     assert!(site.drain_pending_autopilot(), "the plans wait on");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 3, "{view}");
     assert_eq!(view["entries"].as_array().unwrap().len(), 3, "{view}");
+
     // Paused, the sheet says no hold: nothing is tried.
     pause_autopilot(&site, true);
     assert!(get_json(&site, AUTOPILOT).get("diskHold").is_none());
@@ -1824,6 +1925,7 @@ fn low_disk_holds_autopilot_launches_and_keeps_them_queued() {
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 0, "{view}");
     assert!(view.get("diskHold").is_none(), "{view}");
+
     let launched: Vec<_> = view["entries"]
         .as_array()
         .unwrap()
@@ -1856,6 +1958,7 @@ fn low_disk_holds_a_catch_up_too() {
     });
     enable_autopilot(&site, &[]);
     turn_autopilot(&site, false);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 8, "Fix the typo");
     site.hub.seed_snapshot(&path, vec![issue]);
@@ -1863,6 +1966,7 @@ fn low_disk_holds_a_catch_up_too() {
     turn_autopilot(&site, true);
     assert!(site.catch_up_autopilot(), "#8 is left for the next tick");
     assert_eq!(said_of(&site, 8), [], "a catch-up records no wait");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["activeCount"], 0, "{view}");
     assert_eq!(
@@ -1870,6 +1974,7 @@ fn low_disk_holds_a_catch_up_too() {
         "2 GB is free on the worktrees' disk, under the 20 GB Postil keeps free",
         "{view}"
     );
+
     let held = view["catchUpHeld"]
         .as_array()
         .expect("the held launch is listed");
@@ -1890,11 +1995,13 @@ fn low_disk_holds_a_catch_up_too() {
     free.store(30_000_000_000, Ordering::SeqCst);
     site.catch_up_autopilot();
     assert_eq!(launches_of(&site, 8), 1, "{}", get_json(&site, AUTOPILOT));
+
     let view = get_json(&site, AUTOPILOT);
     assert!(
         view.get("catchUpHeld").is_none(),
         "launched, it is held no more: {view}"
     );
+
     let runner = site.runner_for_repo(&repo.root).unwrap();
     wait_until_completed(&runner, 8);
 }
@@ -1905,9 +2012,11 @@ fn low_disk_holds_a_catch_up_too() {
 fn a_disk_hold_is_said_while_another_volume_has_room() {
     let short = TempRepo::new("autopilot-disk-short");
     short.write("a.txt", "short volume\n");
+
     let roomy = TempRepo::new("autopilot-disk-roomy");
     roomy.write("b.txt", "roomy volume\n");
     roomy.commit();
+
     let (site, _nudges) = run_site(&short, "cancel");
     enable_autopilot(&site, &[]);
     autopilot_limits(&site, 4, false);
@@ -1919,7 +2028,9 @@ fn a_disk_hold_is_said_while_another_volume_has_room() {
                 ..crate::run::TestDisk::default()
             });
     }
+
     pause_autopilot(&site, true);
+
     // The held one first, so the launch that finds room comes after it.
     for (repo, number) in [(&short, 31), (&roomy, 32)] {
         let path = repo.root.to_string_lossy().into_owned();
@@ -1930,6 +2041,7 @@ fn a_disk_hold_is_said_while_another_volume_has_room() {
             std::slice::from_ref(&item),
         );
     }
+
     pause_autopilot(&site, false);
 
     site.drain_pending_autopilot();
@@ -1948,6 +2060,7 @@ fn sample_urgent_issue(repo_path: &str, number: u64, title: &str) -> crate::hub:
     let mut item = sample_auto_issue(repo_path, number, title);
     item.labels.clear();
     item.priority = crate::hub::Priority::P0;
+
     item
 }
 
@@ -1979,6 +2092,7 @@ fn a_second_plan_waits_for_the_first_one_s_gate_and_other_work_does_not() {
     let (site, nudges) = run_site(&repo, "pipeline");
     enable_autopilot(&site, &[]);
     autopilot_limits(&site, 2, true);
+
     let path = repo.root.to_string_lossy().into_owned();
     let runner = site.runner_for_repo(&repo.root).unwrap();
 
@@ -1986,6 +2100,7 @@ fn a_second_plan_waits_for_the_first_one_s_gate_and_other_work_does_not() {
     let view = autopilot_sees(&site, &first);
     assert_eq!(view["entries"][0]["rule"], "planIssue", "{view}");
     assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
+
     let gated = view["entries"][0]["pipelineId"]
         .as_str()
         .unwrap()
@@ -2006,8 +2121,10 @@ fn a_second_plan_waits_for_the_first_one_s_gate_and_other_work_does_not() {
         "{view}"
     );
     assert_eq!(view["pendingCount"], 1, "{view}");
+
     // Tried again while the gate waits, it waits on, and is not written down again.
     assert!(site.drain_pending_autopilot(), "still waiting");
+
     let again = get_json(&site, AUTOPILOT);
     assert_eq!(again["entries"], view["entries"]);
     assert_eq!(again["pendingCount"], 1, "{again}");
@@ -2025,9 +2142,11 @@ fn a_second_plan_waits_for_the_first_one_s_gate_and_other_work_does_not() {
     assert_eq!(status, StatusCode::OK, "{body}");
     wait_for_pipeline_status(&site, &nudges, &gated, "completed");
     assert!(!site.drain_pending_autopilot(), "nothing waits");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["entries"][0]["number"], 302, "{view}");
     assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
+
     let next = view["entries"][0]["pipelineId"]
         .as_str()
         .unwrap()
@@ -2062,6 +2181,7 @@ fn a_plan_approved_beside_autopilot_s_pipeline_runs_and_holds_the_next_launch() 
     set_agents(&site, &[("Fake", &fake_agent("cancel"))], "Fake");
     enable_autopilot(&site, &[]);
     autopilot_limits(&site, 3, false);
+
     let path = repo.root.to_string_lossy().into_owned();
     let view = autopilot_sees(&site, &sample_auto_issue(&path, 101, "Fix typo in tooltip"));
     assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
@@ -2089,9 +2209,11 @@ fn a_plan_approved_beside_autopilot_s_pipeline_runs_and_holds_the_next_launch() 
 fn a_launch_that_finds_the_owner_lock_busy_waits_in_the_queue() {
     let repo_a = TempRepo::new("autopilot-owner-open");
     repo_a.write("a.txt", "open repo\n");
+
     let repo_b = TempRepo::new("autopilot-owner-bg");
     repo_b.write("b.txt", "background repo\n");
     repo_b.commit();
+
     let (site, _nudges) = run_site(&repo_a, "writes");
     enable_autopilot(&site, &[]);
 
@@ -2099,6 +2221,7 @@ fn a_launch_that_finds_the_owner_lock_busy_waits_in_the_queue() {
     // at it would for a moment.
     let owners = repo_b.root.join(".git/postil/owners");
     std::fs::create_dir_all(&owners).unwrap();
+
     let blocker =
         std::fs::File::create(owners.join(format!("{}.lock", std::process::id()))).unwrap();
     blocker.try_lock().unwrap();
@@ -2127,6 +2250,7 @@ fn a_launch_that_finds_the_owner_lock_busy_waits_in_the_queue() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 0, "{view}");
     assert_eq!(view["entries"][0]["outcome"], "launched", "{view}");
@@ -2137,9 +2261,11 @@ fn a_launch_that_finds_the_owner_lock_busy_waits_in_the_queue() {
 fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
     let repo_a = TempRepo::new("autopilot-drain-open");
     repo_a.write("a.txt", "open repo\n");
+
     let repo_b = TempRepo::new("autopilot-drain-bg");
     repo_b.write("b.txt", "background repo\n");
     repo_b.commit();
+
     let repo_c = TempRepo::new("autopilot-drain-gone");
     repo_c.write("c.txt", "a repository no longer monitored\n");
     repo_c.commit();
@@ -2198,6 +2324,7 @@ fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
             "#{number}'s drop is recorded: {view}"
         );
     }
+
     assert_eq!(runner_b.pipelines().len(), 1);
     assert!(
         site.runner_for_repo(&repo_c.root)
@@ -2237,6 +2364,7 @@ fn draining_drops_a_deferred_item_that_is_gone_or_has_moved_on() {
         "{}",
         get_json(&site, AUTOPILOT)
     );
+
     let deadline = Instant::now() + WAIT;
     while runner_b.pipelines().iter().any(|p| p.status.is_active()) {
         assert!(Instant::now() < deadline, "{:?}", runner_b.pipelines());
@@ -2264,6 +2392,7 @@ fn revising_at_the_plan_gate_plans_again_with_the_feedback() {
         .as_str()
         .unwrap()
         .to_owned();
+
     let revise = "postil://localhost/api/lane/gate/revise";
 
     // Not at the gate yet, or with nothing to say: refused, and nothing changes.
@@ -2271,6 +2400,7 @@ fn revising_at_the_plan_gate_plans_again_with_the_feedback() {
     let (status, body) = post(&site, revise, &blank);
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("provide revision feedback"), "{body}");
+
     let gated = wait_for_pipeline_status(&site, &nudges, &id, "awaitingGate");
     let first_runs: Vec<String> = gated["stages"]
         .as_array()
@@ -2299,14 +2429,17 @@ fn revising_at_the_plan_gate_plans_again_with_the_feedback() {
             "the first plan's run {run} is kept in the history: {again}"
         );
     }
+
     let plan_run = again["stages"][0]["runId"].as_str().unwrap();
     assert!(!first_runs.iter().any(|run| run == plan_run), "{again}");
+
     let run = get_json(&site, &format!("{RUN}?id={plan_run}"));
     let prompt = run["prompt"].as_str().unwrap();
     assert!(
         prompt.contains("Revision feedback from the engineer on your previous plan:\nKeep the public API as it is.\n"),
         "{prompt}"
     );
+
     // The planner that plans again is a fresh agent: it is given the plan the feedback is
     // about and what the judge said of it, as data, before the feedback.
     let plan_at = prompt.find("Previous plan:\n\n```text\nSummary: Refactor locks\n");
@@ -2321,9 +2454,11 @@ fn revising_at_the_plan_gate_plans_again_with_the_feedback() {
         prompt.contains("1. [src/run.rs] Split slot lock"),
         "{prompt}"
     );
+
     // The first planner had no plan to revise.
     let first = get_json(&site, &format!("{RUN}?id={}", first_runs[0]));
     assert!(!first["prompt"].as_str().unwrap().contains("Previous plan"));
+
     // The new plan is the gate's now, and the one it revised stays for a retry until a plan
     // is approved.
     assert_eq!(again["revisedPlan"]["plan"]["summary"], "Refactor locks");
@@ -2335,6 +2470,7 @@ fn revising_at_the_plan_gate_plans_again_with_the_feedback() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let approved: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(approved.get("revisedPlan").is_none(), "{approved}");
+
     let (status, body) = post(&site, revise, &feedback);
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body.contains("is not waiting at the Plan Gate"), "{body}");
@@ -2345,9 +2481,11 @@ fn revising_at_the_plan_gate_plans_again_with_the_feedback() {
 fn a_repository_autopilot_pooled_keeps_its_one_runner_when_it_is_opened() {
     let repo_a = TempRepo::new("pool-one-runner-a");
     repo_a.write("a.txt", "open repo\n");
+
     let repo_b = TempRepo::new("pool-one-runner-b");
     repo_b.write("b.txt", "background repo\n");
     repo_b.commit();
+
     let (site, _nudges) = run_site(&repo_a, "writes");
 
     let pooled = site.runner_for_repo(&repo_b.root).unwrap();
@@ -2363,16 +2501,19 @@ fn a_repository_autopilot_pooled_keeps_its_one_runner_when_it_is_opened() {
         &open_request(&repo_b.root),
     );
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let open = site.runner().unwrap();
     assert!(
         Arc::ptr_eq(&pooled, &open),
         "opening the repository takes the pooled runner rather than making a second"
     );
+
     let canonical = std::fs::canonicalize(&repo_b.root).unwrap();
     assert!(
         !lock(&site.background_projects).contains_key(&canonical),
         "the opened repository left the pool"
     );
+
     let open_again = site.runner_for_repo(&repo_b.root).unwrap();
     assert!(
         Arc::ptr_eq(&open, &open_again),
@@ -2394,6 +2535,7 @@ fn background_services_listen_to_the_hub_and_its_scheduler_stops_at_shutdown() {
     assert_eq!(site.hub.background_state(), (true, true));
 
     site.shutdown();
+
     // The scheduler is in its first grace period: told to stop, it ends at once.
     let deadline = Instant::now() + WAIT;
     while site.hub.background_state().0 {
@@ -2428,8 +2570,10 @@ fn a_ci_fix_with_no_log_is_told_the_failing_checks() {
         details_url: format!("https://github.com/o/r/actions/runs/1/job/{name}"),
         workflow_name: "ci".to_owned(),
     };
+
     let mut pr = sample_auto_issue("/r", 7, "t");
     pr.kind = WorkKind::PullRequest;
+
     // A commit status: its state in `status`, no conclusion, no workflow, no link.
     let status = crate::github::GhCheck {
         name: "ci/circle\nci".to_owned(),
@@ -2453,6 +2597,7 @@ fn a_ci_fix_with_no_log_is_told_the_failing_checks() {
          ````\n- ci / test ```: FAILURE https://github.com/o/r/actions/runs/1/job/test ```\n\
          - ci/circle ci: ERROR\n````"
     );
+
     // A fix that pushes is told the log when there is one, else the checks; a plan that only
     // reads, neither.
     let mut plan = crate::autopilot::AutopilotPlan {
@@ -2486,6 +2631,7 @@ fn a_ci_fix_with_no_log_is_told_the_failing_checks() {
     assert!(told.contains("- ci / job 29: FAILURE"), "{told}");
     assert!(!told.contains("job 30"), "{told}");
     assert!(told.contains("\n…and 2 more\n"), "{told}");
+
     // Exactly as many as are listed: all of them, and no "more".
     pr.checks.truncate(30);
     let told = crate::site::autopilot::failing_checks_for_prompt(&pr).unwrap();
@@ -2533,10 +2679,12 @@ fn a_writable_pr_run_is_told_the_ci_failure_the_hub_read() {
             request.extra_instructions.as_deref(),
             Some("Fix the failing CI checks on PR #7.")
         );
+
         // With the head it was read at, for the start to check against its own.
         if request.ci_context.is_some() {
             assert_eq!(request.ci_context_head.as_deref(), Some("aaa"));
         }
+
         request.ci_context
     };
     // With no log read, the failing checks; a body sent along does not keep the Hub unasked.
@@ -2544,7 +2692,9 @@ fn a_writable_pr_run_is_told_the_ci_failure_the_hub_read() {
         let told = request(true, body, None).unwrap();
         assert!(told.contains("- ci / test: FAILURE\n"), "{told}");
     }
+
     assert_eq!(request(false, "", None), None, "a read-only review");
+
     // Once the Hub read the failing job's log, the log, unless the run starts from another
     // commit than the one it was read for.
     pr.ci_failure_excerpt = Some("error: boom".to_owned());
@@ -2556,11 +2706,13 @@ fn a_writable_pr_run_is_told_the_ci_failure_the_hub_read() {
             "{told}"
         );
     }
+
     let told = request(true, "", Some("bbb")).unwrap();
     assert!(
         told.contains("ci / test") && !told.contains("boom"),
         "{told}"
     );
+
     // Run again and passed: nothing to fix, and the old log is not sent.
     pr.checks[0].conclusion = "SUCCESS".to_owned();
     site.hub.seed_snapshot(&path, vec![pr]);
@@ -2604,6 +2756,7 @@ fn autopilot_stops_fixing_ci_on_a_pull_request_after_its_last_try() {
     pr.url = "https://github.com/org/bg-b/pull/7".to_owned();
     pr.checks_state = Some("failing".to_owned());
     pr.author = "alice".to_owned();
+
     // Each earlier fix pushed a new head, and CI failed on every one.
     for n in 0..crate::autopilot::MAX_CI_FIXES {
         pr.revision = format!("2026-11-0{}T10:00:00Z", n + 1);
@@ -2617,8 +2770,10 @@ fn autopilot_stops_fixing_ci_on_a_pull_request_after_its_last_try() {
             },
         );
     }
+
     pr.revision = "2026-12-01T10:00:00Z".to_owned();
     site.hub.seed_snapshot(&path, vec![pr.clone()]);
+
     let mut failed = sample_opened_event("ev-ci-again", &pr);
     failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
     site.autopilot.set_gh_user("github.com", Some("alice"));
@@ -2651,6 +2806,7 @@ fn closing_the_window_does_not_wait_for_a_ci_fix_s_log() {
     .unwrap();
     fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(gh.join("hold"), "").unwrap();
+
     let (site, _nudges) = super::pipeline::site_with(&repo, "echo", std::slice::from_ref(&gh));
     let mut settings = get_json(&site, SETTINGS)["settings"].clone();
     settings["autopilot"]["enabled"] = serde_json::json!(true);
@@ -2668,11 +2824,13 @@ fn closing_the_window_does_not_wait_for_a_ci_fix_s_log() {
         let processing = scope.spawn(|| {
             site.process_autopilot_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
         });
+
         let deadline = Instant::now() + WAIT;
         while !gh.join("started").exists() {
             assert!(Instant::now() < deadline, "the log was never asked for");
             std::thread::sleep(Duration::from_millis(10));
         }
+
         let closing = Instant::now();
         site.shutdown();
         assert!(
@@ -2683,6 +2841,7 @@ fn closing_the_window_does_not_wait_for_a_ci_fix_s_log() {
         fs::remove_file(gh.join("hold")).unwrap();
         processing.join().unwrap();
     });
+
     // Closed while the log was fetched: nothing was launched.
     assert_eq!(get_json(&site, AUTOPILOT)["entries"], serde_json::json!([]));
 }
@@ -2704,6 +2863,7 @@ fn closing_waits_for_no_launch_and_opens_no_project_after() {
         closing.elapsed()
     );
     drop(launching);
+
     let late = site.runner_for_repo(&other.root);
     let refused = late.unwrap_err();
     assert!(matches!(refused, Error::Closing(_)), "{refused:?}");
@@ -2725,6 +2885,7 @@ fn hub_events_that_come_in_after_shutdown_fetch_nothing() {
     )
     .unwrap();
     fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+
     let (site, _nudges) = super::pipeline::site_with(&repo, "echo", std::slice::from_ref(&gh));
     let path = repo.root.to_string_lossy().into_owned();
     let mut pr = sample_auto_issue(&path, 7, "Speed up the sync");
@@ -2739,19 +2900,23 @@ fn hub_events_that_come_in_after_shutdown_fetch_nothing() {
     }];
     let mut failed = sample_opened_event("ev-ci", &pr);
     failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
+
     let calls = gh.join("calls");
 
     // Open: the failed run's log is asked for.
     site.handle_hub_events(std::slice::from_ref(&failed), std::slice::from_ref(&pr));
+
     let deadline = Instant::now() + WAIT;
     while !calls.exists() {
         assert!(Instant::now() < deadline, "the log was never asked for");
         std::thread::sleep(Duration::from_millis(20));
     }
+
     std::thread::sleep(Duration::from_millis(200));
     fs::remove_file(&calls).unwrap();
 
     site.shutdown();
+
     // Use a distinct Actions run id so this check cannot collide with the first fetch's
     // `CI_FETCHES` deduplication key even if the detached thread has not exited yet.
     pr.checks[0].details_url = "https://github.com/org/bg-b/actions/runs/43".to_owned();
@@ -2776,6 +2941,7 @@ fn failing_ci_pr(path: &str, number: u64) -> crate::hub::HubItem {
         details_url: "https://github.com/org/bg-b/actions/runs/42/job/1".to_owned(),
         workflow_name: "test".to_owned(),
     }];
+
     pr
 }
 
@@ -2794,12 +2960,14 @@ fn site_logging_gh(repo: &TempRepo, enabled: bool) -> (Site, PathBuf) {
     )
     .unwrap();
     fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+
     let (site, _nudges) = super::pipeline::site_with(repo, "echo", std::slice::from_ref(&gh));
     let mut settings = get_json(&site, SETTINGS)["settings"].clone();
     settings["autopilot"]["enabled"] = serde_json::json!(enabled);
     settings["autopilot"]["autoFixMyFailingCi"] = serde_json::json!(true);
     let (status, reply) = save(&site, &settings.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     (site, gh)
 }
 
@@ -2824,6 +2992,7 @@ fn asks_gh_before_the_lock(site: &Site, gh: &Path, wanted: &str, work: impl FnOn
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+
         site.autopilot.set_paused(true);
         drop(held);
         working.join().unwrap();
@@ -2835,14 +3004,17 @@ fn a_ci_fix_s_log_is_read_before_autopilot_s_lock_for_the_pull_request_that_fail
     let repo = TempRepo::new("autopilot-ci-log-before-lock");
     let (site, gh) = site_logging_gh(&repo, true);
     site.autopilot.set_gh_user("github.com", Some("alice"));
+
     let path = repo.root.to_string_lossy().into_owned();
     // Another pull request first, which did not fail: the log is read for the one that did.
     let mut passing = failing_ci_pr(&path, 8);
     passing.checks_state = Some("passing".to_owned());
     passing.checks.clear();
+
     let failing = failing_ci_pr(&path, 7);
     let mut failed = sample_opened_event("ev-ci", &failing);
     failed.event_kind = crate::hub::HubEventKind::PrCiFailed;
+
     let items = [passing, failing];
 
     asks_gh_before_the_lock(&site, &gh, "run view 42", || {
@@ -2889,6 +3061,7 @@ fn an_event_with_autopilot_off_asks_gh_nothing() {
 #[test]
 fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
     use crate::usage::quota::{QuotaFetch, QuotaPoller, QuotaReport, QuotaStatus, QuotaWindow};
+
     let repo = TempRepo::new("autopilot-quota");
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
@@ -2918,6 +3091,7 @@ fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
     poller.join_probes();
     let site = site.with_quota_poller(poller);
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 6, "Fix the typo");
     site.hub.seed_snapshot(&path, vec![issue.clone()]);
@@ -2928,6 +3102,7 @@ fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
     );
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
+
     let entry = &view["entries"][0];
     assert_eq!(entry["outcome"], "deferredQuota", "{view}");
     assert_eq!(
@@ -2940,6 +3115,7 @@ fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
 /// Autopilot on, with issue `number` of `repo` in the Hub.
 fn site_over_quota(repo: &TempRepo, numbers: &[u64]) -> (Site, Vec<crate::hub::HubItem>) {
     use crate::usage::quota::{QuotaFetch, QuotaPoller, QuotaReport, QuotaStatus, QuotaWindow};
+
     let (site, _nudges) = run_site(repo, "writes");
     let now = crate::usage::now_secs();
     let poller = QuotaPoller::new(move |_, _| QuotaReport {
@@ -2964,12 +3140,14 @@ fn site_over_quota(repo: &TempRepo, numbers: &[u64]) -> (Site, Vec<crate::hub::H
     poller.join_probes();
     let site = site.with_quota_poller(poller);
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issues: Vec<_> = numbers
         .iter()
         .map(|&number| sample_auto_issue(&path, number, &format!("Fix typo {number}")))
         .collect();
     site.hub.seed_snapshot(&path, issues.clone());
+
     (site, issues)
 }
 
@@ -2991,6 +3169,7 @@ fn a_launch_held_for_the_quota_keeps_its_place_and_time_and_the_sheet_says_why()
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
     let since = view["pending"][0]["queuedAt"].as_u64().unwrap();
+
     assert_eq!(
         view["quotaHolds"],
         serde_json::json!([{ "agent": "Fake", "unknown": false, "detail": "at 93% (limit 80%)" }]),
@@ -3001,6 +3180,7 @@ fn a_launch_held_for_the_quota_keeps_its_place_and_time_and_the_sheet_says_why()
         assert!(site.drain_pending_autopilot(), "still waits");
         assert_eq!(site.autopilot.pending_len(), 1, "never out of the queue");
     }
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
     assert_eq!(view["pending"][0]["queuedAt"], since, "{view}");
@@ -3044,6 +3224,7 @@ fn a_catch_up_held_for_the_quota_does_not_wake_the_scheduler_again() {
     assert!(site.drain_pending_autopilot(), "#6 still waits");
     assert!(!site.hub.take_wake());
     assert_eq!(said_of(&site, 7), [], "a catch-up records no wait");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(
         view["quotaHolds"][0]["agent"], "Fake",
@@ -3056,6 +3237,7 @@ fn a_catch_up_held_for_the_quota_does_not_wake_the_scheduler_again() {
 #[test]
 fn a_hold_for_a_quota_not_known_says_what_its_check_said_and_when_it_is_made_again() {
     use crate::usage::quota::{QuotaFetch, QuotaPoller, QuotaReport};
+
     let repo = TempRepo::new("autopilot-quota-unknown");
     let (site, _nudges) = run_site(&repo, "writes");
     let poller = QuotaPoller::new(|_, _| {
@@ -3074,6 +3256,7 @@ fn a_hold_for_a_quota_not_known_says_what_its_check_said_and_when_it_is_made_aga
         hold.detail,
         "its last check failed: usage endpoint rate-limited (HTTP 429)"
     );
+
     let at = hold.retry_at.expect("when it is checked again");
     assert!(at > crate::usage::now_secs() + 14 * 60, "{at}");
 
@@ -3096,8 +3279,10 @@ fn a_hub_change_nudges_the_hub_s_signal_and_not_the_runs() {
         let notify: Notify = Arc::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
         });
+
         (count, notify)
     };
+
     let repo = TempRepo::new("hub-own-nudge");
     let (runs, run_changed) = counter();
     let (hubs, hub_changed) = counter();
@@ -3118,6 +3303,7 @@ fn a_hub_change_nudges_the_hub_s_signal_and_not_the_runs() {
     pr.is_draft = true;
     site.hub.seed_snapshot(&path, vec![pr]);
     site.hub.mark_ready(&path, "7");
+
     // Once for the item, and once for the event raised of it in the feed.
     assert_eq!(hubs.load(Ordering::SeqCst), 3);
     assert_eq!(runs.load(Ordering::SeqCst), 0, "no run changed");
@@ -3132,9 +3318,11 @@ fn a_retry_that_leaves_a_plan_waiting_as_it_did_does_not_nudge_the_hub() {
 
     let repo_a = TempRepo::new("autopilot-quiet-retry-open");
     repo_a.write("a.txt", "open repo\n");
+
     let repo_b = TempRepo::new("autopilot-quiet-retry-bg");
     repo_b.write("b.txt", "background repo\n");
     repo_b.commit();
+
     let hubs = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&hubs);
     let hub_changed: Notify = Arc::new(move || {
@@ -3150,23 +3338,28 @@ fn a_retry_that_leaves_a_plan_waiting_as_it_did_does_not_nudge_the_hub() {
     // The launch cannot have this process's owner lock on repository B, so the plan waits.
     let owners = repo_b.root.join(".git/postil/owners");
     std::fs::create_dir_all(&owners).unwrap();
+
     let blocker =
         std::fs::File::create(owners.join(format!("{}.lock", std::process::id()))).unwrap();
     blocker.try_lock().unwrap();
+
     let bg_path = repo_b.root.to_string_lossy().into_owned();
     let item = sample_auto_issue(&bg_path, 301, "Fix typo in tooltip");
     site.hub.seed_snapshot(&bg_path, vec![item.clone()]);
+
     let before = hubs.load(Ordering::SeqCst);
     site.process_autopilot_events(
         &[sample_opened_event("ev-301", &item)],
         std::slice::from_ref(&item),
     );
+
     let deferred = hubs.load(Ordering::SeqCst);
     assert!(deferred > before, "the deferral is news");
 
     for _ in 0..2 {
         assert!(site.drain_pending_autopilot(), "still waits");
     }
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
     assert_eq!(view["entries"].as_array().unwrap().len(), 1, "{view}");
@@ -3183,9 +3376,11 @@ fn a_plan_that_joins_the_queue_with_nothing_recorded_nudges_the_hub() {
 
     let repo_a = TempRepo::new("autopilot-queue-joined-open");
     repo_a.write("a.txt", "open repo\n");
+
     let repo_b = TempRepo::new("autopilot-queue-joined-bg");
     repo_b.write("b.txt", "background repo\n");
     repo_b.commit();
+
     let hubs = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&hubs);
     let hub_changed: Notify = Arc::new(move || {
@@ -3201,9 +3396,11 @@ fn a_plan_that_joins_the_queue_with_nothing_recorded_nudges_the_hub() {
     // The launch cannot have this process's owner lock on repository B, so the plan waits.
     let owners = repo_b.root.join(".git/postil/owners");
     std::fs::create_dir_all(&owners).unwrap();
+
     let blocker =
         std::fs::File::create(owners.join(format!("{}.lock", std::process::id()))).unwrap();
     blocker.try_lock().unwrap();
+
     let bg_path = repo_b.root.to_string_lossy().into_owned();
     let item = sample_auto_issue(&bg_path, 302, "Fix typo in tooltip");
     site.hub.seed_snapshot(&bg_path, vec![item.clone()]);
@@ -3211,9 +3408,11 @@ fn a_plan_that_joins_the_queue_with_nothing_recorded_nudges_the_hub() {
         &[sample_opened_event("ev-302", &item)],
         std::slice::from_ref(&item),
     );
+
     // The history holds the deferral, as it would with another window's read in; the queue
     // does not hold the plan.
     assert_eq!(site.autopilot.take_pending().len(), 1);
+
     let before = hubs.load(Ordering::SeqCst);
     site.process_autopilot_events(
         &[sample_opened_event("ev-302-again", &item)],
@@ -3533,6 +3732,7 @@ fn hub_close_issue_closes_on_github_posts_comment_and_prunes_cache() {
         "https://github.com/owner/repo/issues/42#issuecomment-999"
     );
     assert!(reply["commentError"].is_null());
+
     let remaining: Vec<u64> = reply["hub"]["items"]
         .as_array()
         .unwrap()
@@ -3544,6 +3744,7 @@ fn hub_close_issue_closes_on_github_posts_comment_and_prunes_cache() {
         fs::read_to_string(gh.join("comment.md")).unwrap(),
         comment_text
     );
+
     let calls = fs::read_to_string(gh.join("calls")).unwrap();
     assert!(
         calls.contains("issue close 42 --reason completed"),
@@ -3553,6 +3754,7 @@ fn hub_close_issue_closes_on_github_posts_comment_and_prunes_cache() {
 
     // 2. If close succeeds and comment fails, issue is still pruned and commentError is reported.
     fs::write(gh.join("fail-comment"), "").unwrap();
+
     let (status, body) = post(
         &site,
         close_url,
@@ -3613,6 +3815,7 @@ fn evaluated_issue(repo_path: &str, number: u64, revision: Option<&str>) -> crat
         duplicate_of: None,
     });
     item.ai_evaluation.as_mut().unwrap().issue_revision = read_at;
+
     item
 }
 
@@ -3674,6 +3877,7 @@ fn a_planning_turn_is_told_the_hub_s_fresh_evaluation_of_its_issue() {
         // The run's prompt is in its log from its start.
         let run = turned["activeRunId"].as_str().unwrap();
         let run = get_json(&site, &format!("{RUN}?id={run}"));
+
         run["prompt"].as_str().unwrap().to_owned()
     };
     let fresh = turn_prompt(511);
@@ -3691,6 +3895,7 @@ fn a_planning_turn_is_told_the_hub_s_fresh_evaluation_of_its_issue() {
         ),
         "{fresh}"
     );
+
     let stale = turn_prompt(512);
     assert!(!stale.contains("Earlier Evaluation"), "{stale}");
     assert!(!stale.contains("parse.rs"), "{stale}");
@@ -3713,6 +3918,7 @@ fn a_pipeline_is_told_the_hub_s_fresh_evaluation_of_its_issue() {
             evaluated(502, Some("an older revision")),
         ],
     );
+
     let request = |number: u64| {
         serde_json::json!({
             "lane": "easy",
@@ -3739,6 +3945,7 @@ fn a_pipeline_is_told_the_hub_s_fresh_evaluation_of_its_issue() {
             "considerations": ["src/parse.rs holds the unwrap"],
         })
     );
+
     let id = started["id"].as_str().unwrap();
     let done = wait_for_pipeline_status(&site, &nudges, id, "completed");
     let run = get_json(
@@ -3792,9 +3999,11 @@ fn site_reviewing(
     let (status, reply) = save(&site, &settings.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
     site.autopilot.set_gh_user("github.com", Some("alice"));
+
     let path = repo.root.to_string_lossy().into_owned();
     let mut pr = failing_ci_pr(&path, 7);
     pr.labels.clear();
+
     // A commit the repository holds, as a review starts from the pull request's.
     pr.head_oid = Repo::open(&repo.root).unwrap().head().unwrap();
     if failing {
@@ -3803,7 +4012,9 @@ fn site_reviewing(
         pr.checks_state = Some("passing".to_owned());
         pr.checks.clear();
     }
+
     site.hub.seed_snapshot(&path, vec![pr.clone()]);
+
     (repo, site, pr)
 }
 
@@ -3812,6 +4023,7 @@ fn pr_event(pr: &crate::hub::HubItem, kind: crate::hub::HubEventKind) -> crate::
     let mut event = sample_opened_event("ev-pr", pr);
     event.event_kind = kind;
     kind.summary().clone_into(&mut event.summary);
+
     event
 }
 
@@ -3843,8 +4055,10 @@ fn ci_fix_plan() -> crate::autopilot::AutopilotPlan {
 #[test]
 fn a_review_waits_while_a_fix_of_the_failing_checks_is_queued_and_launches_without_one() {
     use crate::hub::HubEventKind::{PrCiFailed, PrUpdated};
+
     let (_repo, site, pr) = site_reviewing("autopilot-review-behind-fix", true, true);
     site.autopilot.set_gh_user("github.com", None);
+
     let mut failed = pr_event(&pr, PrCiFailed);
     failed.id = "ev-ci".to_owned();
     site.process_autopilot_events(
@@ -3853,6 +4067,7 @@ fn a_review_waits_while_a_fix_of_the_failing_checks_is_queued_and_launches_witho
     );
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(review_outcomes(&site), ["deferredCiFix"], "{view}");
+
     let detail = view["entries"][0]["detail"].as_str().unwrap();
     assert_eq!(
         detail,
@@ -3879,6 +4094,7 @@ fn a_review_waits_while_a_fix_of_the_failing_checks_is_queued_and_launches_witho
 fn a_review_waits_for_the_last_fix_allowed() {
     use crate::autopilot::{AutopilotOutcome, AutopilotRecord, AutopilotRule, MAX_CI_FIXES};
     use crate::hub::HubEventKind::PrUpdated;
+
     let (_repo, site, pr) = site_reviewing("autopilot-review-last-fix", true, true);
     for n in 0..MAX_CI_FIXES {
         let mut earlier = pr.clone();
@@ -3893,6 +4109,7 @@ fn a_review_waits_for_the_last_fix_allowed() {
             },
         );
     }
+
     assert!(
         site.autopilot
             .out_of_tries(&pr, AutopilotRule::FixFailingCi)
@@ -3908,9 +4125,11 @@ fn a_review_waits_for_the_last_fix_allowed() {
 #[test]
 fn a_queued_review_waits_for_the_fix_queued_after_it() {
     use crate::hub::HubEventKind::PrUpdated;
+
     let (_repo, site, pr) = site_reviewing("autopilot-review-queued", true, false);
     pause_autopilot(&site, true);
     site.process_autopilot_events(&[pr_event(&pr, PrUpdated)], std::slice::from_ref(&pr));
+
     let mut failed = pr.clone();
     failed.checks_state = Some("failing".to_owned());
     failed.settled_checks =
@@ -3928,6 +4147,7 @@ fn a_queued_review_waits_for_the_fix_queued_after_it() {
 fn a_review_launches_when_no_fix_of_the_failing_checks_is_coming() {
     use crate::autopilot::{AutopilotOutcome, AutopilotRecord, AutopilotRule};
     use crate::hub::HubEventKind::PrUpdated;
+
     let review = |name: &str,
                   fixes_ci: bool,
                   failing: bool,
@@ -3942,6 +4162,7 @@ fn a_review_launches_when_no_fix_of_the_failing_checks_is_coming() {
             get_json(&site, AUTOPILOT)
         );
     };
+
     let nothing = |_: &Site, _: &crate::hub::HubItem| {};
     let fix_recorded = |outcome: AutopilotOutcome| {
         move |site: &Site, pr: &crate::hub::HubItem| {
@@ -3956,13 +4177,16 @@ fn a_review_launches_when_no_fix_of_the_failing_checks_is_coming() {
             );
         }
     };
+
     // The rule is off, or was turned on after the checks failed: no fix was planned.
     review("autopilot-review-no-fix-rule", false, true, &nothing);
     review("autopilot-review-rule-on-after", true, true, &nothing);
+
     // Someone else's pull request, which the rule does not fix.
     review("autopilot-review-not-mine", true, true, &|site, _| {
         site.autopilot.set_gh_user("github.com", Some("bob"));
     });
+
     // A fix of this commit ran and ended with nothing to push, or was refused.
     review(
         "autopilot-review-fix-ended",
@@ -3976,6 +4200,7 @@ fn a_review_launches_when_no_fix_of_the_failing_checks_is_coming() {
         true,
         &fix_recorded(AutopilotOutcome::SkippedActivePipeline),
     );
+
     // The checks pass.
     review("autopilot-review-passing", true, false, &nothing);
 }
@@ -3985,6 +4210,7 @@ fn a_review_launches_when_no_fix_of_the_failing_checks_is_coming() {
 #[test]
 fn a_review_waits_for_checks_still_running_and_launches_once_they_settle() {
     use crate::hub::HubEventKind::PrReadyForReview;
+
     let (_repo, site, mut pr) = site_reviewing("autopilot-review-checks-running", true, false);
     pr.checks_state = Some("pending".to_owned());
     site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
@@ -4012,9 +4238,11 @@ fn a_review_waits_for_checks_still_running_and_launches_once_they_settle() {
 #[test]
 fn a_review_waits_for_running_checks_no_longer_than_the_hold() {
     use crate::hub::HubEventKind::PrReadyForReview;
+
     let (_repo, site, mut pr) = site_reviewing("autopilot-review-checks-hold", true, false);
     pr.checks_state = Some("pending".to_owned());
     site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+
     let ready = pr_event(&pr, PrReadyForReview);
     site.process_autopilot_events(std::slice::from_ref(&ready), std::slice::from_ref(&pr));
     assert_eq!(review_outcomes(&site), ["deferredChecks"]);
@@ -4104,6 +4332,7 @@ fn site_with_two_issues_and_agent(name: &str, scenario: &str) -> (TempRepo, Site
     let (site, _nudges) = run_site(&repo, scenario);
     enable_autopilot(&site, &[]);
     triage_automatically(&site);
+
     let path = repo.root.to_string_lossy().into_owned();
     site.hub.seed_snapshot(
         &path,
@@ -4113,6 +4342,7 @@ fn site_with_two_issues_and_agent(name: &str, scenario: &str) -> (TempRepo, Site
         ],
     );
     evaluate_as(&site, &path, 13, None);
+
     (repo, site, path)
 }
 
@@ -4147,6 +4377,7 @@ fn an_issue_waits_for_its_evaluation_and_one_that_repeats_an_open_issue_is_left(
     // No evaluation of 14 yet: its implementation waits, said once however often retried.
     open_issue_event(&site, &path, 14);
     assert!(site.drain_pending_autopilot(), "it waits on");
+
     let waits = said_of(&site, 14);
     assert_eq!(waits.len(), 1, "{waits:?}");
     assert_eq!(waits[0].0, "deferredEvaluation");
@@ -4159,6 +4390,7 @@ fn an_issue_waits_for_its_evaluation_and_one_that_repeats_an_open_issue_is_left(
     // The evaluation names 13, open still: 14 is not built.
     evaluate_as(&site, &path, 14, Some(13));
     assert!(!site.drain_pending_autopilot());
+
     let left = said_of(&site, 14);
     assert_eq!(left[0].0, "skippedDuplicate", "{left:?}");
     assert_eq!(
@@ -4186,6 +4418,7 @@ fn an_issue_whose_evaluation_names_no_open_issue_is_built_after_it() {
 
     // It names 13, which closed meanwhile: nothing open is repeated.
     evaluate_as(&site, &path, 14, Some(13));
+
     let fourteen = site.hub.find_item(&path, WorkKind::Issue, 14).unwrap();
     site.hub.seed_snapshot(&path, vec![fourteen]);
     assert!(!site.drain_pending_autopilot());
@@ -4206,6 +4439,7 @@ fn a_queued_plan_that_starts_to_wait_for_its_evaluation_nudges_the_hub() {
 
     let repo = TempRepo::new("autopilot-evaluation-nudge");
     repo.write("a.txt", "a\n");
+
     let hubs = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&hubs);
     let signals = Signals {
@@ -4218,9 +4452,11 @@ fn a_queued_plan_that_starts_to_wait_for_its_evaluation_nudges_the_hub() {
     let site = agent_site(&repo, "cancel", signals);
     enable_autopilot(&site, &[]);
     triage_automatically(&site);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 14, "Fix typo in fee note");
     site.hub.seed_snapshot(&path, vec![issue.clone()]);
+
     let plan = crate::autopilot::AutopilotPlan {
         rule: crate::autopilot::AutopilotRule::ImplementEasyIssue,
         lane: crate::lane::Lane::Easy,
@@ -4228,6 +4464,7 @@ fn a_queued_plan_that_starts_to_wait_for_its_evaluation_nudges_the_hub() {
         human_gate: false,
         reason: "queued".to_owned(),
     };
+
     // Its evaluation is under way already, asked for when the issue was opened.
     assert!(site.request_issue_evaluation(&issue, None));
     site.autopilot.enqueue_pending(issue, plan);
@@ -4277,6 +4514,7 @@ fn an_issue_whose_evaluation_failed_is_built_without_it() {
         assert!(Instant::now() < deadline, "the evaluation never failed");
         std::thread::sleep(Duration::from_millis(50));
     }
+
     assert!(!site.drain_pending_autopilot());
     assert_eq!(
         said_of(&site, 14)[0].0,
@@ -4295,13 +4533,16 @@ fn a_plan_of_an_issue_that_repeats_an_open_one_is_not_made() {
     settings["autopilot"]["autoImplementLabel"] = serde_json::Value::Null;
     let (status, reply) = save(&site, &settings.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     let mut urgent = site.hub.find_item(&path, WorkKind::Issue, 14).unwrap();
     urgent.priority = crate::hub::Priority::P0;
+
     let thirteen = site.hub.find_item(&path, WorkKind::Issue, 13).unwrap();
     site.hub.seed_snapshot(&path, vec![thirteen, urgent]);
     evaluate_as(&site, &path, 14, Some(13));
 
     open_issue_event(&site, &path, 14);
+
     let said = said_of(&site, 14);
     assert_eq!(said.len(), 1, "{said:?}");
     assert_eq!(said[0].0, "skippedDuplicate");
@@ -4327,6 +4568,7 @@ fn site_reviewing_a_draft(name: &str, fixes_ci: bool) -> (TempRepo, Site, crate:
     assert_eq!(status, StatusCode::OK, "{reply}");
     pr.is_draft = true;
     site.hub.seed_snapshot(&pr.repo_path, vec![pr.clone()]);
+
     (repo, site, pr)
 }
 
@@ -4363,6 +4605,7 @@ fn opened_here_by(repo: &TempRepo, pr: &crate::hub::HubItem, agent: &str) {
     )
     .unwrap();
     fs::create_dir_all(opened.runs_dir()).unwrap();
+
     let header = serde_json::json!({
         "version": 10,
         "id": "R1",
@@ -4392,6 +4635,7 @@ fn review_agents(site: &Site) -> Vec<String> {
 #[test]
 fn a_draft_postil_opened_is_reviewed_by_another_agent_once_per_commit() {
     use crate::hub::HubEventKind::{PrOpened, PrReadyForReview, PrUpdated};
+
     let (repo, site, pr) = site_reviewing_a_draft("autopilot-review-draft", false);
     site.process_autopilot_events(&[pr_event(&pr, PrOpened)], std::slice::from_ref(&pr));
     assert!(review_outcomes(&site).is_empty(), "not Postil's draft");
@@ -4444,6 +4688,7 @@ fn a_draft_postil_opened_is_reviewed_by_another_agent_once_per_commit() {
 #[test]
 fn a_failed_review_deleted_from_the_list_does_not_count_at_its_commit() {
     use crate::hub::HubEventKind::{PrOpened, PrReadyForReview};
+
     let (repo, site, mut pr) = site_reviewing_a_draft("autopilot-review-deleted", false);
     // A pull request's revision, as the Hub makes it: when it changed, and its head commit.
     let head = pr.head_oid.clone().unwrap();
@@ -4452,18 +4697,21 @@ fn a_failed_review_deleted_from_the_list_does_not_count_at_its_commit() {
     opened_here_by(&repo, &pr, "Fake");
     site.process_autopilot_events(&[pr_event(&pr, PrOpened)], std::slice::from_ref(&pr));
     assert_eq!(review_outcomes(&site), ["launched"]);
+
     let runner = site.runner().unwrap();
     let review = runner
         .pipelines()
         .into_iter()
         .find(|p| p.kind == WorkKind::PullRequest && p.number == 7)
         .expect("the review of #7");
+
     let deadline = Instant::now() + 3 * WAIT;
     let ended = loop {
         let now = runner.pipeline(&review.id).expect("still listed");
         if !now.status.is_active() {
             break now;
         }
+
         assert!(Instant::now() < deadline, "the review never ended");
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -4474,6 +4722,7 @@ fn a_failed_review_deleted_from_the_list_does_not_count_at_its_commit() {
         "{:?}",
         ended.stages
     );
+
     let (status, reply) = post(
         &site,
         "postil://localhost/api/work/delete",
@@ -4519,6 +4768,7 @@ fn the_hub_s_review_of_a_pull_request_postil_opened_prefers_another_agent() {
     assert_eq!(plain["stages"][0]["agent"], "Fake");
 
     opened_here_by(&repo, &pr, "Fake");
+
     let second = preview(&format!("{middle}&number=7&url={}", pr.url));
     assert_eq!(second["authors"], serde_json::json!(["Fake"]));
     assert_eq!(
@@ -4529,6 +4779,7 @@ fn the_hub_s_review_of_a_pull_request_postil_opened_prefers_another_agent() {
         "another repository's #7"
     );
     assert_eq!(second["stages"][0]["agent"], "Other");
+
     // A fix writes to the pull request: no review of the author's work.
     let fix = preview(&format!("{middle}&number=7&writablePr=true"));
     assert_eq!(fix["authors"], serde_json::json!([]));
@@ -4548,6 +4799,7 @@ fn the_hub_s_review_of_a_pull_request_postil_opened_prefers_another_agent() {
         if !overrides.is_null() {
             body["stageOverrides"] = overrides;
         }
+
         let (status, reply) = post(&site, LANE_START, &body.to_string());
         assert_eq!(status, StatusCode::OK, "{reply}");
         let started: serde_json::Value = serde_json::from_str(&reply).unwrap();
@@ -4558,10 +4810,12 @@ fn the_hub_s_review_of_a_pull_request_postil_opened_prefers_another_agent() {
             .iter()
             .map(|stage| stage["agent"].as_str().unwrap().to_owned())
             .collect();
+
         (id, agents)
     };
     let (first, agents) = start("easy", serde_json::Value::Null);
     assert_eq!(agents, ["Other"]);
+
     // Ended, so #7 may be started again.
     let deadline = Instant::now() + 3 * WAIT;
     while site
@@ -4573,6 +4827,7 @@ fn the_hub_s_review_of_a_pull_request_postil_opened_prefers_another_agent() {
         assert!(Instant::now() < deadline, "the review never ended");
         std::thread::sleep(Duration::from_millis(20));
     }
+
     let (_, agents) = start("custom", serde_json::json!([{ "agent": "Fake" }]));
     assert_eq!(agents, ["Fake"], "the engineer's choice wins");
 }
@@ -4581,6 +4836,7 @@ fn the_hub_s_review_of_a_pull_request_postil_opened_prefers_another_agent() {
 pub(super) fn set_autopilot(site: &Site, change: impl FnOnce(&mut serde_json::Value)) {
     let mut settings = get_json(site, SETTINGS)["settings"].clone();
     change(&mut settings["autopilot"]);
+
     let (status, reply) = save(site, &settings.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
 }
@@ -4617,6 +4873,7 @@ fn an_issue_that_came_while_autopilot_was_off_is_built_once_it_is_turned_on() {
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
     turn_autopilot(&site, false);
+
     let path = repo.root.to_string_lossy().into_owned();
     let first = sample_auto_issue(&path, 24, "Fix the typo in the fee note");
     let second = sample_auto_issue(&path, 25, "Fix the typo in the tooltip");
@@ -4631,13 +4888,16 @@ fn an_issue_that_came_while_autopilot_was_off_is_built_once_it_is_turned_on() {
 
     turn_autopilot(&site, true);
     assert!(site.catch_up_autopilot(), "#25 is left for the next tick");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(launches_of(&site, 24), 1, "{view}");
     assert_eq!(said_of(&site, 25), [], "{view}");
     assert_eq!(view["pendingCount"], 0, "{view}");
+
     // While #24 runs, each tick finds no room, and says nothing.
     assert!(site.catch_up_autopilot());
     assert_eq!(said_of(&site, 25), []);
+
     // Another change saved while it is on starts nothing anew.
     turn_autopilot(&site, true);
 
@@ -4647,6 +4907,7 @@ fn an_issue_that_came_while_autopilot_was_off_is_built_once_it_is_turned_on() {
     assert_eq!(launches_of(&site, 25), 1, "{}", get_json(&site, AUTOPILOT));
     wait_until_completed(&runner, 25);
     assert!(!site.catch_up_autopilot(), "idle");
+
     // Each run's end is recorded once its pipeline completed.
     wait_until("the runs' ends were never recorded", || {
         entries_of(&site) == 4
@@ -4681,6 +4942,7 @@ fn a_backlog_larger_than_the_queue_neither_pushes_out_an_event_s_plan_nor_floods
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
     turn_autopilot(&site, false);
+
     let path = repo.root.to_string_lossy().into_owned();
     let backlog: Vec<_> = (101..=120)
         .map(|number| sample_auto_issue(&path, number, "Fix the typo in the fee note"))
@@ -4703,6 +4965,7 @@ fn a_backlog_larger_than_the_queue_neither_pushes_out_an_event_s_plan_nor_floods
     for _ in 0..3 {
         assert!(site.catch_up_autopilot());
     }
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(view["pendingCount"], 1, "{view}");
     for number in 102..=120 {
@@ -4731,6 +4994,7 @@ fn catching_up_waits_for_a_sync_that_landed_here() {
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
     turn_autopilot(&site, false);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 24, "Fix the typo in the fee note");
     site.hub.seed_cached_snapshot(&path, vec![issue.clone()]);
@@ -4755,6 +5019,7 @@ fn a_rule_switched_on_catches_up_alone() {
     set_autopilot(&site, |ap| {
         ap["autoImplementLabel"] = serde_json::Value::Null;
     });
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 24, "Fix the typo in the fee note");
     let mut other = sample_auto_issue(&path, 25, "Fix the typo in the tooltip");
@@ -4785,6 +5050,7 @@ fn the_rules_chosen_while_off_are_the_ones_the_turn_on_catches_up() {
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
     turn_autopilot(&site, false);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 24, "Fix the typo in the fee note");
     let mut other = sample_auto_issue(&path, 25, "Fix the typo in the tooltip");
@@ -4817,6 +5083,7 @@ fn a_paused_autopilot_catches_up_once_resumed() {
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
     turn_autopilot(&site, false);
+
     let path = repo.root.to_string_lossy().into_owned();
     site.hub
         .seed_snapshot(&path, vec![sample_auto_issue(&path, 24, "Fix the typo")]);
@@ -4845,6 +5112,7 @@ fn another_window(repo: &TempRepo) -> Site {
     site.open(Repo::open(&repo.root).unwrap(), LiveRun::Stop)
         .unwrap();
     site.autopilot.set_gh_user("github.com", Some("alice"));
+
     site
 }
 
@@ -4857,9 +5125,11 @@ fn two_windows_catching_up_launch_each_item_once() {
     repo.write("a.txt", "a\n");
     let (first, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&first, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let issue = sample_auto_issue(&path, 24, "Fix the typo in the fee note");
     first.hub.seed_snapshot(&path, vec![issue.clone()]);
+
     let second = another_window(&repo);
     second.hub.seed_snapshot(&path, vec![issue.clone()]);
     turn_autopilot(&second, false);
@@ -4889,6 +5159,7 @@ fn two_windows_catching_up_launch_each_item_once() {
         get_json(&second, AUTOPILOT)
     );
     wait_until_completed(&first.runner_for_repo(&repo.root).unwrap(), 24);
+
     let file = Repo::open(&repo.root).unwrap().pipelines_file();
     let stored: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
@@ -4922,6 +5193,7 @@ fn a_pull_request_reviewed_at_its_commit_is_not_reviewed_again_on_catching_up() 
     turn_autopilot(&site, true);
     assert!(!site.catch_up_autopilot());
     assert_eq!(review_outcomes(&site), ["launched"], "nothing more said");
+
     let reviews = site
         .runner()
         .unwrap()
@@ -4974,6 +5246,7 @@ fn a_labelled_issue_its_evaluation_finds_easy_is_built_then() {
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let mut issue = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
     issue.labels = vec!["postil:auto".to_owned()];
@@ -4992,10 +5265,12 @@ fn a_labelled_issue_its_evaluation_finds_easy_is_built_then() {
         .hub
         .set_ai_evaluation(&path, WorkKind::Issue, 24, easy_evaluation(&issue));
     assert_eq!(applied, crate::hub::eval::AiEvalApply::Applied);
+
     let item = evaluated.recv_timeout(WAIT).expect("the Hub tells of it");
     assert_eq!(item.recommended_lane, crate::lane::Lane::Easy);
     site.consider_evaluated_issue(&item);
     assert_eq!(launches_of(&site, 24), 1, "{}", get_json(&site, AUTOPILOT));
+
     // Told again (evaluated once more), it is not built twice, nor is that recorded.
     site.consider_evaluated_issue(&item);
     assert_eq!(said_of(&site, 24).len(), 1);
@@ -5006,12 +5281,14 @@ fn a_labelled_issue_its_evaluation_finds_easy_is_built_then() {
 
     // Built, a plan that would wait for the signed-in user does not wait on a catch-up.
     site.autopilot.set_gh_user("github.com", None);
+
     let mut commented = item;
     commented.revision = format!("{}-commented", commented.revision);
     site.hub.seed_snapshot(&path, vec![commented]);
     turn_autopilot(&site, false);
     turn_autopilot(&site, true);
     assert!(!site.catch_up_autopilot(), "built already: nothing waits");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(said_of(&site, 24).len(), 2, "{view}");
     assert_eq!(view["pendingCount"], 0, "{view}");
@@ -5031,6 +5308,7 @@ fn an_awaited_evaluation_is_asked_for() {
     let (site, _nudges) = run_site(&repo, "hang");
     enable_autopilot(&site, &[]);
     triage_automatically(&site);
+
     let path = repo.root.to_string_lossy().into_owned();
     let mut labelled = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
     labelled.labels = vec!["postil:auto".to_owned()];
@@ -5040,17 +5318,20 @@ fn an_awaited_evaluation_is_asked_for() {
         labels: Vec::new(),
         ..labelled.clone()
     };
+
     // Another issue's evaluation keeps the evaluator busy, before the others are seen: what
     // is asked for then waits in the urgent queue, and the background evaluator takes nothing
     // up, so what waits there below was asked for by the events.
     let busy = sample_auto_issue(&path, 26, "Name the fee cap");
     site.hub.seed_snapshot(&path, vec![busy.clone()]);
     assert!(site.request_issue_evaluation(&busy, None));
+
     let deadline = Instant::now() + WAIT;
     while !site.issue_eval.evaluates(&path, 26) {
         assert!(Instant::now() < deadline, "#26 is evaluated");
         std::thread::sleep(Duration::from_millis(10));
     }
+
     site.hub.seed_snapshot(
         &path,
         vec![labelled.clone(), unlabelled.clone(), busy.clone()],
@@ -5086,6 +5367,7 @@ fn an_evaluation_landing_during_a_launch_is_taken_up_by_the_scheduler() {
     let site = Arc::new(site);
     enable_autopilot(&site, &[]);
     assert!(!site.catch_up_autopilot(), "nothing watched yet");
+
     let path = repo.root.to_string_lossy().into_owned();
     let mut issue = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
     issue.labels = vec!["postil:auto".to_owned()];
@@ -5109,6 +5391,7 @@ fn an_evaluation_landing_during_a_launch_is_taken_up_by_the_scheduler() {
             done.send(apply).unwrap();
         })
     };
+
     let apply = applied
         .recv_timeout(WAIT)
         .expect("the worker does not wait for the launch");
@@ -5134,11 +5417,13 @@ fn what_a_catch_up_passes_over_is_not_recorded_nor_is_worked_on_work_built_again
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let mine = sample_auto_issue(&path, 31, "Fix the typo in the fee note");
     site.hub.seed_snapshot(&path, vec![mine.clone()]);
     site.catch_up_autopilot();
     assert_eq!(launches_of(&site, 31), 1);
+
     let runner = site.runner_for_repo(&repo.root).unwrap();
     wait_until_completed(&runner, 31);
 
@@ -5162,8 +5447,10 @@ fn what_a_catch_up_passes_over_is_not_recorded_nor_is_worked_on_work_built_again
         other["status"] = serde_json::json!(status);
         stored["pipelines"].as_array_mut().unwrap().push(other);
     }
+
     fs::write(&file, stored.to_string()).unwrap();
     drop(held);
+
     let mut theirs = sample_auto_issue(&path, 30, "Fix the typo in the header");
     theirs.author = "bob".to_owned();
     let mut items = vec![theirs, mine];
@@ -5177,6 +5464,7 @@ fn what_a_catch_up_passes_over_is_not_recorded_nor_is_worked_on_work_built_again
     for number in [30, 32, 33, 34, 35] {
         assert_eq!(said_of(&site, number), [], "#{number}: {view}");
     }
+
     assert_eq!(launches_of(&site, 36), 1, "{view}");
     assert_eq!(launches_of(&site, 31), 1, "{view}");
     wait_until_completed(&runner, 36);
@@ -5190,6 +5478,7 @@ fn a_skip_is_recorded_once_whatever_the_revision() {
     repo.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
+
     let path = repo.root.to_string_lossy().into_owned();
     let mut theirs = sample_auto_issue(&path, 30, "Fix the typo in the header");
     theirs.author = "bob".to_owned();
@@ -5198,6 +5487,7 @@ fn a_skip_is_recorded_once_whatever_the_revision() {
         std::slice::from_ref(&theirs),
     );
     assert_eq!(said_of(&site, 30)[0].0, "skippedNotMyIssue");
+
     // Its evaluation lands once it was commented on.
     theirs.revision = format!("{}-commented", theirs.revision);
     site.consider_evaluated_issue(&theirs);
@@ -5291,6 +5581,7 @@ fn what_a_rule_took_up_is_told_by_its_item_rule_and_revision() {
         &other,
         crate::autopilot::AutopilotRule::ImplementEasyIssue
     ));
+
     let mut commented = other;
     commented.revision = format!("{}-commented", commented.revision);
     assert!(!considered(
@@ -5311,6 +5602,7 @@ fn a_catch_up_launches_one_at_a_time_in_a_repository() {
         ap["enabled"] = serde_json::json!(false);
         ap["maxConcurrentPipelines"] = serde_json::json!(2);
     });
+
     let path = repo.root.to_string_lossy().into_owned();
     site.hub.seed_snapshot(
         &path,
@@ -5321,6 +5613,7 @@ fn a_catch_up_launches_one_at_a_time_in_a_repository() {
     );
     turn_autopilot(&site, true);
     assert!(site.catch_up_autopilot());
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(launches_of(&site, 24), 1, "{view}");
     assert_eq!(said_of(&site, 25), [], "{view}");
@@ -5338,6 +5631,7 @@ fn an_evaluation_no_event_awaited_takes_nothing_up() {
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
     assert!(!site.catch_up_autopilot(), "nothing watched yet");
+
     let path = repo.root.to_string_lossy().into_owned();
     let mut issue = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
     issue.labels = vec!["postil:auto".to_owned()];
@@ -5347,6 +5641,7 @@ fn an_evaluation_no_event_awaited_takes_nothing_up() {
         .hub
         .set_ai_evaluation(&path, WorkKind::Issue, 24, easy_evaluation(&issue));
     assert_eq!(applied, crate::hub::eval::AiEvalApply::Applied);
+
     let evaluated = site
         .hub
         .find_item(&path, WorkKind::Issue, 24)
@@ -5369,6 +5664,7 @@ fn an_awaited_evaluation_with_no_room_is_queued_and_launched_later() {
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
     assert!(!site.catch_up_autopilot(), "nothing watched yet");
+
     let path = repo.root.to_string_lossy().into_owned();
     let running = sample_auto_issue(&path, 23, "Fix the typo in the header");
     let mut issue = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
@@ -5417,6 +5713,7 @@ fn an_awaited_evaluation_while_paused_is_queued_and_launched_once_resumed() {
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
     assert!(!site.catch_up_autopilot(), "nothing watched yet");
+
     let path = repo.root.to_string_lossy().into_owned();
     let mut issue = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
     issue.labels = vec!["postil:auto".to_owned()];
@@ -5472,6 +5769,7 @@ fn a_catch_up_gives_up_on_what_still_waits() {
     enable_autopilot(&site, &[]);
     turn_autopilot(&site, false);
     site.autopilot.set_gh_user("github.com", None);
+
     let path = repo.root.to_string_lossy().into_owned();
     site.hub
         .seed_snapshot(&path, vec![sample_auto_issue(&path, 24, "Fix the typo")]);
@@ -5480,6 +5778,7 @@ fn a_catch_up_gives_up_on_what_still_waits() {
     assert!(site.catch_up_autopilot(), "and waits on");
     site.backdate_autopilot_catch_up(crate::autopilot::CHECKS_HOLD_SECS);
     assert!(!site.catch_up_autopilot(), "given up");
+
     let view = get_json(&site, AUTOPILOT);
     assert_eq!(entries_of(&site), 0, "{view}");
     assert_eq!(view["pendingCount"], 0, "{view}");
@@ -5495,15 +5794,18 @@ fn an_evaluation_is_awaited_only_for_an_unevaluated_issue_under_an_issue_rule() 
     let (site, _nudges) = run_site(&repo, "writes");
     enable_autopilot(&site, &[]);
     assert!(!site.catch_up_autopilot(), "nothing watched yet");
+
     let path = repo.root.to_string_lossy().into_owned();
     let mut evaluated = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
     evaluated.labels = vec!["postil:auto".to_owned()];
     evaluated.recommended_lane = crate::lane::Lane::Middle;
+
     let mut unruled = sample_auto_issue(&path, 25, "Add a docstring to the late fee");
     unruled.labels = vec!["postil:auto".to_owned()];
     unruled.recommended_lane = crate::lane::Lane::Middle;
     site.hub
         .seed_snapshot(&path, vec![evaluated.clone(), unruled.clone()]);
+
     let mut middle = easy_evaluation(&evaluated);
     middle.recommended_lane = crate::lane::Lane::Middle;
     site.hub
@@ -5531,5 +5833,6 @@ fn an_evaluation_is_awaited_only_for_an_unevaluated_issue_under_an_issue_rule() 
         assert_eq!(easy.recommended_lane, crate::lane::Lane::Easy);
         site.consider_evaluated_issue(&easy);
     }
+
     assert_eq!(entries_of(&site), 0, "{}", get_json(&site, AUTOPILOT));
 }

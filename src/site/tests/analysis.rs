@@ -35,6 +35,7 @@ fn anchors(analysis: &serde_json::Value) -> Vec<String> {
         .unwrap()
         .iter()
         .map(|edge| edge["anchor"].clone());
+
     of_nodes
         .chain(of_edges)
         .map(|anchor| {
@@ -44,6 +45,7 @@ fn anchors(analysis: &serde_json::Value) -> Vec<String> {
             } else {
                 format!(" {}-{}", lines["start"], lines["end"])
             };
+
             let path = anchor["path"].as_str().unwrap();
             let state = anchor["state"].as_str().unwrap();
             format!("{path} {state}{place}")
@@ -58,12 +60,14 @@ fn an_analysis_reads_back_placed() {
     repo.write("src/a.rs", a);
     repo.write("src/b.rs", "x\ny\nz\n");
     fs::create_dir(repo.root.join("src/sub")).unwrap();
+
     let site = repo.site();
     assert_eq!(get(&site, ANALYSIS), (StatusCode::OK, "null".to_owned()));
 
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, BY_HAND).unwrap();
+
     let as_written = [
         "src/a.rs found 2-2",
         "src/b.rs found",
@@ -76,6 +80,7 @@ fn an_analysis_reads_back_placed() {
     // Lines above both cited files: each reference moves with its own file.
     repo.write("src/a.rs", &format!("// one\n// two\n{a}"));
     repo.write("src/b.rs", "w\nx\ny\nz\n");
+
     let read = get_json(&site, ANALYSIS);
     assert_eq!(
         anchors(&read),
@@ -87,6 +92,7 @@ fn an_analysis_reads_back_placed() {
             "src/b.rs found 3-3",
         ]
     );
+
     let unverified = &read["diagrams"][0]["nodes"][0]["anchors"][2];
     assert_eq!(unverified["reason"], "the file is not UTF-8 text");
     assert_eq!(
@@ -99,6 +105,7 @@ fn an_analysis_reads_back_placed() {
     repo.write("src/a.rs", "// one\n// two\nfn a() {\n}\n");
     fs::remove_dir(repo.root.join("src/sub")).unwrap();
     repo.write("src/sub", "now a file\n");
+
     let read = get_json(&site, ANALYSIS);
     assert_eq!(
         anchors(&read),
@@ -110,6 +117,7 @@ fn an_analysis_reads_back_placed() {
             "src/b.rs found 3-3",
         ]
     );
+
     let outdated = &read["diagrams"][0]["nodes"][0]["anchors"][0];
     assert_eq!(outdated["snippet"], "    one();");
 
@@ -128,6 +136,7 @@ fn a_reference_stored_as_outdated_reads_found_while_its_code_is_there() {
     let site = repo.site();
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
+
     let stored = with(
         r#"{"path": "src/a.rs", "target": "lines", "lines": {"start": 2, "end": 2},
             "snippet": "y", "state": "outdated"},
@@ -368,9 +377,11 @@ fn an_unreadable_analysis_is_reported_and_kept() {
     let site = repo.site();
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
+
     // What `save` would write over the broken file, read from a good one.
     let good = repo.root.join(".git/good.json");
     fs::write(&good, with("", "")).unwrap();
+
     let analysis = crate::analysis::load(&good).unwrap().unwrap();
     let _lock = crate::analysis::lock(&file).unwrap();
 
@@ -391,6 +402,7 @@ fn an_unreadable_analysis_is_reported_and_kept() {
     // A folder where the file should be: it exists and cannot be read, and the cause shows.
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
+
     let (status, reply) = get(&site, ANALYSIS);
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(reply.starts_with("cannot read"), "{reply}");
@@ -410,13 +422,16 @@ fn an_analysis_of_another_version_is_absent() {
     let site = repo.site();
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
+
     let good = repo.root.join(".git/good.json");
     fs::write(&good, with("", "")).unwrap();
+
     let analysis = crate::analysis::load(&good).unwrap().unwrap();
     let _lock = crate::analysis::lock(&file).unwrap();
 
     let newer = r#"{"version": 7, "later": "abc1234", "diagrams": []}"#;
     fs::write(&file, newer).unwrap();
+
     let (status, reply) = get(&site, ANALYSIS);
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
     assert!(reply.contains("version 7"), "{reply}");
@@ -425,6 +440,7 @@ fn an_analysis_of_another_version_is_absent() {
 
     let older = r#"{"version": 5, "lastDiagram": 0, "diagrams": []}"#;
     fs::write(&file, older).unwrap();
+
     let (status, reply) = get(&site, ANALYSIS);
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(reply, "null", "{older}");
@@ -453,6 +469,7 @@ fn start_over_moves_an_unreadable_analysis_to_the_trash() {
     let site = repo.site();
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
+
     let broken = "{ not json";
     fs::write(&file, broken).unwrap();
     assert_eq!(get(&site, ANALYSIS).0, StatusCode::INTERNAL_SERVER_ERROR);
@@ -461,6 +478,7 @@ fn start_over_moves_an_unreadable_analysis_to_the_trash() {
     assert_eq!(status, StatusCode::OK, "{reply}");
     let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
     let trashed = PathBuf::from(reply["trashed"].as_str().expect("where the file went"));
+
     // The file is in the Trash, whole, and can be put back. Only a file that is both the one
     // written here and in a Trash is deleted again: anything else is left for the engineer.
     let home = PathBuf::from(std::env::var_os("HOME").expect("HOME is set"));
@@ -471,6 +489,7 @@ fn start_over_moves_an_unreadable_analysis_to_the_trash() {
     let mut guard = TrashGuard {
         path: in_trash.then(|| trashed.clone()),
     };
+
     assert!(in_trash, "{} is in no Trash", trashed.display());
     assert_eq!(fs::read_to_string(&trashed).unwrap(), broken);
     guard.path.take();
@@ -490,6 +509,7 @@ fn start_over_is_refused_while_an_analysis_runs() {
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, "{ not json").unwrap();
+
     let id = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
     under_way(&site, &nudges, &id);
 
@@ -505,6 +525,7 @@ fn start_over_is_refused_while_an_analysis_runs() {
         "{ not json",
         "the file stays"
     );
+
     // The hanging agent ignores the first Stop; the second, once its wait is over, forces it.
     stop_run(&site, &id);
     site.runner().unwrap().backdate_stop();
@@ -523,6 +544,7 @@ fn analyzed_repo(name: &str) -> TempRepo {
     repo.write("src/a.rs", "fn a() {\n    one();\n}\n");
     repo.write("src/b.rs", "// b\n\nfn two() {\n}\n");
     repo.write("a.txt", "a\n");
+
     repo
 }
 
@@ -531,6 +553,7 @@ fn analyze(site: &Site, body: &serde_json::Value) -> String {
     let (status, reply) = post(site, ANALYSIS, &body.to_string());
     assert_eq!(status, StatusCode::OK, "{body}: {reply}");
     let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+
     reply["run"].as_str().unwrap().to_owned()
 }
 
@@ -544,6 +567,7 @@ fn analyzed(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) -> serde_json::V
         if over && thread["state"] != "open" {
             return run;
         }
+
         nudged(nudges, deadline, || {
             format!("no change while waiting for {id} to end: {run} {thread}")
         });
@@ -640,13 +664,16 @@ fn analyze_stores_checked_diagrams() {
     assert_eq!(run["readOnly"], true);
     assert_eq!(run["analysis"], serde_json::json!({ "kind": "analyze" }));
     assert_eq!(run["notes"], serde_json::json!([]));
+
     let analysis = get_json(&site, ANALYSIS);
     assert_eq!(diagram_ids(&analysis), ["D1", "D2"]);
+
     let top = diagram(&analysis, "D1");
     assert_eq!(
         (&top["kind"], &top["run"]),
         (&"architecture".into(), &id.clone().into())
     );
+
     let long = format!("{}…", "W".repeat(59));
     assert_eq!(
         labels(top),
@@ -657,6 +684,7 @@ fn analyze_stores_checked_diagrams() {
             "D1.4 Process"
         ]
     );
+
     // Right, shifted (cited by the worktree's absolute path), wrong, a folder; then the edge.
     assert_eq!(
         anchors(&analysis),
@@ -678,6 +706,7 @@ fn analyze_stores_checked_diagrams() {
             "replyCut": false,
         })
     );
+
     let data = diagram(&analysis, "D2");
     assert_eq!(labels(data), ["D2.1 Note"]);
     assert_eq!(data["dropped"], serde_json::Value::Null, "nothing dropped");
@@ -690,10 +719,13 @@ fn analyze_stores_checked_diagrams() {
         !thread_lock(&repo, &id).exists(),
         "every count of live runs would try it"
     );
+
     // Not a run of notes: the Run tab's latest is none.
     assert_eq!(get(&site, RUN).1, "null");
+
     // Deleting notes keeps the analysis's log, which its diagrams name.
     post_note(&site, "a.txt", 1, 1, "a note");
+
     let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
@@ -701,6 +733,7 @@ fn analyze_stores_checked_diagrams() {
             .join(format!(".git/postil/runs/{id}.jsonl"))
             .exists()
     );
+
     // An analysis takes no follow-up: its thread is gone.
     let follow = serde_json::json!({ "of": id, "text": "more" }).to_string();
     let (status, body) = post(&site, &format!("{RUN}/follow"), &follow);
@@ -720,6 +753,7 @@ fn the_analyzer_runs_the_analysis_and_the_default_agent_does_not() {
         ],
         "Fake",
     );
+
     let mut settings = get_json(&site, SETTINGS)["settings"].clone();
     settings["analyzer"] = serde_json::json!({ "name": "Analyst", "model": null });
     let (status, body) = save(&site, &settings.to_string());
@@ -755,17 +789,21 @@ fn a_stopped_analysis_keeps_the_old_one() {
         let (site, nudges) = run_site(&repo, "analysis");
         let first = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
         analyzed(&site, &nudges, &first);
+
         let before = stored(&repo).expect("the first analysis is stored");
+
         set_agents(&site, &[("Fake", &fake_agent(scenario))], "Fake");
 
         let id = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
         under_way(&site, &nudges, &id);
+
         let (status, body) = stop_run(&site, &id);
         assert_eq!(status, StatusCode::OK, "{scenario}: {body}");
         if scenario == "hang" {
             site.runner().unwrap().backdate_stop();
             stop_run(&site, &id);
         }
+
         analyzed(&site, &nudges, &id);
 
         assert_eq!(
@@ -793,6 +831,7 @@ fn an_empty_analysis_stores_nothing() {
     assert_eq!(run["problem"], "the analysis was empty", "{run}");
     assert_eq!(stored(&repo), None);
     assert_eq!(get(&site, ANALYSIS).1, "null");
+
     // The log says so, so a window opened later does too.
     let read = get_json(&repo.site(), &format!("{RUN}?id={id}"));
     assert_eq!(read["problem"], "the analysis was empty", "{read}");
@@ -806,11 +845,14 @@ fn analyze_deeper_replaces_only_its_branch() {
         let id = analyze(&site, &body);
         analyzed(&site, &nudges, &id)
     };
+
     let deeper = |of: &str| serde_json::json!({ "kind": "deeper", "of": of });
+
     run(serde_json::json!({ "kind": "analyze" }));
     run(deeper("D1.1"));
     run(deeper("D1.2"));
     run(deeper("D3.1"));
+
     let analysis = get_json(&site, ANALYSIS);
     assert_eq!(diagram_ids(&analysis), ["D1", "D2", "D3", "D4", "D5"]);
     assert_eq!(diagram(&analysis, "D5")["parent"], "D3.1");
@@ -819,8 +861,10 @@ fn analyze_deeper_replaces_only_its_branch() {
     // under D1.2, and the top level stay.
     let ended = run(deeper("D1.1"));
     assert_eq!(ended["problem"], serde_json::Value::Null, "{ended}");
+
     let analysis = get_json(&site, ANALYSIS);
     assert_eq!(diagram_ids(&analysis), ["D1", "D2", "D4", "D6"]);
+
     let inside = diagram(&analysis, "D6");
     assert_eq!(
         (&inside["kind"], &inside["parent"]),
@@ -832,8 +876,10 @@ fn analyze_deeper_replaces_only_its_branch() {
     // A folder goes under the node that cites it, a flow in its steps' order at the top.
     run(deeper("src"));
     run(serde_json::json!({ "kind": "flow", "question": "How is a note sent?" }));
+
     let analysis = get_json(&site, ANALYSIS);
     assert_eq!(diagram(&analysis, "D7")["parent"], "D1.4");
+
     let flow = diagram(&analysis, "D8");
     assert_eq!(flow["parent"], serde_json::Value::Null);
     assert_eq!(labels(flow), ["D8.1 send", "D8.2 check", "D8.3 apply"]);
@@ -842,6 +888,7 @@ fn analyze_deeper_replaces_only_its_branch() {
     // and D7.1 cite src/a.rs itself, D1.4 its folder, the flow's nodes (no Architecture) the
     // file too. Of the nearest, the first listed; its diagram D6 is replaced.
     run(deeper("src/a.rs"));
+
     let analysis = get_json(&site, ANALYSIS);
     assert_eq!(diagram(&analysis, "D9")["parent"], "D1.1");
     assert_eq!(diagram_ids(&analysis), ["D1", "D2", "D4", "D7", "D8", "D9"]);
@@ -898,6 +945,7 @@ fn deleting_a_diagram_takes_its_children() {
         let id = analyze(&site, &body);
         analyzed(&site, &nudges, &id);
     }
+
     repo.write("tools/x.rs", "fn x() {}\n");
     repo.commit();
 
@@ -906,6 +954,7 @@ fn deleting_a_diagram_takes_its_children() {
     assert_eq!(status, StatusCode::OK, "{reply}");
     let left: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(diagram_ids(&left), ["D1", "D2"]);
+
     // As a read gives it, which the page draws without reading again.
     assert_eq!(
         left["unmapped"],
@@ -928,6 +977,7 @@ fn update_replaces_only_outdated_nodes() {
     let (site, nudges) = run_site(&repo, "analysis");
     let first = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
     analyzed(&site, &nudges, &first);
+
     // D3 deepens D1.2, the node the update deletes.
     let deeper = analyze(
         &site,
@@ -952,6 +1002,7 @@ fn update_replaces_only_outdated_nodes() {
     repo.write("tools/c.rs", "fn c() {}\n");
     repo.write("src/d.rs", "fn d() {}\n");
     repo.commit();
+
     let id = analyze_update(&site, "{\"diagram\": \"D1\"}");
     let run = analyzed(&site, &nudges, &id);
 
@@ -960,14 +1011,17 @@ fn update_replaces_only_outdated_nodes() {
         run["analysis"],
         serde_json::json!({ "kind": "update", "of": "D1", "nodes": ["D1.1", "D1.2"] })
     );
+
     let prompt = prompt_of(&run);
     assert!(prompt.contains("Outdated node D1.1"), "{prompt}");
+
     // With its old snippet, indented, never fenced.
     assert!(
         prompt.contains("It cited src/a.rs lines 2 to 2, which read:\n        one();\n"),
         "{prompt}"
     );
     assert!(prompt.contains("- tools/c.rs"), "the new file: {prompt}");
+
     // A new file goes in a new node: a healthy node's anchors are not the update's to change.
     assert!(
         prompt.contains("where it belongs, as a new node:\n"),
@@ -979,10 +1033,12 @@ fn update_replaces_only_outdated_nodes() {
         "under a folder a node cites: {prompt}"
     );
     assert!(!prompt.contains("Outdated node D1.3"), "{prompt}");
+
     let analysis = get_json(&site, ANALYSIS);
     // D1.1 replaced; D1.2 deleted, its diagram D3 with it; D1.3, healthy, neither replaced
     // nor deleted though the reply tried both; one node added, numbered after the highest.
     assert_eq!(diagram_ids(&analysis), ["D1", "D2"]);
+
     let top = diagram(&analysis, "D1");
     assert_eq!(
         labels(top),
@@ -990,6 +1046,7 @@ fn update_replaces_only_outdated_nodes() {
     );
     assert_eq!(edge_ends(top), ["D1.5 -> D1.1"]);
     assert_eq!(top["run"], first, "still the run that made it");
+
     // The first run's counts, and the update's added to them: two nodes it may not change, an
     // edge to no node, a group that names none, a summary over the limit.
     assert_eq!(
@@ -1009,14 +1066,17 @@ fn update_replaces_only_outdated_nodes() {
     // commit before, which an update of every diagram moves, with no run; then it is refused.
     let (status, body) = post(&site, UPDATE, "");
     assert_eq!((status, body.as_str()), (StatusCode::OK, r#"{"run":null}"#));
+
     let (status, body) = post(&site, UPDATE, "");
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
     let (status, body) = post(&site, UPDATE, "{\"diagram\": \"D9\"}");
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
     // An outdated node alone, with no file added since, is enough to update.
     repo.write("src/a.rs", "fn renamed() {\n}\n");
     repo.commit();
+
     let again = analyze_update(&site, "");
     let run = analyzed(&site, &nudges, &again);
     assert_eq!(
@@ -1041,6 +1101,7 @@ fn update_caps_the_new_files() {
     for n in 0..201 {
         repo.write(&format!("tools/e{n:03}.rs"), "fn e() {}\n");
     }
+
     repo.write("src/d.rs", "fn d() {}\n");
     repo.commit();
 
@@ -1062,6 +1123,7 @@ fn update_caps_the_new_files() {
         serde_json::json!({ "kind": "update" }),
         "{run}"
     );
+
     let prompt = prompt_of(&run);
     assert!(
         prompt.contains("- tools/e199.rs\nand 1 more, not listed here."),
@@ -1070,16 +1132,19 @@ fn update_caps_the_new_files() {
     assert!(!prompt.contains("tools/e200.rs"), "{prompt}");
     assert!(prompt.contains("\nDiagram D1 "), "{prompt}");
     assert!(!prompt.contains("Diagram D2"), "{prompt}");
+
     // The update placed e000 in its one new node. D1 is still its first run's, which did not
     // see the others: the 200 left stay listed, e200 among them, though the update saw them
     // all, and a second update is sent them.
     let after = get_json(&site, ANALYSIS);
     assert_eq!(diagram(&after, "D1")["run"], first);
+
     let listed: Vec<String> = (1..21).map(|n| format!("tools/e{n:03}.rs")).collect();
     assert_eq!(
         after["unmapped"],
         serde_json::json!({ "D1": { "files": listed, "total": 200 } })
     );
+
     let again = analyze_update(&site, "");
     let run = analyzed(&site, &nudges, &again);
     let prompt = prompt_of(&run);
@@ -1108,6 +1173,7 @@ fn a_flow_keeps_its_step_order() {
         prompt_of(&run).contains("How?\n\nStart from the node D1.1 of the analysis, \"Page\""),
         "{run}"
     );
+
     let analysis = get_json(&site, ANALYSIS);
     let flow = diagram(&analysis, "D3");
     assert_eq!(flow["kind"], "flow");
@@ -1124,6 +1190,7 @@ fn deeper_on_a_folder_finds_its_parent() {
     repo.write("src/sub/leaf/x.rs", "fn x() {}\n");
     repo.write("tools/t.rs", "fn t() {}\n");
     let (site, nudges) = run_site(&repo, "analysis");
+
     // Two nested Architecture folders above src/sub/leaf, the outer one first; a node of
     // another kind on the folder itself, and an Architecture node whose citation of it never
     // matched.
@@ -1145,6 +1212,7 @@ fn deeper_on_a_folder_finds_its_parent() {
         node("D1.3", r#"{"path": "src/sub/leaf", "state": "unverified"}"#),
         node("D2.1", &folder("src/sub/leaf")),
     );
+
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, analysis).unwrap();
@@ -1153,6 +1221,7 @@ fn deeper_on_a_folder_finds_its_parent() {
         let id = analyze(&site, &serde_json::json!({ "kind": "deeper", "of": of }));
         let run = analyzed(&site, &nudges, &id);
         assert_eq!(run["problem"], serde_json::Value::Null, "{of}: {run}");
+
         let analysis = get_json(&site, ANALYSIS);
         let made = analysis["diagrams"]
             .as_array()
@@ -1161,12 +1230,14 @@ fn deeper_on_a_folder_finds_its_parent() {
             .find(|diagram| diagram["run"] == id)
             .unwrap_or_else(|| panic!("{of}: no diagram of {id} in {analysis}"))
             .clone();
+
         made["parent"].clone()
     };
 
     // Under the node of the nearest Architecture folder above it: the Data node on the folder
     // itself and the citation that never matched it do not count.
     assert_eq!(parent_of_run("src/sub/leaf"), "D1.2");
+
     // A folder no node covers is allowed, at the top level.
     assert_eq!(parent_of_run("tools"), serde_json::Value::Null);
 }
@@ -1187,6 +1258,7 @@ fn analyze_update(site: &Site, body: &str) -> String {
     let (status, reply) = post(site, UPDATE, body);
     assert_eq!(status, StatusCode::OK, "{body}: {reply}");
     let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+
     reply["run"].as_str().unwrap().to_owned()
 }
 
@@ -1198,17 +1270,20 @@ fn concurrent_and_refused_analysis_runs() {
     post_note(&site, "a.txt", 1, 1, "work");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "running");
+
     let id = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
 
     // A second in this window waits for the first, of whatever kind, until it ends.
     let (status, body) = post(&site, ANALYSIS, r#"{"kind": "analyze"}"#);
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body.contains("under way"), "{body}");
+
     // An update too, though there is no analysis to update yet: refused for the run under way,
     // not for the analysis it has not written.
     let (status, body) = post(&site, UPDATE, "");
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     under_way(&site, &nudges, &id);
+
     let (status, body) = post(&site, ANALYSIS, r#"{"kind": "deeper", "of": "src"}"#);
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     stop_run(&site, &id);
@@ -1221,11 +1296,15 @@ fn concurrent_and_refused_analysis_runs() {
 
     // Two windows analyze at once: both runs go, and the later merge replaces the earlier.
     let (other, other_nudges) = run_site(&repo, "analysis");
+
     set_agents(&site, &[("Fake", &fake_agent("analysis"))], "Fake");
+
     let one = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
     let two = analyze(&other, &serde_json::json!({ "kind": "analyze" }));
+
     analyzed(&site, &nudges, &one);
     analyzed(&other, &other_nudges, &two);
+
     let analysis = get_json(&site, ANALYSIS);
     let mut ids = diagram_ids(&analysis);
     ids.sort();
@@ -1234,8 +1313,10 @@ fn concurrent_and_refused_analysis_runs() {
     // An update while an update runs: refused, and no run starts.
     repo.write("src/a.rs", "fn a() {\n}\n");
     set_agents(&site, &[("Fake", &fake_agent("hang"))], "Fake");
+
     let updating = analyze_update(&site, "");
     under_way(&site, &nudges, &updating);
+
     let runs = get_json(&site, RUNS)["runs"].clone();
     let (status, body) = post(&site, UPDATE, "");
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -1248,6 +1329,7 @@ fn concurrent_and_refused_analysis_runs() {
 
     // An analyzer that is not installed is refused before a thread is made.
     set_agents(&site, &[("Fake", "/nonexistent/agent-bin")], "Fake");
+
     let runs = get_json(&site, RUNS)["runs"].clone();
     let (status, body) = post(&site, ANALYSIS, r#"{"kind": "analyze"}"#);
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -1266,6 +1348,7 @@ fn an_update_never_gives_a_deleted_node_s_id_again() {
     let (site, nudges) = run_site(&repo, "analysis");
     let first = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
     analyzed(&site, &nudges, &first);
+
     // D3 deepens D1.4, the highest-numbered node, which the update deletes.
     let deeper = analyze(
         &site,
@@ -1276,12 +1359,15 @@ fn an_update_never_gives_a_deleted_node_s_id_again() {
     // Every verified reference of D1 is in src, which goes: D1.1, D1.2 and D1.4 are outdated.
     git_out(&repo.root, &["mv", "src", "lib"]);
     repo.commit();
+
     let id = analyze_update(&site, "{\"diagram\": \"D1\"}");
     let run = analyzed(&site, &nudges, &id);
 
     assert_eq!(run["problem"], serde_json::Value::Null, "{run}");
+
     let analysis = get_json(&site, ANALYSIS);
     assert_eq!(diagram_ids(&analysis), ["D1", "D2"], "D3 went with D1.4");
+
     // The fake Analyzer replaces D1.1, deletes D1.2 and D1.4, and adds a node: D1.5, not D1.4,
     // which D3 and the reply's edge to the old D1.4 would have found.
     assert_eq!(
@@ -1298,6 +1384,7 @@ fn an_analysis_stopped_or_closed_while_it_merges_ends_once_the_merge_is_done() {
         let runner = site.runner().unwrap();
         let (release, reached) = runner.hold_merge();
         let id = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
+
         reached.recv_timeout(WAIT).expect("the merge is held");
 
         if how == "close" {
@@ -1305,14 +1392,17 @@ fn an_analysis_stopped_or_closed_while_it_merges_ends_once_the_merge_is_done() {
         } else {
             stop_run(&site, &id);
             runner.backdate_stop();
+
             let (status, body) = stop_run(&site, &id);
             assert_eq!(status, StatusCode::OK, "{body}");
         }
+
         // The merge holds the run's end: the run is not failed, and its thread not ended.
         let held = get_json(&site, &format!("{RUN}?id={id}"));
         assert_ne!(held["status"], "failed", "{how}: {held}");
         assert_eq!(super::threads::thread(&site, &id)["state"], "open", "{how}");
         release.send(()).unwrap();
+
         let run = analyzed(&site, &nudges, &id);
 
         assert_eq!(run["status"], "ended", "{how}: {run}");
@@ -1335,6 +1425,7 @@ fn closing_the_project_during_an_analysis_stores_nothing_and_ends_its_thread() {
     let (site, nudges) = run_site(&repo, "hang");
     let id = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
     under_way(&site, &nudges, &id);
+
     let worktree = PathBuf::from(super::threads::thread(&site, &id)["path"].as_str().unwrap());
 
     site.runner().unwrap().close();
@@ -1377,6 +1468,7 @@ fn a_flow_from_a_file_starts_there() {
         prompt_of(&run).contains("How?\n\nStart from the file src/a.rs"),
         "{run}"
     );
+
     let analysis = get_json(&site, ANALYSIS);
     assert_eq!(diagram(&analysis, "D1")["kind"], "flow");
 }
@@ -1388,19 +1480,24 @@ fn a_note_deleted_in_another_window_keeps_an_analysis_under_way() {
     // Held where no diagram names the run yet, and the run is live.
     let (release, reached) = analyzing.runner().unwrap().hold_merge();
     let id = analyze(&analyzing, &serde_json::json!({ "kind": "analyze" }));
+
     reached.recv_timeout(WAIT).expect("the merge is held");
+
     let log = repo.root.join(format!(".git/postil/runs/{id}.jsonl"));
 
     let other = repo.site();
     post_note(&other, "a.txt", 1, 1, "a note");
+
     let (status, body) = delete(&other, &format!("{NOTES}?id=N1"));
 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(log.exists(), "the run is under way in the other window");
     release.send(()).unwrap();
+
     let run = analyzed(&analyzing, &nudges, &id);
     assert_eq!(run["status"], "ended", "{run}");
     assert_eq!(diagram_ids(&get_json(&other, ANALYSIS)), ["D1", "D2"]);
+
     // Ended, it is named by its diagrams: a later delete keeps it too.
     let notes = post_note(&other, "a.txt", 1, 1, "another");
     let note = notes["notes"][0]["id"].as_str().unwrap().to_owned();
@@ -1415,15 +1512,18 @@ fn an_analysis_that_stored_nothing_goes_with_the_next_delete_of_a_note() {
     let (site, nudges) = run_site(&repo, "analysis-empty");
     let id = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
     analyzed(&site, &nudges, &id);
+
     let log = repo.root.join(format!(".git/postil/runs/{id}.jsonl"));
     assert!(log.exists(), "kept until a delete");
     assert!(!thread_lock(&repo, &id).exists());
 
     post_note(&site, "a.txt", 1, 1, "a note");
+
     let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!log.exists(), "no diagram names it");
+
     let (status, thread) = get(&site, &format!("postil://localhost/api/thread?id={id}"));
     assert_eq!((status, thread.as_str()), (StatusCode::OK, "null"));
 }
@@ -1468,11 +1568,13 @@ fn an_analysis_is_placed_at_a_commit() {
         (StatusCode::OK, "null".to_owned()),
         "no analysis"
     );
+
     // The commit is checked before the analysis file is read: with none there, a bad id is an
     // error still, not `null`.
     for bad in ["HEAD", "-n", "", "main%3Asrc", "%zz", "%ff"] {
         assert_eq!(get(&site, &at(bad)).0, StatusCode::BAD_REQUEST, "at={bad}");
     }
+
     let (status, body) = get(&site, &at("0123456789abcdef0123456789abcdef01234567"));
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert!(body.contains("has no commit 0123456789abcdef"), "{body}");
@@ -1480,6 +1582,7 @@ fn an_analysis_is_placed_at_a_commit() {
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, AT_COMMIT).unwrap();
+
     // The next commit moves the cited line down two and deletes the whole file and the
     // folder; the working tree moves it down once more.
     repo.write("src/a.rs", &format!("// one\n// two\n{a}"));
@@ -1487,6 +1590,7 @@ fn an_analysis_is_placed_at_a_commit() {
     fs::remove_dir_all(repo.root.join("src/sub")).unwrap();
     repo.commit();
     let next = git_out(&repo.root, &["rev-parse", "HEAD"]);
+
     repo.write("src/a.rs", &format!("// zero\n// one\n// two\n{a}"));
 
     let at_fork = [
@@ -1497,6 +1601,7 @@ fn an_analysis_is_placed_at_a_commit() {
         "src/sub outdated 3-3",
     ];
     assert_eq!(anchors(&get_json(&site, &at(&fork))), at_fork);
+
     // A snapshot from before threads is a tree, not a commit: placed the same.
     assert_eq!(anchors(&get_json(&site, &at(&tree))), at_fork);
     assert_eq!(
@@ -1509,6 +1614,7 @@ fn an_analysis_is_placed_at_a_commit() {
             "src/sub outdated 3-3",
         ]
     );
+
     let now = get_json(&site, ANALYSIS);
     assert_eq!(
         anchors(&now)[..3],
@@ -1557,6 +1663,7 @@ fn analyzed_site(name: &str) -> (TempRepo, Site, mpsc::Receiver<()>) {
     let (site, nudges) = run_site(&repo, "analysis");
     let first = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
     analyzed(&site, &nudges, &first);
+
     (repo, site, nudges)
 }
 
@@ -1576,7 +1683,9 @@ fn a_commit_that_changes_cited_lines_starts_an_update() {
         base,
         "set by the first analysis, to its fork"
     );
+
     let before = stored(&repo);
+
     // Another process holds `analysis.lock` (`flock` locks belong to the open file, so this
     // one conflicts with the site's): the check takes no lock, and does not wait on it.
     let held = fs::File::create(repo.root.join(".git/postil/analysis.lock")).unwrap();
@@ -1598,6 +1707,7 @@ fn a_commit_that_changes_cited_lines_starts_an_update() {
     repo.write("src/b.rs", "// b\n\nfn two() {\n}\n");
     fs::remove_dir_all(repo.root.join("tools")).unwrap();
     repo.commit();
+
     let mut settings = get_json(&site, SETTINGS)["settings"].clone();
     settings["customAgents"]
         .as_array_mut()
@@ -1613,7 +1723,9 @@ fn a_commit_that_changes_cited_lines_starts_an_update() {
 
     let now = head(&repo);
     let id = updated(&check(&site), &now);
+
     assert_eq!(checked(&repo), now, "moved as the update started");
+
     let run = analyzed(&site, &nudges, &id);
 
     assert_eq!(run["agent"], "Analyst", "the Analyzer of now: {run}");
@@ -1622,6 +1734,7 @@ fn a_commit_that_changes_cited_lines_starts_an_update() {
         serde_json::json!({ "kind": "update", "nodes": ["D1.1"], "architectureOnly": true }),
         "{run}"
     );
+
     let prompt = prompt_of(&run);
     assert!(
         prompt.contains("It cited src/a.rs lines 2 to 2, which read:\n        one();\n"),
@@ -1646,8 +1759,10 @@ fn a_commit_that_touches_nothing_cited_moves_checked_with_no_run() {
     repo.write("src/new.rs", "fn new() {}\n");
     repo.write("a.txt", "edited\n");
     repo.commit();
+
     // Uncommitted, Page's line goes: the check reads the commit.
     repo.write("src/a.rs", "fn a() {\n}\n");
+
     let before = run_ids(&site);
 
     assert_eq!(check(&site), serde_json::json!({ "state": "untouched" }));
@@ -1685,11 +1800,13 @@ fn a_new_file_starts_an_update() {
         serde_json::json!({ "kind": "update", "architectureOnly": true }),
         "{run}"
     );
+
     let prompt = prompt_of(&run);
     assert!(
         prompt.contains("as a new node:\n- tools/new.rs\n"),
         "{prompt}"
     );
+
     let analysis = get_json(&site, ANALYSIS);
     let top = diagram(&analysis, "D1");
     assert_eq!(labels(top).last().unwrap(), "D1.5 Added");
@@ -1704,6 +1821,7 @@ fn a_new_file_starts_no_update_of_a_diagram_of_one_path() {
     let (site, nudges) = run_site(&repo, "analysis");
     let first = analyze(&site, &serde_json::json!({ "kind": "deeper", "of": "src" }));
     analyzed(&site, &nudges, &first);
+
     let analysis = get_json(&site, ANALYSIS);
     assert_eq!(diagram(&analysis, "D1")["of"], "src", "{analysis}");
     fs::create_dir(repo.root.join("tools")).unwrap();
@@ -1731,9 +1849,11 @@ fn a_deleted_cited_file_starts_an_update() {
         serde_json::json!(["D1.1", "D1.2", "D1.4"]),
         "{run}"
     );
+
     let prompt = prompt_of(&run);
     assert!(prompt.contains("It cited src, which is gone."), "{prompt}");
     assert!(prompt.contains("\nDiagram D1 "), "{prompt}");
+
     // A Flow or Data diagram waits for an Update the engineer asks for.
     assert!(!prompt.contains("Diagram D2"), "{prompt}");
 }
@@ -1742,15 +1862,18 @@ fn a_deleted_cited_file_starts_an_update() {
 fn a_branch_switch_starts_no_update() {
     let (repo, site, nudges) = analyzed_site("forced-branch-switch");
     let base = head(&repo);
+
     repo.git(&["checkout", "--quiet", "-b", "doomed"]);
     repo.write("a.txt", "doomed\n");
     repo.commit();
     let doomed = head(&repo);
+
     assert_eq!(check(&site), serde_json::json!({ "state": "untouched" }));
 
     // Back on trunk, `checked` is no ancestor of HEAD; then its commit is pruned.
     repo.git(&["checkout", "--quiet", "trunk"]);
     let before = stored(&repo);
+
     assert_eq!(check(&site), serde_json::json!({ "state": "diverged" }));
     repo.git(&["branch", "--quiet", "-D", "doomed"]);
     repo.git(&["reflog", "expire", "--expire=now", "--all"]);
@@ -1786,7 +1909,9 @@ fn a_branch_switch_starts_no_update() {
     repo.write("src/a.rs", "fn a() {\n}\n");
     repo.commit();
     assert_eq!(check(&site), serde_json::json!({ "state": "diverged" }));
+
     let id = analyze_update(&site, "");
+
     assert_eq!(checked(&repo), head(&repo), "moved as the update started");
     analyzed(&site, &nudges, &id);
     assert_eq!(check(&site), serde_json::json!({ "state": "same" }));
@@ -1842,12 +1967,14 @@ fn force_stop(site: &Site, nudges: &mpsc::Receiver<()>, id: &str) {
 fn an_update_refused_at_the_cap_starts_on_the_next_check() {
     let (repo, site, nudges) = analyzed_site("forced-refused");
     let base = head(&repo);
+
     repo.write("src/a.rs", "fn a() {\n    two();\n}\n");
     repo.commit();
     let first = head(&repo);
 
     // An Analyzer that is not installed.
     set_agents(&site, &[("Fake", "/nonexistent/agent-bin")], "Fake");
+
     let answer = check(&site);
     assert_eq!(answer["state"], "blocked", "{answer}");
     assert!(
@@ -1865,9 +1992,11 @@ fn an_update_refused_at_the_cap_starts_on_the_next_check() {
         post_note(&site, "a.txt", 1, 1, text);
         send(&site, &[note]);
     }
+
     for id in ["R2", "R3", "R4"] {
         under_way(&site, &nudges, id);
     }
+
     let answer = check(&site);
     assert_eq!(answer["state"], "blocked", "{answer}");
     assert!(
@@ -1886,7 +2015,9 @@ fn an_update_refused_at_the_cap_starts_on_the_next_check() {
 
     // One ends: the next check starts the update, which runs on.
     force_stop(&site, &nudges, "R3");
+
     let updating = updated(&check(&site), &first);
+
     assert_eq!(checked(&repo), first);
     under_way(&site, &nudges, &updating);
 
@@ -1897,6 +2028,7 @@ fn an_update_refused_at_the_cap_starts_on_the_next_check() {
         &repo.root,
         &["commit", "--quiet", "--message", "b", "--", "src/b.rs"],
     );
+
     let second = head(&repo);
     let answer = check(&site);
     assert_eq!(answer["state"], "blocked", "{answer}");
@@ -1908,6 +2040,7 @@ fn an_update_refused_at_the_cap_starts_on_the_next_check() {
     force_stop(&site, &nudges, &updating);
     analyzed(&site, &nudges, &updating);
     set_agents(&site, &[("Fake", &fake_agent("analysis"))], "Fake");
+
     let id = updated(&check(&site), &second);
     let run = analyzed(&site, &nudges, &id);
     let prompt = prompt_of(&run);
@@ -1926,7 +2059,9 @@ fn two_checks_at_once_start_one_run() {
     let (first, first_nudges) = run_site(&repo, "analysis");
     let analysis = analyze(&first, &serde_json::json!({ "kind": "analyze" }));
     analyzed(&first, &first_nudges, &analysis);
+
     let (second, second_nudges) = run_site(&repo, "analysis");
+
     repo.write("src/a.rs", "fn a() {\n    two();\n}\n");
     repo.commit();
 
@@ -1956,6 +2091,7 @@ fn two_checks_at_once_start_one_run() {
     );
     assert_eq!(started[0]["run"], "R2", "{answers:?}");
     assert_eq!(run_ids(&first), serde_json::json!(["R2", "R1"]));
+
     let (site, nudges) = if one["state"] == "updated" {
         (&first, &first_nudges)
     } else {
@@ -1983,6 +2119,7 @@ fn two_checks_at_once_start_one_run() {
         (expected, head, planned),
         (late_expected, late_head, late_planned),
     ] = [&first, &second].map(verdict);
+
     let agent = first.current_settings().analyzer().unwrap();
     let started = first
         .runner()
@@ -1998,6 +2135,7 @@ fn two_checks_at_once_start_one_run() {
     let StartedUpdate::Started { run, .. } = started else {
         panic!("the first claim starts the run: {started:?}");
     };
+
     let late = second
         .runner()
         .unwrap()
@@ -2018,6 +2156,7 @@ fn two_checks_at_once_start_one_run() {
 fn an_outdated_edge_starts_an_update_of_the_node_it_leaves() {
     let repo = analyzed_repo("forced-edge");
     let (site, nudges) = run_site(&repo, "analysis");
+
     // Written by hand at HEAD: the nodes cite whole files, the edge a line of src/a.rs.
     let analysis = format!(
         r#"{{"version": 6, "lastDiagram": 0, "checked": "{}", "diagrams": [{{
@@ -2034,6 +2173,7 @@ fn an_outdated_edge_starts_an_update_of_the_node_it_leaves() {
         }}]}}"#,
         head(&repo)
     );
+
     let file = site.repo().unwrap().analysis_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, analysis).unwrap();
@@ -2048,6 +2188,7 @@ fn an_outdated_edge_starts_an_update_of_the_node_it_leaves() {
         serde_json::json!(["D1.1"]),
         "{run}"
     );
+
     let prompt = prompt_of(&run);
     assert!(
         prompt.contains(
@@ -2101,6 +2242,7 @@ fn checked_is_set_by_the_run_that_stores_the_first_architecture() {
     fs::create_dir(repo.root.join("tools")).unwrap();
     repo.write("tools/new.rs", "fn new() {}\n");
     repo.commit();
+
     let deeper = analyze(&site, &serde_json::json!({ "kind": "deeper", "of": "src" }));
     analyzed(&site, &nudges, &deeper);
     assert_eq!(checked(&repo), head(&repo), "the Architecture's fork");
@@ -2110,6 +2252,7 @@ fn checked_is_set_by_the_run_that_stores_the_first_architecture() {
     // A later flow says nothing of the Architecture: `checked` stays where it was.
     repo.write("a.txt", "later\n");
     repo.commit();
+
     let again = analyze(
         &site,
         &serde_json::json!({ "kind": "flow", "question": "Why?" }),
@@ -2127,11 +2270,13 @@ fn an_update_of_one_diagram_leaves_the_forced_update_of_the_others() {
         &serde_json::json!({ "kind": "deeper", "of": "D1.1" }),
     );
     analyzed(&site, &nudges, &deeper);
+
     let base = head(&repo);
     assert_eq!(checked(&repo), base, "a deeper diagram leaves `checked`");
 
     repo.write("src/a.rs", "fn z() {\n    two();\n}\n");
     repo.commit();
+
     let id = analyze_update(&site, "{\"diagram\": \"D3\"}");
     let run = analyzed(&site, &nudges, &id);
     assert_eq!(run["analysis"]["of"], "D3", "{run}");
@@ -2152,18 +2297,21 @@ fn a_file_not_committed_yet_is_on_the_map_but_no_update_asks_to_place_it_until_i
     let (site, nudges) = run_site(&repo, "analysis");
     let first = analyze(&site, &serde_json::json!({ "kind": "analyze" }));
     analyzed(&site, &nudges, &first);
+
     let listed = serde_json::json!({ "D1": { "files": ["tools/draft.rs"], "total": 1 } });
 
     // The map lists a file only on the disk, but a run reads a worktree at HEAD, so it is
     // nothing an update could place.
     repo.write("tools/draft.rs", "fn draft() {}\n");
     assert_eq!(get_json(&site, ANALYSIS)["unmapped"], listed);
+
     let (status, body) = post(&site, UPDATE, "");
     assert_eq!(status, StatusCode::BAD_REQUEST, "nothing to update: {body}");
 
     // Committed, an update asks to place it.
     repo.commit();
     assert_eq!(get_json(&site, ANALYSIS)["unmapped"], listed);
+
     let id = analyze_update(&site, "");
     analyzed(&site, &nudges, &id);
 }
