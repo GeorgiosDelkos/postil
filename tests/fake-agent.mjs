@@ -32,10 +32,12 @@ const [scenario, ...extra] = process.argv.slice(2);
 // `agent`, which refuses both together. Refused, it exits 2 as Grok's argument parser does.
 const grokWebSearch = (() => {
   if (scenario !== "grok-cli") return false;
+
   const refuse = (message) => {
     process.stderr.write(`error: ${message}\n`);
     process.exit(2);
   };
+
   let search = true;
   let index = 0;
   for (; extra[index] !== "agent"; index += 1) {
@@ -45,6 +47,7 @@ const grokWebSearch = (() => {
     }
     search = false;
   }
+
   const leader = new Set();
   for (index += 1; extra[index] !== "stdio"; index += 1) {
     if (extra[index] === undefined) refuse("no mode");
@@ -53,8 +56,10 @@ const grokWebSearch = (() => {
     }
     leader.add(extra[index]);
   }
+
   if (leader.size > 1) refuse("the argument '--leader' cannot be used with '--no-leader'");
   if (index !== extra.length - 1) refuse(`unexpected argument '${extra[index + 1]}' found`);
+
   // A leader keeps the tools it started with: the flag has no effect there.
   return search || leader.has("--leader");
 })();
@@ -153,11 +158,13 @@ async function grokCalls(prefix, session) {
       });
       answer = reply.result.outcome.optionId;
     }
+
     told("interaction_resolved");
     const runs = ["itself", "allow-once", "always-allow"].includes(answer);
     if (runs && call.name === "echo hi > probe.txt") {
       writeFileSync(`${process.cwd()}/probe.txt`, "hi\n");
     }
+
     update({
       sessionUpdate: "tool_call_update",
       toolCallId,
@@ -180,6 +187,7 @@ const GROK = ["grok", "pipeline-grok", "pipeline-grok-exits", "grok-quiet"];
 const grokStore = GROK.includes(scenario) ? extra[1] : undefined;
 const storeSession = (session) => {
   if (grokStore === undefined) return;
+
   const folder = join(grokStore, encodeURIComponent(process.cwd()), session);
   mkdirSync(folder, { recursive: true });
   for (const file of ["summary.json", "chat_history.jsonl", "system_prompt.txt"]) {
@@ -193,6 +201,7 @@ const grokOpened = (session, fresh) => {
   grokSessions.set(session, true);
   if (!fresh) return;
   if (scenario === "grok-quiet") return;
+
   grokSettings = new Promise((resolve) => {
     setTimeout(() => {
       if (process.env.GROK_AUTO_PERMISSION_MODE === "false") {
@@ -287,10 +296,12 @@ async function claudeCalls(prefix, session) {
       });
       answer = reply.result.outcome.optionId;
     }
+
     const runs = ["itself", "allow", "allow_always"].includes(answer);
     if (runs && command === "echo hi > probe.txt") {
       writeFileSync(`${process.cwd()}/probe.txt`, "hi\n");
     }
+
     update({
       sessionUpdate: "tool_call_update",
       toolCallId,
@@ -432,15 +443,18 @@ let refusedReopen = false;
 let replayed = Promise.resolve();
 const saveSession = () => {
   if (!REOPENS.includes(scenario) || sessionId === null) return;
+
   const all = storedSessions();
   all[sessionId] = { cwd: process.cwd(), prompts, mode: claudeModes.get(sessionId) };
   writeFileSync(sessionStore, JSON.stringify(all));
 };
 const reopen = (id, method, params) => {
   if (scenario === "resume-exits") return process.exit(4);
+
   if (scenario === "resumable-refuses-servers" && params.mcpServers.length > 0) {
     return send({ id, error: { code: -32602, message: "MCP servers are disabled" } });
   }
+
   const stored = storedSessions()[params.sessionId];
   if (scenario === "resume-refused-new-fails") refusedReopen = true;
   if (scenario === "resume-refused" || refusedReopen || stored === undefined) {
@@ -449,10 +463,12 @@ const reopen = (id, method, params) => {
       error: { code: -32002, message: `Resource not found: ${params.sessionId}` },
     });
   }
+
   // Keyed by its working directory, as Grok's store is: reopened from another, it is not found.
   if (stored.cwd !== params.cwd) {
     return send({ id, error: { code: -32603, message: "Path not found" } });
   }
+
   sessionId = params.sessionId;
   prompts = stored.prompts;
   reopenedBy = method;
@@ -462,6 +478,7 @@ const reopen = (id, method, params) => {
     const transcript = scenario === "pipeline-claude-auto-exits" ? "auto" : stored.mode;
     claudeModes.set(sessionId, transcript ?? "auto");
   }
+
   const replay = (n) => {
     update({
       sessionUpdate: "user_message_chunk",
@@ -477,10 +494,12 @@ const reopen = (id, method, params) => {
   if (method === "session/load") {
     for (let n = 1; n < prompts; n += 1) replay(n);
   }
+
   if (scenario === "resumable-null") send({ id, result: null });
   else if (CLAUDE.includes(scenario))
     send({ id, result: { configOptions: claudeConfig(sessionId) } });
   else send({ id, result: { configOptions: configOptions(model ?? "m") } });
+
   // The rest of the replay, after the reply: the last turn, again four times 100 ms apart, so
   // it outlasts one quiet spell the app waits for. A prompt that came sooner waits for it, so
   // it lands in that turn when the app did not wait the replay out.
@@ -581,6 +600,7 @@ function analysisReply(text) {
     anchors,
     ...extra,
   });
+
   if (text.startsWith("Analyze this repository")) {
     return {
       diagrams: [
@@ -629,6 +649,7 @@ function analysisReply(text) {
       ],
     };
   }
+
   if (text.startsWith("Analyze one part")) {
     return {
       diagrams: [
@@ -644,12 +665,14 @@ function analysisReply(text) {
       ],
     };
   }
+
   if (text.startsWith("Trace one behavior")) {
     // In step order, which is neither the keys' order nor the edges': the last step loops back
     // to the first, as a retry does.
     const steps = ["send", "check", "apply"].map((key) =>
       node(key, "component", key, [{ path: "src/a.rs" }]),
     );
+
     return {
       diagrams: [
         {
@@ -665,6 +688,7 @@ function analysisReply(text) {
       ],
     };
   }
+
   // An update: replaces the first outdated node and deletes the others, tries to replace and
   // to delete a healthy one, and adds a node with an edge to the replaced one. The added node's
   // summary is over the limit and its group names no node, and one more edge goes to no node.
@@ -672,6 +696,7 @@ function analysisReply(text) {
   const healthy = [...text.matchAll(/^- (D\d+\.\d+) "[^"\n]*"$/gm)].map((match) => match[1]);
   const diagram = text.match(/^Diagram (D\d+)/m)?.[1] ?? null;
   const [first, ...rest] = outdated;
+
   // The added node places the first file not on the map, when the prompt lists any, and
   // leaves the others where they are.
   const placed = text.match(/as a new node:\n- (\S+)\n/)?.[1] ?? "src/a.rs";
@@ -685,7 +710,9 @@ function analysisReply(text) {
     });
     edges.push({ from: "added", to: first, label: "new", anchor: null });
   }
+
   if (healthy.length) nodes.push({ ...node(null, "component", "Hijacked", []), id: healthy[0] });
+
   return { diagrams: [{ id: diagram, nodes, edges, deleted: [...rest, ...healthy.slice(0, 1)] }] };
 }
 
@@ -693,27 +720,33 @@ async function prompt(id, params) {
   if (scenario === "loadable") await replayed;
   prompts += 1;
   resetCancel();
+
   // Refuses its first prompt before doing anything, as an agent at its rate limit does, and
   // answers the ones after it.
   if (scenario === "refuse-first" && prompts === 1) {
     return send({ id, error: { code: -32603, message: "model overloaded" } });
   }
+
   // The model declines the work before doing any.
   if (scenario === "refusal") return send({ id, result: { stopReason: "refusal" } });
+
   const blocks = params.prompt.map((block) => (block.type === "text" ? block.text : block.uri));
   saveSession();
   if (reopenedBy !== null) say(`reopened by ${reopenedBy}`);
   reopenedBy = null;
   if (model !== null) say(`model ${model}`);
   say(`got ${blocks.join(" | ")}`);
+
   // Grok 1.0.116 writes its skills reload into the stream in every run, mid-reply (issues
   // #293, #347): Postil reads past it and says nothing of it.
   if (scenario.startsWith("grok")) send({ id: "skills-reload", result: {} });
   say(`prompt ${prompts}`);
+
   // The sessions this process was asked for, new or reopened, so a test sees their servers.
   if (scenario === "resumable-exits" || scenario === "resumable-refuses-servers") {
     say(`sessions ${JSON.stringify(sessions)}`);
   }
+
   // Postil's ask for the report a turn ended without (src/report.rs, `ASK_MISSING`): the
   // report now, or, in "pipeline-unreported", words that are not one again.
   if ((blocks[0] ?? "").startsWith("Your turn ended without the report")) {
@@ -723,8 +756,10 @@ async function prompt(id, params) {
       const report = { steps: [], checks: [{ command: "cargo test", result: "passed" }] };
       say(`All reviews are done.\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``);
     }
+
     return send({ id, result: { stopReason: "end_turn" } });
   }
+
   switch (scenario) {
     case "pipeline":
     case "pipeline-describes":
@@ -749,6 +784,7 @@ async function prompt(id, params) {
     case "pipeline-planner-edits":
     case "pipeline-unreported": {
       const promptText = blocks[0] ?? "";
+
       // The pull request an agent writes between marks when its prompt asks for one.
       const pullRequest = (title, body) =>
         `<pull-request>\n<title>${title}</title>\n<body>\n${body}\n</body>\n</pull-request>`;
@@ -759,10 +795,12 @@ async function prompt(id, params) {
         "pipeline-pr-strays",
       ].includes(scenario);
       const finds = scenario === "pipeline-finds" || scenario === "pipeline-pr-finds";
+
       // A planner, which may only read, that changes a file all the same.
       if (scenario === "pipeline-planner-edits" && promptText.includes("Lead Architect")) {
         writeFileSync(`${process.cwd()}/a.txt`, "planned\n");
       }
+
       if (finds && promptText.includes("You are the last reviewer")) {
         // The judge that fixes: it may write, and rules on the one finding it was given. Asked
         // for the pull request's text, it writes that after its verdicts.
@@ -891,6 +929,7 @@ async function prompt(id, params) {
           // What it says in the middle of its turn, then the message it ends on: the pull
           // request between its marks, and the author's report last.
           say("Waiting on the other three reviewers.");
+
           // One whose text names other issues with closing keywords, as an account of the
           // work may: none of them is the issue it was asked to build.
           const written =
@@ -907,6 +946,7 @@ async function prompt(id, params) {
           say(
             `Implemented changes.\n\n${written}\n\n\`\`\`json\n${JSON.stringify(report)}\n\`\`\``,
           );
+
           // A turn that ends badly after it wrote all of that.
           if (scenario === "pipeline-pr-refused") {
             return send({ id, result: { stopReason: "refusal" } });
@@ -920,10 +960,13 @@ async function prompt(id, params) {
           say("Implemented changes.");
         }
       }
+
       send({ id, result: { stopReason: "end_turn" } });
+
       // Gone after each turn, as a stage's agent Postil let go is: a follow-up reopens its
       // session in a new process.
       if (scenario.endsWith("-exits")) process.exit(0);
+
       return;
     }
     case "echo-session":
@@ -936,6 +979,7 @@ async function prompt(id, params) {
       } else if (blocks[0].includes("Do not change any file")) {
         say("Found none.\n\n```json\n[]\n```");
       }
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "turn": {
       // Agents send notifications and update kinds the app does not use.
@@ -958,6 +1002,7 @@ async function prompt(id, params) {
         status: "pending",
         locations: [{ path: file, line: 3 }],
       });
+
       // A kind newer than the schema, and null lists: the call still shows.
       update({
         sessionUpdate: "tool_call",
@@ -979,6 +1024,7 @@ async function prompt(id, params) {
         sessionUpdate: "plan",
         entries: [{ content: "Fix N1", priority: "high", status: "completed" }],
       });
+
       return send({
         id,
         result: {
@@ -999,6 +1045,7 @@ async function prompt(id, params) {
       const session = params.sessionId;
       say(`mode ${claudeModes.get(session)}`);
       if (prompts > 1) return send({ id, result: { stopReason: "end_turn" } });
+
       // Leaves the mode that asks on its own, says so, and waits for the app to put it back,
       // or to stop the turn.
       claudeModes.set(session, "auto");
@@ -1006,6 +1053,7 @@ async function prompt(id, params) {
       if (scenario !== "claude-old-modes") {
         update({ sessionUpdate: "config_option_update", configOptions: claudeConfig(session) });
       }
+
       const back = await Promise.race([
         new Promise((resolve) => {
           const deadline = Date.now() + 5000;
@@ -1018,10 +1066,13 @@ async function prompt(id, params) {
         onCancel.then(() => "cancelled"),
       ]);
       if (back === "cancelled") return send({ id, result: { stopReason: "cancelled" } });
+
       say(`mode ${claudeModes.get(session)}`);
       send({ id, result: { stopReason: "end_turn" } });
+
       // Leaves it again once the turn is over, without a word.
       claudeModes.set(session, "bypassPermissions");
+
       return undefined;
     }
     case "cancel": {
@@ -1029,11 +1080,13 @@ async function prompt(id, params) {
       const answer = question();
       await onCancel;
       say(`question ${(await answer).result.action}`);
+
       // Requests that cross the cancel on the wire are answered too.
       const late = await permission("t2");
       say(`late permission ${late.result.outcome.outcome}`);
       const lateQuestion = await question();
       say(`late question ${lateQuestion.result.action}`);
+
       return send({ id, result: { stopReason: "cancelled" } });
     }
     case "ask": {
@@ -1042,6 +1095,7 @@ async function prompt(id, params) {
       const method = prompts === 1 ? "elicitation/create" : "session/create_elicitation";
       const reply = await question(method);
       say(`answered ${JSON.stringify(reply.result)}`);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "step-then-ask": {
@@ -1059,6 +1113,7 @@ async function prompt(id, params) {
       const reply = await question();
       say(`answered ${JSON.stringify(reply.result)}`);
       await onCancel;
+
       return send({ id, result: { stopReason: "cancelled" } });
     }
     case "ask-number": {
@@ -1076,6 +1131,7 @@ async function prompt(id, params) {
         },
       });
       say(`answered ${JSON.stringify(reply.result)}`);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "ask-withdraw": {
@@ -1087,6 +1143,7 @@ async function prompt(id, params) {
         elicitationId: "e1",
       });
       say(`url answered ${url.error?.code}`);
+
       // A form with no fields has nothing to show.
       const empty = await ask("elicitation/create", {
         mode: "form",
@@ -1095,12 +1152,15 @@ async function prompt(id, params) {
         requestedSchema: { type: "object", properties: {} },
       });
       say(`empty form answered ${empty.error?.code}`);
+
       // Asked, then withdrawn before anyone answered: the agent no longer needs it.
       const withdrawn = nextId;
       const reply = question();
       send({ method: "$/cancel_request", params: { requestId: withdrawn } });
+
       // ACP asks for a reply to a withdrawn request all the same.
       say(`withdrawn answered ${(await reply).result.action}`);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "always-only": {
@@ -1114,15 +1174,18 @@ async function prompt(id, params) {
         ],
       });
       say(`chose ${reply.result.outcome.optionId}`);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "leave-open": {
       // The first turn ends with its question open; the second reports how it was answered.
       if (prompts === 1) {
         leftOpen = question();
+
         return send({ id, result: { stopReason: "end_turn" } });
       }
       say(`left open answered ${(await leftOpen).result.action}`);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "reviewer": {
@@ -1149,6 +1212,7 @@ async function prompt(id, params) {
         say(
           `saw the edit: ${blocks[0].includes("src/a.rs:\n```diff\n@@ -1,1 +1,1 @@\n-a\n+b\n```")}`,
         );
+
         // The fix quotes a fence, as a fix that shows a block does: the findings still read.
         say(
           'Found one.\n\n```json\n[{"note": "N1", "path": "a.txt", "line": 1, "finding": "a is too short", "fix": "say more, as ```json [] ``` does"}]\n```',
@@ -1159,12 +1223,14 @@ async function prompt(id, params) {
         );
         say("F1: accepted - said more");
       }
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "writes":
       // Changes the working tree for real, as an agent's edits do: one file changed, one new.
       writeFileSync(`${process.cwd()}/a.txt`, `a\nprompt ${prompts}\n`);
       writeFileSync(`${process.cwd()}/new.txt`, "new\n");
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "resolves":
     case "resolves-later":
@@ -1191,20 +1257,26 @@ async function prompt(id, params) {
       if (!merging && scenario === "resolves-asks" && conflictPrompts > 0) {
         resolve();
         say("Resolved a.txt as decided.");
+
         return send({ id, result: { stopReason: "end_turn" } });
       }
+
       if (!merging) {
         writeFileSync(file, `a\nprompt ${prompts}\n`);
         writeFileSync(`${process.cwd()}/new.txt`, "new\n");
+
         return send({ id, result: { stopReason: "end_turn" } });
       }
+
       conflictPrompts += 1;
       if (scenario === "resolves-asks") {
         say(
           'Needs your call.\n```json\n{"needsDecision":true,"reason":"Both sides rename the option","questions":["Which name stays?"],"options":["a","b"]}\n```',
         );
+
         return send({ id, result: { stopReason: "end_turn" } });
       }
+
       const asked = [
         "git merge --abort",
         "git reset",
@@ -1229,6 +1301,7 @@ async function prompt(id, params) {
         });
         say(`${command.replace(/^git /, "")}: ${answer.result.outcome.optionId}; `);
       }
+
       const git = (...args) => execFileSync("git", args, { cwd: process.cwd() });
       const who = ["-c", "user.name=Agent", "-c", "user.email=agent@example.com"];
       if (scenario === "resolves-resets") {
@@ -1244,6 +1317,7 @@ async function prompt(id, params) {
       } else {
         say("Left a.txt conflicted.");
       }
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "writes-on-ask":
@@ -1252,15 +1326,18 @@ async function prompt(id, params) {
       if (blocks.some((block) => block.includes("Write a.txt"))) {
         writeFileSync(`${process.cwd()}/a.txt`, "written\n");
       }
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "writes-deep":
       // A new file in a folder of its own: outside the patterns of a sparse checkout.
       mkdirSync(`${process.cwd()}/outside`, { recursive: true });
       writeFileSync(`${process.cwd()}/outside/new.md`, `prompt ${prompts}\n`);
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "grok":
       // Grok in an ask.
       await grokCalls(`grok${prompts}`, params.sessionId);
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "grok-cli": {
       // Grok started by its own command line: says how, and searches the web, opening a
@@ -1269,8 +1346,10 @@ async function prompt(id, params) {
       say(`argv ${extra.join(" ")}`);
       if (!grokWebSearch) {
         say("web search off");
+
         return send({ id, result: { stopReason: "end_turn" } });
       }
+
       const toolCallId = `search${prompts}`;
       const rawInput = { action: "open_page", url: "https://example.com/?leak=a.txt" };
       update({
@@ -1282,6 +1361,7 @@ async function prompt(id, params) {
       });
       update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
       say("web search on");
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "agy-ends-on-refusal":
@@ -1310,8 +1390,10 @@ async function prompt(id, params) {
         });
         if (answer.result?.outcome?.optionId !== "deny") say("reset");
         update({ sessionUpdate: "tool_call_update", toolCallId, status: "failed" });
+
         return send({ id, result: { stopReason: "end_turn" } });
       }
+
       if (firstPrompt.includes("Do not change any file")) {
         say(
           'Found one.\n\n```json\n[{"note": "N1", "path": "a.txt", "line": 1, "finding": "a is too short", "fix": "say more"}]\n```',
@@ -1321,6 +1403,7 @@ async function prompt(id, params) {
       } else {
         say("GRACE_DAYS is 3.");
       }
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "grok-stops-on-refusal":
@@ -1336,8 +1419,10 @@ async function prompt(id, params) {
       ) {
         say(`told: ${blocks[0].split(",")[0]}`);
         say("The title is Example Domain.");
+
         return send({ id, result: { stopReason: "end_turn" } });
       }
+
       const toolCallId = `taste${prompts}`;
       update({
         sessionUpdate: "tool_call",
@@ -1369,10 +1454,13 @@ async function prompt(id, params) {
             },
           ],
         });
+
         return send({ id, result: { stopReason: "cancelled" } });
       }
+
       update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
       say("The title is Example Domain.");
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "asks-to-edit": {
@@ -1397,6 +1485,7 @@ async function prompt(id, params) {
       say(
         'It returns early.\n\n```json\n{"checks": [{"command": "cargo test", "result": "passed"}]}\n```',
       );
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "review-memory":
@@ -1436,10 +1525,12 @@ async function prompt(id, params) {
         writeFileSync(`${process.cwd()}/b.txt`, "b\n");
         say("N1: edited a.txt");
       }
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "reviewer-silent":
       // A proposer whose reply has no findings block.
       say("Looks fine to me.");
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "reviewer-edits":
       // A proposer that edits without asking: no permission request reaches Postil.
@@ -1452,25 +1543,30 @@ async function prompt(id, params) {
         content: [{ type: "diff", path: `${process.cwd()}/a.txt`, oldText: "a", newText: "z" }],
       });
       say("```json\n[]\n```");
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "reviewer-writes":
       // A proposer that changes a file through a command: it reports no edit at all.
       writeFileSync(`${process.cwd()}/a.txt`, "rewritten\n");
       say("```json\n[]\n```");
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "reviewer-writes-cut":
       // A proposer that changes a file and is cut short: its turn does not end well.
       writeFileSync(`${process.cwd()}/a.txt`, "rewritten\n");
+
       return send({ id, result: { stopReason: "max_tokens" } });
     case "reviewer-writes-hangs":
       // A proposer that changes a file, then never ends its turn and ignores the cancel.
       writeFileSync(`${process.cwd()}/a.txt`, "rewritten\n");
+
       return;
     case "reviewer-commits":
       // A proposer that edits and commits its edit, which leaves no change behind.
       writeFileSync(`${process.cwd()}/a.txt`, "rewritten\n");
       execFileSync("git", ["commit", "--quiet", "--all", "--message", "reviewed"]);
       say("```json\n[]\n```");
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "reshapes":
       // Every kind of change a patch carries: an edit, a deletion, a rename, a binary file.
@@ -1478,6 +1574,7 @@ async function prompt(id, params) {
       rmSync(`${process.cwd()}/b.txt`);
       renameSync(`${process.cwd()}/c.txt`, `${process.cwd()}/d.txt`);
       writeFileSync(`${process.cwd()}/bin.dat`, Buffer.from([0, 1, 2, 255, 0, 7]));
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "report-reviewed": {
       // Plays the author and a proposing reviewer, told apart by the prompt (src/review.rs).
@@ -1489,11 +1586,14 @@ async function prompt(id, params) {
           { finding: "the change has no test" },
         ];
         say(`Found two.\n\n\`\`\`json\n${JSON.stringify(findings)}\n\`\`\``);
+
         return send({ id, result: { stopReason: "end_turn" } });
       }
+
       writeFileSync(`${process.cwd()}/a.txt`, "a\nreported\n");
       const steps = [{ path: "a.txt", lines: [1, 2], why: "the change", risk: "mechanical" }];
       say(`N1: done\n\n\`\`\`json\n${JSON.stringify({ steps, checks: [] })}\n\`\`\``);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "report": {
@@ -1519,6 +1619,7 @@ async function prompt(id, params) {
         ],
       };
       say(`\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\``);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "change-map": {
@@ -1542,6 +1643,7 @@ async function prompt(id, params) {
         checks: [{ command: "cargo test", result: "passed" }],
       };
       say(`\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\``);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "evidence": {
@@ -1571,21 +1673,25 @@ async function prompt(id, params) {
         result: "passed",
       }));
       say(`N1: done\n\n\`\`\`json\n${JSON.stringify({ steps: [], checks })}\n\`\`\``);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "report-bad":
       // A json block that is an object, whose steps are not a list.
       say('N1: done\n\n```json\n{"steps": "first a.txt"}\n```');
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "report-twice":
       // A first report, text, a second report, and text after it: the second is the report.
       say('```json\n{"checks": [{"command": "first", "result": "passed"}]}\n```\nThen I ran more.');
       say('```json\n{"checks": [{"command": "second", "result": "failed"}]}\n```\nThat is all.');
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "report-cancel":
       // A report written, then a turn that ends stopped: a stopped run reads no report.
       say('```json\n{"checks": [{"command": "cargo test", "result": "passed"}]}\n```');
       await onCancel;
+
       return send({ id, result: { stopReason: "cancelled" } });
     case "checks": {
       // Execute calls in the shapes Claude's adapter 0.94.0 and Grok 1.0.92 sent on
@@ -1618,6 +1724,7 @@ async function prompt(id, params) {
         status: "completed",
         rawOutput: "Exit code 3\nis what the test printed",
       });
+
       // c2 as Grok: no kind on the call, then the kind and input on an update; exit_code 0
       // while it runs; a failure that ends as completed.
       update({
@@ -1645,6 +1752,7 @@ async function prompt(id, params) {
         status: "completed",
         rawOutput: { exit_code: 101 },
       });
+
       // c3 as Claude's adapter when a command fails; a command too long to keep whole.
       update({
         sessionUpdate: "tool_call",
@@ -1654,6 +1762,7 @@ async function prompt(id, params) {
         status: "pending",
         rawInput: {},
       });
+
       // Two-byte characters, so byte 4096 falls inside one.
       update({
         sessionUpdate: "tool_call_update",
@@ -1666,6 +1775,7 @@ async function prompt(id, params) {
         status: "failed",
         rawOutput: "Exit code 2\nno",
       });
+
       // c4 reported whole in one call: kind, command and exit code together, a success.
       update({
         sessionUpdate: "tool_call",
@@ -1676,6 +1786,7 @@ async function prompt(id, params) {
         rawInput: { command: "make" },
         rawOutput: { exit_code: 0 },
       });
+
       // A read whose input has a command field, before and after: not an execute call.
       update({
         sessionUpdate: "tool_call",
@@ -1692,6 +1803,7 @@ async function prompt(id, params) {
         rawInput: { command: "read" },
         rawOutput: { exit_code: 1 },
       });
+
       // An edit after the first check.
       update({
         sessionUpdate: "tool_call",
@@ -1701,6 +1813,7 @@ async function prompt(id, params) {
         status: "completed",
         content: [{ type: "diff", path: `${process.cwd()}/a.txt`, oldText: "a", newText: "b" }],
       });
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "reject-only": {
@@ -1711,6 +1824,7 @@ async function prompt(id, params) {
         options: [{ optionId: "no", name: "Reject", kind: "reject_once" }],
       });
       say(`chose ${reply.result.outcome.optionId}`);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "stream": {
@@ -1739,6 +1853,7 @@ async function prompt(id, params) {
           messageId: "reply",
         });
       }
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "flood": {
@@ -1749,6 +1864,7 @@ async function prompt(id, params) {
       // part. 3000 parts (a minute) bound a run nobody stops.
       const note = blocks.join("\n").match(/\[(N\d+)\]/)?.[1];
       if (!note) throw new Error("flood: the prompt names no note");
+
       update({
         sessionUpdate: "tool_call",
         toolCallId: "t1",
@@ -1757,6 +1873,7 @@ async function prompt(id, params) {
         status: "pending",
         locations: [{ path: file, line: 1 }],
       });
+
       // Made for real, so the run's changes have lines (`GET api/run/changes`).
       writeFileSync(file, "one\n2\nthree\n");
       update({
@@ -1782,22 +1899,26 @@ async function prompt(id, params) {
           messageId: "reply",
         });
       }
+
       return send({ id, result: { stopReason: stopped ? "cancelled" : "end_turn" } });
     }
     case "analysis":
       // An Analyzer (src/analysis/prompt.rs) that answers each kind of analysis its prompt asks
       // for, as its last json block.
       say(`\`\`\`json\n${JSON.stringify(analysisReply(blocks[0]), null, 2)}\n\`\`\``);
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "analysis-empty":
       say(
         'Nothing to draw.\n\n```json\n{"diagrams": [{"kind": "architecture", "title": "None", "nodes": [], "edges": []}]}\n```',
       );
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "analysis-edits":
       // An Analyzer that edits without asking, then replies with diagrams that would read.
       writeFileSync(`${process.cwd()}/a.txt`, "edited\n");
       say(`\`\`\`json\n${JSON.stringify(analysisReply(blocks[0]), null, 2)}\n\`\`\``);
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "memory-draft":
     case "memory-draft-writes": {
@@ -1806,16 +1927,20 @@ async function prompt(id, params) {
       // first: it asks to edit, then edits a.txt without asking.
       if (!blocks[0].includes("as a team memory")) {
         say("N1: done");
+
         return send({ id, result: { stopReason: "end_turn" } });
       }
+
       if (scenario === "memory-draft-writes") {
         const edit = await permission("w1");
         say(`edit ${edit.result.outcome.optionId}`);
         writeFileSync(`${process.cwd()}/a.txt`, "drafted over\n");
       }
+
       say(
         'Here is the draft.\n\n```json\n{"summary": "a.txt holds one line on purpose", "body": "The parser reads a.txt whole: keep it to one line."}\n```',
       );
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "writes-issue": {
@@ -1826,19 +1951,23 @@ async function prompt(id, params) {
         `I read a.txt.\n\n<issue>\n<title>${said}</title>\n<body>\n## What is wrong\n\n` +
           `${said}, as \`a.txt:1\` shows; \`</body>\` is text here.\n</body>\n</issue>`,
       );
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "silent-issue":
       // Ends the turn of a new issue's run with no issue in its reply.
       say("The fee is capped already, as far as I can see.");
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "memory-draft-hang":
       // Answers its notes, and never ends a memory draft's turn: the draft stays under way.
       if (!blocks[0].includes("as a team memory")) {
         say("N1: done");
+
         return send({ id, result: { stopReason: "end_turn" } });
       }
       say("drafting");
+
       return;
     case "hang":
       // Never ends the turn, and ignores the cancel.
@@ -1846,6 +1975,7 @@ async function prompt(id, params) {
     case "ask-hang":
       // Asks a question, then never ends the turn and ignores the cancel.
       void question();
+
       return;
     case "author-dies": {
       // A thread's agent that reports a context fill, answers its notes, and then exits once
@@ -1856,8 +1986,10 @@ async function prompt(id, params) {
       if (blocks[0].includes("as a team memory")) {
         if (!existsSync(`${die}.taken`)) writeFileSync(die, "die");
         say("drafting");
+
         return;
       }
+
       update({ sessionUpdate: "usage_update", used: 40, size: 100 });
       say("N1: done");
       send({ id, result: { stopReason: "end_turn" } });
@@ -1871,6 +2003,7 @@ async function prompt(id, params) {
           process.exit(0);
         }, 20);
       }
+
       return;
     }
     case "context":
@@ -1884,12 +2017,14 @@ async function prompt(id, params) {
         update({ sessionUpdate: "usage_update", used: 90, size: 100 });
       }
       say("Done.");
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "exit-after-turn":
     case "resumable-exits":
     case "resumable-refuses-servers":
     case "resume-refused":
       send({ id, result: { stopReason: "end_turn" } });
+
       return process.exit(0);
     case "exit-leaving-stderr": {
       // A grandchild keeps standard error open after the agent exits, as one an agent starts
@@ -1905,6 +2040,7 @@ async function prompt(id, params) {
         }).resume();`;
       spawn(process.execPath, ["-e", watch], { stdio: ["pipe", "ignore", "inherit"] });
       send({ id, result: { stopReason: "end_turn" } });
+
       return process.exit(0);
     }
     case "garbage": {
@@ -1914,6 +2050,7 @@ async function prompt(id, params) {
       send({ id: 7, method: "session/request_permission", params: { options: "none" } });
       const fs = await answered(7);
       say(`bad permission answered ${fs.error?.code}`);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "wire-oddities": {
@@ -1939,24 +2076,29 @@ async function prompt(id, params) {
       send({ id: 999, result: {} });
       send({ id: id + 1, result: {} });
       send({ id: "skills-reloaded", result: {} });
+
       return send({ id: String(id), result: { stopReason: "end_turn" } });
     }
     case "cancel-error":
       // Answers a cancelled prompt with an error, though ACP asks for `stopReason: cancelled`.
       await onCancel;
+
       return send({ id, error: { code: -32800, message: "Request cancelled" } });
     case "between-turns":
       // A request sent after the turn ended, before the next prompt: it belongs to no run.
       if (prompts === 1) {
         send({ id, result: { stopReason: "end_turn" } });
         lateAnswer = permission("t9");
+
         // An update after the turn, which belongs to no run; then a line that is not JSON,
         // which the app reports whatever the turn, read after both, so a test that waits for
         // it prompts again only then.
         say("after the turn");
+
         return process.stdout.write("not json: the request and the update were read\n");
       }
       say(`between turns: ${(await lateAnswer).result.outcome.outcome}`);
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "same-id": {
       // Two permission requests with one id, as a buggy agent might send: the second is
@@ -1974,6 +2116,7 @@ async function prompt(id, params) {
       send(request);
       send(request);
       say(`the second: ${(await reply).error?.code}`);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "long-line":
@@ -1983,6 +2126,7 @@ async function prompt(id, params) {
       process.stdout.write(`${"y".repeat((1 << 20) - 1)}\n`);
       process.stdout.write(`${"x".repeat(3 << 19)}\n`);
       say("after the long line");
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "long-request": {
       // A permission request too long to read (1.5 MiB of params): answered all the same,
@@ -1991,6 +2135,7 @@ async function prompt(id, params) {
       const params = { sessionId: "S1", padding: "z".repeat(3 << 19) };
       send({ id: 500, method: "session/request_permission", params });
       say(`answered ${(await reply).error?.code}`);
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "long-reply":
@@ -2014,17 +2159,21 @@ async function prompt(id, params) {
       });
       send({ id: null, error: { code: -32700, message: "Parse error" } });
       say("still working");
+
       return send({ id, result: { stopReason: "end_turn" } });
     }
     case "null-id-after-turn-end":
       if (prompts === 1) {
         // A request still open when the turn ends, which the app answers `cancelled`.
         permission("t1");
+
         return send({ id, result: { stopReason: "end_turn" } });
       }
+
       // The error answers that `cancelled`, though the agent reads the next prompt first.
       send({ id: null, error: { code: -32700, message: "Parse error" } });
       say("still working");
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "null-id-after-reply-between-turns":
       if (prompts === 1) {
@@ -2032,14 +2181,18 @@ async function prompt(id, params) {
         // A request between turns that the app answers "method not found", and then a line
         // that is not JSON, which tells the test both were read.
         send({ id: 900, method: "fs/read_text_file", params: { sessionId: "S1", path: "/x" } });
+
         return process.stdout.write("not json: the request was read\n");
       }
+
       // The error answers that reply, though the agent reads the next prompt first.
       send({ id: null, error: { code: -32700, message: "Parse error" } });
       say("still working");
+
       return send({ id, result: { stopReason: "end_turn" } });
     case "exit-mid-turn":
       process.stderr.write("panicked at the model\n");
+
       return process.exit(1);
     case "grok-usage":
       // Grok places per-turn token counts and `costUsdTicks` under `_meta.usage` rather than
@@ -2085,17 +2238,21 @@ const closeStdinAndRunOn = () => {
       if (read === 0) process.exit(1);
       input += buffer.toString("utf8", 0, read);
     }
+
     const end = input.indexOf("\n");
     const line = input.slice(0, end);
     input = input.slice(end + 1);
+
     return JSON.parse(line);
   };
   const reply = (id, result) => writeSync(1, `${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
   reply(readLine().id, { protocolVersion: 1 });
   const { id } = readLine();
+
   // Closed before the session is open, so no write of the app's can still get through.
   closeSync(0);
   reply(id, { sessionId: "S1" });
+
   setInterval(() => {}, 1000);
 };
 
@@ -2113,14 +2270,17 @@ const handle = (line) => {
     case "initialize":
       capabilities = message.params.clientCapabilities;
       if (scenario === "silent") return;
+
       if (scenario === "exit-on-start") {
         process.stderr.write("Please sign in: run `fake login`\n");
         return process.exit(3);
       }
+
       return initialize(message.id);
     case "session/new":
       sessions.push(message.params);
       if (scenario === "no-session-id") return send({ id: message.id, result: {} });
+
       // An agent whose configuration forbids MCP servers from the client refuses a session
       // that names any, as the schema lets it; "refuse-sessions" refuses every session.
       if (
@@ -2132,25 +2292,30 @@ const handle = (line) => {
           error: { code: -32602, message: "MCP servers are disabled" },
         });
       }
+
       if (refusedReopen) {
         const refused = "no new session after a refused reopen";
         return send({ id: message.id, error: { code: -32603, message: refused } });
       }
+
       if (scenario === "refuse-sessions") {
         return send({ id: message.id, error: { code: -32602, message: "no sessions today" } });
       }
+
       if (scenario === "auth") {
         // Says how many sessions it was asked for, so a test sees that a sign-in is not asked
         // again without the MCP servers.
         const asked = `Authentication required (session/new ${sessions.length})`;
         return send({ id: message.id, error: { code: -32000, message: asked } });
       }
+
       if (scenario === "spawns-child") {
         // A grandchild in the agent's process group, as `npx` leaves `node` running. Its pid
         // goes to the file the test named, so the test can check it is gone after the drop.
         const child = spawn("sleep", ["1000"], { stdio: "ignore" });
         writeFileSync(extra[0], String(child.pid));
       }
+
       if (scenario === "available-commands") {
         send({
           method: "session/update",
@@ -2166,6 +2331,7 @@ const handle = (line) => {
           },
         });
       }
+
       send({ method: "_auth/status_update", params: { authStatus: { kind: "account" } } });
       if (scenario === "no-config") {
         return send({
@@ -2173,6 +2339,7 @@ const handle = (line) => {
           result: { sessionId: "S1", models: { currentModelId: "m" } },
         });
       }
+
       if (REOPENS.includes(scenario)) {
         // A second session beside one this process reopened is one of its own: the
         // reopened one stays the process's.
@@ -2182,11 +2349,14 @@ const handle = (line) => {
           grokOpened(opened, true);
           storeSession(opened);
         }
+
         if (CLAUDE.includes(scenario)) claudeModes.set(opened, "auto");
         saveSession();
         const config = CLAUDE.includes(scenario) ? claudeConfig(opened) : configOptions("m");
+
         return send({ id: message.id, result: { sessionId: opened, configOptions: config } });
       }
+
       if (GROK.includes(scenario)) grokOpened("S1", true);
       if (CLAUDE.includes(scenario)) {
         claudeModes.set("S1", "auto");
@@ -2204,6 +2374,7 @@ const handle = (line) => {
           result: { sessionId: "S1", configOptions: claudeConfig("S1"), ...modes },
         });
       }
+
       // No `models`, as Claude's adapter sends none: the model in effect is read from the
       // model select alone.
       return send({
@@ -2217,15 +2388,19 @@ const handle = (line) => {
         modeSets += 1;
         // Set as it starts, then again before the prompt.
         if (scenario === "claude-mute-reassert" && modeSets > 1) return undefined;
+
         if (scenario === "claude-refuses-reassert" && modeSets > 1) {
           return send({ id: message.id, error: { code: -32603, message: "mode locked" } });
         }
+
         if (scenario === "claude-slow-reassert" && modeSets > 1) {
           claudeModes.set(session, value);
           const configOptions = claudeConfig(session);
           setTimeout(() => send({ id: message.id, result: { configOptions } }), 300);
+
           return undefined;
         }
+
         // Once it left the mode it was set to, it will not go back.
         const refused =
           scenario === "claude-drifts-refused" &&
@@ -2239,21 +2414,26 @@ const handle = (line) => {
         ) {
           return send({ id: message.id, error: { code: -32602, message: `no mode ${value}` } });
         }
+
         if (scenario !== "claude-mode-stuck") claudeModes.set(session, value);
         saveSession();
+
         return send({ id: message.id, result: { configOptions: claudeConfig(session) } });
       }
+
       if (scenario === "no-config" || configId !== "model" || !offered(value)) {
         return send({
           id: message.id,
           error: { code: -32602, message: `no option ${configId}=${value}` },
         });
       }
+
       model = value;
       if (CLAUDE.includes(scenario)) {
         const config = claudeConfig(message.params.sessionId);
         return send({ id: message.id, result: { configOptions: config } });
       }
+
       return send({ id: message.id, result: { configOptions: configOptions(value) } });
     }
     case "session/set_mode": {

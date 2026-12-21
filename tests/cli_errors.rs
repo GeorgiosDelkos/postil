@@ -20,6 +20,7 @@ impl TempDir {
             std::env::temp_dir().join(format!("postil-cli-{}-{n}-{name}", std::process::id()));
         drop(std::fs::remove_dir_all(&path));
         std::fs::create_dir_all(&path).expect("the temporary directory is writable");
+
         Self {
             path,
             restore_mode: false,
@@ -40,6 +41,7 @@ impl Drop for TempDir {
                 std::fs::Permissions::from_mode(0o755),
             ));
         }
+
         drop(std::fs::remove_dir_all(&self.path));
     }
 }
@@ -53,6 +55,7 @@ fn command() -> (Command, TempDir) {
         .env("XDG_CONFIG_HOME", config.path())
         // The assertions quote git's messages, which are translated under other locales.
         .env("LC_ALL", "C");
+
     (command, config)
 }
 
@@ -73,6 +76,7 @@ fn temp_repo(name: &str) -> TempDir {
         .status()
         .expect("git runs");
     assert!(init.success());
+
     dir
 }
 
@@ -208,8 +212,10 @@ fn a_plain_folder_is_recognised_whatever_the_language_of_git() {
             "CI's git must translate to German for this test; install one that does"
         );
         eprintln!("skipped: git here does not translate its messages to German");
+
         return;
     }
+
     let (mut cmd, _config) = command();
     let output = cmd
         .env("LC_ALL", "de_DE.UTF-8")
@@ -299,6 +305,7 @@ fn a_folder_that_cannot_be_looked_at_keeps_git_s_explanation() {
     let id = Command::new("id").arg("-u").output().expect("id runs");
     if String::from_utf8_lossy(&id.stdout).trim() == "0" {
         eprintln!("skipped: running as root, which file modes do not stop");
+
         return;
     }
 
