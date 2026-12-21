@@ -95,6 +95,7 @@ fn gated(id: &str) -> PipelineRun {
         stage.status = StageStatus::Completed;
         stage.run_id = Some(format!("{id}-{index}"));
     }
+
     pipeline
 }
 
@@ -110,11 +111,13 @@ fn a_completed_stage_moves_on_past_a_judge_with_nothing_to_judge() {
     assert_eq!(issue.move_on(0), Step::Launch(1));
     assert_eq!(issue.current_stage, 1);
     assert_eq!(issue.stages[1].status, StageStatus::Running);
+
     // With no findings, the issue's judge, which fixes them, is skipped: the pipeline ends,
     // and not as one that only read.
     assert_eq!(issue.move_on(1), Step::Done { read_only: false });
     assert_eq!(issue.stages[2].status, StageStatus::Skipped);
     assert_eq!(issue.status, PipelineStatus::Completed);
+
     // A review's judge concludes it, findings or none, and every stage of it only reads.
     let review = [StageKind::ReviewPropose, StageKind::ReviewJudge];
     let mut pull = sample(
@@ -126,6 +129,7 @@ fn a_completed_stage_moves_on_past_a_judge_with_nothing_to_judge() {
     assert_eq!(pull.move_on(0), Step::Launch(1));
     assert_eq!(pull.stages[1].status, StageStatus::Running);
     assert_eq!(pull.move_on(1), Step::Done { read_only: true });
+
     // A writable pull request's stages are an issue's.
     let mut fix = sample(
         "R3",
@@ -142,6 +146,7 @@ fn a_completed_stage_moves_on_past_a_judge_with_nothing_to_judge() {
 fn a_stage_s_times_follow_its_status() {
     let mut pipeline = gated("R1");
     let times = |p: &PipelineRun, i: usize| (p.stages[i].started_at, p.stages[i].ended_at);
+
     pipeline.stages[0].status = StageStatus::Running;
     pipeline.stamp_stages(10);
     pipeline.stamp_stages(20);
@@ -201,7 +206,9 @@ fn runner(dir: &TempDir) -> Arc<Runner> {
         .status()
         .unwrap();
     assert!(status.success());
+
     let scanner = Scanner::new(OsString::new);
+
     Runner::new(
         Arc::new(Repo::open(dir.path()).unwrap()),
         scanner.clone(),
@@ -263,6 +270,7 @@ fn a_plan_judge_selects_all_but_optional_proposals_and_pauses_only_with_a_human_
     let outcome = apply_stage_output(&mut pipeline, 1, "R2", &reply(JUDGED));
     assert_eq!(outcome, StageOutcome::PauseAtGate);
     assert_eq!(pipeline.accepted_proposals, ["P1", "P3"]);
+
     let accepted: Vec<String> = pipeline
         .accepted_proposal_items()
         .into_iter()
@@ -292,6 +300,7 @@ fn an_implement_stage_records_its_run_as_the_implementation() {
         pipeline.accepted_proposal_items().is_empty(),
         "no judge yet"
     );
+
     let outcome = apply_stage_output(&mut pipeline, 2, "R3", "Changed it.");
     assert_eq!(outcome, StageOutcome::Continue);
     assert_eq!(pipeline.implement_run_id.as_deref(), Some("R3"));
@@ -305,8 +314,10 @@ fn review_proposers_number_findings_across_stages_and_keep_only_known_memories()
         summary: "Never hold a lock across git".to_owned(),
         kind: None,
     }];
+
     let first = r#"[{"path":"a.rs","line":3,"finding":"holds the lock","memory":"mem_1"}]"#;
     let second = r#"[{"finding":"no test","memory":"mem_unknown"},{"note":"no text"}]"#;
+
     assert_eq!(
         apply_stage_output(&mut pipeline, 3, "R4", &reply(first)),
         StageOutcome::Continue
@@ -315,6 +326,7 @@ fn review_proposers_number_findings_across_stages_and_keep_only_known_memories()
         apply_stage_output(&mut pipeline, 4, "R5", &reply(second)),
         StageOutcome::Continue
     );
+
     let ids: Vec<&str> = pipeline.findings.iter().map(|f| f.id.as_str()).collect();
     assert_eq!(ids, ["F1", "F2"]);
     assert_eq!(pipeline.findings[0].memory.as_deref(), Some("mem_1"));
@@ -343,6 +355,7 @@ fn a_pr_judge_drops_rejected_findings_and_keeps_the_ones_it_did_not_judge() {
         apply_stage_output(&mut pr, 1, "R2", verdicts),
         StageOutcome::Continue
     );
+
     let kept: Vec<&str> = pr.findings.iter().map(|f| f.text.as_str()).collect();
     assert_eq!(kept, ["one", "three"]);
 
@@ -356,6 +369,7 @@ fn a_pr_judge_drops_rejected_findings_and_keeps_the_ones_it_did_not_judge() {
         fixer.writable_pr = writable;
         apply_stage_output(&mut fixer, 0, "R1", &reply(found));
         apply_stage_output(&mut fixer, 1, "R2", verdicts);
+
         let rulings: Vec<Option<Ruling>> = fixer
             .findings
             .iter()
@@ -379,7 +393,9 @@ fn an_issue_judge_that_judged_no_finding_fails_its_stage() {
     let judged = |answer: &str| {
         let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Running, &stages);
         apply_stage_output(&mut pipeline, 0, "R1", &reply(found));
+
         let outcome = apply_stage_output(&mut pipeline, 1, "R2", answer);
+
         (outcome, pipeline.stages[1].error.clone())
     };
 
@@ -387,6 +403,7 @@ fn an_issue_judge_that_judged_no_finding_fails_its_stage() {
         "Blocked: the prompt was truncated, so no findings were delivered. I made no edits.",
     );
     assert_eq!(outcome, StageOutcome::Failed);
+
     let error = error.unwrap();
     assert!(
         error.starts_with("the judge gave no verdict on any of the 2 findings"),
@@ -410,6 +427,7 @@ fn an_issue_judge_that_judged_no_finding_fails_its_stage() {
     ] {
         assert_eq!(judged(answer).0, StageOutcome::Continue, "{answer}");
     }
+
     // Another finding's id, or one that only starts with this one's, is no verdict on it.
     assert_eq!(
         judged("F12: accepted\nF3: rejected").0,
@@ -512,6 +530,7 @@ fn running(id: &str, pid: u32) -> PipelineRun {
     pipeline.current_stage = 2;
     pipeline.stages[2].status = StageStatus::Running;
     pipeline.owner_pid = Some(pid);
+
     pipeline
 }
 
@@ -520,6 +539,7 @@ fn the_runs_of_a_pipeline_another_window_started_since_the_load_are_kept() {
     let dir = TempDir::new("pipeline-run-ids");
     let runner = runner(&dir);
     insert(&runner, gated("R1"));
+
     // Started in another window after this one loaded the file.
     let mut theirs = running("R5", std::process::id() + 3);
     theirs.stages[2].run_id = Some("R7".to_owned());
@@ -540,6 +560,7 @@ fn a_summary_reads_an_interrupted_pipeline_as_stopped_without_writing_the_file()
     // An owner whose lock is free crashed: its pipeline is interrupted.
     let crashed = std::process::id() + 1;
     write_file(&file, &[running("R1", crashed)]);
+
     let before = fs::read_to_string(&file).unwrap();
     let summary = read_pipelines_summary(&file);
     assert_eq!(summary[0].status, PipelineStatus::Stopped);
@@ -561,8 +582,10 @@ fn a_load_stops_interrupted_pipelines_on_disk_and_leaves_one_another_owner_runs(
     let alive = std::process::id() + 2;
     let lock_path = owner_lock_file(&file, alive);
     fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+
     let held = fs::File::create(&lock_path).unwrap();
     held.try_lock().unwrap();
+
     let mut unowned = running("R3", 0);
     unowned.owner_pid = None;
     write_file(
@@ -582,6 +605,7 @@ fn a_load_stops_interrupted_pipelines_on_disk_and_leaves_one_another_owner_runs(
     );
     assert_eq!(loaded["R2"].status, PipelineStatus::Running);
     assert_eq!(loaded["R3"].status, PipelineStatus::Stopped);
+
     let summary = read_pipelines_summary(&file);
     let status = |id: &str| summary.iter().find(|p| p.id == id).unwrap().status;
     assert_eq!(status("R1"), PipelineStatus::Stopped, "saved by the load");
@@ -596,6 +620,7 @@ fn a_save_keeps_the_pipelines_another_process_started_or_runs() {
     let alive = std::process::id() + 3;
     let lock_path = owner_lock_file(&file, alive);
     fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+
     let held = fs::File::create(&lock_path).unwrap();
     held.try_lock().unwrap();
 
@@ -606,16 +631,20 @@ fn a_save_keeps_the_pipelines_another_process_started_or_runs() {
     stale.current_stage = 1;
     ours.insert("R1".to_owned(), mine.clone());
     ours.insert("R2".to_owned(), stale.clone());
+
     let mut moved_on = running("R2", alive);
     moved_on.current_stage = 3;
+
     let started = running("R3", alive);
     let mut theirs_r1 = running("R1", std::process::id());
     theirs_r1.current_stage = 0;
     write_file(&file, &[theirs_r1, moved_on, started]);
 
     save_pipelines(&file, &mut ours);
+
     let saved = read_pipelines_summary(&file);
     let stage = |id: &str| saved.iter().find(|p| p.id == id).unwrap().current_stage;
+
     assert_eq!(saved.len(), 3, "R3 is not dropped: {saved:?}");
     assert_eq!(
         stage("R1"),
@@ -630,6 +659,7 @@ fn a_save_keeps_the_pipelines_another_process_started_or_runs() {
     ours.insert("R2".to_owned(), stale);
     release(held, &file, alive);
     save_pipelines(&file, &mut ours);
+
     let saved = read_pipelines_summary(&file);
     let stage = |id: &str| saved.iter().find(|p| p.id == id).unwrap().current_stage;
     assert_eq!(
@@ -643,6 +673,7 @@ fn a_save_keeps_the_pipelines_another_process_started_or_runs() {
     ours.get_mut("R2").unwrap().status = PipelineStatus::Stopped;
     ours.get_mut("R2").unwrap().current_stage = 2;
     save_pipelines(&file, &mut ours);
+
     let saved = read_pipelines_summary(&file);
     let r2 = saved.iter().find(|p| p.id == "R2").unwrap();
     assert_eq!((r2.status, r2.current_stage), (PipelineStatus::Stopped, 2));
@@ -650,18 +681,22 @@ fn a_save_keeps_the_pipelines_another_process_started_or_runs() {
     // One this process owns that this map no longer holds may be another runner's of this
     // process (one closing as the next opens the repository): the save keeps it.
     let mut other_runner = ours.clone();
+
     ours.remove("R1");
     save_pipelines(&file, &mut ours);
     assert!(read_pipelines_summary(&file).iter().any(|p| p.id == "R1"));
+
     // Unless the save drops it, as a start that failed does: not put back, and another's
     // new one stays.
     save_pipelines_dropping(&file, &mut ours, &["R1"]);
+
     let saved = read_pipelines_summary(&file);
     assert!(!saved.iter().any(|p| p.id == "R1"), "{saved:?}");
     assert!(
         saved.iter().any(|p| p.id == "R3"),
         "another's new one stays"
     );
+
     // And the other runner's later save keeps one this map started meanwhile.
     let mut fresh = sample("R4", WorkKind::Issue, PipelineStatus::Running, &HARD);
     fresh.owner_pid = Some(std::process::id());
@@ -682,8 +717,10 @@ fn a_save_takes_in_what_another_window_made_of_its_pipelines() {
     let alive = std::process::id() + 6;
     let lock_path = owner_lock_file(&file, alive);
     fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+
     let held = fs::File::create(&lock_path).unwrap();
     held.try_lock().unwrap();
+
     let mut running = sample("R1", WorkKind::PullRequest, PipelineStatus::Running, &HARD);
     running.owner_pid = Some(alive);
     let mut done = running.clone();
@@ -710,15 +747,19 @@ fn the_owner_lock_is_asked_for_again_while_a_probe_holds_it() {
     let file = dir.path().join("postil").join("pipelines.json");
     let path = owner_lock_file(&file, std::process::id());
     fs::create_dir_all(path.parent().unwrap()).unwrap();
+
     let probe = fs::File::create(&path).unwrap();
     probe.try_lock().unwrap();
+
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let looking = std::thread::spawn(move || {
         ready_tx.send(()).unwrap();
         std::thread::sleep(OWNER_LOCK_RETRY);
         drop(probe);
     });
+
     ready_rx.recv().unwrap();
+
     let held = hold_owner_lock(&file);
     looking.join().unwrap();
     assert!(held.is_ok(), "taken once the probe let it go");
@@ -764,12 +805,15 @@ fn runners_of_one_process_share_the_owner_lock_and_a_failed_claim_is_retried() {
 
     // Something else holds the lock file: the claim fails, and is not given up on.
     fs::create_dir_all(path.parent().unwrap()).unwrap();
+
     let blocker = fs::File::create(&path).unwrap();
     blocker.try_lock().unwrap();
+
     // Refused, rather than a pid stamped that other windows would read as gone.
     assert!(matches!(first.claim_owner(), Err(Error::PipelineOwnerBusy)));
     assert!(held(&first).is_none());
     drop(blocker);
+
     // A child another test forks meanwhile may hold the dropped lock until it execs, so
     // the claim is asked for again, as the runner itself does, until it is free.
     for _ in 0..100 {
@@ -778,6 +822,7 @@ fn runners_of_one_process_share_the_owner_lock_and_a_failed_claim_is_retried() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+
     assert!(held(&first).is_some(), "asked for again once free");
 
     let second = Runner::new(
@@ -804,14 +849,18 @@ fn a_pipeline_another_live_process_owns_is_acted_on_there_only() {
     let alive = std::process::id() + 5;
     let lock_path = owner_lock_file(&file, alive);
     fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+
     let held = fs::File::create(&lock_path).unwrap();
     held.try_lock().unwrap();
+
     let mut gate = sample("R1", WorkKind::Issue, PipelineStatus::AwaitingGate, &HARD);
     gate.owner_pid = Some(alive);
     insert(&runner, gate);
+
     let mut failed = sample("R2", WorkKind::Issue, PipelineStatus::Failed, &HARD);
     failed.owner_pid = Some(alive);
     insert(&runner, failed);
+
     let mut review = sample(
         "R3",
         WorkKind::PullRequest,
@@ -855,6 +904,7 @@ fn a_pipeline_another_live_process_owns_is_acted_on_there_only() {
             "{error}"
         );
     }
+
     assert_eq!(
         runner.pipeline("R1").unwrap().status,
         PipelineStatus::AwaitingGate
@@ -866,10 +916,12 @@ fn a_pipeline_another_live_process_owns_is_acted_on_there_only() {
 fn a_finished_pipeline_another_window_moved_on_is_not_put_back_by_a_stale_copy() {
     let dir = TempDir::new("pipeline-stale-finished");
     let file = dir.path().join("postil/pipelines.json");
+
     // Failed, its owner gone: both windows load it.
     let mut failed = running("R1", std::process::id() + 5);
     failed.status = PipelineStatus::Failed;
     write_file(&file, &[failed.clone(), gated("R2")]);
+
     let mut map = load_pipelines(&file);
 
     // The other window retried it, finished it, sent its review, and quit.
@@ -886,17 +938,20 @@ fn a_finished_pipeline_another_window_moved_on_is_not_put_back_by_a_stale_copy()
     // This window saves a change of its own, to another pipeline.
     map.get_mut("R2").unwrap().status = PipelineStatus::Stopped;
     assert!(save_pipelines(&file, &mut map));
+
     let summary = read_pipelines_summary(&file);
     let r1 = summary.iter().find(|p| p.id == "R1").unwrap();
     assert_eq!(r1.status, PipelineStatus::Completed);
     assert!(r1.pr_review_submitted.is_some());
     assert_eq!(map["R1"].status, PipelineStatus::Completed);
+
     let r2 = summary.iter().find(|p| p.id == "R2").unwrap();
     assert_eq!(r2.status, PipelineStatus::Stopped, "its own change is kept");
 
     // A change this window makes to a copy the file still holds as it saw it is kept.
     map.get_mut("R1").unwrap().status = PipelineStatus::Stopped;
     assert!(save_pipelines(&file, &mut map));
+
     let summary = read_pipelines_summary(&file);
     let r1 = summary.iter().find(|p| p.id == "R1").unwrap();
     assert_eq!(r1.status, PipelineStatus::Stopped);
@@ -945,9 +1000,11 @@ fn a_running_pipeline_s_thread_counts_as_busy_between_its_stages() {
         "a gate starts nothing unasked"
     );
     assert!(!runner.runs_pipeline_in("R3"));
+
     // What ending, forgetting and evicting a thread ask.
     assert!(runner.thread_busy("R1"));
     assert!(!runner.thread_busy("R2"));
+
     // And pull request work, which holds the thread's lock: the next stage would find it
     // held, and fail as if another window ran in the thread.
     assert!(matches!(
@@ -969,6 +1026,7 @@ fn a_review_another_window_posted_since_the_page_showed_it_is_not_posted_again_u
     for (_, pipeline) in load_pipelines(&file) {
         insert(&runner, pipeline);
     }
+
     review.pr_review_submitted = Some(PrSubmitted {
         requested: None,
         verdict: github::PrReviewVerdict::Approve,
@@ -992,6 +1050,7 @@ fn a_review_another_window_posted_since_the_page_showed_it_is_not_posted_again_u
         matches!(&error, Error::PipelineConflict(m) if m.contains("posted since this page")),
         "{error}"
     );
+
     // Shown posted, it may be posted again: it goes on as far as looking for gh.
     let error = submit(Some(9)).unwrap_err();
     assert!(matches!(error, Error::NoGh), "{error}");
@@ -1008,6 +1067,7 @@ fn a_gate_action_on_a_stale_copy_checks_the_file_s_copy_first() {
     let gone = std::process::id() + 6;
     let mut gate = gated("R1");
     gate.owner_pid = Some(gone);
+
     let mut failed = running("R2", gone);
     failed.status = PipelineStatus::Failed;
     write_file(&file, &[gate.clone(), failed.clone()]);
@@ -1017,6 +1077,7 @@ fn a_gate_action_on_a_stale_copy_checks_the_file_s_copy_first() {
 
     let mut done = gate;
     done.status = PipelineStatus::Completed;
+
     let mut retried = failed;
     retried.status = PipelineStatus::Completed;
     write_file(&file, &[done, retried]);
@@ -1040,6 +1101,7 @@ fn a_gate_action_on_a_stale_copy_checks_the_file_s_copy_first() {
     for error in errors {
         assert!(matches!(error, Error::PipelineConflict(_)), "{error}");
     }
+
     // A discard of a finished pipeline drops its thread and keeps it finished.
     runner.discard_pipeline("R1").unwrap();
     for id in ["R1", "R2"] {
@@ -1048,6 +1110,7 @@ fn a_gate_action_on_a_stale_copy_checks_the_file_s_copy_first() {
         // Each its own copy from the file, not another's.
         assert_eq!(kept.id, id);
     }
+
     let saved = read_pipelines_summary(&file);
     assert!(saved.iter().all(|p| p.status == PipelineStatus::Completed));
 }
@@ -1059,8 +1122,10 @@ fn a_gate_another_live_process_holds_is_not_discarded_from_here() {
     let alive = std::process::id() + 4;
     let lock_path = owner_lock_file(&file, alive);
     fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+
     let held = fs::File::create(&lock_path).unwrap();
     held.try_lock().unwrap();
+
     let mut gate = sample("R1", WorkKind::Issue, PipelineStatus::AwaitingGate, &HARD);
     gate.owner_pid = Some(alive);
     write_file(&file, &[gate]);
@@ -1074,6 +1139,7 @@ fn a_gate_another_live_process_holds_is_not_discarded_from_here() {
         read_pipelines_summary(&file)[0].status,
         PipelineStatus::AwaitingGate
     );
+
     // Once that process is gone, the gate is this one's to discard.
     release(held, &file, alive);
     discard_persisted_gate(&file, "R1").unwrap();
@@ -1102,12 +1168,14 @@ fn a_save_keeps_every_active_pipeline_and_the_newest_finished_ones() {
         });
         map.insert(id, done);
     }
+
     // The oldest of all, but active: kept whatever its age.
     let mut gate = sample("R999", WorkKind::Issue, PipelineStatus::AwaitingGate, &HARD);
     gate.created_at = 1;
     map.insert("R999".to_owned(), gate);
 
     save_pipelines(&file, &mut map);
+
     let saved = read_pipelines_summary(&file);
     assert_eq!(saved.len(), MAX_FINISHED_PIPELINES + 1);
     assert!(saved.iter().any(|p| p.id == "R999"));
@@ -1121,7 +1189,9 @@ fn a_save_keeps_every_active_pipeline_and_the_newest_finished_ones() {
             "{gone}'s diff goes too"
         );
     }
+
     assert!(pipeline_diff_file(&file, "R2").exists());
+
     // Dropped from memory too, so no later save writes their diffs to remove them again.
     assert!(!map.contains_key("R0") && !map.contains_key("R1"));
     assert_eq!(map.len(), MAX_FINISHED_PIPELINES + 1);
@@ -1144,6 +1214,7 @@ fn a_save_keeps_each_pull_request_s_newest_review_not_yet_posted() {
             comments_count: 0,
             submitted_at: 1,
         });
+
         done
     };
     // The oldest: PR #40's review, unposted, and an older one of PR #41 under a newer.
@@ -1159,6 +1230,7 @@ fn a_save_keeps_each_pull_request_s_newest_review_not_yet_posted() {
     }
 
     save_pipelines(&file, &mut map);
+
     let saved: HashSet<String> = read_pipelines_summary(&file)
         .into_iter()
         .map(|p| p.id)
@@ -1188,6 +1260,7 @@ fn a_version_1_file_with_string_options_is_read_and_saved_as_version_2() {
 
     let read = read_pipelines_summary(&file);
     assert_eq!(read.len(), 1);
+
     let options: Vec<&str> = read[0]
         .decision
         .as_ref()
@@ -1205,6 +1278,7 @@ fn a_version_1_file_with_string_options_is_read_and_saved_as_version_2() {
         "a version 1 file is read, not left as unreadable"
     );
     save_pipelines(&file, &mut map);
+
     let saved: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(saved["version"], PIPELINES_VERSION, "{saved}");
@@ -1225,6 +1299,7 @@ fn a_file_from_a_newer_postil_is_neither_read_nor_written_over() {
     let dir = TempDir::new("pipeline-newer");
     let file = dir.path().join("postil/pipelines.json");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
+
     let newer = format!(
         "{{\"version\": {}, \"pipelines\": [], \"more\": 1}}",
         PIPELINES_VERSION + 1
@@ -1232,9 +1307,11 @@ fn a_file_from_a_newer_postil_is_neither_read_nor_written_over() {
     fs::write(&file, &newer).unwrap();
     assert!(load_pipelines(&file).is_empty());
     assert!(read_pipelines_summary(&file).is_empty());
+
     let mut map = HashMap::from([("R1".to_owned(), gated("R1"))]);
     save_pipelines(&file, &mut map);
     assert_eq!(fs::read_to_string(&file).unwrap(), newer);
+
     let error = discard_persisted_gate(&file, "R1").unwrap_err();
     assert!(
         matches!(&error, Error::PipelineConflict(why) if why.contains("newer Postil")),
@@ -1252,6 +1329,7 @@ fn discarding_a_persisted_gate_stops_it_and_refuses_any_other_pipeline() {
     write_file(&file, &[gated("R1"), done]);
 
     discard_persisted_gate(&file, "R1").unwrap();
+
     let summary = read_pipelines_summary(&file);
     let r1 = summary.iter().find(|p| p.id == "R1").unwrap();
     assert_eq!(r1.status, PipelineStatus::Stopped);
@@ -1272,9 +1350,11 @@ fn gate_and_retry_requests_for_a_missing_or_misplaced_pipeline_are_refused() {
     let dir = TempDir::new("pipeline-refusals");
     let runner = runner(&dir);
     insert(&runner, running("R1", std::process::id()));
+
     let mut empty = gated("R2");
     empty.stages.clear();
     insert(&runner, empty);
+
     let mut empty_failed = gated("R3");
     empty_failed.stages.clear();
     empty_failed.status = PipelineStatus::Failed;
@@ -1285,6 +1365,7 @@ fn gate_and_retry_requests_for_a_missing_or_misplaced_pipeline_are_refused() {
         accepted_proposals: Vec::new(),
         extra_instructions: None,
     };
+
     let revise = |id: &str, feedback: &str| ReviseGateRequest {
         pipeline: id.to_owned(),
         feedback: feedback.to_owned(),
@@ -1323,6 +1404,7 @@ fn gate_and_retry_requests_for_a_missing_or_misplaced_pipeline_are_refused() {
             );
         }
     }
+
     assert_eq!(
         runner.pipeline("R1").unwrap().status,
         PipelineStatus::Running
@@ -1340,6 +1422,7 @@ fn approving_a_gate_with_no_stage_after_it_completes_the_pipeline() {
     let mut pipeline = gated("R1");
     pipeline.stages.truncate(2);
     insert(&runner, pipeline);
+
     let approved = runner
         .approve_pipeline_gate(ApproveGateRequest {
             pipeline: "R1".to_owned(),
@@ -1349,6 +1432,7 @@ fn approving_a_gate_with_no_stage_after_it_completes_the_pipeline() {
         .unwrap();
     assert_eq!(approved.status, PipelineStatus::Completed);
     assert_eq!(approved.accepted_proposals, ["P1"]);
+
     let saved = read_pipelines_summary(&runner.repo.pipelines_file());
     assert_eq!(saved[0].status, PipelineStatus::Completed);
 }
@@ -1358,12 +1442,14 @@ fn a_gate_or_failure_whose_next_stage_cannot_start_is_put_back_as_it_was() {
     let dir = TempDir::new("pipeline-put-back");
     let runner = runner(&dir);
     insert(&runner, gated("R1"));
+
     let mut failed = running("R2", std::process::id());
     failed.status = PipelineStatus::Failed;
     failed.stages[2].status = StageStatus::Failed;
     failed.stages[2].run_id = Some("R3".to_owned());
     failed.stages[2].error = Some("stage did not complete cleanly".to_owned());
     insert(&runner, failed);
+
     let before = |id: &str| serde_json::to_value(runner.pipeline(id).unwrap()).unwrap();
     let (gate, retried) = (before("R1"), before("R2"));
 
@@ -1385,6 +1471,7 @@ fn a_gate_or_failure_whose_next_stage_cannot_start_is_put_back_as_it_was() {
     assert_eq!(before("R1"), gate);
     runner.retry_pipeline("R2").unwrap_err();
     assert_eq!(before("R2"), retried);
+
     let saved = read_pipelines_summary(&runner.repo.pipelines_file());
     let status = |id: &str| saved.iter().find(|p| p.id == id).unwrap().status;
     assert_eq!(status("R1"), PipelineStatus::AwaitingGate);
@@ -1395,6 +1482,7 @@ fn a_gate_or_failure_whose_next_stage_cannot_start_is_put_back_as_it_was() {
 fn a_stop_while_a_stage_launches_outlasts_the_launch_failing() {
     let dir = TempDir::new("pipeline-stop-race");
     let runner = runner(&dir);
+
     // The engineer approved the gate, which moved the pipeline to stage 2, then stopped it
     // before that stage's run was recorded.
     let prior = gated("R1");
@@ -1442,10 +1530,12 @@ fn a_stop_while_a_stage_launches_outlasts_the_launch_failing() {
         runner.pipeline("R1").unwrap().status,
         PipelineStatus::Running
     );
+
     // A pipeline gone meanwhile is left gone.
     runner.undo_failed_launch(gated("R9"), 2);
     runner.fail_unstarted_stage("R9", 2, &Error::NoCommit);
     assert!(runner.pipeline("R9").is_none());
+
     let error = runner
         .launch_next_pipeline_stage("R9", 0, None)
         .unwrap_err();
@@ -1460,12 +1550,14 @@ fn retry_is_refused_while_another_pipeline_holds_the_same_issue() {
     old.status = PipelineStatus::Failed;
     insert(&runner, old);
     insert(&runner, gated("R5"));
+
     let error = runner.retry_pipeline("R1").unwrap_err();
     assert!(error.to_string().contains("R5"), "{error}");
 
     // One for the same number of the other kind holds nothing; one starting does.
     lock(&runner.pipelines).get_mut("R5").unwrap().kind = WorkKind::PullRequest;
     lock(&runner.starting_pipelines).insert((WorkKind::Issue, 7));
+
     let error = runner.retry_pipeline("R1").unwrap_err();
     assert!(error.to_string().contains("already starting"), "{error}");
     assert_eq!(
@@ -1482,10 +1574,12 @@ fn a_pipeline_another_window_started_for_the_issue_refuses_a_retry_here() {
     old.status = PipelineStatus::Failed;
     old.owner_pid = None;
     insert(&runner, old.clone());
+
     // Another window, still open, started R5 for the same issue after this one loaded.
     let alive = std::process::id() + 6;
     let lock_path = owner_lock_file(&runner.repo.pipelines_file(), alive);
     fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+
     let held = fs::File::create(&lock_path).unwrap();
     held.try_lock().unwrap();
     write_file(&runner.repo.pipelines_file(), &[old, running("R5", alive)]);
@@ -1506,6 +1600,7 @@ fn a_pipeline_whose_thread_ended_is_not_retried() {
     ] {
         let dir = TempDir::new("pipeline-retry-ended");
         let runner = runner(&dir);
+
         // Discarded at its Plan Gate: stopped, its thread discarded.
         let mut old = running("R1", std::process::id());
         old.status = PipelineStatus::Stopped;
@@ -1537,6 +1632,7 @@ fn a_run_set_aside_for_another_try_keeps_its_stage_and_failure() {
 
     pipeline.set_aside_run(1, true);
     pipeline.set_aside_run(0, true);
+
     // Nothing to set aside: a stage with no run, and one past the last.
     pipeline.set_aside_run(2, true);
     pipeline.set_aside_run(99, true);
@@ -1558,10 +1654,12 @@ fn a_run_set_aside_for_another_try_keeps_its_stage_and_failure() {
         ]
     );
     assert!(pipeline.stages.iter().all(|stage| stage.run_id.is_none()));
+
     // Kept in the file, and read back from it; a record of before reads as none.
     let json = serde_json::to_value(&pipeline).unwrap();
     assert_eq!(json["earlierTries"][0]["error"], "no verdict");
     assert!(json["earlierTries"][1].get("error").is_none());
+
     let mut old = json;
     old.as_object_mut().unwrap().remove("earlierTries");
     let read: PipelineRun = serde_json::from_value(old).unwrap();
@@ -1584,6 +1682,7 @@ fn retry_is_not_held_up_by_a_pipeline_of_another_issue() {
     old.status = PipelineStatus::Failed;
     old.owner_pid = None;
     insert(&runner, old);
+
     let mut other = gated("R5");
     other.number = 8;
     insert(&runner, other);
@@ -1613,6 +1712,7 @@ fn a_stage_past_the_last_is_never_awaited() {
     };
     assert!(at(last));
     assert!(!at(pipeline.stages.len()));
+
     let mut stopped = pipeline.clone();
     stopped.status = PipelineStatus::Stopped;
     assert!(!awaits_launch(&stopped, stopped.current_stage));
@@ -1633,6 +1733,7 @@ fn only_a_pipeline_under_way_in_this_process_is_active() {
         "one done, one another process's"
     );
     assert!(!runner.busy());
+
     // A completed one whose step of Autopilot's is under way keeps the project busy.
     let mut stepping = sample("R4", WorkKind::Issue, PipelineStatus::Completed, &HARD[..1]);
     stepping.autopilot_end = Some(AutopilotEnd::UnderWay);
@@ -1719,9 +1820,11 @@ fn a_stop_ends_an_active_pipeline_and_leaves_an_ended_one() {
     let runner = runner(&dir);
     insert(&runner, running("R1", std::process::id()));
     insert(&runner, gated("R2"));
+
     let mut done = gated("R3");
     done.status = PipelineStatus::Completed;
     insert(&runner, done);
+
     // Stopping a follow-up asked at the gate leaves the gate waiting.
     runner.stop_running_pipeline("R2");
     assert_eq!(
@@ -1731,10 +1834,12 @@ fn a_stop_ends_an_active_pipeline_and_leaves_an_ended_one() {
     for id in ["R1", "R2", "R3", "R9"] {
         runner.stop_pipeline(id);
     }
+
     let r1 = runner.pipeline("R1").unwrap();
     assert_eq!(r1.status, PipelineStatus::Stopped);
     assert_eq!(r1.stages[2].status, StageStatus::Failed);
     assert_eq!(r1.stages[2].error.as_deref(), Some("stopped by engineer"));
+
     let r2 = runner.pipeline("R2").unwrap();
     assert_eq!(r2.status, PipelineStatus::Stopped);
     assert_eq!(r2.stages[1].status, StageStatus::Completed);
@@ -1777,6 +1882,7 @@ fn stage_runs_lead_back_to_their_pipeline_its_thread_and_its_pull_request_text()
     issue.history_run_ids = vec!["R0".to_owned()];
     issue.plan = lane::parse_plan(&reply(PLAN)).ok();
     insert(&runner, issue);
+
     let mut pr = sample(
         "R7",
         WorkKind::PullRequest,
@@ -1792,13 +1898,16 @@ fn stage_runs_lead_back_to_their_pipeline_its_thread_and_its_pull_request_text()
     for id in ["R0", "R1", "R1-0", "R1-1", "R7"] {
         assert!(ids.contains(id), "{id}: {ids:?}");
     }
+
     assert_eq!(runner.thread_of_pipeline_run("R1-1").as_deref(), Some("R1"));
     assert_eq!(runner.thread_of_pipeline_run("R0").as_deref(), Some("R1"));
     assert_eq!(runner.thread_of_pipeline_run("R8"), None);
+
     // Another window's, started since this one read the file.
     write_file(&runner.repo.pipelines_file(), &[gated("R9")]);
     assert_eq!(runner.thread_of_pipeline_run("R9-1").as_deref(), Some("R9"));
     assert_eq!(runner.thread_of_pipeline_run("R8"), None);
+
     // And once that file changed again, the newer one is read, not the one cached.
     write_file(&runner.repo.pipelines_file(), &[gated("R10")]);
     assert_eq!(
@@ -1834,6 +1943,7 @@ fn stage_runs_lead_back_to_their_pipeline_its_thread_and_its_pull_request_text()
         plan
     });
     insert(&runner, long);
+
     let (title, body) = runner.pipeline_pr_text("R11").unwrap();
     assert!(
         title.chars().count() <= super::super::pull::TITLE_LENGTH,
@@ -1854,6 +1964,7 @@ fn stage_runs_lead_back_to_their_pipeline_its_thread_and_its_pull_request_text()
         plan
     });
     insert(&runner, fenced);
+
     let (_, body) = runner.pipeline_pr_text("R14").unwrap();
     assert!(
         body.ends_with("x\n```\n\n(The plan goes on; the rest is in Postil.)"),
@@ -1869,6 +1980,7 @@ fn stage_runs_lead_back_to_their_pipeline_its_thread_and_its_pull_request_text()
             plan
         });
         insert(&runner, pipeline);
+
         runner.pipeline_pr_text(id).unwrap().1
     };
     let room = super::super::pull::BODY_LENGTH - with_summary("R12", String::new()).len();
@@ -1886,6 +1998,7 @@ fn a_review_naming_another_pr_s_or_an_unknown_pipeline_is_refused_before_gh() {
         &runner,
         sample("R2", WorkKind::PullRequest, PipelineStatus::Completed, &[]),
     );
+
     let submit = |pipeline: Option<&str>, number: u64| {
         runner.submit_pr_review(&SubmitPrReviewRequest {
             pipeline: pipeline.map(str::to_owned),
@@ -1903,19 +2016,23 @@ fn a_review_naming_another_pr_s_or_an_unknown_pipeline_is_refused_before_gh() {
             "{pipeline:?}: {error}"
         );
     }
+
     // One not kept (pruned once finished) is said to be gone, not another PR's.
     assert!(matches!(
         submit(Some("R9"), 7),
         Err(Error::NoSuchPipeline { id }) if id == "R9"
     ));
+
     // The right one, or none, goes on to `gh`, which this runner's search path lacks.
     assert!(matches!(submit(Some("R2"), 7), Err(Error::NoGh)));
     assert!(matches!(submit(None, 8), Err(Error::NoGh)));
     assert!(runner.pipeline("R2").unwrap().pr_review_submitted.is_none());
     assert!(matches!(submit(None, 0), Err(Error::BadRequest(_))));
+
     // A post of a review of PR #7 under way: a second one waits for it, of whatever
     // pipeline. The one that ended (above, with no `gh`) holds nothing.
     lock(&runner.submitting_reviews).insert(7);
+
     let error = submit(Some("R2"), 7).unwrap_err();
     assert!(
         matches!(&error, Error::PipelineConflict(m) if m.contains("being posted already")),
@@ -1947,6 +2064,7 @@ fn every_stage_s_prompt_names_its_task() {
                 prompt.contains("Split the slot lock"),
                 "{kind:?} {writable} {index}: {prompt}"
             );
+
             // Only an issue's implementer and its judge that fixes write the pull request
             // Postil opens: a pull request's work goes to the one there already.
             let writes = kind == WorkKind::Issue
@@ -1973,12 +2091,15 @@ fn a_retried_plan_stage_plans_again_with_the_gate_s_feedback() {
     let plain = runner.build_stage_prompt(&pipeline, 0, None);
     assert!(!plain.contains("Revision feedback"), "{plain}");
     pipeline.revision_feedback = Some("Smaller steps.".to_owned());
+
     // A retry passes no feedback of its own: the stored one is used.
     let retried = runner.build_stage_prompt(&pipeline, 0, None);
     assert!(retried.contains("Smaller steps."), "{retried}");
+
     // A new revise's feedback is the one sent.
     let revised = runner.build_stage_prompt(&pipeline, 0, Some("Fewer files."));
     assert!(revised.contains("Fewer files.") && !revised.contains("Smaller steps."));
+
     // Kept on disk with the pipeline, and left out of the file when there is none.
     let json = serde_json::to_value(&pipeline).unwrap();
     assert_eq!(json["revisionFeedback"], "Smaller steps.");
@@ -2015,6 +2136,7 @@ fn a_retried_plan_stage_plans_again_with_the_gate_s_feedback() {
             "{prompt}"
         );
     }
+
     // On disk with the pipeline, and read back as it was.
     let json = serde_json::to_value(&pipeline).unwrap();
     assert_eq!(
@@ -2022,6 +2144,7 @@ fn a_retried_plan_stage_plans_again_with_the_gate_s_feedback() {
         "Split the slot lock"
     );
     assert_eq!(json["revisedPlan"]["judge"]["verdict"], "revise");
+
     let read: PipelineRun = serde_json::from_value(json).unwrap();
     assert_eq!(read.revised_plan, pipeline.revised_plan);
 }
@@ -2032,12 +2155,16 @@ fn a_retried_plan_stage_plans_again_with_the_gate_s_feedback() {
 fn a_review_shows_the_files_a_command_wrote() {
     let dir = TempDir::new("pipeline-command-edits");
     let runner = runner(&dir);
+
     fs::write(dir.path().join("fix.py"), "old\n").unwrap();
     fs::write(dir.path().join("gone.py"), "gone\n").unwrap();
+
     let before = runner.repo.snapshot().unwrap();
+
     fs::write(dir.path().join("fix.py"), "new\n").unwrap();
     fs::write(dir.path().join("new.py"), "made\n").unwrap();
     fs::remove_file(dir.path().join("gone.py")).unwrap();
+
     let after = runner.repo.snapshot().unwrap();
 
     let reported = || review::Work {
@@ -2054,6 +2181,7 @@ fn a_review_shows_the_files_a_command_wrote() {
     };
     let mut work = reported();
     runner.add_command_edits(&mut work, Some(&before), Some(&after));
+
     let shown: Vec<_> = work
         .diffs
         .iter()
@@ -2074,6 +2202,7 @@ fn a_review_shows_the_files_a_command_wrote() {
     // The review of an issue's implementation is shown them too.
     let runs = runner.repo.runs_dir();
     fs::create_dir_all(&runs).unwrap();
+
     let opened = || {
         Run::create(&runs, InThread::New, None, |_| {
             Ok(Opening {
@@ -2089,6 +2218,7 @@ fn a_review_shows_the_files_a_command_wrote() {
     let run = opened();
     run.record_snapshot(Point::Before, before.clone());
     run.record_snapshot(Point::After, after.clone());
+
     let mut pipeline = running("R1", std::process::id());
     pipeline.implement_run_id = Some(run.state().header.id.clone());
     let reviewed = runner.work_for_issue_review(&pipeline, pipeline.memory_block());
@@ -2099,11 +2229,13 @@ fn a_review_shows_the_files_a_command_wrote() {
     for n in 0..MAX_DIFF_FILES {
         fs::write(dir.path().join(format!("many{n:02}")), "x").unwrap();
     }
+
     let many = runner.repo.snapshot().unwrap();
     let mut work = reported();
     runner.add_command_edits(&mut work, Some(&after), Some(&many));
     assert_eq!(work.diffs.len(), 1 + MAX_DIFF_FILES - 1);
     assert_eq!(work.unshown, ["blob", "many63"]);
+
     // Once more, as a pipeline's final review has it: what is shown by now is not named.
     runner.add_command_edits(&mut work, Some(&after), Some(&many));
     assert_eq!(work.diffs.len(), 1 + MAX_DIFF_FILES);
@@ -2112,6 +2244,7 @@ fn a_review_shows_the_files_a_command_wrote() {
     // A file that stops being text, or starts to, is not one emptied or made.
     fs::write(dir.path().join("new.py"), [0xff, 0x00]).unwrap();
     fs::write(dir.path().join("blob"), "text\n").unwrap();
+
     let turned = runner.repo.snapshot().unwrap();
     let mut work = reported();
     runner.add_command_edits(&mut work, Some(&many), Some(&turned));
@@ -2120,6 +2253,7 @@ fn a_review_shows_the_files_a_command_wrote() {
 
     // The final review of a pipeline that changed only such a file names it too.
     fs::write(dir.path().join("new.py"), [0xff, 0x01]).unwrap();
+
     let only = runner.repo.snapshot().unwrap();
     let run = opened();
     run.record_snapshot(Point::Before, turned);
@@ -2165,6 +2299,7 @@ fn an_issue_review_without_its_implementation_run_reviews_the_issue_text() {
     ] {
         assert!(!work.prompt.contains(implementer_only), "{}", work.prompt);
     }
+
     assert!(work.reply.is_empty() && work.diffs.is_empty() && work.report.is_none());
     assert!(work.memories.contains("mem_1"));
 }
@@ -2179,6 +2314,7 @@ fn an_owner_is_alive_while_it_holds_its_lock_and_not_after() {
     // Another process's lock, held: the pipeline is still running there.
     let path = owner_lock_file(&file, other);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
+
     let held = fs::File::create(&path).unwrap();
     held.try_lock().unwrap();
     assert!(other_owner_alive(&file, other));
@@ -2186,6 +2322,7 @@ fn an_owner_is_alive_while_it_holds_its_lock_and_not_after() {
     // Released (a crash releases it too): gone, and its file is cleaned up. A process
     // another test forks meanwhile holds a copy of the lock until it execs, a moment.
     drop(held);
+
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while other_owner_alive(&file, other) {
         assert!(
@@ -2194,6 +2331,7 @@ fn an_owner_is_alive_while_it_holds_its_lock_and_not_after() {
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+
     assert!(!path.exists());
 
     // This process's own is never "another" owner, and dropping it removes its file.
@@ -2214,6 +2352,7 @@ fn a_save_moves_a_pr_diff_to_its_own_file_and_it_is_read_from_there() {
         "version": PIPELINES_VERSION,
         "pipelines": [],
     });
+
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, json.to_string()).unwrap();
     assert_eq!(load_pipelines(&file).len(), 0);
@@ -2272,6 +2411,7 @@ fn a_save_moves_a_pr_diff_to_its_own_file_and_it_is_read_from_there() {
         fs::read_to_string(pipeline_diff_file(&file, "P1")).unwrap(),
         "diff --git a/x b/x\n"
     );
+
     let loaded = load_pipelines(&file);
     assert_eq!(loaded["P1"].pr_diff, None, "read only when asked for");
     assert_eq!(
@@ -2350,6 +2490,7 @@ fn delete_work_item_removes_finished_pipeline_logs_diff_and_refuses_active() {
     assert!(!runs_dir.join("R1.jsonl").exists());
     assert!(!runs_dir.join("R2.jsonl").exists());
     assert!(!pipeline_diff_file(&file, "R1").exists());
+
     // Persisted pipelines.json dropped R1 permanently and kept R3.
     let reloaded = load_pipelines(&file);
     assert!(!reloaded.contains_key("R1"));
@@ -2464,6 +2605,7 @@ fn clear_done_work_sweeps_safe_done_items_and_orphans_while_preserving_active_an
         );
         fs::write(runs_dir.join(format!("{id}.jsonl")), line).unwrap();
     }
+
     // R7: Unreadable/corrupt log must be preserved by clear_done_work.
     fs::write(runs_dir.join("R7.jsonl"), "not-valid-json\n").unwrap();
 
@@ -2483,6 +2625,7 @@ fn clear_done_work_sweeps_safe_done_items_and_orphans_while_preserving_active_an
             "{kept} log kept"
         );
     }
+
     assert!(crate::thread::find(&runner.repo, "R1").unwrap().is_some());
     for gone in ["R2", "R5", "R6"] {
         assert!(runner.pipeline(gone).is_none(), "{gone} pipeline gone");
@@ -2502,6 +2645,7 @@ fn clear_done_work_keeps_finished_asks_and_counts_them() {
     let runner = runner(&dir);
     let runs_dir = runner.repo.runs_dir();
     fs::create_dir_all(&runs_dir).unwrap();
+
     let fork = "1111111111111111111111111111111111111111";
     crate::thread::add(
         &runner.repo,
@@ -2522,6 +2666,7 @@ fn clear_done_work_keeps_finished_asks_and_counts_them() {
         },
     )
     .unwrap();
+
     let line = "{\"version\":10,\"id\":\"R1\",\"agent\":\"Fake\",\"notes\":[\"N1\"],\
                 \"prompt\":\"Why?\",\"startedAt\":1}\n";
     fs::write(runs_dir.join("R1.jsonl"), line).unwrap();
@@ -2547,6 +2692,7 @@ fn deleting_finished_work_leaves_no_note_naming_a_deleted_run() {
         );
         fs::write(runs_dir.join(format!("{id}.jsonl")), line).unwrap();
     }
+
     let note = |id: &str, state: &str, intent: &str| {
         format!(
             "{{\"id\":\"{id}\",\"path\":\"a.txt\",\"target\":\"file\",\"body\":\"Why?\",\
@@ -2571,6 +2717,7 @@ fn deleting_finished_work_leaves_no_note_naming_a_deleted_run() {
         ),
     )
     .unwrap();
+
     let states = || {
         let review: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(runner.repo.review_file()).unwrap()).unwrap();
@@ -2586,6 +2733,7 @@ fn deleting_finished_work_leaves_no_note_naming_a_deleted_run() {
             })
             .collect::<Vec<_>>()
     };
+
     let resolved = serde_json::json!({ "kind": "resolved" });
     let open = serde_json::json!({ "kind": "open" });
     let sent_r10 = serde_json::json!({ "kind": "sent", "run": "R10" });
@@ -2637,9 +2785,11 @@ fn a_runner_resolves_notes_naming_a_run_whose_log_is_gone_and_keeps_their_text()
     let first = runner(&dir);
     let runs_dir = first.repo.runs_dir();
     fs::create_dir_all(&runs_dir).unwrap();
+
     let line = "{\"version\":10,\"id\":\"R1\",\"agent\":\"Fake\",\"notes\":[\"N1\"],\
                 \"prompt\":\"work\",\"startedAt\":1}\n";
     fs::write(runs_dir.join("R1.jsonl"), line).unwrap();
+
     let note = |id: &str, state: &str, intent: &str| {
         format!(
             "{{\"id\":\"{id}\",\"path\":\"a.txt\",\"target\":\"file\",\"body\":\"Why {id}?\",\
@@ -2662,6 +2812,7 @@ fn a_runner_resolves_notes_naming_a_run_whose_log_is_gone_and_keeps_their_text()
         ),
     )
     .unwrap();
+
     let notes = || {
         let review: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(first.repo.review_file()).unwrap()).unwrap();
@@ -2818,6 +2969,7 @@ fn retire_for_closed_pr_or_issues_retires_clean_items_and_guards_active_or_unpus
         );
         assert!(crate::thread::find(&runner.repo, gone).unwrap().is_none());
     }
+
     for kept in ["R3", "R4", "R5"] {
         assert!(runner.pipeline(kept).is_some(), "{kept} pipeline kept");
         assert!(
@@ -2825,6 +2977,7 @@ fn retire_for_closed_pr_or_issues_retires_clean_items_and_guards_active_or_unpus
             "{kept} log kept"
         );
     }
+
     assert!(
         crate::thread::find(&runner.repo, "R4").unwrap().is_some(),
         "R4 thread with unpushed commits must be preserved"
@@ -2846,6 +2999,7 @@ fn closing_issue_does_not_retire_pipeline_with_still_open_pr_and_clear_done_keep
         &[StageKind::Implement],
     );
     open_pr_pipe.number = 42;
+
     let mut failed_pipe = sample(
         "R2",
         WorkKind::Issue,
@@ -2859,6 +3013,7 @@ fn closing_issue_does_not_retire_pipeline_with_still_open_pr_and_clear_done_keep
         map.insert("R2".to_owned(), failed_pipe);
         save_pipelines(&file, &mut map);
     }
+
     let wt = dir.path().join("wt");
     seed_pr_thread(&runner.repo, &wt, "R1", 90, true);
     for id in ["R1", "R2"] {
@@ -2949,6 +3104,7 @@ fn pipeline_pr_text_filters_non_follow_up_history_and_redacts_sensitive_commands
     let runner = runner(&dir);
     let runs_dir = runner.repo.runs_dir();
     fs::create_dir_all(&runs_dir).unwrap();
+
     let write_log =
         |id: &str, body: &str| fs::write(runs_dir.join(format!("{id}.jsonl")), body).unwrap();
 
@@ -2967,6 +3123,7 @@ fn pipeline_pr_text_filters_non_follow_up_history_and_redacts_sensitive_commands
     pipe.title = "Harden PR body builder".to_owned();
     pipe.plan = None;
     pipe.implement_run_id = Some("R4".to_owned());
+
     // Mix rejected plan (R2), failed retry (R3), read-only review (R5), and real follow-up (R6).
     pipe.history_run_ids = ["R2", "R3", "R5", "R6"]
         .into_iter()
@@ -3043,6 +3200,7 @@ fn pipeline_pr_text_filters_non_follow_up_history_and_redacts_sensitive_commands
             "leaked `{forbidden}` in:\n{body}"
         );
     }
+
     assert!(
         body.contains("- Passed: `cargo test --locked --lib`"),
         "{body}"
@@ -3060,9 +3218,11 @@ fn implement_stage_decision_escalation_stops_pipeline_without_holding_active_slo
     let reply = "Needs your call.\n```json\n{\"needsDecision\":true,\"reason\":\"Ambiguous API contract\",\"questions\":[\"Return 400 or 422?\"],\"options\":[\"400\",\"422\"]}\n```";
     let outcome = apply_stage_output(&mut pipeline, 0, "R1", reply);
     assert_eq!(outcome, StageOutcome::NeedsDecision);
+
     let decision = pipeline.decision.as_ref().expect("decision recorded");
     assert_eq!(decision.reason, "Ambiguous API contract");
     assert_eq!(decision.questions, vec!["Return 400 or 422?"]);
+
     let options: Vec<&str> = decision.options.iter().map(|o| o.option.as_str()).collect();
     assert_eq!(options, vec!["400", "422"]);
     assert!(!PipelineStatus::NeedsDecision.is_active());
@@ -3176,6 +3336,7 @@ fn needs_decision_is_preserved_by_clear_done_and_exits_on_resolution() {
             options: Vec::new(),
         });
     }
+
     runner.resolve_decision_status("R1", PipelineStatus::Stopped);
     let discarded = runner.pipeline("R1").unwrap();
     assert_eq!(discarded.status, PipelineStatus::Stopped);
@@ -3189,6 +3350,7 @@ fn consecutive_stamped_saves_keep_pipelines_created_by_another_window_or_runner(
     let foreign_pid = std::process::id() + 9;
     let lock_path = owner_lock_file(&file, foreign_pid);
     fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+
     let owner = fs::File::create(&lock_path).unwrap();
     owner.try_lock().unwrap();
 
@@ -3202,6 +3364,7 @@ fn consecutive_stamped_saves_keep_pipelines_created_by_another_window_or_runner(
     // Another window and a sibling same-PID runner write R2 and R3 to disk.
     let mut external_window = running("R2", foreign_pid);
     external_window.created_at = 200;
+
     let mut sibling_runner = sample(
         "R3",
         WorkKind::Issue,
@@ -3312,11 +3475,13 @@ fn empty_read_only_stage_reply_after_denied_tool_reports_blocked_command() {
         "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
     );
     fs::write(runs_dir.join("R1.jsonl"), r1_log).unwrap();
+
     let ended = runner.run_by_id("R1").unwrap();
     runner.advance_pipeline("R1", &ended, true);
 
     let failed = runner.pipeline("R1").unwrap();
     assert_eq!(failed.status, PipelineStatus::Failed);
+
     let err = failed.stages[0].error.as_deref().unwrap_or_default();
     assert!(
         err.contains("read-only mode blocked tool call `git status && git log`"),
@@ -3338,11 +3503,13 @@ fn empty_read_only_stage_reply_after_denied_tool_reports_blocked_command() {
         "{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n"
     );
     fs::write(runs_dir.join("R2.jsonl"), r2_log).unwrap();
+
     let ended2 = runner.run_by_id("R2").unwrap();
     runner.advance_pipeline("R2", &ended2, true);
 
     let failed2 = runner.pipeline("R2").unwrap();
     assert_eq!(failed2.status, PipelineStatus::Failed);
+
     let err2 = failed2.stages[0].error.as_deref().unwrap_or_default();
     assert!(
         err2.contains("ended its turn without replying"),
@@ -3356,6 +3523,7 @@ fn denied_tool_diagnostics_cover_preamble_tool_update_redaction_and_writable_sta
     let runner = runner(&dir);
     let runs_dir = runner.repo.runs_dir();
     fs::create_dir_all(&runs_dir).unwrap();
+
     let write_log =
         |id: &str, body: &str| fs::write(runs_dir.join(format!("{id}.jsonl")), body).unwrap();
 
@@ -3384,6 +3552,7 @@ fn denied_tool_diagnostics_cover_preamble_tool_update_redaction_and_writable_sta
     runner.advance_pipeline("R1", &runner.run_by_id("R1").unwrap(), true);
     let failed_judge = runner.pipeline("R1").unwrap();
     assert_eq!(failed_judge.status, PipelineStatus::Failed);
+
     let err = failed_judge.stages[0].error.as_deref().unwrap_or_default();
     assert!(
         err.contains("read-only mode blocked tool call `git log -n 5`"),
@@ -3425,6 +3594,7 @@ fn denied_tool_diagnostics_use_neutral_wording_on_writable_stages_and_ignore_non
     let runner = runner(&dir);
     let runs_dir = runner.repo.runs_dir();
     fs::create_dir_all(&runs_dir).unwrap();
+
     let write_log =
         |id: &str, body: &str| fs::write(runs_dir.join(format!("{id}.jsonl")), body).unwrap();
 
@@ -3450,6 +3620,7 @@ fn denied_tool_diagnostics_use_neutral_wording_on_writable_stages_and_ignore_non
     runner.advance_pipeline("R3", &runner.run_by_id("R3").unwrap(), true);
     let failed_writable = runner.pipeline("R3").unwrap();
     assert_eq!(failed_writable.status, PipelineStatus::Failed);
+
     let err3 = failed_writable.stages[0]
         .error
         .as_deref()
@@ -3501,6 +3672,7 @@ fn an_implementer_that_left_nothing_is_quoted_after_the_point() {
         "the implementer left no commit: nothing to open a pull request from — Retry runs it \
          again; its reply begins: I would split the lock."
     );
+
     let point = described.split(';').next().unwrap();
     assert!(point.chars().count() <= 140, "{point}");
 
@@ -3518,6 +3690,7 @@ fn an_implementer_that_left_nothing_is_quoted_after_the_point() {
 
     let long = nothing_implemented("left no commit", WorkKind::Issue, &"a".repeat(201), None);
     assert!(long.ends_with(&format!("{}…", "a".repeat(200))), "{long}");
+
     let whole = nothing_implemented("left no commit", WorkKind::Issue, &"a".repeat(200), None);
     assert!(whole.ends_with(&"a".repeat(200)), "{whole}");
 }
@@ -3546,6 +3719,7 @@ fn an_answer_to_a_decision_that_left_nothing_fails_the_implementer() {
         asked.implement_run_id = Some("R1".to_owned());
         asked.stages[0].status = StageStatus::Completed;
         asked.stages[1].status = StageStatus::Skipped;
+
         asked
     };
     assert!(implements(&asked(), "R2", true));
@@ -3630,6 +3804,7 @@ fn a_follow_up_is_refused_while_the_pipeline_runs_or_waits_at_its_gate() {
 #[test]
 fn a_long_reply_is_quoted_by_its_start_and_its_end() {
     assert_eq!(head_and_tail("short", 8), ("short".to_owned(), 0));
+
     // Two bytes a letter: a cut at an odd byte moves to the letter's edge.
     let text = format!("{}{}", "é".repeat(10), "END");
     let (quoted, cut) = head_and_tail(&text, 10);
@@ -3654,9 +3829,11 @@ fn findings_are_listed_by_id_with_their_ruling_one_line_each() {
             text: String::new(),
         }),
     };
+
     let mut text = String::new();
     write_findings(&mut text, &[]);
     assert_eq!(text, "");
+
     let long = "x".repeat(500);
     write_findings(
         &mut text,
@@ -3683,12 +3860,15 @@ fn a_pipelines_file_from_before_pull_request_texts_loads_with_none() {
     let file = dir.path().join("postil/pipelines.json");
     let mut older = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &HARD);
     older.owner_pid = None;
+
     // What is not there is not written: the file is as an older Postil left it.
     write_file(&file, std::slice::from_ref(&older));
+
     let written = fs::read_to_string(&file).unwrap();
     for key in ["pullText", "autopilot", "autopilotEnd"] {
         assert!(!written.contains(key), "{key}: {written}");
     }
+
     let loaded = &load_pipelines(&file)["R1"];
     assert_eq!(loaded.pull_text, None);
     assert_eq!(loaded.autopilot, None);
@@ -3706,11 +3886,13 @@ fn a_pipelines_file_from_before_pull_request_texts_loads_with_none() {
         why: "no text".to_owned(),
     });
     write_file(&file, std::slice::from_ref(&newer));
+
     let written = fs::read_to_string(&file).unwrap();
     assert!(
         written.contains(r#""autopilotEnd":{"state":"left","why":"no text"}"#),
         "{written}"
     );
+
     let loaded = &load_pipelines(&file)["R1"];
     assert_eq!(loaded.pull_text, newer.pull_text);
     assert_eq!(loaded.autopilot, Some(AutopilotRule::ImplementEasyIssue));
@@ -3724,15 +3906,19 @@ fn a_step_of_autopilot_s_that_postil_closed_on_is_said_so_and_one_under_way_else
     let alive = std::process::id() + 2;
     let lock_path = owner_lock_file(&file, alive);
     fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+
     let held = fs::File::create(&lock_path).unwrap();
     held.try_lock().unwrap();
+
     let stepping = |id: &str, pid: Option<u32>, end: AutopilotEnd| {
         let mut pipeline = sample(id, WorkKind::Issue, PipelineStatus::Completed, &[]);
         pipeline.autopilot = Some(AutopilotRule::ImplementEasyIssue);
         pipeline.autopilot_end = Some(end);
         pipeline.owner_pid = pid;
+
         pipeline
     };
+
     let done = AutopilotEnd::Done;
     write_file(
         &file,
@@ -3753,6 +3939,7 @@ fn a_step_of_autopilot_s_that_postil_closed_on_is_said_so_and_one_under_way_else
     assert_eq!(loaded["R2"].autopilot_end, Some(AutopilotEnd::UnderWay));
     assert!(closed_on("R3"), "{:?}", loaded["R3"].autopilot_end);
     assert_eq!(loaded["R4"].autopilot_end, Some(done));
+
     // Saved by the load: the next one finds nothing under way to mark.
     let saved = fs::read_to_string(&file).unwrap();
     assert_eq!(saved.matches("underWay").count(), 1, "{saved}");
@@ -3765,8 +3952,10 @@ fn autopilot_takes_a_step_only_for_the_rules_that_promise_one() {
         let mut pipeline = sample("R1", kind, PipelineStatus::Completed, &[]);
         pipeline.autopilot = rule;
         pipeline.writable_pr = writable;
+
         pipeline.autopilot_step()
     };
+
     let (issue, pull) = (WorkKind::Issue, WorkKind::PullRequest);
     assert_eq!(
         of(Some(AutopilotRule::ImplementEasyIssue), issue, false),
@@ -3776,12 +3965,14 @@ fn autopilot_takes_a_step_only_for_the_rules_that_promise_one() {
         of(Some(AutopilotRule::FixFailingCi), pull, true),
         Some(AutopilotStep::Push)
     );
+
     // An implementer that starts again writes its pull request again; a judge's stage keeps
     // what the implementer wrote, should it write none of its own.
     let text = Some(PullText {
         title: "T".to_owned(),
         body: "B".to_owned(),
     });
+
     let stages = [StageKind::Implement, StageKind::ReviewJudge];
     let mut retried = sample("R2", issue, PipelineStatus::Running, &stages);
     retried.pull_text.clone_from(&text);
@@ -3852,6 +4043,7 @@ fn autopilot_leaves_unreviewed_work_and_a_pull_request_with_no_text_to_the_engin
 fn write_log(runner: &Runner, id: &str, messages: &[&str], entries: &[serde_json::Value]) {
     let runs_dir = runner.repo.runs_dir();
     fs::create_dir_all(&runs_dir).unwrap();
+
     let mut log = format!(
         "{{\"version\":10,\"id\":\"{id}\",\"agent\":\"Claude\",\"notes\":[],\"prompt\":\"fix\",\"startedAt\":1}}\n"
     );
@@ -3861,9 +4053,11 @@ fn write_log(runner: &Runner, id: &str, messages: &[&str], entries: &[serde_json
         });
         log.push_str(&format!("{message}\n"));
     }
+
     for entry in entries {
         log.push_str(&format!("{entry}\n"));
     }
+
     log.push_str("{\"kind\":\"ended\",\"reason\":\"end_turn\"}\n");
     fs::write(runs_dir.join(format!("{id}.jsonl")), log).unwrap();
 }
@@ -3903,6 +4097,7 @@ fn a_pull_request_takes_the_agent_s_title_and_text_and_else_only_its_last_messag
             }),
         ],
     );
+
     let changed = vec![crate::repo::ChangedPath {
         change: crate::repo::Change::Modified,
         path: "src/fee.rs".to_owned(),
@@ -3929,6 +4124,7 @@ fn a_pull_request_takes_the_agent_s_title_and_text_and_else_only_its_last_messag
             "report": { "steps": [], "checks": [], "cut": 0, "block": report },
         })],
     );
+
     let (_, body) = runner
         .pipeline_pr_text_with_changes("R1", &changed)
         .unwrap();
@@ -3945,6 +4141,7 @@ fn a_pull_request_takes_the_agent_s_title_and_text_and_else_only_its_last_messag
         body: "  The fee was never capped.\n\n```\nfee = min(fee, cap)\n".to_owned(),
     });
     insert(&runner, pipe.clone());
+
     let (title, body) = runner
         .pipeline_pr_text_with_changes("R1", &changed)
         .unwrap();
@@ -3954,6 +4151,7 @@ fn a_pull_request_takes_the_agent_s_title_and_text_and_else_only_its_last_messag
         "Closes #14\n\nImplemented in Postil (Easy Lane, thread R1).\n\nThe fee was never \
          capped.\n\n```\nfee = min(fee, cap)\n```\n\n### Changes\n- `M` `src/fee.rs`\n"
     );
+
     let (_, bare) = runner.pipeline_pr_text_with_changes("R1", &[]).unwrap();
     assert!(bare.ends_with("fee = min(fee, cap)\n```\n"), "{bare}");
 
@@ -3964,6 +4162,7 @@ fn a_pull_request_takes_the_agent_s_title_and_text_and_else_only_its_last_messag
         body: "x".repeat(super::super::pull::BODY_LENGTH),
     });
     insert(&runner, pipe);
+
     let (long_title, long) = runner.pipeline_pr_text_with_changes("R1", &[]).unwrap();
     assert!(long.ends_with("(The text goes on; the rest is in Postil.)"));
     assert!(long_title.ends_with(" (#14)"), "{long_title}");
@@ -3988,6 +4187,7 @@ fn a_pull_request_takes_no_summary_from_a_run_that_ended_with_no_report() {
     pipe.title = "Cap the fee".to_owned();
     pipe.implement_run_id = Some("R1".to_owned());
     insert(&runner, pipe);
+
     let changed = vec![crate::repo::ChangedPath {
         change: crate::repo::Change::Modified,
         path: "src/fee.rs".to_owned(),
@@ -3996,6 +4196,7 @@ fn a_pull_request_takes_no_summary_from_a_run_that_ended_with_no_report() {
     // A run logged with neither a report nor its absence (one that was asked for none)
     // gives its last message.
     write_log(&runner, "R1", &["Before.", "The fee is capped now."], &[]);
+
     let (_, body) = runner
         .pipeline_pr_text_with_changes("R1", &changed)
         .unwrap();
@@ -4014,6 +4215,7 @@ fn a_pull_request_takes_no_summary_from_a_run_that_ended_with_no_report() {
             "kind": "noReport", "problem": "the reply has no ```json block",
         })],
     );
+
     let (_, body) = runner
         .pipeline_pr_text_with_changes("R1", &changed)
         .unwrap();
@@ -4031,15 +4233,19 @@ fn the_pull_request_an_agent_wrote_is_the_one_in_the_last_message_that_holds_one
     let written = |title: &str| {
         format!("<pull-request>\n<title>{title}</title>\n<body>\nText.\n</body>\n</pull-request>")
     };
+
     let read = |id: &str, messages: &[&str]| {
         write_log(&runner, id, messages, &[]);
+
         let run = runner.run_by_id(id).unwrap();
         let state = run.state();
         // Nothing is logged of it in these logs: only what the reply holds is read.
         assert_eq!(state.pull_text(), None);
+
         state.written_pull_text()
     };
     assert_eq!(read("R1", &["Working.", "Done."]), None);
+
     let (draft, last) = (written("A draft"), written("The last"));
     let ended_on = format!("Done.\n\n{last}\n\nAnd the report.");
     assert_eq!(
@@ -4050,6 +4256,7 @@ fn the_pull_request_an_agent_wrote_is_the_one_in_the_last_message_that_holds_one
             block: last.clone(),
         })
     );
+
     // One logged is what the run says of it from then on.
     write_log(
         &runner,
@@ -4082,8 +4289,10 @@ fn a_follow_up_on_a_finished_pipeline_is_saved_with_the_text_it_wrote() {
     );
     pipe.stages[0].run_id = Some("R1".to_owned());
     insert(&runner, pipe);
+
     let runs_dir = runner.repo.runs_dir();
     fs::create_dir_all(&runs_dir).unwrap();
+
     let follow_up = |id: &str, read_only: bool, entries: &str| {
         let header = serde_json::json!({
             "version": 10, "id": id, "agent": "Claude", "notes": [], "prompt": "more",
@@ -4095,6 +4304,7 @@ fn a_follow_up_on_a_finished_pipeline_is_saved_with_the_text_it_wrote() {
         );
         fs::write(runs_dir.join(format!("{id}.jsonl")), log).unwrap();
         runner.advance_pipeline("R1", &runner.run_by_id(id).unwrap(), true);
+
         load_pipelines(&file).remove("R1")
     };
 
@@ -4142,6 +4352,7 @@ fn a_pipeline_the_engineer_s_answer_completed_is_left_to_them() {
     }));
     let runs_dir = runner.repo.runs_dir();
     fs::create_dir_all(&runs_dir).unwrap();
+
     // Pipeline `id`, stopped for a decision, answered in follow-up `answer` that replies
     // `reply`; the pipeline after it.
     let answered = |id: &str, answer: &str, autopilot: bool, reply: &str| {
@@ -4155,10 +4366,12 @@ fn a_pipeline_the_engineer_s_answer_completed_is_left_to_them() {
         pipe.implement_run_id = Some(id.to_owned());
         pipe.autopilot = autopilot.then_some(AutopilotRule::ImplementEasyIssue);
         insert(&runner, pipe);
+
         let header = serde_json::json!({
             "version": 10, "id": answer, "agent": "Claude", "notes": [], "prompt": "do it",
             "startedAt": 2, "followUp": {"of": id, "text": "do it"},
         });
+
         let message = serde_json::json!({"kind": "message", "text": reply});
         fs::write(
             runs_dir.join(format!("{answer}.jsonl")),
@@ -4166,6 +4379,7 @@ fn a_pipeline_the_engineer_s_answer_completed_is_left_to_them() {
         )
         .unwrap();
         runner.advance_pipeline(id, &runner.run_by_id(answer).unwrap(), true);
+
         runner.pipeline(id).unwrap()
     };
 
@@ -4173,6 +4387,7 @@ fn a_pipeline_the_engineer_s_answer_completed_is_left_to_them() {
     let left = Some(AutopilotEnd::Left {
         why: "it stopped for your decision".to_owned(),
     });
+
     assert_eq!(done.status, PipelineStatus::Completed);
     assert_eq!(done.autopilot_end, left);
     assert_eq!(
@@ -4185,6 +4400,7 @@ fn a_pipeline_the_engineer_s_answer_completed_is_left_to_them() {
     let own = answered("R3", "R4", false, "Done.");
     assert_eq!(own.status, PipelineStatus::Completed);
     assert_eq!(own.autopilot_end, None);
+
     // Nor has one that stops for a decision again.
     let again = answered(
         "R5",
@@ -4206,25 +4422,30 @@ fn a_step_postil_closed_on_is_marked_on_every_read_and_told_once_loaded() {
     let first = runner(&dir);
     let file = first.repo.pipelines_file();
     drop(first);
+
     let mut cut = sample("R3", WorkKind::Issue, PipelineStatus::Completed, &[]);
     cut.autopilot = Some(AutopilotRule::ImplementEasyIssue);
     cut.autopilot_end = Some(AutopilotEnd::UnderWay);
     cut.owner_pid = None;
+
     // A step that ended is not told again.
     let mut ended = cut.clone();
     ended.id = "R5".to_owned();
     ended.autopilot_end = Some(AutopilotEnd::Done);
     write_file(&file, &[cut, ended]);
+
     let failed = |end: &Option<AutopilotEnd>| matches!(end, Some(AutopilotEnd::Failed { why }) if why.starts_with("Postil closed"));
     assert!(failed(&read_pipelines_summary(&file)[0].autopilot_end));
 
     let runner = runner(&dir);
     assert!(failed(&runner.pipeline("R3").unwrap().autopilot_end));
+
     let told = Arc::new(std::sync::Mutex::new(Vec::new()));
     let tell = Arc::clone(&told);
     runner.set_autopilot_ended_callback(Arc::new(move |_, pipeline| {
         lock(&tell).push((pipeline.id.clone(), pipeline.autopilot_end.clone()));
     }));
+
     let told = lock(&told).clone();
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0].0, "R3");
@@ -4238,6 +4459,7 @@ fn a_pull_request_the_engineer_opened_first_leaves_autopilot_s_step() {
     let dir = TempDir::new("pipeline-step-taken-first");
     let runner = runner(&dir);
     seed_pr_thread(&runner.repo, dir.path(), "R1", 9, true);
+
     let mut built = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &[]);
     built.autopilot = Some(AutopilotRule::ImplementEasyIssue);
     built.autopilot_end = Some(AutopilotEnd::UnderWay);
@@ -4282,11 +4504,13 @@ fn a_pipeline_that_completes_once_autopilot_is_off_is_left_to_the_engineer() {
     runner.set_autopilot_ended_callback(Arc::new(move |_, pipeline| {
         lock(&tell).push(pipeline.autopilot_end.clone());
     }));
+
     let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reads = Arc::clone(&on);
     runner.set_autopilot_on_check(Arc::new(move || {
         reads.load(std::sync::atomic::Ordering::SeqCst)
     }));
+
     let built = |id: &str, rule| {
         let mut built = sample(id, WorkKind::Issue, PipelineStatus::Completed, &[]);
         built.autopilot = Some(rule);
@@ -4296,11 +4520,14 @@ fn a_pipeline_that_completes_once_autopilot_is_off_is_left_to_the_engineer() {
             title: "Cap it".to_owned(),
             body: "Capped.".to_owned(),
         });
+
         built
     };
+
     let off = Some(AutopilotEnd::Left {
         why: "Autopilot was turned off".to_owned(),
     });
+
     insert(&runner, built("R1", AutopilotRule::ImplementEasyIssue));
     runner.take_autopilot_step("R1");
     assert_eq!(runner.pipeline("R1").unwrap().autopilot_end, off);
@@ -4348,6 +4575,7 @@ fn a_judge_s_verdicts_are_not_read_from_its_pull_request() {
         verdict: None,
     }];
     insert(&runner, judged);
+
     let block = "<pull-request>\n<title>Hold it less</title>\n<body>\nF1: rejected - an old \
                  note\n</body>\n</pull-request>";
     write_log(
@@ -4362,6 +4590,7 @@ fn a_judge_s_verdicts_are_not_read_from_its_pull_request() {
     runner.advance_pipeline("R1", &runner.run_by_id("R1").unwrap(), true);
     let done = runner.pipeline("R1").unwrap();
     assert_eq!(done.status, PipelineStatus::Completed, "{done:?}");
+
     let verdict = done.findings[0].verdict.as_ref().unwrap();
     assert_eq!(verdict.word, Ruling::Accepted, "{verdict:?}");
     assert_eq!(done.pull_text.unwrap().title, "Hold it less");
@@ -4380,11 +4609,14 @@ fn a_pipeline_read_again_that_a_closed_postil_left_under_way_replaces_this_copy(
     stepping.autopilot = Some(AutopilotRule::ImplementEasyIssue);
     stepping.autopilot_end = Some(AutopilotEnd::UnderWay);
     stepping.owner_pid = Some(gone);
+
     let mut ran = running("R2", gone);
     ran.autopilot = None;
+
     let mut done = stepping.clone();
     done.id = "R3".to_owned();
     write_file(&file, &[stepping.clone(), ran.clone(), done.clone()]);
+
     // This window read each as the file holds it, and has since seen R3's step end.
     let mut map = HashMap::new();
     for mut mine in [stepping, ran, done] {
@@ -4394,10 +4626,12 @@ fn a_pipeline_read_again_that_a_closed_postil_left_under_way_replaces_this_copy(
         }
         map.insert(mine.id.clone(), mine);
     }
+
     for id in ["R1", "R2", "R3"] {
         let refreshed = runner.load_pipeline_from_file(id);
         Runner::apply_refreshed_pipeline(&mut map, id, refreshed);
     }
+
     assert!(
         matches!(&map["R1"].autopilot_end, Some(AutopilotEnd::Failed { why }) if why.starts_with("Postil closed")),
         "{:?}",
@@ -4418,6 +4652,7 @@ fn pipelines_merged_from_the_file_say_a_step_postil_closed_on_failed() {
     stepping.autopilot_end = Some(AutopilotEnd::UnderWay);
     stepping.owner_pid = Some(std::process::id() + 7);
     write_file(&file, &[stepping]);
+
     let mut map = HashMap::new();
     Runner::refresh_pipelines_from_disk(&file, &mut map);
     assert!(
@@ -4432,6 +4667,7 @@ fn pipelines_merged_from_the_file_say_a_step_postil_closed_on_failed() {
 #[test]
 fn a_follow_up_reopens_a_stage_s_session_only_when_no_stage_ran_after_it() {
     use crate::run::resume::may_reopen;
+
     let stages = [StageKind::Implement, StageKind::ReviewPropose];
     let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &stages);
     pipeline.stages[0].run_id = Some("R1".to_owned());
@@ -4463,6 +4699,7 @@ fn a_follow_up_reopens_a_stage_s_session_only_when_no_stage_ran_after_it() {
 #[test]
 fn a_pipeline_s_thread_keeps_the_session_of_its_implementer_and_its_follow_ups_only() {
     use crate::run::resume::authors_in;
+
     let stages = [StageKind::Implement, StageKind::ReviewPropose];
     let mut pipeline = sample("R1", WorkKind::Issue, PipelineStatus::Completed, &stages);
     pipeline.stages[0].run_id = Some("R1".to_owned());
@@ -4486,6 +4723,7 @@ fn the_authors_of_a_pull_request_are_the_writing_stages_of_the_thread_that_opene
     };
     assert_eq!(names(runner.pr_authors(9, url)), [], "no thread opened it");
     seed_pr_thread(&runner.repo, dir.path(), "R1", 9, true);
+
     let mut built = sample(
         "R1",
         WorkKind::Issue,
@@ -4501,6 +4739,7 @@ fn the_authors_of_a_pull_request_are_the_writing_stages_of_the_thread_that_opene
     built.stages[1].agent = "Codex".to_owned();
     built.stages[1].model = Some("o3-pro".to_owned());
     built.stages[2].agent = "Grok".to_owned();
+
     // The judge of an issue's lane applies the findings: it writes too.
     built.stages[3].agent = "Gemini".to_owned();
     built.stages[3].read_only = false;
@@ -4525,6 +4764,7 @@ fn the_authors_of_a_pull_request_are_the_writing_stages_of_the_thread_that_opene
     lock(&runner.pipelines).remove("R1");
     assert_eq!(names(runner.pr_authors(9, url)), [], "no run log to read");
     fs::create_dir_all(runner.repo.runs_dir()).unwrap();
+
     let log = |id: &str, agent: &str, extra: &str| {
         fs::write(
             runner.repo.runs_dir().join(format!("{id}.jsonl")),
@@ -4577,6 +4817,7 @@ fn a_review_at_a_commit_counts_while_it_runs_or_once_it_completed_cleared_or_not
     let dir = TempDir::new("pipeline-reviewed-at-head");
     let runner = runner(&dir);
     assert!(!runner.reviewed_at_head(7, "abc"));
+
     let review = |id: &str, status, head: &str, writable: bool| {
         let mut p = sample(
             id,
@@ -4616,10 +4857,12 @@ fn a_review_at_a_commit_counts_while_it_runs_or_once_it_completed_cleared_or_not
     for id in ["R1", "R2", "R4", "R6", "R3"] {
         runner.remove_finished_pipeline(id).unwrap().unwrap();
     }
+
     assert!(runner.reviewed_at_head(7, "abc"));
     assert!(runner.reviewed_at_head(7, "old"));
     assert!(!runner.reviewed_at_head(8, "abc"));
     assert!(!runner.reviewed_at_head(7, "def"));
+
     let fresh = self::runner(&dir);
     assert!(
         fresh.reviewed_at_head(7, "abc"),
@@ -4629,11 +4872,13 @@ fn a_review_at_a_commit_counts_while_it_runs_or_once_it_completed_cleared_or_not
     // A failed review cleared with Clear Done counts as nothing.
     review("R7", PipelineStatus::Failed, "def", false);
     review("R8", PipelineStatus::Completed, "ghi", true);
+
     let (cleared, _) = runner.drop_pipelines(&["R7".to_owned(), "R8".to_owned()]);
     assert_eq!(cleared.len(), 2);
     assert!(!runner.reviewed_at_head(7, "def"));
     assert!(!runner.reviewed_at_head(7, "ghi"));
     review("R9", PipelineStatus::Completed, "jkl", false);
+
     let (cleared, _) = runner.drop_pipelines(&["R9".to_owned()]);
     assert_eq!(cleared.len(), 1);
     assert!(runner.reviewed_at_head(7, "jkl"));
@@ -4656,6 +4901,7 @@ fn a_pull_request_postil_writes_resolves_its_issue_and_closes_no_other() {
     pipe.title = "Cap the fee, which fixes #1".to_owned();
     pipe.plan = None;
     insert(&runner, pipe);
+
     let (title, body) = runner.pipeline_pr_text("R1").unwrap();
     assert_eq!(title, format!("Cap the fee, which f{j}ixes #1 (#42)"));
     assert!(body.starts_with("Closes #42\n"), "{body}");
@@ -4673,6 +4919,7 @@ fn a_pull_request_postil_writes_resolves_its_issue_and_closes_no_other() {
     long.title = format!("{}fixes #3 and much more said after it", "Split ".repeat(8));
     long.plan = None;
     insert(&runner, long);
+
     let (title, _) = runner.pipeline_pr_text("R2").unwrap();
     assert_eq!(
         title,
