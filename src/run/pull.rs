@@ -52,6 +52,7 @@ pub(super) fn title_within(title: &str, max: usize) -> String {
     if title.chars().count() <= max {
         return title.to_owned();
     }
+
     let end = title
         .char_indices()
         .nth(max.saturating_sub(1))
@@ -63,6 +64,7 @@ pub(super) fn title_within(title: &str, max: usize) -> String {
         kept.rsplit_once(char::is_whitespace)
             .map_or(kept, |(words, _)| words)
     };
+
     format!("{}…", whole.trim_end())
 }
 
@@ -255,10 +257,13 @@ impl Runner {
         // Before the thread's lock, which an opening of this window holds: taking it again
         // would wait out its patience and blame another window.
         self.refuse_during_pull_work(id)?;
+
         let opening = self.check_opening(id)?;
+
         // Several page workers serve requests, so another Open may have started its work since
         // the check above: this one is refused rather than push and open a second time.
         self.begin_pull_work(id, PullWork::Opening)?;
+
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
         self.spawn_pull_work_then(id, after, move |search_path| {
@@ -272,7 +277,9 @@ impl Runner {
                 tip,
                 lock: held,
             } = opening;
+
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+
             runner.repo.push_commit_to(
                 &remote,
                 &tip,
@@ -282,6 +289,7 @@ impl Runner {
                 },
                 search_path,
             )?;
+
             let new = NewPullRequest {
                 base: &base,
                 head: &thread.branch,
@@ -300,6 +308,7 @@ impl Runner {
                 is_draft: true,
                 changed_files,
             });
+
             let recorded = thread::update(&runner.repo, &thread_id, |stored| {
                 stored.tip.clone_from(&tip);
                 stored.pull_request = Some(PullRequest {
@@ -318,12 +327,14 @@ impl Runner {
                     crate::run::pipeline::PipelineStatus::Completed,
                 );
             }
+
             // Release thread lock before notifying Site/Hub so the newly opened PR is already in
             // Hub's list before `finish_pull_work` emits `(self.hub_notify)()`.
             drop(held);
             if let Some(opened) = opened {
                 runner.notify_pr_opened(opened);
             }
+
             // Opened, so the next Open would find it: the engineer needs its URL now.
             recorded.map_err(|error| Error::GitHub {
                 command: "gh pr create".to_owned(),
@@ -333,6 +344,7 @@ impl Runner {
                 ),
             })
         });
+
         Ok(())
     }
 
@@ -350,12 +362,14 @@ impl Runner {
                 "thread {id} only reads: it has no changes for a pull request"
             )));
         }
+
         if let Some(pull) = &thread.pull_request {
             return Err(Error::BadRequest(format!(
                 "{id} has a pull request already: {}",
                 pull.url
             )));
         }
+
         // The record is a file a hand edit can change: only Postil's branches are pushed.
         if !thread.branch.starts_with("postil/") {
             return Err(Error::PullRequestRefused(format!(
@@ -363,6 +377,7 @@ impl Runner {
                 thread.branch
             )));
         }
+
         // Nothing left uncommitted, which the push would leave out.
         let tip = thread::check(&self.repo, home, &thread)?;
         // The commit it started from: GitHub opens no pull request with no commit, and the
@@ -373,6 +388,7 @@ impl Runner {
                 "the thread left no commit, so there is nothing for a pull request".to_owned(),
             ));
         }
+
         let local = thread.base.clone().ok_or_else(|| {
             Error::PullRequestRefused(
                 "the thread started from a detached HEAD, so it has no branch to merge into"
@@ -399,18 +415,21 @@ impl Runner {
                 ""
             };
             let listed = &unpushed[..unpushed.len().min(LISTED_COMMITS)];
+
             return Err(Error::PullRequestRefused(format!(
                 "the thread starts from commits of {local} that {remote} does not have, which \
                  the pull request would show ({}{more}): push {local} first",
                 listed.join("; ")
             )));
         }
+
         let changed = self
             .repo
             .changed_paths(&thread.fork, &tip)
             .unwrap_or_default();
         let changed_files = u64::try_from(changed.len()).unwrap_or(u64::MAX);
         let (title, body) = self.pull_request_text(id, &changed);
+
         Ok(Opening {
             thread,
             remote,
@@ -437,6 +456,7 @@ impl Runner {
         let pull = thread::find(&self.repo, id)?
             .and_then(|thread| thread.pull_request)
             .ok_or_else(|| Error::BadRequest(format!("{id} has no pull request")))?;
+
         let failed = {
             let mut pulls = lock(&self.pull_work);
             match pulls.get_mut(id) {
@@ -457,6 +477,7 @@ impl Runner {
         if !failed {
             (self.notify)();
         }
+
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
         let pull_url = pull.url.clone();
@@ -473,6 +494,7 @@ impl Runner {
                 let (state, is_draft) =
                     github::state(&program, runner.repo.root(), search_path, &pull.url)?;
                 *lock(&observed_writer) = Some(state);
+
                 thread::update(&runner.repo, &thread_id, |stored| {
                     // A merge or a ready recorded while `gh` was asked is newer than its answer:
                     // only a record still as this read found it takes it. A ready can start while
@@ -512,6 +534,7 @@ impl Runner {
                 }
             },
         );
+
         Ok(())
     }
 
@@ -537,8 +560,11 @@ impl Runner {
         after: impl FnOnce(Option<String>) + Send + 'static,
     ) -> Result<()> {
         self.refuse_during_pull_work(id)?;
+
         let push = self.check_pushing(id)?;
+
         self.begin_pull_work(id, PullWork::Pushing)?;
+
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
         let target_ref = push
@@ -549,6 +575,7 @@ impl Runner {
             .unwrap_or_else(|| push.thread.branch.clone());
         self.spawn_pull_work_then(id, after, move |search_path| {
             let _lock = push.lock;
+
             // Onto the head last pushed, or the one GitHub gave when the pipeline started: a
             // pull request merged or pushed to meanwhile is not pushed to again.
             let expected = push
@@ -567,6 +594,7 @@ impl Runner {
             if let Some(pr) = &push.thread.pull_request {
                 runner.notify_pr_changed(&pr.url, PrChange::Pushed(&push.tip));
             }
+
             thread::update(&runner.repo, &thread_id, |stored| {
                 stored.tip.clone_from(&push.tip);
                 if let Some(pr) = &mut stored.pull_request {
@@ -575,6 +603,7 @@ impl Runner {
                 }
             })
         });
+
         Ok(())
     }
 
@@ -587,6 +616,7 @@ impl Runner {
         if !matches!(thread.state, State::Open | State::Evicted) {
             return Err(Error::BadRequest(format!("{id} is not open")));
         }
+
         let Some(pr) = &thread.pull_request else {
             return Err(Error::BadRequest(format!("{id} has no pull request")));
         };
@@ -595,12 +625,14 @@ impl Runner {
                 "the pull request of {id} is not open"
             )));
         }
+
         if !thread.branch.starts_with("postil/") {
             return Err(Error::BadRequest(format!(
                 "refusing to push non-Postil branch {:?}",
                 thread.branch
             )));
         }
+
         // The thread of a pull request's pipeline started from the checkout it was launched
         // in, which may be the pull request's head branch: its base is the one GitHub named
         // to the pipeline, never the thread's. When GitHub named none, nothing here can tell
@@ -641,9 +673,11 @@ impl Runner {
                 "refusing to push {id} to {target}, a branch pull requests merge into"
             )));
         }
+
         // An evicted thread's too: its branch holds the commits the engineer made past the
         // tip before it was evicted, which the push sends.
         let tip = thread::check(&self.repo, home, &thread)?;
+
         Ok(Pushing {
             thread,
             tip,
@@ -666,13 +700,16 @@ impl Runner {
                 "the pull request of {id} is not open"
             )));
         }
+
         self.begin_pull_work(id, PullWork::Updating)?;
+
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
         self.spawn_pull_work(id, move |search_path| {
             let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
             github::pr_ready(&program, runner.repo.root(), search_path, &pull.url)?;
             runner.notify_pr_changed(&pull.url, PrChange::Ready);
+
             thread::update(&runner.repo, &thread_id, |stored| {
                 if let Some(pr) = &mut stored.pull_request {
                     pr.is_draft = Some(false);
@@ -680,6 +717,7 @@ impl Runner {
                 }
             })
         });
+
         Ok(())
     }
 
@@ -700,6 +738,7 @@ impl Runner {
         // Before the thread's lock, which this window's own pull request work holds: taking it
         // again would wait out its patience and blame another window.
         self.refuse_during_pull_work(id)?;
+
         let (pull, branch, tip, held_lock) = {
             let held = self.hold_idle_thread(id)?;
             let thread = thread::find(&self.repo, id)?
@@ -713,11 +752,13 @@ impl Runner {
                     "the pull request of {id} is not open"
                 )));
             }
+
             // Cleaning up deletes the worktree and the branch: commits the pull request does
             // not have yet would be lost with them, so they are pushed first.
             let tip = if cleanup && matches!(thread.state, State::Open | State::Evicted) {
                 let home = self.home.as_deref().ok_or(Error::NoHome)?;
                 let end = thread::check(&self.repo, home, &thread)?;
+
                 // With no push recorded (a pull request attached with no head), the commit the
                 // pull request was opened with is the tip's.
                 let pushed = pull.last_pushed.as_deref().unwrap_or(&thread.tip);
@@ -727,13 +768,16 @@ impl Runner {
                          before merging"
                     )));
                 }
+
                 end
             } else {
                 thread.tip
             };
             (pull, thread.branch, tip, held)
         };
+
         self.begin_pull_work(id, PullWork::Updating)?;
+
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
         let pull_url = pull.url.clone();
@@ -746,6 +790,7 @@ impl Runner {
             true,
             move |search_path| {
                 let program = find_program("gh", search_path).ok_or(Error::NoGh)?;
+
                 // The head as Postil last pushed it: commits pushed by someone else since are
                 // not merged without the engineer seeing them.
                 let merge = github::PrMerge {
@@ -789,6 +834,7 @@ impl Runner {
                         drop(runner.repo.delete_branch_at(&branch, &tip));
                     }
                 }
+
                 Ok(())
             },
             move |ok| {
@@ -798,6 +844,7 @@ impl Runner {
                 after_runner.retire_after_merge(&after_id, &pull_url, cleanup && ok);
             },
         );
+
         Ok(())
     }
 
@@ -806,9 +853,11 @@ impl Runner {
     fn retire_after_merge(&self, id: &str, pull_url: &str, retire_self: bool) {
         let linked_issues = self.linked_issue_numbers_for(id);
         let pr_num = github::pr_number_from_url(pull_url);
+
         if retire_self {
             let _ = self.retire_if_safe(id, true);
         }
+
         let skip = (!retire_self).then_some(id);
         if !self.notify_pr_merged(pr_num, &linked_issues, skip) {
             self.retire_for_closed_pr_or_issues_except(pr_num, &linked_issues, skip);
@@ -842,15 +891,19 @@ impl Runner {
                 "the pull request of {thread_id} is not open"
             )));
         }
+
         // The follow-up goes to `latest_run_id`'s thread: the failures must be its own.
         if self.root_run_id(latest_run_id)? != thread_id {
             return Err(Error::BadRequest(format!(
                 "{latest_run_id} is not a turn of {thread_id}"
             )));
         }
+
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
         let memory = settings.team_memory();
+
         self.begin_pull_work(thread_id, PullWork::FixingCi)?;
+
         let runner = Arc::clone(self);
         let latest = latest_run_id.to_owned();
         self.spawn_pull_work(thread_id, move |search_path| {
@@ -859,6 +912,7 @@ impl Runner {
                 runner.fix_ci_prompt(&program, search_path, &pull.url, (untrusted, memory))?;
             runner.follow_up(&latest, agent, &prompt, memory)
         });
+
         Ok(())
     }
 
@@ -899,30 +953,38 @@ impl Runner {
                 "the pull request of {thread_id} is not open"
             )));
         }
+
         if thread.mode == Mode::Read {
             return Err(Error::BadRequest(format!(
                 "thread {thread_id} only reads: it cannot resolve conflicts"
             )));
         }
+
         if self.root_run_id(latest_run_id)? != thread_id {
             return Err(Error::BadRequest(format!(
                 "{latest_run_id} is not a turn of {thread_id}"
             )));
         }
+
         let number = github::pr_number_from_url(&pull.url).ok_or_else(|| {
             Error::BadRequest(format!(
                 "{} does not name a pull request's number",
                 pull.url
             ))
         })?;
+
         let (remote, base) = self.pull_base(&thread, current_base)?;
+
         // Refused here rather than as the work's failure a moment later.
         if self.thread_busy(thread_id) {
             return Err(Error::TurnRunning);
         }
+
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
         let memory = settings.team_memory();
+
         self.begin_pull_work(thread_id, PullWork::ResolvingConflicts)?;
+
         let runner = Arc::clone(self);
         let id = thread_id.to_owned();
         let latest = latest_run_id.to_owned();
@@ -954,6 +1016,7 @@ impl Runner {
                     {
                         runner.take_back_merge(&id);
                     }
+
                     sent
                 }
                 Prepared::Merged(_) => Ok(()),
@@ -963,6 +1026,7 @@ impl Runner {
                 ))),
             }
         });
+
         Ok(())
     }
 
@@ -1017,10 +1081,12 @@ impl Runner {
                 ));
             }
         }
+
         prompt.push_str(
             "\nDiagnose and fix every CI failure above, verify locally with the relevant tests/lints, \
              and summarize what you fixed.",
         );
+
         let guidance = self.guidance(standards::Role::FixCi, untrusted, memory);
 
         Ok(standards::attach_to_prompt(
@@ -1049,6 +1115,7 @@ impl Runner {
                 "select at least one PR comment to address".to_owned(),
             ));
         }
+
         let mut prompt = String::from(ADDRESS_COMMENTS_OPENER);
         for (idx, c) in comments.iter().enumerate() {
             let loc = match (&c.path, c.line) {
@@ -1062,11 +1129,13 @@ impl Runner {
                 (Some(path), None) => format!(" ({path})"),
                 _ => String::new(),
             };
+
             let author = if c.author.is_empty() {
                 "reviewer"
             } else {
                 c.author.as_str()
             };
+
             // A reviewer's text, quoted: a fence it cannot close keeps it from writing the
             // rest of the prompt.
             let body = c.body.trim();
@@ -1080,6 +1149,7 @@ impl Runner {
                 idx + 1,
             ));
         }
+
         let thread_id = self.root_run_id(latest_run_id)?;
         let thread = thread::find(&self.repo, &thread_id)?;
         // As the page offers it: for an open pull request only, whose comments are still asks.
@@ -1092,12 +1162,16 @@ impl Runner {
                 "{thread_id} has no open pull request"
             )));
         }
+
         let untrusted = thread.as_ref().is_some_and(|t| self.is_pr_thread(t));
+
         self.refuse_during_pull_work(&thread_id)?;
+
         let role = standards::Role::AddressComments;
         let guidance = self.guidance(role, untrusted, settings.team_memory());
         let prompt = standards::attach_to_prompt(&prompt, role, &guidance);
         let agent = settings.chosen_agent(&self.agent_of(latest_run_id)?)?;
+
         self.follow_up(latest_run_id, agent, &prompt, settings.team_memory())
     }
 
@@ -1137,6 +1211,7 @@ impl Runner {
         if let Some(text) = self.pipeline_pr_text_with_changes(id, changed) {
             return text;
         }
+
         let ids = self
             .header_by_id(id)
             .map_or_else(|_| Vec::new(), |header| header.notes);
@@ -1149,6 +1224,7 @@ impl Runner {
                 || format!("Postil thread {id}"),
                 |line| title_within(&line, TITLE_LENGTH),
             );
+
         // Standalone Note threads: the engineer's notes are already the description; enrich with
         // structured changed files and verification checks (without echoing raw prompt/code
         // excerpts that could contain local instructions or secrets). The notes are the
@@ -1162,10 +1238,12 @@ impl Runner {
             if !sections.is_empty() && !sections.ends_with("\n\n") {
                 sections.push('\n');
             }
+
             sections.push_str("### Changes\n");
             sections.push_str(&changes_md);
             sections.push_str("\n\n");
         }
+
         let verified_cmds: &[String] = run_summary
             .as_ref()
             .map_or(&[], |s| s.verified_commands.as_slice());
@@ -1173,11 +1251,14 @@ impl Runner {
             if !sections.is_empty() && !sections.ends_with("\n\n") {
                 sections.push('\n');
             }
+
             sections.push_str("### Verification\n");
             sections.push_str(&verify_md);
             sections.push_str("\n\n");
         }
+
         let body = note_thread_body(&sections, written, id, BODY_LENGTH);
+
         (title, body)
     }
 
@@ -1197,14 +1278,17 @@ impl Runner {
         if self.thread_busy(id) {
             return Err(Error::TurnRunning);
         }
+
         let lock = match hold_thread_lock(&self.repo.runs_dir(), id) {
             Ok(lock) => lock,
             Err(Error::RunElsewhere) if self.thread_busy(id) => return Err(Error::TurnRunning),
             Err(error) => return Err(error),
         };
+
         if self.thread_busy(id) {
             return Err(Error::TurnRunning);
         }
+
         Ok(lock)
     }
 
@@ -1239,6 +1323,7 @@ impl Runner {
             }
             pulls.insert(id.to_owned(), work);
         }
+
         (self.notify)();
         Ok(())
     }
@@ -1305,6 +1390,7 @@ impl Runner {
     ) {
         let runner = Arc::clone(self);
         let thread_id = id.to_owned();
+
         // Shared with the thread, so that `after` is still at hand when it cannot be started.
         let after = Arc::new(Mutex::new(Some(after)));
         let after_job = Arc::clone(&after);
@@ -1317,6 +1403,7 @@ impl Runner {
                 let done = job(&search_path);
                 let ok = done.is_ok();
                 runner.finish_pull_work(&thread_id, records, done);
+
                 let after = lock(&after_job).take();
                 if let Some(after) = after {
                     after(ok);
@@ -1328,6 +1415,7 @@ impl Runner {
                 message: format!("cannot start a thread to run it: {error}"),
             };
             self.finish_pull_work(id, records, Err(error));
+
             let after = lock(&after).take();
             if let Some(after) = after {
                 after(false);
@@ -1361,6 +1449,7 @@ impl Runner {
                 )),
             }
         }
+
         (self.notify)();
         // The thread's pull request is part of what the Hub shows of an item's pipeline.
         (self.hub_notify)();
@@ -1437,6 +1526,7 @@ pub(super) fn clean_pr_reply(raw: &str) -> String {
     if text.contains("Engineering standards:\n") {
         text = standards::remove_block(&text);
     }
+
     for _ in 0..4 {
         let Ok((_, span)) = crate::review::last_json_block_and_span::<InternalJsonBlock>(&text)
         else {
@@ -1451,6 +1541,7 @@ pub(super) fn clean_pr_reply(raw: &str) -> String {
             (false, false) => format!("{before}\n\n{after}"),
         };
     }
+
     if text.chars().count() > MAX_PR_REPLY_CHARS {
         let cut: String = text.chars().take(MAX_PR_REPLY_CHARS).collect();
         // Append `…` BEFORE closing fences so an open fence closes on its own valid line (` ``` `),
@@ -1476,7 +1567,9 @@ fn note_thread_body(sections: &str, written: usize, id: &str, limit: usize) -> S
     if cut.len() < sections.len() {
         body.push_str("\n\n(The notes go on; the rest is in Postil.)\n\n");
     }
+
     body.push_str(&format!("Opened from Postil thread {id}."));
+
     body
 }
 
@@ -1487,9 +1580,11 @@ pub(super) fn format_pr_changes(
     report: Option<&crate::report::Report>,
 ) -> Option<String> {
     use crate::repo::Change;
+
     if changed.is_empty() && report.is_none_or(|r| r.steps.is_empty()) {
         return None;
     }
+
     let mut why_by_path: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     if let Some(rep) = report {
         for step in &rep.steps {
@@ -1499,6 +1594,7 @@ pub(super) fn format_pr_changes(
             }
         }
     }
+
     let mut lines: Vec<String> = Vec::new();
     if changed.is_empty() {
         if let Some(rep) = report {
@@ -1543,6 +1639,7 @@ pub(super) fn format_pr_changes(
             ));
         }
     }
+
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
@@ -1554,6 +1651,7 @@ pub(super) fn format_pr_verification(
     plan_tests: &[String],
 ) -> Option<String> {
     use crate::report::Claimed;
+
     let mut lines: Vec<String> = Vec::new();
     let mut seen_cmds: std::collections::HashSet<String> = std::collections::HashSet::new();
     if let Some(rep) = report {
@@ -1562,6 +1660,7 @@ pub(super) fn format_pr_verification(
             if cmd.is_empty() || !seen_cmds.insert(cmd.clone()) {
                 continue;
             }
+
             let status = match check.result {
                 Claimed::Passed => "Passed",
                 Claimed::Failed => "Failed",
@@ -1569,6 +1668,7 @@ pub(super) fn format_pr_verification(
             lines.push(format!("- {status}: {}", notes::code_span(&cmd)));
         }
     }
+
     for cmd in verified_commands {
         let clean = crate::review::one_line(cmd);
         if clean.is_empty() || !seen_cmds.insert(clean.clone()) {
@@ -1576,12 +1676,14 @@ pub(super) fn format_pr_verification(
         }
         lines.push(format!("- Passed: {}", notes::code_span(&clean)));
     }
+
     for test in plan_tests {
         let clean = crate::review::one_line(test);
         if !clean.is_empty() {
             lines.push(format!("- [ ] {clean}"));
         }
     }
+
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
@@ -1610,15 +1712,18 @@ mod tests {
                  pushed to it; nothing was pushed",
                 "{stderr}"
             );
+
             let Error::BranchMovedOn { git } = said else {
                 panic!("{said:?}");
             };
             assert!(git.contains("--force-with-lease") && git.contains(stderr.trim()));
         }
+
         let hook = " ! [remote rejected] f0ae8ac -> b (pre-receive hook declined)\n\
                     remote: refused, as for a push that was (stale info)\n";
         let said = refusal_in_words(refused(hook)).to_string();
         assert!(said.contains("pre-receive hook declined"), "{said}");
+
         let other = refusal_in_words(Error::BadRequest("no remote".into()));
         assert_eq!(other.to_string(), "no remote");
     }
@@ -1657,6 +1762,7 @@ mod tests {
             )),
             "{body}"
         );
+
         // A cut inside the notes keeps what is left of them as written, and adds nothing.
         let body = note_thread_body(&sections, notes.len(), "R1", 3);
         assert_eq!(
@@ -1669,9 +1775,11 @@ mod tests {
     fn a_long_title_ends_after_a_whole_word_and_says_it_was_cut() {
         assert_eq!(title_within("Cap the fee", 11), "Cap the fee");
         assert_eq!(title_within("Cap the fees", 11), "Cap the…");
+
         // The cut falls on the space: the word before it is whole.
         assert_eq!(title_within("Cap the fee now", 12), "Cap the fee…");
         assert_eq!(title_within("Überlänge", 5), "Über…");
+
         let note = "Cap the fee at MAX_FEE_CENTS, and add a test for it in tests/test_fees.py.";
         assert_eq!(
             title_within(note, TITLE_LENGTH),
@@ -1689,6 +1797,7 @@ mod tests {
         );
         assert!(written_by_postil(&fix_ci));
         assert!(!remove_block(&fix_ci).contains("Engineering standards:"));
+
         let address = format!("{ADDRESS_COMMENTS_OPENER}1. **@ann**:\nrename it\n\n");
         assert!(written_by_postil(&address));
 

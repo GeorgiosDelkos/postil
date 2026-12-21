@@ -100,12 +100,14 @@ impl Runner {
         let Some(home) = self.home.as_deref() else {
             return Ok(());
         };
+
         let mut others: Vec<Thread> = thread::all(&self.repo)?
             .into_iter()
             .filter(|t| t.id != own && t.state == State::Open && t.path.is_dir())
             .collect();
         // Oldest run first.
         others.sort_by_key(|t| t.last_run);
+
         let cap = self.max_worktrees();
         // The others' worktrees and `own`'s.
         let mut over = (others.len() + 1).saturating_sub(cap);
@@ -122,6 +124,7 @@ impl Runner {
                     Taken::Idle { thread, lock } => {
                         let trashed = thread::trash_build_folders(&self.repo, home, &thread);
                         drop(lock);
+
                         // An error here is met again by the eviction below, whose check names
                         // it as the reason the thread is kept.
                         trashed.into_iter().flatten().for_each(Trashed::delete_now);
@@ -155,9 +158,11 @@ impl Runner {
                 Taken::Kept(why) => kept.push(format!("{} ({why})", other.id)),
             }
         }
+
         if over > 0 {
             return Err(Error::TooManyWorktrees { cap, kept });
         }
+
         // If this repository has no more idle worktrees to evict and the shared volume is still
         // below `FLOOR`, ask the Site to reclaim build folders / idle worktrees from sibling
         // pooled repositories on the same volume.
@@ -168,6 +173,7 @@ impl Runner {
                 reclaim(self.repo.root(), &|| false);
             }
         }
+
         match self.free_space(home) {
             Some(free) if free < FLOOR => Err(Error::DiskFull {
                 free,
@@ -192,6 +198,7 @@ impl Runner {
         if !short() {
             return true;
         }
+
         let Ok(all) = thread::all(&self.repo) else {
             return !short();
         };
@@ -204,9 +211,11 @@ impl Runner {
             if !short() {
                 return true;
             }
+
             if stop() {
                 return false;
             }
+
             if let Taken::Idle { thread, lock } = self.take_idle(home, &other) {
                 let trashed = thread::trash_build_folders(&self.repo, home, &thread);
                 drop(lock);
@@ -215,9 +224,11 @@ impl Runner {
                     return true;
                 }
             }
+
             if stop() {
                 return false;
             }
+
             if let Taken::Idle { thread, lock } = self.take_idle(home, &other) {
                 let evicted = self.evict(home, &thread);
                 drop(lock);
@@ -226,6 +237,7 @@ impl Runner {
                 }
             }
         }
+
         !short()
     }
 
@@ -267,15 +279,18 @@ impl Runner {
         if busy_here() {
             return Taken::Kept("at work in this window".to_owned());
         }
+
         let lock = match hold_thread_lock(&self.repo.runs_dir(), &other.id) {
             Ok(lock) => lock,
             // Another window's run, or another run of this window making room at once.
             Err(Error::RunElsewhere) => return Taken::Kept("at work in another run".to_owned()),
             Err(error) => return Taken::Kept(error_chain(&error)),
         };
+
         if busy_here() {
             return Taken::Kept("at work in this window".to_owned());
         }
+
         let thread = match thread::find(&self.repo, &other.id) {
             Ok(Some(thread)) if thread.state == State::Open && thread.path.is_dir() => thread,
             Ok(_) => return Taken::Gone,
@@ -287,6 +302,7 @@ impl Runner {
         if let Err(error) = thread::check(&self.repo, home, &thread) {
             return Taken::Kept(error_chain(&error));
         }
+
         Taken::Idle {
             thread: Box::new(thread),
             lock,
@@ -327,6 +343,7 @@ impl Runner {
         thread::update(&self.repo, &thread.id, |stored| {
             stored.state = State::Evicted;
         })?;
+
         // Open again only while its worktree is there: one moved to the trash before git's
         // record could be dropped stays evicted, and its next run makes it again. Re-run `free`
         // (not `free_checked`) after `drop(released)` so `check_place` and dirty-tree safety

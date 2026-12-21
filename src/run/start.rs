@@ -93,6 +93,7 @@ impl Runner {
             if !runner.readied(&mut pending, &run_id) {
                 return (runner.notify)();
             }
+
             let failed = {
                 let (run, id, run_id) = (Arc::clone(&pending.run), id.clone(), run_id.clone());
                 let runner = Arc::clone(&runner);
@@ -109,6 +110,7 @@ impl Runner {
                     runner.fail_pipeline_run(&id, &run_id, msg);
                 }
             };
+
             // Blocks until the login shell has said where programs are, a few seconds at most
             // and only once per app.
             let search_path = runner.agents.wait();
@@ -117,8 +119,11 @@ impl Runner {
             let Some(opened) = runner.open_agent(&mut pending, &search_path, &servers) else {
                 return;
             };
+
             let generation = pending.generation;
+
             pending.settle_reopen(&opened);
+
             // Never reconcile live workspace ACP commands into `Agent skills:` directives for an
             // untrusted PR checkout: a fork PR could define a workspace `/pr-review` skill.
             let available_commands = match (&opened, pending.skill_task) {
@@ -144,14 +149,17 @@ impl Runner {
                 let session = resume::reopenable(&opened.agent);
                 runner.keep_session(&pending.thread, &pending.run, session, &under);
             }
+
             let mut slots = runner.slots();
             if slots.let_go(&id, generation) {
                 // The run already says why. An agent that started after all is stopped by
                 // dropping it, after the lock: dropping it waits for its process.
                 drop(slots);
                 drop(opened);
+
                 return;
             }
+
             let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
             match opened {
                 Err(error) => {
@@ -170,10 +178,12 @@ impl Runner {
                     drop(slots);
                 }
             }
+
             (runner.notify)();
         };
         let start = move || {
             start_agent();
+
             // Every slots guard is dropped by now. A run that ended here (its worktree could not
             // be made, a Stop came while it was, its agent did not start) ends a deleted ask's
             // thread as an agent's last event does; one that goes on returns at once.
@@ -181,6 +191,7 @@ impl Runner {
             let closed = cleaner.slots().closed;
             cleaner.finish_aborted_run(&run, &thread, closed);
         };
+
         std::thread::Builder::new()
             .name("agent-start".to_owned())
             .spawn(start)
@@ -205,6 +216,7 @@ impl Runner {
             if self.slots().let_go(&id, generation) {
                 return None;
             }
+
             let launch = Launch {
                 command: &pending.agent.command,
                 cwd: &pending.thread.path,
@@ -214,9 +226,11 @@ impl Runner {
                 sandbox: crate::sandbox::SandboxMode::for_untrusted(pending.untrusted_checkout),
                 read_only: pending.run.state().header.only_reads(),
             };
+
             // Weak: the runner owns the agent, whose reader thread owns this callback.
             let events = Arc::downgrade(self);
             let thread = id.clone();
+
             // While a session is reopened, the agent's exit is held back: one that exits then is
             // replaced, and its exit must not end the run ([`ExitHeld`]).
             let gate = Arc::new(ExitGate::new());
@@ -240,9 +254,11 @@ impl Runner {
                 if slots.let_go(&id, generation) {
                     return None;
                 }
+
                 let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
                 slot.agent = Held::Starting(starting.stopper());
             }
+
             let model = pending.agent.model.as_deref();
             let opened = match &pending.reopen {
                 Some(from) => starting.reopen_session(&from.session.id, model),
@@ -265,6 +281,7 @@ impl Runner {
             let Some(from) = pending.reopen.take_if(|_| exited) else {
                 return Some(opened);
             };
+
             // The process that failed goes, under a generation of its own, so nothing it still
             // reports reaches the run; dropped after the lock, as dropping waits for it.
             let released = {
@@ -272,6 +289,7 @@ impl Runner {
                 if slots.let_go(&id, generation) {
                     return None;
                 }
+
                 let slot = slots.by_thread.get_mut(&id).expect("let_go found the slot");
                 let released = slot.release_agent();
                 pending.generation = slot.generation;
@@ -300,12 +318,14 @@ impl Runner {
         } else {
             TeamMemory::Off
         };
+
         if let Some(refused) = servers_refused {
             first_memory_notice(
                 &pending.run,
                 format!("team memory was not given: {refused}"),
             );
         }
+
         let mut prompt = pending.prompt.for_memory(given);
         if !pending.untrusted_checkout
             && let (Some((task, access)), Some(available)) =
@@ -314,6 +334,7 @@ impl Runner {
             let updated = skills::directive(&pending.agent.name, task, access, Some(available));
             prompt.text = skills::replace_directive(&prompt.text, updated.as_deref());
         }
+
         begin(
             &agent,
             &pending.run,
@@ -359,8 +380,10 @@ impl Runner {
                     reason: StopReason::Cancelled,
                 }
             });
+
             return Readiness::Stopped;
         }
+
         let tip = match made {
             Ok(tip) => tip,
             Err(error) => {
@@ -368,6 +391,7 @@ impl Runner {
                 pending.run.record(Entry::Failed {
                     error: error.clone(),
                 });
+
                 return Readiness::Failed(format!("its worktree could not be made: {error}"));
             }
         };
@@ -381,6 +405,7 @@ impl Runner {
         if let Some(before) = before {
             pending.run.record_snapshot(Point::Before, before);
         }
+
         Readiness::Ready
     }
 
@@ -400,6 +425,7 @@ impl Runner {
         });
         drop(slots);
         (self.notify)();
+
         error
     }
 
@@ -431,6 +457,7 @@ impl Runner {
                 return ready;
             }
         }
+
         // After the worktree is there and the snapshot before the run is taken, so the run's
         // changes are the merge's, and before the agent starts, which never merges itself.
         if let Err(error) = self.merge_for_stage(pending) {
@@ -438,14 +465,17 @@ impl Runner {
             pending.run.record(Entry::Failed {
                 error: error.clone(),
             });
+
             return Readiness::Failed(error);
         }
+
         if let Some(snapshots) = pending.review_recall.take()
             && (pending.memory == TeamMemory::On
                 || (pending.memory == TeamMemory::Auto && self.memory.is_ready()))
         {
             self.recall_for_review(pending, &snapshots);
         }
+
         Readiness::Ready
     }
 
@@ -466,6 +496,7 @@ impl Runner {
             if slots.let_go(id, pending.generation) {
                 return;
             }
+
             let Some(chain) = slots.by_thread.get(id).and_then(|slot| slot.chain.as_ref()) else {
                 return;
             };
@@ -482,17 +513,20 @@ impl Runner {
             Err(why) => {
                 pending.run.state().memory_notice =
                     Some(format!("team memory could not be checked: {why}"));
+
                 return;
             }
         };
         if block.is_empty() {
             return;
         }
+
         let work = {
             let mut slots = self.slots();
             if slots.let_go(id, pending.generation) {
                 return;
             }
+
             let Some(chain) = slots
                 .by_thread
                 .get_mut(id)
@@ -561,11 +595,14 @@ impl Runner {
                 }
             }
         }
+
         let mut queries = Vec::with_capacity(paths.len() + 1);
         if !asked.is_empty() {
             queries.push(asked);
         }
+
         queries.extend(paths);
+
         Ok(queries)
     }
 
@@ -592,6 +629,7 @@ impl Runner {
     pub(super) fn make_worktree(&self, pending: &Pending) -> Result<Option<String>> {
         #[cfg(test)]
         self.pass_making_gate();
+
         let thread = &pending.thread;
         let remake = matches!(pending.worktree, Worktree::Remake { .. });
         let mark =
@@ -614,6 +652,7 @@ impl Runner {
                 if !remake {
                     self.drop_new_thread(&thread.id);
                 }
+
                 return Err(error);
             }
         };
@@ -623,9 +662,11 @@ impl Runner {
                 stored.skipped = skipped;
             }));
         }
+
         if !remake {
             return Ok(None);
         }
+
         // Commits nothing in a fresh checkout: reads the commit it is at, and records it as the
         // tip, as every run of an open thread starts ([`Runner::place`]).
         self.commit_worktree(&pending.run, thread, Point::Before, None)
@@ -692,6 +733,7 @@ impl Runner {
                 stored.last_run = thread::now();
             }
         })?;
+
         Ok(commit)
     }
 
@@ -735,6 +777,7 @@ impl Runner {
         thread.mode = mode;
         thread.untrusted = untrusted;
         thread::add(&self.repo, &thread)?;
+
         Ok(thread)
     }
 
@@ -771,6 +814,7 @@ mod tests {
         let failed = ExitGate::new();
         assert!(failed.pass(exited()).is_none());
         assert!(failed.pass(exited()).is_none(), "an exit after the failure");
+
         let unreadable = Event::Unreadable("odd".to_owned());
         assert!(failed.pass(unreadable).is_some(), "only an exit is held");
 

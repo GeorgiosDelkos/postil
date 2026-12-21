@@ -61,7 +61,9 @@ fn is_read_only_tool_call_allows_read_only_hippius_mem_and_rejects_writes() {
     ] {
         assert!(reads(Some(ToolKind::Other), Some(allowed)), "{allowed}");
     }
+
     assert!(reads(None, Some("hippius_mem__brief")));
+
     // Mutating hippius-mem tools and non-memory Other/Edit/Execute tools stay rejected.
     for rejected in [
         "hippius-mem__remember",
@@ -79,7 +81,9 @@ fn is_read_only_tool_call_allows_read_only_hippius_mem_and_rejects_writes() {
             "must stay rejected: {rejected}"
         );
     }
+
     assert!(!reads(Some(ToolKind::Edit), Some("hippius-mem__recall")));
+
     // Fetch is rejected in read-only runs to prevent exfiltrating local files via URLs.
     assert!(!reads(Some(ToolKind::Fetch), None));
 }
@@ -101,13 +105,16 @@ fn a_read_only_run_reads_taste_and_never_writes_it() {
             "{action}"
         );
     }
+
     for action in ["append", "remove", "set", "accept", "deny", "adopt", "GET"] {
         let input = serde_json::json!({ "action": action, "topic": "rust", "rule": "r" });
         assert!(!taste(Some(input)), "must stay rejected: {action}");
     }
+
     assert!(!taste(None), "no arguments shown");
     assert!(!taste(Some(serde_json::json!({ "topic": "rust" }))));
     assert!(!taste(Some(serde_json::json!({ "action": 1 }))));
+
     // The arguments of a tool that only reads are not asked.
     assert!(is_read_only_tool_call(
         Some(ToolKind::Other),
@@ -151,6 +158,7 @@ fn ends_merge_tool_call_blocks_what_ends_or_commits_a_merge_and_allows_resolving
     ] {
         assert!(exec(blocked), "{blocked}");
     }
+
     for allowed in [
         "git add a.txt",
         "git rm gone.txt",
@@ -168,6 +176,7 @@ fn ends_merge_tool_call_blocks_what_ends_or_commits_a_merge_and_allows_resolving
     ] {
         assert!(!exec(allowed), "{allowed}");
     }
+
     // An edit is never a shell command, whatever its title says.
     assert!(!ends_merge_tool_call(
         Some(ToolKind::Edit),
@@ -294,6 +303,7 @@ fn permission_kinds_rejects_merge_calls_when_forbid_merge_is_set() {
         ),
         [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
     );
+
     let safe_input = serde_json::json!({ "command": "cargo test" });
     assert_eq!(
         permission_kinds(
@@ -305,6 +315,7 @@ fn permission_kinds_rejects_merge_calls_when_forbid_merge_is_set() {
         ),
         [PermissionKind::AllowOnce, PermissionKind::AllowAlways]
     );
+
     // When forbid_merge is false (non-pipeline manual thread), read-write allows normally.
     assert_eq!(
         permission_kinds(
@@ -435,6 +446,7 @@ fn is_destructive_tool_call_enforces_pipeline_rebases_aliases_and_permission_kin
             "must allow manual rebase: {rebase_cmd}"
         );
     }
+
     assert!(!exec("git pull --no-rebase origin main", true));
     assert!(!exec("git pull --rebase=false origin main", true));
     assert!(!exec(
@@ -575,6 +587,7 @@ fn a_github_write_is_told_from_a_read_however_the_command_is_wrapped() {
     ] {
         assert!(exec(refused), "must refuse: {refused}");
     }
+
     for allowed in [
         "gh issue view 15",
         "gh issue view 15 --comments",
@@ -639,6 +652,7 @@ fn a_github_write_is_told_from_a_read_however_the_command_is_wrapped() {
         None,
         Some(&serde_json::json!({ "command": "gh", "args": ["pr", "comment", "7"] })),
     ));
+
     // A GitHub MCP tool that writes, under whatever server name; one that reads is let be.
     for mcp in [
         "mcp__github__create_issue",
@@ -663,6 +677,7 @@ fn a_github_write_is_told_from_a_read_however_the_command_is_wrapped() {
             "a command of that name is not the tool: {mcp}"
         );
     }
+
     // A tool that reads, or another server's that writes, which is not GitHub's to guard.
     for mcp in [
         "mcp__github__get_issue",
@@ -678,6 +693,7 @@ fn a_github_write_is_told_from_a_read_however_the_command_is_wrapped() {
             "{mcp}"
         );
     }
+
     // Reading or editing a file that names such a command is no command.
     for kind in [
         ToolKind::Read,
@@ -720,6 +736,7 @@ fn a_gh_command_is_read_to_its_end_past_each_flag_s_value() {
     ] {
         assert!(!exec(read), "{read}");
     }
+
     // The last method named is the one sent.
     assert!(exec("gh api repos/o/r/issues/1 -q .x -X GET -X DELETE"));
     assert!(!exec("gh api search/issues -q .x -f q=is:open -X GET"));

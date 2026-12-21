@@ -34,6 +34,7 @@ pub(super) fn hold_run_lock(dir: &Path) -> Result<File> {
         move |source| Error::WriteRun { path, source }
     };
     fs::create_dir_all(dir).map_err(error(dir))?;
+
     let active_path = dir.join("active.lock");
     let active = File::options()
         .create(true)
@@ -49,6 +50,7 @@ pub(super) fn hold_run_lock(dir: &Path) -> Result<File> {
             source,
         },
     })?;
+
     Ok(active)
 }
 
@@ -84,13 +86,16 @@ pub(in crate::run) fn hold_thread_lock(dir: &Path, id: &str) -> Result<File> {
             "thread id {id:?}: expected R and a number"
         )));
     }
+
     let threads = threads_dir(dir);
     fs::create_dir_all(&threads).map_err(|source| Error::WriteRun {
         path: threads.clone(),
         source,
     })?;
+
     let path = threads.join(format!("{id}.lock"));
     let deadline = Instant::now() + LOCK_PATIENCE;
+
     loop {
         let file = File::options()
             .create(true)
@@ -109,11 +114,13 @@ pub(in crate::run) fn hold_thread_lock(dir: &Path, id: &str) -> Result<File> {
                 source,
             },
         })?;
+
         // Verify the locked descriptor still matches the inode at `path`: another holder may
         // have unlinked the file via `remove_thread_lock` while we waited for its flock.
         if same_inode(&file, &path) {
             return Ok(file);
         }
+
         if Instant::now() >= deadline {
             return Err(Error::RunElsewhere);
         }
@@ -124,12 +131,15 @@ pub(in crate::run) fn hold_thread_lock(dir: &Path, id: &str) -> Result<File> {
 #[cfg(unix)]
 fn same_inode(file: &File, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
+
     let Ok(fd_meta) = file.metadata() else {
         return false;
     };
+
     let Ok(path_meta) = fs::metadata(path) else {
         return false;
     };
+
     fd_meta.dev() == path_meta.dev() && fd_meta.ino() == path_meta.ino()
 }
 
@@ -180,6 +190,7 @@ pub(super) fn live_threads(dir: &Path, except: Option<&str>) -> Result<Vec<Strin
             });
         }
     };
+
     let mut live = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|source| Error::ReadRun {
@@ -193,6 +204,7 @@ pub(super) fn live_threads(dir: &Path, except: Option<&str>) -> Result<Vec<Strin
         if run_number(id).is_none() || Some(id) == except {
             continue;
         }
+
         let file = match File::open(entry.path()) {
             Ok(file) => file,
             // Removed since the listing ([`remove_thread_lock`]): no run holds it.
@@ -216,7 +228,9 @@ pub(super) fn live_threads(dir: &Path, except: Option<&str>) -> Result<Vec<Strin
             }
         }
     }
+
     live.sort_by_key(|id| run_number(id));
+
     Ok(live)
 }
 
@@ -251,6 +265,7 @@ pub(in crate::run) fn run_numbers(dir: &Path) -> io::Result<Vec<u64>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
+
     let mut numbers = Vec::new();
     for entry in entries {
         let name = entry?.file_name();
@@ -260,6 +275,7 @@ pub(in crate::run) fn run_numbers(dir: &Path) -> io::Result<Vec<u64>> {
             .and_then(run_number);
         numbers.extend(number);
     }
+
     Ok(numbers)
 }
 
@@ -300,12 +316,15 @@ pub(super) fn parse_header(first: &[u8]) -> std::result::Result<Header, String> 
                 .to_owned(),
         );
     }
+
     if header.analysis.is_some() && !header.read_only {
         return Err("its header is an analysis that may change files".to_owned());
     }
+
     if header.plan.is_some() && !header.read_only {
         return Err("its header is a planning turn that may change files".to_owned());
     }
+
     if let Some(remember) = &header.remember {
         if !header.read_only {
             return Err("its header is a memory draft that may change files".to_owned());
@@ -317,6 +336,7 @@ pub(super) fn parse_header(first: &[u8]) -> std::result::Result<Header, String> 
             ));
         }
     }
+
     Ok(header)
 }
 
@@ -335,6 +355,7 @@ pub(super) fn open_log(file: &Path) -> std::result::Result<(Header, BufReader<Fi
     reader
         .read_until(b'\n', &mut first)
         .map_err(|error| format!("it cannot be read ({error})"))?;
+
     // The line keeps its newline: JSON allows whitespace after the value.
     Ok((parse_header(&first)?, reader))
 }
@@ -355,6 +376,7 @@ pub(super) fn last_run(active: &mut File) -> io::Result<u64> {
     let mut bytes = Vec::new();
     active.seek(SeekFrom::Start(0))?;
     active.read_to_end(&mut bytes)?;
+
     Ok(std::str::from_utf8(&bytes)
         .ok()
         .and_then(|text| text.trim().parse().ok())
@@ -369,6 +391,7 @@ pub(super) fn record_last_run(active: &mut File, number: u64) -> io::Result<()> 
     let text = number.to_string();
     active.seek(SeekFrom::Start(0))?;
     active.write_all(text.as_bytes())?;
+
     active.set_len(text.len() as u64)
 }
 
@@ -475,10 +498,13 @@ pub(super) fn command_of(raw_input: &Value) -> Option<String> {
     if command.trim().is_empty() {
         return None;
     }
+
     if command.len() <= MAX_COMMAND {
         return Some(command.to_owned());
     }
+
     let kept = &command[..command.floor_char_boundary(MAX_COMMAND)];
+
     Some(format!("{kept}… ({} bytes in all)", command.len()))
 }
 
@@ -497,13 +523,17 @@ fn exit_of(status: ToolCallStatus, raw_output: &Value) -> Option<i64> {
             return None;
         }
     }
+
     if let Some(code) = raw_output.get("exit_code") {
         return code.as_i64();
     }
+
     if status != ToolCallStatus::Failed {
         return None;
     }
+
     let text = raw_output.as_str()?.strip_prefix("Exit code ")?;
+
     text.lines().next()?.parse().ok()
 }
 
@@ -561,6 +591,7 @@ pub(super) fn capped_diff(old: Option<String>, new: String) -> (Option<String>, 
     if old.len() <= MAX_OUTPUT && new.len() <= MAX_OUTPUT {
         return (Some(old), new);
     }
+
     let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
     let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
     let same_start = old_lines
@@ -576,6 +607,7 @@ pub(super) fn capped_diff(old: Option<String>, new: String) -> (Option<String>, 
         .take(most_at_end)
         .take_while(|(a, b)| a == b)
         .count();
+
     let lead = same_start.saturating_sub(DIFF_CONTEXT);
     let trail = same_end.saturating_sub(DIFF_CONTEXT);
     let cut = |lines: &[&str]| {
@@ -583,6 +615,7 @@ pub(super) fn capped_diff(old: Option<String>, new: String) -> (Option<String>, 
         if lead > 0 {
             text.push_str(&format!("… ({lead} lines as before)\n"));
         }
+
         text.extend(lines[lead..lines.len() - trail].iter().copied());
         if trail > 0 {
             if !text.ends_with('\n') {
@@ -590,8 +623,10 @@ pub(super) fn capped_diff(old: Option<String>, new: String) -> (Option<String>, 
             }
             text.push_str(&format!("… ({trail} lines as before)\n"));
         }
+
         capped(text)
     };
+
     (Some(cut(&old_lines)), cut(&new_lines))
 }
 
@@ -633,11 +668,13 @@ pub(super) fn outputs(content: Vec<ToolCallContent>, root: &Path) -> Vec<Output>
             kept.push(output);
         }
     }
+
     if left_out > 0 {
         kept.push(Output::Text {
             text: format!("… ({left_out} more outputs left out of the log)"),
         });
     }
+
     kept
 }
 

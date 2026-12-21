@@ -65,8 +65,10 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         && ask_to_go_on(&runner, id, generation, *usage, cost.clone())
     {
         (runner.notify)();
+
         return;
     }
+
     let ended_well = matches!(
         event,
         Event::TurnEnded(TurnEnd::Stopped {
@@ -74,12 +76,15 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             ..
         })
     );
+
     let ends_turn = matches!(event, Event::TurnEnded(_) | Event::Exited { .. });
+
     // Each of these ends the turn too.
     let ends_agent = matches!(
         event,
         Event::Exited { .. } | Event::TurnEnded(TurnEnd::Failed(_))
     );
+
     let (
         run,
         thread,
@@ -104,13 +109,16 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
                 drop(exited);
                 (runner.notify)();
             }
+
             return;
         }
+
         let slot = slots.by_thread.get_mut(id).expect("let_go found the slot");
         // Avoid cloning the entire `Thread` (6+ Strings) on every streamed token chunk; only
         // clone it when the turn ends and snapshots/undo/cleanup need the full record.
         let root_path = slot.thread.path.clone();
         let thread = ends_turn.then(|| slot.thread.clone());
+
         // From the run's header, which never changes: a Stop that ends the chain does not lift
         // read-only for the rest of the proposer's turn.
         let (review, read_only, analyzing, sidecar, planning) =
@@ -132,6 +140,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
                 .as_ref()
                 .is_some_and(|chain| chain.stage == *stage)
         });
+
         let responder = if matches!(event, Event::Permission(_)) {
             match &slot.agent {
                 Held::Ready { agent, .. } => Some(agent.permission_responder()),
@@ -140,10 +149,12 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         } else {
             None
         };
+
         // A stage that does not end well ends its review.
         if ends_turn && !ended_well && stage.is_some() {
             slot.chain = None;
         }
+
         let run = slot.run.clone();
         let should_undo =
             ends_turn && read_only && run.as_deref().is_some_and(|run| run.state().live());
@@ -184,6 +195,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             github_writes: in_pipeline,
         },
     );
+
     // Run `undo_read_only` outside `runner.slots()` so 4-6 synchronous git subprocesses never
     // stall concurrent API requests or other live agents. The run is still live and still holds
     // its thread lock file, so no other run can enter the worktree before `Entry::Ended` is logged.
@@ -191,6 +203,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         (Some(run), Some(thread)) if should_undo => undo_read_only(&runner, run, thread),
         _ => None,
     };
+
     // If a writable Implement stage (or decision follow-up) ended cleanly with a `needsDecision`
     // escalation, revert any speculative worktree edits before `record_end_snapshot` commits them
     // so the branch stays clean while awaiting the engineer's choice.
@@ -226,6 +239,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             skip_end_snapshot = unfinished.is_some();
         }
     }
+
     let ended_well = ended_well && unfinished.is_none();
     // A pipeline's author that ended its turn well with no report is asked for it once, in a
     // turn of its own, and its run goes on (issue #229): Claude's adapter can end a turn while
@@ -242,12 +256,15 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         && ask_for_report(&runner, id, generation, run, &event, &root_path)
     {
         (runner.notify)();
+
         return;
     }
+
     let event = match unfinished {
         Some(error) => Event::TurnEnded(TurnEnd::Failed(error)),
         None => event,
     };
+
     // An analysis that changed files stores nothing: its tree is not the one it was given.
     let edited = undone.is_some();
     let (released, next) = if ends_turn {
@@ -269,6 +286,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     } else {
         (Released::default(), None)
     };
+
     // A request left to the engineer, or one the agent withdrew: the Hub says which runs wait
     // ([`Runner::request_opened`]).
     let opened = match (&event, &answer) {
@@ -276,10 +294,12 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         (Event::Question(question), None) => Some(question.number),
         _ => None,
     };
+
     let withdrawn = match &event {
         Event::Withdrawn { number } => Some(*number),
         _ => None,
     };
+
     // A call the agent ran without asking, which a gate would have refused: said in the run
     // once it is logged, and in Activity and a notification.
     let unasked = run
@@ -299,6 +319,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
     if let Some(run) = &run {
         // The agent names files in the worktree it works in.
         let root = root_path.as_path();
+
         // Before the end is logged, so a reader that sees the end sees what the run changed,
         // and its report. The thread is held exactly when the turn ends.
         if let Some(thread) = &thread
@@ -306,6 +327,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         {
             runner.record_end_snapshot(run, thread);
         }
+
         // Read before the end is logged, which releases the thread's lock: the worktree is
         // still the run's.
         let before_end = match (&thread, ended_well && !edited) {
@@ -313,6 +335,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             (_, true) => report_entry(run, root),
             (_, false) => None,
         };
+
         // A pipeline's writable run is asked for its pull request's text, logged as the
         // report is.
         let pull_text =
@@ -323,6 +346,7 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
         if let Some(ids) = run.record_event(event, before_end, answer, root) {
             runner.mark_sent(run, &ids);
         }
+
         if let Some((tool_call, call)) = unasked {
             run.record(Entry::Unasked {
                 tool_call,
@@ -331,9 +355,11 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             // Nobody may be watching the run: the engineer is told at once.
             runner.ran_unasked(id, run, &call);
         }
+
         if ends_turn && let Some(thread) = &thread {
             runner.forget_deleted_ask(run, thread);
         }
+
         if let Some(number) = opened {
             runner.request_opened(id, run, number);
         } else if let Some(number) = withdrawn {
@@ -345,12 +371,14 @@ pub(super) fn on_event(runner: &Weak<Runner>, id: &str, generation: u64, event: 
             runner.request_closed(id, &run_id, None);
         }
     }
+
     // Dropped outside the lock: dropping an agent waits for its process to be reaped.
     drop(released);
     if ends_turn && let (Some(run), Some(thread)) = (&run, &thread) {
         runner.end_analysis_thread(run, thread);
         runner.finish_plan_run(run);
     }
+
     (runner.notify)();
     if let Some(ended) = next {
         #[cfg(test)]
@@ -411,6 +439,7 @@ fn finish_turn_slot(
     if slots.let_go(id, generation) {
         return None;
     }
+
     let slot = slots.by_thread.get_mut(id).expect("let_go found the slot");
     // An analysis's agent goes with its turn: its thread ends with the run. So does a
     // sidecar's, a memory draft's or a review stage's: no turn goes on in its conversation (a
@@ -420,6 +449,7 @@ fn finish_turn_slot(
     } else {
         Released::default()
     };
+
     // Re-verify `slot.chain` under the lock: a non-forced `Runner::cancel()` during unlocked
     // `undo_read_only` may have cleared `slot.chain` without releasing the slot.
     let stage = stage.filter(|stage| {
@@ -444,6 +474,7 @@ fn finish_turn_slot(
         }
         _ => None,
     };
+
     Some((released, next))
 }
 
@@ -464,6 +495,7 @@ fn decide(slot: &mut Slot, run: &Run, stage: &Stage, undone: Option<String>) -> 
     if !goes {
         slot.chain = None;
     }
+
     goes
 }
 
@@ -494,10 +526,12 @@ fn unasked_warning(
         .command
         .as_ref()
         .map(|command| serde_json::json!({ "command": command }));
+
     let (kind, title) = match &call.command {
         Some(command) => (Some(ToolKind::Execute), Some(command.as_str())),
         None => (call.kind, call.title.as_deref()),
     };
+
     let input = input.as_ref();
     let merge = is_merge_tool_call(kind, title, input);
     let write = is_github_write_tool_call(kind, title, input);
@@ -512,6 +546,7 @@ fn unasked_warning(
     } else {
         is_destructive_tool_call(kind, title, input, false)
     };
+
     refused.then(|| {
         call.command
             .clone()
@@ -570,6 +605,7 @@ fn auto_answer(
     };
     let option = first_option(&request.options, kinds)?;
     responder.answer_permission(request.number, &option).ok()?;
+
     Some(Entry::Answer {
         request: request.number,
         option: Some(option),
@@ -594,6 +630,7 @@ pub(super) fn permission_kinds(
     let reads = is_read_only_tool_call(kind, title, input);
     let blocked_merge = forbid_merge && is_merge_tool_call(kind, title, input);
     let blocked_destructive = is_destructive_tool_call(kind, title, input, forbid_merge);
+
     // Once, else always. With neither offered the request waits for the engineer.
     if blocked_merge || blocked_destructive || (read_only && !reads) {
         [PermissionKind::RejectOnce, PermissionKind::RejectAlways]
@@ -681,6 +718,7 @@ fn is_github_write_mcp_tool(title: &str) -> bool {
     if server.is_some_and(|server| !server.contains("github") && server != "gh") {
         return false;
     }
+
     tool.ends_with("_write")
         || GITHUB_MCP_WRITE_VERBS
             .iter()
@@ -698,12 +736,16 @@ fn gh_words(args: &[String]) -> (Option<String>, Option<String>) {
             i += 2;
             continue;
         }
+
         if !arg.starts_with('-') {
             words.push(arg.to_ascii_lowercase());
         }
+
         i += 1;
     }
+
     let mut words = words.into_iter();
+
     (words.next(), words.next())
 }
 
@@ -760,6 +802,7 @@ fn gh_api_writes(args: &[String]) -> bool {
             i += 2;
             continue;
         }
+
         if let Some(inline) = arg
             .strip_prefix("--method=")
             .or_else(|| arg.strip_prefix("-X").filter(|rest| !rest.is_empty()))
@@ -779,14 +822,17 @@ fn gh_api_writes(args: &[String]) -> bool {
         } else if !arg.starts_with('-') {
             graphql |= arg.eq_ignore_ascii_case("graphql");
         }
+
         i += 1;
     }
+
     if graphql {
         return unseen_query
             || args.iter().any(|arg| {
                 arg.to_ascii_lowercase().contains("mutation") || arg.contains(['$', '`'])
             });
     }
+
     match method.as_deref() {
         Some("GET" | "HEAD") => false,
         Some(_) => true,
@@ -990,6 +1036,7 @@ fn is_merge_mcp_tool(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
     let tail = lower.rsplit([':', '/', '.']).next().unwrap_or(&lower);
     let tool = tail.rsplit("__").next().unwrap_or(tail);
+
     matches!(
         tool,
         "merge_pull_request"
@@ -1044,26 +1091,31 @@ fn split_shell_segments(command: &str) -> Vec<String> {
 
     while let Some(ch) = chars.next() {
         let (in_single, in_double) = frames.last_mut().expect("at least one frame");
+
         if escaped {
             current.push(ch);
             escaped = false;
             continue;
         }
+
         if ch == '\\' && !*in_single {
             current.push(ch);
             escaped = true;
             continue;
         }
+
         if ch == '\'' && !*in_double {
             *in_single = !*in_single;
             current.push(ch);
             continue;
         }
+
         if ch == '"' && !*in_single {
             *in_double = !*in_double;
             current.push(ch);
             continue;
         }
+
         if !*in_single && ch == '$' && chars.peek() == Some(&'(') {
             chars.next();
             current.push_str("$(");
@@ -1071,10 +1123,12 @@ fn split_shell_segments(command: &str) -> Vec<String> {
             frames.push((false, false));
             continue;
         }
+
         if !*in_single && ch == '`' {
             if !in_backtick {
                 current.push('`');
             }
+
             flush(&mut segments, &mut current);
             if in_backtick {
                 in_backtick = false;
@@ -1085,8 +1139,10 @@ fn split_shell_segments(command: &str) -> Vec<String> {
                 in_backtick = true;
                 frames.push((false, false));
             }
+
             continue;
         }
+
         if !*in_single && !*in_double {
             if ch == ')' {
                 flush(&mut segments, &mut current);
@@ -1100,9 +1156,12 @@ fn split_shell_segments(command: &str) -> Vec<String> {
                 continue;
             }
         }
+
         current.push(ch);
     }
+
     flush(&mut segments, &mut current);
+
     segments
 }
 
@@ -1121,20 +1180,24 @@ fn tokenize_shell_segment(segment: &str) -> Vec<String> {
             has_token = true;
             continue;
         }
+
         if ch == '\\' && !in_single {
             escaped = true;
             continue;
         }
+
         if ch == '\'' && !in_double {
             in_single = !in_single;
             has_token = true;
             continue;
         }
+
         if ch == '"' && !in_single {
             in_double = !in_double;
             has_token = true;
             continue;
         }
+
         if !in_single && !in_double && ch.is_whitespace() {
             if has_token {
                 tokens.push(std::mem::take(&mut current));
@@ -1142,12 +1205,15 @@ fn tokenize_shell_segment(segment: &str) -> Vec<String> {
             }
             continue;
         }
+
         current.push(ch);
         has_token = true;
     }
+
     if has_token {
         tokens.push(current);
     }
+
     tokens
 }
 
@@ -1185,7 +1251,9 @@ fn step_shell_wrapper(
     {
         return WrapperAction::Advance(idx + 1);
     }
+
     let bin = exe_basename(tok).to_ascii_lowercase();
+
     match bin.as_str() {
         "command" | "builtin" | "nohup" | "time" => {
             let mut next = idx + 1;
@@ -1253,9 +1321,11 @@ fn step_shell_wrapper(
                     1
                 };
             }
+
             if next < tokens.len() {
                 next += 1;
             }
+
             WrapperAction::Advance(next)
         }
         "sh" | "bash" | "zsh" | "dash" => {
@@ -1274,6 +1344,7 @@ fn shell_dash_c_matches_guard(args: &[String], guard: ShellGuard, depth: usize) 
             sub += 1;
             break;
         }
+
         if let Some(flags) = arg.strip_prefix('-').filter(|f| !f.starts_with('-')) {
             if flags.contains('c') {
                 saw_c = true;
@@ -1283,16 +1354,20 @@ fn shell_dash_c_matches_guard(args: &[String], guard: ShellGuard, depth: usize) 
             sub += if flags.ends_with('o') { 2 } else { 1 };
             continue;
         }
+
         if let Some(flags) = arg.strip_prefix('+').filter(|f| !f.is_empty()) {
             sub += if flags.ends_with('o') { 2 } else { 1 };
             continue;
         }
+
         if arg.starts_with("--") {
             sub += 1;
             continue;
         }
+
         break;
     }
+
     saw_c
         && args
             .get(sub)
@@ -1303,6 +1378,7 @@ fn tokens_match_guard(tokens: &[String], guard: ShellGuard, depth: usize) -> boo
     if depth > 4 || tokens.is_empty() {
         return false;
     }
+
     let mut idx = 0;
     while idx < tokens.len() {
         match step_shell_wrapper(tokens, idx, guard, depth) {
@@ -1317,6 +1393,7 @@ fn tokens_match_guard(tokens: &[String], guard: ShellGuard, depth: usize) -> boo
     };
     let bin = exe_basename(first).to_ascii_lowercase();
     let rest = &tokens[idx + 1..];
+
     match guard {
         ShellGuard::Merge => match bin.as_str() {
             "git" => git_matches_guard(rest, guard, depth),
@@ -1356,6 +1433,7 @@ fn parse_git_command(args: &[String]) -> Option<GitCommand<'_>> {
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
+
         if let Some(entry) = git_config_arg(args, &mut i) {
             apply_git_config_override(
                 entry,
@@ -1365,6 +1443,7 @@ fn parse_git_command(args: &[String]) -> Option<GitCommand<'_>> {
             );
             continue;
         }
+
         if matches!(
             arg,
             "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix"
@@ -1372,10 +1451,12 @@ fn parse_git_command(args: &[String]) -> Option<GitCommand<'_>> {
             i += 2;
             continue;
         }
+
         if arg.starts_with('-') {
             i += 1;
             continue;
         }
+
         return Some(GitCommand {
             subcommand: arg,
             rest: &args[i + 1..],
@@ -1384,6 +1465,7 @@ fn parse_git_command(args: &[String]) -> Option<GitCommand<'_>> {
             aliases,
         });
     }
+
     None
 }
 
@@ -1394,21 +1476,29 @@ fn git_config_arg<'a>(args: &'a [String], i: &mut usize) -> Option<(&'a str, boo
     if arg == "-c" {
         let val = args.get(*i + 1).map_or("", String::as_str);
         *i += 2;
+
         return Some((val, false));
     }
+
     if let Some(val) = arg.strip_prefix("-c").filter(|s| !s.is_empty()) {
         *i += 1;
+
         return Some((val, false));
     }
+
     if arg == "--config-env" {
         let val = args.get(*i + 1).map_or("", String::as_str);
         *i += 2;
+
         return Some((val, true));
     }
+
     if let Some(val) = arg.strip_prefix("--config-env=") {
         *i += 1;
+
         return Some((val, true));
     }
+
     None
 }
 
@@ -1469,9 +1559,11 @@ fn git_matches_guard(args: &[String], guard: ShellGuard, depth: usize) -> bool {
         if rhs == "!__env_alias__" {
             return true;
         }
+
         if let Some(shell_cmd) = rhs.strip_prefix('!') {
             return command_matches_guard(shell_cmd, guard, depth + 1);
         }
+
         let mut expanded = vec!["git".to_owned()];
         expanded.extend(tokenize_shell_segment(rhs));
         expanded.extend(cmd.rest.iter().cloned());
@@ -1504,12 +1596,15 @@ fn git_tokens_are_destructive(cmd: &GitCommand<'_>, forbid_rebase: bool) -> bool
             .take_while(|a| a.as_str() != "--")
             .any(|a| is_long_flag_prefix(a, "--ha", "--hard"));
     }
+
     if sub.eq_ignore_ascii_case("push") {
         return git_push_is_destructive(rest);
     }
+
     if sub.eq_ignore_ascii_case("clean") {
         return git_clean_is_destructive(rest, cmd.clean_no_require_force);
     }
+
     if sub.eq_ignore_ascii_case("stash") {
         // Real `git stash` requires its subcommand immediately after `stash`; inspecting
         // `rest.first()` avoids false positives on `git stash -m drop` or `git stash -- drop`.
@@ -1517,6 +1612,7 @@ fn git_tokens_are_destructive(cmd: &GitCommand<'_>, forbid_rebase: bool) -> bool
             action.eq_ignore_ascii_case("drop") || action.eq_ignore_ascii_case("clear")
         });
     }
+
     if forbid_rebase {
         if sub.eq_ignore_ascii_case("rebase") {
             return true;
@@ -1525,6 +1621,7 @@ fn git_tokens_are_destructive(cmd: &GitCommand<'_>, forbid_rebase: bool) -> bool
             return git_pull_uses_rebase(rest, cmd.pull_rebase_config);
         }
     }
+
     false
 }
 
@@ -1539,6 +1636,7 @@ fn git_push_is_destructive(rest: &[String]) -> bool {
             i += 1;
             continue;
         }
+
         if !after_double_dash {
             if matches!(
                 arg,
@@ -1547,6 +1645,7 @@ fn git_push_is_destructive(rest: &[String]) -> bool {
                 i += 2;
                 continue;
             }
+
             let flag_name = arg.split_once('=').map_or(arg, |(name, _)| name);
             if matches!(arg, "-f" | "-d")
                 || is_long_flag_prefix(arg, "--for", "--force")
@@ -1558,6 +1657,7 @@ fn git_push_is_destructive(rest: &[String]) -> bool {
             {
                 return true;
             }
+
             if let Some(short) = arg.strip_prefix('-').filter(|f| !f.starts_with('-')) {
                 // Only characters before the first `'o'` are flags; anything after `'o'` is the
                 // attached `-o` push-option value. If `'o'` is last, the next token is its value.
@@ -1565,6 +1665,7 @@ fn git_push_is_destructive(rest: &[String]) -> bool {
                 if flags.contains('f') || flags.contains('d') {
                     return true;
                 }
+
                 i += if short.find('o') == Some(short.len() - 1) {
                     2
                 } else {
@@ -1572,17 +1673,21 @@ fn git_push_is_destructive(rest: &[String]) -> bool {
                 };
                 continue;
             }
+
             if arg.starts_with("--") {
                 i += 1;
                 continue;
             }
         }
+
         // Positional refspec: `+src:dst` force-updates and `:dst` deletes a remote ref.
         if arg.starts_with('+') || arg.starts_with(':') {
             return true;
         }
+
         i += 1;
     }
+
     false
 }
 
@@ -1597,12 +1702,14 @@ fn git_clean_is_destructive(rest: &[String], no_require_force: bool) -> bool {
         if arg == "--" {
             break;
         }
+
         // `-e <pattern>` / `--exclude <pattern>` consumes the next token as a glob pattern so
         // `-e -n` cannot disguise a destructive clean as a dry run.
         if arg == "-e" || (!arg.contains('=') && is_long_flag_prefix(arg, "--e", "--exclude")) {
             i += 2;
             continue;
         }
+
         if is_long_flag_prefix(arg, "--f", "--force") {
             has_force = true;
         } else if is_long_flag_prefix(arg, "--d", "--dry-run") {
@@ -1614,9 +1721,11 @@ fn git_clean_is_destructive(rest: &[String], no_require_force: bool) -> bool {
             if flags.contains('f') {
                 has_force = true;
             }
+
             if flags.contains('n') {
                 has_dry_run = true;
             }
+
             // `-e` consumes the next token only when the first `'e'` is the last char of `short`
             // (not when an attached pattern like `-e*.exe` happens to end with `'e'`).
             if short.find('e') == Some(short.len() - 1) {
@@ -1624,8 +1733,10 @@ fn git_clean_is_destructive(rest: &[String], no_require_force: bool) -> bool {
                 continue;
             }
         }
+
         i += 1;
     }
+
     has_force && !has_dry_run
 }
 
@@ -1638,6 +1749,7 @@ fn git_pull_uses_rebase(rest: &[String], config_rebase: bool) -> bool {
         if arg == "--" {
             break;
         }
+
         if matches!(
             arg,
             "-s" | "--strategy"
@@ -1656,6 +1768,7 @@ fn git_pull_uses_rebase(rest: &[String], config_rebase: bool) -> bool {
             i += 2;
             continue;
         }
+
         if is_long_flag_prefix(arg, "--no-r", "--no-rebase") {
             rebase = false;
         } else if let Some((name, val)) = arg.split_once('=')
@@ -1676,8 +1789,10 @@ fn git_pull_uses_rebase(rest: &[String], config_rebase: bool) -> bool {
                 continue;
             }
         }
+
         i += 1;
     }
+
     rebase
 }
 
@@ -1689,10 +1804,12 @@ fn gh_tokens_attempt_merge(args: &[String]) -> bool {
             i += 2;
             continue;
         }
+
         if arg.starts_with('-') {
             i += 1;
             continue;
         }
+
         if arg.eq_ignore_ascii_case("pr") {
             let mut j = i + 1;
             while j < args.len() {
@@ -1701,17 +1818,21 @@ fn gh_tokens_attempt_merge(args: &[String]) -> bool {
                     j += 2;
                     continue;
                 }
+
                 if sub.starts_with('-') {
                     j += 1;
                     continue;
                 }
+
                 return sub.eq_ignore_ascii_case("merge");
             }
             return false;
         }
+
         if arg.eq_ignore_ascii_case("api") {
             return args[i + 1..].iter().any(|t| is_github_merge_api_arg(t));
         }
+
         return false;
     }
     false
@@ -1722,11 +1843,13 @@ fn is_github_merge_api_arg(arg: &str) -> bool {
     if lower.contains("mergepullrequest") || lower.contains("enablepullrequestautomerge") {
         return true;
     }
+
     let path = lower
         .split('?')
         .next()
         .unwrap_or(&lower)
         .trim_end_matches('/');
+
     (path.contains("/pulls/") && path.ends_with("/merge")) || path.ends_with("/merges")
 }
 
@@ -1748,9 +1871,11 @@ pub(crate) fn is_read_only_tool_call(
     ) {
         return true;
     }
+
     if !matches!(kind, None | Some(ToolKind::Other)) {
         return false;
     }
+
     let Some(title) = title.map(str::trim) else {
         return false;
     };
@@ -1770,6 +1895,7 @@ pub(crate) fn is_read_only_tool_call(
             .or_else(|| after.strip_prefix('/'))
             .or_else(|| after.strip_prefix('.'))
     });
+
     match mem_tool {
         Some("recall" | "get" | "brief" | "history") => true,
         // `append`, `remove`, `set`, `accept` and the rest change the team's taste, or this
@@ -1808,6 +1934,7 @@ fn end_stage(
     if stage.judges() {
         return None;
     }
+
     let (reply, denied) = {
         let state = run.state();
         (
@@ -1833,12 +1960,15 @@ fn end_stage(
             }
         }
     };
+
     // Edits end the review, so no judge takes a changed tree for the reviewed one.
     let edited = undone.is_some();
+
     run.record(Entry::Findings {
         findings: findings.clone(),
         problem: undone.or(problem),
     });
+
     (!edited).then_some(findings)
 }
 
@@ -1877,8 +2007,10 @@ pub(super) fn undo_read_only(runner: &Runner, run: &Run, thread: &Thread) -> Opt
         }
         state.undo_busy = true;
     }
+
     let undone = undo_read_only_now(runner, run, thread);
     run.git_ended(|state| state.undo_busy = false);
+
     undone
 }
 
@@ -1894,6 +2026,7 @@ fn undo_read_only_now(runner: &Runner, run: &Run, thread: &Thread) -> Option<Str
             _ => return None,
         }
     };
+
     let home = runner.home.as_deref()?;
     let said = |undone: String| {
         Some(match reviewer {
@@ -1924,6 +2057,7 @@ fn undo_read_only_now(runner: &Runner, run: &Run, thread: &Thread) -> Option<Str
     if !moved && !run.state().has_completed_diffs() {
         return None;
     }
+
     match tree.reset_to(&thread.branch, &thread.tip) {
         Ok(()) => said("its changes were undone".to_owned()),
         Err(error) => said(format!(
@@ -1945,6 +2079,7 @@ fn undo_speculative_decision_edits(runner: &Runner, run: &Run, thread: &Thread) 
         }
         state.undo_busy = true;
     }
+
     let clean = match runner
         .home
         .as_deref()
@@ -1963,7 +2098,9 @@ fn undo_speculative_decision_edits(runner: &Runner, run: &Run, thread: &Thread) 
         }
         _ => false,
     };
+
     run.git_ended(|state| state.undo_busy = false);
+
     clean
 }
 
@@ -2074,25 +2211,31 @@ fn ask_for_report(
     let Event::TurnEnded(TurnEnd::Stopped { usage, cost, .. }) = event else {
         return false;
     };
+
     let Some(problem) = missing_report(run, root) else {
         return false;
     };
+
     let slots = runner.slots();
     if slots.let_go(id, generation) {
         return false;
     }
+
     let Some(slot) = slots.by_thread.get(id) else {
         return false;
     };
     let Held::Ready { agent, .. } = &slot.agent else {
         return false;
     };
+
     if !slot.run.as_ref().is_some_and(|own| Arc::ptr_eq(own, run)) {
         return false;
     }
+
     let ask = [crate::acp::ContentBlock::Text {
         text: report::ASK_MISSING.to_owned(),
     }];
+
     // Sent before it is logged: this runs on the agent's reader, so nothing of the new turn
     // is read before the entry is written.
     run.record_report_asked(problem, *usage, cost.clone(), || agent.prompt(&ask).is_ok())
@@ -2127,6 +2270,7 @@ fn ask_to_go_on(
     if slots.let_go(id, generation) {
         return false;
     }
+
     let Some(slot) = slots.by_thread.get(id) else {
         return false;
     };
@@ -2134,6 +2278,7 @@ fn ask_to_go_on(
         return false;
     };
     let read_only = run.state().header.only_reads();
+
     // Sent before it is logged: this runs on the agent's reader, so nothing of the new turn
     // is read before the entry is written.
     run.record_go_on_asked(usage, cost, |refused| {
@@ -2185,12 +2330,15 @@ fn finish_analysis(runner: &Runner, run: &Run, thread: &Thread) -> Option<Entry>
                 .filter(|d| d.after_last_message),
         )
     };
+
     // A forced Stop or a close that claimed the end first ends the run: nothing is stored.
     if !run.claim_end() {
         return None;
     }
+
     #[cfg(test)]
     runner.pass_merge_gate();
+
     // A run has a thread only with a home: `thread::plan` refuses one without.
     let home = runner.home.as_deref()?;
     let problem = match thread::open(&runner.repo, home, thread) {
@@ -2209,6 +2357,7 @@ fn finish_analysis(runner: &Runner, run: &Run, thread: &Thread) -> Option<Entry>
             error_chain(&error)
         ),
     };
+
     Some(Entry::NoAnalysis { problem })
 }
 
@@ -2284,12 +2433,14 @@ pub(super) fn begin(agent: &Agent, run: &Run, ids: &[String], prompt: &Prompt, r
     if !ids.is_empty() {
         run.state().unmarked = Some(ids.to_vec());
     }
+
     let blocks = prompt_blocks(prompt, root);
     if let Err(error) = agent.prompt(&blocks) {
         return run.record(Entry::Failed {
             error: error_chain(&error),
         });
     }
+
     run.record(Entry::Started);
 }
 

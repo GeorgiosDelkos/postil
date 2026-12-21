@@ -36,6 +36,7 @@ pub(super) fn edited_once(thread: &[Arc<Run>]) -> Vec<String> {
             }
         }
     }
+
     files
 }
 
@@ -87,6 +88,7 @@ pub(super) fn fresh_follow_up(
     };
     write!(prompt, "\nThe engineer now asks:\n\n{text}\n\n{ending}")
         .expect("writing to a String cannot fail");
+
     prompt
 }
 
@@ -122,6 +124,7 @@ fn thread_so_far(thread: &[Arc<Run>], mode: Mode, pipeline: Option<&str>) -> Str
     if let Some(pipeline) = pipeline {
         write!(prompt, "\n{}\n", pipeline.trim_end()).expect("writing to a String cannot fail");
     }
+
     // A pipeline's stage run is told above; the follow-ups of it are the thread's own turns.
     let turns = &thread[usize::from(pipeline.is_some()).min(thread.len())..];
     for run in turns {
@@ -151,6 +154,7 @@ fn thread_so_far(thread: &[Arc<Run>], mode: Mode, pipeline: Option<&str>) -> Str
         )
         .expect("writing to a String cannot fail");
     }
+
     prompt
 }
 
