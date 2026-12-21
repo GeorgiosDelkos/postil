@@ -2530,12 +2530,14 @@ engineer turns on one by one.
   issue in turn, whether Autopilot is on or not, and taking each up would catch up on the
   backlog unasked. The event asks for that evaluation when it first awaits it, pushing out of
   the urgent queue none another asked for (one the full queue refuses is left to the
-  background evaluator): a change of the issue's labels drops the evaluation it had, and
-  nothing else asks for one while the Hub does not show the issue (issue #381). Such an
-  issue is considered as it stands, an entry of the rule at its
-  revision, or a skip it recorded at any, being nothing new. Its launch is taken up as its
-  event's would be: launched, or, while Autopilot is paused or has no room, queued and
-  recorded, so that it shows in the sheet, outlasts a restart and launches at Resume or once
+  background evaluator), and only when the evaluation may make a rule take the issue: with
+  only the rule that builds labelled issues on, an issue without the label asks none. A
+  change of the issue's labels drops the evaluation it had, and nothing else asks for one
+  while the Hub does not show the issue (issue #381). Such an issue is considered as it
+  stands, an entry of the rule at its revision, or a skip it recorded at any, being nothing
+  new. Its launch is taken up as its event's would be: launched, or, while Autopilot is paused
+  or has no room, queued and recorded, so that it shows in the sheet, outlasts a restart and
+  launches at Resume or once
   a slot frees up. What else waits is not recorded: it, and an issue whose evaluation landed
   while a launch held Autopilot's lock (the evaluation's thread does not wait for it), is
   looked at again at the scheduler's ticks, for 15 minutes at most. The

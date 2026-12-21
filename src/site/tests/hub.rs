@@ -5019,28 +5019,60 @@ fn a_labelled_issue_its_evaluation_finds_easy_is_built_then() {
 
 /// An event of a labelled issue its triage put in the middle lane, with no evaluation of it as
 /// it is (a change of its labels drops the one it had), asks for its evaluation: else none
-/// may come while the Hub does not show the issue, and Autopilot waits on (issue #381).
+/// may come while the Hub does not show the issue, and Autopilot waits on (issue #381). With
+/// only the rule that builds labelled issues on, an issue without the label asks for none:
+/// no evaluation could make a rule take it, and eight such asks would fill the urgent queue,
+/// refusing a labelled issue's.
 #[test]
 fn an_awaited_evaluation_is_asked_for() {
-    // An agent that ends no turn: the evaluation stays on its way while this runs.
+    // An agent that never ends its turn: an evaluation stays on its way while this runs.
     let repo = TempRepo::new("autopilot-evaluation-asked");
     repo.write("a.txt", "a\n");
-    let (site, _nudges) = run_site(&repo, "cancel");
+    let (site, _nudges) = run_site(&repo, "hang");
     enable_autopilot(&site, &[]);
     triage_automatically(&site);
     let path = repo.root.to_string_lossy().into_owned();
-    let mut issue = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
-    issue.labels = vec!["postil:auto".to_owned()];
-    issue.recommended_lane = crate::lane::Lane::Middle;
-    site.hub.seed_snapshot(&path, vec![issue.clone()]);
-    assert!(!site.issue_eval.has_active(), "nothing asked yet");
+    let mut labelled = sample_auto_issue(&path, 24, "Add a docstring to the fee cap");
+    labelled.labels = vec!["postil:auto".to_owned()];
+    labelled.recommended_lane = crate::lane::Lane::Middle;
+    let unlabelled = crate::hub::HubItem {
+        number: 25,
+        labels: Vec::new(),
+        ..labelled.clone()
+    };
+    // Another issue's evaluation keeps the evaluator busy, before the others are seen: what
+    // is asked for then waits in the urgent queue, and the background evaluator takes nothing
+    // up, so what waits there below was asked for by the events.
+    let busy = sample_auto_issue(&path, 26, "Name the fee cap");
+    site.hub.seed_snapshot(&path, vec![busy.clone()]);
+    assert!(site.request_issue_evaluation(&busy, None));
+    let deadline = Instant::now() + WAIT;
+    while !site.issue_eval.evaluates(&path, 26) {
+        assert!(Instant::now() < deadline, "#26 is evaluated");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    site.hub.seed_snapshot(
+        &path,
+        vec![labelled.clone(), unlabelled.clone(), busy.clone()],
+    );
 
     site.process_autopilot_events(
-        &[sample_opened_event("ev-24", &issue)],
-        std::slice::from_ref(&issue),
+        &[
+            sample_opened_event("ev-24", &labelled),
+            sample_opened_event("ev-25", &unlabelled),
+        ],
+        &[labelled, unlabelled],
     );
+
     assert_eq!(said_of(&site, 24), [], "not easy: no rule takes it");
-    assert!(site.issue_eval.has_active(), "its evaluation is asked for");
+    assert!(
+        site.issue_eval.queues_urgently(&path, 24),
+        "its evaluation is asked for"
+    );
+    assert!(
+        !site.issue_eval.queues_urgently(&path, 25),
+        "no rule could take it: no evaluation is asked for"
+    );
 }
 
 /// The window's evaluation worker tells Autopilot of an evaluated issue on its own thread, and

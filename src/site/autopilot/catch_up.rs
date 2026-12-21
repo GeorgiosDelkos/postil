@@ -303,7 +303,10 @@ impl Site {
     /// its evaluation is asked for, pushing out none another asked for: a change of its
     /// labels drops the one it had, and nothing else may ask for it again while the Hub does
     /// not show it (issue #381). One the full urgent queue refuses is left to the background
-    /// evaluator.
+    /// evaluator. It is asked for only when what it gives may make a rule take the issue: with
+    /// only the rule that builds labelled issues on, an issue without that label is not
+    /// evaluated ahead of the rest, as eight such asks would fill the urgent queue and refuse
+    /// the labelled issue's.
     pub(super) fn await_evaluation(&self, item: &HubItem, ap: &AutopilotSettings) {
         let on = rules_on(ap);
         if item.kind != WorkKind::Issue
@@ -331,7 +334,12 @@ impl Site {
         }
         awaited.insert(key, now);
         drop(catch_up);
-        self.ask_issue_evaluation(item, None, false);
+
+        let may_take = on.contains(&AutopilotRule::PlanIssue)
+            || crate::autopilot::has_implement_label(item, ap).is_some();
+        if may_take {
+            self.ask_issue_evaluation(item, None, false);
+        }
     }
 
     /// Considers `item`, an issue whose evaluation was just applied, as it stands, if an event

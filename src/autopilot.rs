@@ -1746,7 +1746,11 @@ fn evaluate_ci_failed(
     }
 }
 
-fn has_implement_label<'a>(item: &HubItem, settings: &'a AutopilotSettings) -> Option<&'a str> {
+/// The label that has Autopilot build an issue, when `item` carries it.
+pub(crate) fn has_implement_label<'a>(
+    item: &HubItem,
+    settings: &'a AutopilotSettings,
+) -> Option<&'a str> {
     let target_label = settings
         .auto_implement_label
         .as_deref()
