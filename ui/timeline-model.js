@@ -668,7 +668,12 @@ function buildIssueImplementStage(item, pipeline, thread, liveRun, hasPr, postFi
     }
   } else if (inPlanPhase) {
     state = "upcoming";
-    headline = "Waiting for approved plan";
+    // A lane that stopped or failed while it planned waits for no plan: nothing reaches here
+    // until it is retried (issue #359).
+    headline =
+      pipeline.status === "stopped" || pipeline.status === "failed"
+        ? `Not reached: planning ${pipeline.status}`
+        : "Waiting for approved plan";
   } else if (pipeline.status === "failed") {
     const failed = stages.find((st) => st.status === "failed") ?? currentStage;
     state = "failed";

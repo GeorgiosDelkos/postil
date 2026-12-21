@@ -6,10 +6,13 @@ import {
   availableEmbeddedKeyForStage,
   buildMergeChecklistStage,
   buildPlanBridgeStage,
+  buildEndedBeforeCard,
   buildEndedElsewhereCard,
   buildRunsElsewhereCard,
   buildWaitsElsewhereCard,
+  endedBeforeElsewhere,
   endedElsewhere,
+  endedStageElsewhere,
   buildPrReadiness,
   elsewhereMergeId,
   buildReviewStage,
@@ -1500,7 +1503,8 @@ test("a pipeline stopped in another repository says so where it stopped, with Re
   });
   assert.equal(endedElsewhere(hard(0), { id: "plan" }), true);
   assert.equal(endedElsewhere(hard(0), implement), false);
-  assert.equal(endedElsewhere({ ...hard(0), plan: { id: "P1" } }, { id: "plan" }), false);
+  // A plan attached to the issue as well does not hide where the lane ended.
+  assert.equal(endedElsewhere({ ...hard(0), plan: { id: "P1" } }, { id: "plan" }), true);
   assert.equal(endedElsewhere(hard(2), { id: "plan" }), false);
   assert.equal(endedElsewhere(hard(2), implement), true);
   assert.equal(endedElsewhere(item, { id: "triage" }), false);
@@ -1831,5 +1835,159 @@ test("another repository's pull request is merged from its Merge stage, never by
       onSwitchRepo: () => {},
     });
     assert.deepEqual(dockOf(pushFirst.acts), ["Switch to api"]);
+  });
+});
+
+// #359: the stages after the one where another repository's lane stopped or failed say that
+// nothing reached them, and lead back to that stage, never that a draft is ready or it runs.
+test("stages after another repository's ended lane say nothing reached them", () => {
+  const pipeline = { id: "R12", lane: "easy", status: "failed", threadState: "open" };
+  const item = { kind: "issue", repoName: "web", isActiveRepo: false, pipeline };
+  const at = (id) => endedBeforeElsewhere(item, { id });
+  assert.equal(endedStageElsewhere(item), "implement");
+  assert.equal(at("open_pr"), "implement");
+  assert.equal(at("implement"), null, "the stage where it ended says so itself");
+  assert.equal(at("plan"), null);
+  assert.equal(at("review_ci"), null);
+  const hard = {
+    ...item,
+    pipeline: {
+      ...pipeline,
+      id: "R13",
+      lane: "hard",
+      status: "stopped",
+      currentStage: 0,
+      stages: [{ kind: "plan" }, { kind: "planJudge" }, { kind: "implement" }],
+    },
+  };
+  assert.equal(endedBeforeElsewhere(hard, { id: "implement" }), "plan");
+  assert.equal(endedBeforeElsewhere(hard, { id: "open_pr" }), "plan");
+  // Nothing ended: a running lane, the open project's, or a pull request's.
+  const running = { ...item, pipeline: { ...pipeline, status: "running" } };
+  assert.equal(endedBeforeElsewhere(running, { id: "open_pr" }), null);
+  assert.equal(endedBeforeElsewhere({ ...item, isActiveRepo: true }, { id: "open_pr" }), null);
+  assert.equal(endedBeforeElsewhere({ ...item, kind: "pr" }, { id: "open_pr" }), null);
+
+  withPage(() => {
+    const jumps = [];
+    const openPr = buildEndedBeforeCard(item, { id: "open_pr" }, "implement", {
+      onJump: (id) => jumps.push(id),
+    });
+    const text = openPr.nodes[0].textContent;
+    assert.match(text, /No pull request yet/);
+    assert.doesNotMatch(text, /Ready|runs in/);
+    assert.match(openPr.nodes[0].title, /R12 failed in web at Build, before this stage/);
+    assert.match(openPr.nodes[0].title, /Retry it from Build/);
+    assert.doesNotMatch(openPr.nodes[0].title, /is done/);
+    assert.deepEqual(dockOf(openPr.acts), ["Build!"]);
+    click(openPr.acts[0]);
+    const build = buildEndedBeforeCard(hard, { id: "implement" }, "plan", {
+      onJump: (id) => jumps.push(id),
+    });
+    assert.match(build.nodes[0].textContent, /Nothing built yet/);
+    assert.doesNotMatch(build.nodes[0].textContent, /runs in|Waiting/);
+    assert.match(build.nodes[0].title, /R13 stopped in web at Plan/);
+    assert.deepEqual(dockOf(build.acts), ["Plan!"]);
+    click(build.acts[0]);
+    assert.deepEqual(jumps, ["implement", "plan"]);
+    // A thread ended since leads to a new lane, not to a Retry.
+    const applied = { ...item, pipeline: { ...pipeline, threadState: "applied" } };
+    const gone = buildEndedBeforeCard(applied, { id: "open_pr" }, "implement");
+    assert.doesNotMatch(gone.nodes[0].title, /Retry/);
+    assert.deepEqual(gone.acts, []);
+  });
+});
+
+// #360: another repository's pull request fix that stopped or failed says so on its Fix
+// stage, with Retry in place, as an issue's stage does.
+test("another repository's stopped pull request fix says so on its Fix stage, with Retry", () => {
+  const pipeline = {
+    id: "R14",
+    lane: "easy",
+    status: "stopped",
+    threadState: "open",
+    writablePr: true,
+  };
+  const pr = { kind: "pr", repoName: "api", isActiveRepo: false, pipeline };
+  assert.equal(endedStageElsewhere(pr), "fix");
+  assert.equal(endedElsewhere(pr, { id: "fix" }), true);
+  assert.equal(endedElsewhere(pr, { id: "review_ci" }), false);
+  // A review of it, which writes nothing, has no Fix stage.
+  assert.equal(endedStageElsewhere({ ...pr, pipeline: { ...pipeline, writablePr: false } }), null);
+  assert.equal(endedElsewhere({ ...pr, isActiveRepo: true }, { id: "fix" }), false);
+  assert.equal(
+    endedElsewhere({ ...pr, pipeline: { ...pipeline, status: "running" } }, { id: "fix" }),
+    false,
+  );
+  withPage(() => {
+    const pressed = [];
+    const card = buildEndedElsewhereCard(pr, {
+      onRetry: () => pressed.push("retry"),
+      onSwitchRepo: () => pressed.push("switch"),
+    });
+    assert.match(card.nodes[0].textContent, /Stopped in api/);
+    assert.doesNotMatch(card.nodes[0].textContent, /runs in/);
+    assert.deepEqual(dockOf(card.acts), ["Switch to api", "Retry!"]);
+    click(card.acts[1]);
+    assert.deepEqual(pressed, ["retry"]);
+    const discarded = { ...pr, pipeline: { ...pipeline, threadState: "discarded" } };
+    const ended = buildEndedElsewhereCard(discarded, { onTriage: () => {} });
+    assert.match(ended.nodes[0].title, /start the pull request again/);
+  });
+});
+
+// A Hard lane of another repository stopped while it planned says so on its Plan stage over
+// a plan attached to the issue; the stage's Plan side still shows that plan.
+test("a lane stopped while it planned leads its Plan stage over an attached plan", () => {
+  const issue = {
+    id: "issue:/api::18",
+    kind: "issue",
+    isActiveRepo: false,
+    repoName: "api",
+    plan: { id: "P7", status: "ready" },
+    pipeline: {
+      id: "R13",
+      lane: "hard",
+      status: "stopped",
+      threadState: "open",
+      currentStage: 0,
+      stages: [{ kind: "plan" }, { kind: "planJudge" }, { kind: "implement" }],
+    },
+  };
+  const plan = { id: "plan" };
+  assert.equal(endedElsewhere(issue, plan), true);
+  assert.equal(resolveEmbeddedTarget(issue, plan), null);
+  assert.equal(hasDualPlanModes(issue, plan), true);
+  assert.equal(resolveEmbeddedTarget(issue, plan, { planSubMode: "plan" })?.key, "P7");
+  // Past its plan, the attached plan is the stage again.
+  const building = { ...issue, pipeline: { ...issue.pipeline, currentStage: 2 } };
+  assert.equal(resolveEmbeddedTarget(building, plan)?.key, "P7");
+  assert.equal(hasDualPlanModes(building, plan), false);
+});
+
+// While another repository's plan is still drafted, its Plan stage says so, not that it waits.
+test("a plan still drafted in another repository says it is being drafted", () => {
+  const issue = {
+    kind: "issue",
+    isActiveRepo: false,
+    repoName: "api",
+    plan: null,
+    pipeline: {
+      id: "R15",
+      lane: "hard",
+      status: "running",
+      activeRunId: "R15",
+      currentStage: 0,
+      stages: [{ kind: "plan" }, { kind: "planJudge" }, { kind: "implement" }],
+    },
+  };
+  withPage(() => {
+    const card = buildPlanBridgeStage(issue, { id: "plan" }, { onSwitchRepo() {}, onStop() {} });
+    assert.match(card.nodes[0].textContent, /The plan is being drafted in api/);
+    assert.doesNotMatch(card.nodes[0].textContent, /waits/);
+    assert.deepEqual(dockOf(card.acts), ["Stop", "Switch to api!"]);
+    const gated = { ...issue, pipeline: { ...issue.pipeline, status: "awaitingGate" } };
+    const waits = buildPlanBridgeStage(gated, { id: "plan" }, {});
+    assert.match(waits.nodes[0].textContent, /The plan waits in api/);
   });
 });

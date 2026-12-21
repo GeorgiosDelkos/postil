@@ -280,6 +280,8 @@ export function resolveEmbeddedTarget(
   // a Hard-Lane Plan Gate and an attached Draft Plan exist, `planSubMode` toggles between them.
   // A gate of another repository is not embedded: its native card leads there (#245).
   if (item.kind === "issue" && stage.id === "plan") {
+    // Another repository's lane that ended while it planned: its card says so (#359).
+    if (endedElsewhere(item, stage) && planSubMode !== "plan") return null;
     const gate = planGateOf(item, localPipelineIds);
     if (gate && (!item.plan?.id || planSubMode !== "plan")) {
       if (!gate.here) return null;
@@ -416,9 +418,11 @@ export function planGateOf(item, localPipelineIds = null) {
 }
 
 // Whether an Issue's `plan` stage has BOTH a Hard-Lane Plan Gate and an attached Draft Plan.
+// So has one of another repository whose lane stopped or failed while it planned
+// (`endedElsewhere`): its card first, then the attached plan.
 export function hasDualPlanModes(item, stage, { localPipelineIds = null } = {}) {
   if (!item || item.kind !== "issue" || stage?.id !== "plan" || !item.plan?.id) return false;
-  return Boolean(planGateOf(item, localPipelineIds));
+  return Boolean(planGateOf(item, localPipelineIds)) || endedElsewhere(item, stage);
 }
 
 // What a pull request's page says of a fix of it that is not pushed (`unpushedFixOf` in
@@ -1117,11 +1121,19 @@ function planElsewhereCard(item, onSwitchRepo, waits = true, onReviewGate = null
       onSecondary: onSwitchRepo,
     });
   }
+  // At its gate, the plan waits; before it, the plan is still being drafted (or judged) there.
+  const drafted = waits && item.pipeline.status !== "awaitingGate";
   const card = buildStageFallbackCard({
-    title: waits ? `The plan waits in ${item.repoName}` : `It runs in ${item.repoName}`,
-    hint: waits
-      ? `Pipeline ${id} drafts its plan there. Switch to it to follow it.`
-      : `Pipeline ${id} runs there, no plan of it waiting. Switch to it to follow it.`,
+    title: drafted
+      ? `The plan is being drafted in ${item.repoName}`
+      : waits
+        ? `The plan waits in ${item.repoName}`
+        : `It runs in ${item.repoName}`,
+    hint: drafted
+      ? `Pipeline ${id} drafts its plan there. Stop it here, or switch to it to follow it.`
+      : waits
+        ? `Pipeline ${id}'s plan waits at its gate there. Switch to it to read it.`
+        : `Pipeline ${id} runs there, no plan of it waiting. Switch to it to follow it.`,
     primaryLabel: onSwitchRepo ? `Switch to ${item.repoName}` : null,
     onPrimary: onSwitchRepo,
   });
@@ -1181,21 +1193,63 @@ export function buildRunsElsewhereCard(
   return withStop(card, item, onStop);
 }
 
-// Whether the Plan or Implement stage of `item`, an issue of another repository, is where its
-// pipeline stopped or failed: nothing runs there, and its card says so (`buildEndedElsewhereCard`).
-// A Hard lane that ended while it built keeps its Plan stage, which it passed, as it was.
-export function endedElsewhere(item, stage) {
+// The stage of `item`, of another repository, where its pipeline stopped or failed there, or
+// null: for an issue, Plan when it ended while it planned, else Implement
+// (`issueStageOfPipeline`); for a pull request, the Fix stage of its fix (`writablePr`).
+export function endedStageElsewhere(item) {
   const pipe = item?.pipeline;
-  if (item?.isActiveRepo || item?.kind !== "issue" || !pipe?.id) return false;
-  if (pipe.status !== "failed" && pipe.status !== "stopped") return false;
-  const at = issueStageOfPipeline(pipe);
-  return stage?.id === at && (at === "implement" || !item.plan);
+  if (item?.isActiveRepo || !pipe?.id) return null;
+  if (pipe.status !== "failed" && pipe.status !== "stopped") return null;
+  if (item.kind === "issue") return issueStageOfPipeline(pipe);
+  return item.kind === "pr" && pipe.writablePr ? "fix" : null;
 }
 
-// The stage of `item`, an issue of another repository whose pipeline stopped or failed there
-// (issue #337): nothing runs, and Retry, which runs it again in that repository's runner with
-// the open project left as it is (#301), leads; switching there stays the second way. One whose
-// thread has ended since cannot be retried: a new lane in Triage works on the issue again.
+// Whether `stage` of `item`, of another repository, is where its pipeline stopped or failed:
+// nothing runs there, and its card says so (`buildEndedElsewhereCard`). A Hard lane that ended
+// while it built keeps its Plan stage, which it passed, as it was. One that ended while it
+// planned says so on its Plan stage over an attached plan too, which the stage's Plan side
+// still shows (`hasDualPlanModes`).
+export function endedElsewhere(item, stage) {
+  return Boolean(stage?.id) && stage.id === endedStageElsewhere(item);
+}
+
+// The stages of an issue's lane after the one where it ended (`endedStageElsewhere`).
+const STAGES_AFTER = { plan: ["implement", "open_pr"], implement: ["open_pr"] };
+
+// The stage where the pipeline of `item`, an issue of another repository, stopped or failed,
+// when `stage` comes after it: nothing reached `stage` (issue #359). Else null.
+export function endedBeforeElsewhere(item, stage) {
+  const at = item?.kind === "issue" ? endedStageElsewhere(item) : null;
+  return at && STAGES_AFTER[at].includes(stage?.id) ? at : null;
+}
+
+// What a stage of an issue's lane is called on its spine.
+const STAGE_NAMES = { plan: "Plan", implement: "Build" };
+
+// A stage of `item`, an issue of another repository, after stage `at` where its pipeline
+// stopped or failed (`endedBeforeElsewhere`): nothing reached it, and the way back leads to
+// that stage (`onJump(at)`), whose Retry runs the pipeline again there (issue #359).
+export function buildEndedBeforeCard(item, stage, at, { onJump = null } = {}) {
+  const pipe = item.pipeline;
+  const ended = pipe.status === "failed" ? "failed" : "stopped";
+  const name = STAGE_NAMES[at];
+  const then = canRetryPipeline(pipe, pipe.threadState ?? null)
+    ? `Retry it from ${name}.`
+    : "Its thread has ended: pick a lane in Triage to start the issue again.";
+  return buildStageFallbackCard({
+    icon: stage?.id === "open_pr" ? "pr" : "bolt",
+    title: stage?.id === "open_pr" ? "No pull request yet" : "Nothing built yet",
+    hint: `Pipeline ${pipe.id} ${ended} in ${item.repoName} at ${name}, before this stage. ${then}`,
+    primaryLabel: onJump ? name : null,
+    onPrimary: onJump ? () => onJump(at) : null,
+  });
+}
+
+// The stage of `item`, of another repository, where its pipeline stopped or failed there
+// (issue #337; a pull request's fix, #360): nothing runs, and Retry, which runs it again in
+// that repository's runner with the open project left as it is (#301), leads; switching there
+// stays the second way. One whose thread has ended since cannot be retried: a new lane in
+// Triage works on the item again.
 export function buildEndedElsewhereCard(
   item,
   { onRetry = null, onSwitchRepo = null, onTriage = null },
@@ -1212,7 +1266,7 @@ export function buildEndedElsewhereCard(
   });
   head.title = retries
     ? `Pipeline ${pipe.id} ${ended} there and runs no more. Retry runs it again there, this project left open; or switch to ${item.repoName}.`
-    : `Pipeline ${pipe.id} ${ended} there, and its thread has ended. Pick a lane in Triage to start the issue again.`;
+    : `Pipeline ${pipe.id} ${ended} there, and its thread has ended. Pick a lane in Triage to start the ${item.kind === "pr" ? "pull request" : "issue"} again.`;
   const acts = [];
   if (onSwitchRepo)
     acts.push(pill(`Switch to ${item.repoName}`, onSwitchRepo, { icon: "arrowRight" }));

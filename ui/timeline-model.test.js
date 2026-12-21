@@ -1341,3 +1341,30 @@ test("a lane discarded while it built leaves the issue to start afresh, unless i
   assert.equal(opened.stages[3].state, "done");
   assert.notEqual(opened.defaultStageId, "triage");
 });
+
+// #359: a Hard lane that stopped or failed while it planned waits for no approved plan.
+test("a lane that ended while it planned leaves its Build stage not reached", () => {
+  for (const status of ["stopped", "failed"]) {
+    const timeline = buildItemTimeline(
+      issueItem({
+        isActiveRepo: false,
+        pipeline: {
+          id: "R13",
+          lane: "hard",
+          status,
+          threadState: "open",
+          currentStage: 0,
+          stages: [
+            { kind: "plan", label: "Architect / Planner", status, runId: "R13" },
+            { kind: "planJudge", label: "Plan Judge & Proposals", status: "pending" },
+            { kind: "implement", label: "Implementer", status: "pending", runId: null },
+          ],
+        },
+      }),
+    );
+    const stage = (id) => timeline.stages.find((s) => s.id === id);
+    assert.equal(stage("implement").state, "upcoming");
+    assert.equal(stage("implement").headline, `Not reached: planning ${status}`);
+    assert.doesNotMatch(stage("open_pr").headline, /Ready to open/);
+  }
+});

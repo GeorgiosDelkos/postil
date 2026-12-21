@@ -25,8 +25,10 @@ import {
   buildPrReadiness,
   buildReviewStage,
   buildStageFallbackCard,
+  buildEndedBeforeCard,
   buildEndedElsewhereCard,
   buildWaitsElsewhereCard,
+  endedBeforeElsewhere,
   endedElsewhere,
   elsewhereMergeId,
   fixNoticeOf,
@@ -2181,6 +2183,8 @@ export function hubView({
 
     const modes = stageModes(selected, {
       plan: showPlanToggle ? planSubMode : null,
+      // The other side of an attached plan: a gate, or a lane that ended while it planned.
+      planLane: planGateOf(selected, localPipelineIds) ? "Gate" : "Lane",
       review: showReviewToggle ? reviewSubMode : null,
       reviewOfBuild: reviewEmbedsBuild(selected, { localPipelineIds }),
       merge: showMergeToggle ? mergeSubMode : null,
@@ -2337,7 +2341,7 @@ export function hubView({
   // Each argument is the mode its map holds, or null for a stage without the choice.
   // `reviewOfBuild` is whether Review's embedded side is the work that built the issue: its own
   // page is then the review, and comes first.
-  function stageModes(selected, { plan, review, reviewOfBuild = false, merge }) {
+  function stageModes(selected, { plan, planLane = "Gate", review, reviewOfBuild = false, merge }) {
     const choice = (map, id, label, on) => ({
       label,
       on,
@@ -2348,7 +2352,7 @@ export function hubView({
     });
     if (plan) {
       return [
-        choice(ui.planSubModeByItem, "gate", "Gate", plan !== "plan"),
+        choice(ui.planSubModeByItem, "gate", planLane, plan !== "plan"),
         choice(ui.planSubModeByItem, "plan", "Plan", plan === "plan"),
       ];
     }
@@ -2558,8 +2562,23 @@ export function hubView({
       return;
     }
 
+    // Another repository's lane stopped or failed at a stage before this one: nothing reached
+    // it, and the way back is to that stage, where Retry is (issue #359). An open pull request,
+    // which another may have opened, is still what the Open PR stage shows.
+    const endedBefore = pipe ? endedBeforeElsewhere({ ...selected, pipeline: pipe }, stage) : null;
+    const showEndedBefore = () =>
+      show(
+        buildEndedBeforeCard({ ...selected, pipeline: pipe }, stage, endedBefore, {
+          onJump: jumpToStage,
+        }),
+      );
+
     // Issue Implement stage (only reached natively when no active-repo pipeline is mounted)
     if (stage?.id === "implement") {
+      if (endedBefore) {
+        showEndedBefore();
+        return;
+      }
       if (pipe && !selected.isActiveRepo) {
         show(
           buildRunsElsewhereCard(
@@ -2600,14 +2619,22 @@ export function hubView({
       return;
     }
 
-    // PR Fix stage (only reached natively for non-active-repo pipelines)
+    // PR Fix stage (only reached natively for non-active-repo pipelines). One that stopped or
+    // failed there was said above, with its Retry (issue #360).
     if (stage?.id === "fix") {
+      const done = pipe?.status === "completed";
       const card = buildStageFallbackCard({
         icon: "bolt",
-        title: pipe ? `The fix runs in ${selected.repoName}` : "No fix yet",
-        hint: pipe
-          ? `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`
-          : "Start one from Review and CI.",
+        title: !pipe
+          ? "No fix yet"
+          : done
+            ? `The fix is done in ${selected.repoName}`
+            : `The fix runs in ${selected.repoName}`,
+        hint: !pipe
+          ? "Start one from Review and CI."
+          : done
+            ? `Pipeline ${pipe.id} is done there. Switch to that repository to see its work.`
+            : `Pipeline ${pipe.id}. Switch to that repository to follow it and push its commits.`,
         primaryLabel: pipe ? `Switch to ${selected.repoName}` : "Review and CI",
         onPrimary: () => (pipe ? onSwitchRepoPipeline(pipe) : jumpToStage("review_ci")),
       });
@@ -2639,7 +2666,19 @@ export function hubView({
         );
         return;
       }
-      if (pipe && !selected.isActiveRepo) {
+      if (endedBefore) {
+        showEndedBefore();
+        return;
+      }
+      // Only work done there is ready for its draft; work under way leads to Build below.
+      const threadState = pipe?.threadState ?? null;
+      if (
+        pipe &&
+        !selected.isActiveRepo &&
+        pipe.status === "completed" &&
+        threadState !== "applied" &&
+        threadState !== "discarded"
+      ) {
         show(
           buildStageFallbackCard({
             icon: "pr",

@@ -2067,8 +2067,9 @@ engineer turns on one by one.
   kind with its label (`HubPipelineStageSummary`), and the page tells plan, build and review
   stages apart by kind only, as lanes reword their labels. An issue whose pipeline waits at
   its Plan Gate (or drafts its plan) in a repository not open in this window has a Plan stage
-  that says so ("The plan waits in …"), before any Planning Mode plan attached to the issue,
-  which the Gate / Plan toggle still shows (`planGateOf`). At the gate, "Read the plan" opens
+  that says so ("The plan waits in …", or "The plan is being drafted in …" while it drafts),
+  before any Planning Mode plan attached to the issue, which the Gate / Plan toggle still shows
+  (`planGateOf`). At the gate, "Read the plan" opens
   the plan over the Hub (`ui/hub-answer.js`): its summary, steps, what must stay true, risks
   and tests (`planLists`, as the open project's gate names them), the judge's verdict, a
   checkbox per proposal and the instructions' box, approved or sent back with
@@ -2802,7 +2803,15 @@ engineer turns on one by one.
   A pipeline of another repository that stopped or failed opens on the stage where it did,
   which says "Stopped in api" (or "Failed in api"), not that it runs there, with Retry as its
   main button and "Switch to api" beside it (issue #337); one whose thread has ended since
-  offers a new lane in Triage instead. The Triage stage's last-run row keeps its Retry too. The
+  offers a new lane in Triage instead. A Hard lane that ended while it planned says so on its
+  Plan stage over a Planning Mode plan attached to the issue, which the Lane / Plan toggle
+  still shows. A pull request's fix that stopped or failed there says so on its Fix stage, and
+  its Retry is the same `POST /api/lane/retry?repo=<path>`, as a fix is a lane pipeline of the
+  pull request (issue #360). The stages after the one where it ended say nothing reached them
+  ("Nothing built yet", "No pull request yet"; Build reads "Not reached: planning stopped")
+  and lead back to that stage, never that a draft is ready or that it runs there; Open PR says
+  "Ready for a pull request in api" only for a pipeline completed there (issue #359). The
+  Triage stage's last-run row keeps its Retry too. The
   signal
   (`role="status"`) has Open and Dismiss in the tab order, stands 12 seconds, and does not go
   while the focus is in it. The
