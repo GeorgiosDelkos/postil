@@ -2501,6 +2501,9 @@ engineer turns on one by one.
   variables is refused with them); `git push` in any form; and a GitHub MCP tool whose name
   begins with a verb that writes (`create_`, `update_`, `delete_`, `add_`, `merge_`,
   `rerun_` and the like) or ends in `_write`, under a server named for GitHub or none.
+  Other MCP tools pass through on a pipeline's runs as on any other, writing ones included:
+  a pipeline's agent may record a note in team memory (`remember`) as well as recall
+  (owner decision of 2026-12-21, issue #348).
   Chains, subshells and wrappers are read as the merge guard reads them, and a command
   substitution leaves its mark in the command it stands in. Reading keeps working (`gh issue
   view`, `gh pr view`, `gh pr diff`, `gh pr checks`, a `gh api` GET, `gh run view`, `gh
