@@ -254,8 +254,9 @@ pub enum Error {
     /// the text says which.
     AgentProtocol(String),
     /// An agent Postil does not start in this repository: it could not be made to ask for its
-    /// tool calls there, or to keep the repository's code out. A follow-up would be refused
-    /// as the run was: the run's log says so (`run/start.rs`), and its dialog offers none.
+    /// tool calls there, or to keep the repository's code out. A follow-up is refused as the
+    /// run was until the engineer fixes why: the run's log says so (`run/start.rs`), and its
+    /// follow-up box warns.
     AgentNotStarted {
         /// The agent's name.
         agent: &'static str,

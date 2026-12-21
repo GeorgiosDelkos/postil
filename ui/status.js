@@ -371,10 +371,14 @@ export function runFailure(run) {
   return run.entries.findLast((entry) => entry.kind === "failed")?.error ?? null;
 }
 
-// Whether the run's agent is not started in its repository (OpenCode where it would run the
-// repository's code): a follow-up would be refused as the run was (src/run/start.rs).
-export function notStartedHere(run) {
-  return run.entries.some((entry) => entry.kind === "agentNotStarted");
+// What a follow-up box says while the run's agent is not started in its repository (OpenCode
+// where it would run the repository's code; src/run/start.rs), or null. A follow-up goes to
+// the same agent, refused too until the engineer fixes the cause, which can be theirs (their
+// OpenCode configuration) or the worktree's: the box stays open, and says so (issue #381).
+export function notStartedWarning(run) {
+  if (!run?.entries?.some((entry) => entry.kind === "agentNotStarted")) return null;
+
+  return `${run.agent} is not started in this repository (see the failure above): a follow-up is refused too until that is fixed. Fix it and send again, or start a new run with another agent.`;
 }
 
 // A short human-readable explanation when a reviewer stage did not finish cleanly, or null.

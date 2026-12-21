@@ -899,9 +899,12 @@ included, one to nothing too), or an `opencode.json(c)` there or in its `.openco
 plugins (a `plugin` or `plugins` list that is not empty) or cannot be read. It refuses under
 the engineer's own `OPENCODE_DISABLE_PROJECT_CONFIG` too. The engineer can take the plugins
 out of the repository, or use another agent there; there is no switch that lets a
-repository's plugins run under Postil. A run refused so logs `agentNotStarted` before it
-fails, and its dialog keeps Send disabled, saying a follow-up would be refused too and to start
-a new run with another agent (issue #381). Plugins are loaded once per OpenCode process: one an
+repository's plugins run under Postil. A run refused so, or for any other reason above, logs
+`agentNotStarted` before it fails. While it is the thread's latest run, the follow-up boxes
+(the run dialog's, and the Runs view's with its Fix findings) warn that a follow-up goes to
+the same agent and is refused too until the cause is fixed, and that another agent needs a
+new run. Send stays enabled: the engineer's configuration, the managed profile or a plugin
+an agent wrote into the worktree can be fixed in place (issue #381). Plugins are loaded once per OpenCode process: one an
 agent writes after the first prompt is not loaded by it, and the next OpenCode Postil starts
 in that worktree refuses. A custom agent whose command names OpenCode in any case, its
 program or its package (`npx opencode-ai`), or whose program is a link to OpenCode's binary,

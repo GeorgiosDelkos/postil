@@ -1942,8 +1942,8 @@ fn an_agent_that_fails_to_start_fails_the_run_and_leaves_the_notes_open() {
 
 /// OpenCode refused in a repository that ships its plugins fails the run with its reason
 /// once, not under "the agent cannot be used", and the run says the agent is not started
-/// here, so the page offers no follow-up (issue #381); another agent's failure says nothing
-/// of the kind.
+/// here, so the page warns that a follow-up is refused too (issue #381); another agent's
+/// failure says nothing of the kind.
 #[test]
 fn opencode_refused_in_the_repository_fails_the_run_and_marks_it_not_started_here() {
     let repo = TempRepo::new("run-opencode-refused");
@@ -1969,7 +1969,7 @@ fn opencode_refused_in_the_repository_fails_the_run_and_marks_it_not_started_her
     );
     assert!(error.contains("holds OpenCode plugins"), "{error}");
 
-    // On disk too, so the page still offers none after a restart.
+    // On disk too, so the page still warns after a restart.
     let log = fs::read_to_string(repo.root.join(".git/postil/runs/R2.jsonl")).unwrap();
     assert!(log.contains(r#""kind":"agentNotStarted""#), "{log}");
 }

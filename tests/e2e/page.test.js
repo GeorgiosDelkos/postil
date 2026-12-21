@@ -5145,7 +5145,7 @@ test("a question from OpenCode shows its logo on the card that asks for an answe
   await page.locator("#run .run-card.needs").locator(logo).waitFor({ state: "attached" });
 });
 
-test("OpenCode refused in the repository says why once and offers no follow-up (#381)", async (t) => {
+test("OpenCode refused in the repository says why once, and its follow-up boxes warn (#381)", async (t) => {
   const { page, api } = await openProject(t, "plain", "new-opencode");
   // A repository that ships OpenCode plugins, which OpenCode would load whatever Postil sets.
   const { root } = await api("api/repo");
@@ -5163,23 +5163,28 @@ test("OpenCode refused in the repository says why once and offers no follow-up (
   });
   const detail = await openRunDetail(page, page.locator("#run .run-entry", { hasText: "R1" }));
 
-  const failure = detail.locator(".run-notice", { hasText: "is not started in this repository" });
+  const failure = detail.locator(".run-notice", { hasText: "is not started in this repository:" });
   await failure.first().waitFor();
   assert.match(
     await failure.first().textContent(),
     /^OpenCode is not started in this repository: /,
   );
   assert.equal(await detail.getByText("the agent cannot be used").count(), 0);
-  const why = detail.locator(".follow-up .note-dialog-why");
-  await why
-    .filter({
-      hasText: "OpenCode is not started in this repository, so a follow-up would be refused too",
-    })
-    .waitFor();
+  // The engineer may fix why (their configuration, a plugin in the worktree): Send stays.
+  const warning =
+    "OpenCode is not started in this repository (see the failure above): a follow-up is refused too until that is fixed.";
+  await detail.locator(".follow-up .note-dialog-why", { hasText: warning }).waitFor();
   const send = detail.locator(".follow-up").getByRole("button", { name: /^Send to OpenCode/ });
-  assert.ok(await send.isDisabled(), "a follow-up would be refused");
-  await detail.locator(".follow-up-input").fill("Try again.");
-  assert.ok(await send.isDisabled(), "a draft sends nothing either");
+  assert.ok(await send.isEnabled(), "the cause may be fixed in place");
+  await page.keyboard.press("Escape");
+  await detail.waitFor({ state: "hidden" });
+
+  // The Runs view's box says the same, from the same words.
+  await openWorkView(page);
+  await openLane(page, "thread:");
+  const view = page.locator("#hub .hub-stage-wb-embedded");
+  await view.locator(".hub-banner", { hasText: warning }).waitFor();
+  await view.locator(".runs-followup-input:enabled").waitFor();
 });
 
 test("Enter in a question's number field sends nothing: the answer goes on Cmd-Enter", async (t) => {

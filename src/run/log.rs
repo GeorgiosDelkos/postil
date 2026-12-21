@@ -521,8 +521,8 @@ pub(crate) enum Entry {
     /// The turn ended.
     Ended { reason: StopReason },
     /// The agent is not started in this repository ([`Error::AgentNotStarted`]), logged just
-    /// before the run's [`Entry::Failed`]: a follow-up would be refused too, and the page
-    /// offers none.
+    /// before the run's [`Entry::Failed`]: a follow-up is refused too until the engineer fixes
+    /// why, and the page's follow-up boxes say so.
     AgentNotStarted,
     /// The run failed: the agent did not start, refused the prompt, or exited.
     Failed { error: String },
