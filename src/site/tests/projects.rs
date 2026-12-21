@@ -32,9 +32,11 @@ fn repo_leaves_out_repositories_inside_it_untracked_or_submodules() {
     repo.write("a.txt", "a\n");
     repo.git(&["init", "--quiet", "nested"]);
     repo.write("nested/n.txt", "n\n");
+
     // A submodule as the index records it: a gitlink, mode 160000, naming a commit of the
     // other repository (any id will do; nothing here reads it).
     fs::create_dir(repo.root.join("sub")).unwrap();
+
     let gitlink = format!("160000,{},sub", "1".repeat(40));
     repo.git(&["update-index", "--add", "--cacheinfo", &gitlink]);
 
@@ -50,8 +52,10 @@ fn repo_leaves_out_files_outside_a_sparse_checkout() {
     repo.write("src/kept.rs", "fn kept() {}\n");
     repo.write("away/gone.rs", "fn gone() {}\n");
     repo.git(&["add", "."]);
+
     let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
     repo.git(&[&identity[..], &["commit", "--quiet", "-m", "both"]].concat());
+
     // `away/gone.rs` stays in the index but leaves the disk.
     repo.git(&["sparse-checkout", "set", "src"]);
 
@@ -66,8 +70,10 @@ fn repo_keeps_a_skip_worktree_file_that_is_on_disk() {
     let repo = TempRepo::new("list-skip-worktree");
     repo.write("src/local.toml", "key = 1\n");
     repo.git(&["add", "."]);
+
     let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
     repo.git(&[&identity[..], &["commit", "--quiet", "-m", "one"]].concat());
+
     // Hidden from `git status`, as people do with a config file they edit locally.
     repo.git(&["update-index", "--skip-worktree", "src/local.toml"]);
 
@@ -81,15 +87,19 @@ fn a_repository_whose_path_holds_a_newline_opens() {
     let probe = std::env::temp_dir().join(format!("postil-{}-probe\n", std::process::id()));
     if let Err(error) = fs::create_dir(&probe) {
         eprintln!("skipped: this filesystem refuses a newline in a name ({error})");
+
         return;
     }
+
     fs::remove_dir(&probe).unwrap();
+
     let repo = TempRepo::new("line\nbreak");
     repo.write("src/a.rs", "fn a() {}\n");
 
     let info = get_json(&repo.site(), "postil://localhost/api/repo");
 
     assert_eq!(info["files"], serde_json::json!(["src/a.rs"]));
+
     let name = format!("postil-{}-line\nbreak", std::process::id());
     assert_eq!(info["name"], name);
 }
@@ -113,6 +123,7 @@ fn opening_a_folder_makes_its_repository_the_project_and_lists_it_first() {
     let first = TempRepo::new("open-first");
     let second = TempRepo::new("open-second");
     second.write("src/b.rs", "fn b() {}\n");
+
     let site = first.empty_site();
 
     for repo in [&first, &second] {
@@ -123,6 +134,7 @@ fn opening_a_folder_makes_its_repository_the_project_and_lists_it_first() {
         );
         assert_eq!(status, StatusCode::OK, "{body}");
     }
+
     let info = get_json(&site, "postil://localhost/api/repo");
     assert_eq!(info["files"], serde_json::json!(["src/b.rs"]));
     assert_eq!(info["warning"], serde_json::Value::Null);
@@ -134,6 +146,7 @@ fn opening_a_folder_makes_its_repository_the_project_and_lists_it_first() {
         .iter()
         .map(|project| project["path"].as_str().unwrap())
         .collect();
+
     let root = |repo: &TempRepo| site_root(&repo.root);
     assert_eq!(paths, [root(&second), root(&first)]);
     assert_eq!(recent[0]["exists"], true);
@@ -157,6 +170,7 @@ fn a_plain_folder_is_refused_with_its_own_status_until_it_is_made_a_repository()
     let (status, body) = post(&site, "postil://localhost/api/init", &open_request(&folder));
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(folder.join(".git").is_dir());
+
     let info = get_json(&site, "postil://localhost/api/repo");
     assert_eq!(info["root"], site_root(&folder));
     drop(fs::remove_dir_all(&folder));
@@ -193,6 +207,7 @@ fn a_folder_with_a_broken_git_link_gets_git_s_error_and_no_offer_to_init() {
     let (status, body) = post(&site, "postil://localhost/api/open", &open_request(&folder));
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert!(body.starts_with("git rev-parse"), "{body}");
+
     let (status, _) = post(&site, "postil://localhost/api/init", &open_request(&folder));
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(folder.join(".git").is_file(), "the link is left as it was");
@@ -204,6 +219,7 @@ fn a_recent_list_that_cannot_be_written_warns_and_the_project_still_opens() {
     let repo = TempRepo::new("recent-unwritable");
     // The list's path is a directory, so no file can be renamed onto it.
     fs::create_dir_all(repo.config().join("recent.json/inside")).unwrap();
+
     let site = repo.empty_site();
 
     let (status, body) = post(
@@ -212,6 +228,7 @@ fn a_recent_list_that_cannot_be_written_warns_and_the_project_still_opens() {
         &open_request(&repo.root),
     );
     assert_eq!(status, StatusCode::OK, "{body}");
+
     // Every load of the project shows it: a request from the page being replaced must
     // not be the one that takes it.
     for _ in 0..2 {
@@ -271,12 +288,14 @@ fn init_inside_a_repository_opens_it_and_makes_no_repository_within() {
     let (status, body) = post(&site, "postil://localhost/api/init", &open_request(&src));
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!src.join(".git").exists(), "no nested repository");
+
     let info = get_json(&site, "postil://localhost/api/repo");
     assert_eq!(info["root"], site_root(&repo.root));
 }
 
 pub(super) fn percent_encode_query(text: &str) -> String {
     use std::fmt::Write;
+
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -285,6 +304,7 @@ pub(super) fn percent_encode_query(text: &str) -> String {
             write!(out, "%{byte:02X}").unwrap();
         }
     }
+
     out
 }
 
@@ -335,6 +355,7 @@ fn a_recent_project_that_was_moved_is_listed_as_missing() {
 
     let (status, _) = delete(&site, "postil://localhost/api/recent");
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
     let (status, _) = delete(&site, "postil://localhost/api/recent?path=");
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
@@ -365,6 +386,7 @@ fn the_last_project_reopens_only_when_the_settings_ask_and_it_still_opens() {
     let other = TempRepo::new("settings-reopen-other");
     let recent = repo.config().join("recent.json");
     recent::record(&recent, Path::new(&site_root(&other.root))).unwrap();
+
     let raw: RawSettings =
         serde_json::from_value(serde_json::json!({ "reopenLastProject": true })).unwrap();
     let reopen = Settings::try_from(raw).unwrap();
@@ -372,8 +394,10 @@ fn the_last_project_reopens_only_when_the_settings_ask_and_it_still_opens() {
 
     let opened = startup_repo(None, &reopen, Some(&recent)).unwrap();
     assert_eq!(root(opened), Some(PathBuf::from(site_root(&other.root))));
+
     let off = startup_repo(None, &Settings::default(), Some(&recent)).unwrap();
     assert_eq!(root(off), None, "off by default");
+
     let given = startup_repo(Some(&repo.root), &reopen, Some(&recent)).unwrap();
     assert_eq!(
         root(given),
@@ -385,6 +409,7 @@ fn the_last_project_reopens_only_when_the_settings_ask_and_it_still_opens() {
     let other_root = other.root.clone();
     drop(other);
     assert!(!other_root.exists());
+
     let gone = startup_repo(None, &reopen, Some(&recent)).unwrap();
     assert_eq!(
         root(gone),
@@ -401,6 +426,7 @@ fn the_last_project_reopens_only_when_the_settings_ask_and_it_still_opens() {
 fn opening_a_project_lists_it_on_the_hub_but_reopening_the_last_at_start_does_not() {
     let github = TempRepo::new("hub-open-github");
     github.git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
+
     let local = TempRepo::new("hub-open-local");
     let site = github.empty_site();
     let key = site_root(&github.root);
@@ -408,6 +434,7 @@ fn opening_a_project_lists_it_on_the_hub_but_reopening_the_last_at_start_does_no
     let listed = |site: &Site| site.hub.is_monitored(&key);
     let recent = github.config().join("recent.json");
     recent::record(&recent, Path::new(&key)).unwrap();
+
     let raw: RawSettings =
         serde_json::from_value(serde_json::json!({ "reopenLastProject": true })).unwrap();
     let reopen = Settings::try_from(raw).unwrap();
@@ -434,6 +461,7 @@ fn opening_a_project_lists_it_on_the_hub_but_reopening_the_last_at_start_does_no
     );
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(listed(&site));
+
     let hub = get_json(&site, "postil://localhost/api/hub");
     assert!(hub.to_string().contains(&key), "{hub}");
     assert!(saved().contains(&key), "{}", saved());
@@ -466,6 +494,7 @@ fn opening_a_project_lists_it_on_the_hub_but_reopening_the_last_at_start_does_no
 #[test]
 fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiting() {
     use crate::site::{BACKGROUND_POOL, evict_idle_when_full};
+
     let open = TempRepo::new("pool-open");
     open.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&open, "pipeline");
@@ -475,6 +504,7 @@ fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiti
             let repo = TempRepo::new(&format!("pool-{n}"));
             repo.write("a.txt", "a\n");
             repo.commit();
+
             repo
         })
         .collect();
@@ -482,9 +512,11 @@ fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiti
         .iter()
         .map(|repo| site.runner_for_repo(&repo.root).unwrap())
         .collect();
+
     let pool = || lock(&site.background_projects);
     // Idle, every one: one goes.
     assert_eq!(pool().len(), BACKGROUND_POOL);
+
     let evicted = evict_idle_when_full(&mut pool()).expect("an idle project goes");
     evicted.runner.close();
     let gone = evicted.repo.root().to_path_buf();
@@ -493,6 +525,7 @@ fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiti
         .zip(&runners)
         .filter(|(repo, _)| fs::canonicalize(&repo.root).unwrap() != gone)
         .collect();
+
     let again = TempRepo::new("pool-again");
     again.write("a.txt", "a\n");
     again.commit();
@@ -514,6 +547,7 @@ fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiti
         .unwrap();
         runner.start_pipeline(request, &settings).unwrap();
     }
+
     let deadline = Instant::now() + WAIT;
     while runners
         .iter()
@@ -525,6 +559,7 @@ fn a_full_background_pool_closes_an_idle_project_but_keeps_one_with_a_gate_waiti
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+
     assert!(evict_idle_when_full(&mut pool()).is_none());
     assert_eq!(pool().len(), BACKGROUND_POOL);
     site.shutdown();
@@ -549,14 +584,17 @@ fn switching_away_from_a_project_with_a_gate_waiting_keeps_it_in_the_background(
     }))
     .unwrap();
     runner.start_pipeline(request, &settings).unwrap();
+
     let deadline = Instant::now() + WAIT;
     while runner.busy() || !runner.has_active_pipeline() {
         assert!(Instant::now() < deadline, "the plan never reached its gate");
         std::thread::sleep(Duration::from_millis(20));
     }
+
     // What the window read of the project is cached for it: a file, and the notes.
     get_json(&site, "postil://localhost/api/file?path=a.txt");
     get_json(&site, "postil://localhost/api/notes");
+
     let caches = site
         .open_project(|project| {
             (
@@ -582,6 +620,7 @@ fn switching_away_from_a_project_with_a_gate_waiting_keeps_it_in_the_background(
         .map(|project| Arc::clone(&project.runner));
     let kept = kept.expect("the project with a gate waiting is kept");
     assert!(kept.has_active_pipeline());
+
     // No window shows the project now, so it holds no reply for one: up to 32 MB a project
     // of highlighted files would otherwise stay for as long as it is kept.
     assert_eq!(cached(), (0, false, false));
@@ -595,6 +634,7 @@ fn switching_away_from_a_project_with_a_gate_waiting_keeps_it_in_the_background(
 fn a_full_background_pool_gives_up_an_idle_project_and_never_a_busy_one() {
     use crate::site::{BACKGROUND_POOL, evict_when_full};
     use std::collections::HashMap;
+
     // Each entry is when that project was used, and whether it is busy.
     let pool_of = |entries: &[(u64, bool)]| -> HashMap<PathBuf, (u64, bool)> {
         entries
@@ -603,6 +643,7 @@ fn a_full_background_pool_gives_up_an_idle_project_and_never_a_busy_one() {
             .map(|(index, &entry)| (PathBuf::from(format!("/repo/{index}")), entry))
             .collect()
     };
+
     let used = |entry: &(u64, bool)| entry.0;
     let idle = |entry: &(u64, bool)| !entry.1;
 
@@ -644,6 +685,7 @@ fn a_full_background_pool_gives_up_an_idle_project_and_never_a_busy_one() {
 #[test]
 fn a_full_background_pool_closes_the_project_used_longest_ago() {
     use crate::site::BACKGROUND_POOL;
+
     let open = TempRepo::new("lru-open");
     open.write("a.txt", "a\n");
     let (site, _nudges) = run_site(&open, "plain");
@@ -652,19 +694,23 @@ fn a_full_background_pool_closes_the_project_used_longest_ago() {
             let repo = TempRepo::new(&format!("lru-{n}"));
             repo.write("a.txt", "a\n");
             repo.commit();
+
             repo
         })
         .collect();
     for repo in &repos[..BACKGROUND_POOL] {
         site.runner_for_repo(&repo.root).unwrap();
     }
+
     // Every project but the second is used again, the first last of all.
     for repo in repos[2..BACKGROUND_POOL].iter().chain(&repos[..1]) {
         site.runner_for_repo(&repo.root).unwrap();
     }
+
     site.runner_for_repo(&repos[BACKGROUND_POOL].root).unwrap();
     let pool = lock(&site.background_projects);
     assert_eq!(pool.len(), BACKGROUND_POOL);
+
     let held = |repo: &TempRepo| pool.contains_key(&fs::canonicalize(&repo.root).unwrap());
     assert!(!held(&repos[1]), "the project used longest ago is closed");
     assert_eq!(
@@ -683,6 +729,7 @@ fn opening_a_project_after_shutdown_returns_closing_without_panicking() {
     let bg = TempRepo::new("open-after-shutdown-b");
     bg.write("b.txt", "b\n");
     bg.commit();
+
     // Place `bg` in the background pool, then shut down (which drains the pool).
     site.runner_for_repo(&bg.root).unwrap();
     site.shutdown();
@@ -705,18 +752,22 @@ fn opening_a_project_whose_pipelines_file_is_held_does_not_hold_up_requests() {
     let open = TempRepo::new("open-unheld-a");
     let next = TempRepo::new("open-unheld-b");
     let site = open.site();
+
     // Another window holds the next project's pipelines file, as it does while it saves: the
     // runner made for the project waits for it.
     let next_repo = Repo::open(&next.root).unwrap();
     let pipelines = next_repo.pipelines_file();
     fs::create_dir_all(pipelines.parent().unwrap()).unwrap();
     fs::write(&pipelines, "{}").unwrap();
+
     let held = crate::files::lock(&pipelines.with_extension("lock")).unwrap();
     std::thread::scope(|scope| {
         let opening = scope.spawn(|| site.open(next_repo, LiveRun::Stop));
+
         // Long enough for the open to reach the held lock. Should it not have, the read below
         // passes for another reason, and never fails for one.
         std::thread::sleep(Duration::from_millis(300));
+
         let asked = Instant::now();
         site.repo().unwrap();
         let waited = asked.elapsed();

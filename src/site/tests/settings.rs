@@ -81,6 +81,7 @@ fn settings_start_as_the_defaults_and_saved_ones_survive_a_restart() {
     let restarted = get_json(&repo.empty_site(), SETTINGS);
     assert_eq!(restarted["firstRun"], false);
     assert_eq!(restarted["settings"], custom_settings());
+
     let stored: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(stored["version"], 6);
@@ -97,6 +98,7 @@ fn a_refused_save_names_the_broken_rule_and_nothing_else() {
     let (status, reply) = save(&site, &settings.to_string());
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
     // The whole message, as the dialog shows it: no serde position, no "unreadable" prefix.
     assert_eq!(
         reply,
@@ -156,6 +158,7 @@ fn a_tier_slot_must_be_enabled_and_autopilot_s_numbers_in_range() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
         assert!(reply.contains(expected), "{body}: {reply}");
     }
+
     assert!(
         !repo.config().join("settings.json").exists(),
         "nothing written"
@@ -172,6 +175,7 @@ fn settings_that_break_a_rule_are_refused_and_nothing_is_written() {
         settings[field] = value;
         settings.to_string()
     };
+
     let agent =
         |name: &str, command: &str| serde_json::json!([{ "name": name, "command": command }]);
     let cases = [
@@ -238,6 +242,7 @@ fn settings_that_break_a_rule_are_refused_and_nothing_is_written() {
         assert!(reply.starts_with("cannot save the settings: "), "{reply}");
         assert!(reply.contains(expected), "{body}: {reply}");
     }
+
     let two_locals = serde_json::json!([
         { "name": "Local", "command": "a" },
         { "name": "LOCAL", "command": "b" },
@@ -262,6 +267,7 @@ fn settings_that_break_a_rule_are_refused_and_nothing_is_written() {
         let (status, reply) = save(&site, &at_limits.to_string());
         assert_eq!(status, StatusCode::OK, "{reply}");
     }
+
     // So is a program named by an absolute path.
     let mut absolute = custom_settings();
     absolute["customAgents"][0]["command"] = "/opt/agents/local --acp".into();
@@ -274,7 +280,9 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
     let repo = TempRepo::new("settings-broken");
     let site = repo.empty_site();
     let file = repo.config().join("settings.json");
+
     fs::create_dir_all(repo.config()).unwrap();
+
     let unusable = [
         (
             "{ \"version\": 6, \"settings\": { \"theme\": ",
@@ -303,8 +311,10 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
     ];
     for (text, expected) in unusable {
         fs::write(&file, text).unwrap();
+
         let view = get_json(&site, SETTINGS);
         assert_eq!(view["firstRun"], false);
+
         let problem = view["problem"].as_str().unwrap();
         assert!(problem.contains(expected), "{problem}");
         assert!(problem.contains("saving is off until"), "{problem}");
@@ -321,10 +331,12 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
         let body = serde_json::json!({ "revision": revision }).to_string();
         post(&site, "postil://localhost/api/settings/reset", &body)
     };
+
     let seen = get_json(&site, SETTINGS)["revision"]
         .as_str()
         .unwrap()
         .to_owned();
+
     let broken = fs::read_to_string(&file).unwrap();
     let (status, reply) = reset("0000");
     assert_eq!(status, StatusCode::CONFLICT, "{reply}");
@@ -333,6 +345,7 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
         "{reply}"
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), broken, "left as it was");
+
     let (status, reply) = post(&site, "postil://localhost/api/settings/reset", "");
     assert_eq!(status, StatusCode::BAD_REQUEST, "no revision: {reply}");
 
@@ -342,6 +355,7 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
     assert_eq!(view["problem"], serde_json::Value::Null);
     assert_eq!(view["firstRun"], false);
     assert_eq!(view["settings"]["tabWidth"], 4);
+
     let (status, reply) = save(&site, &custom_settings().to_string());
     assert_eq!(status, StatusCode::OK, "saving works again: {reply}");
 }
@@ -351,22 +365,28 @@ fn a_settings_file_that_cannot_be_used_is_kept_until_it_is_reset() {
 #[test]
 fn a_settings_file_made_readable_again_is_read_again() {
     use std::os::unix::fs::PermissionsExt as _;
+
     if crate::testing::skip_as_root() {
         return;
     }
+
     let repo = TempRepo::new("settings-unreadable");
     let site = repo.empty_site();
     let file = repo.config().join("settings.json");
+
     fs::create_dir_all(repo.config()).unwrap();
+
     let (status, reply) = save(&site, &custom_settings().to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
     fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+
     // A window that reads it first now: the other one holds it as it was readable.
     let site = repo.empty_site();
     let view = get_json(&site, SETTINGS);
     assert!(view["problem"].is_string(), "{view}");
 
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+
     let view = get_json(&site, SETTINGS);
     assert_eq!(view["problem"], serde_json::Value::Null, "{view}");
 }
@@ -404,6 +424,7 @@ fn a_save_from_before_another_change_is_refused_and_the_other_change_kept() {
     let fresh = get_json(&site, SETTINGS);
     assert_eq!(fresh["settings"]["theme"], "light");
     assert_ne!(fresh["revision"], stale);
+
     let (status, reply) = save(&site, &custom_settings().to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
 }
@@ -417,6 +438,7 @@ fn a_settings_file_written_by_hand_may_name_only_what_it_changes() {
         "{\"version\": 6, \"settings\": {\"theme\": \"light\"}}",
     )
     .unwrap();
+
     let view = get_json(&repo.empty_site(), SETTINGS);
     assert_eq!(view["problem"], serde_json::Value::Null);
     assert_eq!(view["settings"]["theme"], "light");
@@ -434,6 +456,7 @@ fn without_a_configuration_directory_settings_are_the_defaults_and_cannot_be_sav
     );
     assert_eq!(view["file"], serde_json::Value::Null);
     assert_eq!(view["firstRun"], false);
+
     let (status, reply) = save(&site, &custom_settings().to_string());
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(reply, "cannot find the home directory (is HOME set?)");
@@ -449,6 +472,7 @@ fn agents_are_found_on_the_search_path_and_custom_ones_by_their_command() {
         fs::write(&path, "#!/bin/sh\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
+
     // The first scan finds `bin`; every later one finds nothing, so a rescan shows.
     let scans = Arc::new(Mutex::new(0));
     let counter = Arc::clone(&scans);
@@ -489,6 +513,7 @@ fn agents_are_found_on_the_search_path_and_custom_ones_by_their_command() {
             "Local"
         ]
     );
+
     let agent = |name: &str| {
         agents
             .as_array()
@@ -511,6 +536,7 @@ fn agents_are_found_on_the_search_path_and_custom_ones_by_their_command() {
     // A rescan starts over, and its result replaces the first one.
     let (status, body) = post(&site, "postil://localhost/api/agents/rescan", "");
     assert_eq!(status, StatusCode::OK, "{body}");
+
     let rescanned = scanned_settings(&site)["agents"].clone();
     let found: Vec<&serde_json::Value> = rescanned
         .as_array()
@@ -526,6 +552,7 @@ fn agents_are_found_on_the_search_path_and_custom_ones_by_their_command() {
         let (status, _) = get(&site, &format!("postil://localhost/{route}"));
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{route}");
     }
+
     assert_eq!(*scans.lock().unwrap(), 2, "a refused rescan does not scan");
     assert_eq!(
         get_json(&site, SETTINGS)["settings"],
@@ -545,6 +572,7 @@ fn the_analyzer_falls_back_to_the_default_agent() {
     chosen["analyzer"] = serde_json::json!({ "name": "Local", "model": "big" });
     let (status, reply) = save(&site, &chosen.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     let analyzer = crate::settings::load(&file).settings.analyzer().unwrap();
     assert_eq!(
         (analyzer.name.as_str(), analyzer.model.as_deref()),
@@ -559,6 +587,7 @@ fn the_analyzer_falls_back_to_the_default_agent() {
     let (status, reply) = save(&site, &off.to_string());
     assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
     assert!(reply.contains("\"Local\" cannot analyze"), "{reply}");
+
     // Its model is checked as the other slots' are.
     let mut stray = chosen.clone();
     stray["analyzer"]["model"] = " big".into();
@@ -572,6 +601,7 @@ fn the_analyzer_falls_back_to_the_default_agent() {
     chosen["analyzer"] = serde_json::Value::Null;
     let (status, reply) = save(&site, &chosen.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     let analyzer = crate::settings::load(&file).settings.analyzer().unwrap();
     assert_eq!(
         (analyzer.name.as_str(), analyzer.model.as_deref()),
@@ -582,6 +612,7 @@ fn the_analyzer_falls_back_to_the_default_agent() {
     chosen["agent"] = serde_json::Value::Null;
     let (status, reply) = save(&site, &chosen.to_string());
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     let error = crate::settings::load(&file)
         .settings
         .analyzer()
@@ -594,10 +625,12 @@ fn a_model_id_with_a_stray_space_or_control_character_is_refused() {
     let repo = TempRepo::new("settings-bad-model");
     let site = repo.empty_site();
     let file = repo.config().join("settings.json");
+
     for model in ["", " pro ", "pro\n", "pro\u{7}", &"m".repeat(201)] {
         let slot = serde_json::json!({ "name": "Local", "model": model });
         let mut as_agent = custom_settings();
         as_agent["agent"] = slot.clone();
+
         let mut as_reviewer = custom_settings();
         as_reviewer["reviewers"][1] = slot;
         for settings in [as_agent, as_reviewer] {
@@ -609,6 +642,7 @@ fn a_model_id_with_a_stray_space_or_control_character_is_refused() {
             );
         }
     }
+
     // Only a file is read in the old shape: the page always sends slots.
     let mut plain_name = custom_settings();
     plain_name["agent"] = "Local".into();
@@ -623,6 +657,7 @@ fn antigravity_is_found_as_agy_and_probed_via_agy_usage_and_acp() {
     let repo = TempRepo::new("settings-agy");
     let bin = repo.root.join(".git/test-bin");
     fs::create_dir_all(&bin).unwrap();
+
     let agy = bin.join("agy");
     fs::write(
         &agy,
@@ -639,6 +674,7 @@ fn antigravity_is_found_as_agy_and_probed_via_agy_usage_and_acp() {
     )
     .unwrap();
     fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
+
     let search_path = bin.into_os_string();
     let site = Site::new(
         Some(&repo.config()),
@@ -711,12 +747,14 @@ fn agents_report_their_models_for_saved_and_unsaved_custom_agents() {
         Scanner::new(move || path.clone()),
         quiet(),
     );
+
     let settings = serde_json::json!({
         "customAgents": [{ "name": "Saved", "command": fake_agent("plain") }],
         "enabledAgents": ["Saved"],
     });
     assert_eq!(save(&site, &settings.to_string()).0, StatusCode::OK);
     site.agents.wait();
+
     let body = models_body(
         &["Saved", "Draft", "Broken"],
         &[
@@ -736,6 +774,7 @@ fn agents_report_their_models_for_saved_and_unsaved_custom_agents() {
     assert_eq!(status, StatusCode::OK, "{reply}");
     let done: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(done["loading"], false, "{done}");
+
     // The boolean that also says "model" is passed over, and the group is flattened.
     assert_eq!(
         done["models"]["Saved"],
@@ -757,6 +796,7 @@ fn agents_report_their_models_for_saved_and_unsaved_custom_agents() {
         "an agent without a model select offers no choice"
     );
     assert_eq!(done["models"]["Broken"]["status"], "failed");
+
     let error = done["models"]["Broken"]["error"].as_str().unwrap();
     assert!(
         error.contains("cannot find the agent's program /nonexistent/agent"),
@@ -766,6 +806,7 @@ fn agents_report_their_models_for_saved_and_unsaved_custom_agents() {
     // A rescan forgets what agents reported: an update may have changed their models.
     let (status, reply) = post(&site, "postil://localhost/api/agents/rescan", "");
     assert_eq!(status, StatusCode::OK, "{reply}");
+
     let (_, reply) = post(&site, MODELS, &body);
     let rescanned: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(rescanned["models"]["Saved"]["status"], "loading", "{reply}");
@@ -777,6 +818,7 @@ fn agents_report_their_models_for_saved_and_unsaved_custom_agents() {
         reply.contains("there is no agent called \"Nobody\""),
         "{reply}"
     );
+
     let quoted = models_body(&["Odd"], &[("Odd", "run \"a b\"")]);
     let (status, reply) = post(&site, MODELS, &quoted);
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -798,6 +840,7 @@ fn a_built_in_agent_that_is_not_installed_is_not_started_for_its_models() {
             "models": { "Claude": { "status": "failed", "error": "Claude is not installed" } },
         })
     );
+
     let (status, _) = get(&site, MODELS);
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
@@ -812,6 +855,7 @@ fn external_tools_are_detected_on_the_search_path_for_the_startup_wizard() {
         fs::write(&path, "#!/bin/sh\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
+
     let search_path = bin.clone().into_os_string();
     let site = Site::new(
         Some(&repo.config()),
@@ -832,6 +876,7 @@ fn settings_that_cannot_be_read_or_written_say_so() {
     let repo = TempRepo::new("settings-io");
     // A directory where the settings file should be cannot be read as one.
     fs::create_dir_all(repo.config().join("settings.json")).unwrap();
+
     let site = repo.empty_site();
     let problem = get_json(&site, SETTINGS)["problem"]
         .as_str()
@@ -841,6 +886,7 @@ fn settings_that_cannot_be_read_or_written_say_so() {
         problem.contains("settings.json cannot be read"),
         "{problem}"
     );
+
     let (status, reply) = save(&site, &custom_settings().to_string());
     assert_eq!(status, StatusCode::CONFLICT, "{reply}");
     assert!(
@@ -851,12 +897,14 @@ fn settings_that_cannot_be_read_or_written_say_so() {
     if skip_as_root() {
         return;
     }
+
     // A read-only configuration directory: the file is missing, so saving may go ahead,
     // and then the write fails.
     let blocked = TempRepo::new("settings-unwritable");
     fs::create_dir_all(blocked.config()).unwrap();
     fs::set_permissions(blocked.config(), fs::Permissions::from_mode(0o555)).unwrap();
     let (status, reply) = save(&blocked.empty_site(), &custom_settings().to_string());
+
     // Writable again, so the repository's drop can remove it.
     fs::set_permissions(blocked.config(), fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
@@ -870,9 +918,11 @@ fn a_linked_settings_file_keeps_its_link_and_its_mode() {
     fs::create_dir_all(real.parent().unwrap()).unwrap();
     fs::write(&real, "{\"version\": 6, \"settings\": {}}\n").unwrap();
     fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+
     // Relative, as `ln -s` in a dotfiles setup often makes it: resolved from the link's
     // directory, not from the process's.
     let link = repo.config().join("settings.json");
+
     fs::create_dir_all(repo.config()).unwrap();
     std::os::unix::fs::symlink("../dotfiles/settings.json", &link).unwrap();
 
@@ -884,9 +934,11 @@ fn a_linked_settings_file_keeps_its_link_and_its_mode() {
         Path::new("../dotfiles/settings.json"),
         "the link is still a link, to the same place"
     );
+
     let stored: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&real).unwrap()).unwrap();
     assert_eq!(stored["settings"], custom_settings());
+
     let mode = fs::metadata(&real).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "the file is as private as before");
 }
@@ -914,6 +966,7 @@ fn pane_widths_are_kept_per_mac_with_their_limits_and_defaults() {
         r#"{"sidebar": 300, "tray": 460, "map": 520}"#,
     );
     assert_eq!(status, StatusCode::OK, "{body}");
+
     // Another window, or the next start, reads the same widths: they are the Mac's, not
     // the project's.
     let other = TempRepo::new("layout-other");
@@ -954,6 +1007,7 @@ fn pane_widths_are_kept_per_mac_with_their_limits_and_defaults() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");
         assert!(reply.contains(words), "{body}: {reply}");
     }
+
     assert_eq!(
         get_json(&site, LAYOUT)["sidebar"],
         300,
@@ -966,6 +1020,7 @@ fn pane_widths_are_kept_per_mac_with_their_limits_and_defaults() {
 fn a_hand_edited_layout_with_a_width_out_of_range_reads_as_the_defaults() {
     let repo = TempRepo::new("layout-hand-edit");
     let site = repo.empty_site();
+
     fs::create_dir_all(repo.config()).unwrap();
     fs::write(
         repo.config().join("layout.json"),
@@ -986,6 +1041,7 @@ fn a_hand_edited_layout_with_a_width_out_of_range_reads_as_the_defaults() {
 fn without_a_configuration_directory_widths_are_the_defaults_and_not_kept() {
     let site = Site::new(None, None, None, no_agents(), quiet());
     assert_eq!(get_json(&site, LAYOUT)["tray"], 320);
+
     let (status, body) = put(
         &site,
         LAYOUT,

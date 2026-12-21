@@ -43,6 +43,7 @@ fn notes_are_stored_in_the_git_dir_and_survive_a_restart() {
         "{}",
         file.display()
     );
+
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(stored["version"], 8);
     assert_eq!(stored["nextId"], 2);
@@ -52,6 +53,7 @@ fn notes_are_stored_in_the_git_dir_and_survive_a_restart() {
     // A new process reads the same file.
     let restarted = repo.site();
     assert_eq!(get_json(&restarted, NOTES), review);
+
     // Read once, the notes are kept while neither the review file nor a file they are on
     // changed: one that cannot be read now, with the same length and time (`chmod` changes
     // neither), is not read again.
@@ -69,6 +71,7 @@ fn notes_are_stored_in_the_git_dir_and_survive_a_restart() {
             review
         );
     }
+
     let review = post_note(&restarted, "src/a.rs", 1, 1, "Second.");
     assert_eq!(
         anchors(&review),
@@ -88,6 +91,7 @@ fn notes_follow_their_text_when_the_file_changes() {
         anchors(&get_json(&site, NOTES)),
         [anchor("N1", 4, 5, "found")]
     );
+
     // Reading never writes, so a hand edit cannot be overwritten by the page refreshing.
     let stored = || -> serde_json::Value {
         serde_json::from_str(&fs::read_to_string(site.repo().unwrap().review_file()).unwrap())
@@ -136,6 +140,7 @@ fn a_note_on_a_repeated_line_is_told_from_its_copies_by_the_lines_around_it() {
         "after": ["", "fn b() {"],
     });
     assert_eq!(review["notes"][0]["context"], context, "{review}");
+
     let stored = || -> serde_json::Value {
         serde_json::from_str(&fs::read_to_string(site.repo().unwrap().review_file()).unwrap())
             .unwrap()
@@ -151,12 +156,14 @@ fn a_note_on_a_repeated_line_is_told_from_its_copies_by_the_lines_around_it() {
         anchors(&get_json(&site, NOTES)),
         [anchor("N1", 7, 7, "found")]
     );
+
     // Every copy moved: two lines above both, so none is on line 3.
     repo.write("src/a.rs", &format!("x\ny\n{two}"));
     assert_eq!(
         anchors(&get_json(&site, NOTES)),
         [anchor("N1", 5, 5, "found")]
     );
+
     // Reading wrote nothing; a write saves where it is and what is around it now.
     assert_eq!(anchors(&stored()), [anchor("N1", 3, 3, "found")]);
     post_note(&site, "src/a.rs", 1, 1, "On x.");
@@ -181,6 +188,7 @@ fn a_review_file_that_cannot_be_read_or_written_is_reported_with_the_next_step()
 
     // review.json is a directory: it exists but cannot be read.
     fs::create_dir_all(&file).unwrap();
+
     let (status, reply) = get(&site, NOTES);
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(reply.contains("cannot read"), "{reply}");
@@ -199,6 +207,7 @@ fn a_review_file_that_cannot_be_read_or_written_is_reported_with_the_next_step()
         permissions.set_readonly(true);
         fs::set_permissions(dir, permissions.clone()).unwrap();
         let (status, reply) = post(&site, NOTES, request);
+
         #[expect(
             clippy::permissions_set_readonly_false,
             reason = "restores write access so the temporary repository can be removed"
@@ -224,6 +233,7 @@ fn notes_written_into_the_file_by_hand_are_read_and_ids_continue_after_them() {
     let site = repo.site();
     let file = site.repo().unwrap().review_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
+
     let by_hand = r#"{"version": 8, "nextId": 1, "notes": [{"id": "N5", "path": "a.txt",
         "target": "lines", "lines": {"start": 2, "end": 2}, "snippet": "y",
         "body": "From a script.", "anchor": "found", "state": {"kind": "open"},
@@ -243,10 +253,12 @@ fn notes_written_into_the_file_by_hand_are_read_and_ids_continue_after_them() {
         anchors(&review),
         [anchor("N5", 2, 2, "found"), anchor("N6", 1, 1, "found")]
     );
+
     // The next id the script wrote was below its note's: the write that added N6 keeps the
     // one after it.
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(stored["nextId"], 7);
+
     // Nothing was remembered from it: written with no `memory`.
     assert_eq!(stored["notes"][0].get("memory"), None, "{stored}");
 }
@@ -285,12 +297,14 @@ fn bad_note_requests_are_refused_and_nothing_is_written() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{request}: {reply}");
         assert!(reply.contains(expected), "{request}: {reply}");
     }
+
     assert!(!site.repo().unwrap().review_file().exists());
 
     // Lines past the end hold none of the shown text: the file changed since it was shown.
     let (status, reply) = post(&site, NOTES, &new_note("a.txt", 2, 3, "y\nz", "b"));
     assert_eq!(status, StatusCode::CONFLICT, "{reply}");
     assert!(reply.contains("select the lines again"), "{reply}");
+
     // So did one deleted, no longer text, or grown past what is read since it was shown.
     repo.write("binary.bin", "x\n");
     fs::write(repo.root.join("binary.bin"), [0xff, 0xfe, b'\n']).unwrap();
@@ -305,6 +319,7 @@ fn bad_note_requests_are_refused_and_nothing_is_written() {
         assert_eq!(status, StatusCode::CONFLICT, "{path}: {reply}");
         assert!(reply.contains("select the lines again"), "{path}: {reply}");
     }
+
     assert!(!site.repo().unwrap().review_file().exists());
 
     assert_eq!(put(&site, NOTES, "").0, StatusCode::METHOD_NOT_ALLOWED);
@@ -317,7 +332,9 @@ fn a_note_s_text_is_edited_in_place_and_a_blank_or_unknown_one_is_refused() {
     let site = repo.site();
     post_note(&site, "a.txt", 1, 1, "one");
     post_note(&site, "a.txt", 2, 2, "two");
+
     let file = site.repo().unwrap().review_file();
+
     assert_eq!(
         post(&site, &format!("{NOTES}/resolve?id=N2"), "").0,
         StatusCode::OK
@@ -387,6 +404,7 @@ fn a_note_s_text_is_edited_in_place_and_a_blank_or_unknown_one_is_refused() {
         assert_eq!(got, status, "{uri} {body}: {reply}");
         assert!(reply.contains(why), "{uri} {body}: {reply}");
     }
+
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         before,
@@ -411,17 +429,20 @@ fn a_deleted_note_is_gone_and_its_id_is_never_given_again() {
         anchors(&review),
         [anchor("N1", 1, 1, "found"), anchor("N3", 3, 3, "found")]
     );
+
     let stored = fs::read_to_string(site.repo().unwrap().review_file()).unwrap();
     assert!(!stored.contains("\"N2\""), "{stored}");
 
     // Once N3, the highest, is gone too, the next note is N4: a page still holding N3 finds
     // no note, not a newer one.
     delete(&site, &format!("{NOTES}?id=N3"));
+
     let review = post_note(&site, "a.txt", 2, 2, "again");
     assert_eq!(
         anchors(&review),
         [anchor("N1", 1, 1, "found"), anchor("N4", 2, 2, "found")]
     );
+
     let (status, body) = delete(&site, &format!("{NOTES}?id=N3"));
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
@@ -435,10 +456,12 @@ fn a_note_is_resolved_with_its_run_and_reopened_to_where_it_was() {
     post_note(&site, "a.txt", 2, 2, "two");
     send(&site, &["N1"]);
     wait_for(&site, &nudges, "ended");
+
     let change = |action: &str, id: &str| {
         let (status, body) = post(&site, &format!("{NOTES}/{action}?id={id}"), "");
         assert_eq!(status, StatusCode::OK, "{action} {id}: {body}");
         let review: serde_json::Value = serde_json::from_str(&body).unwrap();
+
         review["notes"]
             .as_array()
             .unwrap()
@@ -446,6 +469,7 @@ fn a_note_is_resolved_with_its_run_and_reopened_to_where_it_was() {
             .map(|note| note["state"].clone())
             .collect::<Vec<_>>()
     };
+
     let open = serde_json::json!({ "kind": "open" });
     let resolved_after_r1 = serde_json::json!({ "kind": "resolved", "run": "R1" });
     let resolved = serde_json::json!({ "kind": "resolved" });
@@ -469,6 +493,7 @@ fn a_note_is_resolved_with_its_run_and_reopened_to_where_it_was() {
     let (status, body) = send(&site, &["N2"]);
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("N2 is resolved: reopen it"), "{body}");
+
     let repo = site.repo().unwrap();
     notes::mark_sent(
         &repo,
@@ -498,6 +523,7 @@ fn a_note_is_resolved_with_its_run_and_reopened_to_where_it_was() {
         [sent, open],
         "reopening an open note changes nothing"
     );
+
     let stored: serde_json::Value =
         serde_json::from_slice(&fs::read(site.repo().unwrap().review_file()).unwrap()).unwrap();
     assert_eq!(stored["version"], 8);
@@ -509,15 +535,18 @@ fn changing_a_missing_or_malformed_id_says_so_and_changes_nothing() {
     repo.write("a.txt", "x\n");
     let site = repo.site();
     post_note(&site, "a.txt", 1, 1, "one");
+
     let file = site.repo().unwrap().review_file();
     let before = fs::read_to_string(&file).unwrap();
 
     let (status, body) = delete(&site, &format!("{NOTES}?id=N9"));
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("there is no note N9"), "{body}");
+
     let (status, body) = delete(&site, &format!("{NOTES}?id=nine"));
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("note id \"nine\""), "{body}");
+
     let (status, _) = delete(&site, NOTES);
     assert_eq!(status, StatusCode::BAD_REQUEST);
     for (uri, status) in [
@@ -529,6 +558,7 @@ fn changing_a_missing_or_malformed_id_says_so_and_changes_nothing() {
     ] {
         assert_eq!(post(&site, &uri, "").0, status, "{uri}");
     }
+
     for action in ["resolve", "reopen"] {
         assert_eq!(
             get(&site, &format!("{NOTES}/{action}?id=N1")).0,
@@ -547,6 +577,7 @@ fn a_broken_review_file_is_reported_and_never_overwritten() {
     let site = repo.site();
     let file = site.repo().unwrap().review_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
+
     let note = r#"{"id":"N1","path":"a.txt","target":"lines","lines":{"start":1,"end":1},
         "snippet":"x","body":"b","anchor":"found","state":{"kind":"open"},"intent":"change"}"#;
     let holding = |notes: &str| format!(r#"{{"version": 8, "nextId": 2, "notes": [{notes}]}}"#);
@@ -650,6 +681,7 @@ fn a_note_s_broken_context_is_reported_and_the_file_never_overwritten() {
     let site = repo.site();
     let file = site.repo().unwrap().review_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
+
     let note = r#"{"id":"N1","path":"a.txt","target":"lines","lines":{"start":1,"end":1},
         "snippet":"x","body":"b","anchor":"found","state":{"kind":"open"},"intent":"change"}"#;
     let with = |context: &str| {
@@ -685,9 +717,11 @@ fn a_note_s_broken_context_is_reported_and_the_file_never_overwritten() {
     for (contents, expected) in &cases {
         let contents = contents.as_str();
         fs::write(&file, contents).unwrap();
+
         let (status, reply) = get(&site, NOTES);
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{contents}");
         assert!(reply.contains(*expected), "{contents}: {reply}");
+
         let (status, _) = post(&site, NOTES, &new_note("a.txt", 1, 1, "x", "b"));
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{contents}");
         assert_eq!(
@@ -705,6 +739,7 @@ fn a_review_with_the_highest_id_refuses_another_note_and_is_left_alone() {
     let site = repo.site();
     let file = site.repo().unwrap().review_file();
     fs::create_dir_all(file.parent().unwrap()).unwrap();
+
     let full = r#"{"version": 8, "nextId": 1, "notes": [{"id": "N4294967295", "path": "a.txt",
         "target": "lines", "lines": {"start": 1, "end": 1}, "snippet": "x", "body": "b",
         "state": {"kind": "open"}, "intent": "change"}]}"#;
@@ -763,6 +798,7 @@ fn a_note_goes_where_its_shown_text_is_when_the_file_changed_meanwhile() {
 
     // The page showed `b` on line 2; two lines were added above before the save.
     repo.write("a.txt", "new\nnew\na\nb\nc\n");
+
     let (status, reply) = post(&site, NOTES, &new_note("a.txt", 2, 2, "b", "On b."));
     assert_eq!(status, StatusCode::OK, "{reply}");
     let review: serde_json::Value = serde_json::from_str(&reply).unwrap();
@@ -771,6 +807,7 @@ fn a_note_goes_where_its_shown_text_is_when_the_file_changed_meanwhile() {
 
     // Two copies, neither where it was shown: the note is refused rather than guessed.
     repo.write("a.txt", "b\nx\nx\nb\n");
+
     let (status, reply) = post(&site, NOTES, &new_note("a.txt", 2, 2, "b", "On b."));
     assert_eq!(status, StatusCode::CONFLICT, "{reply}");
 }
@@ -815,6 +852,7 @@ fn a_change_gives_up_on_a_lock_another_process_keeps_and_names_it() {
     repo.write("a.txt", "x\n");
     let lock_file = repo.root.join(".git/postil/review.lock");
     fs::create_dir_all(lock_file.parent().unwrap()).unwrap();
+
     // A lock on a file of its own, as another process's would be: `flock` locks belong to
     // the open file, so this one conflicts with the request's in the same process.
     let held = fs::File::create(&lock_file).unwrap();
@@ -830,6 +868,7 @@ fn a_change_gives_up_on_a_lock_another_process_keeps_and_names_it() {
             .unwrap();
         drop(sender.send(post(&site, NOTES, &new_note("a.txt", 1, 1, "x", "Hi."))));
     });
+
     let (status, reply) = replies
         .recv_timeout(Duration::from_secs(60))
         .expect("a reply within 60 s: the request thread panicked, or it waited on the lock");
@@ -890,6 +929,7 @@ fn notes_on_a_whole_file_or_folder_are_stored_beside_line_notes() {
 
     post_note(&site, "src/a.rs", 1, 1, "On a line.");
     post_path_note(&site, "src", "folder", "  Split this module.\n");
+
     let review = post_path_note(&site, "README.md", "file", "Document the flag.");
     assert_eq!(
         targets(&review),
@@ -927,6 +967,7 @@ fn a_file_or_folder_note_is_lost_while_its_path_is_gone_or_of_another_kind() {
 
     fs::rename(repo.root.join("src/acp"), repo.root.join("src/protocol")).unwrap();
     fs::remove_file(repo.root.join("b.rs")).unwrap();
+
     // A folder where the file was is not the file the note is on.
     fs::create_dir(repo.root.join("b.rs")).unwrap();
     assert_eq!(
@@ -955,9 +996,11 @@ fn a_symlink_takes_a_file_note_wherever_it_points_as_the_file_list_shows_it() {
     repo.write("src/a.rs", "a\n");
     std::os::unix::fs::symlink("src", repo.root.join("link")).unwrap();
     std::os::unix::fs::symlink("gone", repo.root.join("dangling")).unwrap();
+
     let site = repo.site();
 
     post_path_note(&site, "link", "file", "Point elsewhere.");
+
     let review = post_path_note(&site, "dangling", "file", "Remove.");
     assert_eq!(
         targets(&review),
@@ -966,6 +1009,7 @@ fn a_symlink_takes_a_file_note_wherever_it_points_as_the_file_list_shows_it() {
             target("N2", "dangling", "file", "found"),
         ]
     );
+
     let (status, reply) = post(&site, NOTES, &path_note("link", "folder", "b"));
     assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
     assert!(reply.contains("link is not a folder"), "{reply}");
@@ -975,8 +1019,10 @@ fn a_symlink_takes_a_file_note_wherever_it_points_as_the_file_list_shows_it() {
 fn a_file_or_folder_note_on_a_path_of_another_kind_or_none_is_refused() {
     let repo = TempRepo::new("notes-path-bad");
     repo.write("src/a.rs", "a\n");
+
     // Neither a file nor a folder.
     make_fifo(&repo.root.join("pipe"));
+
     let site = repo.site();
 
     let cases = [
@@ -1017,6 +1063,7 @@ fn a_file_or_folder_note_on_a_path_of_another_kind_or_none_is_refused() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{request}: {reply}");
         assert!(reply.contains(expected), "{request}: {reply}");
     }
+
     assert!(!site.repo().unwrap().review_file().exists());
 }
 
@@ -1036,6 +1083,7 @@ fn a_new_note_that_took_a_deleted_note_s_id_is_not_marked_sent_by_the_old_run() 
     repo.write("b.txt", "b\n");
     let (site, _nudges) = run_site(&repo, "plain");
     post_note(&site, "a.txt", 1, 1, "one");
+
     // Sent as N1 on a.txt; deleted before the agent took the turn, and a new N1 written.
     let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\none";
     let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
@@ -1054,6 +1102,7 @@ fn a_new_note_on_a_path_that_starts_the_deleted_note_s_path_is_not_marked_sent()
     repo.write("a", "x\n");
     let (site, _nudges) = run_site(&repo, "plain");
     post_note(&site, "a.txt", 1, 1, "one");
+
     // Sent as N1 on a.txt; deleted, and the new N1 is on `a`, which `a.txt:1` starts with.
     let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\none";
     let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
@@ -1063,6 +1112,7 @@ fn a_new_note_on_a_path_that_starts_the_deleted_note_s_path_is_not_marked_sent()
 
     notes::mark_sent(&site.repo().unwrap(), &["N1".to_owned()], "R1", prompt).unwrap();
     assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
+
     // Quoted as it is, on lines it has since moved from, it is marked sent.
     notes::mark_sent(
         &site.repo().unwrap(),
@@ -1082,6 +1132,7 @@ fn a_note_from_a_diff_of_a_file_with_crlf_endings_is_placed_and_kept_without_the
     let repo = TempRepo::new("notes-crlf");
     repo.write("a.txt", "one\r\ntwo\r\nthree\r\n");
     let site = repo.site();
+
     // The Changes view splits the diff on `\n`, so each line it shows keeps its `\r`.
     let request = new_note("a.txt", 2, 3, "two\r\nthree\r", "Join these.");
     let (status, reply) = post(&site, NOTES, &request);
@@ -1092,6 +1143,7 @@ fn a_note_from_a_diff_of_a_file_with_crlf_endings_is_placed_and_kept_without_the
 
     // A last line with no newline keeps the `\r` it ends with, as the page shows it.
     repo.write("b.txt", "one\r\ntwo\r");
+
     let request = new_note("b.txt", 2, 2, "two\r", "On the last.");
     let (status, reply) = post(&site, NOTES, &request);
     assert_eq!(status, StatusCode::OK, "{reply}");
@@ -1106,6 +1158,7 @@ fn a_new_note_on_the_deleted_note_s_file_is_not_marked_sent_unless_its_lines_wer
     repo.write("a.txt", "one\ntwo\nthree\n");
     let (site, _nudges) = run_site(&repo, "plain");
     post_note(&site, "a.txt", 1, 1, "one");
+
     // Sent as N1 on a.txt:1; deleted, and the new N1 is on another line of the same file.
     let prompt = "These are review notes.\n\n[N1] a.txt:1\n> one\nfix\n";
     let (status, body) = delete(&site, &format!("{NOTES}?id=N1"));
@@ -1118,9 +1171,11 @@ fn a_new_note_on_the_deleted_note_s_file_is_not_marked_sent_unless_its_lines_wer
     };
     mark(prompt);
     assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
+
     // Only some of its lines quoted is not it either.
     mark("\n[N1] a.txt:2-3\n> two\nfix\n");
     assert_eq!(states(&site), [serde_json::json!({ "kind": "open" })]);
+
     // Quoted whole, lost since or not, it is.
     mark(
         "\n[N1] a.txt:2-3\n(These lines are no longer in the file; they were:)\n> two\n> three\nfix\n",
@@ -1137,12 +1192,16 @@ fn a_same_length_edit_within_the_volume_s_time_resolution_is_not_served_from_the
     repo.write("a.txt", "x\n");
     let site = repo.site();
     post_note(&site, "a.txt", 1, 1, "teh");
+
     let file = site.repo().unwrap().review_file();
+
     assert_eq!(get_json(&site, NOTES)["notes"][0]["body"], "teh");
+
     let modified = fs::metadata(&file).unwrap().modified().unwrap();
 
     let (status, body) = patch(&site, &format!("{NOTES}?id=N1"), r#"{"body": "the"}"#);
     assert_eq!(status, StatusCode::OK, "{body}");
+
     // As a volume with times in whole seconds would leave it: same time, same length.
     fs::File::options()
         .write(true)

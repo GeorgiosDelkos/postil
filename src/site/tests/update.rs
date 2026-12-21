@@ -41,11 +41,14 @@ fn nothing_is_installed_or_relaunched_without_an_update() {
         let uri = format!("postil://localhost/api/update/{route}");
         let (status, body) = post(&site, &uri, "");
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{route}: {body}");
+
         let (status, _) = get(&site, &uri);
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{route}");
     }
+
     let (status, _) = get(&site, "postil://localhost/api/update/check");
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+
     let (status, _) = post(&site, "postil://localhost/api/update", "");
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     for none in ["api/update/other", "api/updates", "api/update/"] {
