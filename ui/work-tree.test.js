@@ -105,6 +105,7 @@ describe("buildWorkTree", () => {
   it("says what became of a finished thread's changes", () => {
     const ended = (id) => ({ id, agent: "Claude", status: "ended", endReason: "end_turn" });
     const state = { R1: "applied", R2: "discarded", R3: "open" };
+
     // Merging a pull request ends its thread as discarded.
     const pulls = { R5: "merged", R6: "closed" };
     const runIndex = [

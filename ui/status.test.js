@@ -62,6 +62,7 @@ test("a note's run is the one it was sent in, or the live run carrying it", () =
   assert.equal(runOf(open("N3"), runs, [r2]), null, "not in the run");
   assert.equal(runOf(open("N2"), runs, [run("R2", "ended", [], ["N2"])]), null, "a refused turn");
   assert.equal(runOf(sent("N1", "R9"), runs, [r2]), null, "not read yet");
+
   // Threads run side by side: a note of an older run under way shows that run, not the latest.
   const r3 = run("R3", "running", [], ["N3"]);
   assert.equal(runOf(open("N2"), runs, [r2, r3]), r2);
@@ -114,6 +115,7 @@ test("the changes view follows its thread to the latest turn, and once more as i
   assert.equal(threadTip("R9", "R9", [r7]), null, "a run not read");
   const followed = threadTip("R7", "R7", [r7]);
   assert.equal(followTip(followed, [r7]), null, "nothing new");
+
   // A follow-up starts: the view goes to it, and once more as it ends.
   const live = followTip(followed, [r7, follow("R8", "R7", "running")]);
   assert.deepEqual(live, { from: "R7", to: "R8", settled: false });
@@ -129,6 +131,7 @@ test("the changes view follows its thread to the latest turn, and once more as i
     to: "R8",
     settled: true,
   });
+
   // A review of the thread is no turn of it.
   const review = { ...run("R8", "running"), review: { of: "R7", reviewer: 1, reviewers: 1 } };
   assert.equal(followTip(followed, [r7, review]), null);
@@ -399,6 +402,7 @@ test("an ask's dialog is drawn again as its answer streams, and on an undone edi
     drawn,
     "the notice above the answer",
   );
+
   // A change note's dialog shows only the agent's line about it, not the reply.
   const change = sent("N1", "R1");
   const changeKey = (entries) =>
@@ -515,11 +519,13 @@ test("a turn's part of the key is kept per view of the run, and a newer view has
   const drawn = threadKey([before, first]);
   assert.equal(threadKey([before, first]), drawn, "the same views, drawn again");
   assert.equal(JSON.parse(drawn).length, 2, "one part per turn");
+
   // The store makes a new view with each fetch (run-store.js); the one before it is not changed.
   const grown = { ...first, entries: [...first.entries, { ...edit, status: "completed" }] };
   assert.notEqual(threadKey([before, grown]), drawn, "more entries");
   assert.notEqual(threadKey([before, { ...first, status: "waiting" }]), drawn, "another status");
   assert.notEqual(threadKey([before, { ...first, problem: "undone" }]), drawn, "a problem");
+
   // Why a follow-up's earlier conversation was not reopened (src/run/resume.rs).
   const notice = "Sent to a new Fake with the thread so far: the earlier conversation could not be";
   assert.notEqual(
@@ -539,6 +545,7 @@ test("a review reads a stage's log anew when the log grows", () => {
   const start = [said("Reading")];
   const proposer = stage("R2", 1, "running", start);
   assert.deepEqual(reviewOf("R1", [proposer]).findings, []);
+
   // A log that grows is a new list beginning with the old one's entries.
   const found = [...start, { kind: "findings", findings: [finding], problem: null }];
   const waiting = reviewOf("R1", [stage("R2", 1, "ended", found)]);
@@ -638,6 +645,7 @@ test("the report block the server read is left out of the reply, and only it", (
     "N1: done\n\nThen I ran the linter.",
     "text after the block stays",
   );
+
   // An example the agent showed before its report stays, whatever its shape.
   const config = fenced('{"port": 80}');
   assert.equal(
@@ -685,6 +693,7 @@ test("the pull request an agent wrote is drawn once, as its title and text, not 
   assert.equal(replyShown(ran([pull])), `${drawn}\n\n${report}`, "the report stays");
   const found = reportEntry({ steps: [], checks: [], cut: 0, block: report });
   assert.equal(replyShown(ran([pull, found])), drawn, "both blocks are gone");
+
   // A block the reply holds only inside a line is not the one read.
   const inline = streaming("R1", "ended", [said(`See ${block} there.`), pull]);
   assert.equal(replyShown(inline), `See ${block} there.`);
@@ -846,6 +855,7 @@ test("a thread's summary counts the steps of every turn, as Steps does, and says
   assert.deepEqual(runSummary(second, null, [first, second]).facts, [
     { label: "3 steps in 2 turns", tone: "idle" },
   ]);
+
   // A request still open shows above the tabs, not as a step; one answered is a step.
   const asked = { kind: "permission", request: 1, title: "Edit a.rs", options: [] };
   const waiting = run("R3", "waiting", [asked]);

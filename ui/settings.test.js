@@ -77,6 +77,7 @@ test("a change of the window's look asks neither a check of the analysis nor a H
       workflow: false,
     });
   }
+
   const reviewers = removeReviewer(before, 0).settings;
   assert.deepEqual(settingsEffects(before, reviewers), { analyzer: false, workflow: true });
   const analyzer = setAnalyzer(before, "Grok").settings;
@@ -278,6 +279,7 @@ test("a model select never drops the saved model, and says when the agent stoppe
     ]);
     assert.deepEqual(modelSelectOptions(report, null), [["", "Agent default"]]);
   }
+
   const none = { status: "ready", current: "m", options: [] };
   assert.deepEqual(modelSelectOptions(none, "pro").at(-1), ["pro", "pro (not offered)"]);
 });
@@ -555,6 +557,7 @@ class FakeNode {
       const found = matches(child) ? child : child.querySelector(selector);
       if (found) return found;
     }
+
     return null;
   }
 
@@ -621,6 +624,7 @@ test("a saved change is applied to the page, though the dialog showed it before 
     dialogEl.querySelector('[data-key="theme-dark"]').click();
     await settled();
     assert.deepEqual(applied, ["system", "dark"]);
+
     // A reply that changes nothing applies nothing.
     await dialog.load();
     assert.deepEqual(applied, ["system", "dark"]);
@@ -649,6 +653,7 @@ test("a check of hippius-mem is followed to its end after the dialog closes", (t
     await settled();
     assert.equal(asked.length, 2, "asked again with the dialog closed");
     assert.deepEqual(states, [true, false]);
+
     // Its end is the last ask.
     t.mock.timers.tick(SCAN_POLL_MS);
     await settled();
@@ -676,10 +681,12 @@ test("Autopilot's rules are chosen while it is off, and turning it on keeps them
     ]) {
       assert.equal(control(key).disabled, false, key);
     }
+
     for (const key of ["autopilot-review-prs", "autopilot-plan-issues", "autopilot-fix-ci"]) {
       control(key).click();
       await settled();
     }
+
     assert.equal(view.settings.autopilot.enabled, false, "a rule turns nothing on");
     assert.equal(view.settings.autopilot.autoReviewPrs, false);
 

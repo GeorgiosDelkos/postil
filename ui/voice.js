@@ -50,11 +50,13 @@ const TRAILING_PUNCT = /[.,!?;:"'()[\]{}]+$/;
 // reads "open app js", which still finds app.js: the file search ignores spaces (ui/fuzzy.js).
 export function normalize(transcript) {
   if (typeof transcript !== "string") return "";
+
   const cleaned = transcript
     .trim()
     .replace(/[.,!?;:"'()[\]{}]+/g, " ")
     .toLowerCase();
   if (!cleaned) return "";
+
   return cleaned
     .split(/\s+/)
     .filter(Boolean)
@@ -82,6 +84,7 @@ export function command(transcript, context = {}) {
   // Resolve is the one command allowed while a modal dialog (specifically the note dialog) is open.
   if (norm === "resolve") {
     if (!context.noteDialogOpen) return { type: "noop", reason: "Nothing to resolve." };
+
     return { type: "resolve", label: "Resolve" };
   }
 
@@ -91,15 +94,18 @@ export function command(transcript, context = {}) {
   const fixed = FIXED.get(norm);
   if (fixed) {
     const [type, label, needs, reason] = fixed;
+
     return blockedByDialog() ?? (context[needs] ? { type, label } : { type: "noop", reason });
   }
 
   if (norm === "send") {
     const blocked = blockedByDialog();
     if (blocked) return blocked;
+
     if (!context.sendOpen && !context.canSend) {
       return { type: "noop", reason: "Nothing to send." };
     }
+
     return {
       type: "send",
       confirm: Boolean(context.sendOpen),
@@ -110,6 +116,7 @@ export function command(transcript, context = {}) {
   if (norm.startsWith("note ")) {
     const text = extractAfterPrefix(transcript, /^[.,!?;:"'()[\]{}\s]*note\b[\s,.:;!?-]*/i);
     if (!text) return null;
+
     return (
       blockedByDialog() ??
       (context.hasTarget
@@ -121,6 +128,7 @@ export function command(transcript, context = {}) {
   if (norm.startsWith("ask ")) {
     const text = extractAfterPrefix(transcript, /^[.,!?;:"'()[\]{}\s]*ask\b[\s,.:;!?-]*/i);
     if (!text) return null;
+
     return (
       blockedByDialog() ??
       (context.hasTarget
@@ -132,6 +140,7 @@ export function command(transcript, context = {}) {
   if (norm.startsWith("open ")) {
     const query = norm.slice("open ".length).trim();
     if (!query) return null;
+
     return (
       blockedByDialog() ??
       (context.projectOpen
@@ -146,6 +155,7 @@ export function command(transcript, context = {}) {
       .replace(TRAILING_PUNCT, "")
       .trim();
     if (!name) return null;
+
     return (
       blockedByDialog() ??
       (context.projectOpen

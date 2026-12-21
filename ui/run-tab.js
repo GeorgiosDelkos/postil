@@ -25,10 +25,13 @@ const DOT_CLASSES = { attention: "", busy: "live", failed: "is-critical" };
 // `dotEl` the tab and its light. `pipelines()` gives the lanes (plan-gate.js).
 export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelines }) {
   let clock = null;
+
   // The tray header's nodes, `{ key, title, stop }`, built by `renderHeader`.
   let header = null;
+
   // When Stop starts to end the agent, by this page's clock; null unless it is stopping.
   let forceAt = null;
+
   // The drawn cards by key, each with the signature it was drawn from: a card whose
   // signature is unchanged keeps its node.
   let views = new Map();
@@ -42,6 +45,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
     const run = store.run();
     if (!isLive(run)) return Promise.resolve();
     if (run.status === "cancelling" && !forceable()) return Promise.resolve();
+
     return store.stop(run.id);
   }
 
@@ -63,6 +67,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       drawnRun = run?.id ?? null;
       forceAt = null;
     }
+
     renderStatus();
     renderHeader();
     const ids = store.ids();
@@ -78,6 +83,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
         const key = `question:${live.id}:${question.request}`;
         wanted.push([key, question.message, () => needsYouCard(live, question)]);
       }
+
       for (const item of items) {
         if (item.type !== "permission" || item.answer !== undefined) continue;
         const key = `permission:${live.id}:${item.request}`;
@@ -88,6 +94,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
         ]);
       }
     }
+
     // Reviewers' runs show inside the run they review, and follow-ups inside the run they follow,
     // not here. An analysis run is not a run of notes: the map shows it (8.3); nor is a memory
     // draft, whose dialog is the Remember dialog (memory-dialog.js). A run not read yet is left out
@@ -113,13 +120,16 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       // An open dialog draws again, as after any other update: it may show a run this tab does
       // not list, such as an analysis.
       dialog.draw();
+
       return;
     }
+
     // A question alone, of an analysis run, has no runs to name.
     if (shown.length > 0) {
       const label = shown.length === 1 ? "Run" : `Runs · ${shown.length}`;
       wanted.push(["label", label, () => el("div", "run-label", label)]);
     }
+
     for (const { id, root: view, latest } of shown) {
       const checks = view ? checksOf(latest) : null;
       const work = view ? runWork(view, pipelines()) : "";
@@ -135,9 +145,11 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       const drawn = views.get(key);
       const node = drawn?.sig === sig ? drawn.node : build();
       next.set(key, { sig, node });
+
       return node;
     });
     views = next;
+
     // Only nodes out of place move.
     nodes.forEach((node, index) => {
       if (panelEl.childNodes[index] !== node) {
@@ -162,6 +174,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       el("span", "run-chevron", "›"),
     );
     button.addEventListener("click", () => dialog.open({ kind: "run", id: view.id }));
+
     return button;
   }
 
@@ -179,8 +192,10 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       const text = problem ? `Cannot be shown: ${problem}` : "Loading…";
       button.append(el("span", "run-card-text", text));
       if (problem) button.title = problem;
+
       return button;
     }
+
     const more = latest.id === view.id ? "" : `+${latest.id}`;
     const icon = line.tone === "failed" ? "failed" : iconKind(latest);
     button.append(statusIcon(icon), el("span", "run-id", view.id));
@@ -194,12 +209,14 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       mark.title = CHECK_TITLES[checks];
       button.append(mark);
     }
+
     button.append(
       el("span", `run-entry-status tone-${line.tone}`, line.word),
       el("span", "run-chevron", "›"),
     );
     button.title = `${latest.id} · ${view.agent} · ${line.text}`;
     button.addEventListener("click", () => dialog.open({ kind: "run", id }));
+
     return button;
   }
 
@@ -222,9 +239,12 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       clock = null;
       header = null;
       headerEl.replaceChildren();
+
       return;
     }
+
     const key = stopKey(run);
+
     // As its card says it: Failed for a run that ended its turn while its stage failed.
     const { text, tone, word: wordText } = runCardLine(run, pipelines());
     const icon = tone === "failed" ? "failed" : iconKind(run);
@@ -241,6 +261,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       };
       headerEl.replaceChildren(header.title, ...(header.stop ? [header.stop.button] : []));
     }
+
     header.title.title = `${run.id} · ${run.agent} · ${text}`;
     const tick = () => {
       if (document.hidden) return;
@@ -254,18 +275,22 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       const word = el("strong", `run-word tone-${tone}`, wordText);
       header.title.replaceChildren(statusIcon(icon), word, header.time);
     }
+
     tick();
     const stopping = isLive(run) && run.status === "cancelling";
     if (!stopping) forceAt = null;
     // The Rust process says how long until it would force the agent, so a reloaded page
     // offers Force stop as soon as the process would act on it.
     else forceAt ??= Date.now() + (run.forceIn ?? 0);
+
     const { stop: button } = header;
     if (!button) {
       clearInterval(clock);
       clock = null;
+
       return;
     }
+
     button.label();
     if (!clock) {
       clock = setInterval(() => {
@@ -309,6 +334,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
       const text = force ? "Force stop" : "Stop";
       if (word.data !== text) word.data = text;
     };
+
     return { button, label };
   }
 

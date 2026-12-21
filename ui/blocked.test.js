@@ -41,6 +41,7 @@ test("what blocks an issue is said by its first blocking issue, linked, and in f
     "Blocked by the label “blocked”, secret#1 (Postil cannot read it, so it counts as open), " +
       "#7 (a GitHub dependency)",
   );
+
   // A new issue whose dependencies no query read is held, with no page to link.
   const unread = {
     source: "dependency",
@@ -93,6 +94,7 @@ test("a blocked issue in Up next says what blocks it and stands after what is re
   const triage = model.byId.get("issue:/web::6").timeline.stages.find((s) => s.id === "triage");
   assert.equal(triage.actionHint, "Start anyway →");
   assert.ok(triage.chips.some((chip) => chip.label === "Blocked"));
+
   // Once work on it began, it no longer says so in Up next.
   const started = buildUnifiedHubModel({
     hubView: {

@@ -115,6 +115,7 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
       discard,
       save,
     );
+
     return foot;
   }
 
@@ -124,6 +125,7 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
   async function submit(input, why, dictation = null) {
     const current = writing;
     if (!current || current.saving) return;
+
     const typed = input.value;
     dictation?.cancel();
     input.value = typed;
@@ -132,9 +134,12 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
     if (!text) {
       fail(why, asks ? "Write the question first." : "Write the note first.");
       input.focus();
+
       return;
     }
+
     current.saving = true;
+
     // What is saved is what the box shows: it takes no more typing until the reply, and the
     // button says the request is under way.
     const button = dialogEl.querySelector(".path-note-save");
@@ -150,11 +155,14 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
       input.readOnly = false;
       if (button) button.disabled = false;
     }
+
     if (failure) {
       if (writing === current) fail(why, failure);
       else report(`${asks ? "Not asked" : "Note not saved"}: ${failure}`);
+
       return;
     }
+
     if (writing === current) dialogEl.close();
   }
 
@@ -167,12 +175,15 @@ export function pathNoteDialog(dialogEl, { add, ask, uncommitted, openSend, repo
   // projects) first sends the engineer back to it. Returns whether there is one.
   function holdDraft(action) {
     if (!dialogEl.open) return false;
+
     const input = dialogEl.querySelector(".path-note-input");
     if (!input?.value.trim()) return false;
+
     const draft =
       writing?.intent === "ask" ? "Ask or discard this question" : "Save or discard this note";
     fail(dialogEl.querySelector(".note-dialog-why"), `${draft} before ${action}.`);
     input.focus();
+
     return true;
   }
 

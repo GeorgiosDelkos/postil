@@ -14,12 +14,15 @@
 export function questionFields(schema) {
   const properties = schema?.properties;
   if (!properties || typeof properties !== "object") return [];
+
   const fields = [];
   for (const [key, field] of Object.entries(properties)) {
     if (!field || typeof field !== "object") continue;
+
     const title = typeof field.title === "string" ? field.title : key;
     const description = typeof field.description === "string" ? field.description : "";
     const base = { key, title, description };
+
     // A nullable field lists its type with "null" (`["string", "null"]`): it is read as the
     // other type, and left out when skipped, as any field is.
     const type = Array.isArray(field.type)
@@ -39,12 +42,14 @@ export function questionFields(schema) {
       fields.push({ ...base, kind: "yesno", options: [] });
     }
   }
+
   return fields;
 }
 
 // A field's choices: `oneOf` or `anyOf` entries with a `const`, else a plain `enum`.
 function choices(field) {
   if (!field || typeof field !== "object") return [];
+
   const listed = field.oneOf ?? field.anyOf;
   if (Array.isArray(listed)) {
     // An entry that is no object (an agent's schema may hold anything) is no choice: `in`
@@ -57,9 +62,11 @@ function choices(field) {
         description: typeof option.description === "string" ? option.description : "",
       }));
   }
+
   if (Array.isArray(field.enum)) {
     return field.enum.map((value) => ({ value, title: String(value), description: "" }));
   }
+
   return [];
 }
 

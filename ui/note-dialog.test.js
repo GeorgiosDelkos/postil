@@ -131,6 +131,7 @@ class FakeNode extends EventTarget {
       for (const child of node.children ?? []) visit(child);
     };
     for (const child of this.children) visit(child);
+
     return out;
   }
   getElementsByClassName(names) {
@@ -141,6 +142,7 @@ class FakeNode extends EventTarget {
       for (const child of node.children ?? []) visit(child);
     };
     for (const child of this.children) visit(child);
+
     return out;
   }
 }

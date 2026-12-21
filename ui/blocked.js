@@ -11,13 +11,16 @@
 export function blockerOf(hubItem) {
   const blockers = hubItem?.kind === "issue" ? (hubItem.blockedBy ?? []) : [];
   if (blockers.length === 0) return null;
+
   const issues = blockers.filter((each) => each.source !== "label");
   const named = blockers.map(blockerWords);
   const title = `Blocked by ${named.join(", ")}`;
   const [first] = issues;
   if (!first) return { text: "Blocked", url: null, title };
+
   const more = issues.length > 1 ? ` +${issues.length - 1}` : "";
   const unknown = first.unknown && first.url ? " (unknown)" : "";
+
   return { text: `Blocked by ${first.reference}${unknown}${more}`, url: first.url ?? null, title };
 }
 
@@ -27,6 +30,7 @@ function blockerWords(blocker) {
   // have no page, and hold it all the same.
   if (blocker.unknown && !blocker.url) return `${blocker.reference} (so it is held)`;
   if (blocker.unknown) return `${blocker.reference} (Postil cannot read it, so it counts as open)`;
+
   return blocker.source === "dependency"
     ? `${blocker.reference} (a GitHub dependency)`
     : blocker.reference;

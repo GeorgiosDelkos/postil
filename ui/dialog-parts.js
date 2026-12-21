@@ -26,6 +26,7 @@ export function dialogHeader({
   const right = el("span", "note-dialog-actions");
   right.append(...actions, closeButton(onClose));
   head.append(...lead, heading, el("span", "note-dialog-where", where), right);
+
   return head;
 }
 
@@ -35,6 +36,7 @@ export function dialogSection(label, ...content) {
   const heading = el("div", "note-dialog-label");
   heading.append(el("span", "", label));
   part.append(heading, ...content);
+
   return part;
 }
 
@@ -55,6 +57,7 @@ export function checkRow(check) {
     link.rel = "noopener noreferrer";
     row.append(link);
   }
+
   return row;
 }
 
@@ -78,7 +81,9 @@ export function permissionCard(run, request, answer, label, focusPrefix = null) 
     button.addEventListener("click", () => void answer(run.id, request.request, option.id));
     buttons.append(button);
   }
+
   card.append(buttons);
+
   return card;
 }
 
@@ -89,6 +94,7 @@ export function diffView(diff) {
   for (const line of partLines(diff)) {
     view.append(el("span", line.kind, `${marks[line.kind]}${line.text}\n`));
   }
+
   return view;
 }
 
@@ -121,6 +127,7 @@ export function reviewSection(title, { reviewed, names, busy, start, hintClass }
       : "Not reviewed yet. Add reviewers in Settings.";
     part.append(el("div", hintClass, hint));
   }
+
   return part;
 }
 
@@ -142,6 +149,7 @@ export function reviewButton({ reviewed, candidates, pick, busy, start, redraw }
     : "Pick at least one reviewer";
   button.addEventListener("click", () => {
     if (pick.starting && pick.startingRoot === pick.root) return;
+
     // Once: a second click would only be refused, as a run is then under way.
     const rootAtClick = pick.root;
     pick.starting = true;
@@ -167,6 +175,7 @@ export function reviewButton({ reviewed, candidates, pick, busy, start, redraw }
     redraw();
   });
   group.append(button, more);
+
   return group;
 }
 
@@ -180,8 +189,10 @@ export function keepPick(pick, root, candidates, choices) {
     pick.made = made;
     pick.open = false;
     pick.picked = new Set(candidates.filter((each) => each.picked).map((each) => each.key));
+
     return;
   }
+
   const offered = new Set(candidates.map((each) => each.key));
   pick.picked = new Set([...pick.picked].filter((key) => offered.has(key)));
 }
@@ -212,8 +223,10 @@ export function reviewPicker({ candidates, pick, redraw }) {
     row.append(el("span", "review-picker-role muted", role));
     rows.append(row);
   }
+
   part.append(head, rows);
   if (roles.size === 0) part.append(el("div", "note-dialog-why failed", "Pick one."));
+
   return part;
 }
 
@@ -245,16 +258,20 @@ export function tabBar(tabs, current, choose) {
     } else {
       button.append(el("span", "", tab.label));
     }
+
     if (tab.count) button.append(el("span", "detail-tab-count", String(tab.count)));
     button.addEventListener("click", () => choose(tab.key));
+
     return button;
   });
   bar.addEventListener("keydown", (event) => {
     const by = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
     if (!by) return;
+
     event.preventDefault();
     const at = tabs.findIndex((tab) => tab.key === current);
     const next = tabs[(at + by + tabs.length) % tabs.length];
+
     // Choosing draws the detail again, this bar too: the new tab is found where it was drawn.
     const scope = bar.closest("dialog") ?? bar.parentElement;
     choose(next.key);
@@ -262,6 +279,7 @@ export function tabBar(tabs, current, choose) {
     drawn.find((tab) => tab.offsetParent !== null)?.focus();
   });
   bar.append(...buttons);
+
   return bar;
 }
 
@@ -292,6 +310,7 @@ export function summaryBox({ tone, text, progress, segments, facts }, meta = nul
     fill.style.width = `${Math.round(progress * 100)}%`;
     bar.append(fill);
   }
+
   if (progress !== null) bar.setAttribute("aria-valuenow", String(Math.round(progress * 100)));
   box.append(head, bar);
   if (facts.length) {
@@ -300,6 +319,7 @@ export function summaryBox({ tone, text, progress, segments, facts }, meta = nul
       chips.append(el("span", `run-summary-fact tone-${fact.tone}`, fact.label));
     box.append(chips);
   }
+
   return box;
 }
 
@@ -309,12 +329,15 @@ export function summaryBox({ tone, text, progress, segments, facts }, meta = nul
 // (docs/review-assist.md, "Where read-only agents run"). Null when clean.
 export function askWarning(reply) {
   if (reply.uncommitted === 0) return null;
+
   const warning = el("div", "send-warning");
   if (reply.uncommitted === null) {
     const unknown = `Could not check your working tree for uncommitted changes (${reply.uncommittedError}). The agent reads the last commit.`;
     warning.append(el("div", "", unknown));
+
     return warning;
   }
+
   const changes = reply.uncommitted === 1 ? "1 change" : `${reply.uncommitted} changes`;
   warning.append(
     el(
@@ -328,5 +351,6 @@ export function askWarning(reply) {
       el("div", "", `${reply.uncommittedNoted[0]} is among them: its lines may differ there.`),
     );
   }
+
   return warning;
 }

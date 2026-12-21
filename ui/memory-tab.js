@@ -19,6 +19,7 @@ import {
 // when hippius-mem cannot run.
 export function recallView(reply, { nothing, openMemory, openSettings = null, now = Date.now() }) {
   if (reply.state === "pending") return [el("div", "empty", "Checking team memory…")];
+
   if (reply.state !== "ready") {
     const line = el("div", "empty", replyProblem(reply));
     if (reply.state === "unavailable" && openSettings) {
@@ -27,8 +28,10 @@ export function recallView(reply, { nothing, openMemory, openSettings = null, no
       button.addEventListener("click", () => openSettings());
       line.append(" ", button);
     }
+
     return [line];
   }
+
   const { strong, weak, empty } = partitionPointers(reply.pointers);
   const parts = [];
   if (empty) parts.push(el("div", "empty", nothing));
@@ -41,6 +44,7 @@ export function recallView(reply, { nothing, openMemory, openSettings = null, no
     );
     parts.push(group);
   }
+
   return parts;
 }
 
@@ -53,6 +57,7 @@ function memoryCard(pointer, openMemory, now) {
   head.append(author, el("span", "note-id", memoryAge(pointer.updated, now)));
   button.append(head, el("div", "note-body", pointer.summary));
   button.addEventListener("click", () => openMemory(pointer.id));
+
   return button;
 }
 
@@ -70,6 +75,7 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
     kept.set(key, reply);
     while (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value);
   }
+
   // The recall being asked: `{ key, stop }`.
   let asking = null;
   let shown = false;
@@ -99,20 +105,26 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
 
   function recall() {
     if (!shown) return;
+
     const query = currentFile();
     if (!query) {
       stopAsking();
       panelEl.replaceChildren(el("div", "empty", "Open a file to see what the team recorded."));
+
       return;
     }
+
     const key = keyOf(query);
     const known = kept.get(key);
     if (known) {
       stopAsking();
       draw(known);
+
       return;
     }
+
     if (asking?.key === key) return;
+
     stopAsking();
     let url = `api/memory/recall?path=${encodeURIComponent(query.path)}`;
     if (query.node) url += `&node=${encodeURIComponent(query.node)}`;
@@ -132,6 +144,7 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
   let stopRefresh = null;
   function startRefresh() {
     if (refreshing) return;
+
     refreshing = true;
     refresh.disabled = true;
     status.textContent = "Refreshing…";
@@ -139,6 +152,7 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
       method: "POST",
       onReply: (reply) => {
         if (reply.state === "pending") return;
+
         stopRefresh = null;
         refreshing = false;
         refresh.disabled = false;
@@ -163,6 +177,7 @@ export function memoryTab({ panelEl, headerEl, currentFile, openMemory, openSett
         stopRefresh = null;
         refreshing = false;
         refresh.disabled = false;
+
         // Nothing follows the pull any more, though the process ends it all the same: the
         // header stops saying it runs, and what was kept, which may be older than it, goes.
         status.textContent = "";
@@ -191,17 +206,20 @@ export function runMemory({ openMemory, onSettled }) {
   function replyOf(id) {
     const known = replies.get(id);
     if (known && known.state !== "pending") return known;
+
     if (!asking.has(id)) {
       const stop = pollMemory(`api/memory/recall?run=${encodeURIComponent(id)}`, {
         onReply: (reply) => {
           replies.set(id, reply);
           if (reply.state === "pending") return;
+
           asking.delete(id);
           onSettled();
         },
       });
       asking.set(id, stop);
     }
+
     return known ?? { state: "pending" };
   }
 
@@ -237,10 +255,12 @@ export function findingMemories({ onSettled }) {
     if (known) return known;
     // Only an id as hippius-mem writes them is sent (src/memory.rs, `MemoryId`).
     if (!isMemoryId(id)) return { state: "failed" };
+
     if (!asking.has(id)) {
       const stop = pollMemory(`api/memory?id=${encodeURIComponent(id)}`, {
         onReply: (reply) => {
           if (reply.state === "pending") return;
+
           asking.delete(id);
           replies.set(id, reply);
           onSettled();
@@ -248,6 +268,7 @@ export function findingMemories({ onSettled }) {
       });
       asking.set(id, stop);
     }
+
     return { state: "pending" };
   }
 
@@ -274,5 +295,6 @@ export function findingMemoryLink(id, summary, openMemory) {
   button.title = "Open the team memory this finding names";
   button.setAttribute("data-memory", id);
   button.addEventListener("click", () => openMemory(id));
+
   return button;
 }

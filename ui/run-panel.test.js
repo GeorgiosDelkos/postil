@@ -59,6 +59,7 @@ test("the run panel gives every method its callers use on runs (#358)", () => {
       if (!(name in runs)) missing.push(`${file}: runs.${name}`);
     }
   }
+
   assert.deepEqual([...new Set(missing)], []);
 });
 

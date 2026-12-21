@@ -39,6 +39,7 @@ export function dividers({ onNarrow, mapBeside = true }) {
   async function loadLayout() {
     const response = await fetch("api/layout");
     if (!response.ok) return;
+
     const { defaults, limits, ...layout } = await response.json();
     panes.defaults = defaults;
     panes.limits = limits;
@@ -47,6 +48,7 @@ export function dividers({ onNarrow, mapBeside = true }) {
       $(id).setAttribute("aria-valuemin", String(min));
       $(id).setAttribute("aria-valuemax", String(max));
     }
+
     setLayout(layout, { save: false });
   }
 
@@ -56,6 +58,7 @@ export function dividers({ onNarrow, mapBeside = true }) {
     panes.layout = layout;
     drawLayout();
     if (!save) return;
+
     clearTimeout(panes.saveTimer);
     panes.saveTimer = setTimeout(saveLayout, 300);
   }
@@ -88,9 +91,11 @@ export function dividers({ onNarrow, mapBeside = true }) {
           $(id).setAttribute("aria-valuenow", String(drawn[key]));
         }
       }
+
       setRootProp(root, "--sidebar-drawn-width", `${drawn.sidebar}px`);
       panes.narrow = drawn.narrow;
     }
+
     // The map's divider shows only beside the map; a narrow window shows the map alone.
     $("divider-map").hidden = !panes.mapOpen || panes.narrow;
     if (forceNotify || panes.narrow !== lastNarrow) {
@@ -121,12 +126,14 @@ export function dividers({ onNarrow, mapBeside = true }) {
     let dragX = 0;
     const stop = () => {
       if (panes.dragging !== divider) return;
+
       if (dragRaf !== null) {
         cancelAnimationFrame(dragRaf);
         dragRaf = null;
         const { layout, limits } = panes;
         panes.layout = drag(layout, limits, divider, dragX, innerWidth, options());
       }
+
       panes.dragging = null;
       el.classList.remove("active");
       document.body.classList.remove("resizing");
@@ -134,6 +141,7 @@ export function dividers({ onNarrow, mapBeside = true }) {
     };
     el.addEventListener("pointerdown", (event) => {
       if (event.button !== 0 || !panes.layout) return;
+
       event.preventDefault();
       el.setPointerCapture(event.pointerId);
       panes.dragging = divider;
@@ -144,11 +152,14 @@ export function dividers({ onNarrow, mapBeside = true }) {
       if (panes.dragging !== divider) return;
       // A release outside the window can arrive without a pointerup here.
       if ((event.buttons & 1) === 0) return stop();
+
       dragX = event.clientX;
       if (dragRaf !== null) return;
+
       dragRaf = requestAnimationFrame(() => {
         dragRaf = null;
         if (panes.dragging !== divider) return;
+
         const { layout, limits } = panes;
         const next = drag(layout, limits, divider, dragX, innerWidth, options());
         setLayout(next, { save: false });
@@ -162,6 +173,7 @@ export function dividers({ onNarrow, mapBeside = true }) {
     });
     el.addEventListener("keydown", (event) => {
       if (!panes.layout || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+
       // The arrows move the divider and nothing else; the window's other keys still work here.
       event.preventDefault();
       event.stopPropagation();

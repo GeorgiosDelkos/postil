@@ -103,22 +103,28 @@ export function runDialog({
   // and what it was drawn from, to draw it again only when that changes.
   let detail = null;
   let detailDrawn = null;
+
   // The open question's form, kept while it stays open: a redraw must not drop what the
   // engineer has chosen or typed.
   let asking = null;
+
   // The follow-up box of the thread shown, kept across redraws for the same reason:
   // `{ root, form, update(latest), written(), hasDraft(), hold(action) }`.
   let following = null;
+
   // What the dialog writes in place while the stamp it was drawn from holds: the text the
   // agent streams, and the time. Each writes what is now known of its run.
   let streamed = [];
+
   // The tab a run's dialog shows, kept while it shows the same thread, and the reviewers
   // picked for its next review: `{ root, open, picked }`, `picked` a Set of candidate keys.
   const tab = { root: null, key: "conversation" };
   const pick = { root: null, open: false, picked: new Set() };
+
   // Tracks the Force-stop grace deadline for a cancelling run so the Stop button flips to
   // "Force stop" on time without redrawing on every remaining millisecond.
   let forceState = null;
+
   // The thread record last read for the thread shown, `{ root, record }`: drawn while the
   // store reads it again (`drawDetail`).
   let lastRecord = null;
@@ -142,10 +148,12 @@ export function runDialog({
           drawDetail();
         }, delayMs);
       }
+
       forceState = entry;
     }
     return Date.now() < forceState.at;
   }
+
   // The thread's Memory section: drawn again when its recall comes in. So are the memories the
   // review's findings name, once each summary is read.
   const memory = runMemory({ openMemory, onSettled: () => drawDetail() });
@@ -162,6 +170,7 @@ export function runDialog({
     tab.root = null;
     pick.root = null;
     lastRecord = null;
+
     // Opened again, a thread's buttons are drawn at rest.
     forgetArmed();
   });
@@ -181,8 +190,10 @@ export function runDialog({
   function wantRelatedRuns(id) {
     const index = store.index?.() ?? [];
     if (!index.length) return;
+
     const byId = new Map(index.map((entry) => [entry.id, entry]));
     const parentOf = (entry) => entry?.followUpOf ?? entry?.followUp?.of ?? null;
+
     // Walk up follow-up chain to find thread root.
     let rootId = id;
     const seen = new Set();
@@ -190,7 +201,9 @@ export function runDialog({
       seen.add(rootId);
       rootId = parentOf(byId.get(rootId));
     }
+
     const related = new Set([id, rootId]);
+
     // Walk forward through follow-ups and any review stages of the root.
     let grew = true;
     while (grew) {
@@ -204,6 +217,7 @@ export function runDialog({
         }
       }
     }
+
     for (const rid of related) {
       store.want(rid);
       store.byId(rid);
@@ -255,10 +269,12 @@ export function runDialog({
     // Drawn again, a box an input method composes in would drop the candidate being picked:
     // the redraw waits for the composition's end.
     if (composition.held()) return;
+
     const view = store.byId(detail.id);
     // Not read yet, or not readable: said so, never the run drawn here before, whose buttons
     // would act on it.
     if (!view) return drawPlaceholder(store.failure(detail.id) ?? "Loading…");
+
     let stamp;
     let draw;
     if (detail.kind === "run") {
@@ -275,11 +291,13 @@ export function runDialog({
       const rereading = record === undefined && lastRecord?.root === root.id;
       if (rereading) record = lastRecord.record;
       else if (record !== undefined) lastRecord = { root: root.id, record };
+
       // Another thread opens on its Conversation.
       if (tab.root !== root.id) {
         tab.root = root.id;
         tab.key = "conversation";
       }
+
       const shown = [
         notes,
         reviewKey(review),
@@ -313,6 +331,7 @@ export function runDialog({
       const review = reviewOf(view.id, store.knownViews());
       const finding = review?.findings.find((item) => item.id === detail.finding);
       if (!finding) return drawPlaceholder(`${detail.finding} is not in ${view.id}'s review.`);
+
       stamp = [
         `finding:${view.id}:${finding.id}`,
         JSON.stringify(finding),
@@ -324,6 +343,7 @@ export function runDialog({
       const steps = stepsOf(view);
       const index = steps.findIndex((step) => step.key === detail.key);
       if (index < 0) return drawPlaceholder(`This step is not in ${view.id}.`);
+
       const { item, index: itemIndex } = steps[index];
       // An answer as JSON, compared by its content: a question's is an object, and a fold
       // made from the whole run again (run.js, `foldRun`) builds a new one.
@@ -343,10 +363,13 @@ export function runDialog({
       ];
       draw = () => stepDetail(view, item, index, steps.length, itemIndex);
     }
+
     if (detailDrawn && stamp.every((part, i) => part === detailDrawn[i])) {
       for (const write of streamed) write();
+
       return;
     }
+
     detailDrawn = stamp;
     streamed = [];
     const scroll = detailEl.querySelector(".note-dialog-body")?.scrollTop ?? 0;
@@ -368,6 +391,7 @@ export function runDialog({
   function drawPlaceholder(text) {
     const stamp = ["placeholder", detail.id, detail.kind, text];
     if (detailDrawn && stamp.every((part, i) => part === detailDrawn[i])) return;
+
     detailDrawn = stamp;
     streamed = [];
     const body = el("div", "note-dialog-body");
@@ -378,6 +402,7 @@ export function runDialog({
   function moveStep(by) {
     const view = store.byId(detail.id);
     if (!view) return;
+
     const steps = stepsOf(view);
     const next = steps[steps.findIndex((step) => step.key === detail.key) + by];
     if (next) openDetail({ kind: "step", id: detail.id, key: next.key });
@@ -441,6 +466,7 @@ export function runDialog({
     if (stands.failure && stands.failure !== latest.problem) {
       summary.append(el("div", "run-notice", stands.failure));
     }
+
     if (latest.problem) summary.append(el("div", "run-notice", latest.problem));
     body.append(summary);
     // Analyses and memory drafts take no follow-up (`POST api/run/follow` refuses them), nor
@@ -456,6 +482,7 @@ export function runDialog({
     } else if (!view.review && !view.analysis && !view.remember) {
       body.append(followUpBox(view, latest));
     }
+
     body.append(...actionBar(view, latest, record, review, rereading));
 
     const tabs = detailTabs(view, thread, notes, review, latest);
@@ -485,6 +512,7 @@ export function runDialog({
         ? `${view.id} · ${view.agent}`
         : `${view.id} to ${latest.id} · ${view.agent}`;
     const actions = [];
+
     // Stops the thread's run under way. A second Stop from 3 s after the first ends an agent
     // that did not stop (src/run.rs, "Stopping"); sooner, it is the same request.
     const live = view.review ? (isLive(view) ? view : undefined) : liveOf(view.id);
@@ -523,13 +551,16 @@ export function runDialog({
           act: () => store.stop(live.id),
         });
       }
+
       actions.push(button);
     }
+
     const head = detailHeader(statusIcon(iconKind(latest)), title, status(), actions);
     const where = head.querySelector(".note-dialog-where");
     streamed.push(() => {
       where.textContent = status();
     });
+
     return [head, body];
   }
 
@@ -552,6 +583,7 @@ export function runDialog({
         draw: () => reviewPanel(view, review),
       });
     }
+
     const stepCount = thread.reduce((sum, turn) => sum + stepsOf(turn).length, 0);
     if (stepCount) {
       tabs.push({
@@ -566,6 +598,7 @@ export function runDialog({
           }),
       });
     }
+
     const hasChecks = thread.some((turn) => Boolean(reportOf(turn)?.report?.checks?.length));
     if (hasChecks) {
       tabs.push({
@@ -577,6 +610,7 @@ export function runDialog({
             .filter((part) => part !== null),
       });
     }
+
     const hasPlan = Boolean(foldRun(latest.entries).plan?.length);
     const hasNotes = Boolean(notes.length && !view.analysis);
     const hasMemory = Boolean(memory.view(latest.id));
@@ -589,6 +623,7 @@ export function runDialog({
         draw: () => contextParts(view, notes, latest),
       });
     }
+
     return tabs;
   }
 
@@ -625,6 +660,7 @@ export function runDialog({
         const opening = openingPart(turn);
         if (opening) part.append(opening);
       }
+
       const reply = replyPart(turn, labelled);
       const failure = turn.status === "failed" ? runFailure(turn) : null;
       if (reply) part.append(reply);
@@ -642,6 +678,7 @@ export function runDialog({
           ),
         );
       }
+
       const report = reportNotice(turn);
       if (report) part.append(el("div", "run-notice", report));
       if (turn.memoryNotice) part.append(el("div", "run-notice", turn.memoryNotice));
@@ -649,7 +686,9 @@ export function runDialog({
       if (turn.problem && turn !== latest) part.append(el("div", "run-notice", turn.problem));
       if (part.childElementCount) parts.push(part);
     }
+
     if (!parts.length) parts.push(el("p", "muted", "No reply yet."));
+
     return parts;
   }
 
@@ -672,8 +711,10 @@ export function runDialog({
         row.append(mark, fillInlineMarkdown(el("span"), step.content));
         rows.append(row);
       }
+
       parts.push(section(`Plan · ${progress.done} of ${progress.total}`, rows));
     }
+
     // An analysis carries no notes: its diagrams name it (src/run.rs, `Runner::analyze`).
     if (notes.length && !view.analysis) {
       const noteCards = el("div", "run-cards");
@@ -696,6 +737,7 @@ export function runDialog({
       }
       parts.push(section(notes.length === 1 ? "Note" : `Notes · ${notes.length}`, noteCards));
     }
+
     // What the team recorded about the thread's prompt and changed paths; left out when
     // hippius-mem cannot run here.
     const remembered = memory.view(latest.id);
@@ -704,11 +746,13 @@ export function runDialog({
       cards.append(...remembered);
       parts.push(section("Memory", cards));
     }
+
     if (view.prompt) {
       const pCard = el("div", "hub-insp-desc hub-prose");
       fillMarkdown(pCard, view.prompt);
       parts.push(section("Prompt", pCard));
     }
+
     return parts;
   }
 
@@ -721,6 +765,7 @@ export function runDialog({
     const start = el("span", "run-actions-group");
     const end = el("span", "run-actions-group run-actions-end");
     const parts = [bar];
+
     // A run with no snapshot (it only reads, or taking one failed) has no changes view.
     if (view.entries.some((entry) => entry.kind === "snapshot")) {
       const button = el("button", "button run-detail-changes", "Changes");
@@ -738,6 +783,7 @@ export function runDialog({
       const map = changeMapButton(view, latest);
       if (map) start.append(map);
     }
+
     const reads = readsOnly(view, record);
     // A thread that only reads changed nothing to review (src/run.rs, `Runner::review`), and
     // one applied or discarded takes no more runs.
@@ -757,9 +803,11 @@ export function runDialog({
       );
       if (pick.open) parts.push(reviewPicker(options));
     }
+
     const line = record ? threadLine(view, record, latest, end, rereading) : null;
     if (line) parts.push(line);
     bar.append(start, end);
+
     return bar.textContent || line ? parts : [];
   }
 
@@ -774,8 +822,10 @@ export function runDialog({
     if (readsOnly(root, record)) {
       if (record.state !== "open" && record.state !== "evicted") {
         line.append("Ended.");
+
         return line;
       }
+
       const discard = discardButton(
         root,
         record,
@@ -784,20 +834,26 @@ export function runDialog({
       end.append(discard);
       line.append("It only read: no file changed.");
       if (rereading) saysRereading(line, [discard]);
+
       return line;
     }
+
     // Where it started: no commit to apply, nor for a pull request, which the server refuses.
     const noCommit = Boolean(record.tip) && record.tip === record.fork;
     if (record.state === "applied") {
       // Ended as applied before Apply refused a thread with nothing to write.
       if (noCommit) line.append("Ended: it left no commit, so nothing was applied.");
       else line.append("Applied to your working tree, from", branch());
+
       return line;
     }
+
     if (record.state === "discarded") {
       line.append("Discarded.");
+
       return line;
     }
+
     // Any in-progress pull request work holds the thread, as a run does.
     const work = record.pullRequestWork;
     const busy =
@@ -805,6 +861,7 @@ export function runDialog({
       isLive(store.byId(latest.id) ?? latest) ||
       Boolean(work && work.kind !== "failed");
     const pull = record.pullRequest;
+
     // With nothing to write, Apply is not what to do next: Discard ends the thread. It stays
     // at hand, as in the Runs view, for a commit the engineer made in the worktree, which the
     // record does not know of and the server applies; with none, the server refuses it.
@@ -830,18 +887,22 @@ export function runDialog({
         el("div", "muted", pull.state === "merged" ? "Merged on GitHub" : "Closed on GitHub"),
       );
     }
+
     const notes = [];
     if (record.state === "evicted") {
       notes.push("Its worktree was freed to keep disk space; a follow-up makes it again.");
     } else if (record.skipped?.length) {
       notes.push(`Not given to the worktree: ${record.skipped.join("; ")}`);
     }
+
     if (work && work.kind !== "failed") {
       const label = pullWorkText(work);
       if (label) notes.push(label);
     }
+
     if (work?.kind === "failed") notes.push(work.error);
     for (const note of notes) line.append(el("div", "muted", note));
+
     return line;
   }
 
@@ -872,10 +933,13 @@ export function runDialog({
       } else {
         link.setAttribute("aria-disabled", "true");
       }
+
       link.title = `${pull.url} (${pull.state})`;
       link.append(el("span", `run-thread-state pr-${pull.state}`, pull.state));
+
       return link;
     }
+
     const open = el("button", "button", "Open pull request");
     open.type = "button";
     const noCommit = Boolean(record.tip) && record.tip === record.fork;
@@ -891,6 +955,7 @@ export function runDialog({
         if (!started) open.disabled = false;
       });
     });
+
     return open;
   }
 
@@ -921,6 +986,7 @@ export function runDialog({
       },
       act: () => endWith(root, "discard", [discard, ...others]),
     });
+
     return discard;
   }
 
@@ -930,13 +996,16 @@ export function runDialog({
   function changeMapButton(view, latest) {
     const state = changeMapState();
     if (state === "none") return null;
+
     const button = el("button", "button run-detail-change-map", "Change map");
     button.type = "button";
     if (state === "no-architecture") {
       button.disabled = true;
       button.title = "The map has no Architecture diagram";
+
       return button;
     }
+
     button.title =
       latest.id === view.id
         ? `What ${view.id} touched on the map`
@@ -946,6 +1015,7 @@ export function runDialog({
       detailEl.close();
       showChangeMap(view.id, latest.id);
     });
+
     return button;
   }
 
@@ -955,9 +1025,11 @@ export function runDialog({
   function replyPart(turn, labelled = false) {
     let text = replyShown(turn);
     if (!text) return null;
+
     const view = markdownView(text);
     streamed.push(markdownStream(view, text, () => replyShown(store.byId(turn.id) ?? turn)));
     const who = isLive(turn) ? `${turn.agent} is writing` : `${turn.agent}'s reply`;
+
     return section(labelled ? `${who} · ${turn.id}` : who, view);
   }
 
@@ -967,8 +1039,10 @@ export function runDialog({
   function openingPart(turn) {
     const label = turnLabel(turn);
     if (!label) return null;
+
     const notes = turn.notes ?? [];
     if (!notes.length) return section(label, el("div", "muted", "Context shows the prompt."));
+
     const lines = el("div", "run-turn-notes");
     for (const id of notes) {
       const note = noteOf(id);
@@ -979,6 +1053,7 @@ export function runDialog({
       line.title = line.textContent;
       lines.append(line);
     }
+
     return section(label, lines);
   }
 
@@ -993,9 +1068,11 @@ export function runDialog({
     const of = labelled ? ` · ${turn.id}` : "";
     if (!report && rows.length === 0) return null;
     if (rows.length === 0) return section(`Checks${of}`, el("div", "muted", "No command was run."));
+
     const cards = el("div", "run-cards");
     for (const row of rows) cards.append(checkCard(turn, row));
     const claimed = rows.filter((row) => row.claim !== null).length;
+
     return section(claimed ? `Checks${of} · ${claimed}` : `Commands${of}`, cards);
   }
 
@@ -1016,14 +1093,17 @@ export function runDialog({
     if (!item) {
       const row = el("div", "run-card step run-check");
       row.append(...parts);
+
       return row;
     }
+
     const button = el("button", "run-card step run-check");
     button.type = "button";
     button.append(...parts, el("span", "run-chevron", "›"));
     button.addEventListener("click", () =>
       openDetail({ kind: "step", id: turn.id, key: stepKey(item) }),
     );
+
     return button;
   }
 
@@ -1055,6 +1135,7 @@ export function runDialog({
       form.append(input, actions);
       let target = latest;
       let sending = false;
+
       // Why the draft kept the page from ending (`hold`), until the engineer types again.
       let held = "";
       const update = (next) => {
@@ -1067,14 +1148,17 @@ export function runDialog({
           why.textContent =
             "This thread ended: it takes no follow-up. Copy what you wrote before closing.";
           why.classList.remove("failed");
+
           return;
         }
+
         const busy = busyThread(root.id);
         input.placeholder = readsOnly(root, store.thread(root.id))
           ? `Ask ${next.agent} a follow-up`
           : `Ask ${next.agent} for more, or to change what it did in ${next.id}`;
         button.replaceChildren(`Send to ${next.agent}`, el("kbd", "", "⌘↵"));
         button.disabled = busy !== "" || sending;
+
         // The held message wins: it says why the page did not end, which the engineer asked for.
         // An agent not started here only warns: the engineer may fix why (issue #381).
         why.textContent = held || busy || (notStartedWarning(next) ?? "");
@@ -1098,6 +1182,7 @@ export function runDialog({
         const sent = input.value;
         const text = sent.trim();
         if (!text || button.disabled) return;
+
         sending = true;
         update(target);
         store
@@ -1141,6 +1226,7 @@ export function runDialog({
     // kept: the thread it belongs to is shown again, with the box.
     if (!following.form.isConnected) openDetail({ kind: "run", id: following.root });
     following.hold(action);
+
     return true;
   }
 
@@ -1167,6 +1253,7 @@ export function runDialog({
       const reason = stageReason(stage);
       if (reason) cards.append(el("div", "run-notice", `${stage.id}: ${reason}`));
     }
+
     part.append(cards);
     for (const finding of review.findings) {
       const icon =
@@ -1189,6 +1276,7 @@ export function runDialog({
         findingCards.append(button);
         continue;
       }
+
       // The memory's button goes beside the card, not in it: a button in a button gets both
       // clicks.
       const group = el("div", "run-card-group");
@@ -1200,6 +1288,7 @@ export function runDialog({
       group.append(button, memoryLink);
       findingCards.append(group);
     }
+
     // What they found first, then who found it.
     const found = review.findings.length;
     const parts = [];
@@ -1214,10 +1303,12 @@ export function runDialog({
         ),
       );
     }
+
     parts.push(part);
     for (const notice of review.notices) parts.push(el("div", "run-notice", notice));
     for (const problem of review.problems)
       parts.push(el("div", "run-notice", `A reviewer's findings could not be read: ${problem}`));
+
     return parts;
   }
 
@@ -1242,6 +1333,7 @@ export function runDialog({
       const link = findingMemoryLink(finding.memory, cited.summary(finding.memory), openMemory);
       body.append(section("Team memory", link));
     }
+
     const verdict =
       finding.verdict.text ||
       {
@@ -1252,6 +1344,7 @@ export function runDialog({
       }[finding.verdict.word] ||
       finding.verdict.word;
     body.append(section("Verdict", fillInlineMarkdown(el("div", "run-detail-text"), verdict)));
+
     return [
       detailHeader(null, `${finding.id} · ${finding.verdict.word}`, `review of ${view.id}`),
       body,
@@ -1265,6 +1358,7 @@ export function runDialog({
       button.type = "button";
       button.append(...parts, el("span", "run-chevron", "›"));
       button.addEventListener("click", open);
+
       return button;
     };
     switch (item.type) {
@@ -1280,6 +1374,7 @@ export function runDialog({
           state,
         ]);
         node.title = item.title;
+
         return node;
       }
       case "thought": {
@@ -1295,6 +1390,7 @@ export function runDialog({
             if (preview.textContent !== next) preview.textContent = next;
           }
         });
+
         return card([el("span", "tool-verb", "think"), preview]);
       }
       case "permission": {
@@ -1354,13 +1450,17 @@ export function runDialog({
         }),
       );
       body.append(text);
+
       return [detailHeader(null, "Thinking", view.id), body];
     }
+
     if (item.type === "permission") {
       const chosen = item.options.find((option) => option.id === item.answer);
       body.append(el("div", "run-detail-text", `Answered: ${chosen ? chosen.name : "cancelled"}`));
+
       return [detailHeader(null, item.title, view.id), body];
     }
+
     if (item.type === "question") {
       body.append(markdownView(item.message));
       const content = item.answer?.content;
@@ -1375,15 +1475,19 @@ export function runDialog({
         }
         body.append(section("Your answer", list));
       } else body.append(el("div", "run-detail-text muted", questionState(item)));
+
       return [detailHeader(null, "Question", `${view.id} · ${questionState(item)}`), body];
     }
+
     // A failure or a notice is a step too (`stepsOf`), which ← and → reach from the step
     // beside it though its card opens nothing: it is no tool call, and has only its text.
     if (item.type !== "tool") {
       const failed = item.type === "error";
       body.append(el("div", failed ? "run-error" : "run-notice", item.text));
+
       return [detailHeader(null, failed ? "Failed" : "Notice", view.id), body];
     }
+
     const row = toolRow(item, isLive(view));
     const kind = row.state === "failed" ? "failed" : row.running ? "working" : "addressed";
     const actions = [];
@@ -1398,15 +1502,18 @@ export function runDialog({
       });
       actions.push(show);
     }
+
     // A command's title is the command; a file tool's only repeats the header.
     if (!onFile(item)) body.append(el("pre", "run-detail-command", item.title));
     for (const part of item.output) {
       if (part.type === "diff") body.append(section(part.path, diffView(part)));
       else body.append(el("pre", "tool-output", part.text));
     }
+
     if (item.output.length === 0) {
       body.append(el("div", "run-detail-text muted", row.running ? "Under way…" : "No output."));
     }
+
     return [
       detailHeader(statusIcon(kind), `${capital(row.verb)} ${row.target}`, row.state, actions),
       body,

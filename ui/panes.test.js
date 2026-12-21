@@ -41,6 +41,7 @@ test("the open map takes its room from the tray, then itself, then the file list
   assert.deepEqual(widths(fit(layout(300, 460), limits, 1440, open)), layout(300, 280, 400));
   // 1300: 320 too wide; the tray gives 180, the map 80 down to 320, the file list 60.
   assert.deepEqual(widths(fit(layout(300, 460, 400), limits, 1300, open)), layout(240, 280, 320));
+
   // 1260, the least for all four: every pane at its minimum.
   const least = fit(layout(300, 460, 600), limits, 1260, open);
   assert.deepEqual(least, { sidebar: 200, tray: 280, map: 320, narrow: false });
@@ -157,9 +158,11 @@ test("collapsed tray frees space for sidebar and map across narrow and wide wind
   // With tray collapsed, narrow windows fit map+code side by side without going narrow as early.
   assert.equal(fit(layout(248, 320), limits, 1000, mapOnly).narrow, false);
   assert.equal(fit(layout(248, 320), limits, 1000, open).narrow, true);
+
   // Sidebar can expand wider when tray is closed.
   const fitted = fit(layout(480, 320), limits, 1000, trayClosed);
   assert.equal(fitted.sidebar, 480);
+
   // Dragging and stepping sidebar keep drawn width equal to saved width.
   const dragged = drag(layout(248, 320), limits, "files", 420, 900, trayClosed);
   assert.equal(fit(dragged, limits, 900, trayClosed).sidebar, dragged.sidebar);

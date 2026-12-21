@@ -28,7 +28,9 @@ export function hintPlace(box, size, view) {
   const left = Math.max(GAP, Math.min(view.width - size.width - GAP, middle));
   const over = box.top - size.height - GAP;
   if (over >= GAP) return { left, top: over };
+
   const lowest = Math.max(GAP, view.height - size.height - GAP);
+
   return { left, top: Math.min(box.top + box.height + GAP, lowest) };
 }
 
@@ -39,11 +41,13 @@ export function hints({ root, hintEl }) {
   let held = null;
   let timer = null;
   let watch = null;
+
   // Where the pointer last pressed, until it moves: what the press drew anew under it (the
   // button again, a dialog) has the pointer over it, and nobody asked what it does.
   let pressedAt = null;
   const titled = new MutationObserver(() => {
     if (!held?.target.hasAttribute("title")) return;
+
     // The page named it anew under the pointer.
     const { target, title, label } = held;
     // The name it was lent is of its old title.
@@ -62,12 +66,14 @@ export function hints({ root, hintEl }) {
       target.setAttribute("aria-label", title);
       held.label = true;
     }
+
     titled.takeRecords();
     titled.observe(target, { attributes: true, attributeFilter: ["title"] });
   }
 
   function giveBack() {
     if (!held) return;
+
     titled.disconnect();
     const { target, title, label } = held;
     held = null;
@@ -77,6 +83,7 @@ export function hints({ root, hintEl }) {
 
   function show(target, title) {
     if (!target.isConnected || !title.trim()) return;
+
     const { text, key } = splitHint(title);
     hintEl.replaceChildren(
       el("span", "hover-hint-text", text),
@@ -90,6 +97,7 @@ export function hints({ root, hintEl }) {
     const { left, top } = hintPlace(target.getBoundingClientRect(), size, view);
     hintEl.style.left = `${Math.round(left)}px`;
     hintEl.style.top = `${Math.round(top)}px`;
+
     // An element taken away under a pointer at rest sends no event.
     clearInterval(watch);
     watch = setInterval(() => {
@@ -107,16 +115,20 @@ export function hints({ root, hintEl }) {
     if (pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) > REST) {
       pressedAt = null;
     }
+
     if (event.pointerType !== "mouse" || held?.target.contains(event.target)) {
       const inner = event.target.closest?.("[title]");
       if (!inner || !held || !held.target.contains(inner)) return;
     }
+
     hide();
     giveBack();
     const target = event.target.closest?.("[title]");
     if (!target) return;
+
     take(target);
     if (pressedAt) return;
+
     timer = setTimeout(() => held && show(held.target, held.title), DELAY_MS);
   });
   root.addEventListener("pointerout", (event) => {
@@ -128,6 +140,7 @@ export function hints({ root, hintEl }) {
     hide();
     const target = event.target;
     if (!root.classList.contains("keyboard-input")) return;
+
     const title = held?.target === target ? held.title : target.getAttribute?.("title");
     if (title) timer = setTimeout(() => show(target, title), DELAY_MS);
   });
@@ -141,5 +154,6 @@ export function hints({ root, hintEl }) {
   for (const end of ["pointerdown", "keydown", "wheel", "focusout"]) {
     root.addEventListener(end, hide, { capture: true, passive: true });
   }
+
   window.addEventListener("blur", hide);
 }

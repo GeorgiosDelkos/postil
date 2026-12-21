@@ -135,6 +135,7 @@ for (const [name, button] of Object.entries(BUTTONS)) {
       assert.notEqual(options().armKey, key);
       armIn("/r");
     }
+
     if (!oneThing) assert.notEqual(options("/r", "R2").armKey, key, "another thing");
     if (asks.length > 1) assert.notEqual(options("/r", "R1", asks[1]).armKey, key, "another ask");
   });
@@ -161,15 +162,18 @@ for (const [name, button] of Object.entries(BUTTONS)) {
     const first = draw(calls, "first", options());
     click(first);
     t.mock.timers.tick(CONFIRM_AFTER_MS);
+
     // A sync draws the view again: the old button is taken out and a new one drawn.
     first.isConnected = false;
     const again = draw(calls, "again", options());
+
     // Another thing's, or the same asking anew, is drawn at rest.
     if (!oneThing) draw(calls, "other", options("/r", "R2"));
     if (asks.length > 1) draw(calls, "anew", options("/r", "R1", asks[1]));
     assert.deepEqual(calls, ["first arm", "again arm"]);
     click(again);
     assert.deepEqual(calls, ["first arm", "again arm", "again act"]);
+
     // Left past its time, the one drawn after asks again.
     click(draw(calls, "late", options()));
     t.mock.timers.tick(ARMED_FOR_MS);
@@ -227,11 +231,14 @@ test("no two buttons share a key: arming one never arms another of the same thin
   const seen = new Map();
   for (const [name, { make, asks = [undefined] }] of Object.entries(BUTTONS)) {
     const key = make("/r", "R1", asks[0]).armKey;
+
     // The two Clears of the table are one button, asked of two ways.
     if (name.startsWith("rail's Clear of Done")) continue;
+
     assert.ok(!seen.has(key), `${name} shares its key with ${seen.get(key)}`);
     seen.set(key, name);
   }
+
   const marks = [confirmOf.threadMarkReady("R1"), confirmOf.reviewMarkReady("R1")];
   for (const key of marks) assert.ok(!seen.has(key), `${key} is another button's`);
 });

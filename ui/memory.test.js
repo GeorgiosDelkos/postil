@@ -50,6 +50,7 @@ test("cutBody cuts at 64 KiB of UTF-8, on a character boundary", () => {
   // A four-byte character (two UTF-16 units) across the limit goes whole.
   const emoji = `${"a".repeat(MEMORY_BODY_LIMIT - 2)}😀`;
   assert.deepEqual(cutBody(emoji), { text: "a".repeat(MEMORY_BODY_LIMIT - 2), cut: true });
+
   // Counted in bytes, not UTF-16 units: 40 000 two-byte characters are 80 000 bytes.
   const { text, cut } = cutBody("é".repeat(40_000));
   assert.equal(cut, true);
@@ -77,6 +78,7 @@ test("isMemoryId takes mem_ and digits or capital letters only", () => {
 test("checkMemoryDraft counts UTF-8 bytes, refuses blank text, and a scope with no name", () => {
   const draft = { summary: "s", body: "b", scope: "global", memoryRepo: null };
   assert.equal(checkMemoryDraft(draft), null);
+
   // 16 KiB of two-byte characters is at the limit; one byte more is over it.
   const atLimit = "é".repeat(8 * 1024);
   assert.equal(checkMemoryDraft({ ...draft, body: atLimit }), null);
@@ -219,6 +221,7 @@ async function withPage(answer, run) {
   const asked = [];
   // Beside the requests, by index, and left out of comparisons of `asked`.
   Object.defineProperty(asked, "bodies", { value: [] });
+
   // The page's elements by id, made as asked for: the toast, say.
   const byId = new Map();
   globalThis.document = {
@@ -233,6 +236,7 @@ async function withPage(answer, run) {
     asked.push(`${method} ${url}`);
     asked.bodies.push(body);
     const reply = answer(url, method, body);
+
     return { ok: true, json: async () => reply };
   };
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -284,6 +288,7 @@ test("a pending answer is asked for again sooner first, then every 2 s", () =>
   withPoll(async ({ asked, replies }) => {
     pollMemory("api/memory", { onReply: (reply) => replies.push(reply.state) });
     await settle();
+
     // The waits double from MEMORY_POLL_MS (250, 500, 1000) and stay at 2000.
     for (const wait of [250, 500, 1000, 2000, 2000]) {
       const before = asked.length;
@@ -294,6 +299,7 @@ test("a pending answer is asked for again sooner first, then every 2 s", () =>
       await settle();
       assert.equal(asked.length, before + 1, `asked after ${wait} ms`);
     }
+
     assert.ok(replies.every((state) => state === "pending"));
   }));
 
@@ -323,6 +329,7 @@ test("an answer pending past the limit is said to have failed, and asking stops"
       mock.timers.tick(2000);
       await settle();
     }
+
     const last = replies.at(-1);
     assert.equal(last.state, "failed");
     assert.match(last.error, /did not answer in 10 minutes/);
@@ -343,6 +350,7 @@ test("a hidden window is not asked for, and shown again asks at once with the ti
     mock.timers.tick(250);
     await settle();
     const hiddenAt = asked.length;
+
     // Hidden past the limit: nothing is asked, and nothing fails meanwhile.
     mock.timers.tick(MEMORY_POLL_TIMEOUT_MS + 60_000);
     await settle();
@@ -515,6 +523,7 @@ test("Refresh pulls, asks again while pending, then drops the kept answer and re
       button.click();
       assert.equal(button.disabled, true);
       assert.equal(status.textContent, "Refreshing…");
+
       // A second click while it runs asks nothing more.
       button.click();
       await settle();
@@ -557,6 +566,7 @@ test("a tab hidden while Refresh runs stops saying so, and recalls anew when sho
       tab.hide();
       assert.equal(status.textContent, "");
       assert.equal(button.disabled, false);
+
       // The pull was not followed to its end: the answer kept from before it is not trusted.
       tab.show();
       await settle();
@@ -684,15 +694,20 @@ test("Remember drafts in the thread, checks for a duplicate, and saves the text 
   return withPage(
     (url, method) => {
       if (url === "api/memory/draft") return { kind: "run", run: "R2", fallback: "keep it short" };
+
       if (url.startsWith("api/run?")) {
         polls += 1;
+
         return polls === 1
           ? { total: 3, status: "running" }
           : { total: 5, draft: { state: "ready", summary: "a.txt is one line", body: "Why." } };
       }
+
       if (url.startsWith("api/memory/recall")) return { state: "ready", pointers: [strong] };
+
       assert.equal(`${method} ${url}`, "POST api/memory/remember");
       saves += 1;
+
       return saves === 1
         ? { state: "pending" }
         : { state: "ready", id: "mem_01NEW", repo: "postil" };
@@ -717,6 +732,7 @@ test("Remember drafts in the thread, checks for a duplicate, and saves the text 
       assert.equal(summary.value, "a.txt is one line");
       assert.equal(body.value, "Why.");
       assert.ok(asked.includes("GET api/memory/recall?text=a.txt%20is%20one%20line"));
+
       // A duplicate's card opens it over the draft, which stays.
       one(dialogEl, "memory-card").click();
       assert.deepEqual(told.opened, ["mem_01A"]);
@@ -759,11 +775,15 @@ test("a Save still pending when its dialog closes goes on, and says how it went"
   return withPage(
     (url) => {
       if (url === "api/memory/draft") return { kind: "run", run: "R2", fallback: "" };
+
       if (url.startsWith("api/run?")) {
         return { total: 5, draft: { state: "ready", summary: "a.txt is one line", body: "Why." } };
       }
+
       if (url.startsWith("api/memory/recall")) return { state: "ready", pointers: [] };
+
       saves += 1;
+
       return saves % 2 === 1 ? { state: "pending" } : outcome;
     },
     async (asked) => {
@@ -775,6 +795,7 @@ test("a Save still pending when its dialog closes goes on, and says how it went"
         await settle();
         one(dialogEl, "remember-save").click();
         await settle();
+
         // Esc while the server writes: the dialog closes, the Save goes on.
         dialogEl.close();
         await settle();
@@ -799,6 +820,7 @@ test("a check that cannot run leaves Save, and a near-duplicate offers Save anyw
   return withPage(
     (url) => {
       if (url === "api/memory/draft") return { kind: "fallback", body: "never sent" };
+
       if (url.startsWith("api/memory/recall")) {
         return {
           state: "unavailable",
@@ -806,7 +828,9 @@ test("a check that cannot run leaves Save, and a near-duplicate offers Save anyw
           message: "hippius-mem is not installed on PATH",
         };
       }
+
       saves += 1;
+
       return saves === 1
         ? { state: "failed", error: "near-duplicate of note mem_01OLD: retry with force" }
         : { state: "ready", id: "mem_01NEW", repo: "global" };
@@ -864,6 +888,7 @@ test("a draft that fails falls back to the note's text, and closing early stops 
       if (url === "api/memory/draft") return { kind: "run", run: "R2", fallback: "keep it short" };
       if (url.startsWith("api/run?")) return draft ? { total: 1, draft } : { total: 1 };
       if (url.startsWith("api/memory/recall")) return { state: "ready", pointers: [] };
+
       return {};
     },
     async (asked) => {
@@ -905,6 +930,7 @@ test("a draft given up on, unread or out of time, stops its run", async () => {
     if (url === "api/memory/draft") return { kind: "run", run: "R2", fallback: "keep it short" };
     if (url.startsWith("api/run?")) return answer();
     if (url.startsWith("api/memory/recall")) return { state: "ready", pointers: [] };
+
     return {};
   };
   const stopped = async (asked, problem) => {
@@ -915,6 +941,7 @@ test("a draft given up on, unread or out of time, stops its run", async () => {
     assert.equal(one(dialogEl, "run-notice").textContent, `No draft: ${problem}`);
     const cancels = asked.bodies.filter((body, at) => asked[at] === "POST api/run/cancel");
     assert.deepEqual(cancels.map(JSON.parse), [{ run: "R2" }], asked.join("\n"));
+
     // The dialog closed after that has no run left to stop.
     dialogEl.close();
     await settle();

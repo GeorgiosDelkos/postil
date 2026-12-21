@@ -78,22 +78,28 @@ export function runPanel({
   function keydown(event) {
     const key = permissionKey(event);
     if (!key) return false;
+
     const scopedId = activePermissionRunId();
     // `null` means the active view is scoped (e.g., Work view) with no live run selected;
     // never fall back to approving a background run. `undefined` means unscoped (Code Run tab).
     if (scopedId === null) return false;
+
     const candidates = scopedId
       ? store.liveRuns().filter((run) => run.id === scopedId)
       : store.liveRuns();
     for (const run of candidates) {
       const request = openPermission(foldRun(run.entries).items);
       if (!request) continue;
+
       const option = permissionKeys(request.options).get(key);
       if (option === undefined) return false;
+
       event.preventDefault();
       store.answer(run.id, request.request, option);
+
       return true;
     }
+
     return false;
   }
 

@@ -19,6 +19,7 @@ export function iconButton(icon, label, run, { key = null, disabled = false, pre
   if (pressed !== undefined) button.setAttribute("aria-pressed", String(pressed));
   button.append(uiIcon(icon));
   if (run) button.addEventListener("click", run);
+
   return button;
 }
 
@@ -48,6 +49,7 @@ export function holdButton(
     },
     act,
   });
+
   return button;
 }
 
@@ -64,6 +66,7 @@ export function pill(
   if (icon) button.append(uiIcon(icon));
   button.append(el("span", "", label));
   if (run) button.addEventListener("click", run);
+
   return button;
 }
 
@@ -87,6 +90,7 @@ export function confirmPill(label, act, { armKey = null, confirmAfter = 0, ...op
     },
     act,
   });
+
   return button;
 }
 
@@ -127,9 +131,11 @@ export function hero({ tone, icon, agent = null, title, sub = [], end = [], busy
     }
     text.append(line);
   }
+
   const right = el("div", "hero-end");
   right.append(...[end].flat().filter(Boolean));
   card.append(orb, text, right);
+
   return card;
 }
 
@@ -163,13 +169,17 @@ export function peekRow(peeks, open, choose) {
       button.append(el("span", "num", String(count)));
       button.setAttribute("aria-label", `${label}, ${count}`);
     }
+
     row.append(button);
   }
+
   const shown = peeks.find(({ key }) => key === open);
   if (!shown) return [row];
   if (shown.bare) return [row, shown.draw()];
+
   const card = el("div", "work-prose-card peek");
   card.append(el("div", "hub-subhead", shown.label), shown.draw());
+
   return [row, card];
 }
 
@@ -201,18 +211,22 @@ export function nearChanges(lines, around = 3, most = DIFF_LINES) {
   for (let index = 0; index < lines.length; index += 1) {
     if (!keep.has(index)) continue;
     if (shown.length >= most) break;
+
     shown.push({ ...lines[index], gap: last >= 0 && index > last + 1 });
     last = index;
   }
+
   return shown;
 }
 
 function stepBody(item) {
   const diff = (item.output ?? []).find((part) => part.type === "diff");
   if (!diff) return null;
+
   const path = diff.path ?? item.places?.[0]?.path ?? "";
   const lines = nearChanges(partLines(diff));
   if (lines.length === 0) return diffView(diff);
+
   const body = el("div", "step-diff");
   const lang = languageForPath(path);
   for (const line of lines) {
@@ -221,6 +235,7 @@ function stepBody(item) {
     row.append(el("span", "step-mark", mark), renderDiffText(line.text, null, lang));
     body.append(row);
   }
+
   return body;
 }
 
@@ -230,6 +245,7 @@ function stepBody(item) {
 export function stepsCard({ view, live, picked, pick, open }) {
   const steps = foldRun(view.entries).items.filter((item) => item.type === "tool");
   if (steps.length === 0) return null;
+
   const found = steps.findIndex((item) => stepKey(item) === picked);
   const at = found >= 0 ? found : steps.length - 1;
   const item = steps[at];
@@ -281,6 +297,7 @@ export function stepsCard({ view, live, picked, pick, open }) {
     const by = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
     const next = by && steps[at + by];
     if (!next) return;
+
     event.preventDefault();
     pick(at + by === steps.length - 1 ? null : stepKey(next), `bead:${view.id}:${at + by}`);
   });
@@ -288,5 +305,6 @@ export function stepsCard({ view, live, picked, pick, open }) {
   card.append(head, beads);
   const body = stepBody(item);
   if (body) card.append(body);
+
   return card;
 }

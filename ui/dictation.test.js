@@ -81,8 +81,10 @@ function fakePage() {
     stop() {},
     cancel() {},
   };
+
   // To those subscribed now: one that subscribes while it is told is not told too.
   const emit = (event) => Array.from(listeners).forEach((listener) => listener(event));
+
   return { document: { createElement: node, createElementNS: node }, bridge, box, emit };
 }
 
@@ -105,6 +107,7 @@ test("a box started while another records keeps its options once the other is id
         return true;
       },
     });
+
     // The first box ends, and the second starts in its place.
     page.emit({ type: "state", state: "idle" });
     page.emit({ type: "transcript", text: "save", isFinal: true });

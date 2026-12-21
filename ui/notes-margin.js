@@ -21,9 +21,11 @@ export function stackCards(wanted, heights, gap = GAP) {
 // scrolled to.
 export function notesMargin({ notesEl, codeEl, code }) {
   const track = el("div", "margin-track");
+
   // The notes drawn: `{ line, node }`, `line` 0-based.
   let cards = [];
   let on = false;
+
   // While the cards are drawn anew, the focus put back on one is no move of the keyboard's.
   let drawing = false;
 
@@ -35,6 +37,7 @@ export function notesMargin({ notesEl, codeEl, code }) {
 
   function place() {
     if (!on) return;
+
     const heights = cards.map(({ node }) => node.offsetHeight);
     const tops = stackCards(
       cards.map(({ line }) => code.lineTop(line)),
@@ -61,12 +64,15 @@ export function notesMargin({ notesEl, codeEl, code }) {
   // follow, not by the panel's own.
   notesEl.addEventListener("focusin", (event) => {
     if (!on || drawing) return;
+
     notesEl.scrollTop = 0;
     const card = cards.find(({ node }) => node.contains(event.target));
     if (!card) return;
+
     const top = parseFloat(card.node.style.top);
     const { scrollTop, clientHeight } = codeEl;
     if (top >= scrollTop && top + card.node.offsetHeight <= scrollTop + clientHeight) return;
+
     codeEl.scrollTop = top - clientHeight / 3;
   });
 
@@ -84,10 +90,12 @@ export function notesMargin({ notesEl, codeEl, code }) {
       } finally {
         drawing = false;
       }
+
       place();
     },
     hide() {
       if (!on) return;
+
       on = false;
       cards = [];
       code.setOverhang(0);

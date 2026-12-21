@@ -116,10 +116,13 @@ function entryIconKind(entry) {
 function entryNeedsAttention(entry) {
   if (entry.needsAttention) return true;
   if (entry.status === "waiting") return true;
+
   if (entry.entries && isLive(entry)) {
     const { items } = foldRun(entry.entries);
+
     return Boolean(openPermission(items) || openQuestion(items));
   }
+
   return false;
 }
 
@@ -128,8 +131,10 @@ const viewSummaryCache = new WeakMap();
 
 function summarizeViewEntries(entries) {
   if (!Array.isArray(entries)) return null;
+
   let cached = viewSummaryCache.get(entries);
   if (cached) return cached;
+
   let findingsCount = 0;
   let findingsSeen = false;
   let endReason = null;
@@ -149,8 +154,10 @@ function summarizeViewEntries(entries) {
       endReason = e.reason ?? null;
     }
   }
+
   cached = { findingsCount, findingsSeen, endReason, endedSeen, hasProblems, stopsHere };
   viewSummaryCache.set(entries, cached);
+
   return cached;
 }
 
@@ -181,8 +188,10 @@ function normalizeRuns({ runIndex = [], knownViews = [], liveRuns = [], failure 
       entries: null,
     });
   }
+
   const mergeView = (view) => {
     if (!view?.id) return;
+
     const prev = map.get(view.id);
     const sum = summarizeViewEntries(view.entries);
     const endReason = sum?.endedSeen ? sum.endReason : (prev?.endReason ?? null);
@@ -214,6 +223,7 @@ function normalizeRuns({ runIndex = [], knownViews = [], liveRuns = [], failure 
   };
   for (const view of knownViews) mergeView(view);
   for (const live of liveRuns) mergeView(live);
+
   return map;
 }
 
@@ -222,15 +232,18 @@ function normalizeRuns({ runIndex = [], knownViews = [], liveRuns = [], failure 
 function summarizePeerReview(rootId, reviewsByTarget, knownViews) {
   const rawStages = reviewsByTarget.get(rootId);
   if (!rawStages?.length) return null;
+
   const stages = [...rawStages].sort((a, b) => runNumber(a.id) - runNumber(b.id));
   const start = stages.findLastIndex((r) => r.review.reviewer === 1);
   if (start < 0) return null;
+
   const chain = stages.slice(start);
   const fullReview = knownViews.length ? reviewOf(rootId, knownViews) : null;
   if (fullReview && fullReview.stages.length >= chain.length) {
     const outcome = reviewOutcome(fullReview);
     const live = fullReview.stages.some((s) => isLive(s));
     const needsAttention = fullReview.stages.some((s) => entryNeedsAttention(s));
+
     return {
       stages: chain,
       reviewers: fullReview.reviewers,
@@ -240,6 +253,7 @@ function summarizePeerReview(rootId, reviewsByTarget, knownViews) {
       outcome,
     };
   }
+
   const live = chain.some((s) => isLiveStatus(s.status));
   const needsAttention = chain.some((s) => s.needsAttention);
   const failed = chain.some((s) => s.status === "failed");
@@ -277,6 +291,7 @@ function summarizePeerReview(rootId, reviewsByTarget, knownViews) {
   } else {
     outcome = { icon: "resolved", tone: "done", label: "Clean" };
   }
+
   return {
     stages: chain,
     reviewers: chain[0].review.reviewers,
@@ -296,14 +311,17 @@ function collectFollowUps(startId, childrenByParent) {
     const cursor = queue.shift();
     const nexts = childrenByParent.get(cursor);
     if (!nexts?.length) continue;
+
     const sorted = [...nexts].sort((a, b) => runNumber(a.id) - runNumber(b.id));
     for (const next of sorted) {
       if (seen.has(next.id) || turns.length >= MAX_CHAIN_STEPS) continue;
+
       seen.add(next.id);
       turns.push(next);
       queue.push(next.id);
     }
   }
+
   return turns;
 }
 
@@ -313,6 +331,7 @@ function makeStageLeaf(pipeline, stage, parentKey, runMap) {
   const live = stage.status === "running" || (run ? isLiveStatus(run.status) : false);
   const tone = attention ? "attention" : live ? "live" : (STAGE_TONE[stage.status] ?? "idle");
   const icon = attention ? "needs" : (STAGE_ICON[stage.status] ?? "pending");
+
   return {
     key: `pipeline:${pipeline.id}:stage:${stage.index}`,
     parentKey,
@@ -380,6 +399,7 @@ function buildPipelineNode(
   const ahead = Boolean(prOpen && pr?.lastPushed && thread?.tip && pr.lastPushed !== thread.tip);
   const liveWork =
     isPipelineActive(pipeline) || Boolean(liveFollowUp) || Boolean(postFixReview?.live);
+
   // A thread still where it started has no commit: the server refuses its pull request.
   const noCommit = Boolean(thread?.tip) && thread.tip === thread.fork;
   const readyToOpenPr =
@@ -703,6 +723,7 @@ function buildPeerReviewSubNode(parentKey, threadId, review, label) {
       meta: { threadId, runId: stage.id },
     };
   });
+
   return {
     key: revKey,
     parentKey,
@@ -754,6 +775,7 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
   const turns = [root, ...followUps];
   const latest = turns.at(-1) ?? root;
   const review = summarizePeerReview(root.id, reviewsByTarget, knownViews);
+
   // Skip eager `api/thread` fetches for read-only asks (they never hold worktrees or PRs).
   const thread = !root.readOnly && threadOf ? threadOf(root.id) : null;
   const pr = thread?.pullRequest ?? null;
@@ -861,11 +883,13 @@ function buildThreadNode(root, reviewsByTarget, childrenByParent, knownViews, th
             ? `${review.findingsCount === 1 ? "1 finding" : `${review.findingsCount} findings`}`
             : (became ?? entryStatusWord(latest));
   const sub = `${root.agent} · ${statusText}`;
+
   // The first letter or digit: a title may begin with the mark of inline code.
   // One glyph: a letter that is two in capitals (ß) gives its first.
   const initial = [...(title.match(/[\p{L}\p{N}]/u)?.[0].toUpperCase() ?? "R")][0];
 
   const isFailed = latest.status === "failed" || Boolean(latest.problem);
+
   return {
     key: rootKey,
     parentKey: null,
@@ -912,12 +936,14 @@ function matchesFilterAndQuery(node, filter, needle) {
   if (filter === "reviews" && !node.meta.hasReview) return false;
   if (filter === "failed" && node.tone !== "failed") return false;
   if (filter === "openPrs" && !node.meta.isOpenPr) return false;
+
   if (
     filter === "completed" &&
     (node.meta.working || node.meta.needsYou || node.tone === "failed")
   ) {
     return false;
   }
+
   if (!needle) return true;
 
   const parts = [node.label, node.sub];
@@ -942,6 +968,7 @@ function matchesFilterAndQuery(node, filter, needle) {
       node.meta.problem ?? "",
     );
   }
+
   return parts.filter(Boolean).join(" ").toLowerCase().includes(needle);
 }
 
@@ -994,6 +1021,7 @@ export function buildWorkTree({
       knownViews,
       threadOf,
     );
+
     return node;
   });
 
@@ -1005,10 +1033,12 @@ export function buildWorkTree({
     const newest = newestReview.get(p.number);
     if (!newest || (p.createdAt ?? 0) > (newest.createdAt ?? 0)) newestReview.set(p.number, p);
   }
+
   for (const node of pipelineNodes) {
     const p = node.meta.pipeline;
     if (!readOnlyReview(p) || newestReview.get(p.number) === p) continue;
     if (!node.meta.isOpenPr) continue;
+
     node.meta.isOpenPr = false;
     node.sub = `PR #${p.number} · Earlier review`;
   }
@@ -1107,6 +1137,7 @@ export function buildWorkTree({
 export function findTreeNode(tree, key) {
   if (!key || !tree) return null;
   if (tree.openNotes?.key === key) return tree.openNotes;
+
   const search = (nodes) => {
     for (const node of nodes) {
       if (node.key === key) return node;
@@ -1117,6 +1148,7 @@ export function findTreeNode(tree, key) {
     }
     return null;
   };
+
   return search(
     tree.allRoots ?? [
       ...(tree.needsYou ?? []),
@@ -1131,6 +1163,7 @@ export function findTreeNode(tree, key) {
 export function ancestorsOf(tree, key) {
   if (!key || !tree) return [];
   if (tree.openNotes?.key === key) return [tree.openNotes];
+
   const walk = (nodes, trail) => {
     for (const node of nodes) {
       const next = [...trail, node];
@@ -1142,6 +1175,7 @@ export function ancestorsOf(tree, key) {
     }
     return null;
   };
+
   return walk(tree.allRoots ?? [], []) ?? [];
 }
 
@@ -1153,6 +1187,7 @@ export function isNodeExpanded(node, expandedMap, forcedOpen) {
   if (!node.children?.length) return false;
   if (forcedOpen?.has(node.key)) return true;
   if (expandedMap?.has(node.key)) return Boolean(expandedMap.get(node.key));
+
   return Boolean(node.defaultExpanded);
 }
 
@@ -1168,6 +1203,7 @@ export function flattenVisibleTree(tree, expandedMap = new Map(), selectedKey = 
       forcedOpen.add(trail[i].key);
     }
   }
+
   const out = [];
   const visit = (node) => {
     const expanded = isNodeExpanded(node, expandedMap, forcedOpen);
@@ -1181,6 +1217,7 @@ export function flattenVisibleTree(tree, expandedMap = new Map(), selectedKey = 
   for (const node of tree.working) visit(node);
   for (const node of tree.openPrs ?? []) visit(node);
   for (const node of tree.done) visit(node);
+
   return out;
 }
 
@@ -1190,20 +1227,26 @@ export function flattenVisibleTree(tree, expandedMap = new Map(), selectedKey = 
  */
 export function stepTreeKey(visible, currentKey, key) {
   if (!visible.length) return null;
+
   const idx = visible.findIndex((entry) => entry.node.key === currentKey);
   if (key === "ArrowDown") {
     for (let i = idx < 0 ? 0 : idx + 1; i < visible.length; i += 1) {
       if (!visible[i].node.disabled) return { selectKey: visible[i].node.key };
     }
+
     return null;
   }
+
   if (key === "ArrowUp") {
     for (let i = idx < 0 ? visible.length - 1 : idx - 1; i >= 0; i -= 1) {
       if (!visible[i].node.disabled) return { selectKey: visible[i].node.key };
     }
+
     return null;
   }
+
   if (idx < 0) return null;
+
   const current = visible[idx];
   if (key === "ArrowRight") {
     if (current.hasChildren && !current.expanded) {
@@ -1215,8 +1258,10 @@ export function stepTreeKey(visible, currentKey, key) {
         if (!visible[i].node.disabled) return { selectKey: visible[i].node.key };
       }
     }
+
     return null;
   }
+
   if (key === "ArrowLeft") {
     if (current.hasChildren && current.expanded) {
       return { toggleKey: current.node.key, expand: false };
@@ -1224,8 +1269,10 @@ export function stepTreeKey(visible, currentKey, key) {
     if (current.node.parentKey) {
       return { selectKey: current.node.parentKey };
     }
+
     return null;
   }
+
   return null;
 }
 
@@ -1267,7 +1314,9 @@ export function workBadgeState({
   for (const run of workLiveRuns) {
     if (entryNeedsAttention(run)) waitingRuns += 1;
   }
+
   const openNotesCount = notes.filter(waitsToSend).length;
+
   return {
     liveCount: workLiveRuns.length + extraRunningPipelines,
     attentionCount: awaitingGate + pendingPrs + waitingRuns,

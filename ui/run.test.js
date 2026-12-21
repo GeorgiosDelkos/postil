@@ -238,6 +238,7 @@ test("an unreadable notice mid-message does not split the message", () => {
     '```json\n{"test": "assert late_fee(date(2026, 1, 1), None, date(2026, 1, 8)) == 0"}\n```',
   );
   assert.equal(items[2].text, "Done. Now.");
+
   // Folded as the run grows, the same.
   const grown = foldRun(entries.slice(0, 2));
   assert.equal(grown.items[0].text, '```json\n{"test": "assert late_fee(date(2026, 1,');
@@ -346,6 +347,7 @@ function randomEntries(seed) {
     state = (state + 0x6d2b79f5) | 0;
     let t = Math.imul(state ^ (state >>> 15), 1 | state);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const pick = (choices) => choices[Math.floor(random() * choices.length)];
@@ -384,12 +386,14 @@ function randomEntries(seed) {
   const entries = Array.from({ length }, () => pick(make)());
   // Where the page's fetches split the run, as `run-store.js` concatenates them.
   const cuts = entries.map((_, i) => i).filter(() => random() < 0.3);
+
   return { entries, cuts };
 }
 
 test("folding a run as it grows gives what folding it at once gives, and keeps earlier folds", () => {
   for (let seed = 1; seed <= 500; seed += 1) {
     const { entries, cuts } = randomEntries(seed);
+
     // Each fetch's list, and what its fold showed when it was made.
     const grown = [];
     let list = [];
@@ -397,6 +401,7 @@ test("folding a run as it grows gives what folding it at once gives, and keeps e
       list = list.concat(entries.slice(list.length, end));
       grown.push({ list, shown: structuredClone(foldRun(list)) });
     }
+
     for (const { list, shown } of grown) {
       // Copies of the entries: the same objects would extend the fold made last.
       const once = foldRun(structuredClone(list));
@@ -523,6 +528,7 @@ test("Stop is built once per live run, not on every update or status change of i
   const message = { kind: "message", text: "more", message: null };
   assert.equal(stopKey(r1("running", [message, message])), drawn, "a streamed entry keeps it");
   assert.equal(stopKey(r1("waiting")), drawn);
+
   // A confirmed Stop draws the one that offers Force stop, kept while it stops (#364).
   const stopping = stopKey(r1("cancelling"));
   assert.notEqual(stopping, drawn, "Stopping gets a Stop that does not ask again");
@@ -763,6 +769,7 @@ test("a claim matches the last run of exactly that command, spaces aside", () =>
     [["cargo test --no", "passed", "not-seen"]],
     "a prefix of a command is not the command",
   );
+
   // A call the agent gave no command for: the title stands in, bare or in backticks.
   const old = [ran("c1", null, { title: "`make lint`" }), ran("c2", null, { title: "make" })];
   assert.deepEqual(states(claims(["make lint"], ["make"]), old), [
@@ -777,6 +784,7 @@ test("a check is stale when an edit ended after it, by the order calls ended", (
   assert.equal(states(check, before)[0][2], "passed", "an edit before is no matter");
   const after = [ran("c1", "cargo test"), edited("e1")];
   assert.equal(states(check, after)[0][2], "stale");
+
   // Started before the check, ended after it: only the order they ended in tells.
   const overlapping = [
     edited("e1", "in_progress"),
@@ -790,6 +798,7 @@ test("a check is stale when an edit ended after it, by the order calls ended", (
   assert.equal(states(check, failedThenEdited)[0][2], "failed", "failed wins over stale");
   const deleted = [ran("c1", "cargo test"), { ...edited("e1"), tool: "delete" }];
   assert.equal(states(check, deleted)[0][2], "stale", "a delete changes files too");
+
   // The check ended before the edit; saying so again after it does not make it later.
   const toldAgain = [
     ran("c1", "cargo test"),
@@ -798,6 +807,7 @@ test("a check is stale when an edit ended after it, by the order calls ended", (
     ran("c1", "cargo test"),
   ];
   assert.equal(states(check, toldAgain)[0][2], "stale");
+
   // Run again: under way, then ended after the edit.
   const rerun = [
     ...after,
@@ -805,6 +815,7 @@ test("a check is stale when an edit ended after it, by the order calls ended", (
     update("c1", { status: "completed" }),
   ];
   assert.equal(states(check, rerun)[0][2], "passed");
+
   // The card ranks a stale check above one that had not ended.
   const pending = [...after, ran("c2", "cargo build", { status: "pending" })];
   const card = worstEvidence(
@@ -866,6 +877,7 @@ test("foldRun tracks completedEdits incrementally across tool starts, updates, a
     },
   ];
   assert.equal(foldRun(deleted).completedEdits, 2);
+
   // A call re-reported as failed decrements the counter.
   const failed = [...deleted, { kind: "toolUpdate", id: "e1", status: "failed" }];
   assert.equal(foldRun(failed).completedEdits, 1);

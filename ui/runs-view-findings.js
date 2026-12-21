@@ -9,6 +9,7 @@ export function findingVerdictTone(word) {
   if (lower.includes("fix") || lower.includes("resolv") || lower.includes("accept")) {
     return "done";
   }
+
   if (
     lower.includes("dismiss") ||
     lower.includes("reject") ||
@@ -17,6 +18,7 @@ export function findingVerdictTone(word) {
   ) {
     return "muted";
   }
+
   return "attention";
 }
 
@@ -33,13 +35,16 @@ export function findingSelectionFor(selectionMap, scopeKey, findings) {
     const open = findings.filter(isOpenFinding).map((f) => f.id);
     st = { known: new Set(ids), selected: new Set(open), overridden: new Set() };
     selectionMap.set(scopeKey, st);
+
     return st.selected;
   }
+
   if (!st.overridden) st.overridden = new Set();
   const idSet = new Set(ids);
   for (const id of st.selected) {
     if (!idSet.has(id)) st.selected.delete(id);
   }
+
   for (const f of findings) {
     if (!st.known.has(f.id)) {
       st.known.add(f.id);
@@ -49,6 +54,7 @@ export function findingSelectionFor(selectionMap, scopeKey, findings) {
       st.selected.delete(f.id);
     }
   }
+
   return st.selected;
 }
 
@@ -63,6 +69,7 @@ export function formatFindingsFixPrompt(findings) {
     if (f.fix?.trim()) {
       lines.push(`> [!TIP]\n> **Suggested fix:** ${f.fix.trim()}`);
     }
+
     return lines.join("\n\n");
   });
   return `${header}\n\n${blocks.join("\n\n---\n\n")}`;
@@ -104,10 +111,12 @@ export function buildFindingsSectionView(
 
   const syncFixControls = () => {
     if (!selected) return;
+
     const n = chosenFindings().length;
     if (toggleAllBtn) {
       toggleAllBtn.textContent = n === findings.length ? "Deselect all" : "Select all";
     }
+
     if (fixAllBtn) {
       if (fixing) {
         fixAllBtn.textContent = "Sending…";
@@ -128,6 +137,7 @@ export function buildFindingsSectionView(
       const w = f.verdict?.word;
       if (w) counts.set(w, (counts.get(w) ?? 0) + 1);
     }
+
     for (const [word, count] of counts) {
       stats.append(
         el(
@@ -137,6 +147,7 @@ export function buildFindingsSectionView(
         ),
       );
     }
+
     if (fixTarget && selected) {
       if (findings.length > 1) {
         toggleAllBtn = el("button", "button work-finding-btn");
@@ -150,10 +161,12 @@ export function buildFindingsSectionView(
             else selected.delete(f.id);
             st?.overridden?.add(f.id);
           }
+
           redrawDetail();
         });
         stats.append(toggleAllBtn);
       }
+
       fixAllBtn = el("button", "button primary work-finding-btn");
       fixAllBtn.type = "button";
       fixAllBtn.title = fixTarget.canFollowUp
@@ -166,14 +179,18 @@ export function buildFindingsSectionView(
       stats.append(fixAllBtn);
       syncFixControls();
     }
+
     if (stats.childNodes.length > 0) secHead.append(stats);
   }
+
   findSec.append(secHead);
 
   if (findings.length === 0) {
     findSec.append(el("p", "empty work-empty-inline", "No issues raised."));
+
     return findSec;
   }
+
   const list = el("div", "runs-findings-list work-findings-list");
   for (const f of findings) {
     const verdictTone = f.verdict?.word ? findingVerdictTone(f.verdict.word) : "attention";
@@ -193,6 +210,7 @@ export function buildFindingsSectionView(
         onChange: (checked) => {
           if (checked) selected.add(f.id);
           else selected.delete(f.id);
+
           selectionMap.get(scopeKey)?.overridden?.add(f.id);
           card.classList.toggle("is-excluded", !checked);
           syncFixControls();
@@ -200,6 +218,7 @@ export function buildFindingsSectionView(
       });
       meta.append(cb);
     }
+
     meta.append(el("span", "run-id work-finding-id", f.id));
 
     const placeText = findingPlace(f);
@@ -224,6 +243,7 @@ export function buildFindingsSectionView(
       memBtn.addEventListener("click", () => openMemory(f.memory));
       actions.append(memBtn);
     }
+
     if (f.path && allowCreateNote) {
       const noteBtn = el("button", "button work-finding-btn", "Create Note");
       noteBtn.type = "button";
@@ -254,6 +274,7 @@ export function buildFindingsSectionView(
       fixWrap.append(labeledMarkdown("Suggested fix", f.fix, "hub-prose"));
       card.append(fixWrap);
     }
+
     if (f.verdict?.text) {
       const judgeFoot = el("div", "work-finding-judge");
       judgeFoot.append(
@@ -262,8 +283,11 @@ export function buildFindingsSectionView(
       );
       card.append(judgeFoot);
     }
+
     list.append(card);
   }
+
   findSec.append(list);
+
   return findSec;
 }

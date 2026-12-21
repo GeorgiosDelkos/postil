@@ -78,6 +78,7 @@ export function openNewSheet({
     option.value = each.path;
     project.append(option);
   }
+
   project.value = repo;
   const name = el("span", "picker-text");
   const drawName = () => {
@@ -129,12 +130,16 @@ export function openNewSheet({
       const it = typed();
       if (whole && !it.body.trim()) {
         bodyField.focus();
+
         return "Say what the issue is first.";
       }
+
       if (!whole && !it.title.trim()) {
         titleField.focus();
+
         return "Give it a title first.";
       }
+
       return create({ ...it, title: it.title.trim(), start });
     },
     focus: whole ? bodyField : titleField,

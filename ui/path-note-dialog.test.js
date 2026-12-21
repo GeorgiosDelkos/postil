@@ -80,6 +80,7 @@ class FakeElement extends EventTarget {
       for (const child of node.children ?? []) visit(child);
     };
     for (const child of this.children) visit(child);
+
     return matches;
   }
 }
@@ -108,6 +109,7 @@ function metaEnter(dialogEl, { shiftKey = false } = {}) {
     },
   });
   dialogEl.dispatchEvent(event);
+
   return prevented;
 }
 

@@ -135,6 +135,7 @@ export function wizardDialog(
   // Finish or Skip overwrite that change unseen, which the revision check exists to prevent.
   function ingestView(view, { resetDraft = false, session = ui.session } = {}) {
     if (session !== ui.session) return;
+
     const fileChanged = ui.view !== null && view.revision !== ui.view.revision;
     const scanning = view.agents === null;
     const nextView = {
@@ -151,12 +152,15 @@ export function wizardDialog(
       ui.baseline = structuredClone(view.settings);
       ui.draft = structuredClone(view.settings);
     }
+
     if (ui.firstRun && !ui.touchedAgents && nextView.agents !== null) {
       ui.draft = applyDetectedDefaults(ui.draft, nextView.agents);
     }
+
     if (fileChanged) apply(ui.draft);
     if (dialogEl.open && !view.problem) models.request(ui.draft);
     clearTimeout(ui.pollTimer);
+
     // hippius-mem's first check ends after the scan, so it is waited for too: a first run's
     // save turns team memory on from the state it shows then (`commit`).
     if ((scanning || view.memory.pending) && dialogEl.open) {
@@ -165,6 +169,7 @@ export function wizardDialog(
         SCAN_POLL_MS,
       );
     }
+
     if (!unchanged && dialogEl.open) render();
   }
 
@@ -204,6 +209,7 @@ export function wizardDialog(
   // have the save refused, again on every try.
   async function commit(draft, { andOpenFolder = false } = {}) {
     if (ui.saving || !ui.view) return;
+
     const settingsToSave = ui.firstRun ? applyMemoryDefault(draft, ui.view.memory) : draft;
     const session = ui.session;
     ui.saving = true;
@@ -213,6 +219,7 @@ export function wizardDialog(
       const body = JSON.stringify({ revision: ui.view.revision, settings: settingsToSave });
       const reply = await fetchSettingsJson("api/settings", { method: "PUT", body });
       if (session !== ui.session) return;
+
       ui.committed = true;
       ui.saving = false;
       onSaved(reply);
@@ -220,6 +227,7 @@ export function wizardDialog(
       if (andOpenFolder) openFolder();
     } catch (error) {
       if (session !== ui.session) return;
+
       ui.saving = false;
       ui.error = String(error.message ?? error);
       // A refusal for a changed file (409) is shown with the file as it now is, as its text
@@ -227,6 +235,7 @@ export function wizardDialog(
       await fetchSettingsJson()
         .then((latest) => {
           if (session !== ui.session) return;
+
           // The settings dialog's copy follows the file, then the window goes back to the
           // draft's preview, which `onSaved` replaced with the file's settings.
           onSaved(latest);
@@ -245,6 +254,7 @@ export function wizardDialog(
 
   function render() {
     if (composition.held()) return;
+
     const focus = dialogFocus(dialogEl, ui.focusNext);
     ui.focusNext = null;
     const scrolled = dialogEl.querySelector(".wizard-body")?.scrollTop ?? 0;
@@ -278,6 +288,7 @@ export function wizardDialog(
     }
 
     node.append(header, body, footer());
+
     return node;
   }
 
@@ -293,6 +304,7 @@ export function wizardDialog(
       item.disabled = ui.saving || !ui.draft || Boolean(ui.view?.problem);
       nav.append(item);
     });
+
     return nav;
   }
 
@@ -303,6 +315,7 @@ export function wizardDialog(
     else if (step.id === "workflow") wrap.append(...workflowStep());
     else if (step.id === "appearance") wrap.append(...appearanceStep());
     else wrap.append(...readyStep());
+
     return wrap;
   }
 
@@ -367,8 +380,10 @@ export function wizardDialog(
     render();
     try {
       const view = await fetchSettingsJson("api/agents/rescan", { method: "POST" });
+
       // A reply after the dialog closed or opened again belongs to no one on screen.
       if (session !== ui.session) return;
+
       // The rescan forgot every agent's models too: they are asked for again.
       models.reset();
       ingestView(view, { session });
@@ -395,8 +410,10 @@ export function wizardDialog(
     if (result.error) {
       form.error = result.error;
       render();
+
       return;
     }
+
     ui.touchedAgents = true;
     ui.form = null;
     ui.focusNext = "wizard-agent-add";
@@ -449,6 +466,7 @@ export function wizardDialog(
     const reviews = settingSection("Reviews", reviewers);
     reviews.firstChild.title = "Each one checks the agent's work, in this order";
     parts.push(reviews);
+
     return parts;
   }
 
@@ -514,9 +532,11 @@ export function wizardDialog(
       for (const [kind, text] of tokens) {
         code.append(kind ? el("span", kind, text) : text);
       }
+
       row.append(code);
       box.append(row);
     });
+
     return box;
   }
 
@@ -541,6 +561,7 @@ export function wizardDialog(
         ),
       );
     }
+
     return parts;
   }
 
@@ -553,12 +574,14 @@ export function wizardDialog(
       const skip = controlButton("Skip", "wizard-skip", () =>
         commit(applyDetectedDefaults(ui.baseline, ui.view.agents)),
       );
+
       // Not before the scan has found the installed agents: it would turn none on.
       const scanning = !ui.view?.agents;
       skip.disabled = ui.saving || !ui.baseline || scanning;
       if (scanning) skip.title = "Wait until the installed agents are found";
       left.append(skip);
     }
+
     if (ui.error) {
       const status = el("span", "settings-status failed", ui.error);
       status.setAttribute("role", "alert");
@@ -574,12 +597,14 @@ export function wizardDialog(
         }),
       );
     }
+
     const lastStep = ui.step === STEPS.length - 1;
     if (ui.step > 0 && !ui.view?.problem) {
       const back = controlButton("Back", "wizard-back", () => goTo(ui.step - 1));
       back.disabled = ui.saving;
       right.append(back);
     }
+
     if (ui.view?.problem) {
       if (ui.view.file && openSettings) {
         right.append(
@@ -604,6 +629,7 @@ export function wizardDialog(
         finishOpen.disabled = ui.saving || !ui.draft;
         right.append(finishOpen);
       }
+
       const finish = controlButton(
         ui.saving ? "Saving…" : "Finish",
         "wizard-finish",
@@ -615,6 +641,7 @@ export function wizardDialog(
     }
 
     node.append(left, stepBar(), right);
+
     return node;
   }
 
@@ -640,6 +667,7 @@ export function wizardDialog(
   return {
     async open({ firstRun = false, view = null } = {}) {
       if (dialogEl.open) return;
+
       const session = ++ui.session;
       ui.firstRun = firstRun;
       ui.step = 0;
@@ -655,9 +683,11 @@ export function wizardDialog(
         ui.touchedAgents = !firstRun || view.settings.enabledAgents.length > 0;
         ingestView(view, { resetDraft: true, session });
       }
+
       render();
       dialogEl.showModal();
       dialogEl.focus();
+
       // Fetch fresh settings/revision and start polling if an agent scan is still running.
       await refresh({ resetDraft: !view, session }).catch((error) => fail(error, session));
     },

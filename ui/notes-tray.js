@@ -54,6 +54,7 @@ export function notesTray({
   const previewEl = $("prompt-preview");
   const allButton = $("notes-all");
   const margin = notesMargin({ notesEl, codeEl, code });
+
   // Whether all notes are listed though a file is open. Kept for the next start.
   let listAll = localStorage.getItem(LIST_ALL_KEY) === "true";
 
@@ -84,8 +85,10 @@ export function notesTray({
     ]);
     if (key === drawnNotes) {
       margin.place();
+
       return;
     }
+
     drawnNotes = key;
     let foot = null;
     if (elsewhere > 0) {
@@ -95,6 +98,7 @@ export function notesTray({
     } else if (here.length === 0) {
       foot = emptyWords();
     }
+
     margin.show(
       here.map((note) => ({ line: at(note), node: noteItem(note, cards.get(note.id)) })),
       foot,
@@ -139,6 +143,7 @@ export function notesTray({
       for (const id of gone) state.send.ticked.delete(id);
       if (gone.length) showPrompt();
     }
+
     const beside = inMargin();
     document.body.classList.toggle("notes-margin", beside);
     if (!beside) margin.hide();
@@ -154,17 +159,22 @@ export function notesTray({
         : `${count} notes`;
     renderSendBar();
     drawNoteDetail();
+
     // Notes that could not be read are not shown as none, nor as the last ones read.
     if (state.notesError) {
       drawnNotes = null;
       notesEl.replaceChildren(el("div", "empty", state.notesError));
+
       return;
     }
+
     if (count === 0 && !beside) {
       drawnNotes = null;
       notesEl.replaceChildren(emptyWords());
+
       return;
     }
+
     const live = runs.liveRuns();
     const liveIds = liveNoteIds(live);
     if (state.send) {
@@ -176,9 +186,12 @@ export function notesTray({
         for (const box of notesEl.querySelectorAll("input.note-tick")) {
           box.checked = state.send.ticked.has(box.dataset.noteId);
         }
+
         return;
       }
+
       drawnNotes = key;
+
       // Drawn again with the keyboard where it was: a card, its tick or its ×.
       keepFocus(notesEl, () =>
         notesEl.replaceChildren(
@@ -186,6 +199,7 @@ export function notesTray({
           ...cards.map(([note, card]) => sendItem(note, card)),
         ),
       );
+
       return;
     }
 
@@ -193,10 +207,13 @@ export function notesTray({
     const liveKey = live.map((run) => [run.id, run.status, planProgress(run)]);
     if (beside) {
       renderMargin(cards, liveKey);
+
       return;
     }
+
     const key = JSON.stringify([...cards.values(), ...liveKey]);
     if (key === drawnNotes) return;
+
     drawnNotes = key;
 
     const groups = groupNotes(state.notes, (note) => cards.get(note.id).status);
@@ -212,6 +229,7 @@ export function notesTray({
           noteRuns.push(matched);
         }
       }
+
       const shownRuns = noteRuns.length > 0 ? noteRuns : live;
       const progress = shownRuns.length === 1 ? planProgress(shownRuns[0]) : null;
       const title =
@@ -223,24 +241,28 @@ export function notesTray({
         ...groups.inRun.map((note) => noteItem(note, cards.get(note.id))),
       );
     }
+
     if (groups.open.length) {
       parts.push(
         groupHeader(`Open · ${groups.open.length}`, ""),
         ...groups.open.map((note) => noteItem(note, cards.get(note.id))),
       );
     }
+
     if (groups.done.length) {
       parts.push(
         groupHeader(`Done · ${groups.done.length}`, "Newest first"),
         ...groups.done.map((note) => noteItem(note, cards.get(note.id))),
       );
     }
+
     if (groups.resolved.length) {
       parts.push(
         groupHeader(`Resolved · ${groups.resolved.length}`, ""),
         ...groups.resolved.map((note) => noteItem(note, cards.get(note.id))),
       );
     }
+
     keepFocus(notesEl, () => notesEl.replaceChildren(...parts));
   }
 
@@ -292,6 +314,7 @@ export function notesTray({
     const place = el("span", "note-place", card.place);
     place.title = card.fullPlace;
     head.append(label, place, el("span", "note-id", card.id));
+
     // No links in it: the card is a button itself.
     const body = fillInlineMarkdown(el("div", "note-body"), card.body, {
       files: false,
@@ -299,6 +322,7 @@ export function notesTray({
     });
     button.append(head, body);
     button.addEventListener("click", onClick);
+
     return button;
   }
 
@@ -309,6 +333,7 @@ export function notesTray({
     item.append(node);
     if (card.sendable) item.append(sendButton(note));
     item.append(deleteButton(item, note));
+
     return item;
   }
 
@@ -322,6 +347,7 @@ export function notesTray({
     button.title = `Send ${note.id} to ${agent} now · Shift-click to see the prompt first`;
     button.dataset.focusKey = `send:${note.id}`;
     button.addEventListener("click", (event) => sendAlone(note, { review: event.shiftKey }));
+
     return button;
   }
 
@@ -331,6 +357,7 @@ export function notesTray({
     const node = noteCard(card, () => toggleTick(note.id));
     node.dataset.focusKey = `card:${note.id}`;
     item.append(tickBox(note), node, deleteButton(item, note));
+
     return item;
   }
 
@@ -343,6 +370,7 @@ export function notesTray({
     box.checked = state.send.ticked.has(note.id);
     box.setAttribute("aria-label", `Send note ${note.id}`);
     box.addEventListener("change", () => toggleTick(note.id));
+
     return box;
   }
 
@@ -350,6 +378,7 @@ export function notesTray({
     const nowTicked = !state.send.ticked.has(id);
     if (nowTicked) state.send.ticked.add(id);
     else state.send.ticked.delete(id);
+
     // Update the toggled checkbox, count, and send bar in place instead of rebuilding all cards.
     const box = notesEl.querySelector(`input.note-tick[data-note-id="${CSS.escape(id)}"]`);
     if (box) box.checked = nowTicked;
@@ -381,6 +410,7 @@ export function notesTray({
       },
       act: () => deleteNote(note),
     });
+
     return button;
   }
 
@@ -430,6 +460,7 @@ export function notesTray({
       lastSendWords = words;
       button.replaceChildren(el("span", "send-words", words), el("kbd", "", "⌘⇧↵"));
     }
+
     button.disabled = Boolean(state.send) && agent !== null && (count === 0 || state.send.sending);
   }
 
@@ -441,6 +472,7 @@ export function notesTray({
     const full = runs.full();
     const key = `${open}|${full}`;
     if (key === lastPillKey) return;
+
     lastPillKey = key;
     pill.replaceChildren(open === 1 ? "1 open note" : `${open} open notes`);
     if (open > 0 && !full) pill.append(" · Send", el("kbd", "", "⌘⇧↵"));
@@ -465,6 +497,7 @@ export function notesTray({
   // note of a Shift-click.
   function openSend(ids = sendableNow(), { preview = false } = {}) {
     if (!beforeSend()) return;
+
     state.send = { ticked: new Set(ids), agent: null, sending: false, preview, warning: null };
     showTab("notes");
     renderNotes();
@@ -473,6 +506,7 @@ export function notesTray({
 
   function closeSend() {
     if (!state.send) return;
+
     state.send = null;
     previewEl.hidden = true;
     restoreHeader();
@@ -484,6 +518,7 @@ export function notesTray({
     if (!state.send) return;
     // The prompt covers the code, and with it a note begun since.
     if (!state.send.preview && !beforeSend()) return;
+
     state.send.preview = !state.send.preview;
     if (!state.send.preview) restoreHeader();
     renderSendBar();
@@ -496,6 +531,7 @@ export function notesTray({
   let promptRequest = 0;
   async function showPrompt() {
     if (!state.send) return;
+
     const ids = tickedIds();
     const request = ++promptRequest;
     const { preview } = state.send;
@@ -504,11 +540,14 @@ export function notesTray({
       holdHeader("What the agent receives");
       $("file-meta").textContent = "";
     }
+
     if (ids.length === 0) {
       warn(null);
       previewEl.replaceChildren(el("div", "empty", "Tick the notes to send."));
+
       return;
     }
+
     const agent = chosenAgent();
     const agentParam = agent ? `&agent=${encodeURIComponent(agent)}` : "";
     let response;
@@ -521,13 +560,17 @@ export function notesTray({
       response = { ok: false };
       reply = `The preview did not load: ${error?.message ?? error}`;
     }
+
     // A later tick, or the step closed, while this was in flight.
     if (request !== promptRequest || !state.send) return;
+
     if (!response.ok) {
       warn(null);
       previewEl.replaceChildren(el("div", "empty", reply));
+
       return;
     }
+
     warn(uncommittedWarning(reply));
 
     // The files linked after the text, as the Rust process links them: a folder note's folder
@@ -540,6 +583,7 @@ export function notesTray({
     for (const line of promptLines(reply.prompt)) {
       text.append(el("span", `prompt-${line.kind}`, `${line.text}\n`));
     }
+
     const links = el("div", "prompt-links");
     links.append(el("span", "prompt-links-label", "Linked files"));
     for (const path of files) links.append(el("span", "prompt-link", path));
@@ -558,13 +602,16 @@ export function notesTray({
   // have the note's lines in the agent's copy (docs/design.md, "Threads"). Null when clean.
   function uncommittedWarning(reply) {
     if (reply.uncommitted === 0) return null;
+
     const warning = el("div", "send-warning");
     // `git status` failed: the tree is not known to be clean, so the step does not say it is.
     if (reply.uncommitted === null) {
       const unknown = `Could not check your working tree for uncommitted changes (${reply.uncommittedError}). The thread starts from the last commit.`;
       warning.append(el("div", "", unknown));
+
       return warning;
     }
+
     const changes = reply.uncommitted === 1 ? "1 change" : `${reply.uncommitted} changes`;
     warning.append(
       el(
@@ -583,17 +630,20 @@ export function notesTray({
         ),
       );
     }
+
     return warning;
   }
 
   async function sendNotes() {
     const agent = chosenAgent();
     if (!state.send || state.send.sending || tickedIds().length === 0 || !agent) return;
+
     // This send step: the engineer may close it, and open another, while the request runs.
     // What follows touches only this one, never a later step with a request of its own.
     const send = state.send;
     send.sending = true;
     renderSendBar();
+
     // Send is usable again whatever happened, a request that never got an answer included.
     let started = false;
     try {
@@ -604,8 +654,10 @@ export function notesTray({
       send.sending = false;
       if (state.send === send) renderSendBar();
     }
+
     // A newer step is the engineer's next send: left as it is.
     if (!started || (state.send && state.send !== send)) return;
+
     closeSend();
     showTab("run");
   }
@@ -619,9 +671,12 @@ export function notesTray({
     const agent = state.settings?.agent?.name;
     if (review || !agent) {
       openSend([note.id], { preview: review });
+
       return;
     }
+
     if (sendingAlone.has(note.id)) return;
+
     sendingAlone.add(note.id);
     try {
       if (await startRun([note.id], agent)) showTab("notes");
@@ -638,9 +693,12 @@ export function notesTray({
     const response = await fetch("api/run", { method: "POST", body });
     if (!response.ok) {
       showError(await response.text());
+
       return false;
     }
+
     await runs.sync();
+
     return true;
   }
 
@@ -663,6 +721,7 @@ export function notesTray({
       key: name === chosenAgent() ? "✓" : "",
       run: () => {
         if (!state.send) return;
+
         state.send.agent = name;
         renderSendBar();
         showPrompt();
@@ -689,6 +748,7 @@ export function notesTray({
 
   function showTab(tab) {
     state.tab = tab;
+
     // The send step belongs to the notes: another tab ends it, and the send bar hides.
     if (tab !== "notes") closeSend();
     for (const [name, ids] of Object.entries(TABS)) {
@@ -699,6 +759,7 @@ export function notesTray({
       $(ids.panel).hidden = !chosen;
       $(ids.header).hidden = !chosen;
     }
+
     renderNotes();
     onTab(tab);
   }
@@ -710,6 +771,7 @@ export function notesTray({
   tabList?.addEventListener("keydown", (event) => {
     const visible = Object.entries(TABS).filter(([, ids]) => !$(ids.tab).hidden);
     if (visible.length === 0) return;
+
     const currentIdx = visible.findIndex(([name]) => name === state.tab);
     let nextIdx = -1;
     if (event.key === "ArrowRight") nextIdx = (currentIdx + 1) % visible.length;
@@ -718,6 +780,7 @@ export function notesTray({
     else if (event.key === "Home") nextIdx = 0;
     else if (event.key === "End") nextIdx = visible.length - 1;
     if (nextIdx === -1) return;
+
     event.preventDefault();
     const [nextName, nextIds] = visible[nextIdx];
     showTab(nextName);

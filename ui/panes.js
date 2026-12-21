@@ -66,6 +66,7 @@ export function fit(
   if (trayOpen) tray = give(tray, limits.tray[0]);
   if (sideBySide) map = give(map, limits.map[0]);
   sidebar = give(sidebar, limits.sidebar[0]);
+
   return { sidebar, tray, map, narrow };
 }
 
@@ -81,6 +82,7 @@ function widest(layout, limits, width, options) {
   const trayMin = trayOpen ? limits.tray[0] : 0;
   const gaps = trayOpen ? GAPS : 3 * GAP;
   const room = width - RAIL_WIDTH - CODE_MIN - gaps;
+
   return {
     sidebar: Math.min(limits.sidebar[1], room - trayMin - (map ? limits.map[0] : 0)),
     map: Math.min(limits.map[1], room - drawn.sidebar - trayMin),
