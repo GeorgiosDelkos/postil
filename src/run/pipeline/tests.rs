@@ -728,6 +728,7 @@ fn a_save_takes_in_what_another_window_made_of_its_pipelines() {
     write_file(&file, &[done]);
     running.pr_diff = Some(Arc::from("diff --git a/x b/x\n"));
     let mut map = HashMap::from([("R1".to_owned(), running)]);
+
     save_pipelines(&file, &mut map);
     assert_eq!(map["R1"].status, PipelineStatus::Completed);
     assert_eq!(map["R1"].pr_diff.as_deref(), Some("diff --git a/x b/x\n"));
@@ -2671,6 +2672,7 @@ fn clear_done_work_keeps_finished_asks_and_counts_them() {
     fs::write(runs_dir.join("R1.jsonl"), line).unwrap();
 
     let report = runner.clear_done_work().unwrap();
+
     assert_eq!(report.kept_asks, 1);
     assert_eq!(report.removed_threads, 0);
     assert_eq!(report.deleted_runs, Vec::<String>::new());
@@ -3400,6 +3402,7 @@ fn unlocked_stamped_save_never_caches_or_trusts_file_stamp() {
     mine.owner_pid = Some(std::process::id());
     let mut map = HashMap::from([(mine.id.clone(), mine)]);
     let mut stamp = None;
+
     assert!(save_pipelines_stamped(&file, &mut map, &mut stamp));
     assert!(stamp.is_some(), "locked save records file stamp");
 
