@@ -152,6 +152,7 @@ impl EventStore {
         if new_events.is_empty() {
             return;
         }
+
         new_events.append(&mut self.events);
         new_events.truncate(MAX_EVENTS);
         self.events = new_events;
@@ -214,10 +215,12 @@ pub(crate) fn save_events_file(file: &Path, events: Vec<HubEvent>, removed_repos
     let Ok(held) = lock_file(&lock_path) else {
         return;
     };
+
     let mut merged = events;
     match load_events(file) {
         Stored::Newer => {
             drop(held);
+
             return;
         }
         Stored::Current(on_disk) => {
@@ -241,6 +244,7 @@ pub(crate) fn save_events_file(file: &Path, events: Vec<HubEvent>, removed_repos
         }
         Stored::Nothing => {}
     }
+
     merged.sort_by(|a, b| {
         let seq = |id: &str| id.rsplit_once('-').and_then(|(_, n)| n.parse::<u64>().ok());
         b.timestamp
@@ -300,6 +304,7 @@ pub(crate) fn standing_event(item: &HubItem, event_kind: HubEventKind, summary: 
     event.id = format!("standing-{now}-{}-{}", std::process::id(), item.number);
     summary.clone_into(&mut event.summary);
     event.read = true;
+
     event
 }
 
@@ -340,6 +345,7 @@ fn diff_pr_transition(
     if prev.is_draft && !next.is_draft {
         out.push(make_event(next, HubEventKind::PrReadyForReview, now, seq));
     }
+
     // Compared as the checks last settled: a run under way between two snapshots (a fix
     // pushed, pending, then passing) is not a state of its own. A head that fails after
     // another failed is a new failure, which a fix of the new head answers.
@@ -352,11 +358,13 @@ fn diff_pr_transition(
         }
         _ => {}
     }
+
     if prev.mergeable.as_deref() != Some("CONFLICTING")
         && next.mergeable.as_deref() == Some("CONFLICTING")
     {
         out.push(make_event(next, HubEventKind::PrConflicting, now, seq));
     }
+
     if prev.review_decision.as_deref() != Some("CHANGES_REQUESTED")
         && next.review_decision.as_deref() == Some("CHANGES_REQUESTED")
     {
@@ -366,6 +374,7 @@ fn diff_pr_transition(
     {
         out.push(make_event(next, HubEventKind::PrApproved, now, seq));
     }
+
     if prev.head_oid != next.head_oid && next.head_oid.is_some() {
         out.push(make_event(next, HubEventKind::PrUpdated, now, seq));
     }
@@ -416,6 +425,7 @@ pub(crate) fn diff_items(
         prev.iter().map(|i| ((i.kind, i.number), i)).collect();
     let next_map: HashMap<(WorkKind, u64), &HubItem> =
         next.iter().map(|i| ((i.kind, i.number), i)).collect();
+
     // A list as long as `gh` gives holds the newest only (`github::LIST_LIMIT`): an item older
     // than its oldest may be open past the end. One missing from such a list is not closed, and
     // one back in the next is not newly opened, unless it is newer than what that list held.
@@ -555,6 +565,7 @@ mod tests {
         for version in [1, 2] {
             let older = serde_json::json!({ "version": version, "events": [event] });
             std::fs::write(&file, older.to_string()).unwrap();
+
             let store = EventStore::load(&file);
             assert_eq!(store.all(), [event.clone()], "version {version}");
         }
@@ -566,6 +577,7 @@ mod tests {
             &mut seq,
         );
         save_events_file(&file, vec![unasked.clone()], &[]);
+
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(saved["version"], 3);
@@ -624,6 +636,7 @@ mod tests {
             item.created_at = format!("2026-11-28T{:02}:{:02}:00Z", number / 60, number % 60);
             item
         };
+
         // The length of a list `gh` cut: one past the limit, asked for to tell it from a whole one.
         let limit = crate::github::LIST_LIMIT as u64 + 1;
         let list = |numbers: &mut dyn Iterator<Item = u64>| numbers.map(issue).collect::<Vec<_>>();
@@ -634,25 +647,31 @@ mod tests {
                 .map(|e| (e.number, e.event_kind))
                 .collect::<Vec<_>>()
         };
+
         let full = list(&mut (1..=limit));
+
         // #101 opened: #1, the oldest, falls past the end.
         let pushed = list(&mut (2..=limit + 1));
         assert_eq!(
             kinds(&full, &pushed),
             [(limit + 1, HubEventKind::IssueOpened)]
         );
+
         // #50 closed: #1 is back on the list, not opened; #50, newer than the oldest, closed.
         let closed = list(&mut (1..=limit + 1).filter(|n| *n != 50));
         assert_eq!(kinds(&pushed, &closed), [(50, HubEventKind::IssueClosed)]);
+
         // One of exactly the limit is whole: its oldest, gone, is closed.
         let whole = list(&mut (1..limit));
         assert_eq!(
             kinds(&whole, &list(&mut (2..limit))),
             [(1, HubEventKind::IssueClosed)]
         );
+
         // A list that is not full is whole: what is missing from it is closed.
         let short = list(&mut (3..=10));
         assert!(kinds(&short, &list(&mut (4..=10))).contains(&(3, HubEventKind::IssueClosed)));
+
         // Nor is one only an issue created here, and not listed yet, makes as long as a full one.
         let mut padded = list(&mut (2..limit + 1));
         padded.push(HubItem {
@@ -691,24 +710,30 @@ mod tests {
             .filter(|k| matches!(k, HubEventKind::PrCiFailed | HubEventKind::PrCiRecovered))
             .collect::<Vec<_>>()
         };
+
         let failing = checks(make_pr(10, "sha1"), "failing", None);
         // A fix pushed: its checks run, then pass. Recovered, though no snapshot went from
         // failing straight to passing.
         let running = checks(make_pr(10, "sha2"), "pending", Some(&failing));
         assert_eq!(kinds(&failing, &running), []);
+
         let passed = checks(make_pr(10, "sha2"), "passing", Some(&running));
         assert_eq!(kinds(&running, &passed), [HubEventKind::PrCiRecovered]);
+
         // Pending, then failing again at the head that passed: a failure, once.
         let rerun = checks(make_pr(10, "sha2"), "pending", Some(&passed));
         let failed = checks(make_pr(10, "sha2"), "failing", Some(&rerun));
         assert_eq!(kinds(&rerun, &failed), [HubEventKind::PrCiFailed]);
         assert_eq!(kinds(&failed, &failed), []);
+
         // A new head that fails after the last one failed, its run unseen: a new failure.
         let next_head = checks(make_pr(10, "sha3"), "failing", Some(&failed));
         assert_eq!(kinds(&failed, &next_head), [HubEventKind::PrCiFailed]);
+
         // Checks never settled: nothing.
         let fresh = checks(make_pr(11, "sha1"), "pending", None);
         assert_eq!(kinds(&fresh, &fresh), []);
+
         // First seen already failing: opened, and failing.
         let mut seq = 0;
         let first_seen = checks(make_pr(12, "sha1"), "failing", None);
@@ -717,6 +742,7 @@ mod tests {
             .map(|e| e.event_kind)
             .collect();
         assert_eq!(events, [HubEventKind::PrOpened, HubEventKind::PrCiFailed]);
+
         let mut seq = 0;
         let first_seen = checks(make_pr(12, "sha1"), "passing", None);
         assert_eq!(diff_items(&[], &[first_seen], 1, &mut seq).len(), 1);
@@ -726,17 +752,21 @@ mod tests {
     fn the_highest_sequence_kept_is_read_from_the_ids() {
         let mut store = EventStore::default();
         assert_eq!(store.highest_seq(), 0);
+
         let mut seq = 40;
         store.push_many(diff_items(&[], &[make_issue(1, "a", "t")], 100, &mut seq));
+
         let mut seq = 7;
         store.push_many(diff_items(&[], &[make_issue(2, "b", "t")], 900, &mut seq));
         assert_eq!(store.highest_seq(), 41, "the highest, not the newest");
+
         // An id not in the form counts for nothing.
         for ev in &mut store.events {
             if ev.id.ends_with("-41") {
                 ev.id.push_str("-x");
             }
         }
+
         assert_eq!(store.highest_seq(), 8);
     }
 

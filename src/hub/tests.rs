@@ -41,6 +41,7 @@ fn two_processes_changing_the_monitored_list_keep_each_other_s_changes() {
             Arc::new(|| {}),
         )
     };
+
     let listed = |path: &str| MonitoredRepo {
         path: path.to_owned(),
         selected: true,
@@ -54,14 +55,17 @@ fn two_processes_changing_the_monitored_list_keep_each_other_s_changes() {
         },
     )
     .unwrap();
+
     let (one, two) = (manager(), manager());
     let root = dir.path().join("repo");
     std::fs::create_dir(&root).unwrap();
+
     let added = Repo::init(&root)
         .unwrap()
         .root()
         .to_string_lossy()
         .into_owned();
+
     let paths = |hub: &HubManager| -> Vec<(String, bool)> {
         lock(&hub.inner)
             .repos
@@ -92,14 +96,17 @@ fn two_processes_changing_the_monitored_list_keep_each_other_s_changes() {
     lock(&one.inner)
         .by_path
         .insert("/a".to_owned(), RepoSyncState::default());
+
     // The second removes one: the first's addition stays.
     two.remove_repo("/a");
     assert_eq!(
         paths(&two),
         [("/b".to_owned(), true), (added.clone(), true)]
     );
+
     // The first changes them all: the second's removal stays.
     one.set_all_selected(false);
+
     let expected = [("/b".to_owned(), false), (added.clone(), false)];
     assert_eq!(paths(&one), expected);
     assert!(
@@ -107,9 +114,11 @@ fn two_processes_changing_the_monitored_list_keep_each_other_s_changes() {
         "what was kept for the removed one goes with it"
     );
     assert_eq!(paths(&manager()), expected, "as saved");
+
     // One repository at a time too, and a file that is gone is no change.
     two.set_selected(&added, true);
     assert_eq!(paths(&manager())[1], (added.clone(), true));
+
     // A file that cannot be read is no change, as one gone is: nothing is dropped.
     std::fs::write(&file, "{ not json").unwrap();
     two.set_selected("/b", false);
@@ -142,7 +151,9 @@ fn a_window_follows_the_other_s_changes_to_the_list() {
             }),
         )
     };
+
     let told_count = || told.load(std::sync::atomic::Ordering::SeqCst);
+
     save_json_relaxed(
         &file,
         &HubFile {
@@ -155,8 +166,10 @@ fn a_window_follows_the_other_s_changes_to_the_list() {
         },
     )
     .unwrap();
+
     let root = dir.path().join("repo");
     std::fs::create_dir(&root).unwrap();
+
     let repo = Repo::init(&root).unwrap();
     let added = repo.root().to_string_lossy().into_owned();
     let cached = evaluate_issue(&added, "o/r", sample_issue(5, "t", &[]), vec![], &[]);
@@ -166,6 +179,7 @@ fn a_window_follows_the_other_s_changes_to_the_list() {
         std::slice::from_ref(&cached),
         SyncMarks::default(),
     );
+
     let (one, two) = (manager(Arc::default()), manager(Arc::clone(&told)));
     let mut seq = 0;
     let from_b = events::diff_items(
@@ -187,13 +201,16 @@ fn a_window_follows_the_other_s_changes_to_the_list() {
     }
 
     one.add_repo(&root, false).unwrap();
+
     let before = told_count();
     let view = two.view();
+
     assert_eq!(told_count(), before + 1, "the page is told of the change");
     two.view();
     assert_eq!(told_count(), before + 1, "and only of a change");
     assert_eq!(view.repos.len(), 2);
     assert_eq!(view.items.len(), 1, "its cached items show at once");
+
     let trusted = |hub: &HubManager| {
         let inner = lock(&hub.inner);
         let state = &inner.by_path[&added];
@@ -204,6 +221,7 @@ fn a_window_follows_the_other_s_changes_to_the_list() {
     assert_eq!(trusted(&two), (false, Some(7), 1));
 
     one.remove_repo("/b");
+
     let view = two.view();
     assert_eq!(view.repos.len(), 1);
     assert!(view.events.is_empty(), "{:?}", view.events);
@@ -230,6 +248,7 @@ fn a_repository_the_other_window_unselected_is_not_watched_here() {
             Arc::new(|| {}),
         )
     };
+
     save_json_relaxed(
         &file,
         &HubFile {
@@ -242,6 +261,7 @@ fn a_repository_the_other_window_unselected_is_not_watched_here() {
         },
     )
     .unwrap();
+
     let (one, two) = (manager(), manager());
     one.seed_snapshot("/b", Vec::new());
     let unwatched = || lock(&one.inner).by_path["/b"].unwatched;
@@ -270,6 +290,7 @@ fn a_newer_postil_s_list_is_left_alone_and_an_unlocked_save_is_read_again() {
             Arc::new(|| {}),
         )
     };
+
     save_json_relaxed(
         &file,
         &HubFile {
@@ -282,15 +303,20 @@ fn a_newer_postil_s_list_is_left_alone_and_an_unlocked_save_is_read_again() {
         },
     )
     .unwrap();
+
     let two = manager();
     assert!(!two.view().list_not_saved);
+
     let added = "/b".to_owned();
+
     std::fs::write(
         &file,
         format!(r#"{{"version":{},"repos":[]}}"#, HUB_VERSION + 1),
     )
     .unwrap();
+
     let newer = std::fs::read(&file).unwrap();
+
     assert!(two.view().list_not_saved);
     two.set_selected(&added, false);
     assert_eq!(std::fs::read(&file).unwrap(), newer);
@@ -317,6 +343,7 @@ fn hydrate_trusts_only_a_cache_taken_since_the_repository_was_listed() {
         selected: true,
         added_at: 100,
     });
+
     let cached = evaluate_issue(&path, "o/r", sample_issue(5, "t", &[]), vec![], &[]);
     let state = |items: Vec<HubItem>, last_synced, has_synced_once| RepoSyncState {
         items,
@@ -324,6 +351,7 @@ fn hydrate_trusts_only_a_cache_taken_since_the_repository_was_listed() {
         has_synced_once,
         ..RepoSyncState::default()
     };
+
     let hydrated = |ts: u64, before: Option<RepoSyncState>| {
         save_repo_cache(
             &repo,
@@ -331,26 +359,32 @@ fn hydrate_trusts_only_a_cache_taken_since_the_repository_was_listed() {
             std::slice::from_ref(&cached),
             SyncMarks::default(),
         );
+
         let mut inner = lock(&hub.inner);
         inner.by_path.remove(&path);
         if let Some(before) = before {
             inner.by_path.insert(path.clone(), before);
         }
+
         drop(inner);
         hub.hydrate(vec![path.clone(), "/not-listed".to_owned()]);
         let inner = lock(&hub.inner);
         assert!(!inner.repo_cache.contains_key("/not-listed"));
+
         let s = &inner.by_path[&path];
+
         (s.has_synced_once, s.last_synced, s.items.len())
     };
     assert_eq!(hydrated(50, None), (false, Some(50), 1), "from before");
     assert_eq!(hydrated(150, None), (true, Some(150), 1), "since");
+
     let started = Some(RepoSyncState::default());
     assert_eq!(
         hydrated(150, started),
         (true, Some(150), 1),
         "a sync under way"
     );
+
     let mut other = cached.clone();
     other.number = 6;
     for (before, after) in [
@@ -370,22 +404,27 @@ fn the_view_counts_every_repository_s_items_and_lists_the_selected_ones() {
     };
     let mut pr = issue("/a", 2);
     pr.kind = WorkKind::PullRequest;
+
     let mut urgent = issue("/a", 1);
     urgent.priority_score = pr.priority_score.saturating_add(10);
     hub.seed_snapshot("/a", vec![pr, urgent]);
     hub.seed_snapshot("/b", vec![issue("/b", 3)]);
     hub.set_selected("/b", false);
     assert!(!hub.view().syncing);
+
     // A sync under way anywhere, an unselected repository's too, shows.
     lock(&hub.inner).by_path.get_mut("/b").unwrap().syncing = true;
+
     let view = hub.view();
     assert!(view.syncing);
+
     let counts: Vec<(&str, usize, usize, bool)> = view
         .repos
         .iter()
         .map(|r| (r.path.as_str(), r.open_issues, r.open_prs, r.selected))
         .collect();
     assert_eq!(counts, [("/a", 1, 1, true), ("/b", 1, 0, false)]);
+
     let shown: Vec<u64> = view.items.iter().map(|i| i.number).collect();
     assert_eq!(
         shown,
@@ -418,6 +457,7 @@ fn an_issue_created_here_stays_until_a_fetch_lists_it_or_its_grace_passes() {
         numbers(&pending.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>()),
         [7, 8]
     );
+
     // A fetch that lists #7 takes over from it; #8, past its grace now, is taken as gone.
     let mut fresh = item(7);
     fresh.title = "as fetched".to_owned();
@@ -426,6 +466,7 @@ fn an_issue_created_here_stays_until_a_fetch_lists_it_or_its_grace_passes() {
     assert_eq!(numbers(&items), [1, 7]);
     assert_eq!(items[1].title, "as fetched");
     assert_eq!(pending, []);
+
     // Created at a time ahead of now: the clock was set back, and the grace is over.
     let mut pending = vec![(item(10), 2_000), (item(11), 1_000)];
     let mut items = vec![item(1)];
@@ -440,6 +481,7 @@ fn a_repo_is_due_after_the_interval_and_never_while_in_flight() {
     assert!(!state.is_due(1_059, 60));
     assert!(state.is_due(1_060, 60));
     assert!(RepoSyncState::default().is_due(5, 60), "never synced");
+
     let syncing = RepoSyncState {
         syncing: true,
         ..RepoSyncState::default()
@@ -450,12 +492,14 @@ fn a_repo_is_due_after_the_interval_and_never_while_in_flight() {
 #[test]
 fn a_repo_synced_this_second_is_not_due_and_a_retry_due_now_holds_no_more() {
     assert!(!synced_state(1_000).is_due(1_000, 60));
+
     let retry_now = RepoSyncState {
         next_retry_at: 1_000,
         ..synced_state(0)
     };
     assert!(!retry_now.in_backoff(1_000));
     assert!(retry_now.is_due(1_000, 60));
+
     let retry_soon = RepoSyncState {
         next_retry_at: 1_001,
         ..synced_state(0)
@@ -475,6 +519,7 @@ fn the_scheduler_sleeps_until_the_soonest_repository_is_due() {
         std::fs::create_dir(&path).unwrap();
         paths.push(path.to_string_lossy().into_owned());
     }
+
     let wait = |states: Vec<(usize, RepoSyncState)>| {
         {
             let mut inner = lock(&manager.inner);
@@ -495,9 +540,11 @@ fn the_scheduler_sleeps_until_the_soonest_repository_is_due() {
     };
 
     assert_eq!(wait(Vec::new()), 600, "nothing selected: one interval");
+
     // Synced 100 s ago: due in 500 s, or 499 should a second have passed since `now`.
     let fresh = wait(vec![(3, synced_state(now - 100))]);
     assert!((499..=500).contains(&fresh), "{fresh}");
+
     // Backing off for 120 s more: woken then, not after the interval.
     let backoff = || RepoSyncState {
         next_retry_at: now + 120,
@@ -505,8 +552,10 @@ fn the_scheduler_sleeps_until_the_soonest_repository_is_due() {
     };
     let backing_off = wait(vec![(1, backoff()), (3, synced_state(now - 100))]);
     assert!((119..=120).contains(&backing_off), "{backing_off}");
+
     // One already due: at once, which is one second.
     assert_eq!(wait(vec![(2, synced_state(now - 900)), (1, backoff())]), 1);
+
     // One syncing: looked at again within 5 s.
     let syncing = RepoSyncState {
         syncing: true,
@@ -519,6 +568,7 @@ fn the_scheduler_sleeps_until_the_soonest_repository_is_due() {
 fn a_clock_that_went_back_makes_a_repo_due_rather_than_stalling_it() {
     // Synced "in the future": the wall clock moved back an hour since.
     assert!(synced_state(10_000).is_due(6_400, 60));
+
     // A backoff further ahead than the longest one is over, for the same reason.
     let backed_off = RepoSyncState {
         next_retry_at: 6_400 + MAX_BACKOFF_SECS + 1,
@@ -526,6 +576,7 @@ fn a_clock_that_went_back_makes_a_repo_due_rather_than_stalling_it() {
     };
     assert!(!backed_off.in_backoff(6_400));
     assert!(backed_off.is_due(6_400, 60));
+
     let in_backoff = RepoSyncState {
         next_retry_at: 6_500,
         ..synced_state(0)
@@ -602,11 +653,13 @@ fn the_etag_shortcut_needs_a_recent_full_fetch_and_no_pull_request_waiting_on_gi
     };
     state.items = vec![pr("passing", "MERGEABLE")];
     assert!(state.etag_shortcut_allowed(now, FULL_REFRESH_SECS));
+
     // A CI result or a computed mergeability never shows in the events feed.
     state.items = vec![pr("pending", "MERGEABLE")];
     assert!(!state.etag_shortcut_allowed(now, FULL_REFRESH_SECS));
     state.items = vec![pr("passing", "UNKNOWN")];
     assert!(!state.etag_shortcut_allowed(now, FULL_REFRESH_SECS));
+
     // Pending on a pull request untouched for an hour: a run stuck in a queue, left to the
     // next full fetch. Touched within it, or at a time ahead of now, it still holds it off.
     let mut stuck = pr("pending", "MERGEABLE");
@@ -623,6 +676,7 @@ fn the_etag_shortcut_needs_a_recent_full_fetch_and_no_pull_request_waiting_on_gi
             "{updated}"
         );
     }
+
     // Checks that wait only on a deployment's approval may wait for days: left to the next
     // full fetch, as a draft is. One still running beside them is not.
     let check = |status: &str| github::GhCheck {
@@ -632,6 +686,7 @@ fn the_etag_shortcut_needs_a_recent_full_fetch_and_no_pull_request_waiting_on_gi
         details_url: String::new(),
         workflow_name: String::new(),
     };
+
     let mut waiting = pr("pending", "MERGEABLE");
     waiting.checks = vec![check("COMPLETED"), check("SUCCESS"), check("WAITING")];
     state.items = vec![waiting.clone()];
@@ -645,6 +700,7 @@ fn the_etag_shortcut_needs_a_recent_full_fetch_and_no_pull_request_waiting_on_gi
         );
         waiting.checks.pop();
     }
+
     waiting.checks = vec![check("COMPLETED")];
     state.items = vec![waiting];
     assert!(
@@ -698,13 +754,16 @@ fn a_pull_request_s_settled_checks_are_kept_while_they_run_again() {
         head_oid: Some("a".to_owned()),
     };
     assert_eq!(failed.settled_checks.as_ref(), Some(&settled));
+
     // What `gh` leaves empty is none; what it names is kept.
     assert_eq!(
         (failed.head_ref.as_deref(), failed.base_ref.as_deref()),
         (Some("fix"), Some("main"))
     );
     assert_eq!((&failed.mergeable, &failed.review_decision), (&None, &None));
+
     let issue = evaluate_issue("/r", "o/r", sample_issue(1, "t", &[]), vec![], &[]);
+
     // Running again at a new head: kept. Passing: its own. Another number's: not given.
     let mut items = vec![pr(1, "b", "pending"), pr(2, "c", "passing"), pr(3, "d", "")];
     carry_sync_state(&[failed, issue], &mut items, false);
@@ -732,6 +791,7 @@ fn collect_recall_jobs_caps_cold_sync_to_highest_priority_items() {
     items[0].priority_score = 99;
     let jobs = collect_recall_jobs(&items, &HashMap::new(), true, Some(5));
     assert_eq!(jobs.len(), 5);
+
     let nums: Vec<u64> = jobs.iter().map(|((_, n), _)| *n).collect();
     assert_eq!(nums, vec![1, 20, 19, 18, 17]);
 }
@@ -747,9 +807,11 @@ fn prune_closed_strips_recently_closed_issues_until_fetch_omits_them_or_grace_ex
             &[],
         )
     };
+
     let mut pending = vec![(WorkKind::Issue, 42, 1_000), (WorkKind::Issue, 43, 1_000)];
     let mut stale_fetch = vec![make(42), make(44)];
     prune_closed(&mut pending, &mut stale_fetch, 1_010);
+
     // #42 was stripped from stale fetch and remains pending; #43 was already absent so cleared.
     assert_eq!(
         stale_fetch.iter().map(|i| i.number).collect::<Vec<_>>(),
@@ -779,6 +841,7 @@ fn prune_merged_pr_removes_pr_and_closing_issues_and_populates_pending_closed() 
         Vec::new(),
         &[],
     );
+
     let issue_99 = evaluate_issue(
         &repo_key,
         "o/r",
@@ -786,6 +849,7 @@ fn prune_merged_pr_removes_pr_and_closing_issues_and_populates_pending_closed() 
         Vec::new(),
         &[],
     );
+
     let pr_90 = evaluate_pr(
         &repo_key,
         "o/r",
@@ -892,6 +956,7 @@ fn record_opened_pr_inserts_draft_pr_links_closing_issue_and_survives_stale_sync
     assert!(pr.is_draft);
     assert_eq!(pr.changed_files, 3);
     assert_eq!(pr.linked_issues, vec![42]);
+
     let issue = view
         .items
         .iter()
@@ -969,6 +1034,7 @@ fn record_opened_pr_preserves_existing_pr_and_unsynced_open_issue_state() {
             workflow_name: String::new(),
         }];
     }
+
     mgr.record_opened_pr(dir.path(), &opened);
     let view = mgr.view();
     let pr = view
@@ -1009,8 +1075,10 @@ fn a_pull_request_postil_changed_is_settling_until_its_checks_are_told_and_follo
         item.kind = WorkKind::PullRequest;
         item.head_oid = Some(head.to_owned());
         item.checks_state = checks.map(str::to_owned);
+
         item
     };
+
     let state = |item: HubItem, full_fetch: u64, stale_head: Option<&str>| RepoSyncState {
         items: vec![item],
         last_full_fetch: Some(full_fetch),
@@ -1021,6 +1089,7 @@ fn a_pull_request_postil_changed_is_settling_until_its_checks_are_told_and_follo
         }],
         ..synced_state(now)
     };
+
     let told = now + follow::CHECKS_GRACE_SECS;
     let says = |state: &RepoSyncState, at: u64| {
         (
@@ -1032,17 +1101,21 @@ fn a_pull_request_postil_changed_is_settling_until_its_checks_are_told_and_follo
     let early = state(pr("a", Some("success")), told - 1, None);
     assert_eq!(says(&early, told), (true, true), "fetched too soon");
     assert!(!early.etag_shortcut_allowed(told, FULL_REFRESH_SECS));
+
     let done = state(pr("a", Some("success")), told, None);
     assert_eq!(says(&done, told), (false, false));
     assert!(done.etag_shortcut_allowed(told, FULL_REFRESH_SECS));
+
     let runs = state(pr("a", Some("pending")), told, None);
     assert_eq!(says(&runs, told), (false, true), "its checks run");
+
     let mut unknown = state(pr("a", Some("success")), told, None);
     unknown.items[0].mergeable = Some("UNKNOWN".to_owned());
     assert_eq!(says(&unknown, told), (false, true));
 
     let old = state(pr("a", Some("success")), told, Some("a"));
     assert_eq!(says(&old, told), (true, true), "the commit before the push");
+
     // Whoever pushed it: the checks are those of what would be merged.
     let newer = state(pr("c", Some("success")), told, Some("a"));
     assert_eq!(says(&newer, told), (false, false));
@@ -1056,6 +1129,7 @@ fn a_pull_request_postil_changed_is_settling_until_its_checks_are_told_and_follo
     let mut other = state(pr("a", Some("pending")), told - 1, None);
     other.items[0].number = 8;
     assert_eq!(says(&other, told), (false, false));
+
     let mut issue = state(pr("a", Some("pending")), told - 1, None);
     issue.items[0].kind = WorkKind::Issue;
     assert_eq!(says(&issue, told), (false, false));
@@ -1066,8 +1140,10 @@ fn a_pull_request_postil_changed_is_settling_until_its_checks_are_told_and_follo
         state.heads_read_at = heads;
         let shown = &state.shown_items(at)[0];
         assert_eq!(shown.settling, state.is_settling(&state.items[0], at));
+
         shown.head_as_of
     };
+
     let fetched = told - 5;
     assert_eq!(
         head_as_of(state(pr("c", None), told, None), Some(fetched), told),
@@ -1092,6 +1168,7 @@ fn a_followed_repository_is_synced_every_few_seconds_but_still_backs_off() {
     let mut pr = evaluate_issue(&path, "o/r", sample_issue(7, "t", &[]), vec![], &[]);
     pr.kind = WorkKind::PullRequest;
     pr.head_oid = Some("a".to_owned());
+
     // Read first, so that the head compared is that of the number followed.
     let mut other = pr.clone();
     other.number = 8;
@@ -1112,6 +1189,7 @@ fn a_followed_repository_is_synced_every_few_seconds_but_still_backs_off() {
         let state = inner.by_path.get_mut(&path).unwrap();
         assert_eq!(state.followed[0].stale_head.as_deref(), Some("a"));
         assert!(state.full_fetch_wanted);
+
         let synced = now_secs();
         state.last_synced = Some(synced);
         assert!(!state.is_due(synced + follow::FOLLOW_SECS - 1, 600));
@@ -1230,8 +1308,10 @@ fn a_project_opened_after_the_other_window_removed_it_is_listed_again() {
             Arc::new(|| {}),
         )
     };
+
     let root = dir.path().join("repo");
     std::fs::create_dir(&root).unwrap();
+
     let repo = Arc::new(Repo::init(&root).unwrap());
     let status = std::process::Command::new("git")
         .arg("-C")
@@ -1240,6 +1320,7 @@ fn a_project_opened_after_the_other_window_removed_it_is_listed_again() {
         .status()
         .unwrap();
     assert!(status.success());
+
     let key = repo.root().to_string_lossy().into_owned();
     let (one, two) = (manager(), manager());
 
@@ -1277,7 +1358,9 @@ fn a_project_opened_is_listed_for_any_github_remote_but_not_beside_its_own_clone
     let manager = test_manager();
     let root = dir.path().join("clone");
     std::fs::create_dir(&root).unwrap();
+
     let clone = Arc::new(Repo::init(&root).unwrap());
+
     git_in(
         &root,
         &[
@@ -1295,11 +1378,13 @@ fn a_project_opened_is_listed_for_any_github_remote_but_not_beside_its_own_clone
     assert!(manager.watch_opened(&clone), "a GitHub upstream");
 
     git_in(&root, &["commit", "--allow-empty", "-m", "first"]);
+
     let linked = dir.path().join("linked");
     git_in(
         &root,
         &["worktree", "add", "-b", "side", &linked.to_string_lossy()],
     );
+
     let worktree = Arc::new(Repo::open(&linked).unwrap());
     assert!(!manager.watch_opened(&worktree), "its clone is listed");
     assert!(!manager.is_monitored(&worktree.root().to_string_lossy()));

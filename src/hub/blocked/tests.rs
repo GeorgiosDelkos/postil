@@ -60,12 +60,14 @@ fn a_body_names_what_it_is_blocked_by_or_depends_on() {
         said("blocked by https://github.com/o/r/pull/12#issuecomment-1 & #2"),
         ["o/r#12", "#2"]
     );
+
     // Named twice, and the issue itself, count once and not at all.
     assert_eq!(said("Blocked by #3. Depends on #3 and #6."), ["#3"]);
     assert_eq!(
         said("Blocked by GeorgiosDelkos/postil-playground-web#6"),
         Vec::<String>::new()
     );
+
     // Only after the words, and not in code.
     for none in [
         "See #3, api#4.",
@@ -79,8 +81,10 @@ fn a_body_names_what_it_is_blocked_by_or_depends_on() {
     ] {
         assert_eq!(said(none), Vec::<String>::new(), "{none}");
     }
+
     // A list goes on past blanks and joiners, and ends at the first word that is none.
     assert_eq!(said("Blocked by #3, see #4"), ["#3"]);
+
     // Another host's issue is named with its owner.
     let ghe = body_references("blocked by https://ghe.corp/o/r/issues/2", &web(), 6);
     assert_eq!(ghe.len(), 1);
@@ -150,6 +154,7 @@ fn reply(api4: &str) -> impl Fn(&str) -> Option<Value> {
                 ] } }),
             );
         }
+
         for repo in ["postil-playground-api", "postil-playground-web", "secret"] {
             let asked = format!(": repository(owner: \"GeorgiosDelkos\", name: \"{repo}\")");
             for (at, _) in query.match_indices(&asked) {
@@ -157,6 +162,7 @@ fn reply(api4: &str) -> impl Fn(&str) -> Option<Value> {
                 if alias == "own" {
                     continue;
                 }
+
                 let value = match repo {
                     "postil-playground-api" => json!({ "i4": { "state": api4 } }),
                     "postil-playground-web" => json!({ "i5": { "state": "CLOSED" } }),
@@ -165,6 +171,7 @@ fn reply(api4: &str) -> impl Fn(&str) -> Option<Value> {
                 data.insert(alias.to_owned(), value);
             }
         }
+
         Some(json!({ "data": data }))
     }
 }
@@ -181,8 +188,10 @@ fn an_issue_is_blocked_by_its_label_open_issues_it_names_and_its_dependencies() 
         issue(9, "Blocked by #9", &[]),
     ];
     fake.mark(&mut items, &[], &cache, 1000);
+
     // One query for every issue, the named ones each once, by repository.
     assert_eq!(fake.asked.borrow().len(), 1);
+
     let query = fake.asked.borrow()[0].clone();
     assert!(query.contains("blockedBy(first: 10)"), "{query}");
     assert!(
@@ -200,8 +209,10 @@ fn an_issue_is_blocked_by_its_label_open_issues_it_names_and_its_dependencies() 
         items[0].blocked_by[0].url.as_deref(),
         Some("https://github.com/GeorgiosDelkos/postil-playground-api/issues/4")
     );
+
     // Its label, whatever its case; #5 is closed.
     assert_eq!(refs(&items[1]), [(BlockerSource::Label, "Blocked", false)]);
+
     // A repository Postil cannot read: blocked, unknown.
     assert_eq!(
         refs(&items[2]),
@@ -218,6 +229,7 @@ fn what_a_query_found_is_kept_for_the_sync_interval() {
     let open = Fake::new(reply("OPEN"));
     let mut items = vec![issue(6, PLAYGROUND, &[])];
     open.mark(&mut items, &[], &cache, 1000);
+
     // Within the interval api#4 is not asked of again, by this repository or another; the
     // repository's own dependencies are, with its next full fetch.
     let closed = Fake::new(reply("CLOSED"));
@@ -232,6 +244,7 @@ fn what_a_query_found_is_kept_for_the_sync_interval() {
             .iter()
             .any(|b| b.reference == "postil-playground-api#4")
     );
+
     // Past it, api#4 is asked of again, and found closed.
     let mut later = vec![issue(6, PLAYGROUND, &[])];
     closed.mark(&mut later, &again, &cache, 1600);
@@ -245,6 +258,7 @@ fn a_failed_query_keeps_what_was_known_and_never_reads_as_ready() {
     let ok = Fake::new(reply("OPEN"));
     let mut before = vec![issue(6, PLAYGROUND, &[])];
     ok.mark(&mut before, &[], &cache, 1000);
+
     let offline = Fake::new(|_: &str| None);
     let mut now = vec![issue(6, &format!("{PLAYGROUND}\nDepends on #11"), &[])];
     offline.mark(&mut now, &before, &cache, 5000);
@@ -256,6 +270,7 @@ fn a_failed_query_keeps_what_was_known_and_never_reads_as_ready() {
             (BlockerSource::Dependency, "#7", false),
         ]
     );
+
     // Nothing named, and no issue: nothing is asked.
     let quiet = Fake::new(|_: &str| None);
     let mut none: Vec<HubItem> = Vec::new();
@@ -274,6 +289,7 @@ fn a_host_without_issue_dependencies_is_asked_without_them_from_then_on() {
         }
         reply("OPEN")(query)
     });
+
     let mut items = vec![issue(6, PLAYGROUND, &[])];
     old_server.mark(&mut items, &[], &cache, 1000);
     assert_eq!(old_server.asked.borrow().len(), 2);
@@ -281,6 +297,7 @@ fn a_host_without_issue_dependencies_is_asked_without_them_from_then_on() {
         refs(&items[0]),
         [(BlockerSource::Reference, "postil-playground-api#4", false)]
     );
+
     // Later fetches ask for what bodies name alone, and nothing when that is known.
     let mut again = vec![issue(6, PLAYGROUND, &[])];
     old_server.mark(&mut again, &items, &cache, 1100);
@@ -311,6 +328,7 @@ fn the_event_of_an_issue_ready_again_says_what_closed() {
         ready_summary(&blocked),
         "Ready: postil-playground-api#4 closed"
     );
+
     let ready = issue(6, PLAYGROUND, &[]);
     let mut seq = 0;
     let events = crate::hub::events::diff_items(
@@ -322,6 +340,7 @@ fn the_event_of_an_issue_ready_again_says_what_closed() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].event_kind, crate::hub::HubEventKind::IssueUpdated);
     assert_eq!(events[0].summary, "Ready: postil-playground-api#4 closed");
+
     // Still blocked, or blocked anew: no news.
     let still = crate::hub::events::diff_items(
         std::slice::from_ref(&blocked),
@@ -330,6 +349,7 @@ fn the_event_of_an_issue_ready_again_says_what_closed() {
         &mut seq,
     );
     assert_eq!(still, []);
+
     let anew = crate::hub::events::diff_items(
         std::slice::from_ref(&ready),
         std::slice::from_ref(&blocked),
@@ -337,6 +357,7 @@ fn the_event_of_an_issue_ready_again_says_what_closed() {
         &mut seq,
     );
     assert_eq!(anew, []);
+
     // A label taken off says so; its edit raises one event, not two.
     let mut labelled = issue(1, "", &["blocked"]);
     labelled.blocked_by = vec![IssueBlocker {
@@ -345,6 +366,7 @@ fn the_event_of_an_issue_ready_again_says_what_closed() {
         url: None,
         unknown: false,
     }];
+
     let mut unlabelled = issue(1, "", &[]);
     unlabelled.revision = "later".to_owned();
     let events = crate::hub::events::diff_items(&[labelled], &[unlabelled], 100, &mut seq);
@@ -363,6 +385,7 @@ fn what_html_comments_hold_says_nothing() {
         said("<!--\nDepends on #12\n-->\nBlocked by #4 <!-- and #5 --> and #7"),
         ["#4", "#7"]
     );
+
     // An unclosed comment hides the rest; code keeps one from opening.
     assert_eq!(said("Blocked by #4 <!-- depends on #5"), ["#4"]);
     assert_eq!(said("```\n<!--\n```\nBlocked by #4"), ["#4"]);
@@ -373,12 +396,14 @@ fn a_body_naming_too_many_issues_is_held_and_asks_no_more() {
     let many: Vec<String> = (100..400).map(|n| format!("#{n}")).collect();
     let body = format!("Blocked by {}", many.join(", "));
     assert_eq!(said(&body).len(), MAX_NAMED + 1, "the rest is not read");
+
     let cache = Mutex::new(BlockerCache::default());
     let fake = Fake::new(reply("OPEN"));
     let mut items = vec![issue(1, &body, &[])];
     fake.mark(&mut items, &[], &cache, 1000);
     let query = fake.asked.borrow()[0].clone();
     assert_eq!(query.matches("issueOrPullRequest").count(), MAX_NAMED);
+
     let blockers = refs(&items[0]);
     assert_eq!(blockers.len(), MAX_NAMED + 1, "{blockers:?}");
     assert_eq!(
@@ -400,15 +425,18 @@ fn a_query_asks_of_at_most_its_share_and_the_next_one_the_rest() {
             })
             .collect()
     };
+
     let cache = Mutex::new(BlockerCache::default());
     let fake = Fake::new(reply("OPEN"));
     let mut first = items();
     fake.mark(&mut first, &[], &cache, 1000);
+
     let mut second = items();
     fake.mark(&mut second, &first, &cache, 1001);
     let asked = fake.asked.borrow().clone();
     let count = |query: &str| query.matches("issueOrPullRequest").count();
     assert_eq!((count(&asked[0]), count(&asked[1])), (MAX_ASKED, MAX_ASKED));
+
     let numbers = |query: &str| -> HashSet<String> {
         query
             .match_indices("(number: ")
@@ -431,25 +459,30 @@ fn a_new_issue_whose_dependencies_were_not_read_is_held() {
         refs(&items[0]),
         [(BlockerSource::Dependency, UNREAD_DEPENDENCIES, true)]
     );
+
     // One seen before keeps what was known of it.
     let mut known = vec![issue(3, "Nothing named", &[])];
     offline.mark(&mut known, &[issue(3, "Nothing named", &[])], &cache, 1000);
     assert!(!known[0].is_blocked());
+
     // Read, nothing blocks it, and its event says so.
     let ok = Fake::new(reply("OPEN"));
     let mut read = vec![issue(3, "Nothing named", &[])];
     ok.mark(&mut read, &items, &cache, 1000);
     assert!(!read[0].is_blocked());
     assert_eq!(ready_summary(&items[0]), "Ready: nothing blocks it");
+
     // A host without issue dependencies asks none, and holds nothing for them.
     let old_server = Fake::new(|query: &str| {
         query.contains("blockedBy").then(|| {
             json!({ "errors": [{ "message": "Field 'blockedBy' doesn't exist on type 'Issue'" }] })
         })
     });
+
     let mut plain = vec![issue(3, "Nothing named", &[])];
     old_server.mark(&mut plain, &[], &Mutex::new(BlockerCache::default()), 1000);
     assert!(!plain[0].is_blocked());
+
     // Nor does one held while it was not yet known to have none: what held it goes.
     let mut later = vec![issue(3, "Nothing named", &[])];
     old_server.mark(

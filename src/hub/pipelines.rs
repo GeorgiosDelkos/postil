@@ -290,9 +290,11 @@ fn cached_disk_pipelines(file: &Path) -> Arc<BestBriefsMap> {
             && !hit.has_running
         {
             hit.used = next_cache_tick();
+
             return Arc::clone(&hit.best);
         }
     }
+
     let disk = pipeline::read_pipelines_summary(file);
     let has_running = disk.iter().any(|p| p.status == PipelineStatus::Running);
     let best = Arc::new(index_best_pipeline_briefs(disk.iter()));
@@ -307,6 +309,7 @@ fn cached_disk_pipelines(file: &Path) -> Arc<BestBriefsMap> {
         },
         |entry| entry.used,
     );
+
     best
 }
 
@@ -321,9 +324,11 @@ fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
             && hit.stamp == stamp
         {
             hit.used = next_cache_tick();
+
             return Arc::clone(&hit.by_id);
         }
     }
+
     // Never cache an error as an empty map: a transient read/parse failure must retry on the
     // next request rather than pinning missing PR URLs and thread states until rewrite.
     let Ok(list) = crate::thread::all(repo) else {
@@ -353,6 +358,7 @@ fn cached_disk_threads(repo: &Repo) -> Arc<HashMap<String, ThreadBrief>> {
         },
         |entry| entry.used,
     );
+
     by_id
 }
 
@@ -368,6 +374,7 @@ pub(crate) fn local_open_pr_for_issue(
     if threads.is_empty() {
         return None;
     }
+
     let mut candidate_ids: Vec<String> = live_pipeline_ids.to_vec();
     for pipe in pipeline::read_pipelines_summary(&repo.pipelines_file()) {
         if pipe.kind == WorkKind::Issue
@@ -377,6 +384,7 @@ pub(crate) fn local_open_pr_for_issue(
             candidate_ids.push(pipe.id);
         }
     }
+
     let mut best: Option<HubPipelinePrSummary> = None;
     for id in candidate_ids {
         // GitHub's head of the pull request is not known here: commits not pushed are to push.
@@ -386,13 +394,16 @@ pub(crate) fn local_open_pr_for_issue(
         if pr.state == crate::thread::PullState::Closed {
             continue;
         }
+
         if pr.state == crate::thread::PullState::Open {
             return Some(pr);
         }
+
         if best.is_none() {
             best = Some(pr);
         }
     }
+
     best
 }
 
@@ -454,6 +465,7 @@ impl<'a> Sources<'a> {
             // window appear promptly and `runsElsewhere` polling stops when they end.
             disk = cached_disk_pipelines(&opened.pipelines_file());
         }
+
         Self {
             repo,
             live,
@@ -505,16 +517,19 @@ pub(crate) fn attach_pipelines_with_repos(
             let sources = Sources::of(&item.repo_path, live_by_repo, &resolve_repo);
             by_path.insert(item.repo_path.clone(), sources);
         }
+
         let sources = &by_path[&item.repo_path];
         let Some(best) = sources.best((item.kind, item.number)) else {
             item.pipeline = None;
             continue;
         };
+
         let threads = sources.threads.get_or_init(|| {
             let repo = sources.repo.get_or_init(|| resolve_repo(&item.repo_path));
             repo.as_deref()
                 .map_or_else(Arc::default, cached_disk_threads)
         });
+
         let head = (item.head_oid.as_deref(), item.head_as_of);
         item.pipeline = Some(summarize_pipeline(best, threads, head));
     }
@@ -638,11 +653,13 @@ mod tests {
             Vec::new(),
             &[],
         )];
+
         let pipelines = vec![
             pipe("R5", PipelineStatus::Completed, 200, "R5"),
             pipe("R6", PipelineStatus::Running, 100, "R6"),
         ];
         attach_pipelines(&mut items, Some("/tmp/r"), &pipelines);
+
         let attached = items[0]
             .pipeline
             .as_ref()
@@ -660,6 +677,7 @@ mod tests {
         let mut plan = run.stages[0].clone();
         plan.kind = StageKind::Plan;
         plan.label = "Architect / Planner".to_owned();
+
         let mut judge = run.stages[0].clone();
         judge.kind = StageKind::PlanJudge;
         run.stages.insert(0, judge);
@@ -671,6 +689,7 @@ mod tests {
             kinds,
             [StageKind::Plan, StageKind::PlanJudge, StageKind::Implement]
         );
+
         let json = serde_json::to_value(&summary).unwrap();
         assert_eq!(json["stages"][0]["kind"], "plan");
         assert_eq!(json["stages"][1]["kind"], "planJudge");
@@ -769,6 +788,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+
         let repo = Repo::open(dir.path()).unwrap();
         let file = repo.postil_dir().join("threads.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -795,6 +815,7 @@ mod tests {
             }]
         });
         std::fs::write(&file, serde_json::to_vec(&valid).unwrap()).unwrap();
+
         let second = cached_disk_threads(&repo);
         assert!(second.contains_key("R1"));
     }
