@@ -791,9 +791,10 @@ whatever the agent is called: a program or an argument that names `opencode` in 
 `bunx opencode-ai@latest acp`, `pnpm dlx opencode-ai acp`) is taken for OpenCode, and refused
 where OpenCode would be (issue #372). It fails closed: a command that only mentions OpenCode
 is refused too, in a repository OpenCode would be refused in; no other agent's program or
-package names it. A command that starts OpenCode under a name that does not mention it (a
-link or a script of another name) is not refused: it gets content that asks for every tool
-instead.
+package names it. A link of another name (`oc`) is known by where it leads, OpenCode's binary
+or its package's. A command that starts OpenCode under a name that does not mention it (a
+script of another name, or a link to one) is not refused: it gets content that asks for every
+tool instead.
 
 What still passes unseen, as the gates see only what an agent asks for:
 
@@ -900,9 +901,10 @@ out of the repository, or use another agent there; there is no switch that lets 
 repository's plugins run under Postil. Plugins are loaded once per OpenCode process: one an
 agent writes after the first prompt is not loaded by it, and the next OpenCode Postil starts
 in that worktree refuses. A custom agent whose command names OpenCode in any case, its
-program or its package (`npx opencode-ai`), is refused as OpenCode is ("Agents that ask");
-one that starts it under a name that does not mention it (a link or a script of another
-name) is not, as Postil cannot tell it is OpenCode, and loads the repository's plugins.
+program or its package (`npx opencode-ai`), or whose program is a link to OpenCode's binary,
+is refused as OpenCode is ("Agents that ask"); one that starts it under a name that does not
+mention it (a script of another name) is not, as Postil cannot tell it is OpenCode, and loads
+the repository's plugins.
 
 Postil starts OpenCode with `OPENCODE_DISABLE_PROJECT_CONFIG`, and puts back, in its
 `OPENCODE_CONFIG_CONTENT`, only what it vetted of the repository's (`vetted_layer`):

@@ -1021,7 +1021,10 @@ fn opencode_is_known_under_any_name_that_starts_it() {
         "env OPENCODE_LOG=1 opencode acp",
     ] {
         let (program, args) = words(command);
-        assert!(launches_opencode(program, &args), "{command}");
+        assert!(
+            launches_opencode(program, Path::new(program), &args),
+            "{command}"
+        );
     }
     for command in [
         "claude-agent-acp",
@@ -1033,6 +1036,40 @@ fn opencode_is_known_under_any_name_that_starts_it() {
         "npx @google/gemini-cli --experimental-acp",
     ] {
         let (program, args) = words(command);
-        assert!(!launches_opencode(program, &args), "{command}");
+        assert!(
+            !launches_opencode(program, Path::new(program), &args),
+            "{command}"
+        );
     }
+}
+
+/// A link of another name to OpenCode's binary, or to its package's, starts OpenCode, and is
+/// taken for it by where it leads (issue #372); a link to another agent is not.
+#[test]
+fn a_link_of_another_name_to_opencode_is_taken_for_it() {
+    let dir = TempDir::new("oc-link");
+    let made = |path: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "#!/bin/sh\n").unwrap();
+        path
+    };
+    let link = |name: &str, to: &Path| {
+        let path = dir.path().join("bin").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, &path).unwrap();
+        path
+    };
+    let binary = made(".opencode/bin/opencode");
+    let package = made("lib/node_modules/opencode-ai/bin/opencode");
+    let claude = made("lib/node_modules/claude-agent-acp/dist/index.js");
+    for (name, to) in [("oc", &binary), ("ai", &package)] {
+        let found = link(name, to);
+        assert!(launches_opencode(name, &found, &["acp"]), "{name}");
+    }
+    let found = link("claude-agent-acp", &claude);
+    assert!(!launches_opencode("claude-agent-acp", &found, &[]));
+    // A program not found where it was looked for is known by its name and arguments alone.
+    let missing = dir.path().join("bin/gone");
+    assert!(!launches_opencode("gone", &missing, &[]));
 }
