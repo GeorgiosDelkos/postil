@@ -89,6 +89,7 @@ fn a_lookup_needs_a_name_and_an_open_project() {
     let site = repo.empty_site();
     let (status, body) = get(&site, "postil://localhost/api/definitions?name=alpha");
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
     let (status, body) = post(&site, "postil://localhost/api/definitions/refresh", "");
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 
