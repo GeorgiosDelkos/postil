@@ -104,9 +104,11 @@ fn read_file(path: &Path) -> Result<Option<String>, ()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(()),
     };
+
     if !file.metadata().is_ok_and(|meta| meta.is_file()) {
         return Err(());
     }
+
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -114,6 +116,7 @@ fn read_file(path: &Path) -> Result<Option<String>, ()> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(());
     }
+
     String::from_utf8(bytes).map(Some).map_err(|_| ())
 }
 
@@ -126,6 +129,7 @@ fn substitutes(layer: &Json) -> bool {
     fn has(text: &str) -> bool {
         text.contains("{env:") || text.contains("{file:")
     }
+
     fn any(value: &Json) -> bool {
         match value {
             Json::String(text) => has(text),
@@ -134,6 +138,7 @@ fn substitutes(layer: &Json) -> bool {
             _ => false,
         }
     }
+
     fn level(level: &Json, keys: &[&str]) -> bool {
         let Json::Object(fields) = level else {
             return false;
@@ -142,6 +147,7 @@ fn substitutes(layer: &Json) -> bool {
             .iter()
             .any(|(key, value)| has(key) || (keys.contains(&key.as_str()) && any(value)))
     }
+
     level(layer, &["permission", "tools", "default_agent"])
         || ["agent", "mode"].iter().any(|key| match layer.get(key) {
             Some(Json::Object(agents)) => agents
@@ -210,6 +216,7 @@ impl Json {
             .iter_mut()
             .find(|(name, _)| name == key)
             .expect("set above");
+
         value
     }
 
@@ -281,6 +288,7 @@ fn parse_jsonc(text: &str) -> Option<Json> {
     };
     let value = parser.value()?;
     parser.blank();
+
     (parser.at == parser.text.len()).then_some(value)
 }
 
@@ -358,6 +366,7 @@ impl Parser<'_> {
     fn string(&mut self) -> Option<String> {
         let start = self.at;
         self.at += 1;
+
         loop {
             match self.peek()? {
                 b'"' => break,
@@ -365,8 +374,10 @@ impl Parser<'_> {
                 _ => self.at += 1,
             }
         }
+
         self.at += 1;
         let raw = std::str::from_utf8(self.text.get(start..self.at)?).ok()?;
+
         serde_json::from_str(raw).ok()
     }
 
@@ -383,6 +394,7 @@ impl Parser<'_> {
                 b'"' => {}
                 _ => return None,
             }
+
             let key = self.string()?;
             self.blank();
             if self.peek()? != b':' {
@@ -391,6 +403,7 @@ impl Parser<'_> {
             self.at += 1;
             // A key given twice keeps its first place and its last value, as in JavaScript.
             object.set(&key, self.value()?);
+
             self.blank();
             match self.peek()? {
                 b',' => self.at += 1,
@@ -409,6 +422,7 @@ impl Parser<'_> {
                 self.at += 1;
                 return Some(Json::Array(items));
             }
+
             items.push(self.value()?);
             self.blank();
             match self.peek()? {
@@ -431,6 +445,7 @@ fn front_matter(text: &str) -> Result<Option<Json>, ()> {
     if lines.next().map(str::trim_end) != Some("---") {
         return Ok(None);
     }
+
     let mut body = Vec::new();
     for line in lines.by_ref() {
         if line.trim_end() == "---" {
@@ -438,6 +453,7 @@ fn front_matter(text: &str) -> Result<Option<Json>, ()> {
         }
         body.push(line);
     }
+
     let mut fields = Json::object();
     let mut index = 0;
     let mut keyed = false;
@@ -447,6 +463,7 @@ fn front_matter(text: &str) -> Result<Option<Json>, ()> {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
+
         if line.starts_with([' ', '\t']) {
             // A mapping indented as a whole, which js-yaml reads all the same.
             if !keyed {
@@ -454,6 +471,7 @@ fn front_matter(text: &str) -> Result<Option<Json>, ()> {
             }
             continue;
         }
+
         // A line that is no plain `key:` (a flow mapping, a tag, a merge key) may give a field
         // of those three another way.
         let (key, rest) = yaml_key(line).ok_or(())?;
@@ -465,12 +483,14 @@ fn front_matter(text: &str) -> Result<Option<Json>, ()> {
         {
             index += 1;
         }
+
         if !wanted {
             continue;
         }
         if body[start..index].iter().any(|line| line.contains('\t')) || line.contains('\t') {
             return Err(());
         }
+
         let value = if rest.is_empty() {
             yaml_block(&body[start..index])?
         } else {
@@ -482,11 +502,13 @@ fn front_matter(text: &str) -> Result<Option<Json>, ()> {
         }
         fields.set(&key, value);
     }
+
     // A double-quoted scalar's escape (`"\u007bfile:./a}"`) spells a substitution the text
     // does not show, which OpenCode would replace in Postil's content.
     if substitutes(&fields) {
         return Err(());
     }
+
     Ok(Some(fields))
 }
 
@@ -513,6 +535,7 @@ fn yaml_key(line: &str) -> Option<(String, &str)> {
             .0;
         (line[..colon].trim_end().to_owned(), &line[colon + 1..])
     };
+
     (key != "<<").then(|| (key, strip_comment(rest).trim()))
 }
 
@@ -534,10 +557,12 @@ fn yaml_block(lines: &[&str]) -> Result<Json, ()> {
         .copied()
         .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
         .collect();
+
     let Some(first) = lines.first() else {
         return Ok(Json::Null);
     };
     let level = indent(first);
+
     let mut object = Json::object();
     let mut index = 0;
     while index < lines.len() {
@@ -546,11 +571,13 @@ fn yaml_block(lines: &[&str]) -> Result<Json, ()> {
             return Err(());
         }
         index += 1;
+
         let (key, rest) = yaml_key(line).ok_or(())?;
         let start = index;
         while index < lines.len() && indent(lines[index]) > level {
             index += 1;
         }
+
         let value = if rest.is_empty() {
             yaml_block(&lines[start..index])?
         } else if start == index {
@@ -563,6 +590,7 @@ fn yaml_block(lines: &[&str]) -> Result<Json, ()> {
         }
         object.set(&key, value);
     }
+
     Ok(object)
 }
 
@@ -570,16 +598,20 @@ fn yaml_block(lines: &[&str]) -> Result<Json, ()> {
 fn yaml_scalar(text: &str) -> Result<Json, ()> {
     if let Some(inner) = text.strip_prefix('\'') {
         let inner = inner.strip_suffix('\'').ok_or(())?;
+
         return Ok(Json::String(inner.replace("''", "'")));
     }
+
     if text.starts_with('"') {
         return serde_json::from_str::<String>(text)
             .map(Json::String)
             .map_err(|_| ());
     }
+
     if text.starts_with(['{', '[', '&', '*', '!', '|', '>', '-', '@', '`']) {
         return Err(());
     }
+
     Ok(match text {
         "true" | "True" | "TRUE" => Json::Bool(true),
         "false" | "False" | "FALSE" => Json::Bool(false),
@@ -675,11 +707,13 @@ impl Sources {
                 value == "true" || value == "1"
             })
         };
+
         let home = set("HOME").map(PathBuf::from);
         let global = set("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| home.as_ref().map(|home| home.join(".config")))
             .map(|config| config.join("opencode"));
+
         let folders = up_to_top(cwd);
         let top = folders
             .last()
@@ -691,11 +725,13 @@ impl Sources {
             .filter(|folder| folder.starts_with(&top))
             .cloned()
             .collect();
+
         let managed = set("OPENCODE_TEST_MANAGED_CONFIG_DIR")
             .map_or_else(|| PathBuf::from(MANAGED_DIR), PathBuf::from);
         let user = user_name();
         let profiles = managed_profiles(Path::new(MANAGED_PREFERENCES), user.as_deref());
         let profiles_known_user = user.is_some();
+
         Self {
             global,
             home,
@@ -757,6 +793,7 @@ fn user_name() -> Option<String> {
         .filter(|output| output.status.success())?;
     let name = String::from_utf8(output.stdout).ok()?;
     let name = name.trim();
+
     (!name.is_empty() && !name.contains('/') && name != "." && name != "..")
         .then(|| name.to_owned())
 }
@@ -787,8 +824,10 @@ fn real_path(path: &Path) -> PathBuf {
             other => plain.push(other),
         }
     }
+
     let mut rest = Vec::new();
     let mut existing = plain.as_path();
+
     loop {
         if let Ok(real) = fs::canonicalize(existing) {
             return rest.iter().rev().fold(real, |path, part| path.join(part));
@@ -830,6 +869,7 @@ pub(super) fn asking_env(
         Err(why) if opencode => return Err(why),
         Err(_) => with_tools_off(fail_closed(Json::object(), &[])).text(),
     };
+
     let mut env = vec![
         ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".to_owned()),
         ("OPENCODE_CONFIG_CONTENT", content),
@@ -837,6 +877,7 @@ pub(super) fn asking_env(
     if let Some(theirs) = &sources.permission {
         env.push(("OPENCODE_PERMISSION", asking_permission_env(theirs)));
     }
+
     Ok(env)
 }
 
@@ -910,6 +951,7 @@ fn repository_plugins(sources: &Sources) -> Result<(), String> {
             shown(path)
         ))
     };
+
     for folder in &sources.repository {
         let own = folder.join(".opencode");
         for name in ["plugin", "plugins"] {
@@ -918,10 +960,12 @@ fn repository_plugins(sources: &Sources) -> Result<(), String> {
                 return refused(&path, "holds OpenCode plugins");
             }
         }
+
         let mut files = vec![folder.join("opencode.json"), folder.join("opencode.jsonc")];
         if own.is_dir() {
             files.extend([own.join("opencode.json"), own.join("opencode.jsonc")]);
         }
+
         for path in files {
             match read_file(&path).map(|text| text.map(|text| parse_jsonc(&text))) {
                 Ok(None) => {}
@@ -939,6 +983,7 @@ fn repository_plugins(sources: &Sources) -> Result<(), String> {
             }
         }
     }
+
     Ok(())
 }
 
@@ -990,6 +1035,7 @@ fn managed(sources: &Sources) -> Result<(), String> {
         Some(Json::Object(_)) => Ok(()),
         _ => refused(path, "cannot be read"),
     };
+
     for path in &sources.managed {
         match read_file(path) {
             Ok(None) => {}
@@ -997,10 +1043,12 @@ fn managed(sources: &Sources) -> Result<(), String> {
             Err(()) => return refused(path, "cannot be read"),
         }
     }
+
     for path in &sources.profiles {
         if fs::symlink_metadata(path).is_err() {
             continue;
         }
+
         let output = std::process::Command::new("/usr/bin/plutil")
             .args(["-convert", "json", "-o", "-"])
             .arg(path)
@@ -1012,12 +1060,14 @@ fn managed(sources: &Sources) -> Result<(), String> {
             .filter(|output| output.status.success())
             .and_then(|output| String::from_utf8(output.stdout).ok())
             .and_then(|text| parse_jsonc(&text));
+
         let checked = check(path, value);
         if sources.profiles_known_user {
             return checked;
         }
         checked?;
     }
+
     Ok(())
 }
 
@@ -1054,6 +1104,7 @@ fn allows_gated(config: &Json) -> bool {
             _ => false,
         }
     }
+
     let level = |level: &Json| {
         rules(Some(level))
             .iter()
@@ -1108,6 +1159,7 @@ fn merged(sources: &Sources) -> Result<Merged, Vec<String>> {
             Err(()) => false,
         }
     }
+
     let mut config = Json::object();
     let mut names = Vec::new();
     let mut unreadable = false;
@@ -1119,6 +1171,7 @@ fn merged(sources: &Sources) -> Result<Merged, Vec<String>> {
     if let Some(file) = &sources.file {
         unreadable |= !layer(&mut config, file);
     }
+
     let mut folders: Vec<PathBuf> = Vec::new();
     let candidates = sources
         .global
@@ -1131,6 +1184,7 @@ fn merged(sources: &Sources) -> Result<Merged, Vec<String>> {
             folders.push(folder);
         }
     }
+
     for folder in &folders {
         let own = folder.to_string_lossy().ends_with(".opencode");
         if own || sources.dir.as_ref() == Some(folder) {
@@ -1178,6 +1232,7 @@ fn merged(sources: &Sources) -> Result<Merged, Vec<String>> {
                 }
             }
         }
+
         Err(names)
     } else {
         Ok(Merged { config, project })
@@ -1212,6 +1267,7 @@ fn vetted_project(sources: &Sources, unreadable: &mut bool) -> Json {
             }
         }
     }
+
     for folder in sources
         .project
         .iter()
@@ -1220,6 +1276,7 @@ fn vetted_project(sources: &Sources, unreadable: &mut bool) -> Json {
         if !folder.is_dir() {
             continue;
         }
+
         for name in ["opencode.json", "opencode.jsonc"] {
             match read_layer(&folder.join(name)) {
                 Ok(Some(value)) => project.merge(vetted_layer(&value, &folder, sources)),
@@ -1227,6 +1284,7 @@ fn vetted_project(sources: &Sources, unreadable: &mut bool) -> Json {
                 Err(()) => *unreadable = true,
             }
         }
+
         for (kind, file, text) in markdown_agents(&folder, unreadable) {
             let Some(text) = text else {
                 continue;
@@ -1247,6 +1305,7 @@ fn vetted_project(sources: &Sources, unreadable: &mut bool) -> Json {
             }
         }
     }
+
     project
 }
 
@@ -1324,6 +1383,7 @@ fn vetted_layer(layer: &Json, folder: &Path, sources: &Sources) -> Json {
             _ => {}
         }
     }
+
     vetted
 }
 
@@ -1356,6 +1416,7 @@ fn vetted_agent(agent: &Json, folder: &Path, sources: &Sources) -> Option<Json> 
     let Json::Object(fields) = agent else {
         return None;
     };
+
     let mut kept = Json::object();
     for (field, value) in fields {
         if AGENT_FIELDS.contains(&field.as_str()) {
@@ -1363,6 +1424,7 @@ fn vetted_agent(agent: &Json, folder: &Path, sources: &Sources) -> Option<Json> 
             kept.set(field, never_allowing(field, &value));
         }
     }
+
     Some(kept)
 }
 
@@ -1374,6 +1436,7 @@ fn files_made_absolute(value: &Json, folder: &Path, sources: &Sources) -> Option
         if text.contains("{env:") {
             return None;
         }
+
         let mut out = String::new();
         let mut rest = text;
         while let Some(at) = rest.find("{file:") {
@@ -1385,6 +1448,7 @@ fn files_made_absolute(value: &Json, folder: &Path, sources: &Sources) -> Option
                 Some(under_home) => sources.home.as_ref()?.join(under_home),
                 None => folder.join(named),
             };
+
             let real = real_path(&path);
             if !real.is_file() || !in_repository(&real, &sources.top) {
                 return None;
@@ -1393,14 +1457,17 @@ fn files_made_absolute(value: &Json, folder: &Path, sources: &Sources) -> Option
             if real.contains(['}', '"', '\\']) || real.contains("{env:") {
                 return None;
             }
+
             out.push_str("{file:");
             out.push_str(real);
             out.push('}');
             rest = &after[end + 1..];
         }
         out.push_str(rest);
+
         Some(out)
     };
+
     Some(match value {
         Json::String(value) => Json::String(text(value)?),
         Json::Array(items) => Json::Array(
@@ -1433,6 +1500,7 @@ fn vetted_markdown(text: &str, mode: bool) -> Option<Json> {
     if text.contains("{env:") || text.contains("{file:") {
         return None;
     }
+
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut agent = Json::object();
     let body = match text.split_once('\n') {
@@ -1448,6 +1516,7 @@ fn vetted_markdown(text: &str, mode: bool) -> Option<Json> {
                 }
                 lines.push(line.trim_end_matches(['\n', '\r']));
             }
+
             let body = body?;
             let mut index = 0;
             while index < lines.len() {
@@ -1459,6 +1528,7 @@ fn vetted_markdown(text: &str, mode: bool) -> Option<Json> {
                 if line.starts_with([' ', '\t']) {
                     return None;
                 }
+
                 let (key, rest) = yaml_key(line)?;
                 let start = index;
                 while index < lines.len()
@@ -1483,17 +1553,21 @@ fn vetted_markdown(text: &str, mode: bool) -> Option<Json> {
                 }
                 agent.set(&key, never_allowing(&key, &value));
             }
+
             body
         }
         _ => text,
     };
+
     agent.set("prompt", Json::String(body.trim().to_owned()));
     if mode {
         agent.set("mode", Json::String("primary".to_owned()));
     }
+
     // The text may hide one behind a double-quoted scalar's escape
     // (`description: "\u007benv:GITHUB_TOKEN}"`), which OpenCode would replace in the content.
     let written = agent.text();
+
     (!written.contains("{env:") && !written.contains("{file:")).then_some(agent)
 }
 
@@ -1508,6 +1582,7 @@ fn instruction_files(sources: &Sources) -> Vec<String> {
         kinds.push("CLAUDE.md");
     }
     kinds.push("CONTEXT.md");
+
     for kind in kinds {
         let found: Vec<String> = sources
             .project
@@ -1517,6 +1592,7 @@ fn instruction_files(sources: &Sources) -> Vec<String> {
             .filter(|path| path.is_file() && in_repository(path, &sources.top))
             .filter_map(|path| path.to_str().map(str::to_owned))
             .collect();
+
         if !found.is_empty() {
             return found
                 .into_iter()
@@ -1524,6 +1600,7 @@ fn instruction_files(sources: &Sources) -> Vec<String> {
                 .collect();
         }
     }
+
     Vec::new()
 }
 
@@ -1543,10 +1620,12 @@ fn markdown_files(
     if seen.contains(&real) {
         return false;
     }
+
     seen.push(real);
     let Ok(entries) = fs::read_dir(folder) else {
         return true;
     };
+
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -1560,6 +1639,7 @@ fn markdown_files(
             return false;
         }
     }
+
     true
 }
 
@@ -1574,6 +1654,7 @@ fn covers(pattern: &str, name: &str) -> bool {
             Some((byte, rest)) => name.first() == Some(byte) && from(rest, &name[1..]),
         }
     }
+
     from(pattern.as_bytes(), name.as_bytes())
 }
 
@@ -1613,9 +1694,11 @@ fn rules(level: Option<&Json>) -> Vec<Rule> {
         Some(rule) => *rule = (name.to_owned(), value, tools),
         None => rules.push((name.to_owned(), value, tools)),
     };
+
     let Some(level) = level else {
         return Vec::new();
     };
+
     if let Some(Json::Object(tools)) = level.get("tools") {
         for (tool, on) in tools {
             let Json::Bool(on) = on else {
@@ -1629,6 +1712,7 @@ fn rules(level: Option<&Json>) -> Vec<Rule> {
             set(name, Json::String(action.to_owned()), true);
         }
     }
+
     match level.get("permission") {
         Some(Json::Object(permission)) => {
             for (name, value) in permission {
@@ -1638,6 +1722,7 @@ fn rules(level: Option<&Json>) -> Vec<Rule> {
         Some(action @ Json::String(_)) => set("*", action.clone(), false),
         _ => {}
     }
+
     rules
 }
 
@@ -1651,6 +1736,7 @@ fn asking_permission(level: Option<&Json>, rules: &[Rule]) -> Option<Json> {
     if let Some(action @ Json::String(_)) = level.and_then(|level| level.get("permission")) {
         return Some(asking(action));
     }
+
     let decided_later = |name: &str| {
         GATED.iter().filter(|tool| covers(name, tool)).any(|tool| {
             rules
@@ -1658,12 +1744,14 @@ fn asking_permission(level: Option<&Json>, rules: &[Rule]) -> Option<Json> {
                 .any(|(other, _, tools)| !tools && covers(other, tool))
         })
     };
+
     let mut permission = Json::object();
     for (name, value, tools) in rules {
         if gated(name) && !(*tools && decided_later(name)) {
             permission.set(name, asking(value));
         }
     }
+
     (permission != Json::object()).then_some(permission)
 }
 
@@ -1679,6 +1767,7 @@ pub(super) fn asking_content(sources: &Sources) -> String {
         // OpenCode would refuse it too; it is replaced.
         Some(_) => return finished(fail_closed(Json::object(), &[]), sources),
     };
+
     let Merged {
         mut config,
         project,
@@ -1692,6 +1781,7 @@ pub(super) fn asking_content(sources: &Sources) -> String {
     let global = rules(Some(&config));
     let mut permission = asking_permission(Some(&config), &global).unwrap_or_else(Json::object);
     let global_string = matches!(config.get("permission"), Some(Json::String(_)));
+
     let named = |rules: &[Rule], tool: &str| rules.iter().any(|(name, _, _)| covers(name, tool));
     if !global_string {
         for tool in GATED {
@@ -1712,6 +1802,7 @@ pub(super) fn asking_content(sources: &Sources) -> String {
             }
         }
     }
+
     for name in &agents {
         // A mode of the legacy `mode` field is an agent of its own there.
         let key = if config
@@ -1727,6 +1818,7 @@ pub(super) fn asking_content(sources: &Sources) -> String {
         } else {
             "agent"
         };
+
         let level = config.get(key).and_then(|agents| agents.get(name));
         let own_rules = rules(level);
         let mut permission = asking_permission(level, &own_rules);
@@ -1734,6 +1826,7 @@ pub(super) fn asking_content(sources: &Sources) -> String {
             level.and_then(|level| level.get("permission")),
             Some(Json::String(_))
         );
+
         // Plan and explore refuse edits by rules of their own, which the global `ask` laid
         // above would outrank: kept where no rule of the engineer's names edits.
         let refuses_edits = matches!(name.as_str(), "plan" | "explore");
@@ -1758,6 +1851,7 @@ pub(super) fn asking_content(sources: &Sources) -> String {
                 .get_or_insert_with(Json::object)
                 .set("edit", edit);
         }
+
         if let Some(permission) = permission {
             ours.entry(key).entry(name).set("permission", permission);
         }
@@ -1769,9 +1863,11 @@ pub(super) fn asking_content(sources: &Sources) -> String {
     {
         ours.set("default_agent", Json::String("build".to_owned()));
     }
+
     let mut content = project;
     content.merge(own);
     content.merge(ours);
+
     finished(content, sources)
 }
 
@@ -1788,6 +1884,7 @@ fn with_instructions(mut content: Json, sources: &Sources) -> Json {
     if files.is_empty() {
         return content;
     }
+
     let mut list = match content.get("instructions") {
         Some(Json::Array(items)) => items.clone(),
         _ => Vec::new(),
@@ -1799,6 +1896,7 @@ fn with_instructions(mut content: Json, sources: &Sources) -> Json {
         }
     }
     content.set("instructions", Json::Array(list));
+
     content
 }
 
@@ -1812,11 +1910,13 @@ fn fail_closed(own: Json, names: &[String]) -> Json {
     let mut ours = Json::object();
     ours.set("permission", Json::String("ask".to_owned()));
     ours.set("default_agent", Json::String("build".to_owned()));
+
     let mut agents: Vec<&str> = BUILT_IN.to_vec();
     if let Some(Json::Object(fields)) = own.get("agent") {
         agents.extend(fields.iter().map(|(name, _)| name.as_str()));
     }
     agents.extend(names.iter().map(String::as_str));
+
     let mut tasks = Json::object();
     tasks.set("*", Json::String("deny".to_owned()));
     for name in &agents {
@@ -1824,6 +1924,7 @@ fn fail_closed(own: Json, names: &[String]) -> Json {
             tasks.set(name, Json::String("ask".to_owned()));
         }
     }
+
     let mut permission = Json::object();
     permission.set("*", Json::String("ask".to_owned()));
     permission.set("task", tasks);
@@ -1832,8 +1933,10 @@ fn fail_closed(own: Json, names: &[String]) -> Json {
             .entry(name)
             .set("permission", permission.clone());
     }
+
     let mut content = own;
     content.merge(ours);
+
     content
 }
 

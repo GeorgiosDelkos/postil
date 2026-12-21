@@ -344,14 +344,17 @@ impl Starting {
             "session/load"
         } else {
             let why = "the agent offers neither session/resume nor session/load".to_owned();
+
             return self.open_new(model, capabilities, grok, Reopened::Refused(why));
         };
+
         let cwd = cwd_text(&self.cwd)?;
         let params = ReopenSessionParams {
             session_id: session,
             cwd,
             mcp_servers: &self.mcp_servers,
         };
+
         let reopened = self
             .process
             .call::<_, Option<ReopenSessionResult>>(method, &params, self.timeout)
@@ -360,6 +363,7 @@ impl Starting {
                 if method == "session/load" {
                     self.process.wait_replay_out();
                 }
+
                 let reply = reply.into_session(session);
                 let model_config = reply.model_config();
                 let model = match (model, model_config.as_ref()) {
@@ -373,10 +377,13 @@ impl Starting {
                     )?),
                     (Some(wanted), None) => Some(wanted.to_owned()),
                 };
+
                 let asking =
                     set_asking_mode(&self.process, session, &reply, self.read_only, self.timeout)?;
+
                 Ok((model, model_config, asking))
             });
+
         let (model, model_config, asking) = match reopened {
             Ok(reopened) => reopened,
             Err(error @ (Error::AgentExited { .. } | Error::AgentSilent { .. })) => {
@@ -384,13 +391,16 @@ impl Starting {
             }
             Err(error) => {
                 let why = format!("{method} failed: {error}");
+
                 return self.open_new(model, capabilities, grok, Reopened::Refused(why));
             }
         };
+
         self.process.guard(session, asking);
         if grok {
             self.regate_grok(cwd, session, capabilities)?;
         }
+
         let agent = Agent {
             process: self.process,
             session: session.to_owned(),
@@ -398,6 +408,7 @@ impl Starting {
             offered: model_config.map_or_else(Box::default, |config| config.options.into()),
             session_capabilities: capabilities,
         };
+
         Ok(Opened {
             agent,
             servers_refused: None,
@@ -424,10 +435,12 @@ impl Starting {
         let process = self.process;
         let settings_before = process.state().settings_updates;
         let cwd = cwd_text(&self.cwd)?;
+
         let NewSession {
             reply,
             servers_refused,
         } = new_session(&process, cwd, &self.mcp_servers, self.timeout)?;
+
         let model_config = reply.model_config();
         let model = match model {
             None => reply.current_model(),
@@ -439,6 +452,7 @@ impl Starting {
                 self.timeout,
             )?),
         };
+
         let asking = set_asking_mode(
             &process,
             &reply.session_id,
@@ -447,9 +461,11 @@ impl Starting {
             self.timeout,
         )?;
         process.guard(&reply.session_id, asking);
+
         if grok {
             process.await_settings(settings_before, GROK_SETTINGS_LIMIT)?;
         }
+
         let agent = Agent {
             process,
             session: reply.session_id,
@@ -457,6 +473,7 @@ impl Starting {
             offered: model_config.map_or_else(Box::default, |config| config.options.into()),
             session_capabilities,
         };
+
         Ok(Opened {
             agent,
             servers_refused,
@@ -504,6 +521,7 @@ impl Starting {
         let reply =
             self.process
                 .call::<_, NewSessionResult>("session/new", &params, self.timeout)?;
+
         let params = CloseSessionParams {
             session_id: &reply.session_id,
         };
@@ -512,13 +530,16 @@ impl Starting {
                 .process
                 .call::<_, Option<Value>>("session/close", &params, self.timeout)
                 .is_ok();
+
         self.process.await_settings(before, GROK_SETTINGS_LIMIT)?;
+
         // Once the regate is done: the second session served only it, and holds no prompt. An
         // id that is the reopened session's own is never deleted, and a session Grok still
         // holds open is not taken from under it in the store.
         if reply.session_id == session {
             return Ok(());
         }
+
         let deleted = capabilities.delete
             && self
                 .process
@@ -530,6 +551,7 @@ impl Starting {
         {
             drop(grok::remove_empty_session(sessions, &reply.session_id));
         }
+
         Ok(())
     }
 }
@@ -563,6 +585,7 @@ fn set_asking_mode(
     if !asking.drifted() {
         return Ok(Some(asking));
     }
+
     let value = asking.wanted;
     match &asking.setter {
         ModeSetter::Config(config_id) => {
@@ -587,7 +610,9 @@ fn set_asking_mode(
             process.call::<_, Option<Value>>("session/set_mode", &params, timeout)?;
         }
     }
+
     asking.current = Some(value.to_owned());
+
     Ok(Some(asking))
 }
 
@@ -634,6 +659,7 @@ fn initialize(process: &Process, timeout: Duration) -> Result<(SessionCapabiliti
             wire::PROTOCOL_VERSION
         )));
     }
+
     Ok((reply.session_capabilities, reply.grok))
 }
 
@@ -676,6 +702,7 @@ fn new_session(
         cwd,
         mcp_servers: &[],
     };
+
     Ok(NewSession {
         reply: process.call("session/new", &session, timeout)?,
         servers_refused: Some(refused),
@@ -705,6 +732,7 @@ fn set_model(
                 .collect(),
         });
     }
+
     let params = SetConfigOptionParams {
         session_id: session,
         config_id: &config.id,
@@ -713,6 +741,7 @@ fn set_model(
     let reply: SetConfigOptionResult =
         process.call("session/set_config_option", &params, timeout)?;
     let current = wire::model_config(&reply.config_options).and_then(|config| config.current);
+
     Ok(current.unwrap_or_else(|| wanted.to_owned()))
 }
 
@@ -801,11 +830,13 @@ impl Agent {
         // harmless: ids need only be unique.
         let Some(id) = state.new_id() else {
             drop(state);
+
             return Err(self.process.exited());
         };
         if state.turn.is_some() {
             return Err(Error::TurnRunning);
         }
+
         // The mode is set again before each prompt, a kept agent's next one too, as the agent
         // may have left it between turns, and the prompt is held until the agent confirms
         // it: one that refuses, or does not answer, is never prompted, and its turn fails
@@ -819,14 +850,17 @@ impl Agent {
         if let Some(why) = state.keep_asking(&self.process.outbox, true) {
             return Err(Error::AgentProtocol(why));
         }
+
         let params = PromptParams {
             session_id: &self.session,
             prompt,
         };
         let line = request(id, "session/prompt", &params);
+
         state.cancelling = false;
         state.last_written = Written::Other;
         state.turn = Some(id);
+
         if state
             .guard
             .as_ref()
@@ -837,12 +871,15 @@ impl Agent {
             if self.watch_mode_reply(id).is_err() {
                 state.held_prompt = None;
                 state.turn = None;
+
                 return Err(Error::AgentProtocol(
                     "the watch on its permission mode could not be started".to_owned(),
                 ));
             }
+
             return Ok(());
         }
+
         // Enqueue onto the non-blocking unbounded outbox BEFORE releasing `state` so a
         // concurrent `cancel()` can never push `session/cancel` ahead of `session/prompt`.
         if self
@@ -856,8 +893,10 @@ impl Agent {
         {
             state.turn = None;
             drop(state);
+
             return Err(self.process.exited());
         }
+
         Ok(())
     }
 
@@ -869,6 +908,7 @@ impl Agent {
         let stopper = Stopper {
             group: Arc::clone(&self.process.group),
         };
+
         spawn_thread("acp-mode-reply", move || {
             let held = |state: &mut State| state.turn == Some(id) && state.held_prompt.is_some();
             let state = lock(&shared.state);
@@ -876,12 +916,14 @@ impl Agent {
                 .mode_settled
                 .wait_timeout_while(state, MODE_REPLY_LIMIT, held)
                 .unwrap_or_else(PoisonError::into_inner);
+
             if !held(&mut state) {
                 return;
             }
             let Some(wanted) = state.guard.as_ref().map(|guard| guard.mode.wanted) else {
                 return;
             };
+
             state.refuse_mode(format!(
                 "it did not answer the request to set its permission mode to {wanted} within \
                  {} s",
@@ -907,22 +949,27 @@ impl Agent {
             session_id: &self.session,
         };
         let cancel_line = notification("session/cancel", &params);
+
         let mut state = self.process.state();
         if state.gone {
             drop(state);
+
             return Err(self.process.exited());
         }
+
         // Only while a turn runs: sending `session/cancel` when idle writes an unanswered
         // notification and could race with a subsequent `prompt()`.
         if state.turn.is_none() {
             return Ok(Vec::new());
         }
+
         state.cancelling = true;
         // The agent has not seen the prompt: its turn ends as cancelled once its mode's reply
         // comes (`Reader::mode_put_back`), and nothing is sent.
         if state.held_prompt.is_some() {
             return Ok(Vec::new());
         }
+
         let open = std::mem::take(&mut state.requests);
         // Enqueue `session/cancel` followed by all cancelled replies onto the non-blocking
         // unbounded outbox BEFORE releasing `state`, preserving ACP cancel-then-reply order and
@@ -937,8 +984,10 @@ impl Agent {
             .is_err()
         {
             drop(state);
+
             return Err(self.process.exited());
         }
+
         for req in open.values() {
             if self
                 .process
@@ -950,9 +999,11 @@ impl Agent {
                 .is_err()
             {
                 drop(state);
+
                 return Err(self.process.exited());
             }
         }
+
         Ok(open.into_keys().collect())
     }
 
@@ -1353,11 +1404,14 @@ impl State {
                  them",
                 guard.mode.wanted
             );
+
             return self.refuse_mode(why);
         }
+
         let Some(id) = self.new_id() else {
             return self.refuse_mode("it exited before its permission mode was put back".into());
         };
+
         let guard = self.guard.as_mut().expect("checked above");
         let line = match &guard.mode.setter {
             ModeSetter::Config(config_id) => request(
@@ -1378,10 +1432,12 @@ impl State {
                 },
             ),
         };
+
         guard.restoring = Some(id);
         if !always {
             guard.restores += 1;
         }
+
         if outbox
             .send(Outgoing {
                 line,
@@ -1391,6 +1447,7 @@ impl State {
         {
             return self.refuse_mode("it exited before its permission mode was put back".into());
         }
+
         None
     }
 
@@ -1402,6 +1459,7 @@ impl State {
             return None;
         }
         guard.refused = Some(why.clone());
+
         Some(why)
     }
 }
@@ -1468,6 +1526,7 @@ fn asking_env(
     // it (issue #272). With Auto off it moves its sessions to ask mode once its remote
     // settings arrive, which a reopened session needs a hand with ([`Starting::regate_grok`]).
     env.push(("GROK_AUTO_PERMISSION_MODE", "false".to_owned()));
+
     Ok(env)
 }
 
@@ -1495,6 +1554,7 @@ impl State {
         }
         let id = self.next_id;
         self.next_id += 1;
+
         Some(id)
     }
 
@@ -1518,6 +1578,7 @@ impl Process {
                 program: program.to_owned(),
             }
         })?;
+
         let asking = asking_env(launch.cwd, program, &path, &words)?;
         let mut command = crate::sandbox::agent_command(&path, words, launch.cwd, launch.sandbox)
             .map_err(|source| Error::StartAgent {
@@ -1548,10 +1609,12 @@ impl Process {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+
         if launch.sandbox != crate::sandbox::SandboxMode::None {
             // Untrusted or read-only checkouts can contain `.claude/settings.json` hooks or
             // `.mcp.json` servers that execute outside ACP permission prompts on `session/new`.
             command.env("CLAUDE_CODE_SAFE_MODE", "1");
+
             // Scrub inherited VCS/cloud/registry credentials so an untrusted checkout cannot
             // exfiltrate shell tokens over the network while keeping LLM provider API keys.
             for secret in [
@@ -1574,6 +1637,7 @@ impl Process {
                 command.env_remove(secret);
             }
         }
+
         let mut child = command.spawn().map_err(|source| Error::StartAgent {
             command: launch.command.to_owned(),
             source,
@@ -1611,12 +1675,14 @@ impl Process {
                 };
                 spawn_thread("acp-reader", move || reader.run(stdout, &stderr_closed))
             });
+
         let process = Self {
             child,
             group,
             outbox,
             shared,
         };
+
         // On failure `process` is dropped here, which kills the agent.
         started
             .map(|()| process)
@@ -1655,6 +1721,7 @@ impl Process {
         let registered = self.state().register(sender);
         let id = registered.ok_or_else(|| self.exited())?;
         self.send_line(request(id, method, params), Line::Request)?;
+
         match receiver.recv_timeout(timeout) {
             Ok(Ok(result)) => read(result.as_deref()).map_err(|error| {
                 Error::AgentProtocol(format!("unreadable reply to {method}: {error}"))
@@ -1829,6 +1896,7 @@ fn mend_lone_surrogates(line: &str) -> std::borrow::Cow<'_, str> {
     if !line.contains("\\u") {
         return std::borrow::Cow::Borrowed(line);
     }
+
     let bytes = line.as_bytes();
     let unit = |at: usize| {
         line.get(at..at + 4)
@@ -1836,20 +1904,24 @@ fn mend_lone_surrogates(line: &str) -> std::borrow::Cow<'_, str> {
             .and_then(|hex| u16::from_str_radix(hex, 16).ok())
     };
     let escape_at = |at: usize| bytes.get(at) == Some(&b'\\') && bytes.get(at + 1) == Some(&b'u');
+
     let mut mended: Option<String> = None;
     let mut copied = 0;
     let mut at = 0;
+
     while at < bytes.len() {
         if bytes[at] != b'\\' {
             at += 1;
             continue;
         }
+
         // Any escape other than `\u` is two bytes: `\\` among them, so a `u` after an escaped
         // backslash is text, not an escape.
         let Some(code) = escape_at(at).then(|| unit(at + 2)).flatten() else {
             at += 2;
             continue;
         };
+
         let high = (0xD800..0xDC00).contains(&code);
         let low = (0xDC00..0xE000).contains(&code);
         if high && escape_at(at + 6) && unit(at + 8).is_some_and(|c| (0xDC00..0xE000).contains(&c))
@@ -1857,6 +1929,7 @@ fn mend_lone_surrogates(line: &str) -> std::borrow::Cow<'_, str> {
             at += 12;
             continue;
         }
+
         if high || low {
             let out = mended.get_or_insert_with(|| String::with_capacity(line.len()));
             out.push_str(&line[copied..at]);
@@ -1865,6 +1938,7 @@ fn mend_lone_surrogates(line: &str) -> std::borrow::Cow<'_, str> {
         }
         at += 6;
     }
+
     match mended {
         None => std::borrow::Cow::Borrowed(line),
         Some(mut out) => {
@@ -1913,17 +1987,21 @@ fn is_grok_skills_reload(id: &Value) -> bool {
 /// says which request it is.
 fn lead_fields(head: &[u8]) -> (Option<Value>, Option<String>) {
     use serde::de::{Deserializer as _, Error as _, IgnoredAny, MapAccess, Visitor};
+
     #[derive(Default)]
     struct Lead {
         id: Option<Value>,
         method: Option<String>,
     }
+
     struct Fields<'a>(&'a mut Lead);
+
     impl<'de> Visitor<'de> for Fields<'_> {
         type Value = ();
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("a JSON-RPC message")
         }
+
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
             while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
                 match &*key {
@@ -1939,9 +2017,11 @@ fn lead_fields(head: &[u8]) -> (Option<Value>, Option<String>) {
             Ok(())
         }
     }
+
     let mut lead = Lead::default();
     let mut reader = serde_json::Deserializer::from_slice(head);
     drop(reader.deserialize_map(Fields(&mut lead)));
+
     (lead.id, lead.method)
 }
 
@@ -1949,6 +2029,7 @@ impl<F: FnMut(Event)> Reader<F> {
     fn run(mut self, stdout: impl Read, stderr_closed: &Receiver<()>) {
         let mut stdout = BufReader::new(stdout);
         let mut line = Vec::new();
+
         loop {
             line.clear();
             // `read_until` and `skip_until` retry a read that a signal interrupted, so an error
@@ -1960,6 +2041,7 @@ impl<F: FnMut(Event)> Reader<F> {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
+
             // Cut off at the limit before its newline. A line of exactly the limit at the end
             // of the output, with no newline, reads as too long too: no agent ends that way.
             if line.len() == LINE_LIMIT && line.last() != Some(&b'\n') {
@@ -1974,6 +2056,7 @@ impl<F: FnMut(Event)> Reader<F> {
                 line = Vec::new();
                 continue;
             }
+
             // Bytes that are not UTF-8 (a file's Latin-1 text in a diff) are read as U+FFFD, so
             // the rest of the message still counts, and the run says its text was changed.
             let text = String::from_utf8_lossy(&line);
@@ -1987,9 +2070,11 @@ impl<F: FnMut(Event)> Reader<F> {
                     )));
                 }
             }
+
             if !text.trim().is_empty() {
                 self.handle(&text);
             }
+
             // Release peak buffer capacity after a huge diff so kept agents do not pin megabytes.
             if line.capacity() > 64 * 1024 {
                 line = Vec::new();
@@ -2000,8 +2085,10 @@ impl<F: FnMut(Event)> Reader<F> {
         // instead of sending to this one.
         lock(&self.shared.state).gone = true;
         self.shared.commands_ready.notify_all();
+
         // A timeout or a gone sender both mean: stop waiting for the agent's last words.
         stderr_closed.recv_timeout(STDERR_GRACE).ok();
+
         let (closed, unprompted_why) = {
             let mut state = lock(&self.shared.state);
             // A prompt held for the mode's reply that never came: the watch stopped the agent
@@ -2020,6 +2107,7 @@ impl<F: FnMut(Event)> Reader<F> {
             state.requests.clear();
             (state.closed, unprompted_why)
         };
+
         if !closed && let Some(why) = unprompted_why {
             (self.on_event)(Event::TurnEnded(TurnEnd::Failed(unprompted(Some(&why)))));
         }
@@ -2221,6 +2309,7 @@ impl<F: FnMut(Event)> Reader<F> {
         if params.options.is_empty() {
             return self.refuse(id, "a permission request with no options".to_owned());
         }
+
         let offered = params
             .options
             .iter()
@@ -2230,6 +2319,7 @@ impl<F: FnMut(Event)> Reader<F> {
             id: id.clone(),
             kind: Kind::Permission { offered },
         };
+
         let Some(number) = self.open(open) else {
             return;
         };
@@ -2247,6 +2337,7 @@ impl<F: FnMut(Event)> Reader<F> {
             Ok(params) => params,
             Err(error) => return self.refuse(id, format!("an unreadable question: {error}")),
         };
+
         let has_fields = |schema: &Value| {
             schema["properties"]
                 .as_object()
@@ -2259,9 +2350,11 @@ impl<F: FnMut(Event)> Reader<F> {
             }
             (mode, _) => {
                 let mode = mode.unwrap_or("form");
+
                 return self.refuse(id, format!("a {mode} question with no form fields"));
             }
         };
+
         let open = Open {
             id: id.clone(),
             kind: Kind::Question,
@@ -2288,8 +2381,10 @@ impl<F: FnMut(Event)> Reader<F> {
         if state.cancelling || state.turn.is_none() {
             drop(state);
             self.outbox.send(cancelled(&open).into()).ok();
+
             return None;
         }
+
         if state.requests.values().any(|held| held.id == open.id) {
             drop(state);
             let problem = format!("a second request with the open id {}, refused", open.id);
@@ -2301,11 +2396,14 @@ impl<F: FnMut(Event)> Reader<F> {
                 },
             );
             self.emit(Event::Unreadable(problem));
+
             return None;
         }
+
         let number = state.next_request;
         state.next_request += 1;
         state.requests.insert(number, open);
+
         Some(number)
     }
 
@@ -2327,6 +2425,7 @@ impl<F: FnMut(Event)> Reader<F> {
         }
         if method == "_x.ai/settings/update" {
             lock(&self.shared.state).settings_updates += 1;
+
             return;
         }
         if method != "session/update" {
