@@ -1102,7 +1102,7 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
 | `POST /api/run` `{notes, agent?}` | Starts a run with the notes, in that order; the agent is the settings' one unless named. |
 | `GET /api/run?after=N` | The latest run, with its entries from number `N` on, and its notes and prompt only when `N` is 0: they never change; `null` when there is none. |
 | `GET /api/run?id=R2&after=N` | One run: this window's when it is one of its threads' latest, else read from its log; `after` as above, 0 when left out. |
-| `GET /api/runs` | `{runs, live}`: the ids of the runs on disk, newest first, and this window's runs under way, oldest first, each `{id, thread}`. |
+| `GET /api/runs` | `{runs, live}`: the ids of the runs on disk, newest first, and this window's runs under way, oldest first, each `{id, thread}`. With `?repo=<path>`, of that repository's live runner, open or in the background, as `GET /api/run` reads one; 400 for a followed repository with none, and never the open project's runs in their place (issue #376). |
 | `POST /api/run/permission` `{run, request, option}` | Answers run `run`'s permission request with an option the agent offered (one with no allow option, which Postil does not answer itself). |
 | `POST /api/run/question` `{run, request, content}` | Answers run `run`'s question with the form's values, or skips it (`content` `null`). |
 | `POST /api/run/cancel` `{run}` | Cancels run `run`; open permission requests are answered `cancelled`. With `?repo=<path>`, in that repository's live runner, only one the Hub follows or the open project (403 otherwise); it never makes a runner (issue #340). |
@@ -1218,7 +1218,14 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   work, or a merged pull request or closed issue retires it, an ask sent in one of its runs
   goes with it, as an ask's status is its run's; any other note that named one of those runs
   is resolved with no run (`notes::forget_runs`, issue #363). No note is left naming a run
-  that is gone, which every page load would ask for and get 404. Clear leaves a finished ask,
+  that is gone, which every page load would ask for and get 404. Notes left naming a run whose
+  log is gone (deleted before #363, or by hand) are mended as a runner starts
+  (`notes::forget_gone_runs`, issue #375): each is resolved with no run, an ask too, its text
+  kept, as nothing the engineer asked for was deleted then; a mended ask stays resolved, not
+  reopened (owner, 2026-12-21). It runs under `runs/active.lock`,
+  only when no other window holds it, as an ask is saved under its run's number before that
+  run's log is made; only an id Postil gives (`R4`) whose log is surely missing counts.
+  Clear leaves a finished ask,
   whose thread stays open to ask on until it is deleted, and its notes with it: its toast says
   so ("Nothing cleared: 2 finished asks stay until you delete them", `keptAsks` of
   `POST /api/work/clear-done`, issue #364). Clear keeps finished asks and their ask notes,
@@ -1257,9 +1264,10 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   answered or withdrawn tells the Hub too, a pipeline's thread only. A pipeline another
   Postil process runs says nothing of it, and is still answered by switching there (its runner
   is that process's).
-- **A route that names a repository** (`?repo=<path>` on `/api/run` (GET), `/api/run/permission`,
-  `/api/run/question`, `/api/pipelines`, `/api/lane/start`, `/api/lane/resolve-conflicts`,
-  `/api/lane/retry`, `/api/lane/gate/approve` and `/gate/revise`, `/api/thread` (GET),
+- **A route that names a repository** (`?repo=<path>` on `/api/run` (GET), `/api/runs`,
+  `/api/run/permission`, `/api/run/question`, `/api/pipelines`, `/api/lane/start`,
+  `/api/lane/resolve-conflicts`, `/api/lane/retry`, `/api/lane/gate/approve` and
+  `/gate/revise`, `/api/thread` (GET),
   `/api/thread/pr/merge`, the routes whose body is a thread alone (`/api/thread/discard`,
   `/pr`, `/pr/state`, `/pr/push`, `/pr/ready`, `/take-back-merge`), and the body's `repo` of
   `/api/lane/gate/discard`) reaches only the open project or a repository the Hub follows, by
@@ -1269,10 +1277,14 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   background runner when none is live, as a gate waits in the pipelines file across a restart,
   and so does a merge, which a runner does; an answer or a run's read never does, as no run of
   it can wait then, nor a thread's read, which reads the threads file when no runner is live,
-  nor a thread's discard or pull request step, which reach only a live runner and are refused
-  (400) in a repository with none (issue #345). Every other route that changes something acts
-  only on the open project: given `?repo=` naming another repository, it is refused, 403 as
-  above or 400 for a followed one (`Site::refuse_elsewhere`), rather than acting in the open
+  nor a thread's discard or pull request step, or the list of runs, which reach only a live
+  runner and are refused (400) in a repository with none, saying to open it or switch to it
+  (issues #345, #364). Unlike a start, such a step starts no runner, as the owner decided on
+  2026-12-21. A pipeline's thread ended in any runner tells the Hub, so another
+  repository's lane offers Retry no more once its thread was discarded (issue #376). Every
+  other route that changes something acts only on the open project: given `?repo=` naming
+  another repository, it is refused, 403 as above or 400 for a followed one
+  (`Site::refuse_elsewhere`), rather than acting in the open
   project on whatever it holds by the same id. What Postil answers itself or refuses
   (`auto_answer`, a read-only stage's edits, a pipeline's merge and push) is the runner's, and
   holds whoever answers.

@@ -1584,7 +1584,7 @@ impl Site {
                 _ => not_allowed("GET the pane widths or PUT new ones"),
             },
             path if path.starts_with("/api/analysis") => self.respond_analysis(request),
-            "/api/runs" => on(method, &Method::GET, "GET", || self.runs()),
+            "/api/runs" => on(method, &Method::GET, "GET", || self.runs(query)),
             path if path == "/api/run" || path.starts_with("/api/run/") => {
                 self.respond_run(path, method, query, body)
             }

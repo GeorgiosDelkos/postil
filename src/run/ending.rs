@@ -186,7 +186,14 @@ impl Runner {
                 },
             );
         }
-        (self.notify)();
+        // A pipeline's thread ended is a change of the Hub's, which shows its item's lane by
+        // its thread: one discarded over the API, in another repository's runner, would
+        // otherwise keep offering Retry there until a reload (issue #376).
+        if ended.is_ok() && lock(&self.pipelines).contains_key(id) {
+            self.pipeline_changed();
+        } else {
+            (self.notify)();
+        }
         ended.map(|()| clashed)
     }
 
