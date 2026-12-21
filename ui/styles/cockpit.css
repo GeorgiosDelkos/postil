@@ -182,6 +182,16 @@
   transition: stroke-dashoffset 600ms ease;
 }
 
+/* An agent whose quota is not known (a failed check, #346) keeps its place in the bar, its
+   ring dashed and its logo muted, rather than leaving the bar. */
+.quota-ring.is-unknown {
+  color: var(--text-muted);
+}
+
+.quota-ring.is-unknown .ring-all {
+  stroke-dasharray: 4 4;
+}
+
 /* ---- Buttons --------------------------------------------------------------------------- */
 
 .pill {

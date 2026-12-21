@@ -193,7 +193,34 @@ pub(crate) struct AutopilotView {
     pub(crate) pending_count: usize,
     /// What each launch that waits in the queue is of and would do, oldest first.
     pub(crate) pending: Vec<PendingLaunchView>,
+    /// The agents whose quota holds launches back now, by name: the sheet says why nothing
+    /// starts, a hold Autopilot's catch-up records nowhere else (#346).
+    pub(crate) quota_holds: Vec<QuotaHold>,
     pub(crate) entries: Vec<AutopilotEntry>,
+}
+
+/// How long a quota hold is said after the last launch it held back: two retries of the
+/// queue ([`crate::hub::PENDING_RETRY`]). A hold is checked again on each, and one no launch
+/// asks about any more (its plan launched on another agent, or was let go) is not news.
+const QUOTA_HOLD_SAYS_SECS: u64 = 60;
+
+/// An agent whose quota holds Autopilot's launches back.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuotaHold {
+    pub(crate) agent: String,
+    /// Whether its quota is not known (never read, a failed check, or a reading too old to
+    /// trust), rather than at the limit.
+    pub(crate) unknown: bool,
+    /// Why, in the page's words: the quota's use against the limit, or what its last check
+    /// said.
+    pub(crate) detail: String,
+    /// When its quota is checked again, if a check failed (Unix seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) retry_at: Option<u64>,
+    /// When a launch was last held back for it (Unix seconds).
+    #[serde(skip)]
+    pub(crate) seen_at: u64,
 }
 
 /// A launch that waits in the queue, as the page lists it: its item as it was queued, the
@@ -224,7 +251,7 @@ impl PendingLaunchView {
             url: item.url.clone(),
             rule: pending.plan.rule,
             reason: pending.plan.reason.clone(),
-            queued_at: pending.queued_at,
+            queued_at: pending.waiting_since(now_secs()),
         }
     }
 }
@@ -235,8 +262,29 @@ impl PendingLaunchView {
 pub(crate) struct PendingAutopilot {
     pub(crate) item: HubItem,
     pub(crate) plan: AutopilotPlan,
+    /// The version of this entry across windows: a newer one replaces an older, and a removal
+    /// stamped as late or later drops it ([`merge_pending_entry`], [`merge_tombstones`]).
+    /// Moved on each time the plan is queued again, so not when it began to wait.
     #[serde(default)]
     pub(crate) queued_at: u64,
+    /// When the plan was first queued (Unix seconds), kept while it is queued again on each
+    /// retry: what the sheet says it waits since. 0 in a file from before, where `queued_at`
+    /// stands in for it.
+    #[serde(default)]
+    pub(crate) since: u64,
+}
+
+impl PendingAutopilot {
+    /// When the plan began to wait, never later than `now`: an entry from before `since` was
+    /// kept has only its version to go by, which retries could move past the clock (#346).
+    fn waiting_since(&self, now: u64) -> u64 {
+        let since = if self.since > 0 {
+            self.since
+        } else {
+            self.queued_at
+        };
+        since.min(now)
+    }
 }
 
 /// Whether a deferred plan still applies to `now`, the Hub's current copy of its item, under
@@ -577,6 +625,9 @@ struct HistoryState {
     gh_users: HashMap<String, GhUserCache>,
     /// Whether Autopilot is paused, as the state file last said or this process last set it.
     paused: bool,
+    /// The agents whose quota holds launches back, by name: as this window's last quota
+    /// check of a launch found them. Kept in memory only, as it holds only while checked.
+    quota_holds: HashMap<String, QuotaHold>,
 }
 
 /// Manages Autopilot's saved pause, deduplication ledger, and persisted audit trail.
@@ -624,6 +675,7 @@ impl AutopilotManager {
             state_seen,
             gh_users: HashMap::new(),
             paused,
+            quota_holds: HashMap::new(),
         };
         for key in persisted.launched_keys {
             record_launched_key(&mut history, key);
@@ -1160,13 +1212,15 @@ impl AutopilotManager {
                 && p.item.number == item.number
         });
         if let Some(waiting) = waiting {
-            let queued_at = now_secs()
+            let now = now_secs();
+            let queued_at = now
                 .max(prev_tombstone.saturating_add(1))
                 .max(waiting.queued_at.saturating_add(1));
             *waiting = PendingAutopilot {
                 item,
                 plan,
                 queued_at,
+                since: waiting.waiting_since(now),
             };
             drop(state);
             self.persist_state_file();
@@ -1178,11 +1232,13 @@ impl AutopilotManager {
                 .removed_pending
                 .insert(pending_key(d), d.queued_at.max(now_secs()));
         }
-        let queued_at = now_secs().max(prev_tombstone.saturating_add(1));
+        let now = now_secs();
+        let queued_at = now.max(prev_tombstone.saturating_add(1));
         state.pending.push(PendingAutopilot {
             item,
             plan,
             queued_at,
+            since: now,
         });
         drop(state);
         self.persist_state_file();
@@ -1260,7 +1316,42 @@ impl AutopilotManager {
             .collect()
     }
 
+    /// The queued plans as they stand, left in the queue: a retry takes out only what it
+    /// launched or let go ([`Self::settle_pending`]), so the queue, here and in the state file
+    /// other windows read, never shows empty while the plans that still wait are retried
+    /// (#346).
+    pub(crate) fn pending_entries(&self) -> Vec<PendingAutopilot> {
+        let mut state = lock(&self.state);
+        self.merge_state_file(&mut state);
+        state.pending.clone()
+    }
+
+    /// Takes `retried`, one of [`Self::pending_entries`], out of the queue once its retry
+    /// launched it or let it go: unless it was queued again since, which moved its version
+    /// on, as a plan that still waits is. Returns whether it was taken out.
+    pub(crate) fn settle_pending(&self, retried: &PendingAutopilot) -> bool {
+        let key = pending_key(retried);
+        {
+            let mut state = lock(&self.state);
+            self.merge_state_file(&mut state);
+            let Some(at) = state
+                .pending
+                .iter()
+                .position(|p| pending_key(p) == key && p.queued_at == retried.queued_at)
+            else {
+                return false;
+            };
+            state.pending.remove(at);
+            let removed = retried.queued_at.max(now_secs());
+            let stamp = state.removed_pending.entry(key).or_insert(0);
+            *stamp = (*stamp).max(removed);
+        }
+        self.persist_state_file();
+        true
+    }
+
     /// Drains all currently queued deferred plans so the caller can attempt to launch them.
+    #[cfg(test)]
     pub(crate) fn take_pending(&self) -> Vec<PendingAutopilot> {
         let taken = {
             let mut state = lock(&self.state);
@@ -1282,17 +1373,60 @@ impl AutopilotManager {
 
     /// What `api/autopilot` says. The queue is read in from the state file first when it
     /// changed, so a launch another window queued, launched or dropped is listed as it stands.
+    /// A quota hold is said only while Autopilot runs: off or paused, nothing is checked.
     pub(crate) fn view(&self, enabled: bool, active_count: usize) -> AutopilotView {
         let mut state = lock(&self.state);
         self.merge_state_file(&mut state);
+        let now = now_secs();
+        let mut quota_holds: Vec<QuotaHold> = if enabled && !state.paused {
+            state
+                .quota_holds
+                .values()
+                .filter(|hold| now.saturating_sub(hold.seen_at) <= QUOTA_HOLD_SAYS_SECS)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        quota_holds.sort_by(|a, b| a.agent.cmp(&b.agent));
         AutopilotView {
             enabled,
             paused: state.paused,
             active_count,
             pending_count: state.pending.len(),
             pending: state.pending.iter().map(PendingLaunchView::of).collect(),
+            quota_holds,
             entries: state.entries.clone(),
         }
+    }
+
+    /// Notes that a launch was held back for `holds`' agents' quotas, and that `fine`'s are
+    /// no hold any more (a quota check that let a launch through). Returns whether what the
+    /// sheet says of it changed: an agent held, let go, or held for another reason.
+    pub(crate) fn note_quota_holds(&self, holds: Vec<QuotaHold>, fine: &[&str]) -> bool {
+        let now = now_secs();
+        let mut state = lock(&self.state);
+        let mut changed = false;
+        for name in fine {
+            changed |= state.quota_holds.remove(*name).is_some();
+        }
+        for hold in holds {
+            let said = state.quota_holds.get(&hold.agent).is_some_and(|was| {
+                now.saturating_sub(was.seen_at) <= QUOTA_HOLD_SAYS_SECS
+                    && was.unknown == hold.unknown
+                    && was.detail == hold.detail
+                    && was.retry_at == hold.retry_at
+            });
+            changed |= !said;
+            state.quota_holds.insert(
+                hold.agent.clone(),
+                QuotaHold {
+                    seen_at: now,
+                    ..hold
+                },
+            );
+        }
+        changed
     }
 
     /// Sets what [`Self::cached_gh_user`] answers for `host`: `login`, or no user, found just

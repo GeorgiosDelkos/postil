@@ -153,6 +153,12 @@ pub(crate) struct QuotaReport {
     /// Minimum cooldown before an automatic cached re-probe, used to back off after HTTP 429.
     #[serde(skip)]
     pub(crate) retry_after: Option<Duration>,
+    /// For an `Error` report as the poller keeps it: when it checks again by itself, the first
+    /// time it is asked from then on (Unix seconds). The message's "retrying in ~N min" was
+    /// worked out when the check failed and goes stale; this says when, so the page can ask
+    /// again then and say so (issue #346).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) retry_at: Option<u64>,
     /// True when `status == QuotaStatus::Unavailable` represents an unverified/failed quota
     /// check (expired OAuth token, HTTP 403, or outdated CLI) rather than a confirmed
     /// quota-free account (e.g. API key mode). Keeps Autopilot's quota gate fail-closed and
@@ -172,6 +178,7 @@ impl QuotaReport {
             fetched_at: None,
             retry_after: None,
             unverified_unavailable: false,
+            retry_at: None,
         }
     }
 
@@ -186,6 +193,7 @@ impl QuotaReport {
             fetched_at: Some(now_secs()),
             retry_after: None,
             unverified_unavailable: false,
+            retry_at: None,
         }
     }
 
@@ -204,6 +212,7 @@ impl QuotaReport {
             fetched_at: ok.fetched_at,
             retry_after: None,
             unverified_unavailable: false,
+            retry_at: None,
         }
     }
 
@@ -217,6 +226,7 @@ impl QuotaReport {
             fetched_at: Some(now_secs()),
             retry_after: None,
             unverified_unavailable: false,
+            retry_at: None,
         }
     }
 
@@ -240,6 +250,7 @@ impl QuotaReport {
             fetched_at: Some(now_secs()),
             retry_after: None,
             unverified_unavailable: false,
+            retry_at: None,
         }
     }
 
@@ -451,6 +462,15 @@ impl QuotaPoller {
         QuotaGate::Allowed
     }
 
+    /// The report kept for `name`, as the last ask left it, without starting a probe: what
+    /// Autopilot says of a quota it holds launches for.
+    pub(crate) fn cached(&self, name: &str) -> Option<QuotaReport> {
+        lock(&self.state)
+            .entries
+            .get(name)
+            .map(|entry| entry.report.clone())
+    }
+
     /// Returns the latest quota report for each named agent, and starts background probes
     /// for the entries `fetch` asks to probe again (see [`QuotaFetch`]). Does not wait for
     /// a probe: a probe in flight reports [`QuotaStatus::Loading`].
@@ -473,13 +493,8 @@ impl QuotaPoller {
                             matches!(fetch, QuotaFetch::Cached) && age < self.cache_ttl
                         }
                         QuotaStatus::Error => {
-                            let ttl = entry
-                                .report
-                                .retry_after
-                                .map_or(self.error_cache_ttl, |wait| {
-                                    wait.max(self.error_cache_ttl)
-                                });
-                            matches!(fetch, QuotaFetch::Cached) && age < ttl
+                            matches!(fetch, QuotaFetch::Cached)
+                                && age < error_wait(&entry.report, self.error_cache_ttl)
                         }
                     }
                 });
@@ -521,11 +536,12 @@ impl QuotaPoller {
         let shared = Arc::clone(&self.state);
         let path = search_path.to_owned();
         let agent_name = name.to_owned();
+        let error_ttl = self.error_cache_ttl;
         let spawned = std::thread::Builder::new()
             .name(format!("quota-{name}"))
             .spawn(move || {
                 let report = probe_fn(&agent_name, &path);
-                store(&shared, &agent_name, probe, report);
+                store(&shared, &agent_name, probe, report, error_ttl);
             });
         match spawned {
             Ok(handle) => {
@@ -540,6 +556,7 @@ impl QuotaPoller {
                 name,
                 probe,
                 QuotaReport::error(format!("cannot start a quota check thread: {error}")),
+                self.error_cache_ttl,
             ),
         }
     }
@@ -587,7 +604,20 @@ impl fmt::Debug for QuotaPoller {
 
 /// Stores `report` as agent `name`'s result when probe number `probe` is still the latest
 /// probe for that entry, and drops it otherwise.
-fn store(state: &Mutex<PollerState>, name: &str, probe: u64, report: QuotaReport) {
+///
+/// A failed check is stamped with when it is checked again ([`QuotaReport::retry_at`]):
+/// `error_ttl`, or the cooldown the provider asked for when longer, from now.
+fn store(
+    state: &Mutex<PollerState>,
+    name: &str,
+    probe: u64,
+    mut report: QuotaReport,
+    error_ttl: Duration,
+) {
+    if report.status == QuotaStatus::Error {
+        let wait = error_wait(&report, error_ttl);
+        report.retry_at = Some(now_secs().saturating_add(wait.as_secs()));
+    }
     let mut state = lock(state);
     if let Some(entry) = state.entries.get_mut(name)
         && entry.probe == probe
@@ -608,6 +638,7 @@ fn store(state: &Mutex<PollerState>, name: &str, probe: u64, report: QuotaReport
                         fetched_at: ok.fetched_at,
                         retry_after: report.retry_after,
                         unverified_unavailable: false,
+                        retry_at: report.retry_at,
                     };
                 } else {
                     entry.report = report;
@@ -625,6 +656,14 @@ fn store(state: &Mutex<PollerState>, name: &str, probe: u64, report: QuotaReport
         }
         entry.updated = Instant::now();
     }
+}
+
+/// How long a failed check `report` is kept before the next ask checks again: `error_ttl`,
+/// or the cooldown the provider asked for (HTTP 429) when that is longer.
+fn error_wait(report: &QuotaReport, error_ttl: Duration) -> Duration {
+    report
+        .retry_after
+        .map_or(error_ttl, |wait| wait.max(error_ttl))
 }
 
 /// Dispatches a live quota probe for a built-in agent name.

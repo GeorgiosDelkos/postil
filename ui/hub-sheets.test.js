@@ -6,6 +6,7 @@ import {
   autopilotDockLabel,
   autopilotIdle,
   autopilotPausedSays,
+  autopilotQuotaHoldSays,
   autopilotQueueSays,
   autopilotOutcome,
   autopilotReasonIsMarkdown,
@@ -193,4 +194,28 @@ test("the Autopilot sheet says what becomes of the launches that wait", () => {
     autopilotQueueSays({ enabled: true, paused: false, pendingCount: 1 }),
     /^1 launch waits to start, tried again until it can/,
   );
+});
+
+test("the Autopilot sheet says whose quota holds launches back, while it runs (#346)", () => {
+  const ap = {
+    enabled: true,
+    paused: false,
+    quotaHolds: [
+      {
+        agent: "Claude",
+        unknown: true,
+        detail: "its last check failed: rate-limited (HTTP 429)",
+        retryAt: 1_000,
+      },
+      { agent: "Codex", unknown: false, detail: "at 93% (limit 80%)" },
+    ],
+  };
+  assert.deepEqual(autopilotQuotaHoldSays(ap, 1_000 - 9 * 60), [
+    "Launches that need Claude are held: its quota is unknown: its last check failed: rate-limited (HTTP 429). It is checked again in 9m.",
+    "Launches that need Codex are held: its quota is at 93% (limit 80%).",
+  ]);
+  assert.deepEqual(autopilotQuotaHoldSays({ ...ap, paused: true }), []);
+  assert.deepEqual(autopilotQuotaHoldSays({ ...ap, enabled: false }), []);
+  assert.deepEqual(autopilotQuotaHoldSays({ enabled: true }), [], "an older server says none");
+  assert.deepEqual(autopilotQuotaHoldSays(null), []);
 });

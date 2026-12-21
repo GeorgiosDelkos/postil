@@ -4554,6 +4554,72 @@ test("the quota strip shows one bar per agent, the bars in one column", async (t
   for (const box of boxes) assert.deepEqual([box.y, box.width], [boxes[0].y, 32]);
 });
 
+test("an agent whose quota check failed keeps its ring, and the page asks again when the check is retried", async (t) => {
+  const { page } = await openProject(t);
+  const failed = {
+    status: "error",
+    windows: [],
+    message: "Claude usage endpoint rate-limited (HTTP 429)",
+    retryAt: Math.floor(Date.now() / 1000),
+  };
+  const read = { status: "ok", windows: [{ label: "5-hour", shortLabel: "5h", usedPercent: 40 }] };
+  let asked = 0;
+  await page.route(/api\/usage\?/, async (route) => {
+    asked += 1;
+    const view = await (await route.fetch()).json();
+    const quota = asked === 1 ? failed : read;
+    const agents = [{ name: "Claude", builtIn: true, found: "/bin/claude", quota }];
+    await route.fulfill({ json: { ...view, agents, scanning: false, polling: false } });
+  });
+  await page.reload();
+  const ring = page.locator("#quota-strip .quota-ring");
+  await ring.waitFor();
+  assert.deepEqual(
+    await ring.evaluate((node) => [node.classList.contains("is-unknown"), node.title]),
+    [true, "Claude · quota unknown: Claude usage endpoint rate-limited (HTTP 429)"],
+  );
+  // Asked again once the retry is due, with nothing else asking: the reading shows then.
+  await page.waitForFunction(
+    () => document.querySelector("#quota-strip .quota-ring")?.title === "Claude · 5h 40%",
+    null,
+    { timeout: 15_000 },
+  );
+  assert.equal(await ring.evaluate((node) => node.classList.contains("is-unknown")), false);
+});
+
+test("the Autopilot sheet says whose quota holds its launches back", async (t) => {
+  const { page } = await openProject(t, "plain");
+  const now = Math.floor(Date.now() / 1000);
+  await page.route("**/api/autopilot", (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        paused: false,
+        activeCount: 0,
+        pendingCount: 0,
+        pending: [],
+        quotaHolds: [
+          {
+            agent: "Claude",
+            unknown: true,
+            detail: "its last check failed: rate-limited (HTTP 429)",
+            retryAt: now + 9 * 60 + 30,
+          },
+        ],
+        entries: [],
+      },
+    }),
+  );
+  await openHubView(page);
+  await page.locator(".hub-autopilot-btn").click();
+  const note = page.locator("#hub-autopilot .hub-ap-quota-note");
+  await note.waitFor();
+  assert.equal(
+    await note.textContent(),
+    "Launches that need Claude are held: its quota is unknown: its last check failed: rate-limited (HTTP 429). It is checked again in 10m.",
+  );
+});
+
 test("OpenCode's logo shows wherever the page names it, and a custom agent has none", async (t) => {
   const { page, api } = await openProject(t, null, "new-opencode");
   const logo = 'svg.agent-logo use[href="#agent-opencode"]';

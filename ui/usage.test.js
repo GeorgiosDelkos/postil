@@ -8,11 +8,14 @@ import {
   formatDuration,
   formatPercent,
   formatReset,
+  formatRetry,
   formatTokens,
   hasQuotaData,
   highestQuotaTone,
   mergeUsageView,
+  nextQuotaRetry,
   quotaTone,
+  quotaUnknown,
   summaryItems,
   tightestQuotaText,
   tightestQuotaWindow,
@@ -249,4 +252,42 @@ test("mergeUsageView preserves agents across rescans, refreshes, and transient e
   assert.equal(signedOut.agents[0].quota.status, "unavailable");
   assert.deepEqual(signedOut.agents[0].quota.windows, []);
   assert.equal(signedOut.agents[1].quota.windows[0].usedPercent, 20);
+});
+
+test("an agent whose quota check failed keeps its place in the top bar, and says when it is checked again (#346)", () => {
+  const failed = {
+    name: "Claude",
+    quota: { status: "error", windows: [], message: "rate-limited (HTTP 429)", retryAt: 1_000 },
+  };
+  assert.equal(quotaUnknown(failed), true);
+  const checking = { name: "Claude", quota: { status: "loading", windows: [] } };
+  assert.equal(quotaUnknown(checking), false, "not put in the bar while first checked");
+  assert.equal(quotaUnknown(checking, new Set(["Claude"])), true, "kept there while checked again");
+  const signedOut = { name: "Claude", quota: { status: "unavailable", windows: [] } };
+  assert.equal(quotaUnknown(signedOut, new Set(["Claude"])), false);
+  const read = {
+    name: "Claude",
+    quota: { status: "error", windows: [{ label: "5h", shortLabel: "5h", usedPercent: 40 }] },
+  };
+  assert.equal(quotaUnknown(read), false, "the last reading shows instead");
+
+  assert.equal(nextQuotaRetry([failed, { name: "Grok", quota: { status: "ok" } }]), 1_000);
+  assert.equal(
+    nextQuotaRetry([failed, { name: "Codex", quota: { status: "error", retryAt: 400 } }]),
+    400,
+  );
+  assert.equal(nextQuotaRetry([read]), null);
+  assert.equal(nextQuotaRetry(undefined), null);
+
+  assert.equal(formatRetry(1_000, 990), "checked again within a minute");
+  assert.equal(formatRetry(1_000, 1_000 - 14 * 60 - 10), "checked again in 15m");
+  assert.equal(formatRetry(undefined, 0), "");
+
+  // A failure with no data of its own keeps the last reading, and when it is checked again.
+  const merged = mergeUsageView(
+    { agents: [{ name: "Claude", quota: read.quota }] },
+    { agents: [{ name: "Claude", quota: { ...failed.quota } }] },
+  );
+  assert.equal(merged.agents[0].quota.retryAt, 1_000);
+  assert.equal(merged.agents[0].quota.windows.length, 1);
 });

@@ -8,6 +8,7 @@ import { formatAge } from "./hub.js";
 import { fillInlineMarkdown } from "./markdown-view.js";
 import { sheetRow } from "./sheet.js";
 import { toggleSwitch } from "./settings-controls.js";
+import { formatRetry } from "./usage.js";
 
 const dot = (tone) => el("span", `sheet-dot tone-${tone}`);
 
@@ -294,6 +295,21 @@ export function autopilotQueueSays(ap) {
   return `${launches} to start, tried again until ${waiting === 1 ? "it can" : "they can"}, ${checked}.`;
 }
 
+// Why launches are held for an agent's quota, one line per agent, while Autopilot runs: a
+// launch held for a quota that is not known records nothing when Autopilot's catch-up holds it,
+// so this is where it is said (#346). `nowSecs` is the clock, for when a check is made again.
+export function autopilotQuotaHoldSays(ap, nowSecs = Date.now() / 1000) {
+  if (!ap?.enabled || ap.paused) return [];
+  const holds = Array.isArray(ap.quotaHolds) ? ap.quotaHolds : [];
+  return holds.map((hold) => {
+    const why = hold.unknown
+      ? `its quota is unknown: ${hold.detail}`
+      : `its quota is ${hold.detail}`;
+    const again = hold.retryAt ? ` It is ${formatRetry(hold.retryAt, nowSecs)}.` : "";
+    return `Launches that need ${hold.agent} are held: ${why.replace(/[.\s]+$/, "")}.${again}`;
+  });
+}
+
 // One launch that waits in the queue: the item, then the rule and why it would launch, then
 // what it waits for and since when. The row opens its item.
 function queuedRow(sheet, ap, queued, openItem) {
@@ -352,6 +368,9 @@ export function fillAutopilot(sheet, { ap, rules, busy, change, openRules, openI
   if (turnOn) rows.push(el("p", "hub-ap-note", turnOn));
   const paused = autopilotPausedSays(ap);
   if (paused) rows.push(el("p", "hub-ap-note hub-ap-paused-note", paused));
+  for (const held of autopilotQuotaHoldSays(ap)) {
+    rows.push(el("p", "hub-ap-note hub-ap-quota-note tone-you", held));
+  }
   const queue = autopilotQueueSays(ap);
   if (queue) {
     rows.push(el("p", "hub-ap-note hub-ap-queue-note", queue));

@@ -1184,6 +1184,48 @@ fn a_pause_holds_in_another_window_and_after_a_restart_until_resumed() {
     wait_until_completed(&site.runner_for_repo(&repo.root).unwrap(), 7);
 }
 
+/// Two windows retry the same queue, read from the state file. A plan one window took out of
+/// the queue to launch it is not launched by the other, which read it before: the first is
+/// still starting its pipeline (`gh`, a worktree), with no launch recorded yet for the second
+/// to find. Retried in place, the plan once stayed in the queue until its launch ended (#346).
+#[test]
+fn a_queued_plan_another_window_took_to_launch_is_not_launched_again() {
+    let repo = TempRepo::new("autopilot-queue-claim");
+    repo.write("a.txt", "a\n");
+    let (site, _nudges) = run_site(&repo, "writes");
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issue = sample_auto_issue(&path, 7, "Fix the typo");
+    site.hub.seed_snapshot(&path, vec![issue.clone()]);
+    pause_autopilot(&site, true);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-7", &issue)],
+        std::slice::from_ref(&issue),
+    );
+    pause_autopilot(&site, false);
+
+    let other = another_window(&repo);
+    other.hub.seed_snapshot(&path, vec![issue.clone()]);
+    let read = other.autopilot.pending_entries();
+    assert_eq!(read.len(), 1);
+    // The first window takes it, as its launch does before the pipeline starts.
+    let taken = site.autopilot.pending_entries();
+    assert!(site.autopilot.settle_pending(&taken[0]));
+
+    assert!(!other.retry_queued(&read[0], &issue), "taken: nothing done");
+    assert_eq!(launches_of(&other, 7), 0, "{}", get_json(&other, AUTOPILOT));
+    assert_eq!(other.autopilot.pending_len(), 0);
+
+    // Still queued, the same retry launches it.
+    site.autopilot
+        .enqueue_pending(issue.clone(), read[0].plan.clone());
+    let fresh = other.autopilot.pending_entries();
+    assert!(other.retry_queued(&fresh[0], &issue));
+    assert_eq!(launches_of(&other, 7), 1, "{}", get_json(&other, AUTOPILOT));
+    assert_eq!(other.autopilot.pending_len(), 0, "taken out as it launched");
+    wait_until_completed(&other.runner().unwrap(), 7);
+}
+
 /// A save that leaves Autopilot on keeps its pause; one that turns it off ends the pause, in
 /// every window, so turned on again it runs.
 #[test]
@@ -2619,6 +2661,7 @@ fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
         fetched_at: Some(now),
         retry_after: None,
         unverified_unavailable: false,
+        retry_at: None,
     });
     drop(poller.query(&["Fake"], std::ffi::OsStr::new(""), QuotaFetch::Refresh));
     poller.join_probes();
@@ -2640,6 +2683,153 @@ fn an_event_while_the_agent_s_quota_is_past_the_limit_is_queued_saying_so() {
         entry["detail"], "Deferred: Fake quota at 93% (limit 80%)",
         "{view}"
     );
+}
+
+/// A site whose agent `Fake` has a fresh quota reading at 93%, past the tests' 80% limit, and
+/// Autopilot on, with issue `number` of `repo` in the Hub.
+fn site_over_quota(repo: &TempRepo, numbers: &[u64]) -> (Site, Vec<crate::hub::HubItem>) {
+    use crate::usage::quota::{QuotaFetch, QuotaPoller, QuotaReport, QuotaStatus, QuotaWindow};
+    let (site, _nudges) = run_site(repo, "writes");
+    let now = crate::usage::now_secs();
+    let poller = QuotaPoller::new(move |_, _| QuotaReport {
+        status: QuotaStatus::Ok,
+        plan: None,
+        windows: vec![QuotaWindow {
+            label: "5h".to_owned(),
+            short_label: Some("5h".to_owned()),
+            model: None,
+            used_percent: 93.0,
+            resets_at: None,
+            detail: None,
+        }],
+        credits: None,
+        message: None,
+        fetched_at: Some(now),
+        retry_after: None,
+        unverified_unavailable: false,
+        retry_at: None,
+    });
+    drop(poller.query(&["Fake"], std::ffi::OsStr::new(""), QuotaFetch::Refresh));
+    poller.join_probes();
+    let site = site.with_quota_poller(poller);
+    enable_autopilot(&site, &[]);
+    let path = repo.root.to_string_lossy().into_owned();
+    let issues: Vec<_> = numbers
+        .iter()
+        .map(|&number| sample_auto_issue(&path, number, &format!("Fix typo {number}")))
+        .collect();
+    site.hub.seed_snapshot(&path, issues.clone());
+    (site, issues)
+}
+
+/// A launch held back for the quota keeps its place in the queue and the time it began to
+/// wait, however often the queue is retried, and the sheet says whose quota holds it while
+/// Autopilot runs. A retry once took the queue out and put each plan back, a second on: the
+/// queue read empty meanwhile, the waiting count flickered, and the time crept into the future
+/// on every retry (issue #346).
+#[test]
+fn a_launch_held_for_the_quota_keeps_its_place_and_time_and_the_sheet_says_why() {
+    let repo = TempRepo::new("autopilot-quota-held");
+    repo.write("a.txt", "a\n");
+    let (site, issues) = site_over_quota(&repo, &[6]);
+    let issue = &issues[0];
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-6", issue)],
+        std::slice::from_ref(issue),
+    );
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    let since = view["pending"][0]["queuedAt"].as_u64().unwrap();
+    assert_eq!(
+        view["quotaHolds"],
+        serde_json::json!([{ "agent": "Fake", "unknown": false, "detail": "at 93% (limit 80%)" }]),
+        "{view}"
+    );
+
+    for _ in 0..40 {
+        assert!(site.drain_pending_autopilot(), "still waits");
+        assert_eq!(site.autopilot.pending_len(), 1, "never out of the queue");
+    }
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(view["pendingCount"], 1, "{view}");
+    assert_eq!(view["pending"][0]["queuedAt"], since, "{view}");
+    assert!(since <= crate::usage::now_secs());
+    assert_eq!(
+        view["entries"].as_array().unwrap().len(),
+        1,
+        "said once: {view}"
+    );
+
+    // Paused, nothing is checked, and no hold is said.
+    pause_autopilot(&site, true);
+    assert_eq!(
+        get_json(&site, AUTOPILOT)["quotaHolds"],
+        serde_json::json!([])
+    );
+}
+
+/// A catch-up that finds the quota spent leaves what is left for the scheduler's next tick,
+/// and does not wake it at once because a plan waits in the queue: it ran tick after tick
+/// with no pause then, retrying the queue as fast as it could (issue #346).
+#[test]
+fn a_catch_up_held_for_the_quota_does_not_wake_the_scheduler_again() {
+    let repo = TempRepo::new("autopilot-quota-no-spin");
+    repo.write("a.txt", "a\n");
+    let (site, issues) = site_over_quota(&repo, &[6, 7]);
+    site.process_autopilot_events(
+        &[sample_opened_event("ev-6", &issues[0])],
+        std::slice::from_ref(&issues[0]),
+    );
+    assert_eq!(site.autopilot.pending_len(), 1);
+    turn_autopilot(&site, false);
+    turn_autopilot(&site, true);
+
+    site.hub.take_wake();
+    assert!(site.catch_up_autopilot(), "#7 is left for the next tick");
+    assert!(
+        !site.hub.take_wake(),
+        "the tick that called it is not woken again"
+    );
+    assert!(site.drain_pending_autopilot(), "#6 still waits");
+    assert!(!site.hub.take_wake());
+    assert_eq!(said_of(&site, 7), [], "a catch-up records no wait");
+    let view = get_json(&site, AUTOPILOT);
+    assert_eq!(
+        view["quotaHolds"][0]["agent"], "Fake",
+        "said in the sheet: {view}"
+    );
+}
+
+/// An agent whose quota check failed is held as unknown, with what the check said and when
+/// it is made again; one never checked, as being checked (issue #346).
+#[test]
+fn a_hold_for_a_quota_not_known_says_what_its_check_said_and_when_it_is_made_again() {
+    use crate::usage::quota::{QuotaFetch, QuotaPoller, QuotaReport};
+    let repo = TempRepo::new("autopilot-quota-unknown");
+    let (site, _nudges) = run_site(&repo, "writes");
+    let poller = QuotaPoller::new(|_, _| {
+        QuotaReport::rate_limited(
+            "usage endpoint rate-limited (HTTP 429)",
+            Duration::from_mins(15),
+        )
+    });
+    drop(poller.query(&["Claude"], std::ffi::OsStr::new(""), QuotaFetch::Refresh));
+    poller.join_probes();
+    let site = site.with_quota_poller(poller);
+
+    let hold = site.unknown_quota_hold("Claude");
+    assert!(hold.unknown);
+    assert_eq!(
+        hold.detail,
+        "its last check failed: usage endpoint rate-limited (HTTP 429)"
+    );
+    let at = hold.retry_at.expect("when it is checked again");
+    assert!(at > crate::usage::now_secs() + 14 * 60, "{at}");
+
+    let never = site.unknown_quota_hold("Codex");
+    assert!(never.unknown);
+    assert_eq!(never.retry_at, None);
+    assert!(never.detail.contains("being checked"), "{}", never.detail);
 }
 
 /// The Hub's changes reach the page by a nudge of their own ([`Signals::hub`]), not by the

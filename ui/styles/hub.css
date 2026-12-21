@@ -1671,6 +1671,11 @@ body.hub-mode > .divider {
   font-size: var(--fs-xs);
 }
 
+/* Why launches are held for a quota (#346): in the colour of what waits for you. */
+.hub-ap-quota-note {
+  color: var(--c);
+}
+
 .hub-repo-remove.armed {
   width: auto;
   padding: 0 6px;

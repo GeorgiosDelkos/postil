@@ -371,7 +371,7 @@ impl Site {
         {
             return Taken::NoRoom;
         }
-        match self.launch_autopilot(item, &plan, settings, room, false) {
+        match self.launch_autopilot(item, &plan, settings, room, false, None) {
             Some(recorded) => Taken::Recorded(recorded),
             None => Taken::Waits,
         }
