@@ -1373,6 +1373,33 @@ button.sheet-row:hover {
 
 /* An Activity summary can quote a long command (#339): it shrinks and is cut, up to a cap that
    leaves the item's name room beside it, and the age after it keeps its width. */
+/* The item a row of Activity is about (#362): its title gives way first, then its repository's
+   name, cut with an ellipsis; its number keeps its width. */
+.sheet-row-text.hub-event-item {
+  display: flex;
+}
+
+.hub-event-repo {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.hub-event-number {
+  flex: none;
+  white-space: pre;
+}
+
+.hub-event-title {
+  flex: 0 100000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
 .sheet-row-say.hub-event-say {
   flex: 0 1 auto;
   min-width: 0;

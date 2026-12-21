@@ -106,6 +106,14 @@ export function answerSheet({ dialogEl, onSwitch, onAnswered, onError, focusBack
   dialogEl.classList.add("hub-answer");
 
   dialogEl.addEventListener("keydown", (event) => {
+    // Cmd-Enter sends the question's answer wherever the focus is in the sheet, as its hint
+    // says: a click on a choice may leave the focus on the dialog, outside the form, whose
+    // own Cmd-Enter stops here (#361).
+    if (asking?.form.isConnected && event.key === "Enter" && event.metaKey && !isComposing(event)) {
+      event.preventDefault();
+      asking.form.requestSubmit();
+      return;
+    }
     if (!permission || sending || isComposing(event)) return;
     // As the open project's pages: no key answers while the engineer types, the question's
     // fields included.

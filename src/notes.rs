@@ -494,6 +494,41 @@ pub(crate) fn reopen(repo: &Repo, id: &str) -> Result<Review> {
     })
 }
 
+/// Lets go of the runs `deleted` (`R4`), whose logs a delete of finished work removed (issue
+/// #363): an ask sent in one of them goes with it, as an ask's status is its run's; any other
+/// note that names one is resolved with no run, the work it was sent for being done with. No
+/// note is then left naming a run that is gone, which a page would ask for on every load.
+/// Saves only when a note changed.
+///
+/// # Errors
+///
+/// As [`current`] for reading the file, [`Error::WriteRecord`] when the lock or the file
+/// cannot be written, and [`Error::RecordLocked`] when another process holds the lock.
+pub(crate) fn forget_runs(repo: &Repo, deleted: &[String]) -> Result<()> {
+    if deleted.is_empty() {
+        return Ok(());
+    }
+    let file = repo.review_file();
+    let _lock = lock(&file)?;
+    let mut review = Review::load(&file)?;
+    let gone = |run: &String| deleted.contains(run);
+    let names_gone = |note: &Note| match &note.state {
+        NoteState::Sent { run } | NoteState::Resolved { run: Some(run) } => gone(run),
+        NoteState::Open {} | NoteState::Resolved { run: None } => false,
+    };
+    if !review.notes.iter().any(names_gone) {
+        return Ok(());
+    }
+    review
+        .notes
+        .retain(|note| note.intent != Intent::Ask || !names_gone(note));
+    for note in review.notes.iter_mut().filter(|note| names_gone(note)) {
+        note.state = NoteState::Resolved { run: None };
+    }
+    review.relocate(repo, HashMap::new());
+    review.save(&file)
+}
+
 /// Replaces the text of note `id` with `body`, saves, and returns all notes. Its state stays,
 /// and its lines and snippet are where it is found now, as every write saves them: a run it
 /// was sent in got the text it had then, which the run's prompt keeps.

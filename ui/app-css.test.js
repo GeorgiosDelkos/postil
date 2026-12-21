@@ -161,3 +161,16 @@ test("an Activity summary is cut inside its row, and leaves the item's name room
   assert.match(say, /white-space: nowrap;/);
   assert.match(rule(".sheet-row-text"), /min-width: 0;/);
 });
+
+test("an Activity row cuts the item's title, then its repository, never its number (#362)", () => {
+  assert.match(rule(".sheet-row-text.hub-event-item"), /display: flex;/);
+  assert.match(rule(".hub-event-number"), /flex: none;/);
+  for (const [part, flex] of [
+    [".hub-event-repo", "0 1 auto"],
+    [".hub-event-title", "0 100000 auto"],
+  ]) {
+    assert.match(rule(part), new RegExp(`flex: ${flex};`));
+    assert.match(rule(part), /min-width: 0;/);
+    assert.match(rule(part), /text-overflow: ellipsis;/);
+  }
+});

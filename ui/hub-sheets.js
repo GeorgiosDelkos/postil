@@ -436,7 +436,14 @@ export function fillEvents(sheet, { events, openEvent, markAllRead }) {
     row.type = "button";
     const alert = eventIsAlert(event);
     const title = `${event.repoName} #${event.number} · ${event.title}`;
-    const text = el("span", "sheet-row-text", title);
+    // The item in three parts (#362): the title is cut first, then the repository's name,
+    // and never the item's number, which tells rows of one repository apart.
+    const text = el("span", "sheet-row-text hub-event-item");
+    text.append(
+      el("span", "hub-event-repo", event.repoName),
+      el("span", "hub-event-number", ` #${event.number}`),
+      el("span", "hub-event-title", ` · ${event.title}`),
+    );
     text.title = title;
     // A summary may quote an agent's command at length (#339): it is cut inside the row, so
     // the item and the age stay in sight, and given whole on hover.
