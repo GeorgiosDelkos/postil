@@ -332,6 +332,7 @@
 }
 
 .dock-find {
+  container: find / inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -357,6 +358,21 @@
 .dock-find kbd {
   flex: none;
   border: 0;
+}
+
+/* Too narrow for its words, the box says only Find, never a cut "Find …" (#376). */
+.dock-find > .dock-find-short {
+  display: none;
+}
+
+@container find (width < 200px) {
+  .dock-find > .dock-find-long {
+    display: none;
+  }
+
+  .dock-find > .dock-find-short {
+    display: inline;
+  }
 }
 
 .dock-find:hover {
@@ -1372,7 +1388,8 @@ button.sheet-row:hover {
 }
 
 /* The item a row of Activity is about (#362): its title gives way first, then its repository's
-   name, cut with an ellipsis; its number keeps its width. */
+   name, cut with an ellipsis; its number keeps its width. The title keeps room for its ` · …`,
+   so a squeezed one reads as cut, never as a stray dot after the number (#374). */
 .sheet-row-text.hub-event-item {
   display: flex;
 }
@@ -1392,7 +1409,7 @@ button.sheet-row:hover {
 
 .hub-event-title {
   flex: 0 100000 auto;
-  min-width: 0;
+  min-width: 4ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
@@ -3018,13 +3035,11 @@ body.welcome-mode > .hub {
   gap: 2px;
 }
 
-/* A line of the contents: its number, its light, its name, and past the dots where it is. */
+/* A line of the contents: its number, its light, its name, and past the dots where it is.
+   Where it is gives way first, so the name is cut only once the place has none left (#364). */
 .project-tile {
   --c: var(--accent);
-  display: grid;
-  grid-template-columns:
-    2ch 32px minmax(0, max-content) minmax(16px, 1fr)
-    fit-content(40%);
+  display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
@@ -3055,6 +3070,8 @@ body.welcome-mode > .hub {
 }
 
 .project-number {
+  flex: none;
+  width: 2ch;
   font: var(--fs-xs) / 16px var(--font-mono);
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -3066,6 +3083,8 @@ body.welcome-mode > .hub {
 }
 
 .project-tile .tile-name {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   color: var(--text-strong);
   font-size: var(--fs-lg);
@@ -3075,6 +3094,8 @@ body.welcome-mode > .hub {
 }
 
 .project-dots {
+  flex: 1 1 16px;
+  min-width: 16px;
   align-self: end;
   height: 20px;
   border-top: 1px dotted var(--border-strong);
@@ -3082,6 +3103,9 @@ body.welcome-mode > .hub {
 }
 
 .project-where {
+  flex: 0 100000 auto;
+  min-width: 0;
+  max-width: 40%;
   overflow: hidden;
   font: var(--fs-xs) / 16px var(--font-mono);
   text-overflow: ellipsis;
@@ -3089,6 +3113,7 @@ body.welcome-mode > .hub {
 }
 
 .project-tile .orb {
+  flex: none;
   width: 32px;
   height: 32px;
 }
@@ -3152,6 +3177,7 @@ body.welcome-mode > .hub {
 }
 
 .welcome.is-first #open-folder {
+  display: grid;
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   align-content: center;

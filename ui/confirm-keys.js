@@ -74,8 +74,18 @@ export const confirmOf = {
       }),
     ),
   // Stop of run `run` of another repository, on the Hub's item or in the sheet that answers
-  // it (hub-stages.js, hub-answer.js; issue #340): a run's id is its repository's own.
+  // it (hub-stages.js, hub-answer.js; issue #340), or of the open one (`repo` null) in the
+  // Work view (runs-view.js; issue #364): a run's id is its repository's own.
   runStop: (repo, run) => lasting(armKey("run-stop", run, { repo: repo ?? openRepo })),
+  // Stop of the open project's run `run` in its dialog, the Run tab's header (and Escape,
+  // which presses it) and the map's strip: every Stop asks once more (run-dialog.js,
+  // run-tab.js, diagram-view.js; issue #364). Force stop, offered only after a confirmed
+  // Stop, does not.
+  runDialogStop: (run) => lasting(armKey("run-dialog-stop", run)),
+  runTabStop: (run) => lasting(armKey("run-tab-stop", run)),
+  mapRunStop: (run) => lasting(armKey("map-run-stop", run)),
+  // Stop of the run of a Hub plan, of the repository at `repo` (plan-view.js; issue #364).
+  planStop: (repo, plan) => lasting(armKey("plan-stop", plan, { repo: repo ?? openRepo })),
   // A work item's Delete in the Work view, with its logs (runs-view.js).
   workDelete: (id) => lasting(armKey("work-delete", id)),
   // A finished lane's delete on the Hub, with its logs (hub-view.js).

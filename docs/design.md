@@ -236,7 +236,8 @@ Rules for this app:
   issue's Review stage, opens the pull request on its own Review stage, where its review starts.
 - **One dock.** The actions of the view sit in one bar at the foot: icon tools, the Find or do
   anything field (`Cmd-K`, `ui/palette.js`; a file row shows a file icon, and `path:line`, as
-  in the sidebar's finder, opens the file at that line), and one main action at the end. Icon buttons carry
+  in the sidebar's finder, opens the file at that line; too narrow for its words, it says only
+  Find, issue #376), and one main action at the end. Icon buttons carry
   their name and shortcut as hover text. What is asked for rarely (repositories, Autopilot,
   activity) opens in a sheet (`ui/sheet.js`, `ui/hub-sheets.js`). A sheet that closes gives
   the focus back to the button that opened it, and that button leaves Space to the Hub until the
@@ -1217,7 +1218,11 @@ Built in `src/run.rs` (with `src/run/ending.rs`, `src/run/prompts.rs` and
   work, or a merged pull request or closed issue retires it, an ask sent in one of its runs
   goes with it, as an ask's status is its run's; any other note that named one of those runs
   is resolved with no run (`notes::forget_runs`, issue #363). No note is left naming a run
-  that is gone, which every page load would ask for and get 404.
+  that is gone, which every page load would ask for and get 404. Clear leaves a finished ask,
+  whose thread stays open to ask on until it is deleted, and its notes with it: its toast says
+  so ("Nothing cleared: 2 finished asks stay until you delete them", `keptAsks` of
+  `POST /api/work/clear-done`, issue #364). Clear keeps finished asks and their ask notes,
+  as the owner decided on 2026-12-21.
 - **The page** is told about changes by a script call (`window.postil.runChanged()`) and
   fetches the entries it has not seen. Calls are coalesced: none is queued while one is
   pending, since an agent streams its reply in many small parts. The Hub's changes (a sync
@@ -1962,7 +1967,12 @@ diffs and output, the whole reply) is in the dialog a card opens. The owner set 
 view on 2026-11-23.
 
 What cannot be taken back asks once more: a Discard, a Delete, a Merge, Mark ready, a plan's
-Discard at its gate, taking a merge back, Clear, and no longer following a repository. The
+Discard at its gate, taking a merge back, Clear, no longer following a repository, and every
+Stop of a run: on the Hub, of the open project, of another repository or of a plan; the run
+dialog's, the Run tab's header's, which Escape presses as a click does (Escape held down
+presses it once), and the map strip's of an analysis (decided by the owner on 2026-12-21,
+issue #364). Force stop, offered only once a confirmed Stop did not stop the agent, acts at
+once. The
 first click arms the button, which says the next click acts; the second, within five seconds,
 acts (`actOnSecondClick`, `ui/dom.js`). Every such button is armed by a key naming the
 repository, the thing it acts on and the question it asks, or the state it is asked of: the
@@ -2029,8 +2039,9 @@ segment per stage (`pipelineSummary`) and the failed stage's error under it. Wha
 now is the exception, above the runs, for every run under way: a card for an agent's open
 question, which opens the run's dialog with the question at its top (the note's dialog shows
 it too), and a permission request Postil could not answer, named with its run. The tray
-header shows the latest run's status, its time and Stop while it runs; Escape stops that
-run, never one the header does not show. A thread's dialog has a Stop of its own while one
+header shows the latest run's status, its time and Stop while it runs; Escape presses that
+Stop, which asks once more, so a second Escape stops that run, never one the header does not
+show. A thread's dialog has a Stop of its own while one
 of its runs goes on, so a run that is no longer the latest stops from there.
 
 The panel follows the latest run and the window's other runs under way (`GET /api/runs`
@@ -2907,7 +2918,8 @@ engineer turns on one by one.
   ("Nothing built yet", "No pull request yet"; Build reads "Not reached: planning stopped")
   and lead back to that stage (to Triage once its thread has ended), never that a draft is
   ready or that it runs there; Open PR says
-  "Ready for a pull request in api" only for a pipeline completed there (issue #359). The
+  "Ready for a pull request in api" only for a pipeline completed there (issue #359), and its
+  stage line says "Not reached: the lane failed" for one that ended before it (issue #376). The
   Triage stage's last-run row keeps its Retry too. The
   signal
   (`role="status"`) has Open and Dismiss in the tab order, stands 12 seconds, and does not go
@@ -2921,7 +2933,8 @@ engineer turns on one by one.
   "Open Run" on its Triage or Review and CI stage, and the sheet that answers what waits
   there, have Stop, which asks once more as Discard and Merge do (`confirmOf.runStop`) and
   sends `POST /api/run/cancel?repo=<path>`; "Stopping R9 in api" says it was asked. A
-  pipeline another Postil process runs has no Stop here. What still opens the repository:
+  pipeline another Postil process runs has no Stop here. What still opens the repository,
+  and says so ("Switched to api to show R9", issue #364):
   following a run's stream and its thread's page (the diff, Open PR, Push, a `needsDecision`
   escalation's answer), which read the open project's runs and threads; and anything of a pipeline another Postil
   process runs, whose runner no route of this one can reach. A project
@@ -2942,16 +2955,21 @@ engineer turns on one by one.
   high-signal only, or all) batch a sync's events into one macOS notification.
 - **A run that waits for the engineer** (decided by the owner on 2026-12-20, issue #271). A
   permission request Postil does not answer itself, or a question, is told at once: an unread
-  entry of the Activity feed (`agentWaits`, "An agent asks you: …", drawn red) for the issue or
-  pull request of a pipeline whose thread the run is in, when the Hub shows it, and a macOS
+  entry of the Activity feed (`agentWaits`, "An agent asks you: …", drawn red; an entry's
+  words and its dot are red for what it says, never for its item: a P0 item does not colour
+  them, decided by the owner on 2026-12-21, issue #364) for the issue or pull request of a pipeline whose thread the run is in, when the Hub
+  shows it, and a macOS
   notification, which counts as urgent: sent at high signal too, only Off silences it. A run
   of no such item (one the engineer started from notes, a pipeline of a repository the Hub
   does not watch) is told by the notification alone. A pipeline's stage whose request is still
   open after `ANSWER_WAIT` (30 minutes, `src/run/pipeline.rs`) is stopped: the pipeline fails,
   the stage saying "needs you: nobody answered its agent's question “…” within 30 min, so
   the stage was stopped and the request cancelled. Retry runs it again", and its run is
-  stopped as a Stop does, its open requests answered "cancelled"; an agent still there
-  `FORCE_AFTER` (3 s) later is killed, as a second Stop does. So it holds neither an
+  stopped as a Stop does, its open requests answered "cancelled". The Hub's summary of a
+  pipeline carries each stage's `error`, so another repository's item, where Next leads first,
+  shows its first line under "Failed in api" (issue #380). The run reads Stopped, not Done: a
+  turn asked to stop is logged as cancelled even when its agent ends it as done. An agent
+  still there `FORCE_AFTER` (3 s) later is killed, as a second Stop does. So it holds neither an
   Autopilot slot nor a place among its repository's agents, and Retry runs the stage again.
   The Activity feed and a notification say so (`agentStopped`). Only a pipeline's running
   stage is stopped, whoever started the pipeline, as nobody may be watching one: a run of the
@@ -3377,8 +3395,8 @@ retired; the measured numbers above are the baseline to not regress.
    `Cmd-Shift-Enter` again sends. The tray's Run tab then lists the runs, each opening a
    dialog with its plan, notes, steps and reply (section "The Run tab"); permission requests
    are answered with `a`, `Shift-a` or `r`, and the agent's messages are drawn from a small
-   Markdown subset (built as elements, never parsed as HTML). `Esc` stops the run when the
-   Run tab shows it and no dialog is open (a dialog's Escape closes it; the thread's dialog has Stop). A run
+   Markdown subset (built as elements, never parsed as HTML). `Esc` presses Stop, and a second
+   `Esc` stops the run, when the Run tab shows it and no dialog is open (a dialog's Escape closes it; the thread's dialog has Stop). A run
    sent from the send step takes the front, and so does one that needs the engineer; a light on the Run tab and its
    hover text say the agent's state. The open file and the notes are read again when the run moves on and when
    an edit finishes. The follow-up box came in milestone 4.

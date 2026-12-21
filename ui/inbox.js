@@ -321,13 +321,14 @@ export function inboxView({ listEl, data, open, onDeleteItem = null, onClearDone
     if (clearDone && onClearDone && count > 0) {
       const clearBtn = el("button", "inbox-group-clear", "Clear");
       clearBtn.type = "button";
-      clearBtn.title = "Clear finished local notes and asks and reclaim disk space";
-      clearBtn.setAttribute("aria-label", "Clear finished local notes and asks");
+      // An ask stays until it is deleted: Clear leaves it, and says so (issue #364).
+      clearBtn.title = "Clear finished work and reclaim disk space; asks stay until deleted";
+      clearBtn.setAttribute("aria-label", "Clear finished work");
       clearBtn.dataset.focusKey = "inbox-clear-done";
       const resetClear = () => {
         clearBtn.classList.remove("armed");
         clearBtn.textContent = "Clear";
-        clearBtn.setAttribute("aria-label", "Clear finished local notes and asks");
+        clearBtn.setAttribute("aria-label", "Clear finished work");
       };
       actOnSecondClick(clearBtn, {
         ...confirmOf.inboxClearDone(

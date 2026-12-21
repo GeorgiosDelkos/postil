@@ -522,8 +522,11 @@ test("Stop is built once per live run, not on every update or status change of i
   const drawn = stopKey(r1("running"));
   const message = { kind: "message", text: "more", message: null };
   assert.equal(stopKey(r1("running", [message, message])), drawn, "a streamed entry keeps it");
-  assert.equal(stopKey(r1("cancelling")), drawn, "Stopping keeps it, to offer Force stop");
   assert.equal(stopKey(r1("waiting")), drawn);
+  // A confirmed Stop draws the one that offers Force stop, kept while it stops (#364).
+  const stopping = stopKey(r1("cancelling"));
+  assert.notEqual(stopping, drawn, "Stopping gets a Stop that does not ask again");
+  assert.equal(stopKey(r1("cancelling", [message])), stopping, "kept, to offer Force stop");
   assert.equal(stopKey(r1("ended")), null, "an ended run has no Stop");
   assert.notEqual(stopKey({ ...run("running"), id: "R2" }), drawn, "the next run gets its own");
   assert.equal(stopKey(null), null);

@@ -3,7 +3,8 @@
 // (run-dialog.js). What needs an answer now shows above the runs.
 
 import { permissionCard } from "./dialog-parts.js";
-import { agentLogoIcon, el, statusIcon } from "./dom.js";
+import { confirmOf } from "./confirm-keys.js";
+import { actOnSecondClick, agentLogoIcon, el, statusIcon } from "./dom.js";
 import {
   CHECK_MARKS,
   CHECK_TITLES,
@@ -33,15 +34,23 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
   let views = new Map();
   let drawnRun = null;
 
-  // The header's Stop, and Escape: stops the latest run, the one the header shows, never one
-  // it does not (another thread's stops from its dialog). It asks the agent to stop. Once the
-  // Rust process would force it (forceAt), Stop ends it (src/run.rs, "Stopping"); sooner, the
-  // Rust process takes it as the same request.
-  function stop() {
+  // The header's Stop: stops the latest run, the one the header shows, never one it does not
+  // (another thread's stops from its dialog). It asks the agent to stop. Once the Rust process
+  // would force it (forceAt), Stop ends it (src/run.rs, "Stopping"); sooner, the Rust process
+  // takes it as the same request.
+  function stopLatest() {
     const run = store.run();
     if (!isLive(run)) return Promise.resolve();
     if (run.status === "cancelling" && !forceable()) return Promise.resolve();
     return store.stop(run.id);
+  }
+
+  // Escape, or a spoken "stop": presses the header's Stop, so it asks once more as a click
+  // does, and a second press within the wait confirms it (issue #364).
+  function stop() {
+    const button = header?.stop?.button;
+    if (button && !button.disabled) button.click();
+    return Promise.resolve();
   }
 
   function forceable() {
@@ -228,7 +237,7 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
         titleSig: null,
         title: el("span", "run-title"),
         time: el("span", "run-time"),
-        stop: key === null ? null : stopButton(),
+        stop: key === null ? null : stopButton(run),
       };
       headerEl.replaceChildren(header.title, ...(header.stop ? [header.stop.button] : []));
     }
@@ -267,14 +276,32 @@ export function runTab({ store, dialog, panelEl, headerEl, tabEl, dotEl, pipelin
     }
   }
 
-  // The header's Stop, for the live run: `label()` sets its word and whether it can be
-  // pressed, in place and only when they differ, so the node under the pointer stays.
-  function stopButton() {
+  // The header's Stop, for the live `run`: `label()` sets its word and whether it can be
+  // pressed, in place and only when they differ, so the node under the pointer stays. Stop
+  // asks once more (issue #364); the one drawn once the run is stopping offers Force stop at
+  // one click.
+  function stopButton(run) {
     const button = el("button", "button stop");
     button.type = "button";
     const word = document.createTextNode("Stop");
     button.append(word, el("kbd", "", "esc"));
-    button.addEventListener("click", stop);
+    if (run.status !== "cancelling") {
+      button.title = "Stop (hold, or click twice)";
+      actOnSecondClick(button, {
+        ...confirmOf.runTabStop(run.id),
+        arm: () => {
+          word.data = "Confirm stop";
+        },
+        disarm: () => {
+          word.data = "Stop";
+        },
+        act: () => void stopLatest(),
+      });
+
+      return { button, label: () => {} };
+    }
+
+    button.addEventListener("click", stopLatest);
     const label = () => {
       const stopping = store.run()?.status === "cancelling";
       const force = stopping && forceable();

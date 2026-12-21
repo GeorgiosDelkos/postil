@@ -728,9 +728,12 @@ export function hasBeforeSnapshot(run) {
 // Which Stop button the tray header shows: the live run's id, or null when there is none.
 // The button is built again only when this changes, not on every update of the run: a press
 // and a release on two different nodes is no click, so a Stop rebuilt as the agent writes
-// would miss the engineer's click.
+// would miss the engineer's click. A stopping run gets its own, which offers Force stop at
+// one click: Stop asks once more (issue #364), and it is the confirmed Stop that changes it.
 export function stopKey(run) {
-  return isLive(run) ? run.id : null;
+  if (!isLive(run)) return null;
+
+  return run.status === "cancelling" ? `${run.id}:stopping` : run.id;
 }
 
 // What Escape does in the window, when no dialog is open and the welcome screen is hidden:
